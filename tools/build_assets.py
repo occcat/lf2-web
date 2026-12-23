@@ -1,7 +1,10 @@
-import os, sys, json, hashlib, shutil, struct, math, subprocess, re, time
+import os, sys, json, hashlib, shutil, struct, math, subprocess, time
 from collections import deque
 from pathlib import Path
 import imageio_ffmpeg
+
+from move_guide import build_characters
+from music import silent_tracks
 
 sys.stdout.reconfigure(encoding="utf-8")
 t0 = time.time()
@@ -33,19 +36,6 @@ BGM_DIR   = os.path.join(DIST_ROOT, "bgm")
 os.makedirs(CAS_DIR, exist_ok=True)
 os.makedirs(MAN_DIR, exist_ok=True)
 os.makedirs(BGM_DIR, exist_ok=True)
-
-KEY = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
-
-def decrypt_dat_bytes(raw: bytes, encoding: str = "cp950") -> str:
-    if any(k in raw[:512] for k in (b"<bmp_begin>", b"<stage>", b"<object>", b"layer:")):
-        return raw.decode(encoding, errors="replace")
-    if len(raw) <= 123:
-        return ""
-    out = bytearray(len(raw) - 123)
-    klen = len(KEY)
-    for i in range(123, len(raw)):
-        out[i - 123] = (raw[i] - KEY[i % klen]) & 0xFF
-    return bytes(out).decode(encoding, errors="replace")
 
 def make_clean_058_wav() -> bytes:
     sr = 22050
@@ -438,7 +428,7 @@ def transcode_bgm_dir(src_bgm_dir: str, family_sub: str):
         if f.lower().endswith(".wma"):
             stem = os.path.splitext(f)[0].lower()
             out_mp3 = os.path.join(out_sub_dir, f"{stem}.mp3")
-            if not os.path.exists(out_mp3):
+            if not os.path.exists(out_mp3) or os.path.getmtime(os.path.join(src_bgm_dir, f)) > os.path.getmtime(out_mp3):
                 subprocess.run([
                     ffmpeg_exe, "-y", "-i", os.path.join(src_bgm_dir, f),
                     "-vn", "-ac", "2", "-ar", "44100", "-b:a", "128k", out_mp3
@@ -454,91 +444,25 @@ bgm_by_family = {
     "vanilla": transcode_bgm_dir(os.path.join(VANILLA_ROOT, "bgm"), "vanilla"),
 }
 
+kate_silence = silent_tracks(DIST_ROOT, bgm_by_family["kate"], bgm_by_family["vanilla"])
+
 movesheet_src = os.path.join(KATE_V100_ROOT, "凱特大改版招式表.png")
 if os.path.exists(movesheet_src):
     shutil.copy2(movesheet_src, os.path.join(DIST_ROOT, "movesheet.png"))
 
-def format_mp_cost(mp_val: int) -> str:
-    if mp_val < 0:
-        return "持续耗气"
-    if mp_val == 0:
-        return ""
-    if mp_val >= 1000:
-        hp_c = (mp_val // 1000) * 10
-        mp_c = mp_val % 1000
-        return f"{hp_c} HP + {mp_c} MP" if mp_c > 0 else f"{hp_c} HP"
-    return f"{mp_val} MP"
-
-INPUT_LABELS = {
-    "hit_Fa": "防+前+攻 (D>A)",
-    "hit_Fj": "防+前+跳 (D>J)",
-    "hit_Ua": "防+上+攻 (D^A)",
-    "hit_Uj": "防+上+跳 (D^J)",
-    "hit_Da": "防+下+攻 (DvA)",
-    "hit_Dj": "防+下+跳 (DvJ)",
-    "hit_ja": "防+跳+攻 (DJA)",
-}
-
-KATE_SIGNATURE_MOVES = {
-    7: [
-        {"input": "防+上+跳 → 连按跳", "skill": "★ 无敌落雷链 Thunder", "cost": "140 MP"},
-        {"input": "防+跳+攻 (DJA)", "skill": "★ 电磁波麻痹 Thunder_Wave", "cost": "180 MP"},
-    ],
-    8: [
-        {"input": "防+跳+攻 → 跳 → 防", "skill": "★ 零度全屏冰柱 ZeroK (连按跳追击)", "cost": "30 HP + 160 MP"},
-        {"input": "防+跳+攻 → 跳 → 攻", "skill": "★ 三连追踪冰球 Ice Chase×3", "cost": "60 HP + 400 MP"},
-        {"input": "防+前+跳→跳→攻→跳", "skill": "★ 极寒巨型冰柱阵 Giant Col", "cost": "225 MP"},
-    ],
-    34: [
-        {"input": "防+前+跳 → 防 → 跳", "skill": "★ 召唤急冻鸟 ArticunoSummon!!", "cost": "350 MP"},
-        {"input": "防+前+跳 → 防", "skill": "追踪冰凌球 Ice Chase", "cost": "150 MP"},
-    ],
-    51: [{"input": "防+上+跳 → 连按跳", "skill": "★ EX 觉醒落雷链 Thunder", "cost": "90 MP"}],
-    52: [{"input": "隐藏 Boss 专属连段", "skill": "★ Katian 终极雷暴 & 瞬移斩", "cost": "Boss"}],
-}
-
-NTSD_SIGNATURE_MOVES = {
-    2: [{"input": "防+前+攻 / 防+上+跳", "skill": "★ 螺旋丸 / 影分身之术 / 九尾查克拉", "cost": "招牌"}],
-    11: [{"input": "防+前+攻 / 防+跳+攻", "skill": "★ 千鸟 / 豪火球 / 写轮眼 & 咒印二变身", "cost": "招牌"}],
-    3: [{"input": "防+前+攻 / 防+上+攻", "skill": "★ 雷切 / 万花筒神威 / 通灵忍犬", "cost": "招牌"}],
-    9: [{"input": "防+前+跳 / 防+上+跳", "skill": "★ 天照 / 月读 / 须佐能乎", "cost": "招牌"}],
-    16: [{"input": "防+下+攻 / 防+上+跳", "skill": "★ 砂缚柩 / 砂瀑大葬", "cost": "招牌"}],
-    50: [{"input": "佩恩六道终极忍术", "skill": "★ 神罗天征 / 万象天引 / 地爆天星", "cost": "Boss"}],
-    52: [{"input": "四尾暴走尾兽技", "skill": "★ 尾兽玉虚狗炮 & 查克拉冲击", "cost": "Boss"}],
-}
-
-VANILLA_SIGNATURE_MOVES = {
-    11: [{"input": "防+上+攻 (D^A)", "skill": "★ 昇龙霸 Dragon Punch", "cost": "70 MP"}],
-    6:  [{"input": "HP<1/3 时 防+跳+攻", "skill": "★ 爆甲觉醒变身 LouisEX!", "cost": "觉醒"}],
-    7:  [{"input": "与冰人残血相撞", "skill": "★ 冰火合体变身 Firzen!", "cost": "合体"}],
-    8:  [{"input": "防+前+跳 (D>J)", "skill": "★ 冰霜龙卷风 Whirlwind", "cost": "100 MP"}],
-}
-
-PRIORITY_BY_FAMILY = {
-    "kate":    {7: 0, 51: 1, 52: 2, 8: 3, 34: 4, 54: 5, 60: 6, 39: 7, 38: 8},
-    "ntsd":    {2: 0, 11: 1, 3: 2, 9: 3, 16: 4, 7: 5, 1: 6, 21: 7, 20: 8, 10: 9, 50: 10, 52: 11, 38: 12},
-    "vanilla": {11: 0, 10: 1, 9: 2, 8: 3, 7: 4, 6: 5, 5: 6, 4: 7, 2: 8, 1: 9, 51: 10, 52: 11, 50: 12},
-}
-
-SIG_BY_FAMILY = {
-    "kate":    KATE_SIGNATURE_MOVES,
-    "ntsd":    NTSD_SIGNATURE_MOVES,
-    "vanilla": VANILLA_SIGNATURE_MOVES,
-}
-
 EDITIONS = [
-    ("ver1",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver1"), kate_ui_by_ver["ver1"], "cp950"),
-    ("ver2",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver2"), kate_ui_by_ver["ver2"], "cp950"),
-    ("ver3",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver3"), kate_ui_by_ver["ver3"], "cp950"),
-    ("ntsd",    "ntsd",    NTSD_ROOT,                                     ntsd_ui_entries,        "latin1"),
-    ("vanilla", "vanilla", VANILLA_ROOT,                                  stock_ui_entries,       "latin1"),
+    ("ver1",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver1"), kate_ui_by_ver["ver1"]),
+    ("ver2",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver2"), kate_ui_by_ver["ver2"]),
+    ("ver3",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver3"), kate_ui_by_ver["ver3"]),
+    ("ntsd",    "ntsd",    NTSD_ROOT,                                     ntsd_ui_entries),
+    ("vanilla", "vanilla", VANILLA_ROOT,                                  stock_ui_entries),
 ]
 
 quarantined = []
 skipped_mirrors = 0
 editions_meta = {}
 
-for ver_key, family, vdir, base_ui_map, dat_enc in EDITIONS:
+for ver_key, family, vdir, base_ui_map in EDITIONS:
     files_map = dict(base_ui_map)
     for dp, dn, fn in os.walk(vdir):
         rel_dp = os.path.relpath(dp, vdir).replace("\\", "/").lower()
@@ -574,80 +498,14 @@ for ver_key, family, vdir, base_ui_map, dat_enc in EDITIONS:
             files_map[vpath] = {"url": cas_url, "size": len(raw)}
             referenced_cas.add(os.path.basename(cas_url))
 
-    dt_raw = open(os.path.join(vdir, "data", "data.txt"), "rb").read()
-    dt_txt = decrypt_dat_bytes(dt_raw, dat_enc)
-    obj_m = re.search(r"<object>(.*?)<object_end>", dt_txt, re.S)
-    obj_body = obj_m.group(1) if obj_m else dt_txt
-    objs = re.findall(r"id:\s*(-?\d+)\s+type:\s*(-?\d+)\s+file:\s*([^\s#]+)", obj_body)
-
-    hero_prio = PRIORITY_BY_FAMILY[family]
-    sig_map = SIG_BY_FAMILY[family]
-    chars_info = []
-    for oid_s, otype_s, ofile in objs:
-        if otype_s != "0":
-            continue
-        oid = int(oid_s)
-        dat_fp = os.path.join(vdir, ofile.replace("\\", os.sep))
-        if not os.path.exists(dat_fp):
-            parent = os.path.dirname(dat_fp)
-            target = os.path.basename(dat_fp).lower()
-            if os.path.exists(parent):
-                for cand in os.listdir(parent):
-                    if cand.lower() == target:
-                        dat_fp = os.path.join(parent, cand)
-                        break
-        if not os.path.exists(dat_fp):
-            continue
-        dtxt = decrypt_dat_bytes(open(dat_fp, "rb").read(), dat_enc)
-        m_name = re.search(r"name:\s*([^\r\n]+)", dtxt)
-        cname = m_name.group(1).strip() if m_name else f"ID_{oid}"
-        moves = {}
-        frame_meta = {}
-        for fblk in re.findall(r"<frame>\s*(\d+)\s+([^\r\n]+)(.*?)<frame_end>", dtxt, re.S):
-            fid = int(fblk[0])
-            fname = fblk[1].strip()
-            body = fblk[2]
-            m_mp = re.search(r"\bmp:\s*(-?\d+)", body)
-            mp_val = int(m_mp.group(1)) if m_mp else 0
-            frame_meta[fid] = (fname, mp_val)
-            if fid <= 25:
-                for tag, label in INPUT_LABELS.items():
-                    mt = re.search(rf"\b{tag}:\s*(\d+)", body)
-                    if mt and int(mt.group(1)) > 0:
-                        target_f = int(mt.group(1))
-                        if label not in moves:
-                            moves[label] = target_f
-        move_list = list(sig_map.get(oid, []))
-        for label, tf in moves.items():
-            fn, mpv = frame_meta.get(tf, (f"Frame {tf}", 0))
-            cost_str = format_mp_cost(mpv)
-            move_list.append({"input": label, "skill": fn, "frame": tf, "mp": mpv, "cost": cost_str})
-        chars_info.append({
-            "id": oid,
-            "name": cname,
-            "secret": not (1 <= oid <= 29),
-            "featured": oid in hero_prio,
-            "moves": move_list
-        })
-
-    def sort_key(c):
-        cid = c["id"]
-        if cid in hero_prio:
-            return (0, hero_prio[cid])
-        if 1 <= cid <= 29:
-            return (1, cid)
-        if cid >= 30:
-            return (2, cid)
-        return (3, cid)
-
-    chars_info.sort(key=sort_key)
-
+    chars_info = build_characters(files_map, family, DIST_ROOT)
     manifest_obj = {
         "edition": ver_key,
         "family": family,
         "fileCount": len(files_map),
         "totalBytes": sum(x["size"] for x in files_map.values()),
         "bgm": bgm_by_family[family],
+        "silentBgm": kate_silence if family == "kate" else {},
         "characters": chars_info,
         "files": files_map
     }

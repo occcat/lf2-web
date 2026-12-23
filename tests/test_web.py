@@ -23,7 +23,7 @@ class WebTests(unittest.TestCase):
         self.dist = self.root / "dist"
         self.resources = self.root / "inputs"
         (self.root / "tools").mkdir()
-        for script in ("build_assets.py", "server.py"):
+        for script in ("build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "refresh_guides.py"):
             shutil.copy(ROOT / "tools" / script, self.root / "tools")
 
     def test_web_scripts(self):
@@ -65,7 +65,12 @@ class WebTests(unittest.TestCase):
         for name in games:
             data = self.resources / name / "data"
             data.mkdir(parents=True)
-            (data / "data.txt").write_bytes(b"<object>\n<object_end>")
+            (data / "data.txt").write_bytes(b"<object>\nid: 7 type: 0 file: DATA\\test.dat\n<object_end>")
+            (data / "TEST.dat").write_bytes(
+                b"<bmp_begin>\nname: Example\n<bmp_end>\n"
+                b"<frame> 0 standing\n hit_Fa: 251\n<frame_end>\n"
+                b"<frame> 251 ball\n mp: 120\n<frame_end>"
+            )
             (data / "broken.wav").write_bytes(b"invalid")
         result = self.build_assets()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -78,8 +83,31 @@ class WebTests(unittest.TestCase):
             self.assertNotIn("data/broken.wav", manifest["files"])
             url = manifest["files"]["data/ui/test.bmp"]["url"]
             self.assertEqual((self.dist / url).read_bytes(), bmp)
+            hero = manifest["characters"][0]
+            self.assertEqual(hero["name"], "Example")
+            self.assertEqual(hero["moves"][0]["input"], "防+前+攻")
+            if key.startswith("ver"):
+                self.assertEqual(hero["nameZh"], "凯特")
+                self.assertEqual(hero["moves"][0]["skill"], "雷电球")
             urls.add(url)
         self.assertEqual(len(urls), 1)
+
+        # Re-derive from CAS alone. A missing input must not partially update other editions.
+        before = {p: p.read_bytes() for p in manifests.glob("*.json")}
+        cmd = [sys.executable, self.root / "tools/refresh_guides.py", self.dist]
+        subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        bad = manifests / "ver3.json"
+        changed = json.loads(before[bad])
+        del changed["files"]["data/test.dat"]
+        before[bad] = json.dumps(changed).encode()
+        bad.write_bytes(before[bad])
+        first = manifests / "ver1.json"
+        before[first] = before[first].replace(b"Example", b"Other")
+        first.write_bytes(before[first])
+        result = subprocess.run(cmd, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_local_server(self):
         (self.dist / "cas").mkdir(parents=True)

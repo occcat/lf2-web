@@ -1,0 +1,192 @@
+"""Derive the move guide from the same local edition files that the engine mounts."""
+from collections import defaultdict, deque
+import re
+from pathlib import Path
+
+from move_names import character_name, skill_name
+
+
+KEY = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
+
+def decrypt_dat_bytes(raw: bytes, encoding: str = "cp950") -> str:
+    if any(k in raw[:512] for k in (b"<bmp_begin>", b"<stage>", b"<object>", b"layer:")):
+        return raw.decode(encoding, errors="replace")
+    if len(raw) <= 123:
+        return ""
+    out = bytearray(len(raw) - 123)
+    klen = len(KEY)
+    for i in range(123, len(raw)):
+        out[i - 123] = (raw[i] - KEY[i % klen]) & 0xFF
+    return bytes(out).decode(encoding, errors="replace")
+
+PRIORITY_BY_FAMILY = {
+    "kate":    {7: 0, 51: 1, 52: 2, 8: 3, 34: 4, 54: 5, 60: 6, 39: 7, 38: 8},
+    "ntsd":    {2: 0, 11: 1, 3: 2, 9: 3, 16: 4, 7: 5, 1: 6, 21: 7, 20: 8, 10: 9, 50: 10, 52: 11, 38: 12},
+    "vanilla": {11: 0, 10: 1, 9: 2, 8: 3, 7: 4, 6: 5, 5: 6, 4: 7, 2: 8, 1: 9, 51: 10, 52: 11, 50: 12},
+}
+
+COMMANDS = {
+    "Fa": "防+前+攻", "Fj": "防+前+跳", "Ua": "防+上+攻", "Uj": "防+上+跳",
+    "Da": "防+下+攻", "Dj": "防+下+跳", "ja": "防+跳+攻", "a": "攻", "j": "跳", "d": "防",
+}
+CONDITIONS = {
+    "stand": "", "walking": "", "running": "跑动中", "dash": "冲跳中",
+    "jump_attack": "跳跃攻击中", "jump": "空中", "rowing": "翻滚中", "crouch": "蹲下时",
+    "injured": "受击时", "fallin": "被击飞时", "lying": "倒地时", "fire": "着火时",
+    "ice": "冰封中", "catching": "抓住对手时", "picked_caught": "被抓住时",
+    "broken_defend": "破防时", "defend": "防御中", "run_attack": "跑攻中",
+    "super_punch": "重击中", "punch": "出拳时", "heavy_obj_walk": "搬运重物时",
+    "normal_weapon_atck": "武器攻击中", "light_weapon_thw": "投掷武器时",
+    "heavy_obj_run": "搬运重物跑动时", "heavy_weapon_thw": "投掷重物时", "be caught": "被抓住时",
+    "picking_light": "拾取轻物时", "shadow_catch": "影缚中", "shadow": "影子状态",
+    "ninetales": "九尾形态", "dragonair": "哈克龙形态", "articuno": "急冻鸟形态",
+    "stance2": "第二姿态", "b_punch": "柔拳中", "scap1": "手术刀攻击中",
+    "throw_lying_man": "投掷对手时", "mpdrain": "吸收查克拉时",
+}
+FRAME = re.compile(r"<frame>\s*(\d+)[ \t]*([^<\r\n]*?)(?=pic:|[\r\n<])(.*?)(?=<frame_end>|<frame>|\Z)", re.S)
+FIELD = re.compile(r"\b(next|mp|hit_\w+)\s*:\s*(-?\d+)")
+
+
+def parse_frames(text):
+    frames = {}
+    for number, label, body in FRAME.findall(text):
+        fid = int(number)
+        if fid >= 400:
+            continue
+        # Nested hit boxes have their own fields. Only the header controls player input.
+        header = re.split(r"\b(?:bdy|itr|opoint|bpoint|wpoint|cpoint)\s*:", body, 1)[0]
+        frames[fid] = {tag: int(n) for tag, n in FIELD.findall(header)}
+        frames[fid]["label"] = label.strip()
+    return frames
+
+
+def cost(mp):
+    if mp < 0:
+        return "持续耗气"
+    hp, energy = divmod(mp, 1000)
+    return " · ".join(s for s in (f"体力 {hp * 10}" if hp else "", f"气 {energy}" if energy else "") if s)
+
+
+def condition(label, fid):
+    for prefix, name in CONDITIONS.items():
+        if label.lower().startswith(prefix):
+            return name
+    return f"动作第 {fid} 帧"
+
+
+def transitions(frames):
+    """Follow automatic frames for free. Expand each source once to bound cyclic combos."""
+    edges = defaultdict(list)
+    targets = set()
+    for src, frame in sorted(frames.items()):
+        choices = defaultdict(list)
+        for tag, key in COMMANDS.items():
+            target = abs(frame.get("hit_" + tag, 0))
+            if target and target in frames:
+                choices[target, len(tag) == 1].append(key)
+                targets.add(target)
+        for (target, _), keys in choices.items():
+            edges[src].append((" / ".join(keys), target))
+
+    def automatic(start):
+        current, visited = start, set()
+        while current and current in frames and current not in visited:
+            visited.add(current)
+            yield current
+            current = abs(frames[current].get("next", 0))
+
+    chains = {target: list(automatic(target)) for target in targets}
+    reached = {fid for chain in chains.values() for fid in chain}
+    queue = deque()
+    expanded = set()
+    emitted = set()
+
+    def follow(src, context, path):
+        for command, target in edges.get(src, ()):
+            entry = context, (*path, command), target
+            if entry not in emitted:
+                emitted.add(entry)
+                queue.append(entry)
+
+    def drain():
+        while queue:
+            context, path, target = queue.popleft()
+            yield context, path, target
+            for src in chains[target]:
+                if src not in expanded:
+                    expanded.add(src)
+                    follow(src, context, path)
+
+    # Prefer a complete standing combo over a shorter route from an obscure state.
+    contexts = {src: condition(frames[src]["label"], src) for src in edges}
+    for src, context in contexts.items():
+        if not context:
+            follow(src, "", ())
+    yield from drain()
+    for src, context in contexts.items():
+        if context and src not in reached:
+            follow(src, context, ())
+    yield from drain()
+    # Closed loops may have no incoming shortcut.
+    for src, context in contexts.items():
+        if src in reached and src not in expanded:
+            follow(src, context, ())
+            yield from drain()
+
+
+def moves_for(family, cid, frames):
+    groups = {}
+    for context, path, target in transitions(frames):
+        frame = frames[target]
+        raw = frame["label"]
+        mp = frame.get("mp", 0)
+        if family != "ntsd" and cid == 6 and target == 300:
+            context = "体力低于 178 或已解锁隐藏角色"
+        key = (path, target)
+        if key in groups:
+            entry = groups[key]
+            if context and not context.startswith("动作第"):
+                if entry["condition"]:
+                    entry["condition"] += "、" + context
+                else:
+                    entry.setdefault("also", []).append(context)
+            continue
+        groups[key] = {
+            "input": " → ".join(path), "condition": context,
+            "skill": skill_name(family, cid, target, raw), "raw": raw, "frame": target,
+            "mp": mp, "cost": cost(mp),
+        }
+    moves = list(groups.values())
+    moves.sort(key=lambda m: (bool(m["condition"]), m["input"].count("→")))
+    if family != "ntsd" and cid in (8, 3 if family == "kate" else 7):
+        moves.append({"skill": "冰火合体", "condition": "双方体力均低于 177 或已解锁隐藏角色",
+                      "input": "同队的冰人与火人相向奔跑并相撞"})
+    return moves
+
+
+def build_characters(files, family, root: Path):
+    def read(path):
+        entry = files.get(path.lower().replace("\\", "/"))
+        if not entry:
+            return ""
+        source = (root / entry["url"]).resolve()
+        if not source.is_relative_to(root.resolve()):
+            raise ValueError("角色文件超出资源目录")
+        return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+
+    objects = read("data/data.txt").partition("<object_end>")[0]
+    priority = PRIORITY_BY_FAMILY[family]
+    chars = []
+    for number, path in re.findall(r"\bid:\s*(-?\d+)\s+type:\s*0\s+file:\s*([^\s#]+)", objects):
+        cid = int(number)
+        text = read(path)
+        if not text:
+            continue
+        match = re.search(r"\bname:[ \t]*([^\r\n]+)", text)
+        name = match[1].strip() if match else f"ID_{cid}"
+        chars.append({
+            "id": cid, "name": name, "nameZh": character_name(family, cid),
+            "featured": cid in priority, "secret": not 1 <= cid <= 29,
+            "moves": moves_for(family, cid, parse_frames(text)) if cid else [],
+        })
+    return sorted(chars, key=lambda c: (priority.get(c["id"], 100), c["id"] <= 0, c["id"]))

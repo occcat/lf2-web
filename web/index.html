@@ -101,7 +101,7 @@
   }
   .audio-popover {
     position: fixed; display: none; bottom: 60px; left: 14px; z-index: 8; padding: 16px;
-    width: min(318px, 100vw - 28px); max-height: calc(100dvh - 72px);
+    overflow-y: auto; width: min(318px, 100vw - 28px); max-height: calc(100dvh - 72px);
   }
   .audio-popover.open { display: grid; gap: 13px; }
   .audio-popover select, #btnTestSound, #btnDetectSinks {
@@ -110,7 +110,9 @@
   #btnTestSound { flex: 1; justify-content: center; }
   .audio-popover button:hover { background: #323338; }
   .audio-state, .audio-popover label, #audioDiagLine { font-size: 12px; color: var(--muted); }
-  #btnCleanBgm { padding: 6px 0; }
+  #btnCleanBgm, #btnOriginalMusic { padding: 6px 0; }
+  #musicStatus, #sinkStatus { line-height: 1.5; color: var(--muted); font-size: 12px; }
+  #sinkStatus:empty { display: none; }
   .audio-meter, #audioMeterFill { height: 4px; background: #3a3b42; flex: 1; border-radius: 3px; }
   #audioMeterFill { display: block; width: 0; background: var(--ok); }
   dialog { padding: 24px; width: min(460px, 92vw); max-height: 90dvh; }
@@ -218,7 +220,7 @@
   #comboHintText { line-height: 2; color: var(--sub); margin-bottom: 18px; }
   .sheet { overflow: auto; }
   #movesheetImg { display: block; cursor: zoom-in; width: 100%; }
-  #movesheetImg.zoomed { cursor: zoom-out; width: 220%; }
+  #movesheetImg.zoomed { cursor: zoom-out; width: auto; max-width: none; }
 
 .empty, .player { padding: 14px 18px; color: var(--muted); font-size: 12px; }
   details { border-bottom: 1px solid var(--border); }
@@ -242,7 +244,12 @@
   .move + .move { border-top: 1px solid #ffffff0d; }
   .move-name { display: flex; gap: 6px; align-items: baseline; font-weight: 500; font-size: 12.5px; overflow-wrap: anywhere; }
   .move-name small { margin-left: auto; flex: none; font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
-  .move-name .i-star { width: 11px; height: 11px; fill: currentColor; color: var(--accent); }
+  .move-section { display: flex; align-items: center; gap: 7px; padding: 13px 18px 1px; font-size: 11px; color: var(--muted); }
+  .move-section::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  .move-when { font-size: 11px; color: var(--accent); margin-bottom: 3px; }
+  .move-input { font-size: 11px; color: var(--sub); margin-top: 3px; line-height: 1.6; overflow-wrap: anywhere; }
+  .key-step { display: inline-flex; align-items: center; gap: 4px; }
+  .guide-note { font-size: 11px; color: var(--muted); line-height: 1.65; margin: 6px 18px 14px; }
   .command { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; color: var(--muted); font-size: 11px; }
   .command kbd { line-height: 17px; min-width: 19px; font-size: 11px; }
   #comboHintText .move { margin-inline: 0; }
@@ -400,6 +407,8 @@
       <div class="row audio-state"><i id="audioDot"></i><span id="audioStatusText">点击画面开启声音</span>
         <span class="audio-meter"><span id="audioMeterFill"></span></span>
       </div>
+      <div id="musicStatus"></div>
+      <button id="btnOriginalMusic" hidden aria-pressed="true">静音曲目使用原版配乐<i class="switch"></i></button>
       <button id="btnCleanBgm" class="active" aria-pressed="true" title="切换曲目时自动停止上一首">单轨播放背景音乐<i class="switch"></i></button>
       <label for="sinkSelect">输出设备</label>
       <select id="sinkSelect"><option value="">系统默认输出设备</option></select>
@@ -407,7 +416,8 @@
         <button id="btnDetectSinks" title="浏览器可能会请求麦克风权限以读取设备名称">识别设备名称</button>
         <button id="btnTestSound">试音</button>
       </div>
-      <div id="audioDiagLine"></div>
+      <div id="sinkStatus" role="status"></div>
+      <div id="audioDiagLine" role="status">试音有电平但听不到时，请检查标签页静音和输出设备。</div>
     </div>
   </div>
 </nav>
@@ -467,7 +477,7 @@
       <button class="icon-btn" id="closeDrawer" aria-label="关闭招式表"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <div id="drawerParsed">
-      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色或编号" aria-label="搜索角色或编号" /><kbd id="searchHint">Ctrl K</kbd></label>
+      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色、招式或编号" aria-label="搜索角色、招式或编号" /><kbd id="searchHint">Ctrl K</kbd></label>
       <div class="scopes">
         <button id="btnScopeAll" class="active">全部角色</button>
         <button id="btnScopeSelected">已选玩家</button>
@@ -480,7 +490,7 @@
       <div id="comboHintText"></div>
       <div id="kateMovesheetBlock">
         <h3>凯特招式表</h3>
-        <p>点击图片放大或还原。</p>
+        <p>点击放大后左右滚动查看原图，再点一次还原。</p>
         <div class="sheet"><img id="movesheetImg" src="movesheet.png" alt="凯特大改版招式表" /></div>
       </div>
     </div>
@@ -490,7 +500,7 @@
   <div class="row"><h2>凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <p>这里沿用 Keaton 制作的凯特 V0.91 标题与漫画界面，搭配 V1.00 的角色和三种模式。过去需要解压隐藏在 .mp3 文件里的内容才能切换模式，现在可直接从顶部选择。</p>
   <h3>原版模式</h3><p>从狮子山森林开始闯关，体验经典阵容。</p>
-  <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色 Katian 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
+  <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色凯特邪鬼 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
   <h3>隐藏模式 II · 2xPlus</h3><p>包含独立漫画标题、闯关小游戏和音乐盒。</p>
 </dialog>
 
@@ -600,6 +610,14 @@
   window.__lf2BgmAudio = bgmAudio;
   bgmAudio.preload = 'auto';
   let currentBgmMap = {};
+  const musicStatus = document.getElementById('musicStatus');
+  const originalMusic = document.getElementById('btnOriginalMusic');
+  let preferOriginal = true;
+  try { preferOriginal = localStorage.getItem('lf2_original_music') !== 'off'; } catch (_) {}
+  let silentBgm = {};
+  let requestedTrack = '';
+  let musicError = '';
+  let kateMusicActive = false;
   let desiredBgmUrl = null;
   let desiredBgmLoop = true;
   let engineBgmVol = 85;
@@ -614,36 +632,61 @@
   function syncBgmElementVolume() {
     const eff = Math.max(0, Math.min(1, (engineBgmVol / 100) * (masterVolPct / 100)));
     bgmAudio.volume = eff;
-    bgmAudio.muted = (masterVolPct <= 0 || eff <= 0);
+    // Some Kate stages use their own WAV channel. Never layer the substitute over it.
+    bgmAudio.muted = eff <= 0 || (kateMusicActive && usingOriginal());
   }
+
+  function usingOriginal() {
+    return preferOriginal && !!silentBgm[requestedTrack];
+  }
+
+  async function playMusic() {
+    if (!desiredBgmUrl || bgmPausedByTab || bgmExplicitlyPaused) return;
+    const url = desiredBgmUrl;
+    try {
+      await bgmAudio.play();
+      if (url === desiredBgmUrl) musicError = '';
+    } catch (error) {
+      if (url !== desiredBgmUrl || error.name === 'AbortError') return;
+      musicError = error.name === 'NotAllowedError' ? '点击画面允许播放音乐' : '配乐加载失败，请检查本地文件';
+    }
+    updateAudioBadge();
+  }
+
+  function selectMusic() {
+    originalMusic.classList.toggle('active', preferOriginal);
+    originalMusic.setAttribute('aria-pressed', String(preferOriginal));
+    originalMusic.hidden = !Object.values(silentBgm).some(Boolean);
+    if (!requestedTrack) return;
+    const src = usingOriginal() ? silentBgm[requestedTrack] : requestedTrack;
+    desiredBgmUrl = canonicalBgmHref(src);
+    musicError = '';
+    bgmAudio.loop = desiredBgmLoop;
+    syncBgmElementVolume();
+    if (bgmAudio.src !== desiredBgmUrl) bgmAudio.src = desiredBgmUrl;
+    playMusic();
+  }
+
+  originalMusic.addEventListener('click', () => {
+    preferOriginal = !preferOriginal;
+    try { localStorage.setItem('lf2_original_music', preferOriginal ? 'on' : 'off'); } catch (_) {}
+    selectMusic();
+    updateAudioBadge();
+  });
 
   window.__lf2BgmPlay = (wmaPath, vol, loop) => {
     const key = String(wmaPath || '').toLowerCase();
-    const mp3Url = currentBgmMap[key] || key.replace(/\.wma$/i, '.mp3');
-    if (!mp3Url) return;
-    const canonical = canonicalBgmHref(mp3Url);
-    const sameSrc = (bgmAudio.src === canonical);
-    desiredBgmUrl = canonical;
+    requestedTrack = currentBgmMap[key] || key.replace(/\.wma$/i, '.mp3');
     desiredBgmLoop = !!loop;
     bgmExplicitlyPaused = false;
     if (typeof vol === 'number') engineBgmVol = vol;
-    bgmAudio.loop = desiredBgmLoop;
-    syncBgmElementVolume();
-    if (!sameSrc) {
-      bgmAudio.src = canonical;
-      try { bgmAudio.currentTime = 0; } catch (_) {}
-    } else if (bgmAudio.paused && !bgmPausedByTab) {
-      try { bgmAudio.currentTime = 0; } catch (_) {}
-    }
-    if (!bgmPausedByTab) {
-      bgmAudio.play().then(updateAudioBadge).catch(() => {
-        updateAudioBadge();
-      });
-    }
+    selectMusic();
   };
 
   window.__lf2BgmStop = () => {
+    requestedTrack = '';
     desiredBgmUrl = null;
+    musicError = '';
     bgmExplicitlyPaused = false;
     bgmAudio.pause();
     try { bgmAudio.currentTime = 0; } catch (_) {}
@@ -654,7 +697,7 @@
     if (bgmExplicitlyPaused || bgmPausedByTab) {
       bgmAudio.pause();
     } else if (desiredBgmUrl) {
-      bgmAudio.play().catch(() => {});
+      playMusic();
     }
   };
 
@@ -663,7 +706,7 @@
     if (bgmPausedByTab) {
       bgmAudio.pause();
     } else if (desiredBgmUrl && !bgmExplicitlyPaused) {
-      bgmAudio.play().catch(() => {});
+      playMusic();
     }
   });
 
@@ -675,8 +718,10 @@
   const audioMeterFill = document.getElementById('audioMeterFill');
   const audioSinkPopover = document.getElementById('audioSinkPopover');
   const audioDiagLine = document.getElementById('audioDiagLine');
+  const testHint = audioDiagLine.textContent;
   const sinkSelect = document.getElementById('sinkSelect');
   let fallbackSynthCtx = null;
+  const sinkStatus = document.getElementById('sinkStatus');
   let activeSinkId = '';
   let testBannerUntil = 0;
   try { activeSinkId = localStorage.getItem('lf2_audio_sink_id') || ''; } catch (_) {}
@@ -690,17 +735,28 @@
   }
 
   async function applyAudioSinkToTargets(sinkId) {
-    activeSinkId = sinkId || '';
-    try { localStorage.setItem('lf2_audio_sink_id', activeSinkId); } catch (_) {}
-    const ctxs = getSdlAudioContexts();
-    for (const c of ctxs) {
-      if (c && typeof c.setSinkId === 'function') {
-        try { await c.setSinkId(activeSinkId); } catch (_) {}
+    const targets = [...getSdlAudioContexts().filter(c => c.state !== 'closed'), bgmAudio]
+      .filter(target => typeof target.setSinkId === 'function');
+    async function set(id) {
+      const result = await Promise.allSettled(targets.map(target => target.setSinkId(id)));
+      if (result.some(r => r.status === 'rejected')) throw new Error('输出设备不可用');
+    }
+    try {
+      if (sinkId && !targets.length) throw new Error();
+      await set(sinkId);
+      activeSinkId = sinkId;
+      sinkStatus.textContent = '';
+    } catch (_) {
+      activeSinkId = '';
+      try {
+        await set('');
+        sinkStatus.textContent = '所选设备不可用，已切回系统默认输出。';
+      } catch (_) {
+        sinkStatus.textContent = '切换输出失败，请检查系统声音设置。';
       }
     }
-    if (typeof bgmAudio.setSinkId === 'function') {
-      try { await bgmAudio.setSinkId(activeSinkId); } catch (_) {}
-    }
+    sinkSelect.value = activeSinkId;
+    try { localStorage.setItem('lf2_audio_sink_id', activeSinkId); } catch (_) {}
   }
 
   async function refreshAudioOutputDevices(requestLabels = false) {
@@ -717,54 +773,49 @@
       outputs = devs.filter(d => d.kind === 'audiooutput');
     } catch (_) {}
 
-    const prev = activeSinkId;
-    const opts = ['<option value="">系统默认输出声卡</option>'];
+    sinkSelect.replaceChildren(new Option('系统默认输出设备', ''));
     outputs.forEach((d, idx) => {
       if (!d.deviceId || d.deviceId === 'default') return;
-      const label = d.label || ('音频输出设备 #' + (idx + 1) + ' (点下方识别名称)');
-      const sel = (d.deviceId === prev) ? ' selected' : '';
-      opts.push('<option value="' + d.deviceId.replace(/"/g, '&quot;') + '"' + sel + '>' + label + '</option>');
+      sinkSelect.add(new Option(d.label || ('音频输出设备 ' + (idx + 1)), d.deviceId));
     });
-    sinkSelect.innerHTML = opts.join('');
-    if (prev) sinkSelect.value = prev;
+    if (activeSinkId) sinkSelect.value = activeSinkId;
     return outputs;
   }
 
+  function musicState() {
+    if (masterVolPct === 0) return '已静音';
+    if (kateMusicActive) return '凯特关卡配乐';
+    if (!requestedTrack) return '当前场景未请求配乐';
+    if (musicError) return musicError;
+    if (bgmExplicitlyPaused || bgmPausedByTab) return '暂停中';
+    if (Object.hasOwn(silentBgm, requestedTrack) && !usingOriginal()) return '当前曲目文件全程静音';
+    if (bgmAudio.muted) return '配乐音量为零';
+    if (bgmAudio.paused || bgmAudio.readyState < 2) return '等待播放';
+    return usingOriginal() ? '原曲静音，正在使用原版配乐' : '播放中';
+  }
+
   function updateAudioBadge() {
-    const ctxs = getSdlAudioContexts();
-    const running = ctxs.some(c => c && c.state === 'running');
-    audioDot.classList.toggle('live', running);
-    const rms = sampleWebAudioRms();
-    if (audioMeterFill) {
-      const pct = Math.min(100, Math.round(Math.sqrt(rms) * 240));
-      audioMeterFill.style.width = (running ? Math.max(pct, (!bgmAudio.paused && masterVolPct > 0 ? 18 : 0)) : 0) + '%';
-    }
-    if (Date.now() < testBannerUntil) return;
+    const running = getSdlAudioContexts().some(c => c.state === 'running');
+    const rms = running && masterVolPct ? sampleWebAudioRms() : 0;
+    audioDot.classList.toggle('live', rms > 0);
+    audioMeterFill.style.width = Math.min(100, Math.round(Math.sqrt(rms) * 240)) + '%';
+    musicStatus.textContent = '背景音乐 · ' + musicState();
     if (masterVolPct === 0) {
-      audioStatusText.textContent = '已静音';
-    } else if (running) {
-      audioStatusText.textContent = '音效+BGM 已激活';
-    } else {
-      audioStatusText.textContent = '点击画面开启声音';
+      audioStatusText.textContent = '音效已静音';
+    } else if (Date.now() >= testBannerUntil) {
+      audioStatusText.textContent = !running ? '点击画面开启音效' : rms ? '检测到音效信号' : '音效通道就绪';
     }
   }
 
   async function unlockAudio() {
-    const ctxs = getSdlAudioContexts();
-    for (const c of ctxs) {
-      if (c && c.state !== 'running') {
-        try { await c.resume(); } catch (_) {}
-      }
-      if (activeSinkId && c && typeof c.setSinkId === 'function' && c.sinkId !== activeSinkId) {
-        try { await c.setSinkId(activeSinkId); } catch (_) {}
-      }
+    // Start both paths inside the gesture, before waiting for device selection.
+    const ctxs = getSdlAudioContexts().filter(c => c.state !== 'closed');
+    const resumes = ctxs.filter(c => c.state !== 'running').map(c => c.resume());
+    if (bgmAudio.paused) playMusic();
+    if (activeSinkId && [...ctxs, bgmAudio].some(c => c.setSinkId && c.sinkId !== activeSinkId)) {
+      await applyAudioSinkToTargets(activeSinkId);
     }
-    if (activeSinkId && typeof bgmAudio.setSinkId === 'function' && bgmAudio.sinkId !== activeSinkId) {
-      try { await bgmAudio.setSinkId(activeSinkId); } catch (_) {}
-    }
-    if (desiredBgmUrl && !bgmExplicitlyPaused && bgmAudio.paused) {
-      try { await bgmAudio.play(); } catch (_) {}
-    }
+    await Promise.allSettled(resumes);
     updateAudioBadge();
   }
 
@@ -786,7 +837,7 @@
     const now = ctx.currentTime;
     const notes = [523.25, 659.25, 783.99, 1046.5];
     const masterGain = ctx.createGain();
-    const volScale = Math.max(0.25, masterVolPct / 100) * 0.28;
+    const volScale = (masterVolPct / 100) * 0.28;
     masterGain.gain.setValueAtTime(volScale, now);
     masterGain.connect(ctx.destination);
 
@@ -874,6 +925,9 @@
   sinkSelect.addEventListener('change', () => { sinkSelect.blur(); if (canvas) canvas.focus(); });
   volSlider.addEventListener('input', (e) => {
     masterVolPct = parseInt(e.target.value, 10) || 0;
+    clearInterval(meterTimer);
+    testBannerUntil = 0;
+    audioDiagLine.textContent = masterVolPct ? testHint : '当前已静音，取消静音后再试音。';
     volLabel.textContent = masterVolPct + '%';
     mute.innerHTML = icon(masterVolPct ? 'speaker' : 'mute');
     mute.title = masterVolPct ? '静音' : '取消静音';
@@ -885,44 +939,31 @@
     unlockAudio();
   });
 
+  let meterTimer;
   async function runFullSoundTest(openPopoverOnMultiSink = false) {
-    if (masterVolPct === 0) {
-      volSlider.value = restoreVol;
-      volSlider.dispatchEvent(new Event('input'));
-    }
+    clearInterval(meterTimer);
+    if (!masterVolPct) return;
     await unlockAudio();
+    if (!masterVolPct) return;
     const chimeOk = await playWebAudioTestChime();
-    let loadedCount = 0;
-    if (engineStarted && Module._lf2_web_test_sound) {
-      loadedCount = Module._lf2_web_test_sound() || 0;
-    }
-    if (desiredBgmUrl && bgmAudio.paused && !bgmExplicitlyPaused) {
-      try { await bgmAudio.play(); } catch (_) {}
-    }
-
-    testBannerUntil = Date.now() + 3600;
-    audioStatusText.textContent = chimeOk ? '试音已播放' : '请检查音频权限';
-
+    clearInterval(meterTimer);
+    if (!masterVolPct) return;
+    if (engineStarted && Module._lf2_web_test_sound) Module._lf2_web_test_sound();
+    testBannerUntil = Date.now() + 900;
+    audioStatusText.textContent = chimeOk ? '正在试音' : '音效通道未启动';
+    let peak = 0;
     let ticks = 0;
-    const meterTimer = setInterval(() => {
-      ticks++;
-      const rms = sampleWebAudioRms();
-      if (audioMeterFill) {
-        const pct = Math.min(100, Math.max(22, Math.round(Math.sqrt(rms) * 260)));
-        audioMeterFill.style.width = pct + '%';
-      }
-      if (audioDiagLine) {
-        audioDiagLine.textContent = '状态: WebAudio ' + (chimeOk ? '运行中' : '未就绪') +
-          ' ｜ 实时峰值电平: ' + Math.round(Math.min(100, Math.sqrt(rms) * 260)) + '%' +
-          ' ｜ 引擎音效库: ' + loadedCount + ' 个';
-      }
-      if (ticks >= 10) clearInterval(meterTimer);
-    }, 55);
-
+    meterTimer = setInterval(() => {
+      peak = Math.max(peak, sampleWebAudioRms());
+      updateAudioBadge();
+      if (++ticks < 14) return;
+      clearInterval(meterTimer);
+      audioDiagLine.textContent = peak > 0
+        ? '检测到试音信号。若仍无声，请检查标签页静音和系统输出，或用普通浏览器窗口打开游戏。'
+        : '未检测到试音信号，请点击游戏画面再试。';
+    }, 40);
     const outs = await refreshAudioOutputDevices(false);
-    if (openPopoverOnMultiSink && outs.length > 1) {
-      audioSinkPopover.classList.add('open');
-    }
+    if (openPopoverOnMultiSink && outs.length > 1) audioSinkPopover.classList.add('open');
   }
 
   document.getElementById('btnTestSound').addEventListener('click', async () => {
@@ -937,11 +978,7 @@
     if (opening) {
       await unlockAudio();
       await refreshAudioOutputDevices(false);
-      const st = window.__lf2KateWeb ? window.__lf2KateWeb.getState() : null;
-      const rms = sampleWebAudioRms();
-      audioDiagLine.textContent = '状态: WebAudio ' + (getSdlAudioContexts().some(c => c.state === 'running') ? '运行中' : '待唤醒') +
-        ' ｜ 实时电平: ' + Math.round(Math.min(100, Math.sqrt(rms) * 240)) + '%' +
-        ' ｜ 引擎音效: ' + (st ? st.loadedSounds : 0) + ' 个';
+      updateAudioBadge();
     }
   });
 
@@ -1094,20 +1131,20 @@ function icon(name) {
   const editionActions = {
     kate: [
       ['qaStage1', 'flag', '森林第一关'],
-      ['qaKateVs', 'swords', '凯特 vs Boss'],
+      ['qaKateVs', 'swords', '凯特对战首领'],
       ['qaArticuno', 'snow', '急冻鸟与冰人'],
       ['qaStage57', 'crown', '隐藏关 5-7']
     ],
     ntsd: [
       ['qaNtsdStage1', 'flag', '疾风传第一关'],
-      ['qaNtsdValley', 'swords', '鸣人 vs 佐助'],
-      ['qaNtsdAkatsuki', 'swords', '鼬 vs 佩恩'],
-      ['qaNtsdAwaken', 'crown', '四尾鸣人 vs 咒印佐助']
+      ['qaNtsdValley', 'swords', '鸣人对战佐助'],
+      ['qaNtsdAkatsuki', 'swords', '鼬对战佩恩'],
+      ['qaNtsdAwaken', 'crown', '四尾鸣人对战咒印佐助']
     ],
     vanilla: [
       ['qaVanStage1', 'flag', '原版闯关第一关'],
-      ['qaVanFirzen', 'swords', 'Davis vs Firzen'],
-      ['qaVanJulian', 'crown', 'LouisEX vs Julian']
+      ['qaVanFirzen', 'swords', '戴维斯对战冰火人'],
+      ['qaVanJulian', 'crown', '破甲路易斯对战邪鬼']
     ]
   };
 
@@ -1117,15 +1154,19 @@ function icon(name) {
     ntsd: ['NTSD 2.4', '快速开始提供终结之谷、雨隐村与疾风传第一关。多数忍者可以用防御、跳跃和攻击的组合提炼查克拉。'],
     vanilla: ['Little Fighter 2 · v2.0a', '从狮子山森林开始挑战五个大关，或在游戏内进入生存模式。使用「解锁隐藏角色」可以选择额外的兵种与首领。']
   };
-  const combos = {
-    kate: [['凯特 · 无敌落雷链', '防+上+跳 → 连按跳'], ['巫师 · 急冻鸟', '防+前+跳 → 防 → 跳'], ['冰人 · 零度冰柱', '防+跳+攻 → 跳 → 防']],
-    ntsd: [['提炼查克拉', '防+跳+攻'], ['鸣人 · 螺旋丸', '防+前+跳'], ['鸣人 · 螺旋手里剑', '防+上+跳'], ['佐助 · 千鸟', '防+上+跳'], ['鼬 · 天照', '防+下+跳'], ['佩恩 · 神罗天征', '防+下+攻']],
-    vanilla: [['Davis · 昇龙霸', '防+上+攻'], ['Davis · 百烈拳', '防+下+攻'], ['Freeze · 冷冻波', '防+前+攻'], ['Freeze · 冰霜龙卷', '防+上+跳'], ['Louis · 残血爆甲', '防+跳+攻']]
+  // Choose examples by destination so the guide and the search results stay in sync.
+  const examples = {
+    kate: [[7, 269], [34, 305], [8, 307], [8, 330]],
+    ntsd: [[2, 240], [2, 325], [2, 300], [11, 300], [9, 293], [50, 320]],
+    vanilla: [[11, 300], [11, 270], [8, 235], [8, 260], [6, 300]]
   };
 
   function renderCombos(family) {
-    document.getElementById('comboHintText').innerHTML = combos[family]
-      .map(([skill, input]) => moveRow({skill, input})).join('');
+    document.getElementById('comboHintText').innerHTML = examples[family].map(([id, frame]) => {
+      const c = activeManifest?.characters.find(c => c.id === id);
+      const move = c?.moves.find(m => m.frame === frame);
+      return move ? moveRow({...move, skill: `${c.nameZh || c.name} · ${move.skill}`}) : '';
+    }).join('');
   }
 
   function renderEditionChrome(editionKey) {
@@ -1143,7 +1184,6 @@ function icon(name) {
     document.getElementById('kateMovesheetBlock').hidden = family !== 'kate';
     document.getElementById('editionGuideContainer').innerHTML =
       `<h3>${guides[family][0]}</h3><p>${guides[family][1]}</p>`;
-    renderCombos(family);
     document.getElementById('quickActionGroup').innerHTML = editionActions[family]
       .map(([id, glyph, label]) => `<button id="${id}">${icon(glyph)}${label}</button>`).join('');
     if (family === 'kate') {
@@ -1284,7 +1324,11 @@ function icon(name) {
       const manRes = await fetchWithRetry('manifests/' + editionKey + '.json?v=' + BUILD_VER);
       const manifest = await manRes.json();
       activeManifest = manifest;
+      renderCombos(manifest.family);
       currentBgmMap = manifest.bgm || {};
+      silentBgm = manifest.silentBgm || {};
+      kateMusicActive = false;
+      selectMusic();
       document.getElementById('charSearch').value = '';
       renderCharacterMoves(manifest.characters || [], '');
 
@@ -1367,17 +1411,6 @@ function icon(name) {
   let lastHumanSig = '';
   let manualAllForSig = null;
 
-  function formatCharDisplayName(family, cId, rawName) {
-    let dispName = rawName || ('#' + cId);
-    if (family === 'kate' && cId === 99) dispName = 'Pkmnt · 宝可梦神兽 (5-7 急冻鸟/快龙)';
-    if (family === 'ntsd' && cId === 52) dispName = 'Naruto (4-Tails 四尾暴走)';
-    if (family === 'ntsd' && cId === 38) dispName = 'Sasuke (CS2 咒印二状态)';
-    if (family === 'ntsd' && cId === 51) dispName = 'Sasori (True Form 百机操演)';
-    if (family === 'ntsd' && cId === 56) dispName = 'Hidan (Jashin 邪神仪式)';
-    if (family === 'ntsd' && cId === 57) dispName = 'Kakuzu (4-Hearts 地怨虞解放)';
-    return dispName;
-  }
-
   function getPlayerKeySummary(slotIdx) {
     const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
     if (preset === 0) {
@@ -1424,19 +1457,36 @@ function updateDrawerScopeButtons() {
   function commandKeys(input) {
     const [up, left, down, right, attack, jump, guard] = currentKeys();
     const map = { 上: up, 左: left, 下: down, 前: right, 攻: attack, 跳: jump, 防: guard };
-    return escapeText(input.replace(/\s*\(D[^)]*\)$/, ''))
-      .replace(/[上下前左攻跳防]/g, key => `<kbd>${map[key]}</kbd>`);
+    if (!/^[上下前左攻跳防+ /→]+$/.test(input)) return '';
+    return input.split(' → ').map(step => {
+      const keys = step.replace(/[上下前左攻跳防]/g, key => `<kbd>${map[key]}</kbd>`);
+      return `<span class="key-step">${keys}</span>`;
+    }).join(' → ');
   }
 
   function moveRow(move) {
-    const signature = move.skill.startsWith('★');
-    const name = move.skill.replace(/[!~]{2,}/g, ' ').replace(/^★/, '').replaceAll('_', ' ').trim() || move.skill;
-    const title = [move.skill, move.input, move.frame != null ? '帧 ' + move.frame : ''].filter(Boolean).join(' · ');
-    const cost = move.cost ? `<small>${escapeText(move.cost)}</small>` : '';
+    const title = [move.raw, move.frame != null ? '第 ' + move.frame + ' 帧' : '',
+      move.also?.length ? '也可在' + move.also.join('、') + '使用' : ''].filter(Boolean).join(' · ');
+    const cost = move.cost ? `<small title="本段消耗">${escapeText(move.cost)}</small>` : '';
+    const when = move.condition ? `<div class="move-when">${escapeText(move.condition)}</div>` : '';
+    const keys = commandKeys(move.input);
     return `<div class="move" title="${escapeText(title)}">
-      <div class="move-name">${signature ? icon('star') : ''}${escapeText(name)}${cost}</div>
-      <div class="command">${commandKeys(move.input)}</div>
+      ${when}<div class="move-name">${escapeText(move.skill)}${cost}</div>
+      <div class="move-input">${escapeText(move.input)}</div>
+      ${keys ? `<div class="command">${keys}</div>` : ''}
     </div>`;
+  }
+
+  function moveGroups(moves) {
+    if (!moves.length) return '<p class="empty">未找到独立出招指令，可使用普通攻击。</p>';
+    const groups = { 起手招式: [], 派生连招: [], 特定状态: [] };
+    for (const move of moves) {
+      const label = move.condition ? '特定状态' : move.input.includes('→') ? '派生连招' : '起手招式';
+      groups[label].push(move);
+    }
+    return Object.entries(groups).filter(([, items]) => items.length)
+      .map(([label, items]) => `<div class="move-section">${label} · ${items.length}</div>${items.map(moveRow).join('')}`)
+      .join('') + '<p class="guide-note">按角色朝右显示，朝左时反向。箭头表示接招，斜线表示任选其一。消耗只计当前一段。部分名称按动作意译。</p>';
   }
 
   // Resolve optional portraits against this edition's own files, never a remote gallery.
@@ -1445,26 +1495,34 @@ function updateDrawerScopeButtons() {
     const files = activeManifest.files;
     const entry = files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
     if (!entry || !/^cas\/[a-f0-9]+\.bmp$/.test(entry.url)) {
-      return `<span class="avatar">${escapeText(name[0] || '?').toUpperCase()}</span>`;
+      return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }
     return `<img class="avatar" alt="" loading="lazy" src="${entry.url}" />`;
   }
 
   function characterRow(character, open, player) {
-    const family = EDITION_FAMILY[activeEdition];
-    const name = formatCharDisplayName(family, character.id, character.name);
+    const name = character.nameZh || character.name;
     const players = player ? [player] : latestHumanPlayers.filter(p => !p.isRandom && p.charId === character.id);
     const badges = players.map(p => `<b>${escapeText(p.label)}</b>`).join('');
     const lock = character.secret ? `<span class="locked" title="隐藏角色">${icon('lock')}</span>` : '';
     const team = player?.team ? '队伍 ' + player.team : '独立阵营';
     const info = player ? `<p class="player">${team} · ${player.ready ? '已锁定' : '选人中'}<br>${getPlayerKeySummary(player.slot)}</p>` : '';
-    const rows = character.moves?.length ? character.moves.map(moveRow).join('') : '<p class="empty">该角色使用普通连段或召唤支援。</p>';
-    return `<details ${open ? 'open' : ''}>
-      <summary>${portrait(character)}<span class="name">${escapeText(name)}</span>
-        <small>#${character.id}</small>${badges}${lock}${icon('right')}</summary>
-      ${info}${rows}
+    return `<details ${open ? 'open' : ''} data-id="${character.id}">
+      <summary aria-label="${escapeText(name)}" title="${escapeText(character.name)}">${portrait(character)}<span class="name">${escapeText(name)}</span>
+        <small>#${character.id} · ${character.moves.length} 条</small>${badges}${lock}${icon('right')}</summary>
+      ${info}<div class="move-list">${open ? moveGroups(character.moves) : ''}</div>
     </details>`;
   }
+
+  // Only render long move lists for characters the player actually opens.
+  document.getElementById('charList').addEventListener('toggle', event => {
+    const details = event.target;
+    if (!details.open) return;
+    const list = details.querySelector('.move-list');
+    if (!list || list.hasChildNodes()) return;
+    const character = activeManifest.characters.find(c => c.id === Number(details.dataset.id));
+    if (character) list.innerHTML = moveGroups(character.moves);
+  }, true);
 
   function renderSelectedPlayerMoves(chars) {
     if (!latestHumanPlayers.length) {
@@ -1488,30 +1546,25 @@ function updateDrawerScopeButtons() {
       listEl.innerHTML = renderSelectedPlayerMoves(chars);
       return;
     }
+    const aliases = {
+      kate: {7: '皮卡丘', 8: '冰神', 3: '烈火', 38: '朱利安', 60: '神箭', 99: 'pkmnt 宝可梦 快龙 dragonite'},
+      vanilla: {52: '朱利安', 11: '戴维斯 大卫'},
+      ntsd: {1: '小樱', 7: '小李', 8: '千代', 12: '赤丸', 24: '死司凭血', 32: '暗部', 51: '百机蝎 赤秘技', 52: '九尾暴走'}
+    };
     const family = EDITION_FAMILY[activeEdition];
-    const visibleChars = chars.filter(visibleCharacter);
-    const filtered = visibleChars.filter(c => {
-      let alias = '';
-      if (family === 'kate') {
-        const kateCnMap = { 7: '凯特 皮卡丘', 51: '觉醒凯特', 52: '凯特邪鬼 合体', 8: '冰人 冰神', 3: '火人 烈火', 34: '巫师 急冻鸟', 38: '邪鬼 朱利安', 55: '冰火人 合体', 56: '蝙蝠', 54: '陨石狂人', 60: '黑客 神箭', 99: 'pkmnt 宝可梦神兽 急冻鸟 快龙 articuno dragonite' };
-        alias = kateCnMap[c.id] || '';
-      } else if (family === 'ntsd') {
-        const cnMap = {
-          1: '小樱 春野樱', 2: '鸣人 漩涡鸣人', 3: '卡卡西 旗木卡卡西', 4: '佐井 超兽伪画', 5: '志乃 油女志乃',
-          6: '蝎 绯流琥', 7: '洛克李 小李 八门遁甲', 8: '千代 千代婆婆', 9: '宇智波鼬 鼬 天照', 10: '迪达拉 起爆粘土',
-          11: '佐助 宇智波佐助', 12: '犬冢牙 牙 赤丸', 13: '大和 木遁', 14: '勘九郎 傀儡', 15: '手鞠 风遁',
-          16: '我爱罗 砂瀑', 17: '鬼鲛 干柿鬼鲛', 18: '宁次 日向宁次', 19: '天天 忍具', 20: '大蛇丸 万蛇',
-          21: '自来也 仙人', 22: '鹿丸 奈良鹿丸 影子模仿术', 23: '药师兜 兜', 24: '飞段 死司凭血', 25: '角都 地怨虞',
-          30: '音忍 杂兵', 31: '突击音忍', 32: '追杀忍 暗部', 34: '鬼童丸 蜘蛛', 35: '左近 右近 罗生门',
-          36: '多由也 魔笛', 37: '次郎坊 土遁', 38: '咒印佐助 状态二 麒麟', 50: '佩恩 天道 神罗天征',
-          51: '百机蝎 赤秘技', 52: '四尾鸣人 九尾暴走', 56: '飞段 邪神觉醒', 57: '角都 四心脏解放', 58: '迪达拉 黏土飞龙 C2'
-        };
-        alias = cnMap[c.id] || '';
+    const matches = [];
+    for (const c of chars.filter(visibleCharacter)) {
+      const name = [c.nameZh, c.name, aliases[family][c.id]].join(' ').toLowerCase();
+      if (!q || name.includes(q) || String(c.id) === q.replace(/^#/, '')) {
+        matches.push(c);
+        continue;
       }
-      return !q || c.name.toLowerCase().includes(q) || alias.toLowerCase().includes(q) || String(c.id) === q;
-    });
-    listEl.innerHTML = filtered.map((c, index) => characterRow(c, index === 0)).join('')
-      || '<p class="empty">没有匹配的角色，请换个名字或编号。</p>';
+      const moves = c.moves.filter(m => [m.skill, m.raw, m.condition, m.input, ...(m.also || [])]
+        .join(' ').toLowerCase().includes(q));
+      if (moves.length) matches.push({...c, moves});
+    }
+    listEl.innerHTML = matches.map((c, index) => characterRow(c, !!q || index === 0)).join('')
+      || '<p class="empty">没有匹配的角色或招式，请换个关键词。</p>';
   }
 
   // Primary game family switcher
@@ -1714,6 +1767,7 @@ function updateDrawerScopeButtons() {
         bgmTime: Number((bgmAudio.currentTime || 0).toFixed(2)),
         bgmVolume: Number(bgmAudio.volume.toFixed(2)),
         desiredBgmUrl,
+        musicState: musicState(),
         masterVolPct,
         activeSinkId
       };
@@ -1744,6 +1798,10 @@ function updateDrawerScopeButtons() {
     const st = window.__lf2KateWeb.getState();
     if (!st || !window.__lf2KateWeb.isReady()) return;
 
+    if (kateMusicActive !== !!st.kateBgm) {
+      kateMusicActive = !!st.kateBgm;
+      syncBgmElementVolume();
+    }
     const hpList = Array.isArray(st.humanPlayers) ? st.humanPlayers.slice(0, 4) : [];
     const nextSig = hpList.map(p => [p.slot, p.charId, p.isRandom ? 1 : 0, p.ready ? 1 : 0, p.team].join(':')).join('|');
     if (nextSig !== lastHumanSig) {
@@ -1775,7 +1833,7 @@ function updateDrawerScopeButtons() {
     }
   }, 300);
 
-  const BUILD_VER = '20261223k';
+  const BUILD_VER = '20261223m';
   window.Module = {
     canvas,
     noInitialRun: true,

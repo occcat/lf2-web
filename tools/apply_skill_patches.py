@@ -3,6 +3,14 @@ from apply_phase6_patches import patch_once
 
 
 patch_once(
+    "src/gameplay/entity.cpp", "init_rudolf_copy_target",
+    "    obj->uid = -1;                     // 0x324",
+    """    obj->uid = -1;                     // 0x324
+    // init_rudolf_copy_target: file 0 is valid, so no captured character uses -1.
+    obj->transformed_to_id = -1;""",
+)
+
+patch_once(
     "src/app/app.cpp", "repair_missing_skill_links",
     "            m_loaded_files[count] = f;",
     """            // repair_missing_skill_links: only repair the known incomplete definitions.

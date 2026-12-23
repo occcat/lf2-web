@@ -15,6 +15,93 @@ ROOT = Path(__file__).resolve().parents[1]
 EDITIONS = ("vanilla", "ntsd", "ver1", "ver2", "ver3")
 
 
+def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> bytes:
+    """Build a minimal valid Win32 PE32 binary embedding named RT_BITMAP (type 2) DIB resources."""
+    rsrc_rva = 0x2000
+    rsrc_file_off = 0x200
+
+    # Build .rsrc section layout:
+    # - Level 1 directory (type=2 RT_BITMAP): 16 + 8 = 24 bytes
+    # - Level 2 directory (N named bitmap entries): 16 + 8*N bytes
+    # - Level 3 directories (1 lang entry each, 0x0409): N * (16 + 8) bytes
+    # - Data entries (IMAGE_RESOURCE_DATA_ENTRY, 16 bytes each): N * 16 bytes
+    # - UTF-16LE name strings (2-byte len + UTF-16LE, 4-byte aligned)
+    # - Raw DIB payloads (4-byte aligned)
+    n = len(named_dibs)
+    lvl1_off = 0
+    lvl2_off = lvl1_off + 24
+    lvl3_base = lvl2_off + 16 + 8 * n
+    data_entry_base = lvl3_base + 24 * n
+    str_cursor = data_entry_base + 16 * n
+
+    name_offsets = []
+    name_blobs = bytearray()
+    for name, _ in named_dibs:
+        name_offsets.append(str_cursor + len(name_blobs))
+        encoded = name.encode("utf-16-le")
+        name_blobs += struct.pack("<H", len(name)) + encoded
+        while len(name_blobs) & 3:
+            name_blobs += b"\x00"
+
+    dib_cursor = str_cursor + len(name_blobs)
+    dib_offsets = []
+    dib_blobs = bytearray()
+    for _, dib in named_dibs:
+        dib_offsets.append(dib_cursor + len(dib_blobs))
+        dib_blobs += dib
+        while len(dib_blobs) & 3:
+            dib_blobs += b"\x00"
+
+    rsrc = bytearray()
+    # Level 1: 0 named, 1 ID entry (type = 2 -> lvl2)
+    rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
+    rsrc += struct.pack("<II", 2, 0x80000000 | lvl2_off)
+    # Level 2: N named entries, 0 ID entries
+    rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, n, 0)
+    for i in range(n):
+        rsrc += struct.pack("<II", 0x80000000 | name_offsets[i], 0x80000000 | (lvl3_base + i * 24))
+    # Level 3: language 0x0409 -> data entry
+    for i in range(n):
+        rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
+        rsrc += struct.pack("<II", 0x0409, data_entry_base + i * 16)
+    # IMAGE_RESOURCE_DATA_ENTRY records
+    for i, (_, dib) in enumerate(named_dibs):
+        rsrc += struct.pack("<IIII", rsrc_rva + dib_offsets[i], len(dib), 0, 0)
+    rsrc += name_blobs
+    rsrc += dib_blobs
+
+    rsrc_raw_size = (len(rsrc) + 0x1FF) & ~0x1FF
+    rsrc_padded = bytes(rsrc) + b"\x00" * (rsrc_raw_size - len(rsrc))
+
+    # DOS header (64B) + PE header at 0x80
+    pe_off = 0x80
+    dos = bytearray(pe_off)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, pe_off)
+
+    # COFF header (20B) + Optional header PE32 (224B) + 1 section header (40B)
+    opt_size = 224
+    coff = struct.pack("<4sHHIIIHH", b"PE\x00\x00", 0x014C, 1, 0, 0, 0, opt_size, 0x0102)
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x010B)   # PE32 magic
+    struct.pack_into("<I", opt, 92, 16)      # NumberOfRvaAndSizes
+    struct.pack_into("<II", opt, 96 + 16, rsrc_rva, len(rsrc))  # Resource Directory
+
+    sec = struct.pack(
+        "<8sIIIIIIHHI",
+        b".rsrc\x00\x00\x00",
+        len(rsrc),
+        rsrc_rva,
+        rsrc_raw_size,
+        rsrc_file_off,
+        0, 0, 0, 0,
+        0x40000040,
+    )
+    headers = bytes(dos) + coff + bytes(opt) + sec
+    assert len(headers) <= rsrc_file_off
+    return headers + b"\x00" * (rsrc_file_off - len(headers)) + rsrc_padded
+
+
 class WebTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -65,12 +152,38 @@ class WebTests(unittest.TestCase):
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, text=True, check=True, timeout=10)
 
-    def build_assets(self):
+    def build_assets(self, *extra_args, env_override=None):
+        env = {**os.environ, "LF2_RESOURCES": str(self.resources)}
+        if env_override:
+            env.update(env_override)
         return subprocess.run(
-            [sys.executable, self.root / "tools/build_assets.py"],
-            env={**os.environ, "LF2_RESOURCES": str(self.resources)},
+            [sys.executable, self.root / "tools/build_assets.py", *extra_args],
+            env=env,
             capture_output=True, encoding="utf-8", timeout=30,
         )
+
+    def _populate_synthetic_editions(self, bmp: bytes, include_vanilla_ui: bool = True):
+        ui = [self.resources / "ntsd-ui"]
+        if include_vanilla_ui:
+            ui.insert(0, self.resources / "vanilla-ui")
+        ui.extend(self.resources / f"kate-ui/rsrc_ver{i}" for i in (1, 2, 3))
+        for path in ui:
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "TEST.bmp").write_bytes(bmp)
+        games = ["vanilla", "ntsd"] + [f"kate/LF2_Kate_Ver{i}" for i in (1, 2, 3)]
+        for name in games:
+            data = self.resources / name / "data"
+            data.mkdir(parents=True, exist_ok=True)
+            (data / "data.txt").write_bytes(b"<object>\nid: 7 type: 0 file: DATA\\test.dat\n<object_end>")
+            (data / "TEST.dat").write_bytes(
+                b"<bmp_begin>\nname: Example\n<bmp_end>\n"
+                b"<frame> 0 standing\n hit_Fa: 251\n<frame_end>\n"
+                b"<frame> 251 ball\n mp: 120\n<frame_end>"
+            )
+            (data / "broken.wav").write_bytes(b"invalid")
+            (data / "Thumbs.db").write_bytes(b"windows-thumb-cache")
+            (self.resources / name / "sprite/sys").mkdir(parents=True, exist_ok=True)
+            (self.resources / name / "sprite/sys/jack_b.bmp").write_bytes(bmp)
 
     def test_missing_inputs_preserve_previous_build(self):
         old = self.dist / "cas/previous.bin"
@@ -87,24 +200,12 @@ class WebTests(unittest.TestCase):
         bmp = struct.pack("<2sIHHI", b"BM", 58, 0, 0, 54)
         bmp += struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
         bmp += bytes((18, 52, 86, 0))
-        ui = [self.root / "LF2-decomp/lifted/data/ui", self.resources / "ntsd-ui"]
-        ui.extend(self.resources / f"kate-ui/rsrc_ver{i}" for i in (1, 2, 3))
-        for path in ui:
-            path.mkdir(parents=True)
-            (path / "TEST.bmp").write_bytes(bmp)
-        games = ["vanilla", "ntsd"] + [f"kate/LF2_Kate_Ver{i}" for i in (1, 2, 3)]
-        for name in games:
-            data = self.resources / name / "data"
-            data.mkdir(parents=True)
-            (data / "data.txt").write_bytes(b"<object>\nid: 7 type: 0 file: DATA\\test.dat\n<object_end>")
-            (data / "TEST.dat").write_bytes(
-                b"<bmp_begin>\nname: Example\n<bmp_end>\n"
-                b"<frame> 0 standing\n hit_Fa: 251\n<frame_end>\n"
-                b"<frame> 251 ball\n mp: 120\n<frame_end>"
-            )
-            (data / "broken.wav").write_bytes(b"invalid")
+        self._populate_synthetic_editions(bmp, include_vanilla_ui=True)
         result = self.build_assets()
         self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["stockUiSource"], "vanilla-ui")
+        self.assertEqual(report["skippedGarbageCount"], 5)
         manifests = self.dist / "manifests"
         self.assertEqual({p.stem for p in manifests.glob("*.json")}, set(EDITIONS))
         urls = set()
@@ -112,6 +213,8 @@ class WebTests(unittest.TestCase):
             manifest = json.loads((manifests / f"{key}.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["edition"], key)
             self.assertNotIn("data/broken.wav", manifest["files"])
+            self.assertNotIn("data/thumbs.db", manifest["files"])
+            self.assertIn("sprite/sys/jack_b.bmp", manifest["files"])
             url = manifest["files"]["data/ui/test.bmp"]["url"]
             self.assertEqual((self.dist / url).read_bytes(), bmp)
             hero = manifest["characters"][0]
@@ -139,6 +242,97 @@ class WebTests(unittest.TestCase):
         result = subprocess.run(cmd, capture_output=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_pe_rt_bitmap_fallback(self):
+        # 1x1 24bpp DIB (without 14-byte BM header) + 1x1 8bpp paletted DIB
+        dib_24 = struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0) + bytes((18, 52, 86, 0))
+        expected_24 = struct.pack("<2sIHHI", b"BM", 14 + len(dib_24), 0, 0, 54) + dib_24
+
+        pal_8 = bytes((0, 0, 0, 0, 90, 140, 220, 0))
+        dib_8 = struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 8, 0, 4, 0, 0, 2, 0) + pal_8 + bytes((1, 0, 0, 0))
+
+        self._populate_synthetic_editions(expected_24, include_vanilla_ui=False)
+        pe_bytes = _build_synthetic_pe_with_bitmaps([("TEST", dib_24), ("MENU_CLIP", dib_8)])
+        # Verify case-insensitive lookup of LF2.EXE when resources/vanilla-ui is absent.
+        (self.resources / "vanilla/LF2.EXE").write_bytes(pe_bytes)
+
+        result = self.build_assets()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["stockUiSource"], "pe:LF2.EXE")
+
+        vanilla = json.loads((self.dist / "manifests/vanilla.json").read_text(encoding="utf-8"))
+        self.assertIn("data/ui/test.bmp", vanilla["files"])
+        self.assertIn("data/ui/menu_clip.bmp", vanilla["files"])
+        extracted_24 = (self.dist / vanilla["files"]["data/ui/test.bmp"]["url"]).read_bytes()
+        self.assertEqual(extracted_24, expected_24)
+        extracted_8 = (self.dist / vanilla["files"]["data/ui/menu_clip.bmp"]["url"]).read_bytes()
+        self.assertTrue(extracted_8.startswith(b"BM"))
+        self.assertEqual(struct.unpack_from("<H", extracted_8, 28)[0], 8)
+        self.assertEqual(extracted_8[54 + 4:54 + 8], bytes((90, 140, 220, 0)))
+
+    def test_delta_pcm_and_compress_flag(self):
+        sys.path.insert(0, str(self.root / "tools"))
+        try:
+            import build_assets
+        finally:
+            sys.path.pop(0)
+
+        # 16-bit stereo PCM WAV lossless roundtrip
+        pcm16 = struct.pack("<8h", 0, -32768, 32767, -12345, 22222, -22222, 100, -100)
+        wav16 = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF", 36 + len(pcm16), b"WAVE",
+            b"fmt ", 16, 1, 2, 44100, 44100 * 4, 4, 16,
+            b"data", len(pcm16),
+        ) + pcm16
+        enc16 = build_assets.delta_pcm_encode(wav16)
+        self.assertNotEqual(enc16, wav16)
+        self.assertEqual(build_assets.delta_pcm_decode(enc16), wav16)
+
+        # 8-bit mono PCM WAV lossless roundtrip
+        pcm8 = bytes((0, 255, 128, 64, 192, 1, 254, 127))
+        wav8 = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF", 36 + len(pcm8), b"WAVE",
+            b"fmt ", 16, 1, 1, 22050, 22050, 1, 8,
+            b"data", len(pcm8),
+        ) + pcm8
+        self.assertEqual(build_assets.delta_pcm_decode(build_assets.delta_pcm_encode(wav8)), wav8)
+
+        # CLI --compress zstd succeeds cleanly with or without optional zstandard package
+        bmp = struct.pack("<2sIHHI", b"BM", 58, 0, 0, 54)
+        bmp += struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+        bmp += bytes((18, 52, 86, 0))
+        self._populate_synthetic_editions(bmp, include_vanilla_ui=True)
+        result = self.build_assets("--compress", "zstd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
+        if build_assets.zstandard is not None:
+            self.assertEqual(report["compressionMode"], "zstd")
+            vanilla = json.loads((self.dist / "manifests/vanilla.json").read_text(encoding="utf-8"))
+            bmp_entry = vanilla["files"]["data/ui/test.bmp"]
+            self.assertTrue(bmp_entry["url"].endswith(".bmp.zst"))
+            self.assertEqual(bmp_entry["codec"], "zstd-bmp")
+            raw_back = build_assets.zstandard.ZstdDecompressor().decompress((self.dist / bmp_entry["url"]).read_bytes())
+            self.assertEqual(raw_back, bmp)
+            self.assertEqual(vanilla["characters"][0]["name"], "Example")
+        else:
+            self.assertEqual(report["compressionMode"], "none")
+            self.assertEqual(report["compressionFallback"], "zstandard_not_installed")
+
+        # Also verify graceful fallback when zstandard cannot be imported
+        blocker = self.root / "no_zstd"
+        blocker.mkdir()
+        (blocker / "zstandard.py").write_text("raise ImportError('blocked for test')\n", encoding="utf-8")
+        fb = self.build_assets(
+            "--compress", "zstd",
+            env_override={"PYTHONPATH": str(blocker)},
+        )
+        self.assertEqual(fb.returncode, 0, fb.stderr)
+        fb_report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
+        self.assertEqual(fb_report["compressionMode"], "none")
+        self.assertEqual(fb_report["compressionFallback"], "zstandard_not_installed")
 
     def test_local_server(self):
         (self.dist / "cas").mkdir(parents=True)

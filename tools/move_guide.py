@@ -88,6 +88,12 @@ def parse_frames(text):
     return frames
 
 
+try:
+    import zstandard as _zstandard
+except ImportError:
+    _zstandard = None
+
+
 def read_asset(files, root, path, family):
     entry = files.get(path.lower().replace("\\", "/"))
     if not entry:
@@ -95,7 +101,10 @@ def read_asset(files, root, path, family):
     source = (root / entry["url"]).resolve()
     if not source.is_relative_to(root.resolve()):
         raise ValueError(f"资源路径超出目录 {path}")
-    return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+    raw = source.read_bytes()
+    if source.suffix.lower() == ".zst" and _zstandard is not None:
+        raw = _zstandard.ZstdDecompressor().decompress(raw)
+    return decrypt_dat_bytes(raw, "cp950" if family == "kate" else "latin1")
 
 
 def bandit_transform_chain(frames):

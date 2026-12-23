@@ -1,41 +1,299 @@
-import os, sys, json, hashlib, shutil, struct, math, subprocess, time
+import argparse
+import hashlib
+import json
+import math
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
 from collections import deque
 from pathlib import Path
 import imageio_ffmpeg
 
-from move_guide import build_characters
+try:
+    import zstandard
+except ImportError:
+    zstandard = None
+
+from move_guide import KEY as DAT_CIPHER_KEY, build_characters
 from music import silent_tracks
 
-sys.stdout.reconfigure(encoding="utf-8")
-t0 = time.time()
-
 ROOT = Path(__file__).resolve().parents[1]
-RESOURCES = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
-KATE_V100_ROOT = RESOURCES / "kate"
-KATE_V091_RSRC = RESOURCES / "kate-ui"
-VANILLA_ROOT = RESOURCES / "vanilla"
-NTSD_ROOT = RESOURCES / "ntsd"
-NTSD_RSRC = RESOURCES / "ntsd-ui"
-STOCK_UI_ROOT = ROOT / "LF2-decomp/lifted/data/ui"
-DIST_ROOT = ROOT / "dist"
 
-# Validate all editions before writing manifests or collecting stale CAS entries.
-game_dirs = [VANILLA_ROOT, NTSD_ROOT] + [KATE_V100_ROOT / f"LF2_Kate_Ver{i}" for i in (1, 2, 3)]
-ui_dirs = [STOCK_UI_ROOT, NTSD_RSRC] + [KATE_V091_RSRC / f"rsrc_ver{i}" for i in (1, 2, 3)]
-missing = [d / "data/data.txt" for d in game_dirs if not (d / "data/data.txt").is_file()]
-missing += [d for d in ui_dirs if not d.is_dir() or not any(
-    f.is_file() and f.suffix.lower() == ".bmp" for f in d.iterdir()
-)]
-if missing:
-    sys.exit("缺少游戏数据或 UI 位图，请参阅 docs/resources.md。\n" + "\n".join(map(str, missing)))
+# Canonical 64 stock LF2 v2.0a RT_BITMAP UI filenames (lowercase).
+STOCK_UI_FILENAMES = (
+    "back99_1.bmp", "back99_2.bmp", "back99_3.bmp", "bars.bmp",
+    "battlemode.bmp", "battletroops.bmp", "charmenu.bmp",
+    "cm1.bmp", "cm2.bmp", "cm3.bmp", "cm4.bmp", "cm5.bmp",
+    "cma.bmp", "cma2.bmp", "cmc.bmp",
+    "cs2.bmp", "cs3.bmp", "cs4.bmp", "cs5.bmp", "cs6.bmp",
+    "demo.bmp", "ending.bmp", "frame.bmp",
+    "lf2_cursor.bmp", "lf2_cursor2.bmp", "lose_dead.bmp",
+    "menu_back1.bmp", "menu_back2.bmp", "menu_back3.bmp", "menu_back4.bmp",
+    "menu_back5.bmp", "menu_back6.bmp", "menu_back7.bmp", "menu_back8.bmp",
+    "menu_back9.bmp", "menu_back10.bmp", "menu_back11.bmp", "menu_back12.bmp",
+    "menu_back13.bmp",
+    "menu_clip.bmp", "menu_clip2.bmp", "menu_clip3.bmp", "menu_clip4.bmp",
+    "menu_clip5.bmp", "menu_clip6.bmp", "menu_clip7.bmp", "menu_wait.bmp",
+    "pause.bmp", "rface.bmp",
+    "score_board1.bmp", "score_board2.bmp", "score_board3.bmp", "score_board4.bmp",
+    "shadow1.bmp", "slogan.bmp", "spark.bmp",
+    "win_alive.bmp", "win_dead.bmp",
+    "words0.bmp", "words1.bmp", "words2.bmp", "words3.bmp", "words4.bmp", "words5.bmp",
+)
+STOCK_UI_STEM_TO_NAME = {Path(name).stem.upper(): name for name in STOCK_UI_FILENAMES}
 
-CAS_DIR   = os.path.join(DIST_ROOT, "cas")
-MAN_DIR   = os.path.join(DIST_ROOT, "manifests")
-BGM_DIR   = os.path.join(DIST_ROOT, "bgm")
+SKIP_EXTENSIONS = frozenset((
+    ".exe", ".dll", ".wma", ".mp3", ".doc", ".url", ".htm", ".html",
+    ".rar", ".zip", ".db",
+))
+SKIP_BASENAMES = frozenset(("thumbs.db", "desktop.ini", ".ds_store"))
 
-os.makedirs(CAS_DIR, exist_ok=True)
-os.makedirs(MAN_DIR, exist_ok=True)
-os.makedirs(BGM_DIR, exist_ok=True)
+
+def dib_to_bmp(dib: bytes) -> bytes:
+    """Wrap a Win32 RT_BITMAP DIB payload in a 14-byte BITMAPFILEHEADER."""
+    if len(dib) < 12 or dib[:2] == b"BM":
+        return dib
+    bi_size = struct.unpack_from("<I", dib, 0)[0]
+    if bi_size == 12:
+        bpp = struct.unpack_from("<H", dib, 10)[0]
+        palette_bytes = (1 << bpp) * 3 if bpp <= 8 else 0
+    elif bi_size >= 40 and len(dib) >= 40:
+        bpp = struct.unpack_from("<H", dib, 14)[0]
+        comp = struct.unpack_from("<I", dib, 16)[0]
+        clr_used = struct.unpack_from("<I", dib, 32)[0]
+        if bpp <= 8:
+            palette_bytes = (clr_used if clr_used > 0 else (1 << bpp)) * 4
+        elif bi_size == 40 and comp == 3:
+            palette_bytes = 12
+        elif bi_size == 40 and comp == 6:
+            palette_bytes = 16
+        else:
+            palette_bytes = clr_used * 4
+    else:
+        return dib
+    bf_off_bits = 14 + bi_size + palette_bytes
+    return struct.pack("<2sIHHI", b"BM", 14 + len(dib), 0, 0, bf_off_bits) + dib
+
+
+def extract_pe_rt_bitmaps(pe: bytes) -> dict[str, bytes]:
+    """Pure-Python Win32 PE .rsrc RT_BITMAP (type 2) extractor returning {lower.bmp: bmp_bytes}."""
+    if len(pe) < 0x40 or pe[:2] != b"MZ":
+        return {}
+    pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
+    if pe_off + 24 > len(pe) or pe[pe_off:pe_off + 4] != b"PE\x00\x00":
+        return {}
+    _, num_sec, _, _, _, opt_sz, _ = struct.unpack_from("<HHIIIHH", pe, pe_off + 4)
+    opt_off = pe_off + 24
+    if opt_off + opt_sz > len(pe) or opt_sz < 112:
+        return {}
+    magic = struct.unpack_from("<H", pe, opt_off)[0]
+    dd_off = opt_off + (96 if magic == 0x10B else 112 if magic == 0x20B else 0)
+    if dd_off == opt_off or dd_off + 24 > opt_off + opt_sz:
+        return {}
+    num_rva = struct.unpack_from("<I", pe, dd_off - 4)[0]
+    if num_rva <= 2:
+        return {}
+    rsrc_rva, rsrc_sz = struct.unpack_from("<II", pe, dd_off + 16)
+    if not rsrc_rva or not rsrc_sz:
+        return {}
+
+    sec_off = opt_off + opt_sz
+    sections = []
+    for i in range(num_sec):
+        so = sec_off + i * 40
+        if so + 40 > len(pe):
+            break
+        vsize, vrva, raw_sz, raw_off = struct.unpack_from("<IIII", pe, so + 8)
+        sections.append((vrva, max(vsize, raw_sz), raw_off, raw_sz))
+
+    def rva_to_off(rva: int):
+        for vrva, span, raw_off, raw_sz in sections:
+            if vrva <= rva < vrva + span:
+                off = raw_off + (rva - vrva)
+                if 0 <= off < len(pe) and (rva - vrva) <= max(raw_sz, span):
+                    return off
+        return None
+
+    rsrc_base = rva_to_off(rsrc_rva)
+    if rsrc_base is None:
+        return {}
+
+    def dir_entries(off: int):
+        if off < 0 or off + 16 > len(pe):
+            return []
+        n_named, n_id = struct.unpack_from("<HH", pe, off + 12)
+        entries = []
+        pos = off + 16
+        for _ in range(n_named + n_id):
+            if pos + 8 > len(pe):
+                break
+            entries.append(struct.unpack_from("<II", pe, pos))
+            pos += 8
+        return entries
+
+    out: dict[str, bytes] = {}
+    for type_id, type_sub in dir_entries(rsrc_base):
+        if (type_id & 0x80000000) or type_id != 2 or not (type_sub & 0x80000000):
+            continue
+        for name_id, lang_sub in dir_entries(rsrc_base + (type_sub & 0x7FFFFFFF)):
+            if name_id & 0x80000000:
+                str_off = rsrc_base + (name_id & 0x7FFFFFFF)
+                if str_off + 2 > len(pe):
+                    continue
+                n_chars = struct.unpack_from("<H", pe, str_off)[0]
+                raw_name = pe[str_off + 2:str_off + 2 + n_chars * 2].decode("utf-16-le", errors="ignore").strip()
+                stem = raw_name[:-4] if raw_name.lower().endswith(".bmp") else raw_name
+                if not stem:
+                    continue
+                fname = STOCK_UI_STEM_TO_NAME.get(stem.upper(), f"{stem.lower()}.bmp")
+            else:
+                fname = f"{name_id}.bmp"
+
+            leaf_off = None
+            if lang_sub & 0x80000000:
+                for _, cand in dir_entries(rsrc_base + (lang_sub & 0x7FFFFFFF)):
+                    if not (cand & 0x80000000):
+                        leaf_off = cand
+                        break
+            else:
+                leaf_off = lang_sub
+            if leaf_off is None or rsrc_base + leaf_off + 16 > len(pe):
+                continue
+            data_rva, data_sz = struct.unpack_from("<II", pe, rsrc_base + leaf_off)
+            data_off = rva_to_off(data_rva)
+            if data_off is None or data_sz < 12 or data_off + data_sz > len(pe):
+                continue
+            out[fname] = dib_to_bmp(pe[data_off:data_off + data_sz])
+    return out
+
+
+def find_vanilla_exe(vanilla_dir: Path) -> Path | None:
+    if not vanilla_dir.is_dir():
+        return None
+    for entry in sorted(vanilla_dir.iterdir(), key=lambda p: p.name.lower()):
+        if entry.is_file() and entry.name.lower() == "lf2.exe":
+            return entry
+    return None
+
+
+def load_stock_ui_bitmaps(stock_ui_root: Path, vanilla_root: Path) -> tuple[dict[str, bytes], str]:
+    """Load stock UI BMPs from resources/vanilla-ui or extract RT_BITMAPs from vanilla/lf2.exe."""
+    if stock_ui_root.is_dir():
+        bmps = {}
+        for entry in sorted(stock_ui_root.iterdir(), key=lambda p: p.name.lower()):
+            if entry.is_file() and entry.suffix.lower() == ".bmp":
+                bmps[entry.name.lower()] = entry.read_bytes()
+        if bmps:
+            return bmps, "vanilla-ui"
+    exe = find_vanilla_exe(vanilla_root)
+    if exe is not None:
+        bmps = extract_pe_rt_bitmaps(exe.read_bytes())
+        if bmps:
+            return bmps, f"pe:{exe.name}"
+    return {}, "missing"
+
+
+def decrypt_dat_to_plain(raw: bytes) -> bytes:
+    """Strip LF2's 123-byte header + 37-byte additive stream cipher for lossless Zstd packing."""
+    if any(k in raw[:512] for k in (b"<bmp_begin>", b"<stage>", b"<object>", b"layer:")):
+        return raw
+    if len(raw) <= 123:
+        return raw
+    klen = len(DAT_CIPHER_KEY)
+    out = bytearray(len(raw) - 123)
+    for i in range(123, len(raw)):
+        out[i - 123] = (raw[i] - DAT_CIPHER_KEY[i % klen]) & 0xFF
+    return bytes(out)
+
+
+def delta_pcm_encode(wav_bytes: bytes) -> bytes:
+    """Lossless 1st-order per-channel Delta-PCM transform on an uncompressed PCM WAV."""
+    if len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+        return wav_bytes
+    pos = 12
+    fmt_tag = channels = bits = 0
+    data_off = data_sz = -1
+    n = len(wav_bytes)
+    while pos + 8 <= n:
+        cid = wav_bytes[pos:pos + 4]
+        csz = struct.unpack_from("<I", wav_bytes, pos + 4)[0]
+        body = pos + 8
+        if cid == b"fmt " and body + 16 <= n:
+            fmt_tag, channels, _, _, _, bits = struct.unpack_from("<HHIIHH", wav_bytes, body)
+        elif cid == b"data":
+            data_off = body
+            data_sz = min(csz, max(0, n - body))
+            break
+        pos = body + csz + (csz & 1)
+    if fmt_tag != 1 or channels not in (1, 2) or bits not in (8, 16) or data_off < 0 or data_sz <= 0:
+        return wav_bytes
+
+    out = bytearray(wav_bytes)
+    if bits == 8:
+        prev = [0] * channels
+        for i in range(data_sz):
+            ch = i % channels
+            v = wav_bytes[data_off + i]
+            out[data_off + i] = (v - prev[ch]) & 0xFF
+            prev[ch] = v
+    else:
+        n_samples = data_sz // 2
+        prev = [0] * channels
+        for i in range(n_samples):
+            ch = i % channels
+            o = data_off + i * 2
+            v = struct.unpack_from("<h", wav_bytes, o)[0]
+            delta = ((v - prev[ch]) + 32768) & 0xFFFF
+            struct.pack_into("<H", out, o, (delta - 32768) & 0xFFFF)
+            prev[ch] = v
+    return bytes(out)
+
+
+def delta_pcm_decode(dpcm_bytes: bytes) -> bytes:
+    """Exact inverse of delta_pcm_encode restoring bit-identical PCM WAV bytes."""
+    if len(dpcm_bytes) < 44 or dpcm_bytes[:4] != b"RIFF" or dpcm_bytes[8:12] != b"WAVE":
+        return dpcm_bytes
+    pos = 12
+    fmt_tag = channels = bits = 0
+    data_off = data_sz = -1
+    n = len(dpcm_bytes)
+    while pos + 8 <= n:
+        cid = dpcm_bytes[pos:pos + 4]
+        csz = struct.unpack_from("<I", dpcm_bytes, pos + 4)[0]
+        body = pos + 8
+        if cid == b"fmt " and body + 16 <= n:
+            fmt_tag, channels, _, _, _, bits = struct.unpack_from("<HHIIHH", dpcm_bytes, body)
+        elif cid == b"data":
+            data_off = body
+            data_sz = min(csz, max(0, n - body))
+            break
+        pos = body + csz + (csz & 1)
+    if fmt_tag != 1 or channels not in (1, 2) or bits not in (8, 16) or data_off < 0 or data_sz <= 0:
+        return dpcm_bytes
+
+    out = bytearray(dpcm_bytes)
+    if bits == 8:
+        prev = [0] * channels
+        for i in range(data_sz):
+            ch = i % channels
+            v = (prev[ch] + dpcm_bytes[data_off + i]) & 0xFF
+            out[data_off + i] = v
+            prev[ch] = v
+    else:
+        n_samples = data_sz // 2
+        prev = [0] * channels
+        for i in range(n_samples):
+            ch = i % channels
+            o = data_off + i * 2
+            d = struct.unpack_from("<h", dpcm_bytes, o)[0]
+            v = ((prev[ch] + d + 32768) & 0xFFFF) - 32768
+            struct.pack_into("<h", out, o, v)
+            prev[ch] = v
+    return bytes(out)
+
 
 def make_clean_058_wav() -> bytes:
     sr = 22050
@@ -57,9 +315,10 @@ def make_clean_058_wav() -> bytes:
                       b"data", data_sz)
     return hdr + bytes(samples)
 
-bmp_stats = {"already_24bpp": 0, "converted_rle8": 0, "converted_8bpp": 0, "converted_1bpp": 0, "converted_other": 0}
 
-def normalize_bmp_to_24bpp(raw: bytes) -> bytes:
+def normalize_bmp_to_24bpp(raw: bytes, bmp_stats: dict | None = None) -> bytes:
+    if bmp_stats is None:
+        bmp_stats = {"already_24bpp": 0, "converted_rle8": 0, "converted_8bpp": 0, "converted_1bpp": 0, "converted_other": 0}
     if len(raw) < 26 or raw[:2] != b"BM":
         return raw
     off = struct.unpack_from("<I", raw, 10)[0]
@@ -247,11 +506,12 @@ def normalize_bmp_to_24bpp(raw: bytes) -> bytes:
     )
     return hdr + body
 
-def polish_kate_v091_menu_clip(raw: bytes) -> bytes:
+
+def polish_kate_v091_menu_clip(raw: bytes, bmp_stats: dict | None = None) -> bytes:
     """Cleanly convert V0.91 MENU_CLIP.bmp exterior navy RGB(16,32,96) background to RGB(0,0,0) color-key
     while preserving Pikachu-Hat Kate's black ear tips/eyes/outline inside logo (0..524, 0..142) as RGB(6,6,12)
     and keeping opaque navy interior inside dialog boxes!"""
-    norm = bytearray(normalize_bmp_to_24bpp(raw))
+    norm = bytearray(normalize_bmp_to_24bpp(raw, bmp_stats))
     off = struct.unpack_from("<I", norm, 10)[0]
     w, h, _, bpp, comp = struct.unpack_from("<iiHHI", norm, 18)
     if bpp != 24 or comp != 0:
@@ -259,7 +519,6 @@ def polish_kate_v091_menu_clip(raw: bytes) -> bytes:
     stride = (w * 3 + 3) & ~3
     bg_b, bg_g, bg_r = norm[off + (h - 1) * stride], norm[off + (h - 1) * stride + 1], norm[off + (h - 1) * stride + 2]
 
-    # 1. Protect Pikachu-Kate's pure black RGB(0,0,0) ear tips & outline inside logo bbox (x:0..524, y:24..142)
     for y in range(24, min(h, 142)):
         by = h - 1 - y
         row_o = off + by * stride
@@ -268,7 +527,6 @@ def polish_kate_v091_menu_clip(raw: bytes) -> bytes:
             if norm[o] == 0 and norm[o + 1] == 0 and norm[o + 2] == 0:
                 norm[o] = 12; norm[o + 1] = 6; norm[o + 2] = 6
 
-    # 2. Exterior BFS flood-fill from border seeds matching navy bg_bgr (tolerance <= 8) -> RGB(0,0,0)
     vis = bytearray(w * h)
     q = deque()
     def is_bg(x, y):
@@ -296,7 +554,6 @@ def polish_kate_v091_menu_clip(raw: bytes) -> bytes:
                 if not vis[idx] and is_bg(nx, ny):
                     vis[idx] = 1
                     q.append((nx, ny))
-    # Also clear isolated navy holes inside letter loops of logo region (0..525, 0..142)
     for y in range(0, min(h, 142)):
         by = h - 1 - y
         row_o = off + by * stride
@@ -306,9 +563,10 @@ def polish_kate_v091_menu_clip(raw: bytes) -> bytes:
                 norm[o] = 0; norm[o + 1] = 0; norm[o + 2] = 0
     return bytes(norm)
 
-def strip_ntsd_grid_green(raw: bytes, max_y: int = 410) -> bytes:
+
+def strip_ntsd_grid_green(raw: bytes, max_y: int = 410, bmp_stats: dict | None = None) -> bytes:
     """Zero pure RGB(0,255,0) sprite-sheet alignment grid lines in NTSD MENU_CLIP*.bmp (y < max_y)."""
-    norm = bytearray(normalize_bmp_to_24bpp(raw))
+    norm = bytearray(normalize_bmp_to_24bpp(raw, bmp_stats))
     off = struct.unpack_from("<I", norm, 10)[0]
     w, h, _, bpp, comp = struct.unpack_from("<iiHHI", norm, 18)
     if bpp == 24 and comp == 0:
@@ -321,7 +579,6 @@ def strip_ntsd_grid_green(raw: bytes, max_y: int = 410) -> bytes:
                 if norm[o] < 10 and norm[o + 1] > 240 and norm[o + 2] < 10:
                     norm[o] = 0; norm[o + 1] = 0; norm[o + 2] = 0
     elif bpp == 8 and comp == 0:
-        # Check palette entries that are pure neon green (B<10, G>240, R<10)
         black_idx = 0
         green_idxs = set()
         for i in range(256):
@@ -341,205 +598,310 @@ def strip_ntsd_grid_green(raw: bytes, max_y: int = 410) -> bytes:
                         norm[ro + x] = black_idx
     return bytes(norm)
 
-def put_cas(raw: bytes, ext: str) -> str:
-    h = hashlib.sha256(raw).hexdigest()[:20]
-    fname = f"{h}{ext}"
-    dst = os.path.join(CAS_DIR, fname)
-    if not os.path.exists(dst):
-        with open(dst, "wb") as f:
-            f.write(raw)
-    return f"cas/{fname}"
 
-referenced_cas = set()
-bmp_memo = {}
+def main(argv=None):
+    sys.stdout.reconfigure(encoding="utf-8")
+    t0 = time.time()
 
-def put_bmp_cas(raw: bytes, custom_tag: str = ""):
-    src_h = hashlib.sha256(raw).hexdigest() + custom_tag
-    if src_h in bmp_memo:
-        ent = bmp_memo[src_h]
-        referenced_cas.add(os.path.basename(ent["url"]))
+    default_compress = os.environ.get("LF2_ASSET_COMPRESS", "none").strip().lower() or "none"
+    if default_compress not in ("none", "zstd"):
+        default_compress = "none"
+    parser = argparse.ArgumentParser(description="Build content-addressed LF2 Web asset manifests.")
+    parser.add_argument(
+        "--compress",
+        choices=("none", "zstd"),
+        default=default_compress,
+        help="Lossless CAS compression mode (default: none, or LF2_ASSET_COMPRESS).",
+    )
+    args = parser.parse_args(argv)
+
+    compress_mode = args.compress
+    compress_fallback = None
+    zstd_cctx = None
+    if compress_mode == "zstd":
+        if zstandard is None:
+            compress_mode = "none"
+            compress_fallback = "zstandard_not_installed"
+            print("[WARN] Python package 'zstandard' is not installed; falling back to uncompressed CAS.", file=sys.stderr)
+        else:
+            zstd_cctx = zstandard.ZstdCompressor(level=19)
+
+    resources = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
+    kate_v100_root = resources / "kate"
+    kate_v091_rsrc = resources / "kate-ui"
+    vanilla_root = resources / "vanilla"
+    ntsd_root = resources / "ntsd"
+    ntsd_rsrc = resources / "ntsd-ui"
+    stock_ui_root = resources / "vanilla-ui"
+    dist_root = ROOT / "dist"
+
+    # Validate all editions before writing manifests or collecting stale CAS entries.
+    game_dirs = [vanilla_root, ntsd_root] + [kate_v100_root / f"LF2_Kate_Ver{i}" for i in (1, 2, 3)]
+    ui_dirs = [ntsd_rsrc] + [kate_v091_rsrc / f"rsrc_ver{i}" for i in (1, 2, 3)]
+    missing = [d / "data/data.txt" for d in game_dirs if not (d / "data/data.txt").is_file()]
+    stock_ui_bitmaps, stock_ui_source = load_stock_ui_bitmaps(stock_ui_root, vanilla_root)
+    if not stock_ui_bitmaps:
+        missing.append(stock_ui_root)
+    missing += [d for d in ui_dirs if not d.is_dir() or not any(
+        f.is_file() and f.suffix.lower() == ".bmp" for f in d.iterdir()
+    )]
+    if missing:
+        sys.exit("缺少游戏数据或 UI 位图，请参阅 docs/resources.md。\n" + "\n".join(map(str, missing)))
+
+    cas_dir = os.path.join(dist_root, "cas")
+    man_dir = os.path.join(dist_root, "manifests")
+    bgm_dir = os.path.join(dist_root, "bgm")
+
+    os.makedirs(cas_dir, exist_ok=True)
+    os.makedirs(man_dir, exist_ok=True)
+    os.makedirs(bgm_dir, exist_ok=True)
+
+    bmp_stats = {"already_24bpp": 0, "converted_rle8": 0, "converted_8bpp": 0, "converted_1bpp": 0, "converted_other": 0}
+    referenced_cas = set()
+    bmp_memo = {}
+    zstd_memo = {}
+
+    def write_cas_blob(blob: bytes, ext: str) -> str:
+        h = hashlib.sha256(blob).hexdigest()[:20]
+        fname = f"{h}{ext}"
+        dst = os.path.join(cas_dir, fname)
+        if not os.path.exists(dst):
+            with open(dst, "wb") as f:
+                f.write(blob)
+        referenced_cas.add(fname)
+        return f"cas/{fname}"
+
+    def put_cas_entry(raw: bytes, ext: str, kind: str = "raw") -> dict:
+        if zstd_cctx is None:
+            return {"url": write_cas_blob(raw, ext), "size": len(raw)}
+        key = (kind, hashlib.sha256(raw).hexdigest())
+        if key in zstd_memo:
+            ent = zstd_memo[key]
+            referenced_cas.add(os.path.basename(ent["url"]))
+            return ent
+        if kind == "dat":
+            payload = decrypt_dat_to_plain(raw)
+            codec = "plain-zstd-dat"
+        elif kind == "wav":
+            payload = delta_pcm_encode(raw)
+            codec = "dpcm-zstd-wav"
+        elif kind == "bmp":
+            payload = raw
+            codec = "zstd-bmp"
+        else:
+            payload = raw
+            codec = "zstd-raw"
+        compressed = zstd_cctx.compress(payload)
+        url = write_cas_blob(compressed, f"{ext}.zst")
+        ent = {
+            "url": url,
+            "size": len(raw),
+            "compressedSize": len(compressed),
+            "codec": codec,
+            "sha256": hashlib.sha256(compressed).hexdigest(),
+        }
+        zstd_memo[key] = ent
         return ent
-    norm = normalize_bmp_to_24bpp(raw)
-    url = put_cas(norm, ".bmp")
-    referenced_cas.add(os.path.basename(url))
-    ent = {"url": url, "size": len(norm)}
-    bmp_memo[src_h] = ent
-    return ent
 
-def put_polished_bmp_cas(polished_bytes: bytes):
-    url = put_cas(polished_bytes, ".bmp")
-    referenced_cas.add(os.path.basename(url))
-    return {"url": url, "size": len(polished_bytes)}
+    def put_bmp_cas(raw: bytes, custom_tag: str = ""):
+        src_h = hashlib.sha256(raw).hexdigest() + custom_tag
+        if src_h in bmp_memo:
+            ent = bmp_memo[src_h]
+            referenced_cas.add(os.path.basename(ent["url"]))
+            return ent
+        norm = normalize_bmp_to_24bpp(raw, bmp_stats)
+        ent = put_cas_entry(norm, ".bmp", kind="bmp")
+        bmp_memo[src_h] = ent
+        return ent
 
-clean_058_bytes = make_clean_058_wav()
-clean_058_cas = put_cas(clean_058_bytes, ".wav")
-referenced_cas.add(os.path.basename(clean_058_cas))
+    def put_polished_bmp_cas(polished_bytes: bytes):
+        return put_cas_entry(polished_bytes, ".bmp", kind="bmp")
 
-# 1. Build base stock LF2 v2.0a UI entries
-stock_ui_entries = {}
-for f in sorted(os.listdir(STOCK_UI_ROOT)):
-    if f.lower().endswith(".bmp"):
-        raw = open(os.path.join(STOCK_UI_ROOT, f), "rb").read()
-        stock_ui_entries[f"data/ui/{f.lower()}"] = put_bmp_cas(raw)
+    clean_058_bytes = make_clean_058_wav()
+    clean_058_entry = put_cas_entry(clean_058_bytes, ".wav", kind="wav")
 
-# 2. Build Kate V0.91 custom embedded UI overlays for Ver1, Ver2, Ver3!
-# Keep stock MENU_CLIP3 & WORDS0/1 for crisp 2.0a Mode Select while overlaying Keaton's V0.91 custom MENU_CLIP, SLOGAN, RFACE, BARS, FRAME, ENDING, PAUSE, DEMO, CHARMENU/CS*, CURSOR!
-kate_ui_by_ver = {}
-for vk in ("ver1", "ver2", "ver3"):
-    ui_map = dict(stock_ui_entries)
-    rdir = os.path.join(KATE_V091_RSRC, f"rsrc_{vk}")
-    for f in sorted(os.listdir(rdir)):
+    # 1. Build base stock LF2 v2.0a UI entries (from resources/vanilla-ui or vanilla/lf2.exe PE fallback)
+    stock_ui_entries = {}
+    for fname in sorted(stock_ui_bitmaps):
+        stock_ui_entries[f"data/ui/{fname}"] = put_bmp_cas(stock_ui_bitmaps[fname])
+
+    # 2. Build Kate V0.91 custom embedded UI overlays for Ver1, Ver2, Ver3.
+    kate_ui_by_ver = {}
+    for vk in ("ver1", "ver2", "ver3"):
+        ui_map = dict(stock_ui_entries)
+        rdir = os.path.join(kate_v091_rsrc, f"rsrc_{vk}")
+        for f in sorted(os.listdir(rdir)):
+            if not f.lower().endswith(".bmp"):
+                continue
+            stem_up = os.path.splitext(f)[0].upper()
+            if stem_up in ("MENU_CLIP3", "WORDS0", "WORDS1", "WORDS2", "WORDS3", "WORDS4", "WORDS5"):
+                continue
+            raw = open(os.path.join(rdir, f), "rb").read()
+            vpath = f"data/ui/{f.lower()}"
+            if stem_up == "MENU_CLIP":
+                ui_map[vpath] = put_polished_bmp_cas(polish_kate_v091_menu_clip(raw, bmp_stats))
+            else:
+                ui_map[vpath] = put_bmp_cas(raw)
+        kate_ui_by_ver[vk] = ui_map
+
+    # 3. Build Naruto NTSD 2.4 custom embedded UI overlay.
+    ntsd_ui_entries = dict(stock_ui_entries)
+    for f in sorted(os.listdir(ntsd_rsrc)):
         if not f.lower().endswith(".bmp"):
             continue
         stem_up = os.path.splitext(f)[0].upper()
-        # Keep 2.0a MENU_CLIP3 (8-row mode select incl. Playback Recording) so Mode Select slices never misalign
-        if stem_up in ("MENU_CLIP3", "WORDS0", "WORDS1", "WORDS2", "WORDS3", "WORDS4", "WORDS5"):
-            continue
-        raw = open(os.path.join(rdir, f), "rb").read()
+        raw = open(os.path.join(ntsd_rsrc, f), "rb").read()
         vpath = f"data/ui/{f.lower()}"
-        if stem_up == "MENU_CLIP":
-            ui_map[vpath] = put_polished_bmp_cas(polish_kate_v091_menu_clip(raw))
+        if stem_up in ("MENU_CLIP", "MENU_CLIP3", "MENU_CLIP5"):
+            ntsd_ui_entries[vpath] = put_polished_bmp_cas(
+                strip_ntsd_grid_green(raw, 410 if stem_up == "MENU_CLIP3" else 600, bmp_stats)
+            )
         else:
-            ui_map[vpath] = put_bmp_cas(raw)
-    kate_ui_by_ver[vk] = ui_map
+            ntsd_ui_entries[vpath] = put_bmp_cas(raw)
 
-# 3. Build Naruto NTSD 2.4 custom embedded UI overlay (all 64 custom Naruto UI bitmaps!)
-ntsd_ui_entries = dict(stock_ui_entries)
-for f in sorted(os.listdir(NTSD_RSRC)):
-    if not f.lower().endswith(".bmp"):
-        continue
-    stem_up = os.path.splitext(f)[0].upper()
-    raw = open(os.path.join(NTSD_RSRC, f), "rb").read()
-    vpath = f"data/ui/{f.lower()}"
-    if stem_up in ("MENU_CLIP", "MENU_CLIP3", "MENU_CLIP5"):
-        ntsd_ui_entries[vpath] = put_polished_bmp_cas(strip_ntsd_grid_green(raw, 410 if stem_up == "MENU_CLIP3" else 600))
-    else:
-        ntsd_ui_entries[vpath] = put_bmp_cas(raw)
-
-# 4. Transcode WMA BGM tracks per game family -> dist/bgm/{vanilla,kate,ntsd}/*.mp3
-ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-def transcode_bgm_dir(src_bgm_dir: str, family_sub: str):
-    out_sub_dir = os.path.join(BGM_DIR, family_sub)
-    os.makedirs(out_sub_dir, exist_ok=True)
-    tracks = {}
-    if not os.path.exists(src_bgm_dir):
+    # 4. Transcode WMA BGM tracks per game family -> dist/bgm/{vanilla,kate,ntsd}/*.mp3
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    def transcode_bgm_dir(src_bgm_dir: str, family_sub: str):
+        out_sub_dir = os.path.join(bgm_dir, family_sub)
+        os.makedirs(out_sub_dir, exist_ok=True)
+        tracks = {}
+        if not os.path.exists(src_bgm_dir):
+            return tracks
+        for f in sorted(os.listdir(src_bgm_dir)):
+            if f.lower().endswith(".wma"):
+                stem = os.path.splitext(f)[0].lower()
+                out_mp3 = os.path.join(out_sub_dir, f"{stem}.mp3")
+                if not os.path.exists(out_mp3) or os.path.getmtime(os.path.join(src_bgm_dir, f)) > os.path.getmtime(out_mp3):
+                    subprocess.run([
+                        ffmpeg_exe, "-y", "-i", os.path.join(src_bgm_dir, f),
+                        "-vn", "-ac", "2", "-ar", "44100", "-b:a", "128k", out_mp3
+                    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                rel_mp3 = f"bgm/{family_sub}/{stem}.mp3"
+                tracks[f"bgm/{stem}.wma"] = rel_mp3
+                tracks[f"data/{stem}.wma"] = rel_mp3
         return tracks
-    for f in sorted(os.listdir(src_bgm_dir)):
-        if f.lower().endswith(".wma"):
-            stem = os.path.splitext(f)[0].lower()
-            out_mp3 = os.path.join(out_sub_dir, f"{stem}.mp3")
-            if not os.path.exists(out_mp3) or os.path.getmtime(os.path.join(src_bgm_dir, f)) > os.path.getmtime(out_mp3):
-                subprocess.run([
-                    ffmpeg_exe, "-y", "-i", os.path.join(src_bgm_dir, f),
-                    "-vn", "-ac", "2", "-ar", "44100", "-b:a", "128k", out_mp3
-                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            rel_mp3 = f"bgm/{family_sub}/{stem}.mp3"
-            tracks[f"bgm/{stem}.wma"] = rel_mp3
-            tracks[f"data/{stem}.wma"] = rel_mp3
-    return tracks
 
-bgm_by_family = {
-    "kate":    transcode_bgm_dir(os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver3", "bgm"), "kate"),
-    "ntsd":    transcode_bgm_dir(os.path.join(NTSD_ROOT, "bgm"), "ntsd"),
-    "vanilla": transcode_bgm_dir(os.path.join(VANILLA_ROOT, "bgm"), "vanilla"),
-}
+    bgm_by_family = {
+        "kate":    transcode_bgm_dir(os.path.join(kate_v100_root, "LF2_Kate_Ver3", "bgm"), "kate"),
+        "ntsd":    transcode_bgm_dir(os.path.join(ntsd_root, "bgm"), "ntsd"),
+        "vanilla": transcode_bgm_dir(os.path.join(vanilla_root, "bgm"), "vanilla"),
+    }
 
-kate_silence = silent_tracks(DIST_ROOT, bgm_by_family["kate"], bgm_by_family["vanilla"])
+    kate_silence = silent_tracks(dist_root, bgm_by_family["kate"], bgm_by_family["vanilla"])
 
-movesheet_src = os.path.join(KATE_V100_ROOT, "凱特大改版招式表.png")
-if os.path.exists(movesheet_src):
-    shutil.copy2(movesheet_src, os.path.join(DIST_ROOT, "movesheet.png"))
+    movesheet_src = os.path.join(kate_v100_root, "凱特大改版招式表.png")
+    if os.path.exists(movesheet_src):
+        shutil.copy2(movesheet_src, os.path.join(dist_root, "movesheet.png"))
 
-EDITIONS = [
-    ("ver1",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver1"), kate_ui_by_ver["ver1"]),
-    ("ver2",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver2"), kate_ui_by_ver["ver2"]),
-    ("ver3",    "kate",    os.path.join(KATE_V100_ROOT, "LF2_Kate_Ver3"), kate_ui_by_ver["ver3"]),
-    ("ntsd",    "ntsd",    NTSD_ROOT,                                     ntsd_ui_entries),
-    ("vanilla", "vanilla", VANILLA_ROOT,                                  stock_ui_entries),
-]
+    editions = [
+        ("ver1",    "kate",    os.path.join(kate_v100_root, "LF2_Kate_Ver1"), kate_ui_by_ver["ver1"]),
+        ("ver2",    "kate",    os.path.join(kate_v100_root, "LF2_Kate_Ver2"), kate_ui_by_ver["ver2"]),
+        ("ver3",    "kate",    os.path.join(kate_v100_root, "LF2_Kate_Ver3"), kate_ui_by_ver["ver3"]),
+        ("ntsd",    "ntsd",    ntsd_root,                                     ntsd_ui_entries),
+        ("vanilla", "vanilla", vanilla_root,                                  stock_ui_entries),
+    ]
 
-quarantined = []
-skipped_mirrors = 0
-editions_meta = {}
+    quarantined = []
+    skipped_mirrors = 0
+    skipped_garbage = 0
+    editions_meta = {}
 
-for ver_key, family, vdir, base_ui_map in EDITIONS:
-    files_map = dict(base_ui_map)
-    for dp, dn, fn in os.walk(vdir):
-        rel_dp = os.path.relpath(dp, vdir).replace("\\", "/").lower()
-        # Skip non-runtime helper folders in Starterkit (stuff/, recording/)
-        if rel_dp.startswith("stuff"):
-            continue
-        for f in fn:
-            fp = os.path.join(dp, f)
-            rel = os.path.relpath(fp, vdir).replace("\\", "/")
-            vpath = rel.lower()
-            ext = os.path.splitext(vpath)[1]
-            if ext in (".exe", ".dll", ".wma", ".mp3", ".doc", ".url", ".htm", ".html", ".rar", ".zip"):
+    for ver_key, family, vdir, base_ui_map in editions:
+        files_map = dict(base_ui_map)
+        for dp, dn, fn in os.walk(vdir):
+            rel_dp = os.path.relpath(dp, vdir).replace("\\", "/").lower()
+            if rel_dp.startswith("stuff"):
                 continue
-            if "mirror" in os.path.basename(vpath) and ext == ".bmp":
-                skipped_mirrors += 1
-                continue
-            raw = open(fp, "rb").read()
-            if raw[:2] == b"MZ" or raw[:4] == b"\x7fELF":
-                quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
-                if vpath == "data/058.wav":
-                    files_map[vpath] = {"url": clean_058_cas, "size": len(clean_058_bytes)}
-                continue
-            if ext == ".bmp":
-                if raw[:2] != b"BM":
-                    quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
+            for f in fn:
+                fp = os.path.join(dp, f)
+                rel = os.path.relpath(fp, vdir).replace("\\", "/")
+                vpath = rel.lower()
+                base = os.path.basename(vpath)
+                ext = os.path.splitext(vpath)[1]
+                if base in SKIP_BASENAMES or ext in SKIP_EXTENSIONS:
+                    if base in SKIP_BASENAMES or ext == ".db":
+                        skipped_garbage += 1
                     continue
-                files_map[vpath] = put_bmp_cas(raw)
-                continue
-            if ext == ".wav" and (raw[:4] != b"RIFF" or raw[8:12] != b"WAVE"):
-                quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
-                continue
-            cas_url = put_cas(raw, ext if ext else ".bin")
-            files_map[vpath] = {"url": cas_url, "size": len(raw)}
-            referenced_cas.add(os.path.basename(cas_url))
+                if "mirror" in base and ext == ".bmp":
+                    skipped_mirrors += 1
+                    continue
+                raw = open(fp, "rb").read()
+                if raw[:2] == b"MZ" or raw[:4] == b"\x7fELF":
+                    quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
+                    if vpath == "data/058.wav":
+                        files_map[vpath] = clean_058_entry
+                    continue
+                if ext == ".bmp":
+                    if raw[:2] != b"BM":
+                        quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
+                        continue
+                    files_map[vpath] = put_bmp_cas(raw)
+                    continue
+                if ext == ".wav":
+                    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+                        quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
+                        continue
+                    files_map[vpath] = put_cas_entry(raw, ".wav", kind="wav")
+                    continue
+                if ext in (".dat", ".txt"):
+                    files_map[vpath] = put_cas_entry(raw, ext, kind="dat")
+                    continue
+                files_map[vpath] = put_cas_entry(raw, ext if ext else ".bin", kind="raw")
 
-    chars_info = build_characters(files_map, family, DIST_ROOT)
-    manifest_obj = {
-        "edition": ver_key,
-        "family": family,
-        "fileCount": len(files_map),
-        "totalBytes": sum(x["size"] for x in files_map.values()),
-        "bgm": bgm_by_family[family],
-        "silentBgm": kate_silence if family == "kate" else {},
-        "characters": chars_info,
-        "files": files_map
+        chars_info = build_characters(files_map, family, dist_root)
+        manifest_obj = {
+            "edition": ver_key,
+            "family": family,
+            "fileCount": len(files_map),
+            "totalBytes": sum(x["size"] for x in files_map.values()),
+            "bgm": bgm_by_family[family],
+            "silentBgm": kate_silence if family == "kate" else {},
+            "characters": chars_info,
+            "files": files_map,
+        }
+        if compress_mode != "none":
+            manifest_obj["compression"] = compress_mode
+            manifest_obj["compressedBytes"] = sum(x.get("compressedSize", x["size"]) for x in files_map.values())
+        with open(os.path.join(man_dir, f"{ver_key}.json"), "w", encoding="utf-8") as mf:
+            json.dump(manifest_obj, mf, ensure_ascii=False)
+        editions_meta[ver_key] = {
+            "family": family,
+            "fileCount": len(files_map),
+            "totalMB": round(manifest_obj["totalBytes"] / (1024 * 1024), 2),
+            "characterCount": len([c for c in chars_info if c["id"] != 0 and c["id"] != 99]),
+        }
+
+    removed_cas = 0
+    for f in os.listdir(cas_dir):
+        if f not in referenced_cas:
+            try:
+                os.remove(os.path.join(cas_dir, f))
+                removed_cas += 1
+            except OSError:
+                pass
+
+    cas_files = os.listdir(cas_dir)
+    cas_bytes = sum(os.path.getsize(os.path.join(cas_dir, x)) for x in cas_files)
+    report = {
+        "stockUiSource": stock_ui_source,
+        "compressionMode": compress_mode,
+        "casUniqueFiles": len(cas_files),
+        "casTotalMB": round(cas_bytes / (1024 * 1024), 2),
+        "bmpNormalization": bmp_stats,
+        "removedStaleCas": removed_cas,
+        "bgmFamilies": {k: len(v) // 2 for k, v in bgm_by_family.items()},
+        "quarantinedCount": len(quarantined),
+        "skippedMirrorsCount": skipped_mirrors,
+        "skippedGarbageCount": skipped_garbage,
+        "editions": editions_meta,
+        "elapsedSec": round(time.time() - t0, 2),
     }
-    with open(os.path.join(MAN_DIR, f"{ver_key}.json"), "w", encoding="utf-8") as mf:
-        json.dump(manifest_obj, mf, ensure_ascii=False)
-    editions_meta[ver_key] = {
-        "family": family,
-        "fileCount": len(files_map),
-        "totalMB": round(manifest_obj["totalBytes"] / (1024 * 1024), 2),
-        "characterCount": len([c for c in chars_info if c["id"] != 0 and c["id"] != 99]),
-    }
+    if compress_fallback:
+        report["compressionFallback"] = compress_fallback
+    with open(os.path.join(dist_root, "asset_report.json"), "w", encoding="utf-8") as rf:
+        json.dump(report, rf, ensure_ascii=False, indent=2)
+    print(json.dumps(report, ensure_ascii=True))
 
-removed_cas = 0
-for f in os.listdir(CAS_DIR):
-    if f not in referenced_cas:
-        try:
-            os.remove(os.path.join(CAS_DIR, f))
-            removed_cas += 1
-        except OSError:
-            pass
 
-cas_files = os.listdir(CAS_DIR)
-cas_bytes = sum(os.path.getsize(os.path.join(CAS_DIR, x)) for x in cas_files)
-report = {
-    "casUniqueFiles": len(cas_files),
-    "casTotalMB": round(cas_bytes / (1024 * 1024), 2),
-    "bmpNormalization": bmp_stats,
-    "removedStaleCas": removed_cas,
-    "bgmFamilies": {k: len(v) // 2 for k, v in bgm_by_family.items()},
-    "quarantinedCount": len(quarantined),
-    "skippedMirrorsCount": skipped_mirrors,
-    "editions": editions_meta,
-    "elapsedSec": round(time.time() - t0, 2)
-}
-with open(os.path.join(DIST_ROOT, "asset_report.json"), "w", encoding="utf-8") as rf:
-    json.dump(report, rf, ensure_ascii=False, indent=2)
-print(json.dumps(report, ensure_ascii=True))
+if __name__ == "__main__":
+    main()

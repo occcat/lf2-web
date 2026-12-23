@@ -3,640 +3,496 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>小朋友齊打交2 典藏多版本合集 — 凱特大改版 · 火影版 NTSD 2.4 · 官方原版 v2.0a</title>
+<meta name="color-scheme" content="dark" />
+<title>LF2 Web</title>
 <style>
-  :root {
-    --bg: #080d1c;
-    --panel: #111932;
-    --panel-2: #182344;
-    --border: #2a3b6e;
-    --accent: #4c8dff;
-    --gold: #f7c948;
-    --orange: #ff8c38;
-    --cyan: #43e2ff;
-    --ok: #3ad29f;
-    --warn: #ff9d42;
-    --text: #eef2ff;
-    --muted: #98a8cf;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: radial-gradient(circle at 50% 0%, #16244b 0%, var(--bg) 72%);
+:root {
+    --base: #101113;
+    --surface: #16171a;
+    --raised: #202125;
+    --hover: #24252a;
+    --border: #2a2b30;
+    --text: #ededef;
+    --sub: #bdbec6;
+    --muted: #90919c;
+    --accent: #a5a7ff;
+    --ok: #5cc5a8;
+    --nav: clamp(204px, 14vw, 238px);
+    --drawer: clamp(316px, 22vw, 376px);
+    --bar: 54px;
+    --pad: clamp(20px, 2.3vw, 46px);
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    overflow-x: hidden;
+    background: var(--base);
+    -webkit-font-smoothing: antialiased;
   }
-  body[data-family="ntsd"] {
-    background: radial-gradient(circle at 50% 0%, #331d10 0%, #0b0c16 74%);
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #36373e transparent; }
+  body { margin: 0; display: flex; height: 100dvh; overflow: hidden; }
+  h1, h2, h3, p { margin: 0; }
+  h1, h2, h3 { font-weight: 600; line-height: 1.4; }
+  h1, h3 { font-size: 14px; }
+  h2 { font-size: 16px; }
+  p { color: var(--sub); line-height: 1.8; }
+  button, input, select { color: inherit; font: inherit; border: 0; background: none; padding: 0; }
+  button, select, summary, input[type="range"] { cursor: pointer; }
+  button, .row, .preset { display: flex; align-items: center; gap: 8px; }
+  button, .preset {
+    color: var(--sub); border-radius: 6px; white-space: nowrap;
+    transition: background .12s, color .12s, box-shadow .12s;
   }
-  header {
-    background: rgba(15, 23, 46, 0.94);
-    backdrop-filter: blur(10px);
-    border-bottom: 1px solid var(--border);
-    padding: 8px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    z-index: 20;
+  button:hover, .preset:hover { background: var(--hover); color: white; }
+  button:active { background: #303138; }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible, .preset:focus-within { outline: 2px solid #8587eb; outline-offset: 2px; }
+  .symbols { position: absolute; width: 0; height: 0; }
+  .icon {
+    width: 16px; height: 16px; color: currentColor; fill: none; stroke: currentColor;
+    stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; pointer-events: none;
   }
-  .top-row, .sub-row, .kate-sub-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+  .icon-btn { width: 29px; height: 29px; justify-content: center; color: var(--muted); flex: none; }
+  .primary {
+    background: #6366d9; box-shadow: inset 0 1px 0 #ffffff30, 0 1px 3px #0003;
+    color: #fff; padding: 0 14px; height: 32px; font-weight: 500;
   }
-  .kate-sub-row {
-    justify-content: flex-start;
-    padding: 3px 8px;
-    background: rgba(9, 15, 33, 0.72);
-    border: 1px solid rgba(76, 141, 255, 0.25);
-    border-radius: 8px;
+  .primary:hover { background: #7376e3; }
+  .primary:active { background: #5659bc; }
+  .spacer { flex: 1; }
+  .hidden, #scrim, #expandNav, #closeDrawer { display: none; }
+  .divider { width: 1px; height: 14px; background: #33343a; margin: 0 10px 0 6px; }
+
+  /* 导航 */
+  nav { width: var(--nav); flex: none; display: flex; flex-direction: column; padding: 0 12px; }
+  .brand {
+    display: flex; align-items: center; gap: 10px; padding: 0 6px 0 10px;
+    height: calc(var(--bar) + 16px); flex: none; font-size: 16px; font-weight: 630; letter-spacing: -.45px;
   }
-  .kate-sub-row.hidden { display: none; }
-  .sub-label {
-    font-size: 11.5px;
-    color: var(--muted);
-    font-weight: 600;
-    margin-right: 2px;
+  .mark { width: 24px; height: 24px; }
+  #collapseNav, #closeDrawer, .row .icon-btn { margin-left: auto; }
+  .nav-scroll { overflow-y: auto; flex: 1; padding: 8px 0 14px; }
+  nav section + section { margin-top: 28px; }
+  nav h2 { color: var(--muted); margin: 0 10px 8px; font-size: 12px; font-weight: 500; }
+  nav section button, #btnAudioSink {
+    width: 100%; padding: 0 10px; gap: 10px; height: 35px; margin: 2px 0;
+    text-align: left; color: #c8c9d1;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .badge {
-    background: linear-gradient(135deg, #2b59ff, #6d4aff);
-    color: #fff;
-    font-size: 11px;
-    font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 999px;
-    letter-spacing: 0.4px;
-  }
-  body[data-family="ntsd"] .badge {
-    background: linear-gradient(135deg, #d95b12, #ff922b);
-  }
-  body[data-family="vanilla"] .badge {
-    background: linear-gradient(135deg, #1b72e8, #22b8cf);
-  }
-  .brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: 0.3px; }
-  .family-pills, .mode-pills {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 5px;
-    background: #0a1023;
-    padding: 4px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-  }
-  .family-pill, .mode-pill {
-    background: transparent;
-    color: var(--muted);
-    border: 1px solid transparent;
-    border-radius: 7px;
-    padding: 5px 12px;
-    font-size: 12.2px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-  .mode-pill {
-    padding: 4px 10px;
-    font-size: 11.6px;
-    font-weight: 600;
-  }
-  .family-pill:hover, .mode-pill:hover { color: var(--text); background: rgba(76, 141, 255, 0.12); }
-  .family-pill.active[data-family="kate"] {
-    background: linear-gradient(135deg, #2558e8, #5846f6);
-    color: #fff;
-    border-color: #82a4ff;
-    box-shadow: 0 2px 12px rgba(61, 120, 255, 0.38);
-  }
-  .family-pill.active[data-family="ntsd"] {
-    background: linear-gradient(135deg, #cc4e08, #f07e19);
-    color: #fff;
-    border-color: #ffc078;
-    box-shadow: 0 2px 12px rgba(255, 140, 56, 0.4);
-  }
-  .family-pill.active[data-family="vanilla"] {
-    background: linear-gradient(135deg, #0d6efd, #1aa3c8);
-    color: #fff;
-    border-color: #74d9f7;
-    box-shadow: 0 2px 12px rgba(26, 163, 200, 0.38);
-  }
-  .mode-pill.active[data-mode="ver1"] {
-    background: linear-gradient(135deg, #2558e8, #3d78ff);
-    color: #fff;
-    border-color: #6b9bff;
-  }
-  .mode-pill.active[data-mode="ver2"] {
-    background: linear-gradient(135deg, #b87409, #e59e1a);
-    color: #fff;
-    border-color: #ffd369;
-  }
-  .mode-pill.active[data-mode="ver3"] {
-    background: linear-gradient(135deg, #0d8a6a, #1eb98a);
-    color: #fff;
-    border-color: #6cf0c4;
-  }
-  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  select, button {
-    background: var(--panel-2);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 5px 10px;
-    font-size: 12px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-  select:hover, button:hover { border-color: var(--accent); background: #21305b; }
-  button.primary { background: linear-gradient(135deg, #2864ff, #477bff); border-color: #5b8cff; font-weight: 600; }
-  button.forest { background: rgba(58, 210, 159, 0.15); border-color: rgba(58, 210, 159, 0.6); color: #6cf0c4; font-weight: 600; }
-  button.ninja { background: rgba(255, 140, 56, 0.17); border-color: rgba(255, 165, 89, 0.65); color: #ffb36b; font-weight: 600; }
-  button.ice { background: rgba(67, 226, 255, 0.14); border-color: rgba(67, 226, 255, 0.55); color: var(--cyan); font-weight: 600; }
-  button.gold { background: rgba(247, 201, 72, 0.14); border-color: rgba(247, 201, 72, 0.55); color: var(--gold); font-weight: 600; }
-  button.active { background: rgba(58, 210, 159, 0.16); border-color: var(--ok); color: var(--ok); }
-  .audio-box {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    background: #0c1328;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 3px 9px;
-    font-size: 11.5px;
-  }
-  .audio-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--warn);
-    box-shadow: 0 0 6px var(--warn);
-  }
-  .audio-dot.live { background: var(--ok); box-shadow: 0 0 7px var(--ok); }
-  .vol-slider { width: 70px; accent-color: var(--ok); cursor: pointer; }
-  main {
-    flex: 1;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    gap: 14px;
-    padding: 12px 16px;
-  }
-  .stage-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; flex-shrink: 0; max-width: 100%; }
-  .canvas-frame {
-    position: relative;
-    width: 794px;
-    height: 550px;
-    flex-shrink: 0;
-    background: #050814;
-    border: 2px solid var(--border);
-    border-radius: 10px;
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
-    overflow: hidden;
-  }
-  canvas#canvas {
-    width: 794px;
-    height: 550px;
-    display: block;
-    image-rendering: pixelated;
-    outline: none;
-  }
-  .boot-overlay {
-    position: absolute;
-    inset: 0;
-    background: rgba(8, 13, 28, 0.93);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    z-index: 10;
-    transition: opacity 0.2s ease;
-  }
-  .boot-overlay.hidden { opacity: 0; pointer-events: none; }
-  .progress-track {
-    width: 380px;
-    height: 10px;
-    background: #172243;
-    border-radius: 999px;
-    overflow: hidden;
-    border: 1px solid var(--border);
-  }
-  .progress-bar {
-    height: 100%;
-    width: 0%;
-    background: linear-gradient(90deg, #3b82f6, #3ad29f);
-    transition: width 0.08s linear;
-  }
-  .boot-title { font-size: 16px; font-weight: 700; }
-  .boot-sub { font-size: 12px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
-  .hud-strip {
-    width: 794px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 12px;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    font-size: 11.8px;
-    color: var(--muted);
-  }
-  .hud-strip strong { color: var(--text); }
-  .combo-bar {
-    width: 794px;
-    background: rgba(17, 25, 50, 0.85);
-    border: 1px solid rgba(67, 226, 255, 0.3);
-    border-radius: 8px;
-    padding: 6px 12px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 11.8px;
-  }
-  .key-pill {
-    display: inline-block;
-    background: #0d1428;
-    border: 1px solid #33467d;
-    color: #cfe0ff;
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
-    margin: 0 2px;
-  }
-  .drawer {
-    flex: 0 0 365px;
-    width: 365px;
-    max-height: 635px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .drawer.collapsed { display: none; }
-  @media (max-width: 1210px) {
-    main {
-      flex-direction: column;
-      align-items: center;
-    }
-    .drawer {
-      flex: none;
-      width: min(100%, 794px);
-      max-height: 430px;
-    }
-  }
-  .drawer-tabs { display: flex; border-bottom: 1px solid var(--border); background: #0f162c; }
-  .drawer-tabs button {
-    flex: 1;
-    border: none;
-    border-radius: 0;
-    padding: 9px 8px;
-    background: transparent;
-    color: var(--muted);
-    font-weight: 600;
-  }
-  .drawer-tabs button.active {
-    color: var(--text);
-    background: var(--panel);
-    box-shadow: inset 0 -2px 0 var(--accent);
-  }
-  .drawer-body { flex: 1; overflow-y: auto; padding: 11px; font-size: 12px; }
-  .char-card {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 8px 10px;
-    margin-bottom: 8px;
-  }
-  .char-card.featured { border-color: rgba(76, 141, 255, 0.55); }
-  body[data-family="ntsd"] .char-card.featured { border-color: rgba(255, 140, 56, 0.6); }
-  .char-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-weight: 700; }
-  .secret-tag {
-    font-size: 10.5px;
-    color: var(--gold);
-    background: rgba(247, 201, 72, 0.14);
-    padding: 1px 6px;
-    border-radius: 999px;
-  }
-  .move-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 3px 0;
-    border-top: 1px dashed rgba(255,255,255,0.07);
-    color: #d6e0ff;
-    font-size: 11.5px;
-  }
-  .move-cost { color: var(--cyan); white-space: nowrap; font-size: 11px; }
-  .movesheet-img-wrap {
-    overflow: auto;
-    max-height: 520px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: #fff;
-  }
-  .movesheet-img-wrap img { width: 100%; height: auto; display: block; cursor: zoom-in; }
-  .movesheet-img-wrap img.zoomed { width: 220%; cursor: zoom-out; }
-  .edition-guide-box {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    line-height: 1.65;
-    margin-bottom: 9px;
-  }
-  .edition-guide-box h3 {
-    font-size: 13px;
-    color: var(--gold);
-    margin-bottom: 5px;
-  }
-  .search-input {
-    width: 100%;
-    background: #0d1428;
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 7px 10px;
-    margin-bottom: 9px;
-    font-size: 12px;
-  }
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(4, 8, 20, 0.76);
-    backdrop-filter: blur(4px);
-    display: none;
-    align-items: center;
-    justify-content: center;
-    z-index: 50;
-  }
-  .modal-backdrop.open { display: flex; }
-  .modal-card {
-    width: 560px;
-    max-width: 92vw;
-    background: var(--panel);
-    border: 1px solid #4562ad;
-    border-radius: 12px;
-    padding: 20px 22px;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
-    line-height: 1.65;
-    font-size: 13px;
-  }
-  .modal-card h2 { font-size: 17px; margin-bottom: 10px; color: var(--gold); }
-  .modal-step {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 9px 12px;
-    margin: 8px 0;
-  }
-  .audio-wrap { position: relative; display: flex; align-items: center; }
-  .audio-meter {
-    width: 34px;
-    height: 8px;
-    background: #131d3b;
-    border: 1px solid #2b3f78;
-    border-radius: 999px;
-    overflow: hidden;
-    display: inline-flex;
-    align-items: center;
-  }
-  .audio-meter-fill {
-    height: 100%;
-    width: 0%;
-    background: linear-gradient(90deg, #3ad29f, #43e2ff);
-    transition: width 0.08s linear;
+  nav section button:hover { color: white; }
+  nav section .icon, #btnAudioSink .icon { color: #989aa6; }
+  .family-pill.active { background: #25262e; color: var(--text); font-weight: 550; }
+  .family-pill .i-check { display: none; margin-left: auto; width: 14px; }
+  .family-pill.active .i-check { display: block; color: var(--accent); }
+  .family-pill small { font-size: 11px; margin-left: auto; color: var(--muted); }
+  .family-pill.active small { display: none; }
+  .family-pill .i-bolt { color: var(--accent); fill: #a5a7ff32; }
+  .family-pill .i-spin { color: #dd9a67; }
+  .family-pill .i-layers { color: #8cb1e6; }
+  .switch { margin-left: auto; background: #3a3b42; border-radius: 10px; width: 26px; padding: 3px; }
+  .switch::after { content: ""; display: block; width: 10px; height: 10px; border-radius: 50%; background: #e0e0e4; transition: transform .14s; }
+  .active .switch { background: #696ee5; }
+  .active .switch::after { transform: translateX(10px); background: white; }
+  #btnUnlock.active, #btnUnlock.active .icon { color: var(--accent); }
+  #audioWrap { border-top: 1px solid var(--border); padding: 8px 0 16px; }
+  #btnAudioSink .i-right { width: 13px; margin-left: auto; }
+  .mixer { display: flex; align-items: center; gap: 8px; padding: 3px 10px 0 4px; }
+  #volSlider { width: 0; flex: 1; height: 4px; margin: 0; border-radius: 4px; accent-color: #babcc6; }
+  #volLabel { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; min-width: 34px; color: var(--sub); }
+  .audio-popover, dialog {
+    color: var(--text); background: #1c1d21; border: 1px solid #38393f;
+    border-radius: 12px; box-shadow: 0 16px 56px #0008; overflow: auto;
   }
   .audio-popover {
-    position: absolute;
-    top: calc(100% + 7px);
-    right: 0;
-    width: 356px;
-    max-width: 92vw;
-    background: var(--panel);
-    border: 1px solid #4867b8;
-    border-radius: 10px;
-    padding: 11px 13px;
-    box-shadow: 0 20px 46px rgba(0, 0, 0, 0.8);
-    z-index: 45;
-    display: none;
-    font-size: 11.8px;
-    line-height: 1.55;
+    position: fixed; display: none; bottom: 60px; left: 14px; z-index: 8; padding: 16px;
+    width: min(318px, 100vw - 28px); max-height: calc(100dvh - 72px);
   }
-  .audio-popover.open { display: block; }
-  .drawer-scope-bar {
-    display: flex;
-    gap: 5px;
-    margin-bottom: 8px;
-    background: #0a1023;
-    padding: 4px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
+  .audio-popover.open { display: grid; gap: 13px; }
+  .audio-popover select, #btnTestSound, #btnDetectSinks {
+    padding: 6px 10px; background: var(--hover); border: 1px solid #3a3b42; border-radius: 6px; min-width: 0;
   }
-  .scope-btn {
-    flex: 1;
-    padding: 5px 8px;
-    font-size: 11.5px;
-    font-weight: 700;
-    border-radius: 6px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--muted);
+  #btnTestSound { flex: 1; justify-content: center; }
+  .audio-popover button:hover { background: #323338; }
+  .audio-state, .audio-popover label, #audioDiagLine { font-size: 12px; color: var(--muted); }
+  #btnCleanBgm { padding: 6px 0; }
+  .audio-meter, #audioMeterFill { height: 4px; background: #3a3b42; flex: 1; border-radius: 3px; }
+  #audioMeterFill { display: block; width: 0; background: var(--ok); }
+  dialog { padding: 24px; width: min(460px, 92vw); max-height: 90dvh; }
+  dialog::backdrop { background: #0009; }
+  dialog p, #drawerSheet p { margin: 6px 0 16px; }
+  dialog p:last-child { margin-bottom: 0; }
+
+  /* 游戏画面 */
+  main {
+    display: flex; min-width: 0; flex: 1; margin: 8px 8px 8px 0; overflow: hidden;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
   }
-  .scope-btn.active {
-    background: linear-gradient(135deg, #2558e8, #4870ff);
-    color: #fff;
-    border-color: #7ea3ff;
+  .stage { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+  header, .drawer-tabs { height: var(--bar); display: flex; align-items: center; flex: none; border-bottom: 1px solid var(--border); }
+  header { padding: 0 14px 0 22px; gap: 6px; }
+  header > .i-game { width: 18px; height: 18px; margin-right: 3px; color: var(--sub); }
+  #kateSubRow:not(.hidden), #modePills { display: flex; align-items: center; }
+  #btnEasterEgg { width: 23px; }
+  #btnEasterEgg .icon { width: 14px; }
+  #modePills { gap: 2px; }
+  #modePills button { height: 27px; font-size: 12px; padding: 0 11px; color: var(--muted); }
+  #modePills button:hover { color: var(--text); }
+  #modePills button.active { background: #2a2b30; color: var(--text); box-shadow: inset 0 0 0 1px #ffffff0a; }
+  #btnDrawer .icon { transform: scaleX(-1); }
+  #btnDrawer[aria-expanded=true] { color: var(--text); }
+  .theater {
+    background-color: #101114;
+    background-image: radial-gradient(#ffffff0a .8px, transparent .9px);
+    background-size: 16px 16px;
+    flex: 1; overflow: auto; display: flex; padding: 16px var(--pad);
   }
-  body[data-family="ntsd"] .scope-btn.active {
-    background: linear-gradient(135deg, #cc4e08, #f07e19);
-    border-color: #ffc078;
+  .console { width: min(100%, (100dvh - 219px) * 794 / 550, 1120px); min-width: min(100%, 480px); margin: auto; }
+  .status { color: var(--muted); font-size: 12px; margin: 0 1px 13px; height: 20px; }
+  #statusDot, #audioDot { width: 7px; height: 7px; background: #898b96; border-radius: 50%; flex: none; }
+  #statusDot.live, #audioDot.live { background: var(--ok); }
+  #scene { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--sub); flex: 0 0 auto; max-width: 55%; }
+  #engineTelemetry { display: flex; gap: 16px; min-width: 0; font-variant-numeric: tabular-nums; }
+  #engineTelemetry span { display: flex; gap: 6px; align-items: center; }
+  #engineTelemetry .icon { width: 14px; }
+  #engineTelemetry .battle { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; display: block; }
+  #canvasFrame {
+    position: relative; background: #0a0a0c; border-radius: 9px; overflow: hidden;
+    box-shadow: 0 0 0 1px #ffffff26, 0 12px 30px -14px #000a;
   }
-  .player-pill {
-    display: inline-flex;
-    align-items: center;
-    font-size: 10.5px;
-    font-weight: 800;
-    padding: 1px 7px;
-    border-radius: 999px;
-    color: #fff;
-    margin-right: 5px;
+  #canvas { display: block; width: 100%; height: auto; aspect-ratio: 794 / 550; outline: none; }
+  #canvasFrame.expanded {
+    position: fixed; inset: 0; z-index: 9; display: grid; place-items: center;
+    background: #070709; border-radius: 0;
   }
-  .player-pill.p0 { background: #2563eb; }
-  .player-pill.p1 { background: #dc2626; }
-  .player-pill.p2 { background: #059669; }
-  .player-pill.p3 { background: #d97706; }
-  .player-key-strip {
-    font-size: 10.8px;
-    color: var(--muted);
-    background: rgba(10, 16, 35, 0.72);
-    border: 1px solid rgba(76, 141, 255, 0.22);
-    border-radius: 6px;
-    padding: 4px 7px;
-    margin-bottom: 5px;
+  #exitFull { display: none; }
+  #canvasFrame.expanded #exitFull {
+    display: flex; position: absolute; right: 14px; top: 14px; color: #fff;
+    background: #15151bcc; border: 1px solid #ffffff26; opacity: .55;
   }
+  #canvasFrame.expanded #exitFull:hover, #canvasFrame.expanded #exitFull:focus-visible { opacity: 1; }
+  #canvasFrame.expanded canvas { width: min(100vw, 100dvh * 794 / 550); max-height: 100dvh; object-fit: contain; }
+  #bootOverlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 13px; background: var(--surface); transition: opacity .16s;
+  }
+  #bootOverlay.hidden { opacity: 0; pointer-events: none; visibility: hidden; }
+  #bootSub { color: var(--muted); font-size: 12px; max-width: 85%; overflow-wrap: anywhere; text-align: center; }
+  .progress-track { height: 4px; border-radius: 4px; background: #303137; width: min(280px, 75%); overflow: hidden; }
+  #bootBar { height: 100%; width: 0; background: #8789f5; }
+  .controls { display: flex; align-items: center; gap: 18px; margin-top: 18px; }
+  .preset { position: relative; height: 30px; gap: 6px; padding: 0 8px; border: 1px solid #34353a; background: #1b1c1f; font-size: 12px; }
+  .preset .i-right { width: 12px; transform: rotate(90deg); }
+  .preset select { position: absolute; inset: 0; opacity: 0; width: 100%; }
+  #keyGuide, .keys { display: flex; align-items: center; gap: 3px; }
+  #keyGuide { gap: 16px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+  .keys { white-space: nowrap; }
+  .keys kbd:first-of-type { margin-left: 3px; }
+  kbd {
+    color: var(--sub); font: 11.5px/19px ui-monospace, "SFMono-Regular", Consolas, monospace;
+    background: #222327; border: 1px solid #35363c; border-radius: 4px;
+    display: inline-block; min-width: 21px; text-align: center; padding: 0 4px; box-shadow: 0 1px #08090b;
+  }
+  #btnCastUltimate { margin-left: auto; }
+  #btnCastUltimate .icon { width: 14px; }
+
+  /* 招式表 */
+  aside { display: flex; flex-direction: column; background: var(--surface); width: var(--drawer); border-left: 1px solid var(--border); }
+  .drawer-tabs { gap: 22px; padding: 0 18px; }
+  .drawer-tabs button:not(.icon-btn) {
+    position: relative; height: 100%; border-radius: 0; background: none; color: var(--muted); font-weight: 500;
+  }
+  .drawer-tabs button.active, .drawer-tabs button:hover { color: var(--text); }
+  .drawer-tabs .active::after { content: ""; position: absolute; bottom: -1px; inset-inline: 0; height: 2px; background: #8b8ef2; }
+  #drawerParsed { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .search {
+    margin: 16px 16px 12px; height: 33px; background: #1c1d21; border: 1px solid #303137;
+    display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; color: var(--muted); border-radius: 7px;
+  }
+  .search input { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); outline: none; }
+  .search:focus-within { border-color: #7778be; }
+  .search input::placeholder { color: var(--muted); }
+  .search kbd { min-width: 16px; line-height: 16px; box-shadow: none; color: var(--muted); }
+  .scopes { display: flex; gap: 6px; padding: 0 16px 13px; border-bottom: 1px solid var(--border); }
+  .scopes button { font-size: 12px; padding: 4px 9px; color: var(--muted); gap: 6px; }
+  .scopes .active { color: var(--text); background: #2a2b31; }
+  .scopes small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #charList, #drawerSheet { overflow-y: auto; overscroll-behavior: contain; flex: 1; }
+  #drawerSheet { padding: 18px; }
+  #drawerSheet h3 { margin: 8px 0; }
+  #comboHintText { line-height: 2; color: var(--sub); margin-bottom: 18px; }
+  .sheet { overflow: auto; }
+  #movesheetImg { display: block; cursor: zoom-in; width: 100%; }
+  #movesheetImg.zoomed { cursor: zoom-out; width: 220%; }
+
+.empty, .player { padding: 14px 18px; color: var(--muted); font-size: 12px; }
+  details { border-bottom: 1px solid var(--border); }
+  summary { display: flex; align-items: center; padding: 11px 17px; gap: 8px; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--raised); }
+  summary:focus-visible { outline-offset: -2px; }
+  summary .name { font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  summary small, .locked, summary .i-right { color: var(--muted); }
+  summary .icon { display: block; width: 13px; height: 13px; }
+  summary .i-right { margin-left: auto; }
+  summary b { font-weight: 550; color: var(--accent); font-size: 11px; }
+  details[open] { padding-bottom: 7px; }
+  details[open] summary { background: #202126; }
+  details[open] .i-right { transform: rotate(90deg); }
+  .avatar {
+    display: grid; place-items: center; width: 29px; height: 29px; flex: none; margin-right: 2px;
+    object-fit: cover; border-radius: 6px; background: #31323a; color: var(--sub); box-shadow: 0 0 0 1px #ffffff14;
+  }
+  .move { padding-block: 9px; margin: 0 18px; }
+  .move + .move { border-top: 1px solid #ffffff0d; }
+  .move-name { display: flex; gap: 6px; align-items: baseline; font-weight: 500; font-size: 12.5px; overflow-wrap: anywhere; }
+  .move-name small { margin-left: auto; flex: none; font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .move-name .i-star { width: 11px; height: 11px; fill: currentColor; color: var(--accent); }
+  .command { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; color: var(--muted); font-size: 11px; }
+  .command kbd { line-height: 17px; min-width: 19px; font-size: 11px; }
+  #comboHintText .move { margin-inline: 0; }
+  [hidden] { display: none !important; }
+
+  /* 窄屏下侧栏按需覆盖画面 */
+  body.nav-closed nav, body.drawer-closed aside { display: none; }
+  body.nav-closed #expandNav { display: flex; }
+  body.nav-closed main { margin-left: 8px; }
+  @media(max-width: 1120px) {
+    aside, nav { z-index: 5; }
+    aside { position: fixed; inset: 0 0 0 auto; max-width: 92vw; box-shadow: -8px 0 40px #0005; }
+    body:not(.drawer-closed) #scrim { display: block; }
+    #closeDrawer { display: flex; }
+    #scrim { position: fixed; inset: 0; z-index: 4; background: #0007; border-radius: 0; }
+  }
+  @media(max-width: 845px) {
+    nav { position: fixed; inset: 0 auto 0 0; background: var(--base); width: min(246px, 90vw); }
+    body:not(.nav-closed) #scrim { display: block; }
+    main, body.nav-closed main { margin: 0; border-radius: 0; border: 0; }
+    header { padding: 0 10px; }
+  }
+  @media(max-width: 660px) {
+    :root { --pad: 14px; }
+    header { height: auto; padding: 10px 12px; flex-wrap: wrap; }
+    #kateSubRow:not(.hidden) { display: contents; }
+    #kateSubRow .divider { display: none; }
+    #modePills { order: 1; width: 100%; margin-top: 6px; }
+    #modePills button { flex: 1; justify-content: center; }
+    .theater { padding-top: 22px; }
+    .console { margin-top: 0; }
+    .controls { flex-wrap: wrap; gap: 14px; }
+    #keyGuide { order: 1; width: 100%; gap: 10px; }
+    #engineTelemetry { gap: 10px; }
+  }
+  @media(max-height: 720px) {
+    .nav-scroll { padding-top: 0; }
+    nav section + section { margin-top: 14px; }
+    nav section button { height: 30px; }
+    .brand { height: 52px; }
+    .theater { padding-block: 8px; }
+    .console { width: min(100%, (100dvh - 182px) * 794 / 550); }
+    .controls { margin-top: 12px; }
+  }
+  @media(max-width: 660px) and (orientation: portrait) {
+    .console #quickSection { border-top: 1px solid var(--border); padding-top: 18px; margin-top: 24px; }
+    .console #quickSection h2 { color: var(--muted); font-size: 12px; font-weight: 500; margin-bottom: 12px; }
+    .console #quickActionGroup { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .console #quickActionGroup button {
+      padding: 11px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--border); white-space: normal; text-align: left;
+    }
+    .console #quickActionGroup .icon { color: var(--accent); }
+  }
+  @media(max-height: 520px) and (orientation: landscape) {
+    header { height: 43px; padding: 0 10px; flex-wrap: nowrap; }
+    header > .i-game, header .divider { display: none; }
+    #modePills { order: unset; width: auto; margin: 0; }
+    #modePills button { padding: 0 6px; }
+    .theater { padding: 8px 14px; }
+    .console {
+      width: min(100%, (100dvh - 60px) * 794 / 550 + 200px); min-width: 0; margin: auto;
+      display: grid; grid-template-columns: minmax(0, 1fr) 180px; column-gap: 20px;
+      grid-template-rows: auto auto;
+    }
+    #canvasFrame { grid-area: 1 / 1 / 3 / 2; align-self: center; }
+    .status { height: auto; align-self: end; flex-wrap: wrap; }
+    #engineTelemetry { width: 100%; gap: 8px; }
+    .controls { align-self: start; margin: 0; gap: 10px; flex-wrap: wrap; }
+    .preset, #btnCastUltimate { flex: 1; justify-content: center; padding: 0 5px; font-size: 12px; }
+    #keyGuide { order: 1; gap: 8px 12px; }
+  }
+  @media(max-height: 520px) and (min-width: 846px) and (orientation: landscape) {
+    .console { width: min(100%, (100dvh - 78px) * 794 / 550 + 200px); }
+  }
+  @media(max-height: 520px) and (max-width: 490px) and (orientation: landscape) {
+    header h1, #btnEasterEgg { display: none; }
+  }
+  @media(prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+
 </style>
 </head>
-<body data-family="kate">
-<header>
-  <div class="top-row">
-    <div class="brand">
-      <span class="badge" id="brandBadge">WASM 多版本合集</span>
-      <h1 id="brandTitle">小鬥士(二) 之 凱特大改版 · 童年原版界面</h1>
-    </div>
-
-    <div class="family-pills" id="familyPills" title="一键毫秒级动态切换三大游戏版本（共享 CAS 去重虚拟文件系统，无需刷新页面）">
-      <button class="family-pill active" data-family="kate">⚡ 凯特大改版 (经典界面+三模式)</button>
-      <button class="family-pill" data-family="ntsd">🍥 火影忍者版 (NTSD 2.4 · 42忍者)</button>
-      <button class="family-pill" data-family="vanilla">🏛️ 官方原版 LF2 (v2.0a)</button>
-    </div>
-
-    <div class="audio-wrap" id="audioWrap">
-      <div class="audio-box">
-        <span class="audio-dot" id="audioDot"></span>
-        <span id="audioStatusText">点击画面开启声音</span>
-        <span class="audio-meter" title="实时 WebAudio 输出电平"><span class="audio-meter-fill" id="audioMeterFill"></span></span>
-        <input type="range" id="volSlider" class="vol-slider" min="0" max="100" value="85" title="主音量 (SFX + BGM)" />
-        <span id="volLabel">85%</span>
-        <button id="btnTestSound" style="padding:3px 8px;font-size:11.5px;" title="立即播放三层测试音（四音阶合成音 + 游戏菜单音效 + BGM）">🔔 试音</button>
-        <button id="btnAudioSink" style="padding:3px 7px;font-size:11.5px;" title="切换输出声卡（如 USB 声卡 / 显示器音响）并查看音频状态">🔊 声卡</button>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <defs>
+    <g id="i-panel"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></g>
+    <g id="i-game"><path d="M7 6h10c3 0 4 4 5 11 .4 3-2.5 4-4.3 1.8L15.5 16h-7l-2.2 2.8C4.5 21 1.6 20 2 17 3 10 4 6 7 6Z"/><path d="M6 11h4m-2-2v4m7-1h.2m2.5-2.2h.2"/></g>
+    <path id="i-bolt" d="M14 2 4 13h7l-1 9 10-12h-7z"/>
+    <g id="i-spin"><path d="M12 8c-2-1-5-2-5-5 5 0 8 2 9 6 2-1 4-2 5-4 1 5-1 10-6 11 1 2 2 4 5 5-5 1-10-1-12-6-2 1-4 2-5 5-1-6 1-10 6-12"/><circle cx="12" cy="12" r="1.4"/></g>
+    <path id="i-layers" d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>
+    <path id="i-check" d="m5 12 4 4 10-10"/>
+    <path id="i-flag" d="M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0"/>
+    <path id="i-swords" d="M3 3h4l12 14-2 2L3 7zM14 20l6-6m-2 4 3 3M14.5 7 18 3h3v4l-4 3.5M4 14l6 6m-4-2-3 3m3-4 3-3"/>
+    <path id="i-snow" d="M12 2v20M9 4l3 3 3-3M9 20l3-3 3 3M3 7l18 10M3 11l4-2-1-4M21 13l-4 2 1 4M3 17 21 7M6 19l1-4-4-2M18 5l-1 4 4 2"/>
+    <path id="i-crown" d="m3 6 5 5 4-7 4 7 5-5-2 11H5zM6 20h12"/>
+    <path id="i-heart" d="M20.5 5.5C18 3 14.5 3.5 12 6c-2.5-2.5-6-3-8.5-.5-3 3-1.5 7 1 9L12 21l7.5-6.5c2.5-2 4-6 1-9ZM8 12h8m-4-4v8"/>
+    <g id="i-unlock"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8-1m-4 9v2"/></g>
+    <g id="i-lock"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></g>
+    <g id="i-scan"><path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4"/><rect x="8" y="8" width="8" height="8" rx="1"/></g>
+    <path id="i-speaker" d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6m3-9q6 6 0 12"/>
+    <path id="i-mute" d="M3 9h4l5-4v14l-5-4H3zM16 10l5 5m0-5-5 5"/>
+    <path id="i-eq" d="M3 10v4m4-9v14m5-17v20m5-16v12m4-9v6"/>
+    <path id="i-close" d="M6 6l12 12M18 6 6 18"/>
+    <path id="i-right" d="m9 6 6 6-6 6"/>
+    <path id="i-full" d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/>
+    <g id="i-info"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></g>
+    <g id="i-keyboard"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></g>
+    <g id="i-users"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1m0-15a3.5 3.5 0 0 1 0 6m2 3c3 .6 4 2.5 4 5"/></g>
+    <path id="i-map" d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2ZM9 3v15m6-12v15"/>
+    <path id="i-book" d="M12 6c-3-2-7-2-10-1v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/>
+    <g id="i-search"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></g>
+    <path id="i-star" d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1z"/>
+  </defs>
+</svg>
+<button id="scrim" aria-label="收起侧栏" tabindex="-1"></button>
+<nav id="sidebar" aria-label="游戏菜单">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 28 28" aria-hidden="true">
+      <rect width="28" height="28" rx="7" fill="#7778ef"/>
+      <path fill="white" d="M9 6h15l-2.3 4H6.7zM5.6 12h14l-2.3 4H3.4zM7 18h7l-2.3 4h-7z"/>
+    </svg>
+    LF2 Web
+    <button id="collapseNav" class="icon-btn" title="收起菜单" aria-label="收起菜单"><svg class="icon i-panel" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-panel"/></svg></button>
+  </div>
+  <div class="nav-scroll">
+    <section>
+      <h2>游戏版本</h2>
+      <div id="familyPills">
+        <button data-family="kate" class="family-pill active"><svg class="icon i-bolt" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-bolt"/></svg>凯特大改版<svg class="icon i-check" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></button>
+        <button data-family="ntsd" class="family-pill"><svg class="icon i-spin" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-spin"/></svg>火影忍者版 <small>NTSD 2.4</small><svg class="icon i-check" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></button>
+        <button data-family="vanilla" class="family-pill"><svg class="icon i-layers" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers"/></svg>官方原版 <small>v2.0a</small><svg class="icon i-check" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></button>
       </div>
-      <div class="audio-popover" id="audioSinkPopover">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-          <strong style="color:var(--gold);">🔊 音频输出设备与试音诊断</strong>
-          <button id="btnCloseSinkPopover" style="padding:1px 7px;font-size:11px;">关闭</button>
-        </div>
-        <div id="audioDiagLine" style="color:var(--ok);font-size:11.3px;margin-bottom:6px;">等待检测音频上下文...</div>
-        <label for="sinkSelect" style="color:var(--muted);font-size:11px;">输出声卡路由（同时作用于技能音效与背景音乐）：</label>
-        <select id="sinkSelect" style="width:100%;margin:5px 0 7px 0;padding:5px 8px;font-size:11.5px;">
-          <option value="">系统默认输出设备</option>
-        </select>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-          <button id="btnDetectSinks" style="font-size:11px;padding:4px 8px;">🔍 识别全部声卡名称 (USB / 显示器)</button>
-          <button id="btnReplayChime" class="primary" style="font-size:11px;padding:4px 9px;">🔔 播放测试音</button>
-        </div>
-        <div style="color:var(--muted);font-size:10.8px;">提示：若上方绿色电平条跳动但未听到声音，请在下拉框切换另一块声卡（如 USB 耳机或显示器），并确认浏览器标签页未静音。</div>
+    </section>
+    <section id="quickSection">
+      <h2>快速开始</h2>
+      <div id="quickActionGroup"></div>
+    </section>
+    <section>
+      <h2>练习工具</h2>
+      <button id="btnRefillMp" title="恢复所有角色的体力与魔力"><svg class="icon i-heart" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg>满血满蓝</button>
+      <button id="btnUnlock" title="解锁当前版本所有隐藏角色"><svg class="icon i-unlock" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-unlock"/></svg><span>解锁隐藏角色</span></button>
+      <button id="btnHitbox" aria-pressed="false" title="显示帧号、攻击框与受击框"><svg class="icon i-scan" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scan"/></svg>碰撞框透视<i class="switch"></i></button>
+    </section>
+  </div>
+  <div id="audioWrap">
+    <button id="btnAudioSink" aria-controls="audioSinkPopover"><svg class="icon i-eq" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-eq"/></svg>音频设置<svg class="icon i-right" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right"/></svg></button>
+    <div class="mixer">
+      <button id="mute" class="icon-btn" aria-label="静音" title="静音"><svg class="icon i-speaker" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-speaker"/></svg></button>
+      <input type="range" id="volSlider" min="0" max="100" value="85" aria-label="主音量" />
+      <output id="volLabel" for="volSlider">85%</output>
+    </div>
+    <div class="audio-popover" id="audioSinkPopover">
+      <div class="row"><h3>音频设置</h3><button id="btnCloseSinkPopover" class="icon-btn" aria-label="关闭音频设置"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div class="row audio-state"><i id="audioDot"></i><span id="audioStatusText">点击画面开启声音</span>
+        <span class="audio-meter"><span id="audioMeterFill"></span></span>
       </div>
+      <button id="btnCleanBgm" class="active" aria-pressed="true" title="切换曲目时自动停止上一首">单轨播放背景音乐<i class="switch"></i></button>
+      <label for="sinkSelect">输出设备</label>
+      <select id="sinkSelect"><option value="">系统默认输出设备</option></select>
+      <div class="row">
+        <button id="btnDetectSinks" title="浏览器可能会请求麦克风权限以读取设备名称">识别设备名称</button>
+        <button id="btnTestSound">试音</button>
+      </div>
+      <div id="audioDiagLine"></div>
     </div>
   </div>
-
-  <div class="kate-sub-row" id="kateSubRow">
-    <span class="sub-label">凯特大改版子模式：</span>
-    <div class="mode-pills" id="modePills">
-      <button class="mode-pill active" data-mode="ver1">⚔️ 原版模式 (森林第一关 · 28人)</button>
-      <button class="mode-pill" data-mode="ver2">🔓 隐藏模式 I · .mp3 闯关 Plus (Katian / 5-7神兽)</button>
-      <button class="mode-pill" data-mode="ver3">🎮 隐藏模式 II · 2xPlus 小游戏 &amp; 音乐盒</button>
-    </div>
-    <button id="btnEasterEgg" class="gold" style="padding:4px 9px;font-size:11.5px;">💿 凯特大改版 &amp; .mp3 彩蛋说明</button>
-  </div>
-
-  <div class="sub-row">
-    <div class="toolbar">
-      <select id="keyPresetSelect" title="切换 P1 键盘预设（切换任何游戏版本均自动保持，并同步至游戏内控制设定）">
-        <option value="0" selected>P1 键位: WASD + J攻/K跳/L防 (笔记本推荐)</option>
-        <option value="1">P1 键位: 方向键 + Z攻/X跳/C防</option>
-        <option value="2">P1 键位: 原版小键盘 (8546 + Ins/Home/Del)</option>
-      </select>
-      <div class="toolbar" id="quickActionGroup"></div>
-    </div>
-    <div class="toolbar">
-      <button id="btnRefillMp" title="练习用：立即恢复全员满血满蓝">🔋 满血满蓝</button>
-      <button id="btnUnlock" class="gold" title="注入 lf2.net 秘籍，解锁当前版本全部隐藏 Boss / 晓组织 / 尾兽角色">🔓 解锁全隐藏人物</button>
-      <button id="btnCleanBgm" class="active" title="自动停止上一关残留音轨并避免叠音">🎵 智能单轨 BGM: 开</button>
-      <button id="btnHitbox" title="开启开发者帧号与攻击/受击框透视">🟩 碰撞框透视</button>
-      <button id="btnDrawer">📖 招式表抽屉</button>
-    </div>
-  </div>
-</header>
-
+</nav>
 <main>
-  <div class="stage-wrap">
-    <div class="canvas-frame" id="canvasFrame">
-      <canvas id="canvas" width="794" height="550" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
-      <div class="boot-overlay" id="bootOverlay">
-        <div class="boot-title" id="bootTitle">正在初始化小斗士 2 Wasm 多版本合集引擎...</div>
-        <div class="progress-track"><div class="progress-bar" id="bootBar"></div></div>
-        <div class="boot-sub" id="bootSub">准备挂载去重 CAS 虚拟文件系统...</div>
+  <div class="stage">
+    <header>
+      <button class="icon-btn" id="expandNav" aria-label="打开菜单" title="打开菜单"><svg class="icon i-panel" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-panel"/></svg></button>
+      <svg class="icon i-game" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-game"/></svg><h1 id="brandTitle">凯特大改版</h1>
+      <div id="kateSubRow">
+        <button id="btnEasterEgg" class="icon-btn" aria-label="凯特版本说明" title="凯特版本说明"><svg class="icon i-info" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-info"/></svg></button>
+        <span class="divider"></span>
+        <div id="modePills">
+          <button class="mode-pill active" data-mode="ver1">原版模式</button>
+          <button class="mode-pill" data-mode="ver2">隐藏模式 I</button>
+          <button class="mode-pill" data-mode="ver3">隐藏模式 II</button>
+        </div>
       </div>
-    </div>
-
-    <div class="combo-bar">
-      <div id="comboHintText">
-        <strong style="color:var(--cyan);">⚡ 凯特大改版连招速查：</strong>
-        凯特无敌落雷链 <span class="key-pill">L+W+K</span> 连按 <span class="key-pill">K</span>
-        ｜ 巫师急冻鸟 <span class="key-pill">L+D+K</span>→<span class="key-pill">L</span>→<span class="key-pill">K</span>
-        ｜ 冰人全屏零度冰柱 <span class="key-pill">L+K+J</span>→<span class="key-pill">K</span>→<span class="key-pill">L</span>
+      <div class="spacer"></div>
+      <button id="fullscreen" class="icon-btn" title="全屏游戏" aria-label="全屏游戏"><svg class="icon i-full" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-full"/></svg></button>
+      <button id="btnDrawer" class="icon-btn" aria-controls="moveDrawer" aria-label="招式表" title="切换招式表"><svg class="icon i-panel" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-panel"/></svg></button>
+    </header>
+    <div class="theater">
+      <div class="console">
+        <div class="status row">
+          <i id="statusDot"></i><span id="scene">正在加载</span>
+          <span class="spacer"></span>
+          <span id="engineTelemetry"></span>
+        </div>
+        <div id="canvasFrame">
+          <canvas id="canvas" width="794" height="550" oncontextmenu="event.preventDefault()" tabindex="0" aria-label="游戏画面"></canvas>
+          <button id="exitFull" class="icon-btn" title="退出全屏 (Esc)" aria-label="退出全屏"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+          <div id="bootOverlay">
+            <strong id="bootTitle">正在启动 LF2 Web</strong>
+            <div class="progress-track"><div id="bootBar"></div></div>
+            <div id="bootSub">正在准备资源</div>
+          </div>
+        </div>
+        <div class="controls">
+          <label class="preset" title="切换 P1 键位">
+            <svg class="icon i-keyboard" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-keyboard"/></svg> P1 键位 <svg class="icon i-right" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right"/></svg>
+            <select id="keyPresetSelect" aria-label="P1 键位">
+              <option value="0">WASD · J / K / L</option>
+              <option value="1">方向键 · Z / X / C</option>
+              <option value="2">小键盘 · Ins / Home / Del</option>
+            </select>
+          </label>
+          <div id="keyGuide"></div>
+          <button id="btnCastUltimate" class="primary" title="触发当前 P1 角色的招牌招式"><svg class="icon i-bolt" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-bolt"/></svg><span>释放大招</span></button>
+        </div>
       </div>
-      <div style="display:flex;gap:6px;">
-        <button id="btnCastUltimate" class="ice" style="padding:3px 9px;font-size:11.5px;" title="对局中一键触发当前 P1 角色的招牌大招/奥义忍术">⚡ 一键触发 P1 招牌大招</button>
-      </div>
-    </div>
-
-    <div class="hud-strip">
-      <div id="keyGuide">
-        <strong>当前 P1 操作：</strong>
-        移动 <span class="key-pill">W</span><span class="key-pill">A</span><span class="key-pill">S</span><span class="key-pill">D</span>
-        攻击 <span class="key-pill">J</span>
-        跳跃 <span class="key-pill">K</span>
-        防御 <span class="key-pill">L</span>
-      </div>
-      <div id="engineTelemetry">引擎待命</div>
     </div>
   </div>
-
-  <aside class="drawer" id="moveDrawer">
+  <aside id="moveDrawer" aria-label="招式与图鉴">
     <div class="drawer-tabs">
-      <button id="tabParsed" class="active">⚡ 角色指令速查 (.dat 实解)</button>
-      <button id="tabSheet">🖼️ 版本图鉴 / 原版招式表</button>
+      <button id="tabParsed" class="active"><svg class="icon i-book" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-book"/></svg>招式表</button>
+      <button id="tabSheet">版本图鉴</button>
+      <button class="icon-btn" id="closeDrawer" aria-label="关闭招式表"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
-    <div class="drawer-body" id="drawerParsed">
-      <div class="drawer-scope-bar" id="drawerScopeBar">
-        <button id="btnScopeSelected" class="scope-btn" title="仅显示当前 1~4 名人类玩家已选角色的出招表">🎯 已选玩家招式 (0)</button>
-        <button id="btnScopeAll" class="scope-btn active" title="浏览当前版本完整角色出招表">📚 全部角色</button>
+    <div id="drawerParsed">
+      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色或编号" aria-label="搜索角色或编号" /><kbd id="searchHint">Ctrl K</kbd></label>
+      <div class="scopes">
+        <button id="btnScopeAll" class="active">全部角色</button>
+        <button id="btnScopeSelected">已选玩家</button>
       </div>
-      <input type="text" id="charSearch" class="search-input" placeholder="搜索角色 (如 Kate, Naruto, Sasuke, Davis, Firzen...)" />
       <div id="charList"></div>
     </div>
-    <div class="drawer-body" id="drawerSheet" style="display:none;">
+    <div id="drawerSheet" style="display:none">
       <div id="editionGuideContainer"></div>
+      <h3>连招速查</h3>
+      <div id="comboHintText"></div>
       <div id="kateMovesheetBlock">
-        <p style="color:var(--muted);margin-bottom:8px;">点击图片可放大 220% 滚动查看凯特大改版完整原版招式表：</p>
-        <div class="movesheet-img-wrap">
-          <img id="movesheetImg" src="movesheet.png" alt="凱特大改版招式表" />
-        </div>
+        <h3>凯特招式表</h3>
+        <p>点击图片放大或还原。</p>
+        <div class="sheet"><img id="movesheetImg" src="movesheet.png" alt="凯特大改版招式表" /></div>
       </div>
     </div>
   </aside>
 </main>
-
-<div class="modal-backdrop" id="kateModal">
-  <div class="modal-card">
-    <h2>💿 凯特大改版版本考据 &amp; 童年「.mp3 解压覆盖」隐藏模式</h2>
-    <p>作者 Keaton（凱特）正式发布的《小朋友齊打交2-凱特大改版》（<code>LF2_Kate</code>）对全员 28–29 名角色做了大幅度魔改强化。童年流传的经典深蓝界面出自基于 LF2 1.9 的 <strong>V0.91 版</strong>（<code>.exe</code> 内嵌了皮卡丘帽凯特头像与<strong>「小鬥士(二) 之 凱特大改版」</strong>专属标题及四格漫画），而 2021 年移植到 2.0a 的 V1.00 版因杀软拦截资源修改器退回了默认标题。本网页合集将 <strong>V0.91 经典原版专属 UI + 狮子山森林第一关</strong> 与 <strong>V1.00 完整三模式内容</strong> 合二为一：</p>
-    <div class="modal-step">
-      <strong>⚔️ 原版模式 (Ver1)：</strong> 经典皮卡丘帽凯特标题画面 + <strong>Stage 1 狮子山森林背景</strong> + 28 名大改角色。
-    </div>
-    <div class="modal-step">
-      <strong>🔓 隐藏模式 I · .mp3 闯关 Plus (Ver2)：</strong> 还原当年通关后改后缀解压覆盖隐藏 <code>.mp3</code> 包！解锁隐藏 Boss <strong>Katian (#52)</strong> 与 <strong>Stage 5-7 急冻鸟 &amp; 快龙同台神兽战</strong>。
-    </div>
-    <div class="modal-step">
-      <strong>🎮 隐藏模式 II · 2xPlus 小游戏 &amp; 音乐盒 (Ver3)：</strong> 第二层覆盖包，含专属「這次的已經不叫闖關啦，叫小遊戲~」漫画标题、趣味闯关小游戏与内置音乐盒。
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
-      <button id="btnCloseModal" class="primary">开始畅玩</button>
-    </div>
-  </div>
-</div>
+<dialog id="kateModal">
+  <div class="row"><h2>凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <p>这里沿用 Keaton 制作的凯特 V0.91 标题与漫画界面，搭配 V1.00 的角色和三种模式。过去需要解压隐藏在 .mp3 文件里的内容才能切换模式，现在可直接从顶部选择。</p>
+  <h3>原版模式</h3><p>从狮子山森林开始闯关，体验经典阵容。</p>
+  <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色 Katian 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
+  <h3>隐藏模式 II · 2xPlus</h3><p>包含独立漫画标题、闯关小游戏和音乐盒。</p>
+</dialog>
 
 <script>
 (() => {
@@ -726,18 +582,15 @@
   const volLabel = document.getElementById('volLabel');
   const kateModal = document.getElementById('kateModal');
 
-  window.__lf2ShowKateModal = () => kateModal.classList.add('open');
-  document.getElementById('btnEasterEgg').addEventListener('click', () => kateModal.classList.add('open'));
-  document.getElementById('btnCloseModal').addEventListener('click', () => {
-    kateModal.classList.remove('open');
-    canvas.focus();
-  });
-  kateModal.addEventListener('click', (e) => {
-    if (e.target === kateModal) {
-      kateModal.classList.remove('open');
-      canvas.focus();
-    }
-  });
+  window.__lf2ShowKateModal = () => kateModal.showModal();
+  document.getElementById('btnEasterEgg').onclick = window.__lf2ShowKateModal;
+  document.getElementById('btnCloseModal').onclick = () => kateModal.close();
+  kateModal.onclose = () => canvas.focus();
+  kateModal.onclick = e => {
+    if (e.target !== kateModal) return;
+    const bounds = kateModal.getBoundingClientRect();
+    if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) kateModal.close();
+  };
 
   // 2. HTML5 MP3 BGM Bridge + Master Volume Sync
   const bgmAudio = new Audio();
@@ -969,6 +822,36 @@
 
   for (const evtName of ['keydown', 'keyup', 'keypress']) {
     window.addEventListener(evtName, (e) => {
+      if (kateModal.open) {
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (evtName === 'keydown' && e.key === 'Escape') {
+        if (frame.classList.contains('expanded')) {
+          exitFull();
+          e.stopImmediatePropagation();
+          return;
+        }
+        if (audioSinkPopover.classList.contains('open') || (mobileDrawer.matches && !document.body.classList.contains('drawer-closed')) ||
+            (mobileNav.matches && !document.body.classList.contains('nav-closed'))) {
+          closePanels();
+          e.stopImmediatePropagation();
+          return;
+        }
+      }
+      if (evtName === 'keydown' && (e.ctrlKey || e.metaKey) && e.code === 'KeyK' && !frame.classList.contains('expanded')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setDrawer(true);
+        document.getElementById('tabParsed').click();
+        search.focus();
+        search.select();
+        return;
+      }
+      if (e.target.closest?.('select, input[type=range], button, summary') && ['Enter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        e.stopImmediatePropagation();
+        return;
+      }
       if (isFormTypingTarget(document.activeElement) || isFormTypingTarget(e.target)) {
         if (evtName === 'keydown' && e.key === 'Escape' && e.target && e.target.id === 'charSearch') {
           e.target.blur();
@@ -992,6 +875,9 @@
   volSlider.addEventListener('input', (e) => {
     masterVolPct = parseInt(e.target.value, 10) || 0;
     volLabel.textContent = masterVolPct + '%';
+    mute.innerHTML = icon(masterVolPct ? 'speaker' : 'mute');
+    mute.title = masterVolPct ? '静音' : '取消静音';
+    mute.setAttribute('aria-label', mute.title);
     syncBgmElementVolume();
     if (engineStarted && Module._lf2_web_set_master_volume) {
       Module._lf2_web_set_master_volume(masterVolPct);
@@ -1001,13 +887,8 @@
 
   async function runFullSoundTest(openPopoverOnMultiSink = false) {
     if (masterVolPct === 0) {
-      masterVolPct = 85;
-      volSlider.value = '85';
-      volLabel.textContent = '85%';
-      syncBgmElementVolume();
-      if (engineStarted && Module._lf2_web_set_master_volume) {
-        Module._lf2_web_set_master_volume(85);
-      }
+      volSlider.value = restoreVol;
+      volSlider.dispatchEvent(new Event('input'));
     }
     await unlockAudio();
     const chimeOk = await playWebAudioTestChime();
@@ -1020,7 +901,7 @@
     }
 
     testBannerUntil = Date.now() + 3600;
-    audioStatusText.textContent = chimeOk ? '🔔 试音已播放 (看右侧电平)' : '⚠️ 请检查浏览器音频权限';
+    audioStatusText.textContent = chimeOk ? '试音已播放' : '请检查音频权限';
 
     let ticks = 0;
     const meterTimer = setInterval(() => {
@@ -1047,10 +928,6 @@
   document.getElementById('btnTestSound').addEventListener('click', async () => {
     await runFullSoundTest(true);
     canvas.focus();
-  });
-
-  document.getElementById('btnReplayChime').addEventListener('click', async () => {
-    await runFullSoundTest(false);
   });
 
   document.getElementById('btnAudioSink').addEventListener('click', async (e) => {
@@ -1114,47 +991,162 @@
     vanilla: 'vanilla'
   };
 
-  const EDITION_TITLES = {
-    ver1: '小鬥士(二) 之 凱特大改版 · 原版模式 (森林第一关)',
-    ver2: '小鬥士(二) 之 凱特大改版 · 隐藏模式 I (.mp3 闯关 Plus)',
-    ver3: '小鬥士(二) 之 凱特大改版 · 隐藏模式 II (2xPlus 小游戏)',
-    ntsd: 'LF2 火影忍者版 · Naruto: The Setting Dawn 2.4 (42忍者)',
-    vanilla: '小朋友齊打交2 · 官方原版 Little Fighter 2 v2.0a'
+function icon(name) {
+    return `<svg class="icon i-${name}" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+
+  const mobileNav = matchMedia('(max-width: 845px)');
+  const mobileDrawer = matchMedia('(max-width: 1120px)');
+  const drawerButton = document.getElementById('btnDrawer');
+  const search = document.getElementById('charSearch');
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) document.getElementById('searchHint').textContent = '⌘ K';
+
+  function setNav(open) {
+    document.body.classList.toggle('nav-closed', !open);
+    if (!open) audioSinkPopover.classList.remove('open');
+    if (open && mobileDrawer.matches) setDrawer(false);
+  }
+
+  function setDrawer(open) {
+    document.body.classList.toggle('drawer-closed', !open);
+    drawerButton.setAttribute('aria-expanded', String(open));
+    if (open && mobileNav.matches) setNav(false);
+  }
+
+  function closePanels() {
+    if (mobileNav.matches) setNav(false);
+    if (mobileDrawer.matches) setDrawer(false);
+    audioSinkPopover.classList.remove('open');
+    canvas.focus();
+  }
+
+  document.getElementById('expandNav').onclick = () => setNav(true);
+  document.getElementById('collapseNav').onclick = () => setNav(false);
+  document.getElementById('scrim').onclick = closePanels;
+  document.getElementById('closeDrawer').onclick = closePanels;
+  drawerButton.onclick = () => {
+    setDrawer(document.body.classList.contains('drawer-closed'));
+    canvas.focus();
+  };
+  document.querySelector('.nav-scroll').addEventListener('click', e => {
+    if (e.target.closest('button') && mobileNav.matches) closePanels();
+  });
+  const portraitLayout = matchMedia('(max-width: 660px) and (orientation: portrait)');
+  function placeQuickActions() {
+    const quick = document.getElementById('quickSection');
+    if (portraitLayout.matches) document.querySelector('.console').append(quick);
+    else document.getElementById('familyPills').parentElement.after(quick);
+  }
+  portraitLayout.onchange = placeQuickActions;
+  placeQuickActions();
+
+  mobileNav.onchange = () => setNav(!mobileNav.matches);
+  mobileDrawer.onchange = () => setDrawer(!mobileDrawer.matches);
+  setNav(!mobileNav.matches);
+  setDrawer(!mobileDrawer.matches);
+
+  const frame = document.getElementById('canvasFrame');
+  const full = document.getElementById('fullscreen');
+  full.onclick = () => {
+    frame.classList.add('expanded');
+    canvas.focus();
+    // Some embedded browsers advertise fullscreen but reject the request.
+    if (document.fullscreenEnabled) frame.requestFullscreen().catch(() => canvas.focus());
+  };
+  function exitFull() {
+    if (document.fullscreenElement === frame) document.exitFullscreen();
+    frame.classList.remove('expanded');
+    canvas.focus();
+  }
+  document.getElementById('exitFull').onclick = exitFull;
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) exitFull();
+  });
+
+  const mute = document.getElementById('mute');
+  let restoreVol = 85;
+  mute.onclick = () => {
+    if (masterVolPct) restoreVol = masterVolPct;
+    volSlider.value = masterVolPct ? 0 : restoreVol;
+    volSlider.dispatchEvent(new Event('input'));
+    canvas.focus();
   };
 
-  function renderEditionChrome(editionKey) {
-    const family = EDITION_FAMILY[editionKey] || 'kate';
-    document.body.dataset.family = family;
-    document.getElementById('brandTitle').textContent = EDITION_TITLES[editionKey] || editionKey;
+  const presets = [
+    ['W', 'A', 'S', 'D', 'J', 'K', 'L'],
+    ['↑', '←', '↓', '→', 'Z', 'X', 'C'],
+    ['8', '4', '5', '6', 'Ins', 'Home', 'Del']
+  ];
 
-    document.querySelectorAll('.family-pill').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.family === family);
-    });
-    document.querySelectorAll('.mode-pill').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.mode === editionKey);
+  function currentKeys() {
+    return presets[document.getElementById('keyPresetSelect').value];
+  }
+
+  function renderKeys() {
+    const keys = currentKeys();
+    const groups = [['移动', keys.slice(0, 4)], ['攻击', [keys[4]]], ['跳跃', [keys[5]]], ['防御', [keys[6]]]];
+    document.getElementById('keyGuide').innerHTML = groups.map(([label, values]) =>
+      `<span class="keys">${label}${values.map(v => `<kbd>${v}</kbd>`).join('')}</span>`
+    ).join('');
+  }
+  renderKeys();
+
+  const editionActions = {
+    kate: [
+      ['qaStage1', 'flag', '森林第一关'],
+      ['qaKateVs', 'swords', '凯特 vs Boss'],
+      ['qaArticuno', 'snow', '急冻鸟与冰人'],
+      ['qaStage57', 'crown', '隐藏关 5-7']
+    ],
+    ntsd: [
+      ['qaNtsdStage1', 'flag', '疾风传第一关'],
+      ['qaNtsdValley', 'swords', '鸣人 vs 佐助'],
+      ['qaNtsdAkatsuki', 'swords', '鼬 vs 佩恩'],
+      ['qaNtsdAwaken', 'crown', '四尾鸣人 vs 咒印佐助']
+    ],
+    vanilla: [
+      ['qaVanStage1', 'flag', '原版闯关第一关'],
+      ['qaVanFirzen', 'swords', 'Davis vs Firzen'],
+      ['qaVanJulian', 'crown', 'LouisEX vs Julian']
+    ]
+  };
+
+  const familyNames = { kate: '凯特大改版', ntsd: '火影忍者版', vanilla: '官方原版' };
+  const guides = {
+    kate: ['凯特大改版', '从顶部切换经典闯关、闯关 Plus 和 2xPlus 小游戏。选择「隐藏关 5-7」会自动切换至隐藏模式 I。'],
+    ntsd: ['NTSD 2.4', '快速开始提供终结之谷、雨隐村与疾风传第一关。多数忍者可以用防御、跳跃和攻击的组合提炼查克拉。'],
+    vanilla: ['Little Fighter 2 · v2.0a', '从狮子山森林开始挑战五个大关，或在游戏内进入生存模式。使用「解锁隐藏角色」可以选择额外的兵种与首领。']
+  };
+  const combos = {
+    kate: [['凯特 · 无敌落雷链', '防+上+跳 → 连按跳'], ['巫师 · 急冻鸟', '防+前+跳 → 防 → 跳'], ['冰人 · 零度冰柱', '防+跳+攻 → 跳 → 防']],
+    ntsd: [['提炼查克拉', '防+跳+攻'], ['鸣人 · 螺旋丸', '防+前+跳'], ['鸣人 · 螺旋手里剑', '防+上+跳'], ['佐助 · 千鸟', '防+上+跳'], ['鼬 · 天照', '防+下+跳'], ['佩恩 · 神罗天征', '防+下+攻']],
+    vanilla: [['Davis · 昇龙霸', '防+上+攻'], ['Davis · 百烈拳', '防+下+攻'], ['Freeze · 冷冻波', '防+前+攻'], ['Freeze · 冰霜龙卷', '防+上+跳'], ['Louis · 残血爆甲', '防+跳+攻']]
+  };
+
+  function renderCombos(family) {
+    document.getElementById('comboHintText').innerHTML = combos[family]
+      .map(([skill, input]) => moveRow({skill, input})).join('');
+  }
+
+  function renderEditionChrome(editionKey) {
+    const family = EDITION_FAMILY[editionKey];
+    document.getElementById('brandTitle').textContent = familyNames[family];
+    document.querySelectorAll('.family-pill, .mode-pill').forEach(btn => {
+      const active = btn.dataset.family === family || btn.dataset.mode === editionKey;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
     document.getElementById('kateSubRow').classList.toggle('hidden', family !== 'kate');
-
-    // Reset lf2.net button visual state on edition reload
-    const btnUnlock = document.getElementById('btnUnlock');
-    btnUnlock.classList.remove('active');
-    btnUnlock.textContent = '🔓 解锁全隐藏人物';
-
-    // Update quick scenario buttons
-    const qGroup = document.getElementById('quickActionGroup');
-    const comboText = document.getElementById('comboHintText');
-    const btnUlt = document.getElementById('btnCastUltimate');
-    const searchEl = document.getElementById('charSearch');
-    const guideBox = document.getElementById('editionGuideContainer');
-    const kateSheetBlock = document.getElementById('kateMovesheetBlock');
-
+    document.getElementById('btnUnlock').classList.remove('active');
+    document.querySelector('#btnUnlock span').textContent = '解锁隐藏角色';
+    document.querySelector('#btnCastUltimate span').textContent = family === 'ntsd' ? '释放奥义' : '释放大招';
+    document.getElementById('kateMovesheetBlock').hidden = family !== 'kate';
+    document.getElementById('editionGuideContainer').innerHTML =
+      `<h3>${guides[family][0]}</h3><p>${guides[family][1]}</p>`;
+    renderCombos(family);
+    document.getElementById('quickActionGroup').innerHTML = editionActions[family]
+      .map(([id, glyph, label]) => `<button id="${id}">${icon(glyph)}${label}</button>`).join('');
     if (family === 'kate') {
-      qGroup.innerHTML = [
-        '<button id="qaStage1" class="forest" title="进入凯特大改版闯关模式第一关（已还原经典狮子山森林背景 Lion Forest）">🌲 闯关第一关(森林背景)</button>',
-        '<button id="qaKateVs" class="primary" title="立即用主角 Kate 对战隐藏 Boss">⚡ 凯特 vs Boss</button>',
-        '<button id="qaArticuno" class="ice" title="进入巫师 Sorcerer vs 冰人 Freeze 急冻鸟/全屏零度冰柱实测局">❄️ 急冻鸟 &amp; 冰人实测</button>',
-        '<button id="qaStage57" class="gold" title="一键直达隐藏模式 I Stage 5-7：急冻鸟(10000 HP) &amp; 快龙同台 Boss 战">🦅 隐藏关 5-7 神兽战</button>'
-      ].join('');
       document.getElementById('qaStage1').onclick = async () => {
         if (!engineStarted) return;
         unlockAudio();
@@ -1186,20 +1178,7 @@
         Module._lf2_web_quick_stage(7, 146);
         canvas.focus();
       };
-
-      comboText.innerHTML = '<strong style="color:var(--cyan);">⚡ 凯特大改版连招速查：</strong> 凯特无敌落雷链 <span class="key-pill">L+W+K</span> 连按 <span class="key-pill">K</span> ｜ 巫师急冻鸟 <span class="key-pill">L+D+K</span>→<span class="key-pill">L</span>→<span class="key-pill">K</span> ｜ 冰人全屏零度冰柱 <span class="key-pill">L+K+J</span>→<span class="key-pill">K</span>→<span class="key-pill">L</span>';
-      btnUlt.className = 'ice';
-      btnUlt.textContent = '⚡ 一键触发 P1 招牌大招';
-      searchEl.placeholder = '搜索凯特大改版角色 (如 Kate, Freeze, Sorcerer, Katian, Firce777...)';
-      kateSheetBlock.style.display = '';
-      guideBox.innerHTML = '<div class="edition-guide-box"><h3>⚡ 小鬥士(二) 之 凱特大改版 (V0.91 经典界面 + V1.00 全引擎)</h3><p>已合并 V0.91 内嵌皮卡丘帽凯特原版标题/四格漫画与 V1.00 全部 28–29 名魔改角色，并修复 Stage 1 <strong>狮子山森林背景 (Lion Forest)</strong> 与跨大关递进。</p></div>';
     } else if (family === 'ntsd') {
-      qGroup.innerHTML = [
-        '<button id="qaNtsdValley" class="ninja" title="鸣人 vs 佐助 · 终结之谷宿命对决 (Final Valley)">🍥 鸣人 vs 佐助(终结之谷)</button>',
-        '<button id="qaNtsdAkatsuki" class="primary" title="宇智波鼬 vs 佩恩天道 · 雨隐村晓组织巅峰战">🔥 鼬 vs 佩恩(雨隐村)</button>',
-        '<button id="qaNtsdAwaken" class="gold" title="四尾暴走鸣人 vs 咒印二状态佐助 · 终结之谷觉醒战">🦊 四尾鸣人 vs 咒印二佐助</button>',
-        '<button id="qaNtsdStage1" class="forest" title="进入火影版疾风传闯关模式 Stage 1 (风之国砂隐路线)">🏜️ 疾风传闯关 Stage 1</button>'
-      ].join('');
       document.getElementById('qaNtsdValley').onclick = () => {
         if (!engineStarted) return;
         unlockAudio();
@@ -1224,19 +1203,7 @@
         Module._lf2_web_quick_stage(2, 0);
         canvas.focus();
       };
-
-      comboText.innerHTML = '<strong style="color:var(--orange);">🍥 火影版忍术速查：</strong> 提炼查克拉 <span class="key-pill">L+K+J</span> ｜ 鸣人螺旋丸 <span class="key-pill">L+D+K</span> 螺旋手里剑 <span class="key-pill">L+W+K</span> ｜ 佐助千鸟 <span class="key-pill">L+W+K</span> ｜ 鼬天照 <span class="key-pill">L+S+K</span> ｜ 佩恩神罗天征 <span class="key-pill">L+S+J</span>';
-      btnUlt.className = 'ninja';
-      btnUlt.textContent = '🍥 一键触发 P1 奥义忍术';
-      searchEl.placeholder = '搜索火影忍者 (如 Naruto, Sasuke, Itachi, Kakashi, Gaara, Pein, Jiraiya...)';
-      kateSheetBlock.style.display = 'none';
-      guideBox.innerHTML = '<div class="edition-guide-box"><h3>🍥 Naruto: The Setting Dawn 2.4 (LF2 火影版典藏)</h3><p>完整收录 <strong>42 名可操控忍者</strong>（25 名常规忍者 + 17 名音忍四人众/佩恩/四尾鸣人/咒印二佐助/百机蝎等隐藏 Boss）、<strong>17 张火影地图</strong>（终结之谷、雨隐村、一乐拉面、中忍竞技场、死亡森林等）与 <strong>25 关疾风传任务闯关</strong>。<br/>• <strong>查克拉蓄力</strong>：大多数忍者按 <code>防+跳+攻 (L+K+J)</code> 可主动提炼查克拉。<br/>• <strong>隐藏忍者解锁</strong>：点击顶部「🔓 解锁全隐藏人物」或在选人界面直输 <code>lf2.net</code> 即可选用佩恩、四尾鸣人、咒印佐助等全套 Boss。</p></div>';
     } else {
-      qGroup.innerHTML = [
-        '<button id="qaVanStage1" class="forest" title="进入官方原版 LF2 闯关模式第一关（经典狮子山森林 Lion Forest）">🌲 原版闯关第一关(森林背景)</button>',
-        '<button id="qaVanFirzen" class="primary" title="主角 Davis 对决冰火合体隐藏 Boss Firzen">🥊 Davis vs 冰火合体 Firzen</button>',
-        '<button id="qaVanJulian" class="gold" title="爆甲觉醒 LouisEX 对决最终魔王邪鬼 Julian (禁绝之塔)">👑 LouisEX vs 邪鬼 Julian</button>'
-      ].join('');
       document.getElementById('qaVanStage1').onclick = () => {
         if (!engineStarted) return;
         unlockAudio();
@@ -1255,13 +1222,6 @@
         Module._lf2_web_quick_vs(50, 52, 7);
         canvas.focus();
       };
-
-      comboText.innerHTML = '<strong style="color:var(--cyan);">🏛️ 官方原版必杀速查：</strong> Davis 昇龙霸 <span class="key-pill">L+W+J</span> 百烈拳 <span class="key-pill">L+S+J</span> ｜ Freeze 冷冻波 <span class="key-pill">L+D+J</span> 冰霜龙卷 <span class="key-pill">L+W+K</span> ｜ Louis 残血爆甲 <span class="key-pill">L+K+J</span>';
-      btnUlt.className = 'primary';
-      btnUlt.textContent = '🥊 一键触发 P1 招牌必杀';
-      searchEl.placeholder = '搜索原版角色 (如 Davis, Woody, Freeze, Firen, Louis, Firzen, Julian...)';
-      kateSheetBlock.style.display = 'none';
-      guideBox.innerHTML = '<div class="edition-guide-box"><h3>🏛️ 官方原版 Little Fighter 2 (ver 2.0a)</h3><p>Marti Wong 与 Starsky Wong 经典原版 v2.0a：包含 <strong>10 大初始主角</strong> + <code>lf2.net</code> 秘籍解锁的 <strong>13 名兵种与 Boss</strong>（Bandit..Justin、LouisEX、Firzen、Julian）、<strong>Stage 1–5 经典闯关（第一关狮子山森林 Lion Forest）</strong> 以及 2.0 新增的 <strong>Survival 生存模式</strong>。</p></div>';
     }
   }
 
@@ -1276,9 +1236,15 @@
     }
   }
 
+  function setLoading(loading) {
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #btnUnlock, #btnHitbox, #btnRefillMp, #btnCastUltimate')
+      .forEach(button => { button.disabled = loading; });
+  }
+  setLoading(true);
+
   async function mountEdition(editionKey) {
-    if (!EDITION_TITLES[editionKey]) editionKey = 'ver1';
-    if (mountingPromise) await mountingPromise;
+    if (!Object.hasOwn(EDITION_FAMILY, editionKey)) editionKey = 'ver1';
+    while (mountingPromise) await mountingPromise;
     let resolveMount;
     mountingPromise = new Promise(r => { resolveMount = r; });
     try {
@@ -1287,11 +1253,16 @@
         lastKateEdition = editionKey;
       }
       renderEditionChrome(editionKey);
+      setLoading(true);
+      document.getElementById('scene').textContent = '正在加载';
+      document.getElementById('statusDot').classList.remove('live');
+      lastStatus = '';
+      telemetryEl.replaceChildren();
       window.__lf2BgmStop();
       try { localStorage.setItem('lf2_collection_edition', editionKey); } catch (_) {}
 
       bootOverlay.classList.remove('hidden');
-      bootTitle.textContent = '正在加载 ' + (EDITION_TITLES[editionKey] || editionKey) + '...';
+      bootTitle.textContent = '正在加载 ' + familyNames[EDITION_FAMILY[editionKey]] + '...';
       bootBar.style.width = '5%';
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
@@ -1348,7 +1319,7 @@
             if (done % 16 === 0 || done === total) {
               const pct = Math.round((done / total) * 100);
               bootBar.style.width = pct + '%';
-              bootSub.textContent = 'CAS 增量挂载 [' + done + '/' + total + '] ' + vpath;
+              bootSub.textContent = '正在加载资源 [' + done + '/' + total + '] ' + vpath;
             }
           }
         }
@@ -1359,7 +1330,7 @@
 
       const edIdx = (EDITION_INDEX[editionKey] !== undefined) ? EDITION_INDEX[editionKey] : 1;
       if (!engineStarted) {
-        bootTitle.textContent = '启动小斗士 2 Wasm 确定性核心...';
+        bootTitle.textContent = '正在启动游戏…';
         Module.callMain([]);
         engineStarted = true;
         if (Module._lf2_web_set_edition_index) Module._lf2_web_set_edition_index(edIdx);
@@ -1375,9 +1346,17 @@
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
 
       bootOverlay.classList.add('hidden');
+      document.getElementById('statusDot').classList.add('live');
+      document.title = familyNames[EDITION_FAMILY[editionKey]] + ' · LF2 Web';
       unlockAudio();
       canvas.focus();
+    } catch (err) {
+      document.getElementById('scene').textContent = '加载失败';
+      bootTitle.textContent = '资源挂载出错';
+      bootSub.textContent = String(err);
+      throw err;
     } finally {
+      setLoading(false);
       resolveMount();
       mountingPromise = null;
     }
@@ -1420,70 +1399,97 @@
     return '按「控制设定」中 P' + (slotIdx + 1) + ' 键位操作';
   }
 
-  function updateDrawerScopeButtons() {
-    const btnSel = document.getElementById('btnScopeSelected');
-    const btnAll = document.getElementById('btnScopeAll');
-    const totalChars = (activeManifest && activeManifest.characters)
-      ? activeManifest.characters.filter(c => c.id !== 0 && !((EDITION_FAMILY[activeEdition] === 'ntsd') && (c.id === 33 || c.id === 39 || c.id === 55))).length
-      : 0;
-    btnSel.textContent = '🎯 已选玩家招式 (' + latestHumanPlayers.length + ')';
-    btnAll.textContent = totalChars > 0 ? ('📚 全部角色 (' + totalChars + ')') : '📚 全部角色';
-    btnSel.classList.toggle('active', drawerScope === 'selected');
-    btnAll.classList.toggle('active', drawerScope === 'all');
+function updateDrawerScopeButtons() {
+    const selected = document.getElementById('btnScopeSelected');
+    const all = document.getElementById('btnScopeAll');
+    const total = activeManifest?.characters.filter(visibleCharacter).length || 0;
+    selected.innerHTML = `已选玩家 <small>${latestHumanPlayers.length}</small>`;
+    all.innerHTML = `全部角色 <small>${total}</small>`;
+    for (const button of [selected, all]) {
+      const active = button === selected ? drawerScope === 'selected' : drawerScope === 'all';
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
   }
 
-  function renderSelectedPlayerMoves(chars, players, filter = '') {
-    const listEl = document.getElementById('charList');
-    const family = EDITION_FAMILY[activeEdition] || 'kate';
-    const q = filter.trim().toLowerCase();
-    if (!players || players.length === 0) {
-      listEl.innerHTML = '<div class="char-card"><div class="char-head"><span>尚未选择玩家角色</span></div><div class="move-row"><span style="color:var(--muted)">在选人界面按攻击键加入 P1~P4 后，此处会自动展示已选人物的专属招式表；也可点击上方「📚 全部角色」查看全员图鉴。</span></div></div>';
-      return;
+  function visibleCharacter(c) {
+    return c.id !== 0 && !(activeEdition === 'ntsd' && [33, 39, 55].includes(c.id));
+  }
+
+  function escapeText(value) {
+    return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  }
+
+  function commandKeys(input) {
+    const [up, left, down, right, attack, jump, guard] = currentKeys();
+    const map = { 上: up, 左: left, 下: down, 前: right, 攻: attack, 跳: jump, 防: guard };
+    return escapeText(input.replace(/\s*\(D[^)]*\)$/, ''))
+      .replace(/[上下前左攻跳防]/g, key => `<kbd>${map[key]}</kbd>`);
+  }
+
+  function moveRow(move) {
+    const signature = move.skill.startsWith('★');
+    const name = move.skill.replace(/[!~]{2,}/g, ' ').replace(/^★/, '').replaceAll('_', ' ').trim() || move.skill;
+    const title = [move.skill, move.input, move.frame != null ? '帧 ' + move.frame : ''].filter(Boolean).join(' · ');
+    const cost = move.cost ? `<small>${escapeText(move.cost)}</small>` : '';
+    return `<div class="move" title="${escapeText(title)}">
+      <div class="move-name">${signature ? icon('star') : ''}${escapeText(name)}${cost}</div>
+      <div class="command">${commandKeys(move.input)}</div>
+    </div>`;
+  }
+
+  // Resolve optional portraits against this edition's own files, never a remote gallery.
+  function portrait(character) {
+    const name = character.name.toLowerCase().replaceAll(' ', '_');
+    const files = activeManifest.files;
+    const entry = files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
+    if (!entry || !/^cas\/[a-f0-9]+\.bmp$/.test(entry.url)) {
+      return `<span class="avatar">${escapeText(name[0] || '?').toUpperCase()}</span>`;
     }
+    return `<img class="avatar" alt="" loading="lazy" src="${entry.url}" />`;
+  }
 
-    const cards = players.slice(0, 4).map(p => {
-      const teamText = p.team === 0 ? '独立阵营' : ('队伍 ' + p.team);
-      const statusBadge = p.ready
-        ? '<span style="color:var(--ok);font-size:10.8px;">已锁定</span>'
-        : '<span style="color:var(--gold);font-size:10.8px;">选人中</span>';
-      const pill = '<span class="player-pill p' + p.slot + '">' + p.label + ' · ' + teamText + '</span>';
-      const keyStrip = '<div class="player-key-strip">⌨️ ' + p.label + ' 键位：' + getPlayerKeySummary(p.slot) + '</div>';
+  function characterRow(character, open, player) {
+    const family = EDITION_FAMILY[activeEdition];
+    const name = formatCharDisplayName(family, character.id, character.name);
+    const players = player ? [player] : latestHumanPlayers.filter(p => !p.isRandom && p.charId === character.id);
+    const badges = players.map(p => `<b>${escapeText(p.label)}</b>`).join('');
+    const lock = character.secret ? `<span class="locked" title="隐藏角色">${icon('lock')}</span>` : '';
+    const team = player?.team ? '队伍 ' + player.team : '独立阵营';
+    const info = player ? `<p class="player">${team} · ${player.ready ? '已锁定' : '选人中'}<br>${getPlayerKeySummary(player.slot)}</p>` : '';
+    const rows = character.moves?.length ? character.moves.map(moveRow).join('') : '<p class="empty">该角色使用普通连段或召唤支援。</p>';
+    return `<details ${open ? 'open' : ''}>
+      <summary>${portrait(character)}<span class="name">${escapeText(name)}</span>
+        <small>#${character.id}</small>${badges}${lock}${icon('right')}</summary>
+      ${info}${rows}
+    </details>`;
+  }
 
-      if (p.isRandom || p.charId < 0) {
-        return '<div class="char-card featured"><div class="char-head"><span>' + pill + '🎲 随机角色 (Random)</span>' + statusBadge + '</div>' +
-          keyStrip +
-          '<div class="move-row"><span style="color:var(--muted)">进入对局揭晓随机人物后，将自动切换为该角色的完整出招表。</span></div></div>';
+  function renderSelectedPlayerMoves(chars) {
+    if (!latestHumanPlayers.length) {
+      return '<p class="empty">尚未选择角色。进入选人界面后，按攻击键加入游戏。</p>';
+    }
+    return latestHumanPlayers.map(player => {
+      const character = chars.find(c => c.id === player.charId);
+      if (!character || player.isRandom) {
+        return `<p class="empty">${escapeText(player.label)} · 随机角色<br>进入对局后显示招式。</p>`;
       }
-
-      const c = chars.find(x => x.id === p.charId);
-      const dispName = formatCharDisplayName(family, p.charId, c ? c.name : p.name);
-      const rawMoves = (c && c.moves) ? c.moves : [];
-      const shownMoves = q
-        ? rawMoves.filter(m => m.input.toLowerCase().includes(q) || m.skill.toLowerCase().includes(q))
-        : rawMoves;
-      const movesHtml = shownMoves.length
-        ? shownMoves.map(m => {
-            const costBadge = m.cost ? '<span class="move-cost">' + m.cost + '</span>' : '';
-            return '<div class="move-row"><span>' + m.input + '</span><span>' + m.skill + ' ' + costBadge + '</span></div>';
-          }).join('')
-        : '<div class="move-row"><span style="color:var(--muted)">普通格斗连段 / 召唤支援单位</span></div>';
-
-      return '<div class="char-card featured"><div class="char-head"><span>' + pill + '#' + p.charId + ' ' + dispName + '</span>' + statusBadge + '</div>' +
-        keyStrip + movesHtml + '</div>';
-    });
-    listEl.innerHTML = cards.join('');
+      return characterRow(character, true, player);
+    }).join('');
   }
 
   function renderCharacterMoves(chars, filter = '') {
     updateDrawerScopeButtons();
     const q = filter.trim().toLowerCase();
+    const listEl = document.getElementById('charList');
+    listEl.scrollTop = 0;
     if (drawerScope === 'selected' && !q) {
-      renderSelectedPlayerMoves(chars, latestHumanPlayers, '');
+      listEl.innerHTML = renderSelectedPlayerMoves(chars);
       return;
     }
-    const listEl = document.getElementById('charList');
-    const family = EDITION_FAMILY[activeEdition] || 'kate';
-    const visibleChars = chars.filter(c => c.id !== 0 && !(family === 'ntsd' && (c.id === 33 || c.id === 39 || c.id === 55)));
+    const family = EDITION_FAMILY[activeEdition];
+    const visibleChars = chars.filter(visibleCharacter);
     const filtered = visibleChars.filter(c => {
       let alias = '';
       if (family === 'kate') {
@@ -1504,24 +1510,8 @@
       }
       return !q || c.name.toLowerCase().includes(q) || alias.toLowerCase().includes(q) || String(c.id) === q;
     });
-    listEl.innerHTML = filtered.map(c => {
-      const dispName = formatCharDisplayName(family, c.id, c.name);
-      const pickedBy = latestHumanPlayers.filter(p => !p.isRandom && p.charId === c.id);
-      const pickedPills = pickedBy.map(p => '<span class="player-pill p' + p.slot + '">' + p.label + '</span>').join('');
-      const movesHtml = (c.moves && c.moves.length)
-        ? c.moves.map(m => {
-            const costBadge = m.cost ? '<span class="move-cost">' + m.cost + '</span>' : '';
-            return '<div class="move-row"><span>' + m.input + '</span><span>' + m.skill + ' ' + costBadge + '</span></div>';
-          }).join('')
-        : '<div class="move-row"><span style="color:var(--muted)">普通格斗连段 / 召唤支援单位</span></div>';
-      const tag = (family === 'kate' && c.id === 99)
-        ? '<span class="secret-tag">Stage 5-7 专属 Boss</span>'
-        : (c.secret
-            ? '<span class="secret-tag">lf2.net 隐藏</span>'
-            : '<span style="color:var(--ok);font-size:11px;">默认可选</span>');
-      const cls = (c.featured || pickedBy.length > 0) ? 'char-card featured' : 'char-card';
-      return '<div class="' + cls + '"><div class="char-head"><span>' + pickedPills + '#' + c.id + ' ' + dispName + '</span>' + tag + '</div>' + movesHtml + '</div>';
-    }).join('');
+    listEl.innerHTML = filtered.map((c, index) => characterRow(c, index === 0)).join('')
+      || '<p class="empty">没有匹配的角色，请换个名字或编号。</p>';
   }
 
   // Primary game family switcher
@@ -1570,6 +1560,10 @@
   });
 
   document.getElementById('charSearch').addEventListener('input', (e) => {
+    if (e.target.value) {
+      drawerScope = 'all';
+      manualAllForSig = lastHumanSig;
+    }
     if (activeManifest) renderCharacterMoves(activeManifest.characters || [], e.target.value);
   });
 
@@ -1588,25 +1582,13 @@
   document.getElementById('movesheetImg').addEventListener('click', (e) => {
     e.target.classList.toggle('zoomed');
   });
-  document.getElementById('btnDrawer').addEventListener('click', () => {
-    document.getElementById('moveDrawer').classList.toggle('collapsed');
-    canvas.focus();
-  });
 
   document.getElementById('keyPresetSelect').addEventListener('change', (e) => {
     const val = parseInt(e.target.value, 10);
     if (engineStarted) Module._lf2_web_set_p1_preset(val);
-    const guide = document.getElementById('keyGuide');
-    if (val === 0) {
-      guide.innerHTML = '<strong>当前 P1 操作：</strong> 移动 <span class="key-pill">W</span><span class="key-pill">A</span><span class="key-pill">S</span><span class="key-pill">D</span> 攻击 <span class="key-pill">J</span> 跳跃 <span class="key-pill">K</span> 防御 <span class="key-pill">L</span>';
-    } else if (val === 1) {
-      guide.innerHTML = '<strong>当前 P1 操作：</strong> 移动 <span class="key-pill">↑</span><span class="key-pill">↓</span><span class="key-pill">←</span><span class="key-pill">→</span> 攻击 <span class="key-pill">Z</span> 跳跃 <span class="key-pill">X</span> 防御 <span class="key-pill">C</span>';
-    } else {
-      guide.innerHTML = '<strong>当前 P1 操作：</strong> 小键盘 <span class="key-pill">8</span><span class="key-pill">5</span><span class="key-pill">4</span><span class="key-pill">6</span> 攻击 <span class="key-pill">Ins</span> 跳跃 <span class="key-pill">Home</span> 防御 <span class="key-pill">Del</span>';
-    }
-    if (activeManifest && drawerScope === 'selected') {
-      renderCharacterMoves(activeManifest.characters || [], document.getElementById('charSearch').value);
-    }
+    renderKeys();
+    renderCombos(EDITION_FAMILY[activeEdition]);
+    if (activeManifest) renderCharacterMoves(activeManifest.characters, search.value);
     canvas.focus();
   });
 
@@ -1615,7 +1597,7 @@
     unlockAudio();
     Module._lf2_web_unlock_lf2net();
     document.getElementById('btnUnlock').classList.add('active');
-    document.getElementById('btnUnlock').textContent = '🔓 全隐藏人物已解锁';
+    document.querySelector('#btnUnlock span').textContent = '隐藏角色已解锁';
     canvas.focus();
   });
 
@@ -1630,15 +1612,16 @@
   document.getElementById('btnCleanBgm').addEventListener('click', (e) => {
     cleanBgm = !cleanBgm;
     if (engineStarted) Module._lf2_web_set_clean_bgm(cleanBgm ? 1 : 0);
-    e.target.classList.toggle('active', cleanBgm);
-    e.target.textContent = cleanBgm ? '🎵 智能单轨 BGM: 开' : '🎵 原版叠音 BGM: 开';
+    e.currentTarget.classList.toggle('active', cleanBgm);
+    e.currentTarget.setAttribute('aria-pressed', String(cleanBgm));
     canvas.focus();
   });
 
   document.getElementById('btnHitbox').addEventListener('click', (e) => {
     if (!engineStarted) return;
     Module._lf2_web_toggle_hitbox_debug();
-    e.target.classList.toggle('active');
+    const enabled = e.currentTarget.classList.toggle('active');
+    e.currentTarget.setAttribute('aria-pressed', String(enabled));
     canvas.focus();
   });
 
@@ -1755,10 +1738,11 @@
     }
   };
 
+  let lastStatus = '';
   setInterval(() => {
     updateAudioBadge();
     const st = window.__lf2KateWeb.getState();
-    if (!st) return;
+    if (!st || !window.__lf2KateWeb.isReady()) return;
 
     const hpList = Array.isArray(st.humanPlayers) ? st.humanPlayers.slice(0, 4) : [];
     const nextSig = hpList.map(p => [p.slot, p.charId, p.isRandom ? 1 : 0, p.ready ? 1 : 0, p.team].join(':')).join('|');
@@ -1768,31 +1752,27 @@
       if (hpList.length === 0) {
         manualAllForSig = null;
         if (drawerScope !== 'all') drawerScope = 'all';
-      } else if (manualAllForSig !== nextSig) {
+      } else if (!search.value && manualAllForSig !== nextSig) {
         drawerScope = 'selected';
       }
       if (activeManifest) {
         renderCharacterMoves(activeManifest.characters || [], document.getElementById('charSearch').value);
       }
-    } else {
-      updateDrawerScopeButtons();
     }
-    const sceneNames = ['标题画面','模式选择','角色选择','加载中','战斗进行中','控制设定','锦标赛','战争编队','联机大厅','录像回放'];
-    const modeTag = {
-      0: '官方原版v2.0a',
-      1: '凯特大改版',
-      2: '凯特隐藏I(Plus)',
-      3: '凯特隐藏II(2xPlus)',
-      4: '火影版NTSD2.4'
-    }[st.editionIdx] || '凯特大改版';
-    const bgLabel = (st.inBattle && st.activeBgName) ? (' [' + st.activeBgName + ']') : '';
-    const fInfo = (st.fighters && st.fighters.length)
-      ? st.fighters.slice(0, 2).map(f => f.name + '(HP:' + f.hp + '/MP:' + f.mp + ')').join(' vs ') + bgLabel
-      : '角色:' + Math.max(0, st.rosterCount - 1) + ' 地图:' + st.bgCount;
-    const bgmInfo = st.kateBgm
-      ? ' 🎵' + st.kateBgm.replace('data/', '')
-      : (!bgmAudio.paused && bgmAudio.src ? ' 🎵' + bgmAudio.src.split('/').pop() : '');
-    telemetryEl.textContent = '[' + modeTag + '] ' + (sceneNames[st.scene] || '运行中') + ' ｜ ' + fInfo + bgmInfo + (st.lf2net ? ' ｜ lf2.net✓' : '');
+    const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
+    const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
+    const stats = (st.fighters || []).slice(0, 2).map(f => `${f.name}  HP ${f.hp}  MP ${f.mp}`).join('  /  ');
+    const status = [st.scene, map, stats, st.rosterCount, st.bgCount].join('|');
+    telemetryEl.title = st.kateBgm || (!bgmAudio.paused && bgmAudio.src.split('/').pop()) || '';
+    if (status === lastStatus) return;
+    lastStatus = status;
+    document.getElementById('scene').textContent = (sceneNames[st.scene] || '运行中') + map;
+    if (stats) {
+      telemetryEl.innerHTML = `<span class="battle">${escapeText(stats)}</span>`;
+    } else {
+      telemetryEl.innerHTML = `<span>${icon('users')}${Math.max(0, st.rosterCount - 1)} 名角色</span>
+        <span>${icon('map')}${st.bgCount} 张地图</span>`;
+    }
   }, 300);
 
   const BUILD_VER = '20261223k';
@@ -1809,11 +1789,7 @@
       if (urlMode && ['ver1','ver2','ver3','ntsd','vanilla'].includes(urlMode)) {
         initialEd = urlMode;
       }
-      mountEdition(initialEd).catch((err) => {
-        console.error(err);
-        bootTitle.textContent = '资源挂载出错';
-        bootSub.textContent = String(err);
-      });
+      mountEdition(initialEd).catch(console.error);
     }
   };
 })();

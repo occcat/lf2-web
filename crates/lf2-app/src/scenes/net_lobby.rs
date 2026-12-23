@@ -1,0 +1,304 @@
+//! Network Game Host / Client IP Lobby scene (`SceneId::NetLobby`).
+//!
+//! Parity: `lf2.exe` `0x00402B60..0x004031D0`, non-blocking web fallback,
+//! and authentic IP text input widget (`net_lobby_input_t`).
+
+use crate::input::InputState;
+use crate::scenes::{CharSlotUi, HostAction, SceneId};
+use lf2_core::{ControlConfig, CtrlAction, UiSoundId, VirtualKey};
+
+pub const DEFAULT_NET_PORT: u16 = 12345;
+pub const MAX_NET_IP_LEN: usize = 299;
+
+/// Sub-state of `SceneId::NetLobby` (serialized as `netLobbyState` in `state_json`).
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub enum NetLobbyState {
+    #[default]
+    Menu = 0,
+    HostWaiting = 1,
+    ClientIpInput = 2,
+    ClientConnecting = 3,
+    Connected = 4,
+    Error = 5,
+}
+
+impl NetLobbyState {
+    #[inline]
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+/// Authentic IP/Lobby text input widget (`0x004031B0` / `0x004031D0`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NetIpInput {
+    pub active: bool,
+    pub text: String,
+    pub key_count: i32,
+}
+
+impl NetIpInput {
+    /// Parity `0x004031B0`: resets control fields while preserving `text`.
+    pub fn reset_control_fields(&mut self) {
+        self.active = false;
+        self.key_count = 0;
+    }
+
+    pub fn clear_and_activate(&mut self) {
+        self.text.clear();
+        self.active = true;
+        self.key_count = 0;
+    }
+
+    /// Parity `0x004031D0` (`net_lobby_key_msg`): accepts `' '`, `'.'` (`0xBE`), `'B'..='Y'`
+    /// (intentionally excluding `'A'` and `'Z'` per binary), `'0'..='9'`, Backspace, and Enter.
+    pub fn handle_vk(&mut self, vk: u8) {
+        let accepted_char = if vk == 0x20 {
+            Some(' ')
+        } else if vk == VirtualKey::OemPeriod.as_u8() {
+            Some('.')
+        } else if (0x42..=0x59).contains(&vk) || (0x30..=0x39).contains(&vk) {
+            Some(vk as char)
+        } else {
+            None
+        };
+
+        if let Some(ch) = accepted_char {
+            if self.text.len() < MAX_NET_IP_LEN {
+                self.text.push(ch);
+                self.key_count += 1;
+            }
+            return;
+        }
+
+        if vk == VirtualKey::Backspace.as_u8() {
+            self.text.pop();
+        } else if vk == VirtualKey::Return.as_u8() {
+            self.active = false;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct NetLobbyScene {
+    pub state: NetLobbyState,
+    /// Menu cursor `0..=2`: `0 = Host Game`, `1 = Connect to Opponent`, `2 = Back`.
+    pub cursor: i32,
+    pub local_ip: String,
+    pub status_msg: String,
+    pub ip_input: NetIpInput,
+    pub default_port: u16,
+}
+
+impl Default for NetLobbyScene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NetLobbyScene {
+    pub fn new() -> Self {
+        Self {
+            state: NetLobbyState::Menu,
+            cursor: 0,
+            local_ip: String::from("127.0.0.1"),
+            status_msg: String::new(),
+            ip_input: NetIpInput::default(),
+            default_port: DEFAULT_NET_PORT,
+        }
+    }
+
+    pub fn enter(&mut self, local_ip: impl Into<String>) {
+        self.local_ip = local_ip.into();
+        self.ip_input.reset_control_fields();
+        self.ip_input.text.clear();
+        self.state = NetLobbyState::Menu;
+        self.cursor = 0;
+        self.status_msg.clear();
+    }
+
+    /// Forwards keystrokes to the IP input widget while in `ClientIpInput`.
+    pub fn on_key_down(&mut self, vk: u8) {
+        if self.state == NetLobbyState::ClientIpInput && self.ip_input.active {
+            self.ip_input.handle_vk(vk);
+        }
+    }
+
+    pub fn start_host(&mut self, is_web: bool, port: u16) -> Vec<HostAction> {
+        if is_web {
+            self.state = NetLobbyState::Menu;
+            self.status_msg =
+                "Browser build uses local 1-4P / AI modes (raw TCP unavailable)".into();
+            return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
+        }
+        self.state = NetLobbyState::HostWaiting;
+        self.status_msg = format!("Waiting for opponent on {}:{}", self.local_ip, port);
+        vec![HostAction::NetStartHost { port }]
+    }
+
+    pub fn connect_client(&mut self, is_web: bool, ip: &str, port: u16) -> Vec<HostAction> {
+        if is_web {
+            self.state = NetLobbyState::Menu;
+            self.status_msg =
+                "Browser build uses local 1-4P / AI modes (raw TCP unavailable)".into();
+            return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
+        }
+        self.state = NetLobbyState::ClientConnecting;
+        self.status_msg = format!("Connecting to {ip}:{port}...");
+        vec![HostAction::NetConnectClient {
+            ip: ip.to_string(),
+            port,
+        }]
+    }
+
+    pub fn mark_connected(&mut self) -> Vec<HostAction> {
+        self.state = NetLobbyState::Connected;
+        self.status_msg = "Connected!".into();
+        vec![HostAction::ChangeScene(SceneId::ModeSelect)]
+    }
+
+    pub fn mark_error(&mut self, reason: impl Into<String>) {
+        self.state = NetLobbyState::Error;
+        self.status_msg = reason.into();
+    }
+
+    pub fn cancel_and_exit(&mut self) -> Vec<HostAction> {
+        self.state = NetLobbyState::Menu;
+        vec![
+            HostAction::NetCancelAndExit,
+            HostAction::ChangeScene(SceneId::Title),
+        ]
+    }
+
+    /// Steps the Net Lobby scene by one tick (`app.cpp:5252-5317`).
+    pub fn update(
+        &mut self,
+        is_web: bool,
+        input: &mut InputState,
+        ctrl: &ControlConfig,
+        slots: &[CharSlotUi; 8],
+    ) -> Vec<HostAction> {
+        let trig = input.poll_menu_input_for_slots(ctrl, slots);
+        let k_up = trig.up || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Up);
+        let k_down = trig.down || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Down);
+        let k_attack =
+            trig.attack || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack);
+        let k_defend = trig.defend
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
+            || input.is_vk_just_pressed(VirtualKey::Escape);
+
+        if self.state == NetLobbyState::HostWaiting {
+            if k_defend || input.is_mouse_lbutton_just_pressed() {
+                return self.cancel_and_exit();
+            }
+            return Vec::new();
+        }
+
+        if self.state == NetLobbyState::ClientIpInput {
+            if k_defend || input.is_mouse_lbutton_just_pressed() {
+                self.state = NetLobbyState::Menu;
+                return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
+            }
+            if !self.ip_input.active || input.is_vk_just_pressed(VirtualKey::Return) {
+                let ip = self.ip_input.text.clone();
+                return self.connect_client(is_web, &ip, self.default_port);
+            }
+            return Vec::new();
+        }
+
+        let mut actions = Vec::new();
+        let mx = input.mouse_x as i32;
+        let my = input.mouse_y as i32;
+        let mut hovered: Option<i32> = None;
+        if (230..=564).contains(&mx) {
+            for i in 0..3 {
+                let ry = 210 + i * 48;
+                if my >= ry && my <= ry + 34 {
+                    hovered = Some(i);
+                    self.cursor = i;
+                    break;
+                }
+            }
+        }
+
+        if k_up {
+            self.cursor = (self.cursor + 2) % 3;
+            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+        } else if k_down {
+            self.cursor = (self.cursor + 1) % 3;
+            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+        }
+
+        if k_attack || (hovered.is_some() && input.is_mouse_lbutton_just_pressed()) {
+            match self.cursor {
+                0 => actions.extend(self.start_host(is_web, self.default_port)),
+                1 => {
+                    if is_web {
+                        actions.extend(self.connect_client(true, "127.0.0.1", self.default_port));
+                    } else {
+                        self.ip_input.clear_and_activate();
+                        self.state = NetLobbyState::ClientIpInput;
+                    }
+                }
+                _ => actions.extend(self.cancel_and_exit()),
+            }
+            return actions;
+        }
+
+        if k_defend {
+            actions.extend(self.cancel_and_exit());
+        }
+
+        actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ip_input_widget_matches_0x004031d0_filter_and_web_fallback_is_nonblocking() {
+        let mut ip = NetIpInput::default();
+        ip.clear_and_activate();
+        for &vk in &[
+            b'1',
+            b'2',
+            b'7',
+            VirtualKey::OemPeriod.as_u8(),
+            b'0',
+            b'A', // rejected by authentic 0x004031D0
+            b'Z', // rejected by authentic 0x004031D0
+            b'B', // accepted
+            VirtualKey::Backspace.as_u8(),
+            VirtualKey::OemPeriod.as_u8(),
+            b'0',
+            VirtualKey::OemPeriod.as_u8(),
+            b'1',
+        ] {
+            ip.handle_vk(vk);
+        }
+        assert_eq!(ip.text, "127.0.0.1");
+        assert!(ip.active);
+        ip.handle_vk(VirtualKey::Return.as_u8());
+        assert!(!ip.active);
+
+        // Web non-blocking guard stays in Menu with informative status
+        let mut lobby = NetLobbyScene::new();
+        let web_acts = lobby.start_host(true, DEFAULT_NET_PORT);
+        assert_eq!(lobby.state, NetLobbyState::Menu);
+        assert!(lobby.status_msg.contains("raw TCP unavailable"));
+        assert_eq!(web_acts, vec![HostAction::PlayUiSound(UiSoundId::Cancel)]);
+
+        // Desktop starts host waiting
+        let desk_acts = lobby.start_host(false, DEFAULT_NET_PORT);
+        assert_eq!(lobby.state, NetLobbyState::HostWaiting);
+        assert_eq!(
+            desk_acts,
+            vec![HostAction::NetStartHost {
+                port: DEFAULT_NET_PORT
+            }]
+        );
+    }
+}

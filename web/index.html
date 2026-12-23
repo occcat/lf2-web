@@ -373,6 +373,7 @@
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
   <defs>
+    <path id="i-edge" d="M3 20h5v-5h5v-5h5V5 M3 13a10 10 0 0 1 10-10"/>
     <g id="i-panel"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></g>
     <g id="i-game"><path d="M7 6h10c3 0 4 4 5 11 .4 3-2.5 4-4.3 1.8L15.5 16h-7l-2.2 2.8C4.5 21 1.6 20 2 17 3 10 4 6 7 6Z"/><path d="M6 11h4m-2-2v4m7-1h.2m2.5-2.2h.2"/></g>
     <path id="i-bolt" d="M14 2 4 13h7l-1 9 10-12h-7z"/>
@@ -429,6 +430,7 @@
       <h2>练习工具</h2>
       <button id="btnRefillMp" title="恢复所有角色的体力与魔力"><svg class="icon i-heart" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg>满血满蓝</button>
       <button id="btnUnlock" title="解锁当前版本所有隐藏角色"><svg class="icon i-unlock" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-unlock"/></svg><span>解锁隐藏角色</span></button>
+      <button id="btnSmoothing" class="active" aria-pressed="true" title="平滑角色和特效的斜向边缘，关闭后保留原始像素"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edge"/></svg>平滑轮廓<i class="switch"></i></button>
       <button id="btnHitbox" aria-pressed="false" title="显示帧号、攻击框与受击框"><svg class="icon i-scan" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scan"/></svg>碰撞框透视<i class="switch"></i></button>
     </section>
   </div>
@@ -1507,7 +1509,7 @@ function icon(name) {
 
   function setLoading(loading) {
     if (loading) showFunctions(false);
-    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnRefillMp, #btnCastUltimate')
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnRefillMp, #btnCastUltimate')
       .forEach(button => { button.disabled = loading; });
   }
   setLoading(true);
@@ -1631,6 +1633,11 @@ function icon(name) {
       throw err;
     } finally {
       setLoading(false);
+      if (engineStarted) {
+        let enabled = true;
+        try { enabled = localStorage.getItem('lf2_smoothing') !== 'off'; } catch (_) {}
+        applySmoothing(enabled);
+      }
       resolveMount();
       mountingPromise = null;
     }
@@ -1900,6 +1907,25 @@ function updateDrawerScopeButtons() {
     canvas.focus();
   });
 
+  const smoothing = document.getElementById('btnSmoothing');
+  function applySmoothing(enabled) {
+    if (!Module._lf2_web_set_sprite_smoothing) {
+      smoothing.disabled = true;
+      smoothing.title = '请重新构建 Wasm 以使用平滑轮廓';
+      enabled = false;
+    } else {
+      Module._lf2_web_set_sprite_smoothing(enabled ? 1 : 0);
+    }
+    smoothing.classList.toggle('active', enabled);
+    smoothing.setAttribute('aria-pressed', String(enabled));
+  }
+  smoothing.addEventListener('click', () => {
+    const enabled = !smoothing.classList.contains('active');
+    applySmoothing(enabled);
+    try { localStorage.setItem('lf2_smoothing', enabled ? 'on' : 'off'); } catch (_) {}
+    canvas.focus();
+  });
+
   document.getElementById('btnHitbox').addEventListener('click', () => {
     if (!engineStarted) return;
     Module._lf2_web_toggle_hitbox_debug();
@@ -2049,7 +2075,19 @@ function updateDrawerScopeButtons() {
     }
     const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
     const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
-    const stats = (st.fighters || []).slice(0, 2).map(f => `${f.name}  HP ${f.hp}  MP ${f.mp}`).join('  /  ');
+    const fighters = st.fighters || [];
+    const primary = fighters.find(f => f.slot === st.humanPlayers?.[0]?.slot) || fighters[0];
+    const statusParts = primary ? [primary.name + '  HP ' + primary.hp + '  MP ' + primary.mp] : [];
+    if (st.opponents?.length) {
+      const enemy = st.opponents.reduce((a, b) => {
+        const px = (primary?.x ?? 0) - st.cameraX;
+        return Math.abs(a.x + 24 - px) <= Math.abs(b.x + 24 - px) ? a : b;
+      });
+      const fighter = fighters.find(f => f.slot === enemy.slot);
+      statusParts.push((fighter?.name || '敌方') + '  HP ' + enemy.hp + '/' + enemy.maxHp
+        + (fighter ? '  MP ' + fighter.mp : ''));
+    }
+    const stats = statusParts.join('  ·  ');
     const scene = st.paused ? '已暂停' : st.fastForward ? '加速中' : sceneNames[st.scene] || '运行中';
     const status = [scene, map, stats, st.rosterCount, st.bgCount].join('|');
     telemetryEl.title = st.kateBgm || (!bgmAudio.paused && bgmAudio.src.split('/').pop()) || '';
@@ -2083,6 +2121,6 @@ function updateDrawerScopeButtons() {
   };
 })();
 </script>
-<script src="lf2_kate.js?v=20261223m"></script>
+<script src="lf2_kate.js?v=20261223n"></script>
 </body>
 </html>

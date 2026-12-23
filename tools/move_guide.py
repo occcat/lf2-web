@@ -29,6 +29,9 @@ COMMANDS = {
     "Fa": "防+前+攻", "Fj": "防+前+跳", "Ua": "防+上+攻", "Uj": "防+上+跳",
     "Da": "防+下+攻", "Dj": "防+下+跳", "ja": "防+跳+攻", "a": "攻", "j": "跳", "d": "防",
 }
+CATCH_COMMANDS = {
+    "aaction": ("a", "攻"), "jaction": ("j", "跳"), "taction": ("throw", "方向+攻"),
+}
 CONDITIONS = {
     "stand": "", "walking": "", "running": "跑动中", "dash": "冲跳中",
     "jump_attack": "跳跃攻击中", "jump": "空中", "rowing": "翻滚中", "crouch": "蹲下时",
@@ -44,7 +47,12 @@ CONDITIONS = {
     "throw_lying_man": "投掷对手时", "mpdrain": "吸收查克拉时",
 }
 FRAME = re.compile(r"<frame>\s*(\d+)[ \t]*([^<\r\n]*?)(?=pic:|[\r\n<])(.*?)(?=<frame_end>|<frame>|\Z)", re.S)
-FIELD = re.compile(r"\b(next|mp|hit_\w+)\s*:\s*(-?\d+)")
+FIELD = re.compile(r"\b([a-zA-Z_]\w*)\s*:\s*(-?\d+)")
+ACTION_PAIR = re.compile(r"\b(catchingact|caughtact)\s*:\s*(-?\d+)[ \t]+(-?\d+)")
+SUBBLOCK = re.compile(r"\b(bdy|itr|opoint|bpoint|wpoint|cpoint)\s*:")
+CHARACTER = re.compile(r"\bid:\s*(-?\d+)\s+type:\s*0\s+file:\s*([^\s#]+)")
+GLUED_HIT = re.compile(r"(?<!\S)(hit_\w+):(?=[+-]?\d)")
+HIT_TOKEN = re.compile(r"(?<!\S)(hit_\w+):(?=\s|$)")
 
 
 def parse_frames(text):
@@ -53,18 +61,102 @@ def parse_frames(text):
         fid = int(number)
         if fid >= 400:
             continue
-        # Nested hit boxes have their own fields. Only the header controls player input.
-        header = re.split(r"\b(?:bdy|itr|opoint|bpoint|wpoint|cpoint)\s*:", body, 1)[0]
-        frames[fid] = {tag: int(n) for tag, n in FIELD.findall(header)}
-        frames[fid]["label"] = label.strip()
+        sections = SUBBLOCK.split(body)
+        # Only the header controls player input.
+        frame = {tag: int(value) for tag, value in FIELD.findall(sections[0])}
+        frame.setdefault("wait", 1)
+        frame.setdefault("state", 0)
+        frame["label"] = label.strip()
+        glued_hits = set(GLUED_HIT.findall(sections[0])) - set(HIT_TOKEN.findall(sections[0]))
+        if glued_hits:
+            frame["glued_hit_fields"] = sorted(glued_hits)
+        for tag, section in zip(sections[1::2], sections[2::2]):
+            raw = section.partition(tag + "_end:")[0]
+            block = {attr: int(value) for attr, value in FIELD.findall(raw)}
+            if tag == "itr":
+                for field, _, second in ACTION_PAIR.findall(raw):
+                    block[field + "_alternate"] = int(second)
+            entries = frame.setdefault(tag, [])
+            if tag in ("itr", "bdy"):
+                if len(entries) < 5:
+                    entries.append(block)
+            elif entries:
+                entries[0].update(block)
+            else:
+                entries.append(block)
+        frames[fid] = frame
     return frames
 
 
+def read_asset(files, root, path, family):
+    entry = files.get(path.lower().replace("\\", "/"))
+    if not entry:
+        return ""
+    source = (root / entry["url"]).resolve()
+    if not source.is_relative_to(root.resolve()):
+        raise ValueError(f"资源路径超出目录 {path}")
+    return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+
+
+def bandit_transform_chain(frames):
+    current, seen = 351, set()
+    while current in frames and current not in seen:
+        if current == 320:
+            return frames[current]["state"] == 8053
+        seen.add(current)
+        current = abs(frames[current].get("next", 0))
+    return False
+
+
+def repair_move_frames(family, cid, frames, *, kate_bandit=False):
+    """Mirror the engine's edition-specific compatibility fixes on parsed frames."""
+    changes = []
+    redirects = {
+        ("kate", 5): ((360, 361, 362),),
+        ("ntsd", 15): ((124, 297, 999), (125, 297, 999)),
+        ("ntsd", 33): ((128, 260, 999),),
+    }
+    for source, missing, replacement in redirects.get((family, cid), ()):
+        frame = frames.get(source, {})
+        if frame.get("next") == missing and missing not in frames and (replacement == 999 or replacement in frames):
+            frames[source] = {**frame, "next": replacement}
+            changes.append({"kind": "next", "source_frame": source, "missing_frame": missing,
+                            "replacement_frame": 0 if replacement == 999 else replacement,
+                            "effective_next": replacement})
+
+    if (family == "kate" and cid == 30 and kate_bandit and 350 not in frames
+            and frames.get(0, {}).get("hit_ja") == 350 and frames.get(351, {}).get("next") == 352
+            and bandit_transform_chain(frames)):
+        standing = frames[0]
+        prepared = {name: standing[name] for name in ("pic", "centerx", "centery", "bdy", "wpoint")
+                    if name in standing}
+        frames[350] = {
+            **prepared, "label": "transform", "state": 3, "wait": 20, "next": 999,
+            "hit_a": 351, "mp": 25,
+        }
+        changes.append({"kind": "restore_preparation", "missing_frame": 350, "replacement_frame": 350})
+    if family == "kate" and cid in (7, 51, 52):
+        frame = frames.get(244, {})
+        if frame.get("hit_a") == 122 and "hit_a" in frame.get("glued_hit_fields", ()):
+            # The loader accepts a standalone hit_a: token, so this header does not consume Attack.
+            frames[244] = {**frame, "hit_a": 0}
+            changes.append({"kind": "ignored_glued_input", "source_frame": 244,
+                            "field": "hit_a", "raw_target": 122})
+    if family == "ntsd" and cid in (24, 56) and 29 not in frames and 294 in frames:
+        prior, current = frames.get(292, {}), frames.get(293, {})
+        if (current.get("hit_j") == 29
+                and all(prior.get(key) == 294 for key in ("hit_a", "hit_d", "hit_j"))
+                and all(current.get(key) == 294 for key in ("hit_a", "hit_d"))):
+            frames[293] = {**current, "hit_j": 294}
+            changes.append({"kind": "input", "source_frame": 293, "field": "hit_j",
+                            "missing_frame": 29, "replacement_frame": 294})
+    return changes
+
+
 def cost(mp):
-    if mp < 0:
-        return "持续耗气"
-    hp, energy = divmod(mp, 1000)
-    return " · ".join(s for s in (f"体力 {hp * 10}" if hp else "", f"气 {energy}" if energy else "") if s)
+    hp, energy = divmod(abs(mp), 1000)
+    resources = " · ".join(s for s in (f"体力 {hp * 10}" if hp else "", f"气 {energy}" if energy else "") if s)
+    return ("回复 " if mp < 0 else "") + resources
 
 
 def condition(label, fid):
@@ -72,6 +164,15 @@ def condition(label, fid):
         if label.lower().startswith(prefix):
             return name
     return f"动作第 {fid} 帧"
+
+
+def catch_commands(frame):
+    catch = frame.get("cpoint", [{}])[0]
+    if catch.get("kind") == 1:
+        for field, (command, key) in CATCH_COMMANDS.items():
+            if target := catch.get(field, 0):
+                override = frame.get("hit_j" if command == "j" else "hit_a", 0)
+                yield command, key, target, override
 
 
 def transitions(frames):
@@ -82,8 +183,16 @@ def transitions(frames):
         choices = defaultdict(list)
         for tag, key in COMMANDS.items():
             target = abs(frame.get("hit_" + tag, 0))
-            if target and target in frames:
+            if target == 999 and src > 11 and 0 in frames:
+                choices[0, len(tag) == 1].append(key)
+                targets.add(0)
+            elif target and target in frames:
                 choices[target, len(tag) == 1].append(key)
+                targets.add(target)
+        for _, key, raw, override in catch_commands(frame):
+            target = abs(raw)
+            if not override and target in frames and key not in choices[target, True]:
+                choices[target, True].append(key)
                 targets.add(target)
         for (target, _), keys in choices.items():
             edges[src].append((" / ".join(keys), target))
@@ -118,7 +227,11 @@ def transitions(frames):
                     follow(src, context, path)
 
     # Prefer a complete standing combo over a shorter route from an obscure state.
-    contexts = {src: condition(frames[src]["label"], src) for src in edges}
+    contexts = {
+        src: CONDITIONS["catching"] if frames[src].get("cpoint", [{}])[0].get("kind") == 1
+        else condition(frames[src]["label"], src)
+        for src in edges
+    }
     for src, context in contexts.items():
         if not context:
             follow(src, "", ())
@@ -147,13 +260,14 @@ def moves_for(family, cid, frames):
             entry = groups[key]
             if context and not context.startswith("动作第"):
                 if entry["condition"]:
-                    entry["condition"] += "、" + context
-                else:
+                    if context not in entry["condition"].split("、"):
+                        entry["condition"] += "、" + context
+                elif context not in entry.get("also", ()):
                     entry.setdefault("also", []).append(context)
             continue
         groups[key] = {
             "input": " → ".join(path), "condition": context,
-            "skill": skill_name(family, cid, target, raw), "raw": raw, "frame": target,
+            "skill": "收招" if target == 0 else skill_name(family, cid, target, raw), "raw": raw, "frame": target,
             "mp": mp, "cost": cost(mp),
         }
     moves = list(groups.values())
@@ -166,27 +280,25 @@ def moves_for(family, cid, frames):
 
 def build_characters(files, family, root: Path):
     def read(path):
-        entry = files.get(path.lower().replace("\\", "/"))
-        if not entry:
-            return ""
-        source = (root / entry["url"]).resolve()
-        if not source.is_relative_to(root.resolve()):
-            raise ValueError("角色文件超出资源目录")
-        return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+        return read_asset(files, root, path, family)
 
     objects = read("data/data.txt").partition("<object_end>")[0]
+    definitions = [(int(cid), path) for cid, path in CHARACTER.findall(objects)]
+    # These two entries distinguish the latter Kate editions in the mounted roster.
+    kate_bandit = family == "kate" and {52, 99} <= {cid for cid, _ in definitions}
     priority = PRIORITY_BY_FAMILY[family]
     chars = []
-    for number, path in re.findall(r"\bid:\s*(-?\d+)\s+type:\s*0\s+file:\s*([^\s#]+)", objects):
-        cid = int(number)
+    for cid, path in definitions:
         text = read(path)
         if not text:
             continue
         match = re.search(r"\bname:[ \t]*([^\r\n]+)", text)
         name = match[1].strip() if match else f"ID_{cid}"
+        frames = parse_frames(text)
+        repair_move_frames(family, cid, frames, kate_bandit=kate_bandit)
         chars.append({
             "id": cid, "name": name, "nameZh": character_name(family, cid),
             "featured": cid in priority, "secret": not 1 <= cid <= 29,
-            "moves": moves_for(family, cid, parse_frames(text)) if cid else [],
+            "moves": moves_for(family, cid, frames) if cid else [],
         })
     return sorted(chars, key=lambda c: (priority.get(c["id"], 100), c["id"] <= 0, c["id"]))

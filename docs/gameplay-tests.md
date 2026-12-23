@@ -1,0 +1,56 @@
+# 本地战斗回归
+
+[分级测试计划](testing.md) · [本地资源](resources.md)
+
+手动 CI 只编译适配层、运行合成测试。需要游戏数据的实战在本机完成。使用与网页相同的玩法目标文件，在 Node.js 中逐次调用游戏更新函数，省去显示、音频设备和浏览器定时。技能测试会重新编译三份带观测点的源文件，记录同一帧内被覆盖的动作和刚生成就离场的对象。观测点仅存在于测试构建。
+
+## 准备
+
+从干净上游构建网页并备齐五版 `dist/`，激活 Python 环境与 Emscripten。先跑单版，资源足够再并行。每个进程需要数百 MB 内存，整批预留约 1 GB 磁盘与数分钟 CPU。长关卡可能再消耗数十分钟，`--budget` 限制单局游戏帧数。
+
+```bash
+python tools/build_qa.py --skills
+python tools/build_qa.py
+run=$(mktemp -d)
+python tools/qa_moves.py dist "$run/matrix.json"
+```
+
+## 招式与配套对象
+
+```bash
+for ed in ver1 ver2 ver3 ntsd vanilla; do
+  node tools/qa_skills.cjs "$run/matrix.json" "$ed" "$run/$ed.jsonl" &&
+  node tools/qa_confirm.cjs "$run/matrix.json" "$ed" "$run/$ed.jsonl" "$run/$ed.confirm.jsonl" &&
+  node tools/qa_geometry.cjs "$run/matrix.json" "$ed" "$run/$ed.jsonl" "$run/$ed.extra.jsonl" || break
+done
+node tools/qa_partners.cjs "$run/matrix.json" "$run/ntsd.partners.jsonl"
+python tools/qa_report.py "$run/matrix.json" "$run"
+```
+
+- 角色、变身来源、起始状态、按键、目标帧和朝向共同区分用例。等价的来源帧选代表，`source_frames` 保留原集合。基础攻击也可能随机选择不同起始帧。
+- 每次开新局。测试装置布置起手帧、握持或空中条件，按键交给引擎处理。状态变身从触发帧开始，复制走抓取、还原与再复制，合体使用配对角色。辅助人物可直接布置在测试场上。这里不能验证从选人菜单开始的全部连招时机。
+- 对手由静止的第二位玩家控制，拥有一百万点生命，每帧记录伤害并恢复。轻按用五个距离和五组伪随机序列，持续或循环动作加测按住 42 帧。每次观察 90 至 360 帧，恢复待机后可能提前结束。
+- `no-damage` 表示本次站位未扣血。`confirm` 在有命中的位置重试五次，并用受伤友军和不按键的对照核对治疗。缺失引用只验证能否安全拒绝。`extra` 补测前后、纵深与空中落点，部分延迟投射物使用超出正常跳跃高度的人工落点。
+- `partners` 复验 NTSD 的傀儡、分身专用判定以及抓取关系。检查对应实体受到的作用和无按键对照，保留普通人形沙包结果。
+- `cases.csv` 可按用例查询。`skills.json` 的 `errors` 记录执行异常，`unconfirmed` 记录仍待核对的伤害候选。检查 `checks` 中各类复测次数与命中次数的差异。统计不能证明每个变体在实战中都能打中，伤害平衡、随机散射、完整连段和逐帧表现仍需人工复核。
+
+## 闯关
+
+用高伤害、范围攻击或护甲角色试跑。角色编号按版本分别解析，强度取决于关卡与操作策略。下面的命令从原版第一关连续运行，第二条单测生存的百波循环。
+
+```bash
+node tools/qa_stage.cjs --edition vanilla --fighters 52 --seeds 1,2,3 --assisted --require-clear
+node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 9 --difficulty 2 --budget 450000 --assisted --require-clear
+node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 2,3,4 --budget 35000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage_music.cjs
+```
+
+| 参数 | 含义 |
+| --- | --- |
+| `--assisted` | 开局 F6，受伤后按 F7。省略时记录无辅助结果 |
+| `--difficulty` | 1 为普通，2 为简单 |
+| `--start` | 内部小关编号，如 20 表示第三大关起点 |
+| `--stop-after 1` | 观察到一次小关迁移后停止。分段和完整剧情分开统计 |
+| `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
+
+主线由引擎 AI 和普通键位操作推进。仅看到敌人数量归零不足以证明过关，需保留阶段迁移与终局记录。2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后的出口。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。

@@ -2354,3 +2354,9 @@ import apply_phase3_patches
 import apply_phase4_patches
 import apply_phase5_patches
 import apply_phase6_patches
+import apply_phase7_patches
+
+from qa_stage_patches import apply as apply_stage_fixes
+apply_stage_fixes(LIFTED)
+import apply_hud_patches
+import apply_skill_patches

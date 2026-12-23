@@ -1,0 +1,201 @@
+// Usage: node tools/qa_geometry.cjs matrix.json vanilla first.jsonl extra.jsonl
+const fs = require('node:fs');
+const readline = require('node:readline');
+const {once} = require('node:events');
+const {finished} = require('node:stream/promises');
+const {open} = require('./qa_runtime.cjs');
+const {simulate, examine} = require('./qa_skills.cjs');
+
+const REPEATS = 5;
+
+function reachedTarget(c, run) {
+  if (run.error || run.lost || run.invalid !== -1 || run.flags.includes('input')) return false;
+  if (!c.keys.length) return true;
+  if (c.target_alternatives) return run.frames.some(frame => c.target_alternatives[frame]);
+  return run.entries.includes(c.expected.on_command?.target_frame ?? c.target_frame);
+}
+
+async function groupFirstPass(cases, lines) {
+  const grouped = new Map();
+  for await (const line of lines) {
+    if (!line) continue;
+    const run = JSON.parse(line);
+    const c = cases[run.index];
+    if (!c) throw new Error('Unknown case index in first pass: ' + run.index);
+    if (!reachedTarget(c, run)) continue;
+    if (!grouped.has(run.index)) grouped.set(run.index, {damage: false, holds: new Map()});
+    const group = grouped.get(run.index);
+    if (run.damage > 0) {
+      group.damage = true;
+      continue;
+    }
+    if (!group.holds.has(run.held)) {
+      group.holds.set(run.held, {
+        repeats: new Set(), distances: new Set(), frames: new Set(), spawned: new Set(),
+      });
+    }
+    const hold = group.holds.get(run.held);
+    hold.repeats.add(run.repeat);
+    hold.distances.add(run.distance);
+    for (const frame of [...run.frames, ...run.entries]) hold.frames.add(frame);
+    for (const id of run.spawned) hold.spawned.add(id);
+  }
+  return grouped;
+}
+
+function directDamage(box) {
+  // Zero-area ITRs can be used as mod script signals. Held weapon strength,
+  // healing, reflections and status effects use other collision contracts.
+  return box.injury > 0 && box.w > 0 && box.h > 0 &&
+    ((box.kind === 0 && box.effect !== 4) || box.kind === 9 || box.kind === 16);
+}
+
+function projectileCanDamage(plan, key, spawned, visited = new Set()) {
+  if (visited.has(key)) return false;
+  visited.add(key);
+  const profile = plan.projectile_expectations[key];
+  if (!profile) return false;
+  return profile.hitboxes.some(directDamage) || profile.spawns.some(spawn =>
+    spawned.has(spawn.oid) && projectileCanDamage(plan, spawn.projectile_profile, spawned, visited));
+}
+
+function damageEvidence(plan, c, hold) {
+  const expectations = c.target_alternatives
+    ? Object.entries(c.target_alternatives).filter(([frame]) => hold.frames.has(Number(frame))).map(([, e]) => e)
+    : [c.expected];
+  const hitboxes = expectations.flatMap(e => e.hitboxes.filter(directDamage));
+  const projectiles = expectations.flatMap(e => e.spawns.filter(spawn =>
+    hold.frames.has(spawn.frame) && hold.spawned.has(spawn.oid) &&
+    projectileCanDamage(plan, spawn.projectile_profile, hold.spawned)));
+  const grabs = expectations.flatMap(e => e.damage.filter(d => hold.frames.has(d.frame) &&
+    (d.mechanism === 'injury' || d.mechanism === 'throwinjury')));
+  if (!hitboxes.length && !projectiles.length && !grabs.length) return null;
+  return {
+    hitFrames: [...new Set(hitboxes.map(box => box.frame))],
+    projectileProfiles: [...new Set(projectiles.map(spawn => spawn.projectile_profile))],
+    grabFrames: [...new Set(grabs.map(grab => grab.frame))],
+    // The matrix has local coordinates, not frame origins. This estimate only
+    // prioritizes probes; real collision geometry still decides the outcome.
+    horizontalHint: projectiles.length ? projectiles.reduce((offset, spawn) => {
+      const candidate = Math.round((spawn.x - 40) / 10) * 10;
+      return Math.abs(candidate) > Math.abs(offset) ? candidate : offset;
+    }, 0) : 0,
+  };
+}
+
+function placements(c, hold, evidence) {
+  const playerY = c.setup.grounded === false ? -55 : 0;
+  const alternateY = playerY === 0 ? -25 : 0;
+  const preferred = Math.max(-300, Math.min(360, evidence.horizontalHint || 25));
+  const probes = new Map();
+  const add = (distance, y = playerY, targetY = 0, targetZ = 0) => {
+    if (y === playerY && targetY === 0 && targetZ === 0 && hold.distances.has(distance)) return;
+    const placement = {distance, playerY: y, targetY, targetZ};
+    probes.set([distance, y, targetY, targetZ].join(','), placement);
+  };
+
+  // Cover close contact, both sides, and impact points that may lie far ahead.
+  for (const distance of [preferred, preferred - 35, preferred + 35, 10, -50, 230, 285, 310]) add(distance);
+  // The first pass cannot reach hitboxes above a standing target.
+  for (const targetY of [-30, -60, -100, -160, -300]) {
+    for (const distance of [preferred, 115, 25]) add(distance, playerY, targetY);
+  }
+  for (const distance of [preferred, 25, 62, 115]) add(distance, alternateY);
+  for (const targetZ of [-44, 44]) {
+    add(preferred, playerY, 0, targetZ);
+    add(-65, playerY, 0, targetZ);
+  }
+  if (evidence.projectileProfiles.length) {
+    // Travelling projectiles can enter a separate depth lane before activation.
+    for (const targetZ of [-75, 75]) add(preferred, playerY, 0, targetZ);
+  }
+  if (playerY === 0) add(25, -55);
+  return [...probes.values()];
+}
+
+function* candidates(plan, cases, grouped) {
+  for (const [index, group] of grouped) {
+    if (group.damage) continue;
+    const c = cases[index];
+    let best = null;
+    let bestScore = -1;
+    for (const [held, hold] of group.holds) {
+      if (hold.repeats.size !== REPEATS) continue;
+      const evidence = damageEvidence(plan, c, hold);
+      if (!evidence) continue;
+      const score = evidence.hitFrames.filter(frame => hold.frames.has(frame)).length +
+        evidence.projectileProfiles.length + evidence.grabFrames.length;
+      if (score > bestScore || (score === bestScore && held < best.held)) {
+        best = {index, c, held, evidence, hold};
+        bestScore = score;
+      }
+    }
+    if (best) yield best;
+  }
+}
+
+async function replay(plan, Module, item, write, simulateCase = simulate, examineCase = examine) {
+  const {index, c, held, evidence, hold} = item;
+  let probes = 0;
+  let hits = 0;
+  let selected = null;
+  async function record(repeat, placement) {
+    const {distance, ...opts} = placement;
+    const result = simulateCase(Module, c, repeat, held, distance, opts);
+    const flags = examineCase(plan, c, result);
+    const matched = result.damage > 0 && reachedTarget(c, {...result, flags});
+    await write({index, case_id: c.case_id, repeat, held, ...placement, evidence, flags, matched, ...result});
+    return matched;
+  }
+  for (const placement of placements(c, hold, evidence)) {
+    probes++;
+    if (await record(0, placement)) {
+      selected = placement;
+      hits++;
+      break;
+    }
+  }
+  if (selected) {
+    for (let repeat = 1; repeat < REPEATS; repeat++) {
+      if (await record(repeat, selected)) hits++;
+    }
+  }
+  return {probes, hits, runs: probes + (selected ? REPEATS - 1 : 0)};
+}
+
+async function run() {
+  const [matrix, edition, first, output] = process.argv.slice(2);
+  if (!output) throw new Error('Usage: node tools/qa_geometry.cjs matrix.json edition first.jsonl extra.jsonl');
+  const plan = JSON.parse(fs.readFileSync(matrix, 'utf8'))[edition];
+  if (!plan) throw new Error('Unknown edition: ' + edition);
+  const cases = [...plan.cases, ...(plan.basic_cases || [])];
+  const lines = readline.createInterface({input: fs.createReadStream(first), crlfDelay: Infinity});
+  const grouped = await groupFirstPass(cases, lines);
+  const stream = fs.createWriteStream(output, {flags: 'wx'});
+  const done = finished(stream);
+  // Observe an early file error while the WASM module is loading.
+  done.catch(() => {});
+  await once(stream, 'open');
+  const start = Date.now();
+  const summary = {edition, candidates: 0, matched: 0, confirmed: 0, runs: 0, unverified: 0};
+  try {
+    const {Module} = await open(edition, true);
+    for (const item of candidates(plan, cases, grouped)) {
+      const result = await replay(plan, Module, item, async record => {
+        if (!stream.write(JSON.stringify(record) + '\n')) await once(stream, 'drain');
+      });
+      summary.candidates++;
+      summary.runs += result.runs;
+      if (result.hits > 0) summary.matched++;
+      if (result.hits === REPEATS) summary.confirmed++;
+      if (result.hits === 0) summary.unverified++;
+    }
+  } finally {
+    stream.end();
+    await done;
+  }
+  console.log(JSON.stringify({...summary, ms: Date.now() - start}));
+}
+
+module.exports = {candidates, groupFirstPass, placements, replay};
+if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });

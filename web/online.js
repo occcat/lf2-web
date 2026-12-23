@@ -1,0 +1,443 @@
+'use strict';
+
+window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) => {
+  const byId = id => document.getElementById(id);
+  const toggle = byId('onlineToggle');
+  const modal = byId('onlineModal');
+  const main = byId('netMain');
+  const ping = byId('netPing');
+  const message = byId('netNotice');
+  const editions = {ver1: '凯特 · 经典', ver2: '凯特 · Plus', ver3: '凯特 · 2xPlus', ntsd: '火影 NTSD', vanilla: 'LF2 原版'};
+  const modes = ['自由对战', '合作闯关', '生存挑战'];
+  const teams = ['', '红队', '蓝队', '绿队', '黄队'];
+  const address = location.protocol === 'https:' ? 'wss://' + location.host + '/ws' : 'ws://127.0.0.1:18766/ws';
+  const read = (key, fallback) => {
+    try { return sessionStorage.getItem('lf2.net.' + key) || fallback; } catch { return fallback; }
+  };
+  const store = (key, value) => {
+    try { sessionStorage.setItem('lf2.net.' + key, value); } catch {}
+  };
+  let server = read('server', address);
+  let name = read('name', '玩家' + Math.floor(100 + Math.random() * 900));
+  let code = '';
+  let room, catalog, fighters, socket, resume, retry, heartbeat, engineDigest;
+  let busy = false, lastMessage = 0, deadline = 0, leaving = null;
+  let match = null, frame = 0, finished = false;
+  const now = () => Math.floor(performance.now()) >>> 0;
+  function notice(text = '', error = false) {
+    message.dataset.error = String(error);
+    message.textContent = text;
+  }
+  function lock(active) {
+    for (const node of document.querySelectorAll('#familyPills,#modePills,#quickActionGroup,#functionControls,#btnUnlock,#btnRefillMp,#btnCastUltimate')) {
+      node.inert = active;
+      node.classList.toggle('net-locked', active);
+    }
+    toggle.classList.toggle('in-room', !!room);
+    toggle.querySelector('span').textContent = room ? '房间 ' + room.code : '联机';
+  }
+  const clearInput = () => {
+    if (match) Module._lf2_web_online_clear_input();
+  };
+  function show() {
+    if (modal.open) return;
+    beforeOpen();
+    clearInput();
+    modal.showModal();
+  }
+  function hide() {
+    modal.close();
+    clearInput();
+    canvas.focus();
+  }
+  function select(id, title, choices, value, disabled = false) {
+    const options = Object.entries(choices).map(([key, text]) =>
+      `<option value="${esc(key)}" ${String(value) === key ? 'selected' : ''}>${esc(text)}</option>`);
+    return `<select id="net-${id}" aria-label="${title}" ${disabled ? 'disabled' : ''}>${options.join('')}</select>`;
+  }
+  function home() {
+    byId('netTitle').textContent = '联机游戏';
+    main.innerHTML = `<div class="fields">
+      <label>昵称<input id="netName" maxlength="16" autocomplete="off" value="${esc(name)}"></label>
+      <label>创建房间的版本${select('edition', '游戏版本', editions, game.getEdition())}</label>
+    </div>
+    <button class="primary" id="netCreate">创建房间</button>
+    <div class="divider-text">或加入已有房间</div>
+    <div class="join">
+      <input id="netCode" class="code" aria-label="房间号" placeholder="6 位房间号" inputmode="numeric" maxlength="6" value="${esc(code)}">
+      <button id="netJoin">加入房间</button>
+    </div>
+    <small>支持 2–4 人对战、合作闯关和生存挑战。加入时自动切换版本，双方需使用同一服务和相同的游戏数据。</small>
+    <details><summary>联机服务</summary><input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}"></details>`;
+    byId('netCreate').onclick = () => enter('create');
+    byId('netJoin').onclick = () => enter('join');
+  }
+  const maps = mode => mode === 2 ? {50: '无限波次'} : mode === 1
+    ? Object.fromEntries(catalog.stages.map(id => [id, '第 ' + (Math.floor(id / 10) + 1) + '–' + (id % 10 + 1) + ' 关']))
+    : Object.fromEntries(catalog.maps.map(m => [m.id, m.name || '场地 ' + m.id]));
+  function render() {
+    if (busy) {
+      main.innerHTML = '<footer><button id="netLeave">取消连接</button></footer>';
+      byId('netLeave').onclick = leave;
+      return;
+    }
+    if (!room) return home();
+    const {slot, players, config: c, phase, edition} = room;
+    const lobby = phase === 'lobby';
+    const host = slot === 0;
+    const mine = players[slot];
+    byId('netTitle').textContent = editions[edition] + ' · ' +
+      ({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase];
+    const rule = (key, label, list) => `<label>${label}${select(key, label, list, c[key], !host || !lobby)}</label>`;
+    const seats = [...players, ...c.bots].map((player, i) => {
+      const bot = i >= players.length, own = slot === i;
+      const editable = lobby && (bot ? host : own);
+      const num = i - players.length;
+      const tag = bot ? '电脑' : esc(player.name) + (own ? ' <small>我</small>' : '');
+      const state = bot ? (editable ? `<button class="remove" data-remove="${num}">移除</button>` : '<small>电脑</small>')
+        : !player.connected ? '<small>掉线</small>' : player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>';
+      const team = c.mode ? '同队' : teams[player.team];
+      return `<div class="seat">
+        <b>${bot ? 'AI' : 'P' + (i + 1)}</b><span title="${esc(player.name || '电脑')}">${tag}${i === 0 ? ' <small>房主</small>' : ''}</span>
+        ${editable ? select('fighter-' + i, '角色 ' + (i + 1), fighters, player.fighter) : '<span>' + esc(fighters[player.fighter]) + '</span>'}
+        ${editable && !c.mode ? select('team-' + i, '队伍 ' + (i + 1), {1:teams[1],2:teams[2],3:teams[3],4:teams[4]}, player.team) : '<span>' + team + '</span>'}
+        ${state}</div>`;
+    });
+    const ready = players.length >= 2 && players.every(p => p.ready && p.connected);
+    const status = lobby ? (players.length < 2 ? '点击房间号复制，邀请朋友加入' :
+      ready ? (host ? '全员已准备' : '等待房主开始') : '选好角色后请准备，修改规则需重新准备') :
+      phase === 'waiting' ? '对局已暂停，掉线席位保留 45 秒' : '每位玩家使用自己的 1P 键位。打开面板时停止本机输入。';
+    main.innerHTML = `<div class="row">
+      <button class="invite" id="netCopy" title="复制房间号">房间号 <strong>${esc(room.code)}</strong> <small>复制</small></button>
+      <div class="spacer"></div><small>${players.length} / 4 人</small></div>
+    <div class="fields rules">
+      ${rule('mode', '玩法', modes)}${rule('map', c.mode ? '关卡' : '地图', maps(c.mode))}
+      ${rule('difficulty', '难度', {2:'简单', 1:'普通', 0:'困难', '-1':'疯狂'})}
+      ${rule('delay', '输入缓冲', Object.fromEntries(Array.from({length:8}, (_,i) => [i+1, i+1+' 帧'])))}
+    </div>
+    <div class="seats">${seats.join('')}</div>
+    <div class="row"><small>${status}</small><div class="spacer"></div>
+      ${host && lobby && seats.length < 8 && c.bots.length < 6 ? '<button id="netBot">＋ 添加电脑</button>' : ''}</div>
+    <footer><button id="netLeave">退出房间</button><div class="spacer"></div>
+      ${lobby ? `<button id="netReady" class="${mine.ready ? '' : 'primary'}">${mine.ready ? '取消准备' : '准备'}</button>
+      ${host ? `<button id="netStart" class="primary" ${ready ? '' : 'disabled'}>开始游戏</button>` : ''}` :
+      '<button class="primary" id="netBack">返回游戏</button>'}
+    </footer>`;
+    byId('netCopy').onclick = async () => {
+      try { await navigator.clipboard.writeText(room.code); notice('房间号已复制'); }
+      catch { notice('请手动复制房间号 ' + room.code); }
+    };
+    byId('netLeave').onclick = leave;
+    if (!lobby) {
+      byId('netBack').onclick = hide;
+      return;
+    }
+    byId('netReady').onclick = () => {
+      game.unlockAudio();
+      notice();
+      send({type: 'ready', ready: !mine.ready});
+    };
+    if (host) byId('netStart').onclick = () => { game.unlockAudio(); send({type: 'start'}); };
+    const change = patch => send({type:'config', config: {...c, ...patch}});
+    if (byId('netBot')) byId('netBot').onclick = () => change({
+      bots: [...c.bots, {fighter: catalog.fighters[0], team: c.mode ? 1 : 2}],
+    });
+    for (const button of main.querySelectorAll('[data-remove]'))
+      button.onclick = () => change({bots: c.bots.filter((_, i) => i !== Number(button.dataset.remove))});
+    for (const el of main.querySelectorAll('select:enabled')) {
+      el.onchange = () => {
+        const [,key,index] = el.id.split('-');
+        const value = Number(el.value);
+        if (key === 'mode') return change({mode: value, map: defaultMap(value)});
+        if (!index) return change({[key]: value});
+        if (Number(index) === slot) return send({type: 'select', team: mine.team, fighter: mine.fighter, [key]: value});
+        change({bots: c.bots.map((bot,i) => i + players.length === Number(index) ? {...bot, [key]: value} : bot)});
+      };
+    }
+  }
+  const defaultMap = mode => mode === 0 && catalog.maps.some(m => m.id === 2) ? 2 : Number(Object.keys(maps(mode))[0]);
+
+  // A room is compatible only when its engine and gameplay data match. The
+  // manifest contains content-addressed URLs, so no asset bytes go to the relay.
+  async function digest(data) {
+    const hash = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+  }
+  async function load(edition) {
+    if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
+    if (!crypto.subtle) throw new Error('联机需通过 localhost 或 HTTPS 打开游戏');
+    if (game.getEdition() !== edition || !game.isReady()) await game.switchEdition(edition);
+    if (!Module._lf2_web_online_options) throw new Error('引擎未更新，请重新构建游戏');
+    catalog = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
+    const data = manifest();
+    fighters = Object.fromEntries(catalog.fighters.map(id => {
+      const entry = data.characters.find(c => c.id === id);
+      return [id, entry?.nameZh || entry?.name || '角色 ' + id];
+    }));
+    const files = Object.keys(data.files).filter(k => /\.(dat|txt)$/i.test(k)).sort()
+      .map(k => [k, data.files[k].url, data.files[k].size]);
+    if (!engineDigest) {
+      const response = await fetch(Module.locateFile('lf2_kate.wasm',''));
+      if (!response.ok) throw new Error('读取本地引擎失败');
+      engineDigest = await digest(await response.arrayBuffer());
+    }
+    const build = await digest(new TextEncoder().encode(JSON.stringify([engineDigest, edition, files])));
+    return {v: 1, edition, build, name, fighter: catalog.fighters[0]};
+  }
+
+  function send(data) {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
+  }
+  function post(type, data = {}) {
+    send({type, ...data, game: match.game, epoch: match.epoch});
+  }
+  function check(type = 'check') {
+    const hash = Module._lf2_web_online_hash() >>> 0;
+    if (type === 'finish') {
+      finished = true;
+      post(type, {frame, hash, result: game.getState().onlineResult});
+    } else post(type, {frame, hash});
+  }
+  function input(n) {
+    const keys = modal.open || document.hidden ? 0 : Module._lf2_web_online_input();
+    post('input', {frame:n, keys});
+  }
+  function sync() {
+    if (frame < match.frame) {
+      notice('正在恢复对局 · ' + frame + ' / ' + match.frame + ' 帧');
+      // Bound the request rate even on loopback, including the smaller UDP batches.
+      const current = match;
+      setTimeout(() => {
+        if (match === current && room?.phase === 'sync') post('replay', {from:frame+1});
+      }, 10);
+    } else {
+      Module._lf2_web_online_catchup(0);
+      clearInput();
+      check();
+    }
+  }
+  function prepare(msg) {
+    const {mode, map, difficulty} = msg.config;
+    if (!Number.isInteger(msg.config.delay) || msg.config.delay < 1 || msg.config.delay > 8 ||
+        !Array.isArray(msg.slots) || msg.slots.length < 2 || msg.slots.length > 8)
+      throw new Error('服务返回的对局设置无效');
+    const restart = !match || match.game !== msg.game || frame > msg.frame || finished;
+    match = msg;
+    if (restart) {
+      finished = false;
+      frame = 0;
+      if (!Module._lf2_web_online_begin(mode, map, difficulty, msg.seed, msg.slot, ...msg.slots))
+        throw new Error('当前版本不支持该地图、关卡或角色');
+    }
+    if (frame < msg.frame) Module._lf2_web_online_catchup(1);
+    sync();
+  }
+  function advance(n, keys) {
+    if (n !== frame + 1) throw new Error('对局帧顺序异常');
+    const result = Module._lf2_web_online_step(n, ...keys);
+    if (!result) throw new Error('引擎无法推进对局');
+    frame = n;
+    return result;
+  }
+  function stopMatch() {
+    if (match) Module._lf2_web_online_end();
+    match = null;
+    frame = 0;
+    finished = false;
+  }
+  function receive(m) {
+    if (m.type === 'pong') {
+      ping.textContent = ((now() - m.time) >>> 0) + ' ms';
+    } else if (m.type === 'error') {
+      if (busy) return reset(m.error);
+      notice(m.error, true);
+      show();
+    } else if (m.type === 'seat') {
+      resume = {ticket: m.ticket, edition: game.getEdition()};
+      store('resume', JSON.stringify(resume));
+      deadline = 0;
+      notice();
+    } else if (m.type === 'left') {
+      reset();
+    } else if (m.type === 'room') {
+      const entering = busy;
+      if (room && m.players.length > room.players.length) notice();
+      room = m;
+      busy = false;
+      lock(true);
+      // A match may have ended on another client while we were offline.
+      if (m.phase === 'lobby') stopMatch();
+      if (m.phase === 'waiting') {
+        notice('等待队友重新连接');
+        clearInput();
+      }
+      render();
+      if (m.phase === 'waiting' || entering) show();
+    } else if (m.type === 'prepare') {
+      prepare(m);
+    } else if (m.type === 'ended') {
+      let text = m.reason;
+      if (m.result != null) text = room.config.mode ? (m.result === 1 ? '合作通关' : '挑战结束') :
+        (teams[m.result] ? teams[m.result] + '获胜' : '平局');
+      stopMatch();
+      notice(text, m.result == null);
+      show();
+    } else if (match && match.game === m.game && match.epoch === m.epoch) {
+      if (m.type === 'history') {
+        const bytes = Uint8Array.from(atob(m.data), ch => ch.charCodeAt(0));
+        if (!bytes.length || bytes.length % 4 || m.from !== frame + 1 || frame + bytes.length / 4 > match.frame)
+          throw new Error('恢复记录不完整');
+        for (let i = 0; i < bytes.length; i += 4) advance(frame + 1, bytes.subarray(i,i+4));
+        sync();
+      } else if (m.type === 'go') {
+        notice();
+        hide();
+        for (let i = 1; i <= match.config.delay; i++) input(frame + i);
+      } else if (m.type === 'frame' && !finished) {
+        if (advance(m.frame, m.keys) === 2) return check('finish');
+        if (frame % 60 === 0) check();
+        input(frame + match.config.delay);
+      }
+    }
+  }
+
+  function disconnect() {
+    clearTimeout(retry);
+    clearTimeout(leaving);
+    leaving = null;
+    clearInterval(heartbeat);
+    const old = socket;
+    socket = null;
+    old?.close();
+    ping.textContent = '';
+  }
+  function reset(error) {
+    disconnect();
+    stopMatch();
+    resume = room = null;
+    store('resume', '');
+    deadline = 0;
+    busy = false;
+    lock(false);
+    render();
+    notice(error, !!error);
+  }
+  function leave() {
+    if (!room || socket?.readyState !== WebSocket.OPEN) return reset();
+    if (leaving) return;
+    // A native bridge may still be polling. Keep it alive until the relay
+    // removes this seat, instead of leaving a disconnected player behind.
+    notice('正在退出房间…');
+    leaving = setTimeout(() => reset('未收到退出确认，席位会在断线后自动释放'), 3500);
+    send({type:'leave'});
+  }
+  function reconnect() {
+    disconnect();
+    clearInput();
+    if (!resume) return reset('无法连接联机服务，请检查服务地址和端口');
+    if (!deadline) deadline = Date.now() + 45000;
+    if (Date.now() >= deadline) return reset('重连超时，请重新加入房间');
+    busy = true;
+    notice('连接断开，正在重试 · 剩余 ' + Math.ceil((deadline - Date.now()) / 1000) + ' 秒');
+    render();
+    show();
+    retry = setTimeout(() => connect('resume', resume.edition), 1200);
+  }
+  function connect(type, edition) {
+    disconnect();
+    let ws;
+    try {
+      const url = new URL(server);
+      if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      ws = socket = new WebSocket(url);
+    } catch { return reset('请输入有效的 ws:// 或 wss:// 服务地址'); }
+    store('server', server);
+    lastMessage = Date.now();
+    const join = async (action, key) => {
+      try {
+        notice('正在校验 ' + editions[key] + ' 的游戏数据…');
+        const base = await load(key);
+        if (socket !== ws) return;
+        if (action === 'resume') send({...base, type: action, ticket: resume.ticket});
+        else if (action === 'join') send({...base, type: action, code});
+        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, bots:[]}});
+      } catch (err) {
+        if (socket === ws) reset(err.message);
+      }
+    };
+    ws.onopen = () => {
+      if (socket !== ws) return;
+      send({type:'ping', time:now()});
+      if (type === 'join') send({v:1, type:'lookup', code});
+      else join(type, edition);
+    };
+    ws.onmessage = event => {
+      if (socket !== ws) return;
+      lastMessage = Date.now();
+      try {
+        const m = JSON.parse(event.data);
+        if (m.type === 'found' && type === 'join' && busy && code === m.code) join('join', m.edition);
+        else receive(m);
+      } catch (err) {
+        if (match) post('abort');
+        else leave();
+        notice(err.message, true);
+        show();
+      }
+    };
+    ws.onclose = () => {
+      if (socket !== ws) return;
+      if (leaving) reset('连接已关闭，席位会在断线后自动释放');
+      else reconnect();
+    };
+    heartbeat = setInterval(() => {
+      if (Date.now() - lastMessage > 9000) reconnect();
+      else send({type:'ping', time:now()});
+    }, 2000);
+  }
+  function enter(type) {
+    if (busy || room) return;
+    const edition = byId('net-edition').value;
+    name = byId('netName').value.trim();
+    code = byId('netCode').value.trim();
+    server = byId('netServer').value.trim() || address;
+    if (!name) return notice('请输入昵称', true);
+    if (type === 'join' && !/^\d{6}$/.test(code)) return notice('请输入 6 位房间号', true);
+    store('name', name);
+    busy = true;
+    lock(true);
+    game.unlockAudio();
+    notice('正在连接联机服务…');
+    render();
+    connect(type, edition);
+  }
+  toggle.onclick = window.__lf2OpenOnline = () => {
+    if (!game.isReady()) return;
+    if (!room && !busy) { notice(); home(); }
+    show();
+  };
+  byId('netClose').onclick = hide;
+  const clearForControl = event => {
+    if (event.target !== canvas) clearInput();
+  };
+  document.addEventListener('focusin', clearForControl);
+  modal.onclose = () => { clearInput(); canvas.focus(); };
+  window.addEventListener('blur', clearInput);
+  document.addEventListener('visibilitychange', clearInput);
+  window.addEventListener('pagehide', disconnect);
+  window.addEventListener('pageshow', e => { if (e.persisted && resume) reconnect(); });
+  return {
+    localSlot: () => match?.slot,
+    ready() {
+      toggle.disabled = false;
+      try { resume = JSON.parse(read('resume','null')); } catch {}
+      if (!resume) return;
+      busy = true;
+      lock(true);
+      notice('正在恢复联机房间…');
+      render();
+      show();
+      connect('resume', resume.edition);
+    },
+  };
+};

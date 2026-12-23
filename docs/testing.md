@@ -1,0 +1,58 @@
+# 分级测试计划
+
+先确认这次改动会影响什么，再选择能验证这些行为的最低级别。涉及多个层次时叠加执行。时间为排期参考，下载速度、工具链缓存和资源规模都会影响实际耗时。
+
+| 级别 | 适用改动 | 验证内容 | 时间与成本 |
+| --- | --- | --- | --- |
+| L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、语法 | 秒级，无额外下载 |
+| L1 快速测试 | 脚本、网页、打包、服务器、CI | 内联脚本、合成输入、清单去重、缺失输入保护和 HTTP 响应 | 通常数秒，首次安装 Python 依赖需联网 |
+| L2 完整编译 | 上游版本、补丁、导出接口、编译和链接参数 | 从干净上游应用补丁、编译、验证 JS 和 Wasm | 缓存命中时约几十秒，冷启动预留数分钟和数 GB 磁盘 |
+| L3 本地联调 | 版本切换、实际资源、输入、音频、场景 | 用自备资源在浏览器运行受影响路径 | 预留 5–15 分钟，需要本地数据、内存和人工观察 |
+
+## L0 与 L1
+
+从仓库根目录运行。首次安装见 [README](../README.md#安装)。快速测试还需要 Node.js，CI 使用 24。测试用的 1 像素位图和数据索引在临时目录中生成，不读取本地游戏资源。
+
+```bash
+git diff --cached --check
+git ls-files --cached --ignored --exclude-standard
+git check-ignore .worktree/probe resources/ dist/ LF2-decomp/ emsdk/ .env
+python -m compileall -q tools tests
+python -m unittest discover -s tests -v
+```
+
+第二条命令应无输出，第三条应列出所有探测路径。修改工作流后用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
+
+## L2
+
+使用独立 worktree 中的全新上游检出。加载 Emscripten 7.0.5 环境后执行以下命令。已有补丁的目录会被保护，勿清空别人的修改来重新跑测试。
+
+```bash
+python tools/apply_wasm_patches.py
+python tools/build_wasm.py
+cmp web/index.html dist/index.html
+node --check dist/lf2_kate.js
+node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
+```
+
+核对退出码、三个输出文件及导出接口与网页调用是否匹配。成功编译只验证工具链和模块格式，实际运行见 L3。
+
+## L3
+
+1. 按[资源说明](resources.md)准备本地数据。改动打包脚本时在独立输出目录验证重建，核对五份清单引用的文件大小、摘要和背景音乐路径。
+2. 运行 `python tools/server.py`，用 `ego-browser` 打开 [本地首页](http://127.0.0.1:18765/)。记录浏览器、版本参数和初始状态。
+3. 依次检查 `ver1`、`ver2`、`ver3`、`ntsd`、`vanilla`。每次等待状态栏切换至目标版本并显示角色和地图，检查页面是否停留在资源挂载错误。
+4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入或声音时另测键位、焦点、试音和切换后的背景音乐。未实测的路径要明确注明。
+5. 关闭测试页和服务，只在 PR 中记录必要的脱敏证据。
+
+## 手动 CI
+
+[工作流](../.github/workflows/ci.yml)只有 `workflow_dispatch` 触发器。默认执行忽略规则检查与 L1，`build_wasm=true` 时在快速检查通过后执行 L2。L3 只在本机进行。
+
+```bash
+gh workflow run ci.yml --ref main
+# 如需完整编译，改用这一条
+gh workflow run ci.yml --ref main -f build_wasm=true
+```
+
+PR 或 MR 中按级别注明执行环境、步骤、实际结果、失败原因与修复后的复测情况。明确列出跳过的项目和原因，结论只覆盖已经验证的行为。

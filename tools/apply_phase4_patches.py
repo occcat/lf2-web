@@ -326,7 +326,20 @@ patch_once(
         if (layout.pic_offset != 0) {
             // Mod metadata can declare more rows than the BMP actually contains.
             // A nominal match must fit the texture BEFORE on-screen clipping.
-            const int64_t shifted = static_cast<int64_t>(f.pic) + layout.pic_offset;
+            int64_t shifted = static_cast<int64_t>(f.pic) + layout.pic_offset;
+            // Kate repeats the first 140 poses, then repeats the 130-cell
+            // ice/skill bank. A +140 lookup can be in bounds but one row off.
+            if (layout.pic_offset == 140 && f.pic >= 280 && f.pic < 410) {
+                int base = -1, copy = -1;
+                SDL_Rect a{}, b{};
+                if (get_sprite_rect(file, f.pic, base, a) &&
+                    get_sprite_rect(file, f.pic + 130, copy, b) &&
+                    file->sheet_start[copy] - file->sheet_start[base] == 130 &&
+                    std::strcmp(file->bmp_paths[base], file->bmp_paths[copy]) == 0 &&
+                    a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h) {
+                    shifted = f.pic + 130;
+                }
+            }
             if (shifted >= 0 && shifted <= INT32_MAX) {
                 tex = lookup(static_cast<uint32_t>(shifted));
                 int w = 0, h = 0;

@@ -3,6 +3,14 @@ from apply_phase6_patches import patch_once
 
 
 patch_once(
+    "src/gameplay/entity.cpp", "init_rudolf_copy_target",
+    "    obj->uid = -1;                     // 0x324",
+    """    obj->uid = -1;                     // 0x324
+    // init_rudolf_copy_target: file 0 is valid, so no captured character uses -1.
+    obj->transformed_to_id = -1;""",
+)
+
+patch_once(
     "src/app/app.cpp", "repair_missing_skill_links",
     "            m_loaded_files[count] = f;",
     """            // repair_missing_skill_links: only repair the known incomplete definitions.
@@ -73,4 +81,57 @@ patch_once(
                     obj->frame_id1 = 212;""",
     """                    airborne_from_999 = file->frames[212].present != 0;
                     obj->frame_id1 = airborne_from_999 ? 212 : 0;""",
+)
+
+patch_once(
+    "src/app/app.cpp", "mirror_zero_speed_spread",
+    "                    if (no->x_velocity > 0.0 && spread > 0.0) no->x_velocity -= spread;",
+    """                    // mirror_zero_speed_spread: without initial horizontal speed,
+                    // the fan still needs to follow the spawned object's facing.
+                    if (no->x_velocity == 0.0)
+                        no->x_velocity = no->facing == FACING_RIGHT ? spread : -spread;
+                    else if (no->x_velocity > 0.0 && spread > 0.0) no->x_velocity -= spread;""",
+)
+
+patch_once(
+    "src/gameplay/attack.cpp", "preserve_bat_grab_facing",
+    "    attacker->facing = (injured->x < attacker->x) ? FACING_LEFT : FACING_RIGHT;",
+    """    // preserve_bat_grab_facing: a bat already on the target has no
+    // horizontal delta. Keep its incoming heading instead of always turning right.
+    if (attacker->file->id != BAT_CHASE_DAT || injured->x != attacker->x)
+        attacker->facing = (injured->x < attacker->x) ? FACING_LEFT : FACING_RIGHT;""",
+)
+patch_once(
+    "src/gameplay/attack.cpp", "symmetric_bat_grab_shift",
+    "    injured->x_position += half_shift;",
+    """    // symmetric_bat_grab_shift: round the relative shift once. Truncating
+    // two absolute half-pixel coordinates biases every chained catch to the left.
+    if (attacker->file->id == BAT_CHASE_DAT) half_shift = static_cast<int32_t>(half_shift);
+    injured->x_position += half_shift;""",
+)
+
+patch_once(
+    "src/gameplay/entity.cpp", "mirror_vanilla_bat_launch",
+    "                bat->x_velocity = static_cast<double>(lf2_random(4, 21) - 11);",
+    """                // mirror_vanilla_bat_launch: keep the same random draw relative
+                // to the caster, including the backward part of the spread.
+                bat->x_velocity = static_cast<double>(lf2_random(4, 21) - 11);
+                if (get_active_edition_index() == 0 && obj->facing == FACING_LEFT)
+                    bat->x_velocity = -bat->x_velocity;""",
+)
+patch_once(
+    "src/gameplay/entity.cpp", "round_vanilla_bat_motion",
+    """    obj->x = static_cast<int32_t>(obj->x_position);
+    obj->y = static_cast<int32_t>(obj->y_position);
+    obj->z = static_cast<int32_t>(obj->z_position);
+    if (obj->frame_id1 < MAX_FRAMES &&""",
+    """    // round_vanilla_bat_motion: quantize displacement from the last
+    // collision coordinate. Keep the precise position for the next tick.
+    if (file->id == BAT_CHASE_DAT && get_active_edition_index() == 0)
+        obj->x += static_cast<int32_t>(std::round(obj->x_position - obj->x));
+    else
+        obj->x = static_cast<int32_t>(obj->x_position);
+    obj->y = static_cast<int32_t>(obj->y_position);
+    obj->z = static_cast<int32_t>(obj->z_position);
+    if (obj->frame_id1 < MAX_FRAMES &&""",
 )

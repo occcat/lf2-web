@@ -41,6 +41,10 @@ jobs:
           python -m compileall -q tools tests
           python -m unittest discover -s tests -v
           node --test tests/*.test.cjs
+          node --check web/online.js
+          for script in relay/*.mjs tests/qa_*.cjs; do node --check "$script"; done
+          npm ci --prefix relay --ignore-scripts --no-audit --no-fund
+          npm test --prefix relay
           for script in tools/qa_*.cjs; do node --check "$script"; done
 
   wasm:
@@ -84,6 +88,7 @@ jobs:
       - name: 验证网页、脚本和 Wasm 模块
         run: |
           cmp web/index.html dist/index.html
+          cmp web/online.js dist/online.js
           node --check dist/lf2_kate.js
           node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
           git diff --exit-code

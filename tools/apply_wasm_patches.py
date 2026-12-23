@@ -2360,3 +2360,4 @@ from qa_stage_patches import apply as apply_stage_fixes
 apply_stage_fixes(LIFTED)
 import apply_hud_patches
 import apply_skill_patches
+import apply_online_patches

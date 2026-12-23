@@ -1,0 +1,20 @@
+services:
+  relay:
+    build: .
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${WEB_PORT:-18766}:18766/tcp"
+      - "${BIND_IP:-127.0.0.1}:${TCP_PORT:-18767}:18767/tcp"
+      - "${BIND_IP:-127.0.0.1}:${UDP_PORT:-18768}:18768/udp"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18766/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 3s

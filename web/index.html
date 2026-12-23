@@ -368,6 +368,62 @@
     * { transition: none !important; }
   }
 
+#onlineToggle { color: var(--sub); padding: 0 9px; gap: 6px; height: 29px; font-size: 12px; }
+  #onlineToggle.in-room { color: var(--ok); background: #5cc5a812; }
+  #canvasFrame.expanded #onlineToggle { position: absolute; right: 16px; bottom: 14px; background: #15151bcc; z-index: 5; }
+  @container (max-width: 680px) {
+    #onlineToggle { padding: 0 5px; }
+    #onlineToggle span { display: none; }
+  }
+  #onlineModal { width: min(564px, 95vw); padding: 0; }
+  #onlineModal .net-head, #onlineModal footer { padding: 14px 20px; display: flex; gap: 10px; align-items: center; }
+  #onlineModal .net-head { border-bottom: 1px solid var(--border); }
+  #onlineModal .net-head > svg { color: var(--accent); }
+  #onlineModal h2 { font-size: 15px; }
+  #netPing { font-variant-numeric: tabular-nums; color: var(--ok); }
+  #netMain { padding: 18px 20px; display: grid; gap: 16px; }
+  #netMain label, #netMain small, #netMain summary, #netPing { font-size: 12px; }
+  #netMain label, #netMain small, #netMain summary { color: var(--muted); min-width: 0; }
+  #netMain label { display: grid; gap: 5px; }
+  #netMain select, #netMain input, #netMain button {
+    background: var(--raised); min-width: 0; box-shadow: inset 0 0 0 1px #ffffff0e;
+    height: 33px; padding: 0 10px; border-radius: 6px; color: var(--text); font-size: 13px;
+  }
+  #netMain input, #netMain select { width: 100%; text-overflow: ellipsis; }
+  #netMain button:hover { background: #323339; }
+  #netMain button.primary { background: #6366d9; }
+  #netMain button.primary:hover { background: #7376e3; }
+  #netMain details input { margin-top: 9px; }
+  #netMain footer { border-top: 1px solid var(--border); margin: 0 -20px -18px; }
+  #netMain footer button:first-child { color: var(--sub); box-shadow: none; background: transparent; }
+  #netMain footer button:first-child:hover { color: #ff9a96; background: var(--raised); }
+  #netMain .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #netMain .rules { grid-template-columns: 1.3fr 1.7fr 1fr 1fr; }
+  #netMain .invite { background: none; box-shadow: none; padding: 0 5px; color: var(--muted); }
+  #netMain .invite strong { font: 600 20px ui-monospace, monospace; letter-spacing: .1em; color: var(--text); }
+  #netMain .seats { display: grid; gap: 8px; }
+  #netMain .seat { display: grid; grid-template-columns: 28px 1.2fr 1fr 82px 60px; align-items: center; gap: 8px; }
+  #netMain .seat > b { font: 500 12px ui-monospace, monospace; color: var(--accent); }
+  #netMain .seat > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #netMain .seat > :last-child { text-align: right; }
+  #netMain .ready { color: var(--ok); }
+  #netMain button.remove { justify-self: end; height: 26px; font-size: 12px; }
+  #netMain .divider-text { display: flex; align-items: center; color: var(--muted); gap: 12px; }
+  #netMain .divider-text::before, #netMain .divider-text::after { content: ""; height: 1px; background: var(--border); flex: 1; }
+  #netNotice:not(:empty) { background: #a5a7ff12; color: var(--accent); padding: 10px 20px; }
+  #netNotice[data-error=true] { color: #ffac9c; background: #fd7e6012; }
+  #netMain .code { letter-spacing: .15em; }
+  #netCreate { width: 100%; justify-content: center; }
+  #netMain .join { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+  [inert].net-locked { opacity: .4; }
+  @media (max-width: 540px) {
+    #netMain .rules { grid-template-columns: 1fr 1fr; }
+    #netMain .seat { grid-template-columns: 22px 1fr 1.2fr 64px 42px; gap: 4px; }
+    #netMain select, #netMain button { padding: 0 5px; }
+    #netMain { padding: 14px 12px; }
+    #netMain footer { margin: 0 -12px -14px; }
+    #netMain .seat small { display: block; }
+  }
 </style>
 </head>
 <body>
@@ -475,6 +531,9 @@
         </div>
       </div>
       <div class="spacer"></div>
+      <button id="onlineToggle" title="联机游戏" aria-label="联机游戏" aria-haspopup="dialog" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg><span>联机</span>
+      </button>
       <div id="functionControls">
         <button id="functionToggle" aria-label="功能键" title="功能键 F1–F12" aria-controls="functionPanel" aria-expanded="false">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-keyboard"/></svg><span>功能键</span>
@@ -549,6 +608,17 @@
     </div>
   </aside>
 </main>
+<dialog id="onlineModal" aria-labelledby="netTitle">
+  <div class="net-head">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>
+    <h2 id="netTitle">联机游戏</h2>
+    <div class="spacer"></div>
+    <span id="netPing"></span>
+    <button id="netClose" class="icon-btn" aria-label="关闭联机面板"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <div id="netNotice" role="status"></div>
+  <div id="netMain"></div>
+</dialog>
 <dialog id="kateModal">
   <div class="row"><h2>凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <p>这里沿用 Keaton 制作的凯特 V0.91 标题与漫画界面，搭配 V1.00 的角色和三种模式。过去需要解压隐藏在 .mp3 文件里的内容才能切换模式，现在可直接从顶部选择。</p>
@@ -557,6 +627,7 @@
   <h3>隐藏模式 II · 2xPlus</h3><p>包含独立漫画标题、闯关小游戏和音乐盒。</p>
 </dialog>
 
+<script src="online.js?v=20261223p"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -1013,6 +1084,7 @@
   }
 
   function runFunction(n) {
+    if (functionControls.inert) return false;
     const game = window.__lf2KateWeb;
     if (!game?.isReady()) return;
     const st = game.getState();
@@ -1077,7 +1149,7 @@
 
   for (const evtName of ['keydown', 'keyup', 'keypress']) {
     window.addEventListener(evtName, (e) => {
-      if (kateModal.open) {
+      if (kateModal.open || document.getElementById('onlineModal').open) {
         e.stopImmediatePropagation();
         return;
       }
@@ -1313,7 +1385,7 @@ function icon(name) {
   const full = document.getElementById('fullscreen');
   full.onclick = () => {
     showFunctions(false);
-    frame.append(functionControls);
+    frame.append(document.getElementById('onlineToggle'), functionControls);
     frame.classList.add('expanded');
     canvas.focus();
     // Some embedded browsers advertise fullscreen but reject the request.
@@ -1322,7 +1394,7 @@ function icon(name) {
   function exitFull() {
     if (document.fullscreenElement === frame) document.exitFullscreen();
     showFunctions(false);
-    full.before(functionControls);
+    full.before(document.getElementById('onlineToggle'), functionControls);
     frame.classList.remove('expanded');
     canvas.focus();
   }
@@ -1649,6 +1721,7 @@ function icon(name) {
   let manualAllForSig = null;
 
   function getPlayerKeySummary(slotIdx) {
+    if (network.localSlot() != null) slotIdx = 0;
     const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
     if (preset === 0) {
       return [
@@ -2058,7 +2131,7 @@ function updateDrawerScopeButtons() {
       kateMusicActive = !!st.kateBgm;
       syncBgmElementVolume();
     }
-    const hpList = Array.isArray(st.humanPlayers) ? st.humanPlayers.slice(0, 4) : [];
+    const hpList = (st.humanPlayers || []).filter(p => !st.online || p.slot === st.localSlot).slice(0, 4);
     const nextSig = hpList.map(p => [p.slot, p.charId, p.isRandom ? 1 : 0, p.ready ? 1 : 0, p.team].join(':')).join('|');
     if (nextSig !== lastHumanSig) {
       latestHumanPlayers = hpList;
@@ -2076,7 +2149,7 @@ function updateDrawerScopeButtons() {
     const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
     const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
     const fighters = st.fighters || [];
-    const primary = fighters.find(f => f.slot === st.humanPlayers?.[0]?.slot) || fighters[0];
+    const primary = fighters.find(f => f.slot === (st.online ? st.localSlot : st.humanPlayers?.[0]?.slot)) || fighters[0];
     const statusParts = primary ? [primary.name + '  HP ' + primary.hp + '  MP ' + primary.mp] : [];
     if (st.opponents?.length) {
       const enemy = st.opponents.reduce((a, b) => {
@@ -2102,7 +2175,7 @@ function updateDrawerScopeButtons() {
     }
   }, 300);
 
-  const BUILD_VER = '20261223m';
+  const BUILD_VER = '20261223p';
   window.Module = {
     canvas,
     noInitialRun: true,
@@ -2116,11 +2189,15 @@ function updateDrawerScopeButtons() {
       if (urlMode && ['ver1','ver2','ver3','ntsd','vanilla'].includes(urlMode)) {
         initialEd = urlMode;
       }
-      mountEdition(initialEd).catch(console.error);
+      mountEdition(initialEd).then(network.ready).catch(console.error);
     }
   };
+  const network = window.installOnline({
+    game: window.__lf2KateWeb, manifest: () => activeManifest, canvas, escapeText,
+    beforeOpen() { showFunctions(false); closePanels(); },
+  });
 })();
 </script>
-<script src="lf2_kate.js?v=20261223n"></script>
+<script src="lf2_kate.js?v=20261223p"></script>
 </body>
 </html>

@@ -1,0 +1,208 @@
+import http from 'node:http';
+import net from 'node:net';
+import dgram from 'node:dgram';
+import {randomBytes, createHmac} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {WebSocketServer} from 'ws';
+import {Rooms, PROTOCOL} from './rooms.mjs';
+import {MAX_DATAGRAM, Ordered} from './ordered.mjs';
+
+const LIMIT = 4096;
+const read = text => { try { return JSON.parse(text); } catch { return null; } };
+const access = () => randomBytes(24).toString('base64url');
+
+export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767, udpPort = 18768,
+  origins = [], maxPeers = 512, timeout = 15000, ...options} = {}) {
+  const rooms = new Rooms(options);
+  const peers = new Set(), sessions = new Map(), udpPeers = new Map();
+  const originOK = origin => !origin || origins.includes(origin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+  const peerFor = (write, end) => {
+    // Polls keep an idle seat alive but must not consume command refill time.
+    const peer = {
+      last: Date.now(), refilledAt: Date.now(), allowance: 200,
+      send: data => { if (peers.has(peer)) write(data); },
+      close: () => {
+        if (!peers.delete(peer)) return;
+        rooms.detach(peer);
+        end();
+      },
+      receive: data => {
+        if (!peers.has(peer)) return;
+        const now = Date.now();
+        peer.allowance = Math.min(200, peer.allowance + (now - peer.refilledAt) * .12) - 1;
+        peer.last = peer.refilledAt = now;
+        if (peer.allowance < 0 || !data || typeof data.type !== 'string') return peer.close();
+        rooms.receive(peer, data);
+      },
+    };
+    peers.add(peer);
+    return peer;
+  };
+
+  // HTTP clients POST commands and consume an ordered, acknowledged event queue.
+  const api = http.createServer(async (req, res) => {
+    const reply = (code, obj) => {
+      res.writeHead(code, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
+      res.end(JSON.stringify(obj));
+    };
+    if (!originOK(req.headers.origin)) return reply(403, {error: 'origin'});
+    if (req.headers.origin) {
+      res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') return reply(204, {});
+    if (req.method === 'GET' && req.url === '/healthz')
+      return reply(200, {ok: true, protocol: PROTOCOL, rooms: rooms.rooms.size, peers: peers.size});
+    if (req.method === 'POST' && req.url === '/session' && !req.headers.authorization) {
+      if (peers.size >= maxPeers) return reply(503, {error: 'capacity'});
+      const id = access();
+      const session = {cursor: 0, events: []};
+      session.peer = peerFor(data => {
+        if (session.events.length >= 192) return session.peer.close();
+        session.events.push({id: ++session.cursor, data});
+      }, () => sessions.delete(id));
+      sessions.set(id, session);
+      return reply(201, {token: id, protocol: PROTOCOL});
+    }
+    if (req.url !== '/session') return reply(404, {error: 'not-found'});
+    const session = sessions.get(req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]);
+    if (!session) return reply(401, {error: 'session'});
+    if (req.method === 'DELETE') {
+      session.peer.close();
+      return reply(200, {ok: true});
+    }
+    if (req.method !== 'POST') return reply(405, {error: 'method'});
+    const parts = [];
+    let bytes = 0;
+    try {
+      for await (const chunk of req) {
+        if ((bytes += chunk.length) > LIMIT) return reply(413, {error: 'size'});
+        parts.push(chunk);
+      }
+    } catch { return; }
+    const body = read(Buffer.concat(parts));
+    if (!body || !Number.isSafeInteger(body.ack) || body.ack < 0 || body.ack > session.cursor ||
+        !Array.isArray(body.commands) || body.commands.length > 16) return reply(400, {error: 'body'});
+    session.events = session.events.filter(e => e.id > body.ack);
+    if (!body.commands.length) session.peer.last = Date.now();
+    for (const command of body.commands) session.peer.receive(command);
+    return reply(200, {events: session.events.slice(0, 32)});
+  });
+  api.requestTimeout = 10000;
+  api.headersTimeout = 8000;
+  api.maxConnections = maxPeers * 2;
+
+  const ws = new WebSocketServer({noServer: true, maxPayload: LIMIT, perMessageDeflate: false});
+  api.on('upgrade', (req, socket, head) => {
+    if (req.url !== '/ws' || !originOK(req.headers.origin) || peers.size >= maxPeers) return socket.destroy();
+    ws.handleUpgrade(req, socket, head, stream => {
+      const peer = peerFor(message => {
+        if (stream.bufferedAmount > 128 * 1024) return peer.close();
+        stream.send(JSON.stringify(message));
+      }, () => stream.terminate());
+      stream.on('message', (data, binary) => binary ? peer.close() : peer.receive(read(data)));
+      stream.on('error', peer.close).on('close', peer.close);
+    });
+  });
+
+  const tcp = net.createServer(socket => {
+    if (peers.size >= maxPeers) return socket.destroy();
+    socket.setNoDelay();
+    socket.setEncoding('utf8');
+    const peer = peerFor(data => {
+      if (socket.writableLength > 128 * 1024) return peer.close();
+      socket.write(JSON.stringify(data) + '\n');
+    }, () => socket.destroy());
+    let line = '';
+    socket.on('data', chunk => {
+      line += chunk;
+      let end;
+      while ((end = line.indexOf('\n')) !== -1) {
+        if (Buffer.byteLength(line.slice(0, end)) > LIMIT) return peer.close();
+        peer.receive(read(line.slice(0, end)));
+        line = line.slice(end + 1);
+      }
+      if (Buffer.byteLength(line) > LIMIT) peer.close();
+    });
+    socket.on('error', peer.close).on('close', peer.close);
+  });
+
+  const udp = dgram.createSocket('udp4');
+  const secret = randomBytes(32);
+  const cookie = (address, nonce, minute) => createHmac('sha256', secret)
+    .update(address + '/' + nonce + '/' + minute).digest('base64url').slice(0, 24);
+  udp.on('message', (packet, remote) => {
+    if (packet.length > MAX_DATAGRAM) return;
+    const msg = read(packet);
+    if (!msg) return;
+    const key = remote.address + ':' + remote.port;
+    const write = text => udp.send(text, remote.port, remote.address, () => {});
+    const minute = Math.floor(Date.now() / 60000);
+    // Prove return routability before allocating a peer. No response amplification.
+    if (typeof msg.hello === 'string' && /^[\w-]{24}$/.test(msg.hello) && packet.length >= 80) {
+      return write(JSON.stringify({challenge: cookie(key, msg.hello, minute), nonce: msg.hello}));
+    }
+    if (typeof msg.open === 'string' && /^[\w-]{24}$/.test(msg.open) &&
+        (msg.id === cookie(key, msg.open, minute) || msg.id === cookie(key, msg.open, minute - 1))) {
+      if (udpPeers.get(key)?.channel.id !== msg.id) {
+        if (peers.size >= maxPeers) return;
+        udpPeers.get(key)?.close();
+        const peer = peerFor(data => peer.channel.send(data), () => udpPeers.delete(key));
+        peer.channel = new Ordered(msg.id, write, peer.receive, peer.close);
+        udpPeers.set(key, peer);
+      }
+      return write(JSON.stringify({accepted: msg.id}));
+    }
+    const peer = udpPeers.get(key);
+    if (peer && peer.channel.id === msg.id) {
+      if (msg.bye === true) return peer.close();
+      peer.channel.receive(msg);
+    }
+  });
+
+  const bind = (service, fn) => new Promise((resolve, reject) => {
+    service.once('error', reject);
+    fn(() => {
+      service.off('error', reject);
+      service.on('error', err => console.error(err.message));
+      resolve();
+    });
+  });
+  let timer;
+  const close = async () => {
+    clearInterval(timer);
+    for (const peer of peers) peer.close();
+    ws.close();
+    api.closeAllConnections();
+    await Promise.all([api, tcp, udp].map(s => new Promise(resolve => {
+      try { s.close(resolve); } catch { resolve(); }
+    })));
+  };
+  try {
+    await bind(api, ok => api.listen(port, host, ok));
+    await bind(tcp, ok => tcp.listen(tcpPort, host, ok));
+    await bind(udp, ok => udp.bind(udpPort, host, ok));
+  } catch (err) { await close(); throw err; }
+
+  timer = setInterval(() => {
+    const now = Date.now();
+    for (const peer of peers) {
+      if (now - peer.last > timeout) peer.close();
+      else peer.channel?.tick(now);
+    }
+    rooms.tick();
+  }, 6);
+  return {rooms, close, port: api.address().port, tcpPort: tcp.address().port, udpPort: udp.address().port};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const host = process.env.HOST || '127.0.0.1';
+  const server = await listen({
+    host, port: Number(process.env.PORT || 18766), tcpPort: Number(process.env.TCP_PORT || 18767),
+    udpPort: Number(process.env.UDP_PORT || 18768), origins: (process.env.ALLOWED_ORIGINS || '').split(',').filter(Boolean),
+  });
+  console.log(`LF2 · HTTP / WS ` + host + ':' + server.port + ' · TCP ' + server.tcpPort + ' · UDP ' + server.udpPort);
+  for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => server.close());
+}

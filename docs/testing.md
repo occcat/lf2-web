@@ -31,11 +31,12 @@ python -m unittest discover -s tests -v
 python tools/apply_wasm_patches.py
 python tools/build_wasm.py
 cmp web/index.html dist/index.html
+cmp web/online.js dist/online.js
 node --check dist/lf2_kate.js
 node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
 ```
 
-核对退出码、三个输出文件及导出接口与网页调用是否匹配。构建后复用两个目标文件，用 Node 运行 SDL 软件渲染测试。该步骤通常只额外耗时数秒，使用内存里的合成位图，无需下载游戏资源。
+核对退出码、四个输出文件及导出接口与网页调用是否匹配。构建后复用两个目标文件，用 Node 运行 SDL 软件渲染测试。该步骤通常只额外耗时数秒，使用内存里的合成位图，无需下载游戏资源。
 
 ```bash
 src=LF2-decomp/lifted/src
@@ -60,6 +61,22 @@ node build_wasm_obj/test_renderer.js
 ## 本地战斗回归
 
 大批量改动判定、变身、招式表或闯关时，参考[战斗回归步骤](gameplay-tests.md)追加沙包与闯关验证。先按版本抽查，再并行跑完整矩阵，留出数分钟至数十分钟 CPU 时间。无头引擎不检查画面与声音，保留上面的浏览器检查。
+
+## 联机回归
+
+- L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
+- L2 按前文完成构建并运行 `python tools/build_qa.py`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
+- L3 按[联机指南](online.md)用 Ego Lite 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
+
+```bash
+for ed in vanilla ver1 ver2 ver3 ntsd; do
+  node tests/qa_online.cjs "$ed" 10000 || break
+done
+node relay/qa-wasm.mjs
+node relay/qa-wasm.mjs --long
+```
+
+第一项对每版四种配置逐帧比较两端。第二项让真实 HTTP、WS、TCP 和 UDP 连接加入同一个房间，中途换新实例重放。第三项加速中继时钟，覆盖跨包重放与持续轮询。这些测试不测图像、声音或真实网络手感。
 
 ## 手动 CI
 

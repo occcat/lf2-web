@@ -19,6 +19,105 @@ static void make_sheet(const char* name, int w, int h, Uint32 color) {
     SDL_FreeSurface(sheet);
 }
 
+static Uint32 sample(SDL_Surface* screen, int x, int y) {
+    const auto* pixels = static_cast<const Uint32*>(screen->pixels);
+    return pixels[y * screen->pitch / sizeof(Uint32) + x] & 0xffffff;
+}
+
+static void make_edge_sheet(const char* name, int depth) {
+    const Uint32 format = depth == 8 ? SDL_PIXELFORMAT_INDEX8 : SDL_PIXELFORMAT_RGB24;
+    SDL_Surface* sheet = SDL_CreateRGBSurfaceWithFormat(0, 23, 11, depth, format);
+    assert(sheet);
+    if (depth == 8) {
+        const SDL_Color colors[] = {
+            {0, 0, 0, 255}, {255, 0, 0, 255}, {0, 255, 0, 255}, {255, 0, 255, 255}, {4, 4, 4, 255},
+        };
+        assert(SDL_SetPaletteColors(sheet->format->palette, colors, 0, 5) == 0);
+    }
+    auto fill = [&](SDL_Rect rect, Uint8 r, Uint8 g, Uint8 b) {
+        assert(SDL_FillRect(sheet, &rect, SDL_MapRGB(sheet->format, r, g, b)) == 0);
+    };
+    fill({0, 0, 23, 11}, 0, 0, 0);
+    for (int y = 0; y <= 7; ++y) {
+        fill({7 - y, y, 4 + y, 1}, 255, 0, 0);
+    }
+    fill({0, 8, 11, 3}, 255, 0, 0);
+    fill({1, 1, 2, 1}, 4, 4, 4);
+    fill({11, 0, 1, 11}, 255, 0, 255);
+    fill({12, 0, 11, 11}, 0, 255, 0);
+    assert(SDL_SaveBMP(sheet, name) == 0);
+    SDL_FreeSurface(sheet);
+}
+
+static void check_edges(lf2::renderer_t& renderer, SDL_Renderer* device, SDL_Surface* screen) {
+    auto file = std::make_unique<lf2::file_t>();
+    file->bmp_count = 1;
+    file->frames[0].present = 1;
+    file->sheet_w[0] = file->sheet_h[0] = 11;
+    file->sheet_row[0] = 2;
+    file->sheet_col[0] = 1;
+    lf2::object_t obj{};
+    obj.x = 15;
+    obj.z = 3;
+
+    auto check_blend = [](Uint32 value, int r, int b) {
+        // SDL's software renderers can round each channel down by a level.
+        assert(std::abs(static_cast<int>((value >> 16) & 0xff) - r) <= 2);
+        assert((value & 0x00ff00) == 0);
+        assert(std::abs(static_cast<int>(value & 0xff) - b) <= 2);
+    };
+    for (int depth : {8, 24}) {
+        const char* name = depth == 8 ? "edge8.bmp" : "edge24.bmp";
+        make_edge_sheet(name, depth);
+        std::strcpy(file->bmp_paths[0], name);
+        // Load the same path as an ordinary texture before drawing it as a sprite.
+        SDL_Texture* ordinary = renderer.load_texture(name, false);
+        assert(ordinary);
+        for (bool enabled : {true, false, true}) {
+            renderer.set_sprite_smoothing(enabled);
+            assert(renderer.is_sprite_smoothing_enabled() == enabled);
+            for (bool flip : {false, true}) {
+                file->frames[0].pic = 0;
+                obj.facing = flip ? lf2::FACING_LEFT : lf2::FACING_RIGHT;
+                SDL_FillRect(screen, nullptr, blue);
+                if (flip) {
+                    renderer.draw_frame(file.get(), 0, obj.x, 0, obj.z, obj.facing, 0, 0);
+                } else {
+                    renderer.draw_character(file.get(), &obj, 0, 0);
+                }
+                SDL_RenderPresent(device);
+
+                const int first_x = flip ? obj.x - 1 : obj.x;
+                auto rendered = [&](int x, int y) {
+                    return sample(screen, first_x + (flip ? -x : x), obj.z + y);
+                };
+                if (enabled) {
+                    check_blend(rendered(3, 3), 32, 223);
+                    check_blend(rendered(3, 4), 223, 32);
+                } else {
+                    assert(rendered(3, 3) == blue);
+                    assert(rendered(3, 4) == red);
+                }
+                assert(rendered(2, 1) == 0x040404);
+                assert(rendered(3, 5) == red);
+                assert(rendered(10, 0) == red);
+                assert(rendered(11, 0) == blue);
+
+                file->frames[0].pic = 1;
+                SDL_FillRect(screen, nullptr, blue);
+                renderer.draw_character(file.get(), &obj, 0, 0);
+                SDL_RenderPresent(device);
+                assert(rendered(0, 0) == green);
+                assert(rendered(10, 10) == green);
+            }
+            assert(renderer.get_texture(name) == ordinary);
+        }
+        assert(renderer.release_texture(name));
+        assert(renderer.get_texture(name) == nullptr);
+        assert(std::remove(name) == 0);
+    }
+}
+
 int main() {
     SDL_Surface* screen = SDL_CreateRGBSurfaceWithFormat(0, 32, 32, 32, SDL_PIXELFORMAT_RGB888);
     assert(screen);
@@ -50,8 +149,7 @@ int main() {
                 renderer.draw_character(file.get(), &obj, 0, 0);
                 SDL_RenderPresent(device);
                 const int x = obj.x + (facing ? -4 : 3);
-                const auto pixels = static_cast<Uint32*>(screen->pixels);
-                const Uint32 actual = pixels[15 * screen->pitch / 4 + x] & 0xffffff;
+                const Uint32 actual = sample(screen, x, 15);
                 if (actual != color) {
                     std::fprintf(stderr, "pic=%d offset=%d facing=%d expected=%06x actual=%06x\n",
                                  pic, offset, facing, color, actual);
@@ -76,14 +174,23 @@ int main() {
         std::filesystem::create_directories("data/ui");
         make_sheet("data/ui/alt.bmp", 15, 15, green);
         check(0, 140, green);
-        assert(renderer.load_texture("ALT.bmp") == renderer.get_texture("data/ui/alt.bmp"));
+        const SDL_Texture* ui_alias = renderer.get_texture("data/ui/alt.bmp");
+        assert(ui_alias && ui_alias == renderer.get_texture("data\\ui\\alt.bmp"));
+#ifdef __EMSCRIPTEN__
+        assert(ui_alias == renderer.get_texture("ALT.bmp"));
+#endif
         assert(renderer.release_texture("data/ui/alt.bmp"));
         make_sheet("alt.bmp", 15, 15, blue);
         check(0, 140, blue);
-        assert(renderer.load_texture("ALT.bmp") == renderer.get_texture("alt.bmp"));
+        const SDL_Texture* direct_alias = renderer.get_texture("alt.bmp");
+        assert(direct_alias && direct_alias == renderer.get_texture("./alt.bmp"));
+#ifdef __EMSCRIPTEN__
+        assert(direct_alias == renderer.get_texture("ALT.bmp"));
+#endif
         renderer.clear_textures();
         assert(std::remove("alt.bmp") == 0);
         check(0, 140, green);
+        check_edges(renderer, device, screen);
     }
     SDL_DestroyRenderer(device);
     SDL_FreeSurface(screen);

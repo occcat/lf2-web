@@ -13,6 +13,17 @@ async function check(edition, plan) {
       : c.character_id === 5 && c.source_frame === 363 && c.command === 'a'));
   assert.deepEqual(cases.map(c => c.facing).sort(), ['left','right']);
   for (const c of cases) assert.ok(c.expected.spawns.some(s => s.dvx === 0 && s.count > 1));
+  compare(Module, edition, cases, ninja ? 462 : 150);
+  if (ninja) return;
+  for (const route of ['direct','copy','recopy']) {
+    const bats = plan.cases.filter(c => (c.route.mechanism || c.route.kind) === route &&
+      c.character_id === 56 && c.source_frame === 280 && c.command === 'j');
+    assert.deepEqual(bats.map(c => c.facing).sort(), ['left','right']);
+    compare(Module, edition + ' bats ' + route, bats, 225);
+  }
+}
+
+function compare(Module, edition, cases, spawned) {
   let hits = 0;
   for (const distance of [25, 33, 62, 90, 115, 175, 210]) {
     for (let seed = 0; seed < 5; ++seed) {
@@ -20,7 +31,7 @@ async function check(edition, plan) {
         const result = simulate(Module, c, seed, 1, distance);
         assert.equal(result.error, undefined);
         assert.ok(result.entries.includes(c.target_frame));
-        assert.ok(result.spawned.includes(ninja ? 462 : 150));
+        assert.ok(result.spawned.includes(spawned));
         return result.damage;
       });
       assert.equal(damage[0], damage[1], JSON.stringify({edition, seed, distance, damage}));

@@ -92,3 +92,20 @@ patch_once(
                         no->x_velocity = no->facing == FACING_RIGHT ? spread : -spread;
                     else if (no->x_velocity > 0.0 && spread > 0.0) no->x_velocity -= spread;""",
 )
+
+patch_once(
+    "src/gameplay/attack.cpp", "preserve_bat_grab_facing",
+    "    attacker->facing = (injured->x < attacker->x) ? FACING_LEFT : FACING_RIGHT;",
+    """    // preserve_bat_grab_facing: a bat already on the target has no
+    // horizontal delta. Keep its incoming heading instead of always turning right.
+    if (attacker->file->id != BAT_CHASE_DAT || injured->x != attacker->x)
+        attacker->facing = (injured->x < attacker->x) ? FACING_LEFT : FACING_RIGHT;""",
+)
+patch_once(
+    "src/gameplay/attack.cpp", "symmetric_bat_grab_shift",
+    "    injured->x_position += half_shift;",
+    """    // symmetric_bat_grab_shift: round the relative shift once. Truncating
+    // two absolute half-pixel coordinates biases every chained catch to the left.
+    if (attacker->file->id == BAT_CHASE_DAT) half_shift = static_cast<int32_t>(half_shift);
+    injured->x_position += half_shift;""",
+)

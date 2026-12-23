@@ -12,6 +12,8 @@ struct qa_stage_run_t {
     int32_t last_x = 0;
     int32_t stuck_ticks = 0;
     int32_t dead_ticks = 0;
+    int32_t dodge_step = 0;
+    int32_t dodge_attempts = 0;
     int32_t last_enemy_hp = 0;
     int32_t last_enemy_count = 0;
     int32_t idle_combat_ticks = 0;
@@ -73,7 +75,33 @@ const lf2::object_t* qa_stage_target(const lf2::object_t& player, bool rescue_on
     return nearest;
 }
 
-void qa_stage_keyboard(const lf2::object_t* player, const lf2::object_t* target, bool crossing) {
+enum class qa_stage_dodge_t { none, retreat, quick_attack, shelter };
+
+qa_stage_dodge_t qa_stage_dodge(const lf2::object_t* player, const lf2::stage_manager_t& manager,
+                               bool crossing) {
+    if (!player || g_app->get_edition_index() != 3 || player->file->id != 52 ||
+        manager.get_current_stage_id() != 20) {
+        return qa_stage_dodge_t::none;
+    }
+    if (qa_stage.dodge_step > 0) return qa_stage_dodge_t::quick_attack;
+    const uint32_t phase = manager.get_current_phase_index();
+    if (phase == 51) return qa_stage_dodge_t::shelter;
+    if (phase != 50) return qa_stage_dodge_t::none;
+
+    // Cross the GO threshold during Katian's bodyless Quick Attack, before Bat's scripted strike.
+    const int32_t threshold = manager.get_current_phase()->bound - 120;
+    if (!crossing && player->x > threshold - 15) return qa_stage_dodge_t::retreat;
+    if (crossing && player->x >= threshold - 24 && player->facing == lf2::FACING_RIGHT &&
+        player->frame_id1 <= 11) {
+        qa_stage.dodge_step = 1;
+        ++qa_stage.dodge_attempts;
+        return qa_stage_dodge_t::quick_attack;
+    }
+    return qa_stage_dodge_t::none;
+}
+
+void qa_stage_keyboard(const lf2::object_t* player, const lf2::object_t* target, bool crossing,
+                       qa_stage_dodge_t dodge) {
     using lf2::ctrl_action_t;
     bool right = crossing;
     bool left = false;
@@ -81,7 +109,17 @@ void qa_stage_keyboard(const lf2::object_t* player, const lf2::object_t* target,
     bool down = false;
     bool attack = false;
     bool jump = false;
-    if (crossing && qa_stage.stuck_ticks > 60) {
+    bool defend = false;
+    if (dodge != qa_stage_dodge_t::none) {
+        right = false;
+        left = dodge == qa_stage_dodge_t::retreat;
+        if (dodge == qa_stage_dodge_t::quick_attack) {
+            defend = qa_stage.dodge_step == 1;
+            down = qa_stage.dodge_step == 2;
+            jump = qa_stage.dodge_step == 3;
+            if (++qa_stage.dodge_step >= 25) qa_stage.dodge_step = 0;
+        }
+    } else if (crossing && qa_stage.stuck_ticks > 60) {
         const int attempt = (qa_stage.stuck_ticks - 60) % 360;
         up = attempt < 90;
         down = attempt >= 180 && attempt < 270;
@@ -107,6 +145,7 @@ void qa_stage_keyboard(const lf2::object_t* player, const lf2::object_t* target,
     qa_stage_key(ctrl_action_t::DOWN, down);
     qa_stage_key(ctrl_action_t::ATTACK, attack);
     qa_stage_key(ctrl_action_t::JUMP, jump);
+    qa_stage_key(ctrl_action_t::DEFEND, defend);
 }
 
 struct qa_stage_enemies_t {
@@ -212,11 +251,13 @@ EMSCRIPTEN_KEEPALIVE const char* lf2_qa_stage_advance(int budget) {
         const auto* target = player && (rescue || !qa_stage.cpu)
             ? qa_stage_target(*player, qa_stage.cpu && !stalled)
             : nullptr;
-        const bool human = crossing || target || !qa_stage.cpu || g_app->is_curtain_active();
+        const auto dodge = qa_stage_dodge(player, manager, crossing);
+        const bool human = crossing || target || !qa_stage.cpu || g_app->is_curtain_active() ||
+            dodge != qa_stage_dodge_t::none;
         if (initial_slot.is_human != human) {
             g_app->set_slot_config(0, true, human, initial_slot.roster_idx, initial_slot.team);
         }
-        qa_stage_keyboard(player, target, crossing);
+        qa_stage_keyboard(player, target, crossing, dodge);
         if (qa_stage.ticks == 0) qa_stage_tap(lf2::VK_LF2_F5);
         if (qa_stage.assisted) {
             if (qa_stage.ticks == 0) qa_stage_tap(lf2::VK_LF2_F6);
@@ -281,6 +322,7 @@ EMSCRIPTEN_KEEPALIVE const char* lf2_qa_stage_advance(int budget) {
         << ",\"playerBound\":" << g_app->get_stage_player_x_bound()
         << ",\"hp\":" << qa_stage.last_hp << ",\"round\":" << g_app->get_round_counter()
         << ",\"go\":" << (g_app->is_stage_go_indicator_active() ? "true" : "false")
+        << ",\"dodgeAttempts\":" << qa_stage.dodge_attempts
         << ",\"f6\":" << g_app->get_f6_uses() << ",\"f7\":" << g_app->get_f7_uses()
         << ",\"enemies\":" << enemies.living << ",\"enemyHp\":" << enemies.hp;
     if (const auto* player = qa_stage_player()) {

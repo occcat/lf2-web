@@ -61,6 +61,15 @@ function projectileCanDamage(plan, key, spawned, visited = new Set()) {
     spawned.has(spawn.oid) && projectileCanDamage(plan, spawn.projectile_profile, spawned, visited));
 }
 
+function elapsedBefore(timing, frames) {
+  let elapsed = 0;
+  for (const [frame, wait] of timing) {
+    if (frames.has(frame)) return elapsed;
+    elapsed += wait;
+  }
+  return 0;
+}
+
 function damageEvidence(plan, c, hold) {
   const expectations = c.target_alternatives
     ? Object.entries(c.target_alternatives).filter(([frame]) => hold.frames.has(Number(frame))).map(([, e]) => e)
@@ -76,6 +85,15 @@ function damageEvidence(plan, c, hold) {
     hitFrames: [...new Set(hitboxes.map(box => box.frame))],
     projectileProfiles: [...new Set(projectiles.map(spawn => spawn.projectile_profile))],
     grabFrames: [...new Set(grabs.map(grab => grab.frame))],
+    projectileDelay: projectiles.reduce((delay, spawn) => {
+      const profile = plan.projectile_expectations[spawn.projectile_profile];
+      if (!profile.motion?.some(m => m.dvy < 0)) return delay;
+      const hits = new Set(profile.hitboxes.filter(directDamage).map(box => box.frame));
+      if (hits.size === 0) return delay;
+      const source = expectations.find(e => e.spawns.includes(spawn));
+      const beforeSpawn = elapsedBefore(source.timing, new Set([spawn.frame]));
+      return Math.max(delay, beforeSpawn + elapsedBefore(profile.timing, hits));
+    }, 0),
     // The matrix has local coordinates, not frame origins. This estimate only
     // prioritizes probes; real collision geometry still decides the outcome.
     horizontalHint: projectiles.length ? projectiles.reduce((offset, spawn) => {
@@ -86,7 +104,9 @@ function damageEvidence(plan, c, hold) {
 }
 
 function placements(c, hold, evidence) {
-  const playerY = c.setup.grounded === false ? -55 : 0;
+  const firstMotion = c.expected.motion?.[0];
+  const descending = firstMotion?.frame === c.target_frame && firstMotion.dvy > 0;
+  const playerY = c.setup.grounded === false || descending ? -55 : 0;
   const alternateY = playerY === 0 ? -25 : 0;
   const preferred = evidence.horizontalHint || 25;
   const projectile = evidence.projectileProfiles.length > 0;
@@ -103,6 +123,13 @@ function placements(c, hold, evidence) {
   // Cover close contact, both sides, and impact points that may lie far ahead.
   for (const distance of [preferred, preferred - 35, preferred + 35, 10, -50, 230, 285, projectile ? 450 : 350]) {
     add(distance);
+  }
+  if (projectile && evidence.horizontalHint === 0) add(-65);
+  if (playerY < 0) {
+    // Beginning a jump attack slightly earlier can keep its first ITR active
+    // before landing replaces the attack frame.
+    add(25, -80);
+    add(75, -80);
   }
   // The first pass cannot reach hitboxes above a standing target.
   for (const [targetY, thirdDistance] of [[-30, -65], [-60, 160], [-100, 25], [-160, 25], [-300, 25]]) {
@@ -122,7 +149,17 @@ function placements(c, hold, evidence) {
     add(-65, playerY, -400);
     add(preferred, playerY, -400);
   }
-  return [...probes.values()].slice(0, MAX_PLACEMENTS);
+  const delayed = [];
+  if (evidence.projectileDelay >= 24) {
+    // Sample the collision during a long projectile's descent. The test
+    // target falls under 1.7 units/tick² from its initial height.
+    const distances = evidence.projectileDelay >= 50 ? [-115, 270] : [160, 210];
+    for (const elapsed of [evidence.projectileDelay + 7, evidence.projectileDelay + 10]) {
+      const targetY = -Math.round((0.85 * elapsed * (elapsed - 1) + 300) / 50) * 50;
+      for (const distance of distances) delayed.push({distance, playerY, targetY, targetZ: 0});
+    }
+  }
+  return [...probes.values()].slice(0, MAX_PLACEMENTS - delayed.length).concat(delayed);
 }
 
 function* candidates(plan, cases, grouped) {

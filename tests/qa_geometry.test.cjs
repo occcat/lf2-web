@@ -84,6 +84,25 @@ test('uses the observed attack alternative of a basic case', async () => {
   assert.equal(others.length, 0);
 });
 
+test('retains falling-target probes within the trial budget for a delayed projectile', async () => {
+  const delayedPlan = {projectile_expectations: {
+    '100:1': {
+      hitboxes: [{...hit, frame: 4}], spawns: [],
+      timing: [[1, 12], [2, 9], [4, 2]], motion: [{frame: 1, dvy: -5}],
+    },
+  }};
+  const c = move({
+    timing: [[29, 10], [30, 2]],
+    spawns: [{frame: 30, oid: 100, x: 40, projectile_profile: '100:1'}],
+  });
+  const grouped = await groupFirstPass([c], firstPass(0, {spawned: [100]}));
+  const [item] = [...candidates(delayedPlan, [c], grouped)];
+  assert.equal(item.evidence.projectileDelay, 31);
+  const probes = placements(c, item.hold, item.evidence);
+  assert.ok(probes.length <= 35);
+  assert.ok(probes.some(p => p.targetY < -1000));
+});
+
 test('runs five seeds at the first placement where the requested move deals damage', async () => {
   const c = move({hitboxes: [hit]});
   const grouped = await groupFirstPass([c], firstPass(0));

@@ -17,6 +17,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".bmp": "image/bmp",
         ".wav": "audio/wav",
         ".png": "image/png",
+        ".zst": "application/zstd",
     }
     def log_message(self, format, *args):
         pass
@@ -35,7 +36,7 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
     if not (DIST / "index.html").is_file():
-        sys.exit("缺少 dist/index.html，请先运行 python tools/build_wasm.py。")
+        sys.exit("缺少 dist/index.html，请先运行 python tools/build_engine.py。")
     handler = partial(Handler, directory=str(DIST))
     with ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
         print(f"Serving LF2 Web on http://127.0.0.1:{httpd.server_port}/", flush=True)

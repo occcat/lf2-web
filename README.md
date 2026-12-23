@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/assets/banner.svg" width="100%" alt="LF2 Web · WebAssembly / SDL2 / C++20" />
+<img src="docs/assets/banner.svg" width="100%" alt="LF2 Web · Pure Rust / WebAssembly / 64-Bit" />
 
-**在同一个浏览器标签页里，切换《小朋友齐打交 2》原版、凯特三种模式和 NTSD 2.4。**
+**在同一个浏览器标签页或 64 位原生客户端里，畅玩《小朋友齐打交 2》原版、凯特三种模式和 NTSD 2.4。**
 
 [简介](#简介) · [特性](#特性) · [安装](#安装) · [快速上手](#快速上手) · [好友联机](docs/online.md) · [资源准备](docs/resources.md) · [手动检查](#手动检查)
 
@@ -10,27 +10,28 @@
 
 ## 简介
 
-LF2 Web 把 [LF2-decomp 的 C++ 引擎](https://github.com/0xd34db8/LF2-decomp/tree/b85ebd823f73ce7e5afe7f2978ef99484f945160/lifted) 编译成 WebAssembly。网页负责加载本地资源、传递键盘输入、播放音乐，并把当前角色、地图和招式显示在画布旁边。
+LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Emscripten/SDL2 依赖的 WebAssembly（`wasm32-unknown-unknown`）与 64 位原生桌面端（macOS / Windows / Linux）。网页端通过零依赖经典加载器 [web/lf2_loader.js](web/lf2_loader.js) 加载本地资源、传递键盘鼠标输入、驱动 WebGL2/Canvas2D 渲染与低延迟 WebAudio 混音，并把当前角色、地图和招式显示在画布旁边。
 
 如果你只想试一局，可以从原版第一关开始。要对照不同版本的出招方式，用左侧菜单切换版本，再在右侧招式表中搜索同一名角色。切换时会回到标题画面，当前对局不会保留。
 
 > [!IMPORTANT]
-> 这里提供网页源码、适配补丁和构建工具。**游戏数据、图片、音乐以及可直接运行的构建包都需要在本地准备。** 完整打包需要五套数据及配套界面位图，开始前请核对[资源清单](docs/resources.md)。已有完整 `dist/` 的用户可以直接跳到[快速上手](#快速上手)。
+> 这里提供纯 Rust 引擎、网页源码和构建工具。**游戏数据、图片、音乐以及可直接运行的构建包都需要在本地准备。** 完整打包需要五套数据及配套界面位图，开始前请核对[资源清单](docs/resources.md)。已有完整 `dist/` 的用户可以直接跳到[快速上手](#快速上手)。
 
 ## 特性
 
-- **好友联机**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。中继统一输入顺序，支持断线恢复，玩家各自加载本地游戏资源。
+- **100% 纯 Rust 双端同源**。无需 Emscripten、SDL2 或 C/C++ 工具链，标准 `cargo` 即可构建 WebAssembly 与 64 位桌面端。
+- **好友联机**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。兼容现有房间中继与断线重放，并面向纯 Rust 低延迟回滚联机演进。
 - **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
-- **按差异加载**。打包时，相同内容只保存一份。切换版本时，页面会卸载不再需要的文件，只挂载新增或变动的资源。
+- **按差异加载与可选无损压缩**。打包时按内容摘要去重，支持可选 `--compress zstd`（Zstd-19 与一阶差分 Delta-PCM）并自动跳过 `Thumbs.db` 等垃圾文件。切换版本时只卸载或挂载增量差异。
 - **随选随查的招式表**。按中文角色名、技能名、英文原名或角色编号搜索。展开角色即可按起手、派生和特定状态查看招式，悬停可核对原始动作名和目标帧。
 - **敌方血量**。对战和闯关时，可见敌人头顶显示剩余 HP 与血条。网页状态栏显示横向最近的对手，闯关右上角保留敌方总血量。
 - **平滑轮廓**。默认柔化角色和特效的斜向边缘。想看原始像素，可在左侧练习工具中关闭。开关不会改写贴图文件。
 - **本地练习与调试**。提供第一关和预设对战入口，可恢复体力与魔力，或打开碰撞框观察攻击范围。
-- **键盘与音频**。P1 有三套键位预设。可调主音量、试音，并在支持的浏览器中选择音频输出设备。
+- **键盘与低延迟音频**。P1 有三套键位预设。采用 128 帧 `AudioWorklet`（自动回退 `ScriptProcessorNode`）驱动实时混音，支持主音量调节、试音与音频输出设备切换。
 
 ## 安装
 
-需要 Git、Python 3.10 或更高版本和支持 WebAssembly 的桌面浏览器。下方以 Python 3.12 和 Emscripten 7.0.5 为例。开发检查和可选的联机服务推荐 Node.js 24。
+需要 Git、Rust 工具链（含 `wasm32-unknown-unknown` 目标）、Python 3.10 或更高版本以及支持 WebAssembly 的桌面浏览器。开发检查和可选的联机服务推荐 Node.js 24。可选安装 Binaryen（`wasm-opt`）以进一步压缩 Wasm 体积。
 
 ### 1. 获取仓库和 Python 依赖
 
@@ -42,34 +43,34 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Windows 用户在命令提示符中用 `py -3.12 -m venv .venv` 创建环境，用 `.venv\Scripts\activate.bat` 激活，再执行上面的安装命令。`imageio-ffmpeg` 用于将本地 WMA 音乐转成浏览器可播放的 MP3。
+Windows 用户在命令提示符中用 `py -3.12 -m venv .venv` 创建环境，用 `.venv\Scripts\activate.bat` 激活，再执行上面的安装命令。`imageio-ffmpeg` 用于将本地 WMA 音乐转成浏览器可播放的 MP3，`zstandard` 用于可选的无损资产压缩。
 
-### 2. 准备引擎和编译器
+### 2. 编译纯 Rust 引擎
 
-在仓库根目录运行以下命令。首次应用补丁时，脚本会从 GitHub 获取固定提交的上游源码，放在本地 `LF2-decomp/`。它会检查版本和未提交改动，已打过补丁的目录可跳过第一行。
+安装标准 Rust 工具链并添加 `wasm32-unknown-unknown` 目标，随后运行统一构建脚本：
 
 ```bash
-python tools/apply_wasm_patches.py
-git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git
-./emsdk/emsdk install 7.0.5
-./emsdk/emsdk activate 7.0.5
-source ./emsdk/emsdk_env.sh
-python tools/build_wasm.py
+rustup target add wasm32-unknown-unknown
+python tools/build_engine.py --release
 ```
 
-Windows 命令提示符中，将 `./emsdk/emsdk` 换成 `emsdk\emsdk.bat`，用 `call emsdk\emsdk_env.bat` 加载环境。每次新开终端编译前，重新加载一次环境即可。已有可用的 `em++` 时，可跳过 SDK 安装。
+如需同时构建无头/视觉 QA 跑手或 64 位原生桌面端，可追加 `--qa` 与 `--desktop`：
 
-编译成功后，`dist/` 中应有 `index.html`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
+```bash
+python tools/build_engine.py --release --qa --desktop
+```
+
+编译成功后，`dist/` 中应有 `index.html`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
 
 ### 3. 打包本地资源
 
-按[目录示例](docs/resources.md)把有权使用的文件放进 `resources/`，或用环境变量 `LF2_RESOURCES` 指定资源根目录。
+按[目录示例](docs/resources.md)把有权使用的文件放进 `resources/`，或用环境变量 `LF2_RESOURCES` 指定资源根目录。若未单独准备 `resources/vanilla-ui/`，脚本会自动从 `resources/vanilla/lf2.exe` 内存中提取 64 张原版 UI 位图。
 
 ```bash
 python tools/build_assets.py
 ```
 
-完成后查看 `dist/asset_report.json`，确认五个版本都有清单，角色数、背景音乐数量和隔离文件数符合预期。打包会清理旧清单不再引用的缓存，原始文件请留在资源目录中。
+完成后查看 `dist/asset_report.json`，确认五个版本都有清单，原版 UI 来源、角色数、背景音乐数量和清理统计符合预期。打包会清理旧清单不再引用的缓存，原始文件请留在资源目录中。
 
 ## 快速上手
 
@@ -121,7 +122,7 @@ npm start --prefix relay
 
 F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或点击面板外可取消。暂停时 F7–F9 要等到单步推进或继续游戏才生效。
 
-更新旧版时，请在干净的上游检出上重新应用补丁并构建，确保 `index.html`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。请先保留已有的本地修改，详见[编译说明](#安装)。
+更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
 
 ### 直接进入某个版本
 
@@ -155,26 +156,27 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 | 遇到的情况 | 可以先检查 |
 | --- | --- |
-| 找不到 `em++` | 在当前终端加载 SDK 环境，运行 `em++ --version`。 |
-| 补丁提示已有改动 | 已完成初次应用时可直接编译。需要重新应用时先保留原目录，再让脚本准备干净检出。 |
+| 找不到 `cargo` 或缺少 Wasm 目标 | 安装 Rust 后运行 `rustup target add wasm32-unknown-unknown`。 |
 | 页面报清单或资源 404 | 核对 `dist/manifests/` 和 `dist/cas/` 是否出自同一次完整打包，详见[资源排查](docs/resources.md#排查)。 |
 | 只有画面没有声音 | 单击画布，检查主音量，在 **音频设置** 中点击 **试音**。如果电平有变化但听不到，检查标签页静音和输出设备，或在普通浏览器窗口打开同一本地地址。 |
 | 凯特版只有音效 | 查看 **音频设置** 的背景音乐状态。若检测到静音曲目且有可用的同名原版音乐，可打开 **静音曲目使用原版配乐**。 |
-| 修改页面后没有变化 | 编辑 [web/index.html](web/index.html)，将它复制到 `dist/index.html` 后刷新。重新编译也会复制页面。 |
+| 修改页面或加载器后没有变化 | 编辑 [web/index.html](web/index.html) 或 [web/lf2_loader.js](web/lf2_loader.js)，重新运行 `python tools/build_engine.py --release` 同步到 `dist/` 后刷新。 |
 
-补丁入口在 [apply_wasm_patches.py](tools/apply_wasm_patches.py)，编译和打包分别由 [build_wasm.py](tools/build_wasm.py) 与 [build_assets.py](tools/build_assets.py) 负责。请保留源码中的修改，`dist/` 的内容会在下次构建时更新。
+引擎编排构建和资产打包分别由 [build_engine.py](tools/build_engine.py) 与 [build_assets.py](tools/build_assets.py) 负责。请保留源码中的修改，`dist/` 的内容会在下次构建时更新。
 
 ## 手动检查
 
-在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查脚本、忽略规则、合成资源清单和本地 HTTP 服务。勾选额外构建后，还会编译和验证 Wasm。推送、PR 和定时任务都不会触发 CI。
+在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查忽略规则、Python/Node 脚本、合成资源清单、联机中继、本地 HTTP 服务以及 `cargo test --workspace`。勾选 `build_wasm` 后，额外构建纯 Rust 生产/QA Wasm 并执行 64 位桌面端编译检查。推送、PR 和定时任务都不会触发 CI。
 
 ```bash
 python -m compileall -q tools tests
 python -m unittest discover -s tests -v
+node --test tests/*.test.cjs
+cargo test --workspace
 ```
 
 详见[分级测试计划](docs/testing.md)与[贡献流程](docs/workflow.md)。[反馈问题](https://github.com/occcat/lf2-web/issues/new)时请附版本参数、浏览器、复现步骤和错误信息，隐去本机路径，不要上传游戏文件。
 
 ## 来源与使用范围
 
-本项目是社区适配工具。感谢 [LF2-decomp](https://github.com/0xd34db8/LF2-decomp)、[Emscripten](https://github.com/emscripten-core/emscripten) 和 [SDL](https://github.com/libsdl-org/SDL) 项目。Little Fighter 2 及各改版的名称、美术、音乐和数据归各自权利人所有。请自行准备有权使用的资源，并遵守各项目的使用和分发条件。
+本项目是社区重制与跨端适配工具。致谢 [LF2-decomp](https://github.com/0xd34db8/LF2-decomp) 提供的逆向行为对照研究以及 Rust / WebAssembly 生态。Little Fighter 2 及各改版的名称、美术、音乐和数据归各自权利人所有。请自行准备有权使用的资源，并遵守各项目的使用和分发条件。

@@ -852,8 +852,9 @@
 
   function getSdlAudioContexts() {
     const list = [...trackedContexts];
-    if (window.Module && Module.SDL2 && Module.SDL2.audioContext && !list.includes(Module.SDL2.audioContext)) {
-      list.push(Module.SDL2.audioContext);
+    const modCtx = window.Module && (Module.audioContext || (Module.SDL2 && Module.SDL2.audioContext));
+    if (modCtx && !list.includes(modCtx)) {
+      list.push(modCtx);
     }
     return list;
   }

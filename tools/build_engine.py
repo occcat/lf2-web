@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Pure-Rust cross-platform build orchestrator for LF2 Web (Wasm, Headless QA, and 64-bit Desktop)."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+WASM_TARGET = "wasm32-unknown-unknown"
+WASM_OPT_FLAGS = [
+    "-Oz",
+    "--enable-bulk-memory",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+]
+
+QA_CJS_TEMPLATE = r"""'use strict';
+// Auto-generated pure-Rust headless & visual QA Wasm loader (CommonJS).
+const fs = require('node:fs');
+const path = require('node:path');
+
+const enc = new TextEncoder();
+const dec = new TextDecoder('utf-8');
+const compiledCache = new Map();
+
+function normalizePath(p) {
+  let s = String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (!s.startsWith('/')) s = '/' + s;
+  if (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1);
+  return s;
+}
+
+function fsError(code, errno, p) {
+  const err = new Error(`${code}: ${p}`);
+  err.code = code;
+  err.errno = errno;
+  return err;
+}
+
+async function createModule(opts = {}) {
+  const wasmPath = opts.wasmPath || path.join(__dirname, 'qa.wasm');
+  let compiled;
+  if (opts.wasmBinary) {
+    compiled = await WebAssembly.compile(opts.wasmBinary);
+  } else {
+    compiled = compiledCache.get(wasmPath);
+    if (!compiled) {
+      compiled = await WebAssembly.compile(fs.readFileSync(wasmPath));
+      compiledCache.set(wasmPath, compiled);
+    }
+  }
+
+  let ex = null;
+  // Always create a fresh Uint8Array view after any Wasm call (memory.grow safety).
+  const memU8 = () => new Uint8Array(ex.memory.buffer);
+  const readSlice = (ptr, len) => (ex && len ? dec.decode(memU8().subarray(ptr >>> 0, (ptr >>> 0) + (len >>> 0))) : '');
+
+  const importObject = {
+    env: {
+      js_bgm_play(ptr, len, vol, loop_) {
+        globalThis.window?.__lf2BgmPlay?.(readSlice(ptr, len), vol, Boolean(loop_));
+      },
+      js_bgm_stop() { globalThis.window?.__lf2BgmStop?.(); },
+      js_bgm_pause(paused) { globalThis.window?.__lf2BgmPause?.(Boolean(paused)); },
+      js_bgm_volume(vol) { globalThis.window?.__lf2BgmVolume?.(vol); },
+      js_show_kate_modal() { globalThis.window?.__lf2ShowKateModal?.(); },
+      js_open_online() { globalThis.window?.__lf2OpenOnline?.(); },
+      js_toggle_fullscreen() {},
+      js_now_ms() { return performance.now(); },
+      js_log(_level, _ptr, _len) {},
+    },
+  };
+
+  const instance = await WebAssembly.instantiate(compiled, importObject);
+  ex = instance.exports;
+
+  function withTempBytes(bytes, fn) {
+    const len = bytes.length;
+    const ptr = len ? ex.lf2_vfs_alloc(len) : 0;
+    if (len) {
+      if (!ptr) throw new Error(`lf2_vfs_alloc(${len}) failed`);
+      memU8().set(bytes, ptr);
+    }
+    try {
+      return fn(ptr, len);
+    } finally {
+      if (len) ex.lf2_vfs_free(ptr, len);
+    }
+  }
+
+  const FS = {
+    mkdir(p) {
+      const norm = normalizePath(p);
+      const rc = withTempBytes(enc.encode(norm), (pp, pn) => ex.lf2_vfs_mkdir(pp, pn));
+      if (rc === -17) throw fsError('EEXIST', 20, norm);
+    },
+    mkdirTree(p) {
+      const parts = normalizePath(p).split('/');
+      let cur = '';
+      for (const part of parts) {
+        if (!part) continue;
+        cur += '/' + part;
+        try { FS.mkdir(cur); } catch (err) { if (err?.code !== 'EEXIST') throw err; }
+      }
+    },
+    writeFile(p, data) {
+      const norm = normalizePath(p);
+      const bytes = typeof data === 'string'
+        ? enc.encode(data)
+        : (data instanceof Uint8Array ? data : new Uint8Array(data));
+      const rc = withTempBytes(enc.encode(norm), (pp, pn) =>
+        withTempBytes(bytes, (dp, dn) => ex.lf2_vfs_write(pp, pn, dp, dn))
+      );
+      if (rc < 0) throw fsError('EIO', 29, norm);
+    },
+    readFile(p) {
+      const norm = normalizePath(p);
+      return withTempBytes(enc.encode(norm), (pp, pn) => {
+        const len = ex.lf2_vfs_read_len(pp, pn);
+        if (len < 0) throw fsError('ENOENT', 44, norm);
+        if (len === 0) return new Uint8Array(0);
+        const ptr = ex.lf2_vfs_read_ptr(pp, pn);
+        if (!ptr) throw fsError('ENOENT', 44, norm);
+        return memU8().slice(ptr, ptr + len);
+      });
+    },
+    unlink(p) {
+      const norm = normalizePath(p);
+      const rc = withTempBytes(enc.encode(norm), (pp, pn) => ex.lf2_vfs_unlink(pp, pn));
+      if (rc !== 0) throw fsError('ENOENT', 44, norm);
+    },
+  };
+
+  function UTF8ToString(ptr) {
+    if (!ptr) return '';
+    const u8 = memU8();
+    let end = ptr >>> 0;
+    while (end < u8.length && u8[end] !== 0) end++;
+    return dec.decode(u8.subarray(ptr >>> 0, end));
+  }
+
+  const Module = {
+    asm: ex,
+    memory: ex.memory,
+    FS,
+    UTF8ToString,
+    ccall(name, returnType, argTypes = [], args = []) {
+      const fn = ex[name] || Module['_' + name];
+      if (typeof fn !== 'function') throw new Error(`Missing QA Wasm export: ${name}`);
+      const temps = [];
+      const callArgs = [];
+      try {
+        for (let i = 0; i < args.length; i++) {
+          const t = argTypes[i] || 'number';
+          const v = args[i];
+          if (t === 'string') {
+            const encoded = enc.encode(String(v ?? ''));
+            const n = encoded.length + 1;
+            const ptr = ex.lf2_vfs_alloc(n);
+            if (!ptr) throw new Error('lf2_vfs_alloc failed for string argument');
+            const view = memU8();
+            view.set(encoded, ptr);
+            view[ptr + encoded.length] = 0;
+            temps.push([ptr, n]);
+            callArgs.push(ptr);
+          } else if (t === 'array') {
+            const arr = v instanceof Uint8Array ? v : new Uint8Array(v || []);
+            const ptr = arr.length ? ex.lf2_vfs_alloc(arr.length) : 0;
+            if (arr.length) {
+              memU8().set(arr, ptr);
+              temps.push([ptr, arr.length]);
+            }
+            callArgs.push(ptr);
+          } else if (t === 'boolean') {
+            callArgs.push(v ? 1 : 0);
+          } else {
+            callArgs.push(v == null ? 0 : Number(v));
+          }
+        }
+        const ret = fn(...callArgs);
+        if (returnType === 'string') return UTF8ToString(ret);
+        if (returnType === 'boolean') return Boolean(ret);
+        if (returnType === 'number') return ret;
+        return undefined;
+      } finally {
+        for (let j = temps.length - 1; j >= 0; j--) {
+          ex.lf2_vfs_free(temps[j][0], temps[j][1]);
+        }
+      }
+    },
+    cwrap(name, returnType, argTypes = []) {
+      return (...args) => Module.ccall(name, returnType, argTypes, args);
+    },
+  };
+
+  for (const [k, v] of Object.entries(ex)) {
+    if (typeof v !== 'function') continue;
+    if (k === 'lf2_web_online_begin') {
+      Module._lf2_web_online_begin = (mode, map, diff, seed, local, s0, s1, s2, s3, s4, s5, s6, s7) =>
+        v(mode | 0, map | 0, diff | 0, seed >>> 0, local | 0,
+          s0 >>> 0, s1 >>> 0, s2 >>> 0, s3 >>> 0, s4 >>> 0, s5 >>> 0, s6 >>> 0, s7 >>> 0);
+    } else {
+      Module['_' + k] = v;
+    }
+  }
+  return Module;
+}
+
+createModule.createModule = createModule;
+module.exports = createModule;
+"""
+
+QA_SKILLS_CJS_TEMPLATE = """'use strict';
+module.exports = require('./qa.cjs');
+"""
+
+
+def run_cmd(cmd: list[str], cwd: Path = ROOT):
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run(cmd, cwd=str(cwd), check=True)
+
+
+def ensure_cargo():
+    cargo = shutil.which("cargo")
+    if not cargo:
+        sys.exit("找不到 cargo，请先安装 Rust 工具链并添加 wasm32-unknown-unknown 目标。")
+    return cargo
+
+
+def maybe_wasm_opt(wasm_path: Path, enable_opt: bool):
+    if not enable_opt:
+        return
+    wasm_opt = shutil.which("wasm-opt")
+    if not wasm_opt:
+        print("[INFO] wasm-opt not found in PATH; skipping binaryen size pass.", flush=True)
+        return
+    tmp_out = wasm_path.with_suffix(".opt.wasm")
+    run_cmd([wasm_opt, *WASM_OPT_FLAGS, str(wasm_path), "-o", str(tmp_out)])
+    tmp_out.replace(wasm_path)
+
+
+def generate_qa_shims(qa_dir: Path):
+    qa_dir.mkdir(parents=True, exist_ok=True)
+    (qa_dir / "qa.cjs").write_text(QA_CJS_TEMPLATE, encoding="utf-8")
+    (qa_dir / "qa_skills.cjs").write_text(QA_SKILLS_CJS_TEMPLATE, encoding="utf-8")
+
+
+def build_web(cargo: str, release: bool, use_wasm_opt: bool, dist_dir: Path):
+    cmd = [cargo, "build", "-p", "lf2-wasm", "--target", WASM_TARGET]
+    if release:
+        cmd.append("--release")
+    run_cmd(cmd)
+
+    profile = "release" if release else "debug"
+    wasm_src = ROOT / "target" / WASM_TARGET / profile / "lf2_wasm.wasm"
+    if not wasm_src.is_file():
+        sys.exit(f"未找到编译产物 {wasm_src}")
+
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    wasm_dst = dist_dir / "lf2_kate.wasm"
+    shutil.copyfile(wasm_src, wasm_dst)
+    maybe_wasm_opt(wasm_dst, release and use_wasm_opt)
+
+    shutil.copyfile(ROOT / "web" / "lf2_loader.js", dist_dir / "lf2_kate.js")
+    shutil.copyfile(ROOT / "web" / "index.html", dist_dir / "index.html")
+    shutil.copyfile(ROOT / "web" / "online.js", dist_dir / "online.js")
+
+    print(
+        f"[WEB] lf2_kate.wasm ({wasm_dst.stat().st_size / 1024:.1f} KB) + "
+        f"lf2_kate.js ({(dist_dir / 'lf2_kate.js').stat().st_size / 1024:.1f} KB)",
+        flush=True,
+    )
+
+
+def build_qa(cargo: str, release: bool, use_wasm_opt: bool, qa_dir: Path):
+    cmd = [cargo, "build", "-p", "lf2-wasm", "--target", WASM_TARGET, "--features", "qa"]
+    if release:
+        cmd.append("--release")
+    run_cmd(cmd)
+
+    profile = "release" if release else "debug"
+    wasm_src = ROOT / "target" / WASM_TARGET / profile / "lf2_wasm.wasm"
+    if not wasm_src.is_file():
+        sys.exit(f"未找到 QA 编译产物 {wasm_src}")
+
+    qa_dir.mkdir(parents=True, exist_ok=True)
+    qa_wasm = qa_dir / "qa.wasm"
+    shutil.copyfile(wasm_src, qa_wasm)
+    maybe_wasm_opt(qa_wasm, release and use_wasm_opt)
+    generate_qa_shims(qa_dir)
+    print(f"[QA] {qa_wasm} ({qa_wasm.stat().st_size / 1024:.1f} KB) + qa.cjs + qa_skills.cjs", flush=True)
+
+
+def build_desktop(cargo: str, release: bool, check_only: bool):
+    subcmd = "check" if check_only else "build"
+    cmd = [cargo, subcmd, "-p", "lf2-desktop"]
+    if release:
+        cmd.append("--release")
+    run_cmd(cmd)
+    label = "DESKTOP-CHECK" if check_only else "DESKTOP"
+    print(f"[{label}] lf2-desktop ({'release' if release else 'debug'}) OK", flush=True)
+
+
+def main(argv=None):
+    t0 = time.time()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true", help="Build optimized release binaries (default unless --debug).")
+    parser.add_argument("--debug", action="store_true", help="Build fast unoptimized debug binaries.")
+    parser.add_argument("--no-wasm-opt", action="store_true", help="Skip wasm-opt -Oz optimization pass.")
+    parser.add_argument("--no-web", action="store_true", help="Skip building Web dist/lf2_kate.* artifacts.")
+    parser.add_argument("--qa", action="store_true", help="Build headless & visual QA Wasm + CommonJS shims into target/qa/.")
+    parser.add_argument("--desktop", action="store_true", help="Build 64-bit native lf2-desktop binary.")
+    parser.add_argument("--desktop-check", action="store_true", help="Run cargo check on 64-bit native lf2-desktop.")
+    parser.add_argument("--dist", type=Path, default=ROOT / "dist", help="Output directory for Web artifacts.")
+    parser.add_argument("--qa-dir", type=Path, default=ROOT / "target" / "qa", help="Output directory for QA artifacts.")
+    args = parser.parse_args(argv)
+
+    release = not args.debug
+    if args.release:
+        release = True
+
+    cargo = ensure_cargo()
+    if not (ROOT / "Cargo.toml").is_file():
+        sys.exit("未找到工作区 Cargo.toml，请在纯 Rust 引擎工作区根目录运行。")
+
+    if not args.no_web:
+        build_web(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, dist_dir=args.dist)
+    if args.qa:
+        build_qa(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, qa_dir=args.qa_dir)
+    if args.desktop:
+        build_desktop(cargo, release=release, check_only=False)
+    elif args.desktop_check:
+        build_desktop(cargo, release=release, check_only=True)
+
+    print(f"[DONE] Built in {time.time() - t0:.2f}s", flush=True)
+
+
+if __name__ == "__main__":
+    main()

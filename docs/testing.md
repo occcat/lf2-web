@@ -1,59 +1,65 @@
 # 分级测试计划
 
-先确认这次改动会影响什么，再选择能验证这些行为的最低级别。涉及多个层次时叠加执行。时间为排期参考，下载速度、工具链缓存和资源规模都会影响实际耗时。
+先确认这次改动会影响什么，再选择能验证这些行为的最低级别。涉及多个层次时叠加执行。时间为排期参考，网络状况、Rust 编译缓存和资源规模都会影响实际耗时。
 
-| 级别 | 适用改动 | 验证内容 | 时间与成本 |
+| 级别 | 适用改动 | 验证内容 | 时间、计算、下载与人工成本 |
 | --- | --- | --- | --- |
-| L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、语法 | 秒级，无额外下载 |
-| L1 快速测试 | 脚本、网页、打包、服务器、CI | 内联脚本、合成输入、清单去重、缺失输入保护和 HTTP 响应 | 通常数秒，首次安装 Python 依赖需联网 |
-| L2 完整编译 | 上游版本、补丁、导出接口、编译和链接参数 | 从干净上游应用补丁、编译、验证 JS 和 Wasm | 缓存命中时约几十秒，冷启动预留数分钟和数 GB 磁盘 |
-| L3 本地联调 | 版本切换、实际资源、输入、音频、场景 | 用自备资源在浏览器运行受影响路径 | 预留 5–15 分钟，需要本地数据、内存和人工观察 |
+| L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
+| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo test --workspace`、Python `unittest`、Node `*.test.cjs`、联机中继合成测试 | 增量 `3–10 秒`（冷启动约 30–50 秒），`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
+| L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 体积、导入导出与产物同步 | 增量 `2–5 秒`（全量 LTO 约 12–25 秒），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
+| L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | 无头招式、闯关、视觉抽样与四协议联机回归 | 原生多核秒级；Node Wasm 全量矩阵数分钟，高 CPU，需本机 `dist/`，低人工 |
+| L3 `ego-browser` 与真机联调 | 版本切换、实际资源、输入、音频、渲染、场景 | 启动本地服务并使用 `ego-browser` 实测完整交互路径 | `8–15 分钟`，中内存，仅访问本机回环零外网下载，中人工观察与截图复核 |
 
 ## L0 与 L1
 
-从仓库根目录运行。首次安装见 [README](../README.md#安装)。快速测试还需要 Node.js，CI 使用 24。测试用的 1 像素位图和数据索引在临时目录中生成，不读取本地游戏资源。
+从仓库根目录运行。首次安装见 [README](../README.md#安装)。快速测试需要 Python 3.12、Node.js 24 与 Rust 工具链。合成测试用的位图、合成 PE 二进制与数据索引全部在临时目录生成，不读取本地游戏资源。
 
 ```bash
 git diff --cached --check
 git ls-files --cached --ignored --exclude-standard
-git check-ignore .worktree/probe resources/ dist/ LF2-decomp/ emsdk/ .env
+git check-ignore .worktree/probe resources/ dist/ target/ .env
 python -m compileall -q tools tests
 python -m unittest discover -s tests -v
+node --test tests/*.test.cjs
+node --check web/lf2_loader.js
+node --check web/online.js
+for script in relay/*.mjs tests/qa_*.cjs tools/qa_*.cjs; do node --check "$script"; done
+npm ci --prefix relay --ignore-scripts --no-audit --no-fund
+npm test --prefix relay
+cargo test --workspace
 ```
 
-第二条命令应无输出，第三条应列出所有探测路径。修改工作流后用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
+第二条命令应无输出，第三条应列出所有探测路径。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
 
 ## L2
 
-使用独立 worktree 中的全新上游检出。加载 Emscripten 7.0.5 环境后执行以下命令。已有补丁的目录会被保护，勿清空别人的修改来重新跑测试。
+确认已安装 `rustup target add wasm32-unknown-unknown`（可选安装 `wasm-opt`）后执行以下命令：
 
 ```bash
-python tools/apply_wasm_patches.py
-python tools/build_wasm.py
+python tools/build_engine.py --release --qa --desktop-check
 cmp web/index.html dist/index.html
 cmp web/online.js dist/online.js
+cmp web/lf2_loader.js dist/lf2_kate.js
 node --check dist/lf2_kate.js
-node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
+node --check target/qa/qa.cjs
+node --check target/qa/qa_skills.cjs
+node -e '
+  const fs = require("fs");
+  for (const p of ["dist/lf2_kate.wasm", "target/qa/qa.wasm"]) {
+    const m = new WebAssembly.Module(fs.readFileSync(p));
+    console.log(p, "imports:", WebAssembly.Module.imports(m).length, "exports:", WebAssembly.Module.exports(m).length);
+  }
+'
 ```
 
-核对退出码、四个输出文件及导出接口与网页调用是否匹配。构建后复用两个目标文件，用 Node 运行 SDL 软件渲染测试。该步骤通常只额外耗时数秒，使用内存里的合成位图，无需下载游戏资源。
-
-```bash
-src=LF2-decomp/lifted/src
-em++ -std=c++20 -O2 -UNDEBUG -sUSE_SDL=2 -sENVIRONMENT=node \
-  -I"$src" -I"$src/core" tests/renderer.cpp \
-  build_wasm_obj/src_graphics_{renderer,embedded_ui_web}.o -o build_wasm_obj/test_renderer.js
-node build_wasm_obj/test_renderer.js
-```
-
-预期输出 `Renderer checks passed`。覆盖左右朝向、正常变身贴图、越界与缺图回退、隐藏帧和纹理缓存失效。
+核对退出码、四个 `dist/` 产物、`target/qa/` 垫片以及 Wasm 导入导出契约与 [web/lf2_loader.js](../web/lf2_loader.js) 一致。需要验证桌面可执行文件链接时将 `--desktop-check` 替换为 `--desktop`。
 
 ## L3
 
 1. 按[资源说明](resources.md)准备本地数据。改动打包脚本时在独立输出目录验证重建，核对五份清单引用的文件大小、摘要和背景音乐路径。
 2. 运行 `python tools/server.py`，用 `ego-browser` 打开 [本地首页](http://127.0.0.1:18765/)。记录浏览器、版本参数和初始状态。
 3. 依次检查 `ver1`、`ver2`、`ver3`、`ntsd`、`vanilla`。每次等待状态栏切换至目标版本并显示角色和地图，检查页面是否停留在资源挂载错误。
-4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入或声音时另测键位、焦点、试音和切换后的背景音乐。未实测的路径要明确注明。
+4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入或声音时另测键位、焦点、试音、电平表、`setSinkId` 和切换后的背景音乐。未实测的路径要明确注明。
 5. 涉及变身渲染时，分别直接选择觉醒凯特和从普通凯特变身，等出场闪烁结束后向左、向右各用一次防、前、攻。检查集气时角色、光圈和进度条，确认释放后仍可正常移动。
 6. 涉及功能键时，按 [功能键表](../README.md#游戏功能键) 逐项对照按钮与组合键，确认 F1 暂停同步配乐，F2 推进后仍暂停，F7 恢复时配乐不断。先验证 F6–F9，再确认 F3 锁定和新一局重置。用全新页面从菜单进入普通闯关，检查解锁前后、清敌确认、搜索框焦点、全屏和窄屏布局。
 7. 关闭测试页和服务，只在 PR 中记录必要的脱敏证据。
@@ -65,8 +71,8 @@ node build_wasm_obj/test_renderer.js
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
-- L2 按前文完成构建并运行 `python tools/build_qa.py`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
-- L3 按[联机指南](online.md)用 Ego Lite 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
+- L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
+- L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 
 ```bash
 for ed in vanilla ver1 ver2 ver3 ntsd; do
@@ -80,11 +86,11 @@ node relay/qa-wasm.mjs --long
 
 ## 手动 CI
 
-[工作流](../.github/workflows/ci.yml)只有 `workflow_dispatch` 触发器。默认执行忽略规则检查与 L1，`build_wasm=true` 时在快速检查通过后执行 L2。L3 只在本机进行。
+[工作流](../.github/workflows/ci.yml)只有 `workflow_dispatch` 触发器。默认执行忽略规则检查、L1 与 `cargo test --workspace`；`build_wasm=true` 时在快速检查通过后执行纯 Rust L2（Wasm 生产/QA 与桌面端检查）。L3 只在本机进行。
 
 ```bash
 gh workflow run ci.yml --ref main
-# 如需完整编译，改用这一条
+# 如需额外编译纯 Rust Wasm 与桌面端检查，改用这一条
 gh workflow run ci.yml --ref main -f build_wasm=true
 ```
 

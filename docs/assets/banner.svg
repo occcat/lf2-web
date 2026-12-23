@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 270" width="1200" height="270" role="img" aria-labelledby="title">
-  <title id="title">LF2 Web · WebAssembly / SDL2 / C++20</title>
+  <title id="title">LF2 Web · Pure Rust / WebAssembly / 64-Bit</title>
   <defs>
     <linearGradient id="sky" x2="1" y2=".36">
       <stop stop-color="#0b1025"/>
@@ -26,7 +26,7 @@
     <use xlink:href="#lf2" fill="#56ede2"/>
     <use xlink:href="#web" fill="#eff6ff"/>
   </g>
-  <text x="76" y="220" fill="#b4c7ef" font-size="23" font-family="monospace" font-weight="bold" letter-spacing="3">WEBASSEMBLY / SDL2 / C++20</text>
+  <text x="76" y="220" fill="#b4c7ef" font-size="22" font-family="monospace" font-weight="bold" letter-spacing="2.5">PURE RUST / WEBASSEMBLY / 64-BIT</text>
   <path fill="#ffce6d" d="M699 139h30v30h-30Z"/>
   <g transform="translate(832 73) scale(9)">
     <use xlink:href="#pad" y="1" fill="#060e25"/>

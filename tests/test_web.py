@@ -116,10 +116,36 @@ class WebTests(unittest.TestCase):
     def test_web_scripts(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         self.assertIn('src="lf2_kate.js', html)
+        self.assertIn("Module.audioContext", html)
         scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
         self.assertTrue(scripts)
         for script in scripts:
             subprocess.run(["node", "--check"], input=script.encode(), check=True)
+        subprocess.run(["node", "--check", str(ROOT / "web/lf2_loader.js")], check=True)
+
+    def test_build_engine_qa_shims(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import build_engine
+        finally:
+            sys.path.pop(0)
+        qa_dir = self.root / "qa_out"
+        build_engine.generate_qa_shims(qa_dir)
+        for name in ("qa.cjs", "qa_skills.cjs"):
+            p = qa_dir / name
+            self.assertTrue(p.is_file())
+            subprocess.run(["node", "--check", str(p)], check=True)
+        # Verify both CommonJS modules export createModule function cleanly.
+        subprocess.run(
+            [
+                "node", "-e",
+                "const a = require(process.argv[1]); const b = require(process.argv[2]); "
+                "if (typeof a !== 'function' || a !== b || a.createModule !== a) process.exit(1);",
+                str(qa_dir / "qa.cjs"),
+                str(qa_dir / "qa_skills.cjs"),
+            ],
+            check=True,
+        )
 
     def test_function_keys(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")

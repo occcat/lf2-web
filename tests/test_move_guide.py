@@ -1,0 +1,91 @@
+"""Synthetic headers exercise command traversal without any game files."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from move_guide import moves_for, parse_frames
+from move_names import character_name
+
+
+def guide(text, family="kate", cid=8):
+    return moves_for(family, cid, parse_frames(text))
+
+
+class MoveGuideTests(unittest.TestCase):
+    def test_followup_across_automatic_frames_and_back_edge(self):
+        moves = guide("""
+            <frame> 0 standing
+              hit_ja: 280
+            <frame_end>
+            <frame> 280 start
+              next: 282
+            <frame_end>
+            <frame> 282 turn
+              hit_j: -283 next: 280
+            <frame_end>
+            <frame> 283 choose
+              hit_a: 284 hit_d: 307
+            <frame_end>
+            <frame> 284 stop
+              next: 999
+            <frame_end>
+            <frame> 307 finish
+              mp: 3160 hit_j: 280
+            <frame_end>
+            <frame> 309 other
+              hit_j: 283
+            <frame_end>
+        """)
+        by_frame = {m.get("frame"): m for m in moves}
+        self.assertEqual(by_frame[307]["input"], "防+跳+攻 → 跳 → 防")
+        self.assertEqual(by_frame[307]["cost"], "体力 30 · 气 160")
+        self.assertIn("绝对零度", by_frame[307]["skill"])
+        self.assertEqual(by_frame[284]["input"], "防+跳+攻 → 跳 → 攻")
+        self.assertEqual(len(moves), 7)  # Includes a cycle back to 280 and fusion.
+
+    def test_same_command_in_different_states(self):
+        moves = guide("""
+            <frame> 0 standing
+              hit_Fa: 251 hit_Ua: 400 hit_d: 999
+              itr: hit_Dj: 252
+            <frame_end>
+            <frame> 1 standing
+              hit_Fa: 251
+            <frame_end>
+            <frame> 212 jump
+              hit_Fa: 252 hit_Fj: 333
+            <frame_end>
+            <frame> 251 ground
+              mp: 30
+            <frame_end>
+            <frame> 252 air
+              mp: 50
+            <frame_end>
+            <frame> 400 invalid
+            <frame_end>
+        """, cid=7)
+        self.assertEqual([(m["condition"], m["input"], m["skill"]) for m in moves],
+                         [("", "防+前+攻", "雷电球"), ("空中", "防+前+攻", "空中雷电球")])
+
+    def test_roles_and_engine_only_conditions(self):
+        self.assertEqual([character_name(f, 7) for f in ("ntsd", "kate", "vanilla")],
+                         ["洛克李", "凯特", "火人"])
+        self.assertEqual(guide("", "vanilla", 7)[0]["skill"], "冰火合体")
+        self.assertEqual(guide("", "ntsd", 7), [])
+        self.assertEqual(guide("", "kate", 7), [])
+        moves = guide("<frame> 0 standing\n hit_ja: 300\n<frame_end>\n<frame> 300 transform\n<frame_end>", "vanilla", 6)
+        self.assertIn("低于 178", moves[0]["condition"])
+
+    def test_state_only_cycle_and_single_key_alternatives(self):
+        moves = guide("""
+            <frame> 220 injured
+              hit_a: 235 hit_j: 235
+            <frame_end>
+            <frame> 235 replacement
+              next: 220
+            <frame_end>
+        """, "ntsd", 2)
+        self.assertEqual(moves[0]["condition"], "受击时")
+        self.assertEqual(moves[0]["input"], "攻 / 跳")
+        self.assertEqual(moves[0]["skill"], "替身术")

@@ -82,3 +82,13 @@ patch_once(
     """                    airborne_from_999 = file->frames[212].present != 0;
                     obj->frame_id1 = airborne_from_999 ? 212 : 0;""",
 )
+
+patch_once(
+    "src/app/app.cpp", "mirror_zero_speed_spread",
+    "                    if (no->x_velocity > 0.0 && spread > 0.0) no->x_velocity -= spread;",
+    """                    // mirror_zero_speed_spread: without initial horizontal speed,
+                    // the fan still needs to follow the spawned object's facing.
+                    if (no->x_velocity == 0.0)
+                        no->x_velocity = no->facing == FACING_RIGHT ? spread : -spread;
+                    else if (no->x_velocity > 0.0 && spread > 0.0) no->x_velocity -= spread;""",
+)

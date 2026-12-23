@@ -1,0 +1,38 @@
+// Usage: node tests/qa_spread.cjs matrix.json
+'use strict';
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const {open} = require('../tools/qa_runtime.cjs');
+const {simulate} = require('../tools/qa_skills.cjs');
+
+async function check(edition, plan) {
+  const {Module} = await open(edition, true);
+  const ninja = edition === 'ntsd';
+  const cases = plan.cases.filter(c => c.route.kind === 'direct' &&
+    (ninja ? c.character_id === 23 && c.source_frame === 0 && c.command === 'Da'
+      : c.character_id === 5 && c.source_frame === 363 && c.command === 'a'));
+  assert.deepEqual(cases.map(c => c.facing).sort(), ['left','right']);
+  for (const c of cases) assert.ok(c.expected.spawns.some(s => s.dvx === 0 && s.count > 1));
+  let hits = 0;
+  for (const distance of [25, 33, 62, 90, 115, 175, 210]) {
+    for (let seed = 0; seed < 5; ++seed) {
+      const damage = cases.map(c => {
+        const result = simulate(Module, c, seed, 1, distance);
+        assert.equal(result.error, undefined);
+        assert.ok(result.entries.includes(c.target_frame));
+        assert.ok(result.spawned.includes(ninja ? 462 : 150));
+        return result.damage;
+      });
+      assert.equal(damage[0], damage[1], JSON.stringify({edition, seed, distance, damage}));
+      if (damage[0]) ++hits;
+    }
+  }
+  assert.ok(hits > 0, 'The two directions must not both miss every trial');
+  console.log(edition, '35 mirrored spawn pairs checked, hits:', hits);
+}
+
+async function main() {
+  const matrix = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+  for (const ed of ['ver1','ver2','ver3','ntsd']) await check(ed, matrix[ed]);
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

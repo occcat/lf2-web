@@ -34,6 +34,37 @@ class WebTests(unittest.TestCase):
         for script in scripts:
             subprocess.run(["node", "--check"], input=script.encode(), check=True)
 
+    def test_function_keys(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rules = re.findall(r"^  function (?:functionNumber|functionEnabled|functionWarning)\(.*?^  }", html, re.S | re.M)
+        self.assertEqual(len(rules), 3)
+        checks = """
+        const assert = require('node:assert/strict');
+        const aliases = [...'1234567890'].map(d => 'Digit' + d).concat('Minus', 'Equal');
+        aliases.forEach((code, i) => {
+          assert.equal(functionNumber({code, altKey: true}), i + 1);
+          assert.equal(functionNumber({code: 'F' + (i + 1)}), i + 1);
+          assert.equal(functionNumber({code}), 0);
+        });
+        for (const key of ['ctrlKey', 'metaKey', 'shiftKey', 'isComposing']) {
+          assert.equal(functionNumber({code:'Digit1', altKey:true, [key]:true}), 0);
+        }
+        assert.equal(functionNumber({code:'F4', altKey:true}), 0);
+        const battle = {inBattle:true, functionUnlocked:true};
+        const enabled = st => aliases.map((_, i) => i+1).filter(n => functionEnabled(n, st));
+        assert.deepEqual(enabled({}), [10,11,12]);
+        assert.deepEqual(enabled({inBattle:true}), [10,11,12]);  // Older Wasm.
+        assert.equal(enabled(battle).length, 12);
+        assert.deepEqual(enabled({...battle, functionUnlocked:false}), [1,2,3,4,5,10,11,12]);
+        assert.deepEqual(enabled({...battle, functionLocked:true}), [1,2,4,5,10,11,12]);
+        assert.deepEqual(enabled({...battle, roundEnding:true}), [1,2,3,4,5,6,10,11,12]);
+        assert.deepEqual(enabled({...battle, playback:true, paused:true}), [1,2,4,6,10,11,12]);
+        assert.ok(functionWarning(3, battle) && functionWarning(4, battle));
+        assert.ok(functionWarning(9, {...battle, stageMode:true}));
+        assert.equal(functionWarning(9, battle), '');
+        """
+        subprocess.run(["node"], input="\n".join(rules) + checks, text=True, check=True, timeout=10)
+
     def build_assets(self):
         return subprocess.run(
             [sys.executable, self.root / "tools/build_assets.py"],

@@ -315,18 +315,31 @@ patch_once(
     r"""    // transformed_pic_offset_fallback_p4
     const frame_t& f = file->frames[obj->frame_id1];
     if (f.present != 0 && f.pic != 999) {
-        int sheet_idx = -1;
-        SDL_Rect src_rect{};
-        const int32_t pic_idx = static_cast<int32_t>(f.pic) + layout.pic_offset;
-        bool got_rect = (pic_idx >= 0 && get_sprite_rect(file, static_cast<uint32_t>(pic_idx), sheet_idx, src_rect));
-        if (!got_rect && layout.pic_offset != 0) {
-            got_rect = get_sprite_rect(file, f.pic, sheet_idx, src_rect);
-        }
-        if (got_rect && sheet_idx >= 0 && sheet_idx < file->bmp_count) {
-            SDL_Texture* tex = load_texture(file->bmp_paths[sheet_idx], true);
-            if (tex) {
-                draw_sprite(tex, &src_rect, layout.screen_x, layout.screen_y, obj->facing == FACING_LEFT);
+        SDL_Rect src{};
+        auto lookup = [&](uint32_t pic) -> SDL_Texture* {
+            int sheet = -1;
+            if (!get_sprite_rect(file, pic, sheet, src)) return nullptr;
+            return load_texture(file->bmp_paths[sheet], true);
+        };
+
+        SDL_Texture* tex = nullptr;
+        if (layout.pic_offset != 0) {
+            // Mod metadata can declare more rows than the BMP actually contains.
+            // A nominal match must fit the texture BEFORE on-screen clipping.
+            const int64_t shifted = static_cast<int64_t>(f.pic) + layout.pic_offset;
+            if (shifted >= 0 && shifted <= INT32_MAX) {
+                tex = lookup(static_cast<uint32_t>(shifted));
+                int w = 0, h = 0;
+                if (tex && (SDL_QueryTexture(tex, nullptr, nullptr, &w, &h) != 0 ||
+                            src.x < 0 || src.y < 0 || src.w <= 0 || src.h <= 0 ||
+                            src.x > w - src.w || src.y > h - src.h)) {
+                    tex = nullptr;
+                }
             }
+        }
+        if (!tex) tex = lookup(f.pic);
+        if (tex) {
+            draw_sprite(tex, &src, layout.screen_x, layout.screen_y, obj->facing == FACING_LEFT);
         }
     }"""
 )

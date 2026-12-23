@@ -119,9 +119,52 @@ patch_once(
     std::unordered_map<std::string, SDL_Texture*> m_textures;""",
     """    SDL_Renderer* m_renderer{nullptr};
     std::unordered_map<std::string, SDL_Texture*> m_textures;
+    std::unordered_map<std::string, std::string> m_texture_paths;
     int32_t m_bg_anim_counter{0}; // bg_anim_pause_fields_p6
     bool m_bg_anim_paused{false};"""
 )
+
+# Resolve a VFS alias only while its texture is alive. Never cache failed loads.
+patch_once(
+    "src/graphics/renderer.cpp",
+    "texture_path_lookup_p6",
+    """std::string renderer_t::normalize_path(const std::string& path) const {""",
+    """std::string renderer_t::normalize_path(const std::string& path) const {
+    auto cached = m_texture_paths.find(path);
+    if (cached != m_texture_paths.end()) return cached->second;"""
+)
+
+patch_once(
+    "src/graphics/renderer.cpp",
+    "texture_path_alias_p6",
+    """    if (it != m_textures.end()) {
+        return it->second;
+    }
+
+    SDL_Surface* surface = load_bitmap_surface(path);""",
+    """    if (it != m_textures.end()) {
+        m_texture_paths.try_emplace(path, norm);
+        return it->second;
+    }
+
+    SDL_Surface* surface = load_bitmap_surface(path);"""
+)
+
+patch_once(
+    "src/graphics/renderer.cpp",
+    "texture_path_store_p6",
+    """        m_textures[norm] = texture;""",
+    """        m_textures[norm] = texture;
+        m_texture_paths[path] = norm;"""
+)
+
+for op in ("erase(it)", "clear()"):
+    patch_once(
+        "src/graphics/renderer.cpp",
+        f"texture_path_{op}_p6",
+        f"    m_textures.{op};",
+        f"    m_textures.{op};\n    m_texture_paths.clear();"
+    )
 
 patch_once(
     "src/graphics/renderer.cpp",
@@ -396,11 +439,44 @@ patch_once(
 )
 
 patch_once(
+    "src/app/app.h",
+    "can_use_battle_helpers",
+    """    bool is_unlimited_mp() const { return m_unlimited_mp; }""",
+    """    bool is_unlimited_mp() const { return m_unlimited_mp; }
+    bool can_use_battle_helpers() const { return m_selected_mode == MODE_VS || is_herofighter_unlocked(); }"""
+)
+
+patch_once(
+    "src/app/app.cpp",
+    "shared_battle_helper_rule_p6",
+    """    const bool stage_fkeys_ok = (m_selected_mode == MODE_VS || m_cheat_herofighter == 'd');""",
+    """    const bool stage_fkeys_ok = can_use_battle_helpers();"""
+)
+
+patch_once(
+    "src/app/app.cpp",
+    "keep_music_on_f7_p6",
+    """            obj->hp = obj->dark_hp;
+            obj->mp = 500;
+            get_bgm_manager().stop();""",
+    """            obj->hp = obj->dark_hp;
+            obj->mp = 500; // keep_music_on_f7_p6"""
+)
+
+patch_once(
+    "src/app/app.cpp",
+    "clear_battle_keys_p6",
+    """    m_in_battle = (m_scene == scene_t::BATTLE);""",
+    """    m_in_battle = (m_scene == scene_t::BATTLE);
+    std::memset(m_fkey_latched, 0, sizeof(m_fkey_latched)); // clear_battle_keys_p6"""
+)
+
+patch_once(
     "src/app/app.cpp",
     "latch_f1_f9_on_key_down_p6",
     """    // Developer Frame Debugger toggle (requires A-B-C dev mode unlocked)""",
     """    // latch_f1_f9_on_key_down_p6: ensure <33ms F1..F9 taps on m_input_phase == 1 are never dropped
-    if (vk >= VK_LF2_F1 && vk <= VK_LF2_F9) {
+    if (m_in_battle && vk >= VK_LF2_F1 && vk <= VK_LF2_F9) {
         m_fkey_latched[vk - VK_LF2_F1] = 1;
     }
 
@@ -424,6 +500,17 @@ patch_once(
         get_audio_system().set_kate_bgm_paused(paused);
     }"""
 )
+
+# Replay controls also sample only on phase 0. F6 is read every tick for the HUD.
+for key in (1, 2, 4, 5):
+    vk = f"VK_LF2_F{key}"
+    patch_once(
+        "src/app/app.cpp",
+        f"replay_latch_{vk}_p6",
+        f"if (is_key_down({vk})) {{ m_key_states[{vk}] = 'u'; dispatch_fkey_action",
+        f"if (is_key_down({vk}) || m_fkey_latched[{key-1}]) {{ m_fkey_latched[{key-1}] = 0; "
+        f"m_key_states[{vk}] = 'u'; dispatch_fkey_action"
+    )
 
 patch_once(
     "src/app/app.cpp",

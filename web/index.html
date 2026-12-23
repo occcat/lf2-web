@@ -95,7 +95,7 @@
   .mixer { display: flex; align-items: center; gap: 8px; padding: 3px 10px 0 4px; }
   #volSlider { width: 0; flex: 1; height: 4px; margin: 0; border-radius: 4px; accent-color: #babcc6; }
   #volLabel { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; min-width: 34px; color: var(--sub); }
-  .audio-popover, dialog {
+  .audio-popover, #functionPanel, dialog {
     color: var(--text); background: #1c1d21; border: 1px solid #38393f;
     border-radius: 12px; box-shadow: 0 16px 56px #0008; overflow: auto;
   }
@@ -127,7 +127,7 @@
   }
   .stage { min-width: 0; flex: 1; display: flex; flex-direction: column; }
   header, .drawer-tabs { height: var(--bar); display: flex; align-items: center; flex: none; border-bottom: 1px solid var(--border); }
-  header { padding: 0 14px 0 22px; gap: 6px; }
+  header { container-type: inline-size; padding: 0 14px 0 22px; gap: 6px; }
   header > .i-game { width: 18px; height: 18px; margin-right: 3px; color: var(--sub); }
   #kateSubRow:not(.hidden), #modePills { display: flex; align-items: center; }
   #btnEasterEgg { width: 23px; }
@@ -192,6 +192,43 @@
   }
   #btnCastUltimate { margin-left: auto; }
   #btnCastUltimate .icon { width: 14px; }
+
+  /* 功能键 */
+  #functionControls { position: relative; flex: none; }
+  #functionToggle { padding: 0 9px; height: 29px; gap: 6px; font-size: 12px; }
+  #functionToggle[aria-expanded=true] { background: var(--hover); color: var(--text); }
+  #functionPanel {
+    position: absolute; z-index: 3; top: calc(100% + 8px); right: -64px;
+    width: min(344px, 100vw - 24px); max-height: calc(100dvh - 68px); padding: 10px;
+  }
+  #functionPanel[hidden], #unlockFunctions[hidden] { display: none; }
+  #functionPanel .row { padding: 0 4px 7px 6px; }
+  #functionPanel h2 { font-size: 13px; }
+  #functionHint, #functionStatus { font-size: 12px; color: var(--muted); }
+  #functionGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; }
+  #functionGrid button { height: 37px; padding: 0 7px; font-size: 12px; }
+  #functionGrid kbd { min-width: 32px; }
+  #functionGrid button[aria-pressed=true] { color: var(--accent); background: #8185ff18; }
+  #functionGrid button[aria-pressed=true] kbd { color: var(--accent); border-color: #868aff55; }
+  #functionGrid button.confirm { color: #ffbb91; background: #ff905b17; }
+  #functionStatus { margin: 10px 4px 0; padding: 10px 2px 2px; border-top: 1px solid #ffffff14; }
+  #unlockFunctions { padding: 4px 6px; color: var(--accent); }
+  #canvasFrame.expanded #functionControls { position: absolute; right: 51px; top: 14px; }
+  #canvasFrame.expanded #functionToggle { background: #15151bcc; border: 1px solid #ffffff26; }
+  #canvasFrame.expanded #functionPanel { right: -37px; }
+  @media (min-width: 661px), (max-width: 349px), (orientation: landscape) {
+    @container (max-width: 610px) {
+      #functionToggle span { display: none; }
+      #functionToggle { padding: 0 5px; }
+    }
+  }
+  @media (max-height: 410px) and (min-width: 470px) {
+    #functionPanel { width: 436px; padding: 6px; }
+    #functionPanel .row { padding-bottom: 4px; }
+    #functionGrid { grid-template-columns: repeat(3, 1fr); }
+    #functionGrid button { height: 34px; }
+    #functionStatus { margin-top: 6px; padding-top: 6px; }
+  }
 
   /* 招式表 */
   aside { display: flex; flex-direction: column; background: var(--surface); width: var(--drawer); border-left: 1px solid var(--border); }
@@ -436,6 +473,20 @@
         </div>
       </div>
       <div class="spacer"></div>
+      <div id="functionControls">
+        <button id="functionToggle" aria-label="功能键" title="功能键 F1–F12" aria-controls="functionPanel" aria-expanded="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-keyboard"/></svg><span>功能键</span>
+        </button>
+        <section id="functionPanel" aria-label="游戏功能键" hidden>
+          <div class="row">
+            <h2>功能键</h2><span class="spacer"></span><span id="functionHint"></span>
+            <button class="icon-btn" id="closeFunctions" aria-label="关闭功能键"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+          </div>
+          <div id="functionGrid"></div>
+          <div id="functionStatus" role="status"></div>
+          <button id="unlockFunctions">解锁 F6–F9 和隐藏角色</button>
+        </section>
+      </div>
       <button id="fullscreen" class="icon-btn" title="全屏游戏" aria-label="全屏游戏"><svg class="icon i-full" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-full"/></svg></button>
       <button id="btnDrawer" class="icon-btn" aria-controls="moveDrawer" aria-label="招式表" title="切换招式表"><svg class="icon i-panel" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-panel"/></svg></button>
     </header>
@@ -859,6 +910,157 @@
   }
 
   window.addEventListener('pointerdown', () => { unlockAudio(); }, { passive: true });
+  // The toolbar, full-screen overlay and keyboard share one set of controls.
+  const functionControls = document.getElementById('functionControls');
+  const functionPanel = document.getElementById('functionPanel');
+  const functionToggle = document.getElementById('functionToggle');
+  const functionGrid = document.getElementById('functionGrid');
+  const functionStatus = document.getElementById('functionStatus');
+  const unlockFunctions = document.getElementById('unlockFunctions');
+  const altName = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Option' : 'Alt';
+  document.getElementById('functionHint').textContent = altName + ' + 1–9 / 0 / – / =';
+  const functionButtons = Array.from({ length: 12 }, (_, index) => {
+    const n = index + 1;
+    const button = document.createElement('button');
+    const key = document.createElement('kbd');
+    key.textContent = 'F' + n;
+    button.append(key, document.createElement('span'));
+    button.addEventListener('click', () => runFunction(n));
+    functionGrid.append(button);
+    return button;
+  });
+  let confirmingKey = 0;
+  let confirmTimer;
+
+  function functionNumber(e) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return 0;
+    if (e.altKey) {
+      if (e.code === 'Minus') return 11;
+      if (e.code === 'Equal') return 12;
+      return /^Digit[0-9]$/.test(e.code) ? Number(e.code.slice(-1)) || 10 : 0;
+    }
+    return /^F([1-9]|1[0-2])$/.test(e.code) ? Number(e.code.slice(1)) : 0;
+  }
+
+  function functionEnabled(n, st) {
+    if (n >= 10) return true;
+    if (!st.inBattle || st.functionUnlocked == null) return false;
+    if (n === 5 && st.paused) return false;
+    if (st.playback) return [1, 2, 4, 5, 6].includes(n);
+    if (n === 3) return !st.functionLocked;
+    if (n >= 6) return st.functionUnlocked && !st.functionLocked && (n === 6 || !st.roundEnding);
+    return true;
+  }
+
+  function functionWarning(n, st) {
+    if (n === 3) return st.unlimitedMp ? '锁定后本局无法关闭无限魔力' : '本局将禁用 F6–F9';
+    if (n === 4) return st.playback ? '即将退出回放' : '即将结束本局';
+    if (n === 9 && st.stageMode) return '将同时清除道具和场上敌人';
+    return '';
+  }
+
+  function syncFunctions(st) {
+    if (!st) return;
+    const hitbox = document.getElementById('btnHitbox');
+    if (hitbox.getAttribute('aria-pressed') !== String(st.hitboxDebug)) {
+      hitbox.classList.toggle('active', st.hitboxDebug);
+      hitbox.setAttribute('aria-pressed', String(st.hitboxDebug));
+    }
+    if (functionPanel.hidden) return;
+    if (!st.inBattle || (confirmingKey && !functionEnabled(confirmingKey, st))) confirmingKey = 0;
+    const labels = [
+      st.paused ? '继续游戏' : '暂停游戏', '单步推进', '锁定 F6–F9', st.playback ? '退出回放' : '结束本局',
+      st.fastForward ? '恢复常速' : '加速游戏', st.playback ? '回放信息' : '无限魔力',
+      st.stageMode ? '我方回满血蓝' : '全员回满血蓝', '空投武器', st.stageMode ? '清道具和敌人' : '清除道具',
+      '碰撞框透视', '音量 −5%', '音量 +5%'
+    ];
+    const pressed = { 1: st.paused, 5: st.fastForward, 6: st.playback ? st.hudVisible : st.unlimitedMp, 10: st.hitboxDebug };
+    functionButtons.forEach((button, i) => {
+      const n = i + 1;
+      const confirm = n === confirmingKey;
+      button.disabled = !functionEnabled(n, st);
+      if (st.inBattle && !st.playback && st.functionUses && n >= 6 && n <= 9) {
+        button.title = altName + ' + ' + n + ' · 本局已使用 ' + st.functionUses[n - 6] + ' 次';
+      } else {
+        button.title = altName + ' + ' + '1234567890-='[i];
+      }
+      button.classList.toggle('confirm', confirm);
+      const label = confirm ? '再次按下确认' : labels[i];
+      if (button.lastChild.textContent !== label) button.lastChild.textContent = label;
+      if (n in pressed) button.setAttribute('aria-pressed', String(!!pressed[n]));
+    });
+    unlockFunctions.hidden = !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
+    let hint = '点击或使用快捷键 · 音量 ' + masterVolPct + '%';
+    if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';
+    else if (st.functionUnlocked == null) hint = '请更新引擎补丁并重新构建 Wasm 以使用 F1–F9';
+    else if (!st.inBattle) hint = '进入战斗后可使用 F1–F9';
+    else if (st.playback) hint = '回放中可用 F6 切换战斗信息';
+    else if (st.functionLocked) hint = 'F6–F9 已锁定，新一局恢复可用';
+    else if (!st.functionUnlocked) hint = '当前模式需先解锁 F6–F9';
+    else if (st.roundEnding) hint = '本局结算中，F7–F9 暂不可用';
+    else if (st.paused) hint = '已暂停，F7–F9 在推进或继续时生效';
+    if (functionStatus.textContent !== hint) functionStatus.textContent = hint;
+  }
+
+  function showFunctions(open) {
+    clearTimeout(confirmTimer);
+    confirmingKey = 0;
+    functionPanel.hidden = !open;
+    functionToggle.setAttribute('aria-expanded', String(open));
+    if (open) syncFunctions(window.__lf2KateWeb.getState());
+  }
+
+  function runFunction(n) {
+    const game = window.__lf2KateWeb;
+    if (!game?.isReady()) return;
+    const st = game.getState();
+    if (!st) return;
+    if (!functionEnabled(n, st)) {
+      showFunctions(true);
+      return;
+    }
+    if (functionWarning(n, st) && confirmingKey !== n) {
+      showFunctions(true);
+      confirmingKey = n;
+      syncFunctions(st);
+      confirmTimer = setTimeout(() => {
+        confirmingKey = 0;
+        syncFunctions(game.getState());
+      }, 4000);
+      return;
+    }
+    clearTimeout(confirmTimer);
+    confirmingKey = 0;
+    if (n <= 9) {
+      game.sendVk(0x6f + n, true);
+      game.sendVk(0x6f + n, false);
+      if (n === 4) showFunctions(false);
+    } else if (n === 10) {
+      document.getElementById('btnHitbox').click();
+    } else {
+      volSlider.value = masterVolPct + (n === 11 ? -5 : 5);
+      volSlider.dispatchEvent(new Event('input'));
+    }
+    syncFunctions(game.getState());
+    canvas.focus({ preventScroll: true });
+  }
+
+  functionToggle.onclick = () => {
+    showFunctions(functionPanel.hidden);
+    if (functionPanel.hidden) canvas.focus();
+  };
+  document.getElementById('closeFunctions').onclick = () => {
+    showFunctions(false);
+    canvas.focus();
+  };
+  unlockFunctions.onclick = () => {
+    document.getElementById('btnUnlock').click();
+    syncFunctions(window.__lf2KateWeb.getState());
+  };
+  document.addEventListener('pointerdown', e => {
+    if (!functionPanel.hidden && !functionControls.contains(e.target)) showFunctions(false);
+  });
+
   function isFormTypingTarget(el) {
     if (!el) return false;
     if (el.isContentEditable) return true;
@@ -878,6 +1080,13 @@
         return;
       }
       if (evtName === 'keydown' && e.key === 'Escape') {
+        if (!functionPanel.hidden) {
+          showFunctions(false);
+          canvas.focus();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
         if (frame.classList.contains('expanded')) {
           exitFull();
           e.stopImmediatePropagation();
@@ -911,9 +1120,25 @@
         e.stopImmediatePropagation();
         return;
       }
+      const n = functionNumber(e);
+      const gameFocused = e.target === canvas || functionControls.contains(e.target);
+      if (n && !e.altKey && !gameFocused) {
+        // Keep native browser actions outside the game without also sending an SDL key.
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (n && gameFocused && window.__lf2KateWeb?.isReady()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (evtName === 'keydown' && !e.repeat) {
+          unlockAudio();
+          runFunction(n);
+        }
+        return;
+      }
       if (evtName === 'keydown') {
         unlockAudio();
-        if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','F1','F2','F3','F4','F5','F6','F7','F8','F9'].includes(e.code)) {
+        if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) {
           e.preventDefault();
         }
       }
@@ -1085,6 +1310,8 @@ function icon(name) {
   const frame = document.getElementById('canvasFrame');
   const full = document.getElementById('fullscreen');
   full.onclick = () => {
+    showFunctions(false);
+    frame.append(functionControls);
     frame.classList.add('expanded');
     canvas.focus();
     // Some embedded browsers advertise fullscreen but reject the request.
@@ -1092,6 +1319,8 @@ function icon(name) {
   };
   function exitFull() {
     if (document.fullscreenElement === frame) document.exitFullscreen();
+    showFunctions(false);
+    full.before(functionControls);
     frame.classList.remove('expanded');
     canvas.focus();
   }
@@ -1277,7 +1506,8 @@ function icon(name) {
   }
 
   function setLoading(loading) {
-    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #btnUnlock, #btnHitbox, #btnRefillMp, #btnCastUltimate')
+    if (loading) showFunctions(false);
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnRefillMp, #btnCastUltimate')
       .forEach(button => { button.disabled = loading; });
   }
   setLoading(true);
@@ -1670,11 +1900,10 @@ function updateDrawerScopeButtons() {
     canvas.focus();
   });
 
-  document.getElementById('btnHitbox').addEventListener('click', (e) => {
+  document.getElementById('btnHitbox').addEventListener('click', () => {
     if (!engineStarted) return;
     Module._lf2_web_toggle_hitbox_debug();
-    const enabled = e.currentTarget.classList.toggle('active');
-    e.currentTarget.setAttribute('aria-pressed', String(enabled));
+    syncFunctions(window.__lf2KateWeb.getState());
     canvas.focus();
   });
 
@@ -1798,6 +2027,7 @@ function updateDrawerScopeButtons() {
     const st = window.__lf2KateWeb.getState();
     if (!st || !window.__lf2KateWeb.isReady()) return;
 
+    syncFunctions(st);
     if (kateMusicActive !== !!st.kateBgm) {
       kateMusicActive = !!st.kateBgm;
       syncBgmElementVolume();
@@ -1820,11 +2050,12 @@ function updateDrawerScopeButtons() {
     const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
     const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
     const stats = (st.fighters || []).slice(0, 2).map(f => `${f.name}  HP ${f.hp}  MP ${f.mp}`).join('  /  ');
-    const status = [st.scene, map, stats, st.rosterCount, st.bgCount].join('|');
+    const scene = st.paused ? '已暂停' : st.fastForward ? '加速中' : sceneNames[st.scene] || '运行中';
+    const status = [scene, map, stats, st.rosterCount, st.bgCount].join('|');
     telemetryEl.title = st.kateBgm || (!bgmAudio.paused && bgmAudio.src.split('/').pop()) || '';
     if (status === lastStatus) return;
     lastStatus = status;
-    document.getElementById('scene').textContent = (sceneNames[st.scene] || '运行中') + map;
+    document.getElementById('scene').textContent = scene + map;
     if (stats) {
       telemetryEl.innerHTML = `<span class="battle">${escapeText(stats)}</span>`;
     } else {
@@ -1852,6 +2083,6 @@ function updateDrawerScopeButtons() {
   };
 })();
 </script>
-<script src="lf2_kate.js?v=20261223k"></script>
+<script src="lf2_kate.js?v=20261223m"></script>
 </body>
 </html>

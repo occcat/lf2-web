@@ -35,7 +35,17 @@ node --check dist/lf2_kate.js
 node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
 ```
 
-核对退出码、三个输出文件及导出接口与网页调用是否匹配。成功编译只验证工具链和模块格式，实际运行见 L3。
+核对退出码、三个输出文件及导出接口与网页调用是否匹配。构建后复用两个目标文件，用 Node 运行 SDL 软件渲染测试。该步骤通常只额外耗时数秒，使用内存里的合成位图，无需下载游戏资源。
+
+```bash
+src=LF2-decomp/lifted/src
+em++ -std=c++20 -O2 -UNDEBUG -sUSE_SDL=2 -sENVIRONMENT=node \
+  -I"$src" -I"$src/core" tests/renderer.cpp \
+  build_wasm_obj/src_graphics_{renderer,embedded_ui_web}.o -o build_wasm_obj/test_renderer.js
+node build_wasm_obj/test_renderer.js
+```
+
+预期输出 `Renderer checks passed`。覆盖左右朝向、正常变身贴图、越界与缺图回退、隐藏帧和纹理缓存失效。
 
 ## L3
 
@@ -43,7 +53,9 @@ node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm")
 2. 运行 `python tools/server.py`，用 `ego-browser` 打开 [本地首页](http://127.0.0.1:18765/)。记录浏览器、版本参数和初始状态。
 3. 依次检查 `ver1`、`ver2`、`ver3`、`ntsd`、`vanilla`。每次等待状态栏切换至目标版本并显示角色和地图，检查页面是否停留在资源挂载错误。
 4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入或声音时另测键位、焦点、试音和切换后的背景音乐。未实测的路径要明确注明。
-5. 关闭测试页和服务，只在 PR 中记录必要的脱敏证据。
+5. 涉及变身渲染时，分别直接选择觉醒凯特和从普通凯特变身，等出场闪烁结束后向左、向右各用一次防、前、攻。检查集气时角色、光圈和进度条，确认释放后仍可正常移动。
+6. 涉及功能键时，按 [功能键表](../README.md#游戏功能键) 逐项对照按钮与组合键，确认 F1 暂停同步配乐，F2 推进后仍暂停，F7 恢复时配乐不断。先验证 F6–F9，再确认 F3 锁定和新一局重置。用全新页面从菜单进入普通闯关，检查解锁前后、清敌确认、搜索框焦点、全屏和窄屏布局。
+7. 关闭测试页和服务，只在 PR 中记录必要的脱敏证据。
 
 ## 手动 CI
 

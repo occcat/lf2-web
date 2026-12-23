@@ -2691,6 +2691,17 @@ EMSCRIPTEN_KEEPALIVE const char* lf2_web_get_state_json() {
     ss << "\"rosterCount\":" << roster.size() << ",";
     ss << "\"bgCount\":" << g_app->get_backgrounds().size() << ",";
     ss << "\"lf2net\":" << (g_app->is_lf2net_unlocked() ? "true" : "false") << ",";
+    ss << "\"paused\":" << (g_app->is_battle_paused() ? "true" : "false") << ",";
+    ss << "\"fastForward\":" << (g_app->is_fast_forward() ? "true" : "false") << ",";
+    ss << "\"unlimitedMp\":" << (g_app->is_unlimited_mp() ? "true" : "false") << ",";
+    ss << "\"functionLocked\":" << (g_app->get_fkey_lock_state() == 2 ? "true" : "false") << ",";
+    ss << "\"functionUnlocked\":" << (g_app->can_use_battle_helpers() ? "true" : "false") << ",";
+    ss << "\"stageMode\":" << (g_app->get_selected_mode() == lf2::MODE_STAGE ? "true" : "false") << ",";
+    ss << "\"roundEnding\":" << (g_app->get_round_counter() != 0 ? "true" : "false") << ",";
+    ss << "\"playback\":" << (g_app->get_replay_player().is_open() ? "true" : "false") << ",";
+    ss << "\"hudVisible\":" << (g_app->is_hud_visible() ? "true" : "false") << ",";
+    ss << "\"functionUses\":[" << g_app->get_f6_uses() << "," << g_app->get_f7_uses() << ","
+       << g_app->get_f8_uses() << "," << g_app->get_f9_uses() << "],";
     ss << "\"hitboxDebug\":" << (g_app->is_frame_debugger_active() ? "true" : "false") << ",";
     ss << "\"cleanBgm\":" << (audio.is_clean_kate_bgm_mode() ? "true" : "false") << ",";
     ss << "\"masterVol\":" << g_app->get_web_master_volume() << ",";

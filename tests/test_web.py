@@ -185,7 +185,12 @@ class WebTests(unittest.TestCase):
         subprocess.run(["node"], input="\n".join(rules) + checks, text=True, check=True, timeout=10)
 
     def build_assets(self, *extra_args, env_override=None):
-        env = {**os.environ, "LF2_RESOURCES": str(self.resources)}
+        env = {
+            **os.environ,
+            "LF2_RESOURCES": str(self.resources),
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        }
         if env_override:
             env.update(env_override)
         return subprocess.run(

@@ -809,4 +809,50 @@ return lf2.register_stage({
             "expected MemoryLimitExceeded > 512 KiB, got {mem_res:?}"
         );
     }
+
+    #[test]
+    fn utf8_bom_prefixed_lua_scripts_load_and_hot_reload_cleanly() {
+        let mut sb = LuaSandbox::default();
+        let bom_v1 = "\u{feff}lf2.register_character({\n  id = \"win_bom_hero\",\n  name = \"BOM Hero v1\",\n  frames = { [0] = { pic = 0, state = 0, wait = 5, next = 0 } },\n  hooks = { on_tick = function(ctx, self) self.vars.v = 1 end },\n})\n";
+        let ids = sb
+            .load_script("win_bom_hero.lua", bom_v1)
+            .expect("UTF-8 BOM script must load cleanly");
+        assert_eq!(ids, vec!["win_bom_hero".to_owned()]);
+        assert_eq!(
+            sb.registry().get_entity("win_bom_hero").unwrap().name,
+            "BOM Hero v1"
+        );
+
+        assert_eq!(
+            sb.eval_sandboxed("bom_eval.lua", "\u{feff}return 42").unwrap(),
+            HookOutcome::Int(42)
+        );
+
+        let mut world = MockWorld::new("0");
+        world.insert_entity(EntitySnapshot {
+            slot: 0,
+            entity_id: "win_bom_hero".into(),
+            team: 1,
+            x: 200.0,
+            z: 380.0,
+            ..EntitySnapshot::default()
+        });
+        sb.call_entity_hook("win_bom_hero", HookKind::OnTick, 0, HookArgs::Tick, &mut world)
+            .unwrap();
+        assert_eq!(world.entity_vars(0).unwrap().get_int("v"), Some(1));
+
+        let mut hrm = HotReloadManager::new();
+        let bom_v2 = "\u{feff}lf2.register_character({\n  id = \"win_bom_hero\",\n  name = \"BOM Hero v2\",\n  frames = { [0] = { pic = 0, state = 0, wait = 5, next = 0 } },\n  hooks = { on_tick = function(ctx, self) self.vars.v = (self.vars.v or 0) + 10 end },\n})\n";
+        hrm.queue_reload("win_bom_hero.lua", bom_v2);
+        let report = hrm.apply_at_tick_boundary(&mut sb, &mut world, &[0]);
+        assert!(report.failed.is_empty());
+        assert_eq!(report.reloaded_ids, vec!["win_bom_hero".to_owned()]);
+        assert_eq!(
+            sb.registry().get_entity("win_bom_hero").unwrap().name,
+            "BOM Hero v2"
+        );
+        sb.call_entity_hook("win_bom_hero", HookKind::OnTick, 0, HookArgs::Tick, &mut world)
+            .unwrap();
+        assert_eq!(world.entity_vars(0).unwrap().get_int("v"), Some(11));
+    }
 }

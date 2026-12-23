@@ -306,6 +306,9 @@ def build_desktop(cargo: str, release: bool, check_only: bool):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     t0 = time.time()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true", help="Build optimized release binaries (default unless --debug).")

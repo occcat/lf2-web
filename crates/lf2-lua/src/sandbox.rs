@@ -620,6 +620,7 @@ impl LuaSandbox {
     /// occurs, fuel runs out, or the 512 KiB memory cap is exceeded, previously
     /// registered characters/items/projectiles/stages and their hooks remain untouched.
     pub fn load_script(&mut self, name: &str, source: &str) -> Result<Vec<String>, SandboxError> {
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         self.staging.borrow_mut().entities.clear();
         self.staging.borrow_mut().stages.clear();
         self.pending_op.borrow_mut().take();
@@ -673,6 +674,7 @@ impl LuaSandbox {
     /// Evaluates an arbitrary Lua expression or snippet inside the frozen `_ENV`
     /// using the hook fuel budget (useful for security tests and validation).
     pub fn eval_sandboxed(&mut self, name: &str, source: &str) -> Result<HookOutcome, SandboxError> {
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         self.pending_op.borrow_mut().take();
         let compile_res = self.lua.try_enter(|ctx| {
             let env = ctx.fetch(&self.frozen_env);

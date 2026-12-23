@@ -24,7 +24,6 @@ license = "MIT"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 ruzstd = "0.9"
 serde_json = "1.0"
-lf2-wasm-rng = { path = "crates/lf2-wasm-rng" }
 lf2-core = { path = "crates/lf2-core" }
 lf2-lua = { path = "crates/lf2-lua" }
 lf2-stream = { path = "crates/lf2-stream" }

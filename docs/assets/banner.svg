@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 270" width="1200" height="270" role="img" aria-labelledby="title">
+  <title id="title">LF2 Web · WebAssembly / SDL2 / C++20</title>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".36">
+      <stop stop-color="#0b1025"/>
+      <stop offset="1" stop-color="#172850"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M0 32V0H32" stroke="#6aacff" stroke-opacity=".13" fill="none"/>
+    </pattern>
+    <path id="spark" d="M-4-12H4V-4H12V4H4V12H-4V4H-12V-4H-4Z"/>
+    <g id="lf2">
+      <path d="M0 0H2V5H5V7H0Z M6 0H11V2H8V3H10V4H8V7H6Z M12 0H17V4H14V5H17V7H12V3H15V2H12Z"/>
+    </g>
+    <g id="web">
+      <path fill-rule="evenodd" d="M20 0H22V5H23V2H24V5H25V0H27V6H26V7H24V6H23V7H21V6H20Z M28 0H33V2H30V3H32V4H30V5H33V7H28Z M34 0H39V1H40V3H39V4H40V6H39V7H34Z M36 1.5V3H38V1.5Z M36 4V5.5H38V4Z"/>
+    </g>
+    <path id="pad" d="M3 0H27V1H29V3H30V13H29V15H27V16H22V15H21V14H20V13H10V14H9V15H8V16H3V15H1V13H0V3H1V1H3Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1200V270H0Z"/>
+  <path fill="url(#grid)" d="M0 0H1200V270H0Z"/>
+  <g transform="translate(76 64) scale(15)">
+    <g fill="#314682" transform="translate(0 .5)">
+      <use xlink:href="#lf2"/><use xlink:href="#web"/>
+    </g>
+    <use xlink:href="#lf2" fill="#56ede2"/>
+    <use xlink:href="#web" fill="#eff6ff"/>
+  </g>
+  <text x="76" y="220" fill="#b4c7ef" font-size="23" font-family="monospace" font-weight="bold" letter-spacing="3">WEBASSEMBLY / SDL2 / C++20</text>
+  <path fill="#ffce6d" d="M699 139h30v30h-30Z"/>
+  <g transform="translate(832 73) scale(9)">
+    <use xlink:href="#pad" y="1" fill="#060e25"/>
+    <use xlink:href="#pad" fill="#748ac6"/>
+    <use xlink:href="#pad" y="-1" fill="#e6edff"/>
+    <path fill="#152347" d="M5 3H8V5H10V8H8V10H5V8H3V5H5Z M12 9H14V10H12Z M16 9H18V10H16Z"/>
+    <path fill="#9faed6" d="M6 6H7V7H6Z"/>
+    <g stroke="#162953" stroke-width=".65">
+      <circle cx="20.5" cy="7.5" r="2.1" fill="#53d6d1"/>
+      <circle cx="25" cy="5" r="2.1" fill="#ffa56f"/>
+    </g>
+  </g>
+  <use xlink:href="#spark" fill="#ffce6d" x="805" y="54"/>
+  <use xlink:href="#spark" fill="#56ede2" x="1130" y="200"/>
+  <path d="M758 204h9v9h-9z M1125 82h8v8h-8z M1017 226h7v7h-7z" fill="#8ea8ff"/>
+</svg>

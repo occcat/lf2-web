@@ -1,0 +1,129 @@
+<div align="center">
+
+<img src="docs/assets/banner.svg" width="100%" alt="LF2 Web · WebAssembly / SDL2 / C++20" />
+
+**在同一个浏览器标签页里，切换《小朋友齐打交 2》原版、凯特三种模式和 NTSD 2.4。**
+
+[简介](#简介) · [特性](#特性) · [安装](#安装) · [快速上手](#快速上手) · [资源准备](docs/resources.md) · [手动检查](#手动检查)
+
+</div>
+
+## 简介
+
+LF2 Web 把 [LF2-decomp 的 C++ 引擎](https://github.com/0xd34db8/LF2-decomp/tree/b85ebd823f73ce7e5afe7f2978ef99484f945160/lifted) 编译成 WebAssembly。网页负责加载本地资源、传递键盘输入、播放音乐，并把当前角色、地图和招式显示在画布旁边。
+
+如果你只想试一局，可以从原版第一关开始。要对照不同版本的出招方式，切换顶部的版本按钮，再在招式表里搜索同一名角色。切换时会回到标题画面，当前对局不会保留。
+
+> [!IMPORTANT]
+> 这里提供网页源码、适配补丁和构建工具。**游戏数据、图片、音乐以及可直接运行的构建包都需要在本地准备。** 完整打包需要五套数据及配套界面位图，开始前请核对[资源清单](docs/resources.md)。已有完整 `dist/` 的用户可以直接跳到[快速上手](#快速上手)。
+
+## 特性
+
+- **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
+- **按差异加载**。打包时，相同内容只保存一份。切换版本时，页面会卸载不再需要的文件，只挂载新增或变动的资源。
+- **随选随查的招式表**。按角色名搜索、只看已选玩家，查看指令、目标帧和消耗。部分招式带有额外说明。
+- **本地练习与调试**。提供第一关和预设对战入口，可恢复体力与魔力，或打开碰撞框观察攻击范围。
+- **键盘与音频**。P1 有三套键位预设。可调主音量、试音，并在支持的浏览器中选择音频输出设备。
+
+## 安装
+
+需要 Git、Python 3.10 或更高版本和支持 WebAssembly 的桌面浏览器。下方以 Python 3.12 和 Emscripten 7.0.5 为例。Node.js 24 用于开发检查。
+
+### 1. 获取仓库和 Python 依赖
+
+```bash
+git clone https://github.com/occcat/lf2-web.git
+cd lf2-web
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Windows 用户在命令提示符中用 `py -3.12 -m venv .venv` 创建环境，用 `.venv\Scripts\activate.bat` 激活，再执行上面的安装命令。`imageio-ffmpeg` 用于将本地 WMA 音乐转成浏览器可播放的 MP3。
+
+### 2. 准备引擎和编译器
+
+在仓库根目录运行以下命令。首次应用补丁时，脚本会从 GitHub 获取固定提交的上游源码，放在本地 `LF2-decomp/`。它会检查版本和未提交改动，已打过补丁的目录可跳过第一行。
+
+```bash
+python tools/apply_wasm_patches.py
+git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git
+./emsdk/emsdk install 7.0.5
+./emsdk/emsdk activate 7.0.5
+source ./emsdk/emsdk_env.sh
+python tools/build_wasm.py
+```
+
+Windows 命令提示符中，将 `./emsdk/emsdk` 换成 `emsdk\emsdk.bat`，用 `call emsdk\emsdk_env.bat` 加载环境。每次新开终端编译前，重新加载一次环境即可。已有可用的 `em++` 时，可跳过 SDK 安装。
+
+编译成功后，`dist/` 中应有 `index.html`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
+
+### 3. 打包本地资源
+
+按[目录示例](docs/resources.md)把有权使用的文件放进 `resources/`，或用环境变量 `LF2_RESOURCES` 指定资源根目录。
+
+```bash
+python tools/build_assets.py
+```
+
+完成后查看 `dist/asset_report.json`，确认五个版本都有清单，角色数、背景音乐数量和隔离文件数符合预期。打包会清理旧清单不再引用的缓存，原始文件请留在资源目录中。
+
+## 快速上手
+
+在项目根目录启动本地服务器。Windows 下也可以运行 [start-web.cmd](start-web.cmd)。
+
+```bash
+python tools/server.py
+```
+
+1. 打开 [本地首页](http://127.0.0.1:18765/)，等画布下方出现角色和地图数量。请通过 HTTP 加载页面，直接双击 HTML 会影响 Wasm 和资源请求。
+2. 选择顶部的 **官方原版 LF2**，点击 **原版闯关第一关**。状态栏显示 `Lion Forest` 时即可操作。
+3. 单击画布，让键盘焦点回到游戏并开启声音。默认用 `W A S D` 移动，`J` 攻击，`K` 跳跃，`L` 防御。
+4. 打开 **招式表抽屉**，选择 **已选玩家招式**。查完后再点一下画布即可继续操作。回到终端按 `Ctrl+C` 关闭服务。
+
+### 直接进入某个版本
+
+| 版本 | 本地入口 | 适合从哪里开始 |
+| --- | --- | --- |
+| LF2 v2.0a | [`?ed=vanilla`](http://127.0.0.1:18765/?ed=vanilla) | 狮子山森林第一关 |
+| 凯特原版模式 | [`?ed=ver1`](http://127.0.0.1:18765/?ed=ver1) | 默认入口，查看凯特的招式 |
+| 凯特隐藏模式 I | [`?ed=ver2`](http://127.0.0.1:18765/?ed=ver2) | 闯关 Plus 与隐藏关 5-7 |
+| 凯特隐藏模式 II | [`?ed=ver3`](http://127.0.0.1:18765/?ed=ver3) | 2xPlus 小游戏和音乐盒 |
+| NTSD 2.4 | [`?ed=ntsd`](http://127.0.0.1:18765/?ed=ntsd) | 终结之谷预设对战 |
+
+端口被占用时，可用 `python tools/server.py 8080` 启动，随后把链接里的 `18765` 换成 `8080`。服务器仅监听本机回环地址。
+
+### 切换 P1 键位
+
+| 预设 | 移动 | 攻击 | 跳跃 | 防御 |
+| --- | --- | --- | --- | --- |
+| 笔记本（默认） | W / A / S / D | J | K | L |
+| 方向键 | ↑ / ↓ / ← / → | Z | X | C |
+| 原版小键盘 | 8 / 5 / 4 / 6 | Insert | Home | Delete |
+
+## 开发与排查
+
+| 遇到的情况 | 可以先检查 |
+| --- | --- |
+| 找不到 `em++` | 在当前终端加载 SDK 环境，运行 `em++ --version`。 |
+| 补丁提示已有改动 | 已完成初次应用时可直接编译。需要重新应用时先保留原目录，再让脚本准备干净检出。 |
+| 页面报清单或资源 404 | 核对 `dist/manifests/` 和 `dist/cas/` 是否出自同一次完整打包，详见[资源排查](docs/resources.md#排查)。 |
+| 只有画面没有声音 | 单击画布，再点 **试音**。若有音效但没有音乐，检查报告中的 `bgmFamilies`。 |
+| 修改页面后没有变化 | 编辑 [web/index.html](web/index.html)，将它复制到 `dist/index.html` 后刷新。重新编译也会复制页面。 |
+
+补丁入口在 [apply_wasm_patches.py](tools/apply_wasm_patches.py)，编译和打包分别由 [build_wasm.py](tools/build_wasm.py) 与 [build_assets.py](tools/build_assets.py) 负责。请保留源码中的修改，`dist/` 的内容会在下次构建时更新。
+
+## 手动检查
+
+在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查脚本、忽略规则、合成资源清单和本地 HTTP 服务。勾选额外构建后，还会编译和验证 Wasm。推送、PR 和定时任务都不会触发 CI。
+
+```bash
+python -m compileall -q tools tests
+python -m unittest discover -s tests -v
+```
+
+详见[分级测试计划](docs/testing.md)与[贡献流程](docs/workflow.md)。[反馈问题](https://github.com/occcat/lf2-web/issues/new)时请附版本参数、浏览器、复现步骤和错误信息，隐去本机路径，不要上传游戏文件。
+
+## 来源与使用范围
+
+本项目是社区适配工具。感谢 [LF2-decomp](https://github.com/0xd34db8/LF2-decomp)、[Emscripten](https://github.com/emscripten-core/emscripten) 和 [SDL](https://github.com/libsdl-org/SDL) 项目。Little Fighter 2 及各改版的名称、美术、音乐和数据归各自权利人所有。请自行准备有权使用的资源，并遵守各项目的使用和分发条件。

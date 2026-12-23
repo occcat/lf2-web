@@ -1,0 +1,97 @@
+# 从工作分支到合并
+
+[返回协作约定](../AGENTS.md) · [选择测试级别](testing.md) · [PR 正文模板](../.github/pull_request_template.md)
+
+每个方案使用自己的工作分支和 worktree。方案内每完成一个小里程碑就在该分支上独立提交。跨仓库任务对每个仓库分别完成以下步骤，并在各自的 PR 或 MR 中互相引用。
+
+## 1. 同步主工作区并查重
+
+在项目根目录执行。下面使用 Bash，后续命令沿用同一终端的变量。将 `asset-cache` 换成这次方案的简短英文名称。所有分支名使用英语，建议用小写单词和连字符。若 `$USER` 未设置或含非英文字符，先在当前终端设置英文用户名。
+
+```bash
+ROOT=$(git rev-parse --show-toplevel)
+BRANCH="$USER/asset-cache"
+TREE="$ROOT/.worktree/$BRANCH"
+(
+  set -eu
+  cd "$ROOT"
+  test -z "$(git status --porcelain)"
+  git switch main
+  git fetch --prune origin
+  git merge --ff-only origin/main
+  test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+  git check-ignore -q .worktree/probe
+  git check-ref-format --branch "$BRANCH"
+  git worktree list
+  test ! -e "$TREE"
+  test -z "$(git branch --list "$BRANCH")"
+  remote=$(git ls-remote --heads origin "refs/heads/$BRANCH")
+  test -z "$remote"
+  git worktree add -b "$BRANCH" "$TREE" main
+)
+```
+
+仅在整段成功后进入 `cd "$TREE"`。任何重名都要另取英文名并重新检查。不要复用其他方案的目录或覆盖已有分支。若主工作区有未提交内容、本地领先远端或历史出现分叉，先核对并保留已有工作，避免强制重置。
+
+## 2. 逐个里程碑提交
+
+在 worktree 里只暂存本次改动，检查 `git diff --cached --stat`、`git diff --cached --check` 和实际差异。留意意外带入的资源、生成物和用户目录。不要使用 `git add -f` 绕过忽略规则。
+
+按 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 写提交信息。标题为 `类型(可选范围): 中文摘要`，空一行再写中文正文。尽量写清修改了什么、为什么修改。标题与正文都必须填写，测试流水、任务状态、签名和无关说明留在提交信息之外。
+
+```text
+fix(assets): 在写入清单前检查全部版本目录
+
+先检查各版本的数据索引和界面位图，再开始生成清单。
+缺少任何一组输入时提前退出，避免覆盖上一次可用的资源映射。
+```
+
+## 3. 验证、推送与直接合并
+
+1. 在 worktree 对照 `git diff origin/main...HEAD` 列出受影响路径，按[分级计划](testing.md)测试。记录环境、命令、实际输出、耗时和未覆盖项。修复失败后重测。
+2. 确认工作区干净。执行 `git push -u origin "$BRANCH"`，记录 `TIP=$(git rev-parse HEAD)`。如果分支在测试期间被他人创建，停止并重新查重，不要强推。
+3. 以 `main` 为目标，用中文填写[五段正文](../.github/pull_request_template.md)。GitHub 使用 `gh pr create --base main --head "$BRANCH" --title "中文标题" --body-file "$BODY"`，其中 `BODY` 指向已填好的 Markdown 文件。GitLab 创建相应 MR，填写相同内容。
+4. 确认提交与验证过的 `TIP` 相同，合并条件满足后立即合并。GitHub 可用下方命令，`PR` 为刚创建的编号。GitLab 选择保留提交历史的合并方式。保留各里程碑提交，便于按原始提交核验。若出现冲突，解决后重新测试并更新正文，再合并。
+
+```bash
+gh pr merge "$PR" --merge --match-head-commit "$TIP" \
+  --subject "fix(assets): 补全资源打包前的输入检查" \
+  --body "在更新清单前验证全部输入目录，避免资源不齐时覆盖已有构建。"
+```
+
+## 4. 验证合并并清理
+
+先确认平台标记为已合并，再从主工作区拉取远端分支。`git merge-base --is-ancestor` 返回 0 才说明工作分支末端提交已进入主分支历史。未通过时保留分支和 worktree 排查，不要强删。
+
+清理前检查 `git -C "$TREE" status --short --ignored`。被忽略的资源、上游检出和本机环境也会随 worktree 移除，先妥善保留仍需使用的文件。仅清理本次方案创建且已合并的内容。
+
+```bash
+cd "$ROOT"
+(
+  set -eu
+  test "$(git branch --show-current)" = main
+  git fetch --prune origin
+  git merge-base --is-ancestor "$TIP" origin/main
+  test "$(git rev-parse "$BRANCH")" = "$TIP"
+  test -z "$(git -C "$TREE" status --porcelain)"
+  git merge --ff-only origin/main
+  git merge-base --is-ancestor "$TIP" main
+  remote=$(git ls-remote --heads origin "refs/heads/$BRANCH")
+  if test -n "$remote"; then
+    test "$(echo "$remote" | cut -f1)" = "$TIP"
+    git push --force-with-lease="refs/heads/$BRANCH:$TIP" origin ":refs/heads/$BRANCH"
+  fi
+  git worktree remove "$TREE"
+  git branch -d "$BRANCH"
+  git fetch --prune origin
+  git merge --ff-only origin/main
+  test "$(git rev-parse main)" = "$(git rev-parse origin/main)"
+  test -z "$(git branch --list "$BRANCH")"
+  test ! -e "$TREE"
+  git worktree list
+  git branch -a
+  git status --short --branch
+)
+```
+
+远端删除使用带预期提交的租约，避免误删他人新推送的提交。存在多个已合并分支时逐一核验、逐一清理，保留其他并行方案。最后确认本地 `main` 与远端一致、工作区干净，本次分支和 worktree 均无残留。

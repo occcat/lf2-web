@@ -1,0 +1,168 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+
+// Bosses and hidden fighters with armor, strong area attacks, or both.
+const candidates = {
+  vanilla: [52, 51, 50],
+  ver1: [51, 54, 38, 60],
+  ver2: [52, 54, 51, 38],
+  ver3: [52, 54, 51, 38],
+  ntsd: [50, 9, 38, 52],
+};
+
+const defaults = {
+  edition: 'vanilla',
+  starts: [0],
+  seeds: [1, 2, 3],
+  budget: 250000,
+  difficulty: 1,
+  assisted: false,
+  cpu: true,
+  waveGoal: 100,
+};
+
+function readOptions(args) {
+  const options = { ...defaults };
+  for (let i = 0; i < args.length; ++i) {
+    const option = args[i];
+    if (option === '--assisted') {
+      options.assisted = true;
+      continue;
+    }
+    if (option === '--keyboard') {
+      options.cpu = false;
+      continue;
+    }
+    if (option === '--require-clear') {
+      options.requireClear = true;
+      continue;
+    }
+    const value = args[++i];
+    assert(value !== undefined, `Missing value for ${option}`);
+    switch (option) {
+      case '--edition':
+        assert(Object.hasOwn(candidates, value), `Unknown edition ${value}`);
+        options.edition = value;
+        break;
+      case '--fighters':
+        options.fighters = parseList(value);
+        break;
+      case '--start':
+        options.starts = parseList(value);
+        break;
+      case '--seeds':
+        options.seeds = parseList(value);
+        break;
+      case '--budget':
+        options.budget = parseInteger(value, 1);
+        break;
+      case '--difficulty':
+        options.difficulty = parseInteger(value, -1, 2);
+        break;
+      case '--wave-goal':
+        options.waveGoal = parseInteger(value);
+        break;
+      case '--stop-after':
+        options.stopAfter = parseInteger(value, 1);
+        break;
+      default:
+        throw new Error(`Unknown option ${option}`);
+    }
+  }
+  return options;
+}
+
+function parseInteger(value, min = 0, max = Number.MAX_SAFE_INTEGER) {
+  assert(/^-?\d+$/.test(value), `Expected integer, received ${value}`);
+  const parsed = Number(value);
+  assert(Number.isSafeInteger(parsed) && parsed >= min && parsed <= max, `Out of range: ${value}`);
+  return parsed;
+}
+
+function parseList(value) {
+  return value.split(',').map(item => parseInteger(item));
+}
+
+function stageDefinitions(Module) {
+  const sections = {};
+  for (let stage = 0; stage < 60; ++stage) {
+    const phases = Module._lf2_qa_stage_phase_count(stage);
+    if (phases > 0) sections[stage] = phases;
+  }
+  return sections;
+}
+
+function run(Module, character, seed, options, sections) {
+  const start = options.start;
+  const startResult = Module._lf2_qa_stage_start(
+    character.id, start, options.difficulty, seed, +options.assisted, +options.cpu,
+    start === 50 ? options.waveGoal : 0,
+  );
+  assert.equal(startResult, 1, `Failed to start section ${start} with ${character.name} (${character.id})`);
+
+  const events = [];
+  const completed = [];
+  const started = performance.now();
+  let snapshot = { ticks: 0, status: 'running' };
+  while (snapshot.ticks < options.budget && snapshot.status === 'running') {
+    const budget = Math.min(1000, options.budget - snapshot.ticks);
+    const ptr = Module._lf2_qa_stage_advance(budget);
+    snapshot = JSON.parse(Module.UTF8ToString(ptr));
+    for (const event of snapshot.events) {
+      events.push(event);
+      if (event.fromStage !== event.stage) {
+        completed.push(event.fromStage);
+        process.stderr.write(`${options.edition} ${character.name} #${seed} cleared ${event.fromStage} @${event.tick}\n`);
+      }
+    }
+    if (snapshot.status === 'running' && options.stopAfter !== undefined &&
+        completed.length >= options.stopAfter) {
+      snapshot.status = 'section-goal';
+    }
+  }
+  delete snapshot.events;
+  if (snapshot.status === 'running') snapshot.status = 'tick-budget';
+  if (snapshot.status === 'cleared') completed.push(snapshot.stage);
+  const missing = Object.keys(sections).map(Number)
+    .filter(stage => stage !== 50 && stage >= start && !completed.includes(stage));
+  return {
+    edition: options.edition,
+    character: { id: character.id, name: character.name, nameZh: character.nameZh },
+    seed, start, assisted: options.assisted, difficulty: options.difficulty,
+    ...snapshot, completed, missing, events, ms: Math.round(performance.now() - started),
+  };
+}
+
+async function main() {
+  const options = readOptions(process.argv.slice(2));
+  const { open } = require('./qa_runtime.cjs');
+  const { Module, manifest } = await open(options.edition);
+  const sections = stageDefinitions(Module);
+  for (const start of options.starts) {
+    assert(Object.hasOwn(sections, start) || start === 50, `Missing section ${start}`);
+  }
+  console.log(JSON.stringify({ edition: options.edition, sections, options }));
+  for (const id of options.fighters ?? candidates[options.edition]) {
+    const character = manifest.characters.find(person => person.id === id);
+    assert(character, `Unknown character ${id} in ${options.edition}`);
+    for (const start of options.starts) {
+      for (const seed of options.seeds) {
+        const result = run(Module, character, seed, { ...options, start }, sections);
+        console.log(JSON.stringify(result));
+        process.stderr.write(
+          `${options.edition} ${character.name} #${seed} from ${start}: ${result.status} at ${result.stage}:${result.phase}, ` +
+          `HP ${result.hp}, ${result.ticks} ticks, ${result.ms} ms\n`,
+        );
+        const goalReached = result.status === 'wave-goal' || result.status === 'section-goal' ||
+          (result.status === 'cleared' && result.missing.length === 0);
+        if (options.requireClear && !goalReached) process.exitCode = 1;
+      }
+    }
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

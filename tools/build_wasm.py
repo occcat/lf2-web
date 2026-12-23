@@ -92,6 +92,7 @@ EXPORTED = [
     "_main",
     "_lf2_web_unlock_lf2net",
     "_lf2_web_toggle_hitbox_debug",
+    "_lf2_web_set_sprite_smoothing",
     "_lf2_web_set_clean_bgm",
     "_lf2_web_set_edition_index",
     "_lf2_web_reload_edition",

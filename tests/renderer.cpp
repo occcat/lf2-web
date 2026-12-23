@@ -1,5 +1,6 @@
 // Exercise the patched renderer in Node with synthetic, in-memory BMPs.
 #include "graphics/renderer.h"
+#include "core/global.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -191,6 +192,40 @@ int main() {
         assert(std::remove("alt.bmp") == 0);
         check(0, 140, green);
         check_edges(renderer, device, screen);
+
+        // A stage enemy may be outside the eight player HUD slots.
+        lf2::global_t world{};
+        world.objects[20] = &obj;
+        world.is_object_exists[20] = 1;
+        obj.file = file.get();
+        obj.team = 5;
+        obj.x = 100;
+        obj.z = 195;
+        obj.max_hp = 500;
+        obj.hp = 250;
+        file->type = lf2::TYPE_CHARACTER;
+        file->frames[0].pic = 0;
+        auto visible = [&] { return renderer.opponent_hp(world, 1, 0, 0, 794, 550); };
+        auto bars = visible();
+        assert(bars.size() == 1 && bars[0].slot == 20 && bars[0].width == 23);
+        bars[0].x = bars[0].y = 0;
+        renderer.draw_opponent_hp(bars);
+        SDL_RenderPresent(device);
+        assert(sample(screen, 23, 13) == 0xfa5458);
+        assert(sample(screen, 24, 13) != 0xfa5458);
+        obj.hp = 1;
+        assert(visible().front().width == 1);
+        obj.team = 1;
+        assert(visible().empty());
+        obj.team = 5;
+        obj.hp = 0;
+        assert(visible().empty());
+        obj.hp = 500;
+        file->frames[0].pic = 999;
+        assert(visible().empty());
+        file->frames[0].pic = 0;
+        file->type = lf2::TYPE_HEAVY_WEAPON;
+        assert(visible().empty());
     }
     SDL_DestroyRenderer(device);
     SDL_FreeSurface(screen);

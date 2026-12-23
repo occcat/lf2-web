@@ -119,9 +119,52 @@ patch_once(
     std::unordered_map<std::string, SDL_Texture*> m_textures;""",
     """    SDL_Renderer* m_renderer{nullptr};
     std::unordered_map<std::string, SDL_Texture*> m_textures;
+    std::unordered_map<std::string, std::string> m_texture_paths;
     int32_t m_bg_anim_counter{0}; // bg_anim_pause_fields_p6
     bool m_bg_anim_paused{false};"""
 )
+
+# Resolve a VFS alias only while its texture is alive. Never cache failed loads.
+patch_once(
+    "src/graphics/renderer.cpp",
+    "texture_path_lookup_p6",
+    """std::string renderer_t::normalize_path(const std::string& path) const {""",
+    """std::string renderer_t::normalize_path(const std::string& path) const {
+    auto cached = m_texture_paths.find(path);
+    if (cached != m_texture_paths.end()) return cached->second;"""
+)
+
+patch_once(
+    "src/graphics/renderer.cpp",
+    "texture_path_alias_p6",
+    """    if (it != m_textures.end()) {
+        return it->second;
+    }
+
+    SDL_Surface* surface = load_bitmap_surface(path);""",
+    """    if (it != m_textures.end()) {
+        m_texture_paths.try_emplace(path, norm);
+        return it->second;
+    }
+
+    SDL_Surface* surface = load_bitmap_surface(path);"""
+)
+
+patch_once(
+    "src/graphics/renderer.cpp",
+    "texture_path_store_p6",
+    """        m_textures[norm] = texture;""",
+    """        m_textures[norm] = texture;
+        m_texture_paths[path] = norm;"""
+)
+
+for op in ("erase(it)", "clear()"):
+    patch_once(
+        "src/graphics/renderer.cpp",
+        f"texture_path_{op}_p6",
+        f"    m_textures.{op};",
+        f"    m_textures.{op};\n    m_texture_paths.clear();"
+    )
 
 patch_once(
     "src/graphics/renderer.cpp",

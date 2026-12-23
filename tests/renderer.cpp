@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <filesystem>
 
 static constexpr Uint32 red = 0xff0000;
 static constexpr Uint32 green = 0x00ff00;
@@ -70,6 +71,19 @@ int main() {
         renderer.clear_textures();
         assert(std::remove("alt.bmp") == 0);
         check(0, 140, red);    // Missing alternate.
+
+        // A UI alias can change between editions or when a layer is unloaded.
+        std::filesystem::create_directories("data/ui");
+        make_sheet("data/ui/alt.bmp", 15, 15, green);
+        check(0, 140, green);
+        assert(renderer.load_texture("ALT.bmp") == renderer.get_texture("data/ui/alt.bmp"));
+        assert(renderer.release_texture("data/ui/alt.bmp"));
+        make_sheet("alt.bmp", 15, 15, blue);
+        check(0, 140, blue);
+        assert(renderer.load_texture("ALT.bmp") == renderer.get_texture("alt.bmp"));
+        renderer.clear_textures();
+        assert(std::remove("alt.bmp") == 0);
+        check(0, 140, green);
     }
     SDL_DestroyRenderer(device);
     SDL_FreeSurface(screen);

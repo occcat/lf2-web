@@ -49,17 +49,10 @@ function landmarks(c) {
   ].filter(Number.isInteger))];
 }
 
-async function run() {
-  const [build, matrix, edition, output, selection] = process.argv.slice(2);
-  if (!output) throw new Error(
-    'Usage: node tools/qa_visual.cjs scratch-build matrix.json edition output [selection.json]');
-  const plan = JSON.parse(fs.readFileSync(matrix, 'utf8'))[edition];
-  if (!plan) throw new Error('Unknown edition: ' + edition);
+function capture(Module, plan, entries, output) {
   const names = new Map(plan.characters.map(c => [c.id, c.name]));
   const cases = [...plan.cases, ...(plan.basic_cases || [])];
-  const entries = selection ? JSON.parse(fs.readFileSync(selection, 'utf8')) : select(cases);
   fs.mkdirSync(output);
-  const Module = await open(build, edition);
   const results = [];
   for (const [sequence, entry] of entries.entries()) {
     const {index, opts = {}, seed = 0} = entry;
@@ -85,9 +78,37 @@ async function run() {
       move: c.skill ?? c.command, route: c.route, held, distance, seed, opts, smoothing, frames, shots,
       flags: examine(plan, c, result), result});
   }
+  return results;
+}
+
+async function run() {
+  const [build, matrix, edition, output, selection] = process.argv.slice(2);
+  if (!output) throw new Error(
+    'Usage: node tools/qa_visual.cjs scratch-build matrix.json edition output [selection.json]');
+  const plan = JSON.parse(fs.readFileSync(matrix, 'utf8'))[edition];
+  if (!plan) throw new Error('Unknown edition: ' + edition);
+  const cases = [...plan.cases, ...(plan.basic_cases || [])];
+  const entries = selection ? JSON.parse(fs.readFileSync(selection, 'utf8')) : select(cases);
+  const Module = await open(build, edition);
+  const results = capture(Module, plan, entries, output);
   fs.writeFileSync(path.join(output, 'index.json'), JSON.stringify({edition, samples: results}, null, 2));
   console.log(JSON.stringify({edition, samples: results.length,
     shots: results.reduce((total, r) => total + r.shots.length, 0)}));
 }
 
-if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });
+async function worker() {
+  const [build, matrix, edition] = process.argv.slice(3);
+  const plan = JSON.parse(fs.readFileSync(matrix, 'utf8'))[edition];
+  const Module = await open(build, edition);
+  const lines = require('node:readline').createInterface({input: process.stdin, crlfDelay: Infinity});
+  for await (const line of lines) {
+    const {entries, output} = JSON.parse(line);
+    const samples = capture(Module, plan, entries, output);
+    process.stdout.write('QA_VISUAL ' + JSON.stringify(samples) + '\n');
+  }
+}
+
+if (require.main === module) {
+  const task = process.argv[2] === '--worker' ? worker : run;
+  task().catch(error => { console.error(error); process.exitCode = 1; });
+}

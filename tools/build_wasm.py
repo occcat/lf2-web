@@ -105,6 +105,14 @@ EXPORTED = [
     "_lf2_web_quick_vs",
     "_lf2_web_quick_stage",
     "_lf2_web_get_state_json",
+    "_lf2_web_online_options",
+    "_lf2_web_online_begin",
+    "_lf2_web_online_input",
+    "_lf2_web_online_clear_input",
+    "_lf2_web_online_step",
+    "_lf2_web_online_hash",
+    "_lf2_web_online_catchup",
+    "_lf2_web_online_end",
 ]
 
 out_js = os.path.join(DIST_DIR, "lf2_kate.js")
@@ -126,7 +134,8 @@ if lr.returncode != 0:
     print("[LINK FAIL]\n", lr.stderr)
     sys.exit(3)
 
-shutil.copyfile(ROOT / "web/index.html", DIST_DIR / "index.html")
+for name in ("index.html", "online.js"):
+    shutil.copyfile(ROOT / "web" / name, DIST_DIR / name)
 wasm_sz = os.path.getsize(os.path.join(DIST_DIR, "lf2_kate.wasm"))
 js_sz = os.path.getsize(out_js)
 print(f"[SUCCESS] Built lf2_kate.wasm ({wasm_sz / 1024:.1f} KB) + lf2_kate.js ({js_sz / 1024:.1f} KB) in {time.time() - t0:.1f}s")

@@ -1,0 +1,1442 @@
+//! 1:1 Pure-Rust Headless Battle / Stage / Visual QA Harness
+//! (ports `tests/qa_skills.inc`, `tests/qa_stage.inc`, `tests/qa_visual.inc`,
+//! `tools/qa_visual_build.py`, and QA-used `main_web.cpp` endpoints).
+//!
+//! Zero `unsafe`, zero OS/SDL/DOM dependencies. All BMP captures are written directly
+//! into `self.vfs` as `/frame-N.bmp` via `Software794x550Renderer::encode_bmp_24bpp()`.
+
+use lf2_app::{Lf2App, KEY_DOWN, KEY_UP};
+use lf2_core::{
+    CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
+    TYPE_CHARACTER, TYPE_CRIMINAL,
+};
+use lf2_gameplay::{
+    initiate_grapple, world_process_firzen_fusion, Object, SimObserver,
+};
+use lf2_render::Camera;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::ops::{Deref, DerefMut};
+
+/// Re-export of `lf2_app::json_escape` for compatibility.
+pub use lf2_app::json_escape;
+
+/// Zero-overhead `SimObserver` used during `qa_skill` to trace frame entries & opoint spawns.
+#[derive(Default)]
+struct QaSkillObserver {
+    entries: Vec<u32>,
+    spawned: BTreeSet<u32>,
+}
+
+impl SimObserver for QaSkillObserver {
+    #[inline]
+    fn on_frame_enter(&mut self, slot: ObjSlot, frame: u32) {
+        if slot.0 == 0 {
+            self.entries.push(frame);
+        }
+    }
+
+    #[inline]
+    fn on_opoint_spawn(&mut self, owner: i32, file_id: u32) {
+        if owner == 0 {
+            self.spawned.insert(file_id);
+        }
+    }
+}
+
+/// Input parameters for `QaHost::qa_skill` (exact 22-parameter ABI of `tests/qa_skills.inc`).
+#[derive(Clone, Debug)]
+pub struct QaSkillArgs<'a> {
+    pub id: i32,
+    pub kind: i32,
+    pub from: i32,
+    pub trigger: i32,
+    pub partner: i32,
+    pub source: i32,
+    pub facing: i32,
+    pub y: i32,
+    pub grip: i32,
+    pub target_y: i32,
+    pub target_z: i32,
+    pub can_hit: i32,
+    pub moving: i32,
+    pub friendly: i32,
+    pub sequence: &'a str,
+    pub held: i32,
+    pub distance: i32,
+    pub seed: i32,
+    pub limit: i32,
+    pub edge_x: i32,
+    pub target_id: i32,
+    pub target_frame: i32,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum QaStageDodge {
+    None,
+    Retreat,
+    QuickAttack,
+    Shelter,
+}
+
+/// Stateful Stage QA runner matching `tests/qa_stage.inc::qa_stage_run_t`.
+#[derive(Clone, Debug, Default)]
+pub struct QaStageRun {
+    pub ticks: i32,
+    pub round_ticks: i32,
+    pub snapshot_round: i32,
+    pub completed_sections: i32,
+    pub last_x: i32,
+    pub stuck_ticks: i32,
+    pub dead_ticks: i32,
+    pub dodge_step: i32,
+    pub dodge_attempts: i32,
+    pub last_enemy_hp: i32,
+    pub last_enemy_count: i32,
+    pub idle_combat_ticks: i32,
+    pub assisted: bool,
+    pub cpu: bool,
+    pub wave_goal: u32,
+    pub last_hp: i32,
+    pub last_stage: u32,
+    pub last_phase: u32,
+    pub last_wave: u32,
+    pub status: String,
+}
+
+/// Unified pure-Rust Wasm + QA host wrapping [`Lf2App`] (zero `unsafe`).
+pub struct QaHost {
+    pub app: Lf2App,
+
+    // Visual QA capture state (tests/qa_visual.inc)
+    pub visual_enabled: bool,
+    pub visual_entered: bool,
+    pub visual_requested: BTreeSet<u32>,
+    pub visual_records: Vec<String>,
+
+    // Stage QA state (tests/qa_stage.inc)
+    pub stage_run: QaStageRun,
+}
+
+impl Default for QaHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Deref for QaHost {
+    type Target = Lf2App;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.app
+    }
+}
+
+impl DerefMut for QaHost {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.app
+    }
+}
+
+impl QaHost {
+    pub fn new() -> Self {
+        Self {
+            app: Lf2App::new(Edition::Vanilla, true),
+            visual_enabled: false,
+            visual_entered: false,
+            visual_requested: BTreeSet::new(),
+            visual_records: Vec::new(),
+            stage_run: QaStageRun::default(),
+        }
+    }
+
+    pub fn set_key_state(&mut self, vk: u8, down: bool) {
+        let idx = vk as usize;
+        self.app.router.input.key_states[idx] = if down { KEY_DOWN } else { KEY_UP };
+        self.app.router.input.key_pressed_since_update[idx] = false;
+        self.app.router.input.key_pending_up[idx] = false;
+    }
+
+    /// Advances one battle tick with a custom `SimObserver`, delegating to `Lf2App`.
+    pub fn step_one_tick<O: SimObserver>(&mut self, observer: &mut O) -> Option<ReplayFrame10> {
+        self.app.step_one_tick_observed(observer)
+    }
+
+    pub fn step_one_tick_noop(&mut self) {
+        self.app.step_one_tick();
+    }
+
+    /// Renders the current battle frame into `self.sw` (`794×550` RGBA8888).
+    pub fn render_battle(&mut self) {
+        self.app.render();
+    }
+
+    // =========================================================================
+    // QA #1: qa_init(edition) -> loaded_file_count (0 on failure)
+    // =========================================================================
+
+    pub fn qa_init(&mut self, edition_idx: i32) -> i32 {
+        self.app
+            .load_edition_internal(Edition::from_index(edition_idx), false)
+    }
+
+    // =========================================================================
+    // QA #2: qa_ticks(count)
+    // =========================================================================
+
+    pub fn qa_ticks(&mut self, count: i32) {
+        for _ in 0..count.max(0) {
+            self.app.step_one_tick();
+        }
+    }
+
+    // =========================================================================
+    // QA Combat Helpers (1:1 port of tests/qa_combat.inc)
+    // =========================================================================
+
+    pub fn qa_duel(&mut self, player: i32, target: i32, seat: i32, depth: i32) {
+        let random = player < 0;
+        let seat_idx = seat.clamp(0, 7) as usize;
+        self.app.ensure_ui_sounds_loaded();
+        self.app.unlock_lf2net();
+
+        for slot in &mut self.app.router.char_select.slots {
+            *slot = lf2_app::CharSlotUi::default();
+        }
+        let r0 = if random {
+            0
+        } else {
+            self.app.roster_index_for_id(player).unwrap_or(1)
+        };
+        let r1 = if random {
+            0
+        } else {
+            self.app.roster_index_for_id(target).unwrap_or(1)
+        };
+        self.app.router.char_select.slots[0] = lf2_app::CharSlotUi {
+            joined: true,
+            is_human: true,
+            is_ready: true,
+            roster_idx: r0,
+            team: 1,
+            ..Default::default()
+        };
+        self.app.router.char_select.slots[seat_idx] = lf2_app::CharSlotUi {
+            joined: true,
+            is_human: true,
+            is_ready: true,
+            roster_idx: r1,
+            team: 2,
+            ..Default::default()
+        };
+        self.app.router.char_select.selected_mode = lf2_core::GameMode::Vs;
+        self.app.router.char_select.selected_bg_id = if random { -1 } else { 2 };
+        self.app.enter_battle_from_loading(false);
+
+        if self.app.world.pool.exists[0] && self.app.world.pool.exists[1] {
+            let az = self.app.world.pool.slots[0].z;
+            self.app.world.pool.slots[0].blink_time = 0;
+            let b = &mut self.app.world.pool.slots[1];
+            b.z = az + depth;
+            b.z_position = f64::from(b.z);
+            b.blink_time = 0;
+        }
+    }
+
+    pub fn qa_set_hp(&mut self, idx: i32, hp: i32) {
+        if idx >= 0 && (idx as usize) < MAX_OBJECTS && self.app.world.pool.exists[idx as usize] {
+            let o = &mut self.app.world.pool.slots[idx as usize];
+            o.hp = hp;
+            o.dark_hp = hp;
+            o.mp = 0;
+        }
+    }
+
+    pub fn qa_master(&self, idx: i32) -> i32 {
+        if idx < 0 || (idx as usize) >= MAX_OBJECTS || !self.app.world.pool.exists[idx as usize] {
+            return -1;
+        }
+        self.app.world.pool.slots[idx as usize].clone
+    }
+
+    pub fn qa_p2_multi_clone(&mut self) {
+        if self.app.world.pool.exists[1] {
+            let fighter = &mut self.app.world.pool.slots[1];
+            fighter.frame_id1 = 271;
+            fighter.wait_counter = 0;
+        }
+    }
+
+    pub fn qa_sheet_start(&self, id: i32, index: i32) -> i32 {
+        if id < 0 || index < 0 {
+            return -1;
+        }
+        self.app
+            .db
+            .as_ref()
+            .and_then(|db| db.file_by_id(id as u32))
+            .and_then(|(_, file)| file.sheets.get(index as usize))
+            .map(|sh| sh.start_idx)
+            .unwrap_or(-1)
+    }
+
+    // =========================================================================
+    // QA #7 & #8: qa_visual_select / qa_visual_result / qa_visual_capture / step
+    // =========================================================================
+
+    pub fn qa_visual_select(&mut self, frames_csv: &str) {
+        self.visual_enabled = true;
+        self.visual_entered = false;
+        self.visual_requested.clear();
+        for tok in frames_csv.split(',') {
+            let trimmed = tok.trim();
+            if let Ok(frame) = trimmed.parse::<u32>() {
+                self.visual_requested.insert(frame);
+            }
+        }
+        for i in 0..self.visual_records.len() {
+            let _ = self.vfs.unlink(&format!("/frame-{i}.bmp"));
+        }
+        self.visual_records.clear();
+    }
+
+    pub fn qa_visual_result(&self) -> String {
+        let mut out = String::from("[");
+        for (i, rec) in self.visual_records.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(rec);
+        }
+        out.push(']');
+        out
+    }
+
+    fn qa_visual_capture(&mut self, phase: &str, tick: i32) {
+        if !self.visual_enabled || self.visual_records.len() >= 16 {
+            return;
+        }
+        if self.db.is_none() || !self.world.pool.exists[0] {
+            return;
+        }
+        // qa_visual_focus: center the real battle camera on the fixture's attacker
+        let p_x = self.world.pool.slots[0].x;
+        let mut cam = Camera::default();
+        cam.set_stage_width(self.world.bg_width);
+        cam.update_target(p_x, 0);
+        self.world.camera_x = cam.x;
+
+        self.render_battle();
+
+        let Ok(bmp) = self.sw.encode_bmp_24bpp() else {
+            return;
+        };
+        let name = format!("/frame-{}.bmp", self.visual_records.len());
+        self.vfs.write_file(&name, bmp);
+
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        let p = &self.world.pool.slots[0];
+        let Some(pf) = db.file(p.file_idx) else {
+            return;
+        };
+        let pic = pf
+            .frames
+            .get(p.frame_id1 as usize)
+            .map(|f| f.pic as i32)
+            .unwrap_or(-1);
+        let record = format!(
+            "{{\"path\":\"{}\",\"phase\":\"{}\",\"tick\":{},\"fighter\":{},\"frame\":{},\"facing\":{},\"x\":{},\"y\":{},\"palette\":{},\"pic\":{},\"blink\":{}}}",
+            name,
+            phase,
+            tick,
+            pf.id,
+            p.frame_id1,
+            p.facing,
+            p.x - self.world.camera_x,
+            p.z + p.y,
+            p.pic_no_gain,
+            pic,
+            p.blink_time
+        );
+        self.visual_records.push(record);
+    }
+
+    fn qa_visual_step(&mut self, tick: i32, held: i32, injured: bool, first_hit: bool) {
+        if !self.visual_enabled {
+            return;
+        }
+        let fid1 = self.world.pool.slots[0].frame_id1;
+        if self.visual_requested.remove(&fid1) {
+            self.qa_visual_capture("action", tick);
+            self.visual_entered = true;
+        }
+        if held > 1 && tick == held - 1 {
+            self.qa_visual_capture("held", tick);
+        }
+        if held > 1 && tick == held + 3 {
+            self.qa_visual_capture("released", tick);
+        }
+        if injured && first_hit {
+            self.qa_visual_capture("impact", tick);
+        }
+        if !self.visual_entered && tick == 0 {
+            self.qa_visual_capture("first-tick", tick);
+        }
+    }
+
+    // =========================================================================
+    // QA #3: qa_skill(...) — exact 1:1 port of tests/qa_skills.inc
+    // =========================================================================
+
+    fn pose_obj(o: &mut Object, frame: u32) {
+        o.frame_id1 = frame;
+        o.frame_id2 = frame;
+        o.frame_id3 = frame;
+        o.frame_id4 = frame;
+        o.wait_counter = 0;
+    }
+
+    fn place_obj(o: &mut Object, x: i32, y: i32, z: i32, facing: u8) {
+        o.x = x;
+        o.y = y;
+        o.z = z;
+        o.x_position = f64::from(x);
+        o.y_position = f64::from(y);
+        o.z_position = f64::from(z);
+        o.facing = facing;
+        o.x_velocity = 0.0;
+        o.y_velocity = 0.0;
+        o.z_velocity = 0.0;
+        o.blink_time = 0;
+    }
+
+    fn set_sequence_keys(&mut self, seq: &str, down: bool) {
+        for b in seq.bytes() {
+            if down {
+                self.send_vk_down(b);
+            } else {
+                self.send_vk_up(b);
+            }
+        }
+    }
+
+    fn setup_form(&mut self, kind: i32, from: i32, id: i32, trigger: i32, partner: i32) -> bool {
+        let Some(db_ref) = self.db.as_ref() else {
+            return false;
+        };
+        if !self.world.pool.exists[0] || !self.world.pool.exists[1] {
+            return false;
+        }
+        let p_id = db_ref
+            .file(self.world.pool.slots[0].file_idx)
+            .map(|f| f.id as i32);
+        if p_id.is_none() || db_ref.file(self.world.pool.slots[1].file_idx).is_none() {
+            return false;
+        }
+        if kind == 0 {
+            return p_id == Some(id);
+        }
+
+        // Unlisted base forms can only be exercised as fixtures via direct file lookup
+        if self.roster_index_for_id(from).is_none() {
+            let from_idx = (from >= 0)
+                .then(|| self.db.as_ref().unwrap().file_idx_by_id(from as u32))
+                .flatten();
+            if let Some(fidx) = from_idx {
+                self.world.pool.slots[0].file_idx = fidx;
+            } else {
+                return false;
+            }
+        }
+        let cur_p_id = self
+            .db
+            .as_ref()
+            .unwrap()
+            .file(self.world.pool.slots[0].file_idx)
+            .map(|f| f.id as i32);
+        if cur_p_id != Some(from) {
+            return false;
+        }
+        self.world.pool.slots[0].blink_time = 0;
+        self.world.pool.slots[1].blink_time = 0;
+
+        if kind == 5 {
+            return cur_p_id == Some(id);
+        }
+
+        match kind {
+            1 => {
+                if trigger < 0 || (trigger as usize) >= MAX_FRAMES {
+                    return false;
+                }
+                let present = self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .file(self.world.pool.slots[0].file_idx)
+                    .is_some_and(|f| f.frames.is_present(trigger));
+                if !present {
+                    return false;
+                }
+                Self::pose_obj(&mut self.world.pool.slots[0], trigger as u32);
+                self.step_one_tick_noop();
+            }
+            2 => {
+                let partner_fidx = (partner >= 0)
+                    .then(|| self.db.as_ref().unwrap().file_idx_by_id(partner as u32))
+                    .flatten();
+                let Some(pfidx) = partner_fidx else {
+                    return false;
+                };
+                let (px, pz, pteam) = {
+                    let p = &self.world.pool.slots[0];
+                    (p.x, p.z, p.team)
+                };
+                {
+                    let ally = &mut self.app.world.pool.slots[2];
+                    ally.reset();
+                    ally.file_idx = pfidx;
+                    ally.team = pteam;
+                    Self::place_obj(ally, px - 25, 0, pz, 0);
+                    ally.hp = 176;
+                    Self::pose_obj(ally, 9);
+                }
+                self.app.world.pool.exists[2] = true;
+                self.app.world.pool.slots[0].hp = 176;
+                Self::pose_obj(&mut self.app.world.pool.slots[0], 9);
+                let db = self.app.db.as_ref().unwrap();
+                world_process_firzen_fusion(&mut self.app.world.pool, db, 0);
+                if self.world.pool.slots[0].fusion_partner != Some(ObjSlot(2))
+                    || self.world.pool.exists[2]
+                {
+                    return false;
+                }
+            }
+            3 | 4 => {
+                if self.roster_index_for_id(id).is_none() {
+                    let id_fidx = (id >= 0)
+                        .then(|| self.db.as_ref().unwrap().file_idx_by_id(id as u32))
+                        .flatten();
+                    if let Some(fidx) = id_fidx {
+                        self.world.pool.slots[1].file_idx = fidx;
+                    } else {
+                        return false;
+                    }
+                }
+                let dummy_id = self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .file(self.world.pool.slots[1].file_idx)
+                    .map(|f| f.id as i32);
+                if dummy_id != Some(id) {
+                    return false;
+                }
+                Self::pose_obj(&mut self.world.pool.slots[0], 121);
+                let grappled = {
+                    let db = self.app.db.as_ref().unwrap();
+                    initiate_grapple(&mut self.app.world.pool, db, ObjSlot(0), ObjSlot(1))
+                };
+                if !grappled {
+                    return false;
+                }
+                self.set_sequence_keys("LKJ", true);
+                self.step_one_tick_noop();
+                self.set_sequence_keys("LKJ", false);
+                for _ in 0..65 {
+                    if self.world.pool.slots[0].uid >= 0 {
+                        break;
+                    }
+                    self.step_one_tick_noop();
+                }
+                if self.world.pool.slots[0].uid != from
+                    || self.world.pool.slots[0].transformed_to_id != id
+                {
+                    return false;
+                }
+                if kind == 4 {
+                    self.step_one_tick_noop();
+                    for vk in b"LKJ" {
+                        self.send_vk_down(*vk);
+                        self.step_one_tick_noop();
+                        self.send_vk_up(*vk);
+                    }
+                    for _ in 0..90 {
+                        if self.world.pool.slots[0].uid == -1 {
+                            break;
+                        }
+                        self.step_one_tick_noop();
+                    }
+                    let back_id = self
+                        .db
+                        .as_ref()
+                        .unwrap()
+                        .file(self.world.pool.slots[0].file_idx)
+                        .map(|f| f.id as i32);
+                    if self.world.pool.slots[0].uid != -1 || back_id != Some(from) {
+                        return false;
+                    }
+                    if trigger < 0 || (trigger as usize) >= MAX_FRAMES {
+                        return false;
+                    }
+                    Self::pose_obj(&mut self.world.pool.slots[0], trigger as u32);
+                    self.step_one_tick_noop();
+                }
+            }
+            _ => return false,
+        }
+
+        self.world.pool.exists[0]
+            && self
+                .db
+                .as_ref()
+                .unwrap()
+                .file(self.world.pool.slots[0].file_idx)
+                .is_some_and(|f| f.id as i32 == id)
+    }
+
+    pub fn qa_skill(&mut self, args: &QaSkillArgs<'_>) -> String {
+        if self.db.is_none() {
+            return r#"{"error":"no-db"}"#.to_string();
+        }
+        self.world.rng.reset();
+        for _ in 0..(args.seed.rem_euclid(127)) {
+            self.world.rng.next(0, 32);
+        }
+        self.reset_input();
+
+        let other = if args.kind == 3 || args.kind == 4 {
+            args.id
+        } else {
+            1
+        };
+        let second = self
+            .roster_index_for_id(other)
+            .or_else(|| self.roster_index_for_id(1));
+        if second.is_none() {
+            return r#"{"error":"dummy-roster"}"#.to_string();
+        }
+        self.quick_vs(args.from, other, 2);
+        // Set dummy slot 1 as human (stationary, no AI interference!)
+        self.world.slots[1].joined = true;
+        self.world.slots[1].is_human = true;
+        self.world.slots[1].team = 2;
+
+        if !self.setup_form(args.kind, args.from, args.id, args.trigger, args.partner) {
+            return r#"{"error":"form"}"#.to_string();
+        }
+        if args.kind != 0 {
+            self.qa_visual_capture("form", -2);
+        }
+
+        // Validate source frame on active form
+        let source_ok = args.source >= 0
+            && (args.source as usize) < MAX_FRAMES
+            && self
+                .db
+                .as_ref()
+                .unwrap()
+                .file(self.world.pool.slots[0].file_idx)
+                .is_some_and(|f| f.frames.is_present(args.source));
+        if !source_ok {
+            return r#"{"error":"source"}"#.to_string();
+        }
+
+        // Restore P1 & P2 cleanly while retaining identity, palette, copy, and fusion metadata
+        let saved = self.world.pool.slots[0].clone();
+        {
+            let p = &mut self.world.pool.slots[0];
+            p.reset();
+            p.file_idx = saved.file_idx;
+            p.pic_no_gain = saved.pic_no_gain;
+            p.uid = saved.uid;
+            p.transformed_to_id = saved.transformed_to_id;
+            p.fusion_partner = saved.fusion_partner;
+            p.fusion_state = saved.fusion_state;
+            p.fusion_self_id = saved.fusion_self_id;
+            p.fusion_partner_id = saved.fusion_partner_id;
+            p.firen_counter = saved.firen_counter;
+            p.owner = 0;
+            p.team = 1;
+        }
+
+        let target_fidx = (args.target_id >= 0)
+            .then(|| {
+                self.db
+                    .as_ref()
+                    .unwrap()
+                    .file_idx_by_id(args.target_id as u32)
+            })
+            .flatten();
+        let Some(target_fidx) = target_fidx else {
+            return r#"{"error":"dummy-file"}"#.to_string();
+        };
+
+        let target_frame_ok = args.target_frame >= 0
+            && (args.target_frame as usize) < MAX_FRAMES
+            && self
+                .db
+                .as_ref()
+                .unwrap()
+                .file(target_fidx)
+                .is_some_and(|f| f.frames.is_present(args.target_frame));
+        if !target_frame_ok {
+            return r#"{"error":"dummy-frame"}"#.to_string();
+        }
+
+        let friendly = args.friendly != 0;
+        let facing_u8 = if args.facing != 0 { 1u8 } else { 0u8 };
+        {
+            let d = &mut self.world.pool.slots[1];
+            d.reset();
+            d.file_idx = target_fidx;
+            d.owner = 1;
+            d.team = if friendly { 1 } else { 2 };
+        }
+        self.world.pool.exists[1] = true;
+        for i in 2..MAX_OBJECTS {
+            self.world.pool.exists[i] = false;
+        }
+
+        let bg_w = self.world.bg_width;
+        let bg_zmin = self.world.bg_zmin;
+        let bg_zmax = self.world.bg_zmax;
+        let x = if args.edge_x > 0 {
+            if facing_u8 != 0 {
+                bg_w - args.edge_x
+            } else {
+                args.edge_x
+            }
+        } else if bg_w >= 1600 {
+            if facing_u8 != 0 { bg_w - 360 } else { 360 }
+        } else {
+            bg_w / 2
+        };
+        let z = (bg_zmin + bg_zmax) / 2;
+
+        {
+            let p = &mut self.world.pool.slots[0];
+            Self::place_obj(p, x, args.y, z, facing_u8);
+            p.can_hit_flag = args.can_hit as i8;
+            if args.moving != 0 {
+                p.x_velocity = if facing_u8 != 0 { -8.0 } else { 8.0 };
+            }
+            Self::pose_obj(p, args.source as u32);
+            if args.sequence.is_empty() {
+                p.frame_id2 = 0xFFFF;
+            }
+        }
+        {
+            let d = &mut self.world.pool.slots[1];
+            let dx_pos = x + if facing_u8 != 0 { -args.distance } else { args.distance };
+            Self::place_obj(d, dx_pos, args.target_y, z + args.target_z, 1 - facing_u8);
+        }
+
+        // Auxiliary non-character target (projectile/puppet) placed at slot 2
+        let has_extra = self
+            .db
+            .as_ref()
+            .unwrap()
+            .file(target_fidx)
+            .is_some_and(|f| f.obj_type != TYPE_CHARACTER);
+        if has_extra {
+            let (dx_p, dy_p, dz_p) = {
+                let d = &self.world.pool.slots[1];
+                (d.x, d.y, d.z)
+            };
+            {
+                let extra = &mut self.app.world.pool.slots[2];
+                extra.reset();
+                extra.file_idx = target_fidx;
+                extra.owner = 1;
+                extra.team = 2;
+                Self::place_obj(extra, dx_p, dy_p, dz_p, facing_u8);
+                Self::pose_obj(extra, args.target_frame as u32);
+                extra.hp = 1000;
+            }
+            self.app.world.pool.exists[2] = true;
+            if let Some(f1) = self.app.db.as_ref().unwrap().file_idx_by_id(1) {
+                self.app.world.pool.slots[1].file_idx = f1;
+            }
+        }
+
+        Self::pose_obj(&mut self.app.world.pool.slots[1], 0);
+        if args.grip == 1 {
+            let ok = {
+                let db = self.app.db.as_ref().unwrap();
+                initiate_grapple(&mut self.app.world.pool, db, ObjSlot(0), ObjSlot(1))
+            };
+            if !ok {
+                return r#"{"error":"grapple"}"#.to_string();
+            }
+        }
+        if !has_extra && args.target_frame != 0 {
+            Self::pose_obj(&mut self.world.pool.slots[1], args.target_frame as u32);
+        }
+
+        self.reset_input();
+        let hp_sentinel = 1_000_000i32;
+        if friendly {
+            let d = &mut self.world.pool.slots[1];
+            d.max_hp = 500;
+            d.dark_hp = 500;
+            d.hp = 250;
+            self.world.pool.slots[0].hp = 250;
+        } else {
+            let d = &mut self.world.pool.slots[1];
+            d.max_hp = hp_sentinel;
+            d.dark_hp = hp_sentinel;
+            d.hp = hp_sentinel;
+        }
+
+        self.qa_visual_capture("ready", -1);
+
+        let mut obs = QaSkillObserver::default();
+        let mut frames: Vec<u32> = Vec::new();
+        let mut hurt = 0i32;
+        let mut max_dx = 0i32;
+        let mut max_dy = 0i32;
+        let mut max_dz = 0i32;
+        let mut ticks = 0i32;
+        let mut invalid = -1i32;
+        let mut auxiliary_damage = 0i32;
+        let mut caught = false;
+        let mut healing = false;
+        let mut invisible = false;
+
+        let mut seq_owned = args.sequence.to_string();
+        if (args.kind == 3 || args.kind == 4) && seq_owned == "LKJ" {
+            for vk in b"LK" {
+                self.send_vk_down(*vk);
+                self.step_one_tick_noop();
+                self.send_vk_up(*vk);
+            }
+            seq_owned = "J".to_string();
+        }
+
+        self.set_sequence_keys(&seq_owned, true);
+        while ticks < args.limit {
+            if ticks == args.held {
+                self.set_sequence_keys(&seq_owned, false);
+            }
+            self.step_one_tick(&mut obs);
+
+            let p_alive = self.world.pool.exists[0]
+                && self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .file(self.world.pool.slots[0].file_idx)
+                    .is_some();
+            let d_alive = self.world.pool.exists[1]
+                && self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .file(self.world.pool.slots[1].file_idx)
+                    .is_some();
+            if !p_alive || !d_alive {
+                break;
+            }
+
+            let d_hp_now = self.world.pool.slots[1].hp;
+            self.qa_visual_step(ticks, args.held, d_hp_now < hp_sentinel, hurt == 0);
+
+            if !friendly {
+                if d_hp_now < hp_sentinel {
+                    hurt += hp_sentinel - d_hp_now;
+                }
+                let d = &mut self.world.pool.slots[1];
+                d.hp = hp_sentinel;
+                d.dark_hp = hp_sentinel;
+            }
+            if has_extra && self.world.pool.exists[2] {
+                let extra = &self.world.pool.slots[2];
+                if self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .file(extra.file_idx)
+                    .is_some_and(|f| f.id as i32 == args.target_id)
+                {
+                    auxiliary_damage = auxiliary_damage.max(1000 - extra.hp);
+                }
+            }
+
+            let p = &self.world.pool.slots[0];
+            let d = &self.world.pool.slots[1];
+            healing |= d.heal_timer > 0 || p.heal_timer > 0;
+            invisible |= p.blink_time < -25;
+            if d.cpoint_caught == 0 && p.cpoint_catcher == 1 {
+                caught = true;
+            }
+
+            let p_fid1 = p.frame_id1;
+            let frame_valid = (p_fid1 as usize) < MAX_FRAMES
+                && self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .file(p.file_idx)
+                    .is_some_and(|f| f.frames.is_present(p_fid1 as i32));
+            if !frame_valid {
+                invalid = p_fid1 as i32;
+                break;
+            }
+
+            max_dx = max_dx.max((p.x - x).abs());
+            max_dy = max_dy.max((p.y - args.y).abs());
+            max_dz = max_dz.max((p.z - z).abs());
+            if frames.last().copied() != Some(p_fid1) {
+                frames.push(p_fid1);
+            }
+
+            let db = self.db.as_ref().unwrap();
+            for i in 2..MAX_OBJECTS {
+                if !self.world.pool.exists[i] {
+                    continue;
+                }
+                let o = &self.world.pool.slots[i];
+                if o.owner == 0 {
+                    if let Some(of) = db.file(o.file_idx) {
+                        obs.spawned.insert(of.id);
+                    }
+                }
+            }
+
+            if !friendly
+                && ticks > args.held.max(36)
+                && p_fid1 < 4
+                && (hurt > 0 || obs.spawned.is_empty())
+            {
+                ticks += 1;
+                break;
+            }
+            ticks += 1;
+        }
+
+        self.qa_visual_capture("recovery", ticks);
+        self.set_sequence_keys(&seq_owned, false);
+
+        let p = &self.world.pool.slots[0];
+        let d = &self.world.pool.slots[1];
+        let final_id = self
+            .db
+            .as_ref()
+            .and_then(|db| db.file(p.file_idx))
+            .map(|f| f.id as i32)
+            .unwrap_or(-1);
+        let lost = !(self.world.pool.exists[0] && self.world.pool.exists[1]);
+
+        let mut out = String::with_capacity(256);
+        out.push_str("{\"entries\":");
+        write_u32_array(&mut out, &obs.entries);
+        out.push_str(",\"frames\":");
+        write_u32_array(&mut out, &frames);
+        out.push_str(",\"spawned\":");
+        write_u32_iter(&mut out, obs.spawned.iter().copied());
+        if has_extra {
+            let _ = write!(out, ",\"auxiliaryDamage\":{auxiliary_damage}");
+        }
+        if friendly {
+            let _ = write!(out, ",\"allyHp\":{},\"healing\":{}", d.hp, i32::from(healing));
+        }
+        if invisible {
+            out.push_str(",\"invisible\":1");
+        }
+        let _ = write!(
+            out,
+            ",\"dx\":{max_dx},\"dy\":{max_dy},\"dz\":{max_dz},\"damage\":{hurt},\"caught\":{},\"mp\":{},\"hp\":{},\"final\":{final_id},\"invalid\":{invalid},\"ticks\":{ticks},\"lost\":{}}}",
+            i32::from(caught),
+            p.mp_used,
+            p.hp,
+            i32::from(lost)
+        );
+        out
+    }
+
+    // =========================================================================
+    // QA #4, #5, #6: Stage QA exports (exact 1:1 port of tests/qa_stage.inc)
+    // =========================================================================
+
+    pub fn qa_stage_phase_count(&self, stage: i32) -> i32 {
+        if stage < 0 {
+            return 0;
+        }
+        self.db
+            .as_ref()
+            .and_then(|db| db.stages.get(stage as u32))
+            .map(|st| st.phases.len() as i32)
+            .unwrap_or(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn qa_stage_start(
+        &mut self,
+        character: i32,
+        stage: i32,
+        difficulty: i32,
+        seed: u32,
+        assisted: i32,
+        cpu: i32,
+        wave_goal: u32,
+    ) -> i32 {
+        if self.db.is_none() || stage < 0 || character < 0 {
+            return 0;
+        }
+        self.stage_run = QaStageRun {
+            assisted: assisted != 0,
+            cpu: cpu != 0,
+            wave_goal,
+            ..Default::default()
+        };
+        self.reset_input();
+        self.world.rng.reset();
+        self.world.stage_runtime.reset_hero_bag();
+        let table = *self.world.rng.table();
+        self.world.rng.load_table(
+            &table,
+            seed.wrapping_mul(83),
+            seed.wrapping_mul(211),
+        );
+        self.router.char_select.difficulty = difficulty;
+        self.world.difficulty = difficulty;
+        self.quick_stage(character, stage + 100);
+
+        let Some(db) = self.app.db.as_ref() else {
+            return 0;
+        };
+        if !self.app.in_battle() || !self.app.world.pool.exists[0] {
+            return 0;
+        }
+        let player = &self.app.world.pool.slots[0];
+        let pid_matches = db
+            .file(player.file_idx)
+            .is_some_and(|f| f.id == character as u32);
+        if !pid_matches
+            || self.app.world.stage_runtime.current_stage_id != stage as u32
+            || (self.app.world.stage_runtime.current_phase(&db.stages).is_none()
+                && !self.app.world.is_survival_stage)
+        {
+            return 0;
+        }
+
+        let (p_hp, p_x) = (player.hp, player.x);
+        self.stage_run.last_hp = p_hp;
+        self.stage_run.last_x = p_x;
+        self.stage_run.last_stage = self.app.world.stage_runtime.current_stage_id;
+        self.stage_run.last_phase = self.app.world.stage_runtime.current_phase;
+        self.stage_run.last_wave = self.app.world.survival_runtime.current_wave;
+        1
+    }
+
+    fn qa_stage_target(&self, rescue_only: bool) -> Option<(i32, i32)> {
+        let db = self.db.as_ref()?;
+        if !self.world.pool.exists[0] {
+            return None;
+        }
+        let player = &self.world.pool.slots[0];
+        let mut nearest = None;
+        let mut closest = 100_000i32;
+
+        for i in 8..MAX_OBJECTS {
+            if !self.world.pool.exists[i] {
+                continue;
+            }
+            let obj = &self.world.pool.slots[i];
+            if obj.team != 5 || obj.y < -100 {
+                continue;
+            }
+            let Some(file) = db.file(obj.file_idx) else {
+                continue;
+            };
+            let Some(frame) = file.frames.get(obj.frame_id1 as usize) else {
+                continue;
+            };
+            let bdys = frame.bdys(&file.frames);
+            let hostage = file.obj_type == TYPE_CRIMINAL
+                && !bdys.is_empty()
+                && bdys[0].kind >= 1001;
+            let fighter = file.obj_type == TYPE_CHARACTER
+                && obj.clone < 0
+                && obj.hp > 0
+                && !bdys.is_empty();
+            if !hostage && (rescue_only || !fighter) {
+                continue;
+            }
+            let dist = (player.x - obj.x).abs() + (player.z - obj.z).abs() * 2;
+            if dist < closest {
+                closest = dist;
+                nearest = Some((obj.x, obj.z));
+            }
+        }
+        nearest
+    }
+
+    fn qa_stage_dodge(&mut self, crossing: bool) -> QaStageDodge {
+        let Some(db) = self.db.as_ref() else {
+            return QaStageDodge::None;
+        };
+        if !self.world.pool.exists[0] {
+            return QaStageDodge::None;
+        }
+        let p = &self.world.pool.slots[0];
+        let is_katian = self.edition == Edition::Kate3
+            && db.file(p.file_idx).is_some_and(|f| f.id == 52);
+        if !is_katian || self.world.stage_runtime.current_stage_id != 20 {
+            return QaStageDodge::None;
+        }
+        if self.stage_run.dodge_step > 0 {
+            return QaStageDodge::QuickAttack;
+        }
+        let phase = self.world.stage_runtime.current_phase;
+        if phase == 51 {
+            return QaStageDodge::Shelter;
+        }
+        if phase != 50 {
+            return QaStageDodge::None;
+        }
+        let bound = self
+            .world
+            .stage_runtime
+            .current_phase(&db.stages)
+            .map(|ph| ph.bound)
+            .unwrap_or(0);
+        let threshold = bound - 120;
+        if !crossing && p.x > threshold - 15 {
+            return QaStageDodge::Retreat;
+        }
+        if crossing && p.x >= threshold - 24 && p.facing == FACING_RIGHT && p.frame_id1 <= 11 {
+            self.stage_run.dodge_step = 1;
+            self.stage_run.dodge_attempts += 1;
+            return QaStageDodge::QuickAttack;
+        }
+        QaStageDodge::None
+    }
+
+    fn qa_stage_keyboard(
+        &mut self,
+        target: Option<(i32, i32)>,
+        crossing: bool,
+        dodge: QaStageDodge,
+    ) {
+        let mut right = crossing;
+        let mut left = false;
+        let mut up = false;
+        let mut down = false;
+        let mut attack = false;
+        let mut jump = false;
+        let mut defend = false;
+
+        if dodge != QaStageDodge::None {
+            right = false;
+            left = dodge == QaStageDodge::Retreat;
+            if dodge == QaStageDodge::QuickAttack {
+                defend = self.stage_run.dodge_step == 1;
+                down = self.stage_run.dodge_step == 2;
+                jump = self.stage_run.dodge_step == 3;
+                self.stage_run.dodge_step += 1;
+                if self.stage_run.dodge_step >= 25 {
+                    self.stage_run.dodge_step = 0;
+                }
+            }
+        } else if crossing && self.stage_run.stuck_ticks > 60 {
+            let attempt = (self.stage_run.stuck_ticks - 60) % 360;
+            up = attempt < 90;
+            down = (180..270).contains(&attempt);
+            jump = attempt % 30 == 0;
+            attack = attempt % 12 == 0;
+        } else if !crossing && self.world.pool.exists[0] {
+            if let Some((tx, tz)) = target {
+                let p = &self.world.pool.slots[0];
+                let dx = tx - p.x;
+                let dz = tz - p.z;
+                let faces_target = (dx >= 0) == (p.facing == FACING_RIGHT);
+                let close_x = dx.abs() <= 30;
+                let close_z = dz.abs() <= 5;
+                if !close_x || !faces_target {
+                    left = dx < 0;
+                    right = dx >= 0;
+                }
+                up = dz < -5;
+                down = dz > 5;
+                attack = close_x && close_z && faces_target && (self.stage_run.ticks % 4) < 2;
+                if self.edition == Edition::Kate1
+                    && self.stage_run.idle_combat_ticks >= 1000
+                    && !close_x
+                    && close_z
+                    && faces_target
+                {
+                    let step = self.stage_run.ticks % 240;
+                    defend = step == 0 || step == 80;
+                    attack = step == 2 || step == 82 || step == 166;
+                    up = step == 81;
+                    jump = step == 160;
+                    if step < 2 || (80..=82).contains(&step) {
+                        left = false;
+                        right = false;
+                    }
+                    if step == 1 {
+                        left = dx < 0;
+                        right = dx >= 0;
+                    }
+                }
+            }
+        }
+
+        let keys = self.router.control_cfg.players[0].keys;
+        self.set_key_state(keys[CtrlAction::Right as usize] as u8, right);
+        self.set_key_state(keys[CtrlAction::Left as usize] as u8, left);
+        self.set_key_state(keys[CtrlAction::Up as usize] as u8, up);
+        self.set_key_state(keys[CtrlAction::Down as usize] as u8, down);
+        self.set_key_state(keys[CtrlAction::Attack as usize] as u8, attack);
+        self.set_key_state(keys[CtrlAction::Jump as usize] as u8, jump);
+        self.set_key_state(keys[CtrlAction::Defend as usize] as u8, defend);
+    }
+
+    fn qa_stage_enemies(&self, mut details: Option<&mut String>) -> (i32, i32) {
+        let Some(db) = self.db.as_ref() else {
+            return (0, 0);
+        };
+        let (mut living, mut hp, mut shown) = (0i32, 0i32, 0i32);
+        for i in 8..MAX_OBJECTS {
+            if !self.world.pool.exists[i] {
+                continue;
+            }
+            let e = &self.world.pool.slots[i];
+            let Some(f) = db.file(e.file_idx) else {
+                continue;
+            };
+            if f.obj_type != TYPE_CHARACTER || e.team != 5 || e.clone >= 0 || e.hp <= 0 {
+                continue;
+            }
+            living += 1;
+            hp += e.hp;
+            if let Some(ref mut out) = details {
+                if shown < 12 {
+                    if shown > 0 {
+                        out.push(',');
+                    }
+                    shown += 1;
+                    let _ = write!(
+                        out,
+                        "{{\"id\":{},\"hp\":{},\"x\":{},\"y\":{},\"z\":{},\"frame\":{}}}",
+                        f.id, e.hp, e.x, e.y, e.z, e.frame_id1
+                    );
+                }
+            }
+        }
+        (living, hp)
+    }
+
+    fn tap_vk(&mut self, vk: u8) {
+        self.send_vk_down(vk);
+        self.send_vk_up(vk);
+    }
+
+    pub fn qa_stage_advance(&mut self, budget: i32, stop_after: i32) -> String {
+        let mut events = String::new();
+        let mut has_event = false;
+
+        for _ in 0..budget.max(0) {
+            if !self.stage_run.status.is_empty() {
+                break;
+            }
+            let crossing = self.world.stage_go_indicator;
+            if self.world.pool.exists[0] {
+                let px = self.world.pool.slots[0].x;
+                if px == self.stage_run.last_x && crossing {
+                    self.stage_run.stuck_ticks += 1;
+                } else {
+                    self.stage_run.stuck_ticks = 0;
+                }
+                self.stage_run.last_x = px;
+            } else {
+                self.stage_run.stuck_ticks = 0;
+            }
+
+            if self.stage_run.ticks % 30 == 0 {
+                let (living, ehp) = self.qa_stage_enemies(None);
+                if ehp == self.stage_run.last_enemy_hp && living == self.stage_run.last_enemy_count
+                {
+                    self.stage_run.idle_combat_ticks += 30;
+                } else {
+                    self.stage_run.idle_combat_ticks = 0;
+                }
+                self.stage_run.last_enemy_hp = ehp;
+                self.stage_run.last_enemy_count = living;
+            }
+
+            let rescue = self.world.stage_runtime.phase_ticks > 800;
+            let stalled = self.stage_run.idle_combat_ticks >= 1000;
+            let target = if self.world.pool.exists[0] && (rescue || !self.stage_run.cpu) {
+                self.qa_stage_target(self.stage_run.cpu && !stalled)
+            } else {
+                None
+            };
+            let dodge = self.qa_stage_dodge(crossing);
+            let human = crossing
+                || target.is_some()
+                || !self.stage_run.cpu
+                || self.world.curtain_active
+                || dodge != QaStageDodge::None;
+            self.world.slots[0].is_human = human;
+
+            self.qa_stage_keyboard(target, crossing, dodge);
+            if self.stage_run.ticks == 0 {
+                self.tap_vk(VirtualKey::F5 as u8);
+            }
+            if self.stage_run.assisted {
+                if self.stage_run.ticks == 0 {
+                    self.tap_vk(VirtualKey::F6 as u8);
+                }
+                if self.world.pool.exists[0]
+                    && self.world.pool.slots[0].hp < 500
+                    && self.world.round_counter == 0
+                {
+                    self.tap_vk(VirtualKey::F7 as u8);
+                }
+            }
+
+            self.step_one_tick_noop();
+            self.stage_run.ticks += 1;
+
+            let stage = self.world.stage_runtime.current_stage_id;
+            let phase = self.world.stage_runtime.current_phase;
+            let wave = self.world.survival_runtime.current_wave;
+            let round = self.world.round_counter;
+            self.stage_run.last_hp = if self.world.pool.exists[0] {
+                self.world.pool.slots[0].hp
+            } else {
+                0
+            };
+            self.stage_run.dead_ticks = if self.stage_run.last_hp <= 0 {
+                self.stage_run.dead_ticks + 1
+            } else {
+                0
+            };
+
+            if stage != self.stage_run.last_stage
+                || phase != self.stage_run.last_phase
+                || wave != self.stage_run.last_wave
+            {
+                if has_event {
+                    events.push(',');
+                }
+                has_event = true;
+                let _ = write!(
+                    events,
+                    "{{\"tick\":{},\"fromStage\":{},\"fromPhase\":{},\"stage\":{},\"phase\":{},\"wave\":{},\"hp\":{}}}",
+                    self.stage_run.ticks,
+                    self.stage_run.last_stage,
+                    self.stage_run.last_phase,
+                    stage,
+                    phase,
+                    wave,
+                    self.stage_run.last_hp
+                );
+                if stage != self.stage_run.last_stage {
+                    self.stage_run.completed_sections += 1;
+                }
+                self.stage_run.idle_combat_ticks = 0;
+                self.stage_run.last_stage = stage;
+                self.stage_run.last_phase = phase;
+                self.stage_run.last_wave = wave;
+            }
+
+            if round == self.stage_run.snapshot_round && round > 0 {
+                self.stage_run.round_ticks += 1;
+            } else {
+                self.stage_run.snapshot_round = round;
+                self.stage_run.round_ticks = 0;
+            }
+
+            if self.world.curtain_active && self.world.stage_runtime.cleared {
+                self.stage_run.status = "cleared".to_string();
+            } else if self.world.is_survival_stage
+                && self.stage_run.wave_goal > 0
+                && wave > self.stage_run.wave_goal
+            {
+                self.stage_run.status = "wave-goal".to_string();
+            } else if stop_after > 0 && self.stage_run.completed_sections >= stop_after {
+                self.stage_run.status = "section-goal".to_string();
+            } else if round >= 80
+                && self.stage_run.last_hp <= 0
+                && !self.world.stage_runtime.cleared
+            {
+                self.stage_run.status = "defeat".to_string();
+            } else if self.stage_run.dead_ticks >= 1800 && crossing {
+                self.stage_run.status = "defeat-at-go".to_string();
+            } else if self.stage_run.round_ticks >= 180 {
+                self.stage_run.status = "ending-stalled".to_string();
+            } else if !self.in_battle() {
+                self.stage_run.status = "left-battle".to_string();
+            }
+        }
+
+        let mut details = String::new();
+        let (living, ehp) = self.qa_stage_enemies(Some(&mut details));
+        let status = if self.stage_run.status.is_empty() {
+            "running"
+        } else {
+            &self.stage_run.status
+        };
+
+        let mut out = String::with_capacity(512);
+        let _ = write!(
+            out,
+            "{{\"status\":\"{status}\",\"ticks\":{},\"stage\":{},\"phase\":{},\"wave\":{},\"phaseTicks\":{},\"goStuckTicks\":{},\"fastForward\":{},\"arenaWidth\":{},\"playerBound\":{},\"hp\":{},\"round\":{},\"go\":{},\"dodgeAttempts\":{},\"f6\":{},\"f7\":{},\"enemies\":{living},\"enemyHp\":{ehp}",
+            self.stage_run.ticks,
+            self.stage_run.last_stage,
+            self.stage_run.last_phase,
+            self.stage_run.last_wave,
+            self.world.stage_runtime.phase_ticks,
+            self.stage_run.stuck_ticks,
+            self.world.fast_forward,
+            self.world.bg_width,
+            self.world.stage_player_x_bound,
+            self.stage_run.last_hp,
+            self.world.round_counter,
+            self.world.stage_go_indicator,
+            self.stage_run.dodge_attempts,
+            self.world.f6_uses,
+            self.world.f7_uses
+        );
+        if self.world.pool.exists[0] {
+            let p = &self.world.pool.slots[0];
+            if let Some(pf) = self.db.as_ref().and_then(|db| db.file(p.file_idx)) {
+                let _ = write!(
+                    out,
+                    ",\"player\":{{\"id\":{},\"mp\":{},\"x\":{},\"y\":{},\"z\":{},\"blockedRight\":{},\"frame\":{}}}",
+                    pf.id,
+                    p.mp,
+                    p.x,
+                    p.y,
+                    p.z,
+                    i32::from(p.blocked_right),
+                    p.frame_id1
+                );
+            }
+        }
+        let _ = write!(out, ",\"enemySample\":[{details}],\"events\":[{events}]}}");
+        out
+    }
+}
+
+fn write_u32_array(out: &mut String, values: &[u32]) {
+    write_u32_iter(out, values.iter().copied());
+}
+
+fn write_u32_iter(out: &mut String, iter: impl IntoIterator<Item = u32>) {
+    out.push('[');
+    for (idx, v) in iter.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{v}");
+    }
+    out.push(']');
+}

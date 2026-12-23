@@ -1,0 +1,371 @@
+#![forbid(unsafe_code)]
+
+//! LF2 application layer: non-battle 10-scene menu state machines, sub-tick input latching,
+//! secret cheat FSMs, F11/F12 volume OSD, and 49-key deterministic state JSON serializer.
+
+pub mod battle_render;
+pub mod engine;
+pub mod input;
+pub mod menu_render;
+pub mod online;
+pub mod scenes;
+pub mod state_json;
+
+pub use battle_render::{
+    compute_world_visible_opponents, object_to_render_view, render_battle_world,
+    BattleRenderConfig,
+};
+pub use engine::{HostCallbackEvent, Lf2App};
+pub use online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+
+pub use input::{
+    CheatUnlockEvent, InputState, KeyDownOutcome, MenuTriggers, SlotKeyClick, KEY_DOWN, KEY_UP,
+    VOLUME_DISPLAY_TICKS, VOLUME_MAX, VOLUME_MIN, VOLUME_STEP,
+};
+pub use menu_render::{
+    render_battle_setup, render_char_select, render_loading, render_menu_cursor,
+    render_mode_select, render_net_lobby, render_non_battle_scene, render_options,
+    render_replay_browser, render_title, render_tournament, render_volume_and_notify_osd,
+    LoadingRenderState, MenuRenderContext, RecordingNotifyKind, RecordingNotifyState,
+};
+pub use scenes::battle_setup::{
+    calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,
+    format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot,
+    is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup, BattleUnitSlot,
+    BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP, BATTLE_UNIT_IDS,
+};
+pub use scenes::char_select::{CharSelectPhase, CharSelectScene};
+pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
+pub use scenes::net_lobby::{
+    NetIpInput, NetLobbyScene, NetLobbyState, DEFAULT_NET_PORT, MAX_NET_IP_LEN,
+};
+pub use scenes::options::{OptionsSubstate, OptionsUi};
+pub use scenes::replay_browser::ReplayBrowserScene;
+pub use scenes::title::{TitleLayout, TitleScene, TITLE_ITEMS, TITLE_ITEM_COUNT};
+pub use scenes::tournament::{
+    ReplayTimestamp, TournamentContestant, TournamentController, TournamentDifficulty,
+    TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound, TournamentScene,
+    TournamentState,
+};
+pub use scenes::{
+    cycle_difficulty_value, default_fallback_roster, difficulty_name, is_roster_entry_selectable,
+    step_roster_index, CharSlotUi, HostAction, SceneId,
+};
+pub use state_json::{
+    build_human_players_json, json_escape, serialize_state_json, FighterJson, HumanPlayerJson,
+    OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
+};
+
+use lf2_core::{ControlConfig, Edition, GameMode, Lf2Prng, MemoryVfs, VisualRng};
+use lf2_data::{BackgroundDef, RosterEntry};
+
+/// Cohesive non-battle scene router tying together all menu scenes, [`InputState`],
+/// [`ControlConfig`], and 49-key [`StateJsonSnapshot`] generation.
+#[derive(Clone, Debug)]
+pub struct MenuRouter {
+    pub scene: SceneId,
+    pub edition: Edition,
+    pub is_web: bool,
+    pub p1_preset: i32,
+    pub control_cfg: ControlConfig,
+    pub input: InputState,
+    pub visual_rng: VisualRng,
+    pub title: TitleScene,
+    pub mode_select: ModeSelectScene,
+    pub char_select: CharSelectScene,
+    pub options: OptionsUi,
+    pub tournament: TournamentScene,
+    pub battle_setup: BattleSetupScene,
+    pub net_lobby: NetLobbyScene,
+    pub replay_browser: ReplayBrowserScene,
+}
+
+impl Default for MenuRouter {
+    fn default() -> Self {
+        Self::new(Edition::Vanilla, false)
+    }
+}
+
+impl MenuRouter {
+    pub fn new(edition: Edition, is_web: bool) -> Self {
+        Self {
+            scene: SceneId::Title,
+            edition,
+            is_web,
+            p1_preset: 0,
+            control_cfg: ControlConfig::authentic_defaults(),
+            input: InputState::new(),
+            visual_rng: VisualRng::new(0x1F20_2026),
+            title: TitleScene::new(),
+            mode_select: ModeSelectScene::new(),
+            char_select: CharSelectScene::new(),
+            options: OptionsUi::new(),
+            tournament: TournamentScene::new(),
+            battle_setup: BattleSetupScene::new(),
+            net_lobby: NetLobbyScene::new(),
+            replay_browser: ReplayBrowserScene::new(),
+        }
+    }
+
+    /// Applies one of the 3 non-overlapping 4P web presets and syncs Options UI.
+    pub fn apply_p1_key_preset(&mut self, preset_id: i32, vfs: Option<&MemoryVfs>) {
+        self.p1_preset = preset_id;
+        self.control_cfg.apply_web_preset(preset_id, vfs);
+        self.options.cfg = self.control_cfg.clone();
+        self.input.reset();
+    }
+
+    /// Transitions directly to `next_scene`, running standard enter hooks and clearing battle F-key latches.
+    pub fn change_scene(&mut self, next_scene: SceneId, vfs: Option<&MemoryVfs>) {
+        self.scene = next_scene;
+        self.input.clear_fkey_latches();
+        match next_scene {
+            SceneId::Title => self.title.on_enter(&mut self.visual_rng),
+            SceneId::Options => self.options.init(&self.control_cfg, vfs),
+            SceneId::CharSelect => self.char_select.enter(self.char_select.selected_mode),
+            SceneId::BattleSetup => self.battle_setup.enter(self.edition),
+            SceneId::ReplayBrowser => {
+                if let Some(fs) = vfs {
+                    self.replay_browser.refresh_from_vfs(fs);
+                }
+                self.replay_browser.cursor = 0;
+            }
+            _ => {}
+        }
+    }
+
+    /// Dispatches a raw Win32 key-down across Options / NetLobby IP widget / global `InputState`.
+    pub fn on_key_down(&mut self, vk: u8, shift_down: bool, caps_lock: bool) -> Vec<HostAction> {
+        if self.scene == SceneId::Options {
+            let (consumed, acts) =
+                self.options
+                    .handle_key_down(vk, shift_down, caps_lock, &self.control_cfg);
+            if consumed {
+                self.apply_internal_actions(&acts, &[], None, None);
+                return acts;
+            }
+        }
+        let in_battle = self.scene == SceneId::Battle;
+        let _outcome = self.input.on_key_down(vk, in_battle);
+        if self.scene == SceneId::NetLobby {
+            self.net_lobby.on_key_down(vk);
+        }
+        Vec::new()
+    }
+
+    #[inline]
+    pub fn on_key_up(&mut self, vk: u8) {
+        self.input.on_key_up(vk);
+    }
+
+    /// Steps the currently active non-battle scene by one tick and flushes sub-tick input latches.
+    pub fn tick_menu(
+        &mut self,
+        roster: &[RosterEntry],
+        backgrounds: &[BackgroundDef],
+        prng: &mut Lf2Prng,
+        vfs: Option<&MemoryVfs>,
+        ts: ReplayTimestamp,
+    ) -> Vec<HostAction> {
+        let actions = match self.scene {
+            SceneId::Title => self.title.update(
+                self.edition,
+                self.is_web,
+                &mut self.input,
+                &self.control_cfg,
+                &self.char_select.slots,
+            ),
+            SceneId::ModeSelect => {
+                let (chosen_mode, acts) = self.mode_select.update(
+                    &mut self.input,
+                    &self.control_cfg,
+                    &self.char_select.slots,
+                );
+                if let Some(mode) = chosen_mode {
+                    self.char_select.selected_mode = mode;
+                }
+                acts
+            }
+            SceneId::CharSelect => self.char_select.update(
+                &mut self.input,
+                &self.control_cfg,
+                roster,
+                backgrounds,
+            ),
+            SceneId::Options => {
+                self.options
+                    .update(&mut self.input, &self.control_cfg, &self.char_select.slots)
+            }
+            SceneId::Tournament => self.tournament.update(
+                &mut self.input,
+                &self.control_cfg,
+                roster,
+                &mut self.char_select.slots,
+                prng,
+                ts,
+            ),
+            SceneId::BattleSetup => {
+                let slots_copy = self.char_select.slots;
+                let cs = &mut self.char_select;
+                self.battle_setup.update(
+                    self.edition,
+                    &mut self.input,
+                    &self.control_cfg,
+                    &slots_copy,
+                    |dir| cs.cycle_arena_or_stage(dir, backgrounds),
+                )
+            }
+            SceneId::NetLobby => self.net_lobby.update(
+                self.is_web,
+                &mut self.input,
+                &self.control_cfg,
+                &self.char_select.slots,
+            ),
+            SceneId::ReplayBrowser => self.replay_browser.update(
+                &mut self.input,
+                &self.control_cfg,
+                &self.char_select.slots,
+            ),
+            SceneId::Loading | SceneId::Battle => Vec::new(),
+        };
+
+        self.apply_internal_actions(&actions, roster, Some(prng), vfs);
+        self.input.end_tick();
+        actions
+    }
+
+    fn apply_internal_actions(
+        &mut self,
+        actions: &[HostAction],
+        roster: &[RosterEntry],
+        mut prng: Option<&mut Lf2Prng>,
+        vfs: Option<&MemoryVfs>,
+    ) {
+        for act in actions {
+            match act {
+                HostAction::ChangeScene(next) => self.change_scene(*next, vfs),
+                HostAction::EnterOptions(sub) => {
+                    self.change_scene(SceneId::Options, vfs);
+                    self.options.set_substate(*sub);
+                }
+                HostAction::EnterTournament(mode) => {
+                    let p1 = self.control_cfg.players[0].name.clone();
+                    self.tournament.enter(*mode, roster, &p1);
+                    self.scene = SceneId::Tournament;
+                    self.input.clear_fkey_latches();
+                }
+                HostAction::EnterBattleSetup => {
+                    self.char_select.selected_mode = GameMode::Battle;
+                    self.change_scene(SceneId::BattleSetup, vfs);
+                }
+                HostAction::EnterNetLobby => {
+                    self.net_lobby.enter("127.0.0.1");
+                    self.scene = SceneId::NetLobby;
+                    self.input.clear_fkey_latches();
+                }
+                HostAction::StartDemoBattle => {
+                    if let Some(p) = prng.as_deref_mut() {
+                        self.char_select.setup_demo_slots(roster, p);
+                    }
+                    self.change_scene(SceneId::Loading, vfs);
+                }
+                HostAction::SaveControlConfig(cfg) => {
+                    self.control_cfg = (**cfg).clone();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Populates the menu/cursor/input fields of a [`StateJsonSnapshot`] ready for battle/audio
+    /// enrichment and [`serialize_state_json`].
+    pub fn build_base_state_snapshot(&self, roster: &[RosterEntry]) -> StateJsonSnapshot {
+        let mut snap = StateJsonSnapshot::default();
+        snap.scene = self.scene.as_i32();
+        snap.title_cursor = self.title.cursor;
+        snap.mode_cursor = self.mode_select.cursor;
+        snap.char_phase = self.char_select.phase.as_i32();
+        snap.net_lobby_state = self.net_lobby.state.as_i32();
+        snap.edition_idx = self.edition.as_index();
+        snap.p1_preset = self.p1_preset;
+        snap.p1_up_vk = self.control_cfg.players[0].keys[1];
+        snap.in_battle = self.scene == SceneId::Battle;
+        snap.stage_mode = self.char_select.selected_mode == GameMode::Stage;
+        snap.lf2net = self.input.cheat_lf2net;
+        snap.hitbox_debug = self.input.frame_debugger_active;
+        snap.master_vol = self.input.master_volume_pct();
+        snap.roster_count = roster.len();
+        snap.human_players = build_human_players_json(
+            self.scene,
+            snap.in_battle,
+            &self.char_select.slots,
+            roster,
+            &[],
+        );
+        snap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_core::VirtualKey;
+
+    #[test]
+    fn menu_router_walks_title_mode_select_char_select_to_battle_setup_and_serializes_json() {
+        let roster = default_fallback_roster();
+        let bgs = vec![];
+        let mut prng = Lf2Prng::new();
+        let mut router = MenuRouter::new(Edition::Kate1, true);
+        router.apply_p1_key_preset(0, None);
+
+        // Title -> ModeSelect (Enter on row 0)
+        router.on_key_down(VirtualKey::Return.as_u8(), false, false);
+        router.on_key_up(VirtualKey::Return.as_u8());
+        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        assert_eq!(router.scene, SceneId::ModeSelect);
+
+        // Move to Battle Mode (index 4 in VISIBLE_MODES) and confirm -> CharSelect
+        router.mode_select.cursor = 4;
+        router.on_key_down(VirtualKey::Return.as_u8(), false, false);
+        router.on_key_up(VirtualKey::Return.as_u8());
+        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        assert_eq!(router.scene, SceneId::CharSelect);
+        assert_eq!(router.char_select.selected_mode, GameMode::Battle);
+
+        // P1 joins ('J'), locks ('J'), skips countdown ('K'), confirms CPU modal -> BattleSetup
+        for &vk in b"JJK" {
+            router.on_key_down(vk, false, false);
+            router.on_key_up(vk);
+            router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        }
+        // One tick to transition from countdown==0 -> CpuCount
+        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        assert_eq!(router.char_select.phase, CharSelectPhase::CpuCount);
+
+        router.on_key_down(VirtualKey::Return.as_u8(), false, false);
+        router.on_key_up(VirtualKey::Return.as_u8());
+        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        assert_eq!(router.scene, SceneId::BattleSetup);
+
+        let snap = router.build_base_state_snapshot(&roster);
+        let json = serialize_state_json(&snap);
+        let parsed = crate::state_json::tests::parse_strict_json(&json).expect("valid 50-key JSON");
+        let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
+            panic!("expected top-level JSON object");
+        };
+        assert_eq!(obj.len(), 50);
+        assert_eq!(
+            obj["scene"],
+            crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)
+        );
+        assert_eq!(
+            obj["editionIdx"],
+            crate::state_json::tests::TestJson::Int(Edition::Kate1.as_index() as i64)
+        );
+        let crate::state_json::tests::TestJson::Arr(hps) = &obj["humanPlayers"] else {
+            panic!("expected humanPlayers array");
+        };
+        assert_eq!(hps.len(), 1);
+    }
+}

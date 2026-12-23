@@ -2,15 +2,14 @@
 
 [分级测试计划](testing.md) · [本地资源](resources.md)
 
-手动 CI 只编译适配层、运行合成测试。需要游戏数据的实战在本机完成。使用与网页相同的玩法目标文件，在 Node.js 中逐次调用游戏更新函数，省去显示、音频设备和浏览器定时。技能测试会重新编译三份带观测点的源文件，记录同一帧内被覆盖的动作和刚生成就离场的对象。观测点仅存在于测试构建。
+手动 CI 运行合成单元测试与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
 
 ## 准备
 
-从干净上游构建网页并备齐五版 `dist/`，激活 Python 环境与 Emscripten。先跑单版，资源足够再并行。每个进程需要数百 MB 内存，整批预留约 1 GB 磁盘与数分钟 CPU。长关卡可能再消耗数十分钟，`--budget` 限制单局游戏帧数。
+备齐五版 `dist/` 并激活 Python 虚拟环境，使用纯 Rust 构建脚本编排 QA 产物。先跑单版，资源足够再并行。长关卡可能消耗数分钟 CPU，`--budget` 限制单局游戏帧数。
 
 ```bash
-python tools/build_qa.py --skills
-python tools/build_qa.py
+python tools/build_engine.py --release --qa
 run=$(mktemp -d)
 python tools/qa_moves.py dist "$run/matrix.json"
 ```
@@ -47,23 +46,22 @@ python tools/qa_report.py "$run/matrix.json" "$run"
 
 ## 视觉验证与方向对照
 
-先按前文生成矩阵。在项目虚拟环境额外安装 Pillow 10.1 或更高版本。`qa_visual_build.py` 会在指定的**新临时目录**中复制构建对象、源码和私有资源，运行真实 SDL 软件渲染。全量图集留出数 GB 磁盘和数十分钟的目检时间。先运行单版再按内存决定并行度。
+先按前文构建 `target/qa/` 并生成矩阵。在项目虚拟环境额外安装 Pillow 10.1 或更高版本。纯 Rust `qa.wasm` 内置 `794×550` 软件渲染器并将关键帧 BMP 写入内存 VFS，无需 SDL2 或复制源码目录即可直接运行视觉回归。全量图集预留磁盘与目检时间，先运行单版再决定并行度。
 
 ```bash
 python -m pip install 'Pillow>=10.1'
 node tests/qa_rudolf.cjs "$run/matrix.json"
 node tests/qa_spread.cjs "$run/matrix.json"
-python tools/qa_visual_build.py "$run/visual"
 for ed in vanilla ver1 ver2 ver3 ntsd; do
-  python tools/qa_visual_catalog.py "$run/visual" "$run/matrix.json" "$ed" "$run/$ed-guide" || break
-  python tools/qa_visual_variants.py "$run/visual" "$run/matrix.json" "$ed" "$run/$ed-variants" || break
+  python tools/qa_visual_catalog.py . "$run/matrix.json" "$ed" "$run/$ed-guide" || break
+  python tools/qa_visual_variants.py . "$run/matrix.json" "$ed" "$run/$ed-variants" || break
 done
 ```
 
 - 先按清单角色编号和招式下标核对所有卡片。逐条查看起手、效果和后续姿态。合体及同一逻辑更新内跳转的招式需要对照进入事件和可见的前后帧。
 - 再核对每个入口、方向和按键时长。图中 `t` 为轻按，`H` 为长按。每张图同名 JSON 提供用例、站位、动画帧及实际伤害。命中闪光、隐身帧和局部取景都有可能遮挡角色。
-- 需要全景时将 `[{"index":0,"held":1,"seed":1,"distance":62}]` 这样的选择数组存入 JSON，给 `qa_visual_variants.py` 追加 `--selection 选择.json --timeline` 并指定新输出目录。每行最多展示六个阶段。用 `node tools/qa_visual.cjs 构建目录 矩阵.json 版本 输出目录 选择.json` 保留全画幅 BMP。
-- 固定距离没有扣血时按实际高度、纵深和生成位置重试，对称问题用相同种子和站位测双向。图集和复拍记录留在本机，公开仓库不存游戏画面。Ego Lite 的实机检查还要覆盖屏幕布局、操作、音频和真实帧间衔接。
+- 需要全景时将 `[{"index":0,"held":1,"seed":1,"distance":62}]` 这样的选择数组存入 JSON，给 `qa_visual_variants.py` 追加 `--selection 选择.json --timeline` 并指定新输出目录。每行最多展示六个阶段。用 `node tools/qa_visual.cjs . 矩阵.json 版本 输出目录 选择.json` 保留全画幅 BMP。
+- 固定距离没有扣血时按实际高度、纵深和生成位置重试，对称问题用相同种子和站位测双向。图集和复拍记录留在本机，公开仓库不存游戏画面。`ego-browser` 的实机检查还要覆盖屏幕布局、操作、音频和真实帧间衔接。
 
 ## 闯关
 

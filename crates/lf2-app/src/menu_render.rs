@@ -1,0 +1,1706 @@
+//! Pixel-faithful rendering pipeline for all 9 non-battle LF2 scenes (`Title`, `ModeSelect`,
+//! `CharSelect`, `Loading`, `Options`, `Tournament`, `BattleSetup`, `NetLobby`,
+//! `ReplayBrowser`), software cursor, and bottom-left volume/recording OSD overlays.
+//!
+//! Parity: `patched_src/app/{app.cpp, options.cpp, tournament.cpp, hud_overlays.cpp}`.
+
+use crate::input::InputState;
+use crate::scenes::battle_setup::{
+    format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot, BattleSetupScene,
+    BATTLE_UNIT_IDS,
+};
+use crate::scenes::char_select::{CharSelectPhase, CharSelectScene};
+use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
+use crate::scenes::net_lobby::{NetLobbyScene, NetLobbyState};
+use crate::scenes::options::{OptionsSubstate, OptionsUi};
+use crate::scenes::replay_browser::ReplayBrowserScene;
+use crate::scenes::title::{TitleScene, TITLE_ITEMS};
+use crate::scenes::tournament::{
+    TournamentController, TournamentRound, TournamentScene, TournamentState,
+};
+use crate::scenes::{difficulty_name, SceneId};
+use crate::MenuRouter;
+use lf2_core::{
+    ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, VirtualKey, WINDOW_HEIGHT,
+    WINDOW_WIDTH,
+};
+use lf2_data::{BackgroundDef, RosterEntry};
+use lf2_render::{Lf2Renderer, Rect};
+
+const ALL_CTRL_ACTIONS: [CtrlAction; 7] = [
+    CtrlAction::Up,
+    CtrlAction::Down,
+    CtrlAction::Left,
+    CtrlAction::Right,
+    CtrlAction::Attack,
+    CtrlAction::Jump,
+    CtrlAction::Defend,
+];
+
+const ACTION_LABELS: [&str; 7] = ["UP", "DOWN", "LEFT", "RIGHT", "ATTACK", "JUMP", "DEFEND"];
+
+const MC5_TITLE_UNSEL_RECTS: [Rect; 5] = [
+    Rect::new(41, 19, 190, 18),
+    Rect::new(24, 48, 224, 20),
+    Rect::new(18, 80, 236, 20),
+    Rect::new(29, 112, 218, 19),
+    Rect::new(20, 142, 233, 19),
+];
+
+const TITLE_SEL_RECTS: [Rect; 5] = [
+    Rect::new(562, 111, 190, 18),
+    Rect::new(545, 140, 224, 20),
+    Rect::new(539, 172, 236, 20),
+    Rect::new(298, 5, 218, 19),
+    Rect::new(289, 35, 233, 19),
+];
+
+const MC3_MODE_RECTS: [Rect; 8] = [
+    Rect::new(33, 332, 208, 20), // 0: VS mode (1px inset avoids NTSD alignment grid line)
+    Rect::new(19, 359, 236, 22), // 1: Stage / Mission mode
+    Rect::new(1, 386, 273, 21),  // 2: 1 on 1 Championship
+    Rect::new(1, 413, 273, 22),  // 3: 2 on 2 Championship
+    Rect::new(34, 439, 204, 22), // 4: Battle mode / War
+    Rect::new(43, 467, 186, 21), // 5: Demo
+    Rect::new(1, 494, 275, 23),  // 6: Playback Recording
+    Rect::new(56, 522, 163, 21), // 7: Quit
+];
+
+const MC3_UNSEL_RECTS: [Rect; 8] = [
+    Rect::new(68, 118, 165, 18),
+    Rect::new(54, 145, 194, 18),
+    Rect::new(18, 172, 266, 22),
+    Rect::new(18, 198, 266, 20),
+    Rect::new(53, 226, 193, 18),
+    Rect::new(84, 252, 134, 18),
+    Rect::new(426, 515, 256, 23),
+    Rect::new(91, 307, 119, 19),
+];
+
+/// Pulsing loading screen state (`0x004242E0`, `hud_overlays.cpp:395-405`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadingRenderState {
+    pub filename: String,
+    /// Cycles `0..10`: `< 2` -> `0xff6464`, `5..8` -> `0xffffff`, otherwise `0xffb4b4`.
+    pub pulse_phase: i32,
+    pub text_color_rgb24: u32,
+}
+
+impl Default for LoadingRenderState {
+    fn default() -> Self {
+        Self {
+            filename: String::new(),
+            pulse_phase: 0,
+            text_color_rgb24: 0x00FF_B4B4,
+        }
+    }
+}
+
+impl LoadingRenderState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_filename(&mut self, filename: impl Into<String>) {
+        self.filename = filename.into();
+    }
+
+    /// Advances the 10-step authentic pulsing text color (`0x004242E0`).
+    pub fn step_pulse(&mut self) -> u32 {
+        self.pulse_phase = (self.pulse_phase + 1) % 10;
+        self.text_color_rgb24 = if self.pulse_phase < 2 {
+            0x00FF_6464
+        } else if (5..8).contains(&self.pulse_phase) {
+            0x00FF_FFFF
+        } else {
+            0x00FF_B4B4
+        };
+        self.text_color_rgb24
+    }
+}
+
+/// Bottom-left recording status toast (`0x004028A0`, `app.cpp:4515-4550`).
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub enum RecordingNotifyKind {
+    #[default]
+    Idle = 0,
+    Started = 1,
+    Saved = 2,
+    Canceled = 3,
+}
+
+/// Tracks active recording toast state and timer alongside the F11/F12 volume OSD.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RecordingNotifyState {
+    pub kind: RecordingNotifyKind,
+    pub timer: i32,
+    pub filename: String,
+    pub last_text: String,
+    pub last_bgr: u32,
+}
+
+impl RecordingNotifyState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn notify_started(&mut self, filename: impl Into<String>) {
+        self.kind = RecordingNotifyKind::Started;
+        self.timer = 0;
+        self.filename = filename.into();
+    }
+
+    pub fn notify_saved(&mut self, filename: impl Into<String>) {
+        self.kind = RecordingNotifyKind::Saved;
+        self.timer = 0;
+        self.filename = filename.into();
+    }
+
+    pub fn notify_canceled(&mut self) {
+        self.kind = RecordingNotifyKind::Canceled;
+        self.timer = 0;
+    }
+
+    /// Advances the recording notification timer (`0xf0` auto-clear, double-increment on `Canceled`).
+    pub fn tick(&mut self, battle_paused: bool) {
+        if self.kind != RecordingNotifyKind::Idle && !battle_paused {
+            self.timer += 1;
+            if self.timer > 0xF0 {
+                self.timer = 0;
+                self.kind = RecordingNotifyKind::Idle;
+                return;
+            }
+            if self.kind == RecordingNotifyKind::Canceled {
+                self.timer += 1;
+            }
+        }
+    }
+}
+
+/// Shared read-only context passed into [`render_non_battle_scene`].
+pub struct MenuRenderContext<'a> {
+    pub vfs: &'a MemoryVfs,
+    pub roster: &'a [RosterEntry],
+    pub backgrounds: &'a [BackgroundDef],
+    pub frame_counter: u32,
+    pub loading: &'a LoadingRenderState,
+    pub recording: &'a RecordingNotifyState,
+}
+
+#[inline]
+fn edition_logo_rect(edition: Edition) -> Rect {
+    if edition.is_kate() {
+        Rect::new(4, 32, 489, 89)
+    } else if edition.is_ntsd() {
+        Rect::new(45, 42, 450, 78)
+    } else {
+        Rect::new(2, 41, 492, 80)
+    }
+}
+
+#[inline]
+fn edition_badge_rgb(edition: Edition) -> (u8, u8, u8) {
+    match edition {
+        Edition::Vanilla => (205, 228, 255),
+        Edition::Kate1 => (255, 232, 115),
+        Edition::Kate2 => (255, 210, 85),
+        Edition::Kate3 => (105, 245, 190),
+        Edition::Ntsd => (255, 180, 78),
+    }
+}
+
+fn find_background_name(backgrounds: &[BackgroundDef], bg_id: i32) -> &str {
+    if bg_id == -1 {
+        return "Random";
+    }
+    backgrounds
+        .iter()
+        .find(|b| b.id == bg_id)
+        .map(|b| b.name.as_str())
+        .unwrap_or("Lee On Road")
+}
+
+/// Renders `SceneId::Title` (`app.cpp::render_title`).
+///
+/// - Kate (`Edition::Kate1..=Kate3`): deep-navy `RGB(16, 32, 96)` + `SLOGAN.bmp` comic strip
+/// - Vanilla / NTSD: `RGB(18, 37, 101)` + `MENU_BACK1..13.bmp`
+/// - `MENU_CLIP.bmp` edition-cropped logo + edition badge + `MENU_CLIP5.bmp` 5-row menu/cursor
+pub fn render_title(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    edition: Edition,
+    title: &TitleScene,
+) {
+    let layout = TitleScene::layout(edition);
+    let is_kate = layout.is_kate;
+    let is_ntsd = layout.is_ntsd;
+
+    renderer.draw_rect(
+        0,
+        0,
+        WINDOW_WIDTH,
+        WINDOW_HEIGHT,
+        layout.bg_rgb[0],
+        layout.bg_rgb[1],
+        layout.bg_rgb[2],
+        255,
+        true,
+    );
+
+    if let Some(back_path) = title.background_asset_path(edition) {
+        if let Some(back_tex) = renderer.load_texture(vfs, &back_path, false) {
+            renderer.draw_sprite(back_tex, None, 0, 0, false, 255);
+        }
+    }
+
+    let clip_tex = renderer.load_texture(vfs, "data/ui/MENU_CLIP.bmp", true);
+    let mc5_tex = renderer.load_texture(vfs, "data/ui/MENU_CLIP5.bmp", true);
+    if let Some(tex) = clip_tex {
+        let src_logo = edition_logo_rect(edition);
+        let logo_x = (WINDOW_WIDTH - src_logo.w) / 2;
+        let logo_y = if is_kate {
+            18
+        } else if is_ntsd {
+            38
+        } else {
+            48
+        };
+        renderer.draw_sprite(tex, Some(src_logo), logo_x, logo_y, false, 255);
+    }
+
+    // Edition badge
+    let (br, bg_c, bb) = edition_badge_rgb(edition);
+    let badge_w = (layout.badge_text.len() as i32) * 8;
+    let badge_x = ((WINDOW_WIDTH - badge_w) / 2).max(20);
+    renderer.draw_rect(
+        badge_x - 10,
+        layout.badge_y,
+        badge_w + 20,
+        18,
+        if is_ntsd { 24 } else { 10 },
+        if is_ntsd { 16 } else { 22 },
+        if is_ntsd { 12 } else { 58 },
+        205,
+        true,
+    );
+    renderer.draw_rect(
+        badge_x - 10,
+        layout.badge_y,
+        badge_w + 20,
+        18,
+        br,
+        bg_c,
+        bb,
+        225,
+        false,
+    );
+    renderer.draw_text(
+        layout.badge_text,
+        badge_x,
+        layout.badge_y + 5,
+        br,
+        bg_c,
+        bb,
+        1,
+        true,
+    );
+
+    // 5 title rows with MENU_CLIP / MENU_CLIP5 highlights
+    for i in 0..5usize {
+        let y = layout.draw_base_y + (i as i32) * layout.draw_step_y;
+        let urect = MC5_TITLE_UNSEL_RECTS[i];
+        let srect = TITLE_SEL_RECTS[i];
+        let draw_x = (WINDOW_WIDTH - urect.w) / 2;
+        let selected = title.cursor == i as i32;
+
+        if selected {
+            if is_ntsd {
+                renderer.draw_rect(254, y - 5, 286, 28, 36, 22, 12, 195, true);
+                renderer.draw_rect(254, y - 5, 286, 28, 255, 170, 68, 240, false);
+                if let Some(tex) = mc5_tex {
+                    renderer.draw_sprite(tex, Some(urect), draw_x, y, false, 255);
+                }
+                let stex = if i < 3 { clip_tex } else { mc5_tex };
+                if let Some(tex) = stex {
+                    renderer.draw_sprite(tex, Some(srect), draw_x, y, false, 255);
+                } else {
+                    renderer.draw_text(TITLE_ITEMS[i], draw_x, y + 5, 255, 220, 140, 1, false);
+                }
+            } else {
+                renderer.draw_rect(262, y - 5, 270, 28, 38, 72, 170, 195, true);
+                renderer.draw_rect(262, y - 5, 270, 28, 150, 200, 255, 255, false);
+                let stex = if i < 3 { clip_tex } else { mc5_tex };
+                if let Some(tex) = stex {
+                    renderer.draw_sprite(tex, Some(srect), draw_x, y, false, 255);
+                } else {
+                    renderer.draw_text(TITLE_ITEMS[i], draw_x, y + 5, 255, 255, 255, 1, false);
+                }
+            }
+        } else if let Some(tex) = mc5_tex {
+            renderer.draw_sprite(tex, Some(urect), draw_x, y, false, 255);
+        } else {
+            renderer.draw_text(TITLE_ITEMS[i], draw_x, y + 5, 140, 165, 220, 1, true);
+        }
+    }
+
+    // Edition-specific footer & Kate V0.91 SLOGAN.bmp comic strip
+    if is_kate {
+        if let Some(slogan_tex) = renderer.load_texture(vfs, "data/ui/SLOGAN.bmp", true) {
+            renderer.draw_sprite(slogan_tex, None, (WINDOW_WIDTH - 597) / 2, 340, false, 255);
+        }
+        renderer.draw_text(
+            "Reinforced by: Kate Yang (Keaton, 2002-2021)",
+            22,
+            494,
+            255,
+            232,
+            130,
+            1,
+            true,
+        );
+        renderer.draw_text(
+            "LF2_Kate V0.91 Classic UI + V1.00 Full Engine",
+            22,
+            511,
+            150,
+            190,
+            245,
+            1,
+            true,
+        );
+        renderer.draw_text("by Marti Wong, Starsky Wong", 540, 494, 120, 160, 220, 1, true);
+        renderer.draw_text("http://www.LittleFighter.com", 540, 511, 120, 160, 220, 1, true);
+    } else if is_ntsd {
+        renderer.draw_text(
+            "Naruto: The Setting Dawn 2.4 (NTSD Team)",
+            22,
+            494,
+            255,
+            190,
+            110,
+            1,
+            true,
+        );
+        renderer.draw_text(
+            "Powered by Little Fighter 2 ver 2.0a",
+            22,
+            511,
+            190,
+            195,
+            210,
+            1,
+            true,
+        );
+        renderer.draw_text("by Marti Wong, Starsky Wong", 540, 494, 180, 190, 210, 1, true);
+        renderer.draw_text("www.ntsd.open-board.com", 540, 511, 180, 190, 210, 1, true);
+    } else {
+        renderer.draw_text("by Marti Wong, Starsky Wong", 540, 477, 140, 180, 235, 1, true);
+        renderer.draw_text("1999-2008, all rights reserved", 540, 494, 120, 160, 220, 1, true);
+        renderer.draw_text("http://www.LittleFighter.com", 540, 511, 120, 160, 220, 1, true);
+    }
+}
+
+/// Renders `SceneId::ModeSelect` (`app.cpp::render_mode_select`): `MENU_CLIP3.bmp` 7 visible
+/// rows skipping `Playback(6)` + cursor highlight.
+pub fn render_mode_select(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    edition: Edition,
+    menu_bg_idx: i32,
+    mode_select: &ModeSelectScene,
+) {
+    let is_kate = edition.is_kate();
+    let is_ntsd = edition.is_ntsd();
+
+    if is_kate {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 16, 32, 96, 255, true);
+    } else {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+        let idx = menu_bg_idx.clamp(1, 13);
+        let back_path = format!("data/ui/MENU_BACK{idx}.bmp");
+        if let Some(back_tex) = renderer.load_texture(vfs, &back_path, false) {
+            renderer.draw_sprite(back_tex, None, 0, 0, false, 255);
+        }
+    }
+
+    if let Some(clip_tex) = renderer.load_texture(vfs, "data/ui/MENU_CLIP.bmp", true) {
+        let src_logo = edition_logo_rect(edition);
+        renderer.draw_sprite(
+            clip_tex,
+            Some(src_logo),
+            (WINDOW_WIDTH - src_logo.w) / 2,
+            if is_kate { 34 } else { 38 },
+            false,
+            255,
+        );
+    }
+
+    let mode_sub = if is_kate {
+        "LF2_Kate Reinforced Version - Select Mode"
+    } else if is_ntsd {
+        "Naruto: The Setting Dawn 2.4 - Select Mode"
+    } else {
+        "Little Fighter 2 ver 2.0a - Select Mode"
+    };
+    let sub_x = (WINDOW_WIDTH - (mode_sub.len() as i32) * 8) / 2;
+    renderer.draw_text(
+        mode_sub,
+        sub_x,
+        154,
+        if is_ntsd { 255 } else { 200 },
+        if is_ntsd { 190 } else { 225 },
+        if is_ntsd { 105 } else { 255 },
+        1,
+        true,
+    );
+
+    let mc3_tex = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", true);
+
+    for (row, &mode) in VISIBLE_MODES.iter().enumerate() {
+        let mode_idx = mode as usize;
+        let y = 208 + (row as i32) * 30;
+        let selected = mode_select.cursor == row as i32;
+        if selected {
+            let sr = MC3_MODE_RECTS[mode_idx];
+            let dx = (WINDOW_WIDTH - sr.w) / 2;
+            if let Some(tex) = mc3_tex {
+                renderer.draw_sprite(tex, Some(sr), dx, y, false, 255);
+            } else {
+                renderer.draw_rect(250, y - 2, 294, 24, 38, 72, 170, 210, true);
+                renderer.draw_rect(250, y - 2, 294, 24, 255, 215, 0, 255, false);
+                renderer.draw_text(MODE_LABELS[mode_idx], dx, y + 6, 255, 255, 255, 1, false);
+            }
+        } else {
+            let ur = MC3_UNSEL_RECTS[mode_idx];
+            let dx = (WINDOW_WIDTH - ur.w) / 2;
+            if let Some(tex) = mc3_tex {
+                renderer.draw_sprite(tex, Some(ur), dx, y + 2, false, 255);
+            } else {
+                renderer.draw_text(MODE_LABELS[mode_idx], dx, y + 6, 140, 165, 220, 1, true);
+            }
+        }
+    }
+
+    renderer.draw_text("by Marti Wong, Starsky Wong", 540, 475, 120, 160, 220, 1, true);
+    renderer.draw_text("1999-2008, all rights reserved", 540, 492, 120, 160, 220, 1, true);
+    renderer.draw_text("http://www.LittleFighter.com", 540, 509, 120, 160, 220, 1, true);
+}
+
+/// Renders `SceneId::CharSelect` (`app.cpp::render_char_select`, `0x00429730`):
+/// `CHARMENU.bmp` 4×2 grid, fighter `head_f` portraits, player/team/ready/random labels,
+/// `CM5..1.bmp` countdown digits, `CMC.bmp` CPU count modal, and `MATCH_OPTIONS` panel.
+pub fn render_char_select(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    char_select: &CharSelectScene,
+    control_cfg: &ControlConfig,
+    roster: &[RosterEntry],
+    backgrounds: &[BackgroundDef],
+    frame_counter: u32,
+) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 16, 255, true);
+
+    if let Some(charmenu_tex) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
+        renderer.draw_sprite(charmenu_tex, None, 40, 33, false, 255);
+    }
+
+    let cma_file = if (frame_counter / 15).is_multiple_of(2) {
+        "data/ui/CMA.bmp"
+    } else {
+        "data/ui/CMA2.bmp"
+    };
+    let cma_tex = renderer.load_texture(vfs, cma_file, true);
+    let rface_tex = renderer.load_texture(vfs, "data/ui/RFACE.bmp", true);
+
+    for i in 0..8usize {
+        let (card_x, card_y) = CharSelectScene::card_pos(i);
+        let slot = &char_select.slots[i];
+
+        if !slot.joined {
+            if let Some(tex) = cma_tex {
+                renderer.draw_sprite(tex, None, card_x, card_y + 27, false, 255);
+            }
+            renderer.draw_text("Join?", card_x + 35, card_y + 125, 90, 150, 255, 1, true);
+        } else {
+            let r_idx = slot.roster_idx;
+            if r_idx == 0 {
+                if let Some(tex) = rface_tex {
+                    renderer.draw_sprite(tex, None, card_x, card_y, false, 255);
+                }
+                renderer.draw_text("Random", card_x + 28, card_y + 147, 100, 180, 255, 1, true);
+            } else if let Some(entry) = roster.get(r_idx) {
+                if !entry.head_f.is_empty() && entry.head_f != "none" {
+                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
+                        renderer.draw_sprite(head_tex, None, card_x, card_y, false, 255);
+                    }
+                }
+                renderer.draw_text(&entry.name, card_x + 28, card_y + 147, 255, 255, 255, 1, true);
+            }
+
+            let player_str: String = if slot.is_human && i < 4 {
+                if !control_cfg.players[i].name.is_empty() {
+                    control_cfg.players[i].name.clone()
+                } else {
+                    format!("P{}", i + 1)
+                }
+            } else {
+                "CPU".into()
+            };
+            renderer.draw_text(&player_str, card_x + 28, card_y + 125, 255, 255, 255, 1, true);
+
+            let team_str = format!("Team {}", slot.team);
+            renderer.draw_text(&team_str, card_x + 28, card_y + 169, 100, 200, 255, 1, true);
+
+            if slot.is_ready {
+                // Golden locked-in border
+                renderer.draw_rect(card_x - 1, card_y - 1, 122, 122, 255, 215, 0, 255, false);
+
+                // Countdown digit CM5..CM1.bmp centered over portrait card
+                let cd = slot.countdown.clamp(1, 5);
+                let cm_file = format!("data/ui/CM{cd}.bmp");
+                if let Some(cm_tex) = renderer.load_texture(vfs, &cm_file, true) {
+                    renderer.draw_sprite(cm_tex, None, card_x + 34, card_y + 31, false, 255);
+                } else {
+                    renderer.draw_text(
+                        &cd.to_string(),
+                        card_x + 52,
+                        card_y + 50,
+                        255,
+                        235,
+                        80,
+                        2,
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    // Modal popup: "How many Computer Players?" (CMC.bmp)
+    if char_select.modal_cpu_open || char_select.phase == CharSelectPhase::CpuCount {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 0, 140, true);
+
+        if let Some(cmc_tex) = renderer.load_texture(vfs, "data/ui/CMC.bmp", false) {
+            renderer.draw_sprite(cmc_tex, None, 214, 219, false, 255);
+        } else {
+            renderer.draw_rect(214, 219, 366, 110, 18, 37, 101, 240, true);
+            renderer.draw_rect(214, 219, 366, 110, 150, 190, 255, 255, false);
+            renderer.draw_text("How many Computer Players?", 293, 244, 255, 255, 255, 1, true);
+        }
+
+        for n in 0..=7i32 {
+            let num_x = 286 + n * 30;
+            let num_y = 286;
+            let selected = n == char_select.cpu_count;
+            let c = if selected { 255 } else { 170 };
+            renderer.draw_text(&n.to_string(), num_x, num_y, c, c, 255, 1, true);
+            if selected {
+                renderer.draw_rect(280 + n * 30, 283, 21, 21, 255, 255, 255, 255, false);
+            }
+        }
+    }
+
+    // Match Options panel: Fight! / Background or Stage / Difficulty / Back
+    if char_select.phase == CharSelectPhase::MatchOptions {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 0, 150, true);
+        renderer.draw_rect(214, 175, 366, 210, 18, 37, 101, 240, true);
+        renderer.draw_rect(214, 175, 366, 210, 150, 190, 255, 255, false);
+
+        let arena_or_stage_label = if char_select.selected_mode == GameMode::Stage {
+            let sc = char_select.selected_stage_choice;
+            if (0..5).contains(&sc) {
+                format!("Stage: Stage {}", sc + 1)
+            } else if sc == 5 {
+                "Stage: Survival Stage".into()
+            } else if (100..=199).contains(&sc) {
+                let raw_id = sc - 100;
+                format!("Stage: {}-{}", raw_id / 10 + 1, raw_id % 10 + 1)
+            } else {
+                "Stage: Survival Stage".into()
+            }
+        } else {
+            format!(
+                "Background: {}",
+                find_background_name(backgrounds, char_select.selected_bg_id)
+            )
+        };
+
+        let rows = [
+            String::from("Fight!"),
+            arena_or_stage_label,
+            format!("Difficulty: {}", difficulty_name(char_select.difficulty)),
+            String::from("Back"),
+        ];
+
+        for (r, text) in rows.iter().enumerate() {
+            let ry = 210 + (r as i32) * 38;
+            let sel = char_select.match_opt_cursor == r as i32;
+            if sel {
+                renderer.draw_rect(240, ry, 314, 30, 45, 75, 165, 230, true);
+                renderer.draw_rect(240, ry, 314, 30, 255, 215, 0, 255, false);
+            } else {
+                renderer.draw_rect(240, ry, 314, 30, 24, 42, 90, 200, true);
+            }
+            renderer.draw_text(
+                text,
+                254,
+                ry + 10,
+                if sel { 255 } else { 200 },
+                if sel { 255 } else { 220 },
+                if sel { 180 } else { 255 },
+                1,
+                true,
+            );
+        }
+    }
+}
+
+/// Renders `SceneId::Loading` (`app.cpp::render_loading`, `0x004242E0`):
+/// `MENU_WAIT.bmp`, pulsing filename indicator at `(0x260, 0x3c)`, and `LF2_CURSOR2.bmp`.
+pub fn render_loading(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    loading: &LoadingRenderState,
+    mouse_x: i32,
+    mouse_y: i32,
+) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 11, 28, 92, 255, true);
+
+    if let Some(wait_tex) = renderer.load_texture(vfs, "data/ui/MENU_WAIT.bmp", false) {
+        renderer.draw_sprite(wait_tex, None, 0, 0, false, 255);
+    }
+
+    if !loading.filename.is_empty() {
+        let col = if loading.text_color_rgb24 != 0 {
+            loading.text_color_rgb24
+        } else {
+            0x00FF_FFFF
+        };
+        let r = ((col >> 16) & 0xFF) as u8;
+        let g = ((col >> 8) & 0xFF) as u8;
+        let b = (col & 0xFF) as u8;
+        renderer.draw_text(&loading.filename, 0x260, 0x3c, r, g, b, 1, true);
+    }
+
+    if let Some(cursor_tex) = renderer.load_texture(vfs, "LF2_CURSOR2.bmp", true) {
+        let cx = mouse_x.min(0x307);
+        let cy = (mouse_y + 2).min(0x217);
+        renderer.draw_sprite(cursor_tex, None, cx, cy, false, 255);
+    }
+}
+
+/// Renders `SceneId::Options` (`options.cpp::render`): control rebind table, player name boxes,
+/// and profile / display tabs.
+pub fn render_options(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
+    match options.substate {
+        OptionsSubstate::ControlSettings => render_options_control_screen(renderer, vfs, options),
+        OptionsSubstate::ProfileSettings => render_options_profile_screen(renderer, vfs, options),
+        OptionsSubstate::DisplaySettings => render_options_display_screen(renderer, options),
+    }
+}
+
+fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
+    if let Some(bg_tex) = renderer.load_texture(vfs, "data/ui/MENU_BACK1.bmp", false) {
+        renderer.draw_sprite(bg_tex, None, 0, 0, false, 255);
+    } else {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    }
+
+    // Semi-transparent main panel
+    renderer.draw_rect(40, 40, 714, 460, 10, 20, 50, 220, true);
+    renderer.draw_rect(40, 40, 714, 460, 70, 110, 190, 255, false);
+
+    // Header bar
+    renderer.draw_rect(40, 40, 714, 45, 25, 55, 120, 255, true);
+    renderer.draw_text(
+        "CONTROL SETTINGS & DISPLAY OPTIONS",
+        200,
+        52,
+        255,
+        255,
+        255,
+        1,
+        true,
+    );
+
+    // 4 Player Columns
+    for p in 0..4usize {
+        let col_x = 70 + (p as i32) * 175;
+        let player = &options.cfg.players[p];
+
+        renderer.draw_rect(col_x, 95, 155, 330, 20, 35, 80, 180, true);
+        renderer.draw_rect(col_x, 95, 155, 330, 60, 90, 160, 255, false);
+
+        // Player Name Box
+        let editing_this_name = options.editing_player_name == Some(p);
+        if editing_this_name {
+            renderer.draw_rect(col_x + 5, 105, 145, 28, 50, 80, 160, 255, true);
+            renderer.draw_rect(col_x + 5, 105, 145, 28, 255, 230, 80, 255, false);
+        } else {
+            renderer.draw_rect(col_x + 5, 105, 145, 28, 30, 50, 110, 255, true);
+        }
+
+        let mut display_name = if player.name.is_empty() {
+            format!("Player {}", p + 1)
+        } else {
+            player.name.clone()
+        };
+        if editing_this_name && options.cursor_visible {
+            display_name.push('_');
+        }
+        renderer.draw_text(&display_name, col_x + 12, 112, 255, 255, 255, 1, true);
+
+        // Device selector
+        let dev_label = if player.device == 0 {
+            "KEYBOARD".to_string()
+        } else {
+            format!("GAMEPAD {}", player.device)
+        };
+        renderer.draw_rect(col_x + 5, 140, 145, 26, 40, 65, 130, 255, true);
+        renderer.draw_rect(col_x + 5, 140, 145, 26, 90, 130, 210, 255, false);
+        renderer.draw_text(&dev_label, col_x + 25, 146, 200, 230, 255, 1, true);
+
+        // 7 Action rows
+        for (k, &action) in ALL_CTRL_ACTIONS.iter().enumerate() {
+            let ky = 180 + (k as i32) * 32;
+            renderer.draw_text(ACTION_LABELS[k], col_x + 10, ky + 6, 170, 195, 235, 1, true);
+
+            let is_rebind =
+                options.rebind_player == Some(p) && options.rebind_action == Some(action);
+            if is_rebind {
+                let pulse = if options.cursor_visible { 255 } else { 120 };
+                renderer.draw_rect(col_x + 65, ky, 85, 26, 180, 60, 60, 255, true);
+                renderer.draw_rect(col_x + 65, ky, 85, 26, pulse, pulse, 255, 255, false);
+                renderer.draw_text("PRESS KEY", col_x + 70, ky + 6, 255, 255, 255, 1, true);
+            } else {
+                renderer.draw_rect(col_x + 65, ky, 85, 26, 25, 45, 95, 255, true);
+                renderer.draw_rect(col_x + 65, ky, 85, 26, 80, 110, 180, 255, false);
+                let kname = VirtualKey::key_name(player.keys[action as usize]);
+                renderer.draw_text(&kname, col_x + 72, ky + 6, 230, 240, 255, 1, true);
+            }
+        }
+    }
+
+    // Bottom 5 action buttons (matching options.rs click hitboxes)
+    renderer.draw_rect(70, 440, 110, 32, 35, 60, 120, 255, true);
+    renderer.draw_rect(70, 440, 110, 32, 100, 150, 220, 255, false);
+    renderer.draw_text("DEFAULTS", 88, 448, 220, 240, 255, 1, true);
+
+    let fs_label = if options.fullscreen {
+        "WINDOWED"
+    } else {
+        "FULLSCREEN"
+    };
+    renderer.draw_rect(200, 440, 160, 32, 35, 60, 120, 255, true);
+    renderer.draw_rect(200, 440, 160, 32, 100, 150, 220, 255, false);
+    renderer.draw_text(fs_label, 230, 448, 220, 240, 255, 1, true);
+
+    let rec_label = if options.is_auto_record_enabled() {
+        "RECORD: ON"
+    } else {
+        "RECORD: OFF"
+    };
+    renderer.draw_rect(380, 440, 150, 32, 35, 60, 120, 255, true);
+    renderer.draw_rect(380, 440, 150, 32, 100, 150, 220, 255, false);
+    renderer.draw_text(rec_label, 400, 448, 220, 240, 255, 1, true);
+
+    renderer.draw_rect(550, 440, 95, 32, 30, 120, 60, 255, true);
+    renderer.draw_rect(550, 440, 95, 32, 80, 220, 120, 255, false);
+    renderer.draw_text("SAVE", 578, 448, 255, 255, 255, 1, true);
+
+    renderer.draw_rect(660, 440, 95, 32, 120, 40, 40, 255, true);
+    renderer.draw_rect(660, 440, 95, 32, 220, 90, 90, 255, false);
+    renderer.draw_text("CANCEL", 680, 448, 255, 255, 255, 1, true);
+
+    renderer.draw_text(
+        "Click any key cell to rebind. Press ESC to cancel. Backspace edits names.",
+        140,
+        485,
+        160,
+        190,
+        230,
+        1,
+        true,
+    );
+}
+
+fn render_options_profile_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
+    if let Some(bg_tex) = renderer.load_texture(vfs, "data/ui/MENU_BACK1.bmp", false) {
+        renderer.draw_sprite(bg_tex, None, 0, 0, false, 255);
+    } else {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    }
+
+    renderer.draw_rect(100, 50, 594, 440, 10, 20, 50, 220, true);
+    renderer.draw_rect(100, 50, 594, 440, 70, 110, 190, 255, false);
+
+    renderer.draw_text(
+        "PLAYER SYSTEM PROFILE & RECORDINGS",
+        220,
+        80,
+        255,
+        255,
+        255,
+        1,
+        true,
+    );
+    renderer.draw_text(
+        &format!("Name:  {}", options.cfg.profile_name),
+        150,
+        160,
+        220,
+        230,
+        255,
+        1,
+        true,
+    );
+    renderer.draw_text(
+        &format!("Email: {}", options.cfg.profile_email),
+        150,
+        210,
+        220,
+        230,
+        255,
+        1,
+        true,
+    );
+    renderer.draw_text(
+        &format!("Info:  {}", options.cfg.profile_info),
+        150,
+        260,
+        220,
+        230,
+        255,
+        1,
+        true,
+    );
+
+    let rec_label = format!(
+        "Auto Record Replays: {}",
+        if options.is_auto_record_enabled() {
+            "ENABLED"
+        } else {
+            "DISABLED"
+        }
+    );
+    renderer.draw_text(&rec_label, 150, 320, 180, 220, 255, 1, true);
+
+    renderer.draw_rect(340, 440, 110, 32, 35, 60, 120, 255, true);
+    renderer.draw_rect(340, 440, 110, 32, 100, 150, 220, 255, false);
+    renderer.draw_text("BACK", 375, 448, 255, 255, 255, 1, true);
+}
+
+fn render_options_display_screen(renderer: &mut Lf2Renderer, options: &OptionsUi) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 15, 25, 60, 255, true);
+    renderer.draw_rect(140, 45, 514, 420, 10, 20, 50, 220, true);
+    renderer.draw_rect(140, 45, 514, 420, 70, 110, 190, 255, false);
+    renderer.draw_text("DISPLAY CONFIGURATION", 280, 60, 255, 255, 255, 1, true);
+    let mode_str = if options.fullscreen {
+        "Mode: FULLSCREEN (F11 / Alt+Enter)"
+    } else {
+        "Mode: WINDOWED 794x550"
+    };
+    renderer.draw_text(mode_str, 220, 160, 210, 230, 255, 1, true);
+    renderer.draw_text("Press ESC / Defend to return", 260, 420, 180, 210, 240, 1, true);
+}
+
+/// Renders `SceneId::Tournament` (`app.cpp::render_tournament` + `tournament.cpp`):
+/// 1on1 / 2on2 championship header, bracket connector lines, contestant portraits, HP bars,
+/// progress badges, and victory champion banner.
+pub fn render_tournament(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    tournament: &TournamentScene,
+    roster: &[RosterEntry],
+) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    let title = if tournament.selected_mode == GameMode::TwoOnTwo {
+        "2 ON 2 CHAMPIONSHIP"
+    } else {
+        "1 ON 1 CHAMPIONSHIP"
+    };
+    renderer.draw_text(title, 260, 26, 255, 225, 120, 1, true);
+
+    let round_tag = match tournament.mgr.current_round {
+        TournamentRound::Prelminar => "Round: Preliminary",
+        TournamentRound::SemiFinal => "Round: Semi-Final",
+        TournamentRound::Final => "Round: Final",
+        TournamentRound::Champion => "Round: Champion",
+    };
+    renderer.draw_text(round_tag, 540, 26, 180, 220, 255, 1, true);
+
+    let st = tournament.mgr.state;
+    if st == TournamentState::Victory {
+        renderer.draw_rect(210, 140, 374, 240, 20, 42, 105, 240, true);
+        renderer.draw_rect(210, 140, 374, 240, 255, 215, 0, 255, false);
+        renderer.draw_text("CHAMPION!", 325, 165, 255, 215, 0, 2, true);
+        if let Some(champ) = tournament.mgr.champion_slot() {
+            if let Some(c) = tournament.mgr.contestants.get(champ as usize) {
+                if let Some(entry) = roster.iter().find(|r| r.id as i32 == c.char_id) {
+                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
+                        renderer.draw_sprite(head_tex, None, 226, 206, false, 255);
+                    }
+                }
+                renderer.draw_text(&c.name, 360, 225, 255, 255, 255, 1, true);
+                renderer.draw_text(
+                    &format!("Remaining HP: {}", c.hp),
+                    360,
+                    260,
+                    180,
+                    230,
+                    255,
+                    1,
+                    true,
+                );
+            }
+        }
+        renderer.draw_text(
+            "Press Attack / Click to continue",
+            255,
+            340,
+            200,
+            220,
+            255,
+            1,
+            true,
+        );
+        return;
+    }
+
+    let count = tournament.mgr.contestants.len().min(8);
+    for i in 0..count {
+        let c = &tournament.mgr.contestants[i];
+        let ry = 76 + (i as i32) * 44;
+        let sel = st == TournamentState::Select && tournament.cursor == i as i32;
+
+        renderer.draw_rect(
+            84,
+            ry,
+            540,
+            36,
+            if sel { 45 } else { 24 },
+            if sel { 75 } else { 40 },
+            if sel { 165 } else { 90 },
+            220,
+            true,
+        );
+        renderer.draw_rect(
+            84,
+            ry,
+            540,
+            36,
+            if sel { 255 } else { 100 },
+            if sel { 215 } else { 140 },
+            if sel { 0 } else { 210 },
+            255,
+            false,
+        );
+
+        let roster_entry = if c.char_id >= 0 {
+            roster.iter().find(|e| e.id as i32 == c.char_id)
+        } else {
+            None
+        };
+        if let Some(entry) = roster_entry {
+            if !entry.head_s.is_empty() && entry.head_s != "none" {
+                if let Some(face) = renderer.load_texture(vfs, &entry.head_s, false) {
+                    renderer.draw_sprite(face, None, 90, ry + 2, false, 255);
+                }
+            }
+        }
+
+        let cname = if c.char_id < 0 {
+            "Random"
+        } else {
+            roster_entry.map(|e| e.name.as_str()).unwrap_or(&c.name)
+        };
+        let ctrl = if c.controller == TournamentController::Human {
+            "HUMAN"
+        } else {
+            "CPU"
+        };
+        renderer.draw_text(
+            &format!("Slot {}  {}  {}", i + 1, ctrl, cname),
+            136,
+            ry + 12,
+            255,
+            255,
+            255,
+            1,
+            true,
+        );
+
+        // Visual HP bar + numeric HP / progress
+        let max_hp = c.max_hp.max(1);
+        let hp_fill = ((c.hp.clamp(0, max_hp) * 76) / max_hp).clamp(0, 76);
+        renderer.draw_rect(430, ry + 13, 78, 10, 45, 15, 25, 255, true);
+        if hp_fill > 0 {
+            let (hr, hg, hb) = if c.hp > max_hp / 3 {
+                (235, 65, 65)
+            } else {
+                (255, 140, 40)
+            };
+            renderer.draw_rect(431, ry + 14, hp_fill, 8, hr, hg, hb, 255, true);
+        }
+        renderer.draw_text(
+            &format!("HP:{:3} P:{}", c.hp, c.progress),
+            516,
+            ry + 12,
+            180,
+            220,
+            255,
+            1,
+            true,
+        );
+    }
+
+    // Tournament bracket tree connector lines on the right side (x = 626..740)
+    let line_rgb = 0x008C_B4EB;
+    for pair in 0..(count / 2) {
+        let y0 = 76 + (pair as i32 * 2) * 44 + 18;
+        let y1 = y0 + 44;
+        let ym = (y0 + y1) / 2;
+        renderer.fill_color_rect(626, y0, 26, 2, line_rgb);
+        renderer.fill_color_rect(626, y1, 26, 2, line_rgb);
+        renderer.fill_color_rect(650, y0, 2, y1 - y0 + 2, line_rgb);
+        renderer.fill_color_rect(650, ym, 26, 2, line_rgb);
+    }
+    if count >= 4 {
+        for semi in 0..(count / 4) {
+            let ym0 = 76 + (semi as i32 * 4) * 44 + 40;
+            let ym1 = ym0 + 88;
+            let yf = (ym0 + ym1) / 2;
+            renderer.fill_color_rect(676, ym0, 2, ym1 - ym0 + 2, line_rgb);
+            renderer.fill_color_rect(676, yf, 26, 2, line_rgb);
+        }
+    }
+    if count >= 8 {
+        let yf0 = 76 + 84;
+        let yf1 = yf0 + 176;
+        let yc = (yf0 + yf1) / 2;
+        renderer.fill_color_rect(702, yf0, 2, yf1 - yf0 + 2, line_rgb);
+        renderer.fill_color_rect(702, yc, 26, 2, 0x00FF_D700);
+    }
+
+    let btn_sel = st != TournamentState::Select || tournament.cursor == 8;
+    renderer.draw_rect(
+        260,
+        460,
+        274,
+        34,
+        if btn_sel { 45 } else { 24 },
+        if btn_sel { 110 } else { 60 },
+        if btn_sel { 65 } else { 40 },
+        240,
+        true,
+    );
+    renderer.draw_rect(260, 460, 274, 34, 255, 215, 0, 255, false);
+    let btn_label = if st == TournamentState::Select {
+        "Start Tournament"
+    } else {
+        "Next Match"
+    };
+    renderer.draw_text(btn_label, 315, 472, 255, 255, 255, 1, true);
+    renderer.draw_text(
+        &format!("Difficulty: {}", difficulty_name(tournament.difficulty)),
+        300,
+        508,
+        200,
+        220,
+        255,
+        1,
+        true,
+    );
+}
+
+/// Renders `SceneId::BattleSetup` (`app.cpp::render_battle_setup` + `hud_overlays.cpp`):
+/// `BATTLEMODE.bmp`, `BATTLETROOPS.bmp`, 6 interactive rows aligned with mouse hitboxes,
+/// plus 2-team × 11-unit army grid with small portraits, reserve counts, and formation/defense summary.
+pub fn render_battle_setup(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    edition: Edition,
+    battle_setup: &BattleSetupScene,
+    selected_bg_id: i32,
+    backgrounds: &[BackgroundDef],
+    roster: &[RosterEntry],
+) {
+    if let Some(bg_tex) = renderer.load_texture(vfs, "BATTLEMODE.bmp", false) {
+        renderer.draw_sprite(bg_tex, None, 0, 0, false, 255);
+    } else {
+        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    }
+    if let Some(troops_tex) = renderer.load_texture(vfs, "BATTLETROOPS.bmp", true) {
+        renderer.draw_sprite(troops_tex, None, 150, 320, false, 255);
+    }
+
+    let arena_label = find_background_name(backgrounds, selected_bg_id);
+    let rows = battle_setup.row_labels(arena_label);
+
+    renderer.draw_rect(180, 70, 434, 340, 12, 24, 64, 215, true);
+    renderer.draw_rect(180, 70, 434, 340, 150, 190, 255, 255, false);
+    renderer.draw_text("BATTLE MODE SETUP", 300, 88, 255, 220, 120, 1, true);
+
+    for (i, label) in rows.iter().enumerate() {
+        let ry = 128 + (i as i32) * 44;
+        let sel = battle_setup.cursor == i as i32;
+        renderer.draw_rect(
+            210,
+            ry,
+            374,
+            32,
+            if sel { 45 } else { 24 },
+            if sel { 75 } else { 42 },
+            if sel { 165 } else { 90 },
+            220,
+            true,
+        );
+        if sel {
+            renderer.draw_rect(210, ry, 374, 32, 255, 215, 0, 255, false);
+        }
+        renderer.draw_text(
+            label,
+            226,
+            ry + 11,
+            if sel { 255 } else { 200 },
+            if sel { 255 } else { 220 },
+            if sel { 180 } else { 255 },
+            1,
+            true,
+        );
+    }
+
+    // 2-team × 11-unit army overview grid (y = 420..532)
+    renderer.draw_rect(26, 418, 742, 114, 10, 20, 52, 225, true);
+    renderer.draw_rect(26, 418, 742, 114, 90, 130, 200, 255, false);
+
+    for (t, team) in battle_setup.teams.iter().enumerate() {
+        let row_y = 426 + (t as i32) * 52;
+        let active_team = battle_setup.editing_team == t;
+        let header_col = if t == 0 {
+            (148, 178, 255)
+        } else {
+            (255, 166, 173)
+        };
+        let summary = format!(
+            "T{} {} {}",
+            t + 1,
+            format_battle_formation(team.formation, team.ratio_mode, 100),
+            format_battle_multiplier(team.defense)
+        );
+        renderer.draw_text(
+            &summary,
+            34,
+            row_y,
+            header_col.0,
+            header_col.1,
+            header_col.2,
+            1,
+            true,
+        );
+
+        for (u, &uid) in BATTLE_UNIT_IDS.iter().enumerate() {
+            let ux = 34 + (u as i32) * 66;
+            let uy = row_y + 13;
+            let forbidden = edition.is_ntsd() && is_ntsd_forbidden_slot(u);
+            let focused = active_team && battle_setup.unit_cursor == u;
+
+            renderer.draw_rect(
+                ux,
+                uy,
+                60,
+                32,
+                if forbidden { 28 } else { 20 },
+                if forbidden { 22 } else { 36 },
+                if forbidden { 32 } else { 82 },
+                220,
+                true,
+            );
+            if focused {
+                renderer.draw_rect(ux, uy, 60, 32, 255, 215, 0, 255, false);
+            }
+
+            if let Some(entry) = roster.iter().find(|r| r.id as i32 == uid) {
+                if !entry.head_s.is_empty() && entry.head_s != "none" {
+                    if let Some(face) = renderer.load_texture(vfs, &entry.head_s, false) {
+                        renderer.draw_sprite(face, None, ux + 2, uy + 2, false, 255);
+                    }
+                }
+            }
+
+            let count_txt = if forbidden {
+                "--".to_string()
+            } else {
+                format!("x{:2}", team.units[u].reserve_count)
+            };
+            renderer.draw_text(
+                &count_txt,
+                ux + 34,
+                uy + 12,
+                if forbidden { 120 } else { 240 },
+                if forbidden { 120 } else { 245 },
+                if forbidden { 130 } else { 255 },
+                1,
+                true,
+            );
+        }
+    }
+}
+
+/// Renders `SceneId::NetLobby` (`app.cpp::render_net_lobby`).
+pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    renderer.draw_rect(170, 90, 454, 340, 12, 24, 64, 235, true);
+    renderer.draw_rect(170, 90, 454, 340, 150, 190, 255, 255, false);
+    renderer.draw_text("NETWORK GAME LOBBY", 295, 118, 255, 220, 120, 1, true);
+    renderer.draw_text(
+        &format!("Your IP: {}", net_lobby.local_ip),
+        220,
+        160,
+        180,
+        230,
+        255,
+        1,
+        true,
+    );
+
+    match net_lobby.state {
+        NetLobbyState::ClientIpInput => {
+            renderer.draw_text("Enter Host IP:", 220, 220, 255, 255, 255, 1, true);
+            renderer.draw_rect(220, 248, 354, 32, 30, 50, 110, 255, true);
+            renderer.draw_rect(220, 248, 354, 32, 255, 215, 0, 255, false);
+            let mut txt = net_lobby.ip_input.text.clone();
+            if net_lobby.ip_input.active {
+                txt.push('_');
+            }
+            renderer.draw_text(&txt, 232, 259, 255, 255, 255, 1, true);
+        }
+        NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting => {
+            renderer.draw_text(&net_lobby.status_msg, 220, 240, 255, 255, 180, 1, true);
+            renderer.draw_text("Press ESC to cancel", 300, 300, 180, 200, 235, 1, true);
+        }
+        NetLobbyState::Menu | NetLobbyState::Connected | NetLobbyState::Error => {
+            const ITEMS: [&str; 3] = ["Host Game", "Connect to Opponent", "Back"];
+            for (i, label) in ITEMS.iter().enumerate() {
+                let ry = 210 + (i as i32) * 48;
+                let sel = net_lobby.cursor == i as i32;
+                renderer.draw_rect(
+                    230,
+                    ry,
+                    334,
+                    34,
+                    if sel { 45 } else { 24 },
+                    if sel { 75 } else { 42 },
+                    if sel { 165 } else { 90 },
+                    230,
+                    true,
+                );
+                if sel {
+                    renderer.draw_rect(230, ry, 334, 34, 255, 215, 0, 255, false);
+                }
+                renderer.draw_text(
+                    label,
+                    255,
+                    ry + 12,
+                    if sel { 255 } else { 200 },
+                    if sel { 255 } else { 220 },
+                    if sel { 180 } else { 255 },
+                    1,
+                    true,
+                );
+            }
+            if !net_lobby.status_msg.is_empty() {
+                renderer.draw_text(&net_lobby.status_msg, 220, 385, 255, 140, 140, 1, true);
+            }
+        }
+    }
+}
+
+/// Renders `SceneId::ReplayBrowser` (`app.cpp::render_replay_browser`).
+pub fn render_replay_browser(renderer: &mut Lf2Renderer, replay_browser: &ReplayBrowserScene) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    renderer.draw_rect(120, 60, 554, 420, 12, 24, 64, 235, true);
+    renderer.draw_rect(120, 60, 554, 420, 150, 190, 255, 255, false);
+    renderer.draw_text(
+        "PLAYBACK RECORDING BROWSER",
+        265,
+        82,
+        255,
+        220,
+        120,
+        1,
+        true,
+    );
+
+    if replay_browser.files.is_empty() {
+        renderer.draw_text(
+            &format!("No .lfr recordings found in {}", replay_browser.replay_dir),
+            205,
+            240,
+            200,
+            220,
+            255,
+            1,
+            true,
+        );
+    } else {
+        for (i, name) in replay_browser.files.iter().take(10).enumerate() {
+            let ry = 120 + (i as i32) * 34;
+            let sel = replay_browser.cursor == i as i32;
+            renderer.draw_rect(
+                140,
+                ry,
+                514,
+                28,
+                if sel { 45 } else { 24 },
+                if sel { 75 } else { 42 },
+                if sel { 165 } else { 90 },
+                220,
+                true,
+            );
+            if sel {
+                renderer.draw_rect(140, ry, 514, 28, 255, 215, 0, 255, false);
+            }
+            renderer.draw_text(
+                name,
+                154,
+                ry + 10,
+                if sel { 255 } else { 200 },
+                if sel { 255 } else { 220 },
+                if sel { 180 } else { 255 },
+                1,
+                true,
+            );
+        }
+    }
+
+    renderer.draw_text(
+        "Enter / Click to play   ESC to go back",
+        230,
+        452,
+        180,
+        210,
+        240,
+        1,
+        true,
+    );
+}
+
+/// Renders the bottom-left F11/F12 volume OSD bar & `.lfr` recording status notification
+/// (`app.cpp::render_recording_notify`, `0x004028A0`).
+///
+/// Returns `Some((text, fg_bgr))` when an OSD message was drawn.
+pub fn render_volume_and_notify_osd(
+    renderer: &mut Lf2Renderer,
+    input: &InputState,
+    recording: &RecordingNotifyState,
+) -> Option<(String, u32)> {
+    if recording.kind == RecordingNotifyKind::Idle {
+        if input.volume_display_timer >= 1 {
+            let pct = (input.volume_level / 10).clamp(0, 100);
+            let text = format!("Volume: {pct}");
+            let bgr = 0x0000_FF00;
+            renderer.draw_text_opaque(&text, 3, 0x213, 0, bgr, 1);
+            // Compact visual volume bar beside the green Volume text
+            let bar_x = 3 + (text.len() as i32) * 8 + 8;
+            let fill_w = (pct * 78) / 100;
+            renderer.draw_rect(bar_x, 0x213, 80, 8, 12, 24, 18, 220, true);
+            renderer.draw_rect(bar_x, 0x213, 80, 8, 0, 210, 0, 255, false);
+            if fill_w > 0 {
+                renderer.draw_rect(bar_x + 1, 0x214, fill_w, 6, 0, 255, 0, 255, true);
+            }
+            return Some((text, bgr));
+        }
+        return None;
+    }
+
+    let (text, bgr) = match recording.kind {
+        RecordingNotifyKind::Idle => return None,
+        RecordingNotifyKind::Started => (
+            format!("Start recording '{}'...", recording.filename),
+            0x00FF_7800,
+        ),
+        RecordingNotifyKind::Saved => (
+            format!("Recording file '{}' saved!", recording.filename),
+            0x0000_FF00,
+        ),
+        RecordingNotifyKind::Canceled => ("Recording canceled!".to_string(), 0x0000_00FF),
+    };
+    renderer.draw_text_opaque(&text, 3, 0x213, 0, bgr, 1);
+    Some((text, bgr))
+}
+
+/// Draws the software menu cursor (`LF2_CURSOR.bmp`) clamped to `(0x307, 0x217)` on non-battle
+/// interactive scenes.
+pub fn render_menu_cursor(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    scene: SceneId,
+    mouse_x: i32,
+    mouse_y: i32,
+) {
+    if !scene.shows_cursor() {
+        return;
+    }
+    if let Some(cursor_tex) = renderer.load_texture(vfs, "LF2_CURSOR.bmp", true) {
+        let cx = mouse_x.min(0x307);
+        let cy = (mouse_y + 2).min(0x217);
+        renderer.draw_sprite(cursor_tex, None, cx, cy, false, 255);
+    }
+}
+
+/// Dispatches all 9 non-battle scenes + volume/recording OSD + software cursor onto `renderer`.
+///
+/// Returns `true` if a non-battle scene was rendered, or `false` if `router.scene == SceneId::Battle`.
+pub fn render_non_battle_scene(
+    router: &MenuRouter,
+    renderer: &mut Lf2Renderer,
+    ctx: &MenuRenderContext<'_>,
+) -> bool {
+    if router.scene == SceneId::Battle {
+        return false;
+    }
+
+    renderer.begin_frame();
+    match router.scene {
+        SceneId::Title => render_title(renderer, ctx.vfs, router.edition, &router.title),
+        SceneId::ModeSelect => render_mode_select(
+            renderer,
+            ctx.vfs,
+            router.edition,
+            router.title.menu_bg_idx,
+            &router.mode_select,
+        ),
+        SceneId::CharSelect => render_char_select(
+            renderer,
+            ctx.vfs,
+            &router.char_select,
+            &router.control_cfg,
+            ctx.roster,
+            ctx.backgrounds,
+            ctx.frame_counter,
+        ),
+        SceneId::Loading => render_loading(
+            renderer,
+            ctx.vfs,
+            ctx.loading,
+            i32::from(router.input.mouse_x),
+            i32::from(router.input.mouse_y),
+        ),
+        SceneId::Options => render_options(renderer, ctx.vfs, &router.options),
+        SceneId::Tournament => {
+            render_tournament(renderer, ctx.vfs, &router.tournament, ctx.roster)
+        }
+        SceneId::BattleSetup => render_battle_setup(
+            renderer,
+            ctx.vfs,
+            router.edition,
+            &router.battle_setup,
+            router.char_select.selected_bg_id,
+            ctx.backgrounds,
+            ctx.roster,
+        ),
+        SceneId::NetLobby => render_net_lobby(renderer, &router.net_lobby),
+        SceneId::ReplayBrowser => render_replay_browser(renderer, &router.replay_browser),
+        SceneId::Battle => unreachable!(),
+    }
+
+    render_volume_and_notify_osd(renderer, &router.input, ctx.recording);
+    render_menu_cursor(
+        renderer,
+        ctx.vfs,
+        router.scene,
+        i32::from(router.input.mouse_x),
+        i32::from(router.input.mouse_y),
+    );
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenes::default_fallback_roster;
+    use lf2_core::VirtualKey;
+    use lf2_render::{encode_bmp_24bpp_dims, RenderCommand, Software794x550Renderer};
+
+    fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+        encode_bmp_24bpp_dims(w, h, &rgba).unwrap()
+    }
+
+    #[test]
+    fn renders_kate_slogan_vs_vanilla_menuback_title_accurately() {
+        let mut vfs = MemoryVfs::new();
+        vfs.write_file("data/ui/SLOGAN.bmp", make_solid_bmp(597, 132, 240, 200, 40));
+        vfs.write_file("data/ui/MENU_BACK1.bmp", make_solid_bmp(794, 550, 30, 80, 140));
+
+        let roster = default_fallback_roster();
+        let loading = LoadingRenderState::new();
+        let recording = RecordingNotifyState::new();
+        let mut renderer = Lf2Renderer::new();
+        let mut sw = Software794x550Renderer::new();
+
+        // Kate title: deep-navy RGB(16, 32, 96) + SLOGAN.bmp centered at (98, 340)
+        let router_kate = MenuRouter::new(Edition::Kate1, true);
+        let ctx = MenuRenderContext {
+            vfs: &vfs,
+            roster: &roster,
+            backgrounds: &[],
+            frame_counter: 0,
+            loading: &loading,
+            recording: &recording,
+        };
+        assert!(render_non_battle_scene(&router_kate, &mut renderer, &ctx));
+        renderer.render_to_software(&mut sw);
+        assert_eq!(sw.sample_rgb24(5, 5), 0x10_2060); // deep navy RGB(16,32,96)
+        assert_eq!(sw.sample_rgb24(200, 360), 0xF0_C828); // SLOGAN.bmp yellow strip
+
+        // Vanilla title: MENU_BACK1.bmp fills screen instead of SLOGAN.bmp
+        let router_vanilla = MenuRouter::new(Edition::Vanilla, true);
+        assert!(render_non_battle_scene(&router_vanilla, &mut renderer, &ctx));
+        renderer.render_to_software(&mut sw);
+        assert_eq!(sw.sample_rgb24(5, 5), 0x1E_508C); // MENU_BACK1 RGB(30,80,140)
+    }
+
+    #[test]
+    fn renders_all_nine_non_battle_scenes_and_osd_without_panics() {
+        let mut vfs = MemoryVfs::new();
+        vfs.write_file("data/ui/MENU_WAIT.bmp", make_solid_bmp(794, 550, 12, 34, 96));
+        vfs.write_file("data/ui/LF2_CURSOR.bmp", make_solid_bmp(16, 16, 255, 255, 255));
+        vfs.write_file("data/ui/LF2_CURSOR2.bmp", make_solid_bmp(16, 16, 255, 200, 0));
+
+        let roster = default_fallback_roster();
+        let mut loading = LoadingRenderState::new();
+        loading.set_filename("data/davis.dat");
+        loading.step_pulse();
+        let mut recording = RecordingNotifyState::new();
+        let mut router = MenuRouter::new(Edition::Kate1, false);
+        router.char_select.slots[0].joined = true;
+        router.char_select.slots[0].is_ready = true;
+        router.char_select.slots[0].countdown = 3;
+        router.battle_setup.enter(Edition::Kate1);
+        router.tournament.enter(GameMode::OneOnOne, &roster, "P1");
+        router
+            .replay_browser
+            .refresh_from_names(vec!["20261224_010000_vs.lfr".into()]);
+
+        let mut renderer = Lf2Renderer::new();
+        let mut sw = Software794x550Renderer::new();
+
+        let non_battle_scenes = [
+            SceneId::Title,
+            SceneId::ModeSelect,
+            SceneId::CharSelect,
+            SceneId::Loading,
+            SceneId::Options,
+            SceneId::Tournament,
+            SceneId::BattleSetup,
+            SceneId::NetLobby,
+            SceneId::ReplayBrowser,
+        ];
+
+        for scene in non_battle_scenes {
+            router.scene = scene;
+            let ctx = MenuRenderContext {
+                vfs: &vfs,
+                roster: &roster,
+                backgrounds: &[],
+                frame_counter: 10,
+                loading: &loading,
+                recording: &recording,
+            };
+            assert!(render_non_battle_scene(&router, &mut renderer, &ctx));
+            assert!(!renderer.commands().is_empty(), "empty commands for {scene:?}");
+            renderer.render_to_software(&mut sw);
+        }
+
+        // Verify Battle returns false
+        router.scene = SceneId::Battle;
+        let ctx_battle = MenuRenderContext {
+            vfs: &vfs,
+            roster: &roster,
+            backgrounds: &[],
+            frame_counter: 0,
+            loading: &loading,
+            recording: &recording,
+        };
+        assert!(!render_non_battle_scene(&router, &mut renderer, &ctx_battle));
+
+        // Verify F11 volume OSD & recording notification precedence
+        router.scene = SceneId::Title;
+        router.input.on_key_down(VirtualKey::F11.as_u8(), false);
+        renderer.begin_frame();
+        let vol_osd = render_volume_and_notify_osd(&mut renderer, &router.input, &recording);
+        assert_eq!(vol_osd, Some(("Volume: 95".into(), 0x0000_FF00)));
+
+        recording.notify_saved("match.lfr");
+        renderer.begin_frame();
+        let rec_osd = render_volume_and_notify_osd(&mut renderer, &router.input, &recording);
+        assert_eq!(
+            rec_osd,
+            Some(("Recording file 'match.lfr' saved!".into(), 0x0000_FF00))
+        );
+
+        // Verify ModeSelect skips Playback(6)
+        renderer.begin_frame();
+        render_mode_select(&mut renderer, &vfs, Edition::Vanilla, 1, &router.mode_select);
+        let has_playback_label = renderer.commands().iter().any(|c| {
+            matches!(c, RenderCommand::DrawText { text, .. } if text.contains("Playback"))
+        });
+        assert!(!has_playback_label);
+
+        // Verify CharSelect MatchOptions & CpuCount render cleanly
+        router.char_select.phase = CharSelectPhase::CpuCount;
+        router.char_select.modal_cpu_open = true;
+        renderer.begin_frame();
+        render_char_select(
+            &mut renderer,
+            &vfs,
+            &router.char_select,
+            &router.control_cfg,
+            &roster,
+            &[],
+            0,
+        );
+        assert!(!renderer.commands().is_empty());
+
+        router.char_select.modal_cpu_open = false;
+        router.char_select.phase = CharSelectPhase::MatchOptions;
+        router.char_select.selected_mode = GameMode::Stage;
+        router.char_select.selected_stage_choice = 123;
+        renderer.begin_frame();
+        render_char_select(
+            &mut renderer,
+            &vfs,
+            &router.char_select,
+            &router.control_cfg,
+            &roster,
+            &[],
+            0,
+        );
+        let has_direct_stage = renderer.commands().iter().any(|c| {
+            matches!(c, RenderCommand::DrawText { text, .. } if text == "Stage: 3-4")
+        });
+        assert!(has_direct_stage);
+
+        // Verify Options Profile & Display tabs + Tournament Victory banner
+        router.options.set_substate(OptionsSubstate::ProfileSettings);
+        renderer.begin_frame();
+        render_options(&mut renderer, &vfs, &router.options);
+        router.options.set_substate(OptionsSubstate::DisplaySettings);
+        renderer.begin_frame();
+        render_options(&mut renderer, &vfs, &router.options);
+        router.tournament.mgr.state = TournamentState::Victory;
+        router.tournament.mgr.contestants[0].progress = 7;
+        renderer.begin_frame();
+        render_tournament(&mut renderer, &vfs, &router.tournament, &roster);
+        assert!(!renderer.commands().is_empty());
+    }
+}

@@ -1,4 +1,4 @@
-// Local game files required. Run after tools/build_qa.py and npm ci --prefix relay.
+// Local game files required. Run after tools/build_engine.py --qa and npm ci --prefix relay.
 // node relay/qa-wasm.mjs [--long]
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -12,7 +12,7 @@ import {listen} from './server.mjs';
 
 const transports = ['ws', 'http', 'tcp', 'udp'];
 const fighters = [11, 7, 8, 5];
-const binary = readFileSync(new URL('../build_wasm_obj/qa.wasm', import.meta.url));
+const binary = readFileSync(new URL('../target/qa/qa.wasm', import.meta.url));
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
 const hash = m => m._lf2_web_online_hash() >>> 0;
 

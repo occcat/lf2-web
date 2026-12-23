@@ -3,10 +3,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {simulate, examine} = require('./qa_skills.cjs');
 
+function resolveQaSkills(build) {
+  const primary = path.resolve(build, 'target/qa/qa_skills.cjs');
+  if (fs.existsSync(primary)) return primary;
+  throw new Error(`Missing visual QA runner (${primary}); run: python tools/build_engine.py --qa`);
+}
+
 async function open(build, edition) {
   const index = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'].indexOf(edition);
   if (index < 0) throw new Error('Unknown edition: ' + edition);
-  const factory = require(path.resolve(build, 'build_wasm_obj/qa_skills.cjs'));
+  const factory = require(resolveQaSkills(build));
   const dist = path.resolve(build, 'dist');
   const manifest = JSON.parse(fs.readFileSync(path.join(dist, 'manifests', edition + '.json')));
   const Module = await factory();

@@ -1,4 +1,4 @@
-// Run after tools/build_qa.py. Each client has its own WASM heap, FS and globals.
+// Run after tools/build_engine.py --qa. Each client has its own WASM heap, FS and globals.
 const assert = require('node:assert/strict');
 const { open } = require('../tools/qa_runtime.cjs');
 

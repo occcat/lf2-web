@@ -1,0 +1,909 @@
+/* Zero-dependency pure-Rust LF2 WebAssembly loader (classic IIFE, no ESM import/export). */
+(function (global) {
+  'use strict';
+
+  var FB_W = 794;
+  var FB_H = 550;
+  var FB_BYTES = FB_W * FB_H * 4;
+  var ATLAS_SIZE = 2048;
+
+  var WEB_EXPORTS = [
+    'lf2_web_unlock_lf2net',
+    'lf2_web_toggle_hitbox_debug',
+    'lf2_web_set_sprite_smoothing',
+    'lf2_web_set_clean_bgm',
+    'lf2_web_set_edition_index',
+    'lf2_web_reload_edition',
+    'lf2_web_set_p1_preset',
+    'lf2_web_set_master_volume',
+    'lf2_web_test_sound',
+    'lf2_web_refill_mp',
+    'lf2_web_trigger_p1_frame',
+    'lf2_web_send_vk',
+    'lf2_web_quick_vs',
+    'lf2_web_quick_stage',
+    'lf2_web_get_state_json',
+    'lf2_web_online_options',
+    'lf2_web_online_begin',
+    'lf2_web_online_step',
+    'lf2_web_online_input',
+    'lf2_web_online_clear_input',
+    'lf2_web_online_catchup',
+    'lf2_web_online_hash',
+    'lf2_web_online_end',
+    'lf2_web_set_mouse'
+  ];
+
+  var CODE_TO_VK = {
+    Backspace: 0x08, Tab: 0x09, Enter: 0x0D, NumpadEnter: 0x0D,
+    ShiftLeft: 0x10, ShiftRight: 0x10, ControlLeft: 0x11, ControlRight: 0x11,
+    AltLeft: 0x12, AltRight: 0x12, Pause: 0x13, CapsLock: 0x14, Escape: 0x1B,
+    Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+    ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+    Insert: 0x2D, Delete: 0x2E,
+    Numpad0: 0x60, Numpad1: 0x61, Numpad2: 0x62, Numpad3: 0x63, Numpad4: 0x64,
+    Numpad5: 0x65, Numpad6: 0x66, Numpad7: 0x67, Numpad8: 0x68, Numpad9: 0x69,
+    NumpadMultiply: 0x6A, NumpadAdd: 0x6B, NumpadSubtract: 0x6D,
+    NumpadDecimal: 0x6E, NumpadDivide: 0x6F,
+    F1: 0x70, F2: 0x71, F3: 0x72, F4: 0x73, F5: 0x74, F6: 0x75,
+    F7: 0x76, F8: 0x77, F9: 0x78, F10: 0x79, F11: 0x7A, F12: 0x7B,
+    NumLock: 0x90, ScrollLock: 0x91,
+    Semicolon: 0xBA, Equal: 0xBB, Comma: 0xBC, Minus: 0xBD,
+    Period: 0xBE, Slash: 0xBF, Backquote: 0xC0,
+    BracketLeft: 0xDB, Backslash: 0xDC, BracketRight: 0xDD, Quote: 0xDE
+  };
+  for (var ci = 0; ci < 26; ci++) {
+    CODE_TO_VK['Key' + String.fromCharCode(65 + ci)] = 0x41 + ci;
+  }
+  for (var di = 0; di < 10; di++) {
+    CODE_TO_VK['Digit' + di] = 0x30 + di;
+  }
+
+  function eventToVk(e) {
+    if (e && e.code && Object.prototype.hasOwnProperty.call(CODE_TO_VK, e.code)) {
+      return CODE_TO_VK[e.code];
+    }
+    var kc = e && (e.keyCode || e.which) ? (e.keyCode || e.which) : 0;
+    return kc > 0 && kc <= 255 ? kc : 0;
+  }
+
+  function normalizePath(p) {
+    var s = String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/');
+    if (!s.startsWith('/')) s = '/' + s;
+    if (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1);
+    return s;
+  }
+
+  function fsError(code, errno, path) {
+    var err = new Error(code + ': ' + path);
+    err.code = code;
+    err.errno = errno;
+    return err;
+  }
+
+  function getScriptPrefix() {
+    try {
+      var cur = global.document && global.document.currentScript;
+      if (cur && cur.src) {
+        return cur.src.slice(0, cur.src.lastIndexOf('/') + 1);
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  var Module = (global.Module && typeof global.Module === 'object') ? global.Module : {};
+  global.Module = Module;
+
+  var enc = new TextEncoder();
+  var dec = new TextDecoder('utf-8');
+
+  var wasmExports = null;
+  var wasmReady = false;
+  var stagedDirs = new Set(['/']);
+  var stagedFiles = new Map();
+
+  // Always obtain a fresh view after any Wasm call (safe across memory.grow).
+  function memU8() {
+    return new Uint8Array(wasmExports.memory.buffer);
+  }
+
+  function withTempBytes(bytes, fn) {
+    var len = bytes.length;
+    var ptr = 0;
+    if (len > 0) {
+      ptr = wasmExports.lf2_vfs_alloc(len);
+      if (!ptr) throw new Error('lf2_vfs_alloc(' + len + ') failed');
+      memU8().set(bytes, ptr);
+    }
+    try {
+      return fn(ptr, len);
+    } finally {
+      if (len > 0) wasmExports.lf2_vfs_free(ptr, len);
+    }
+  }
+
+  function vfsMkdir(path) {
+    var norm = normalizePath(path);
+    if (!wasmReady) {
+      if (stagedDirs.has(norm)) throw fsError('EEXIST', 20, norm);
+      stagedDirs.add(norm);
+      return;
+    }
+    var rc = withTempBytes(enc.encode(norm), function (pp, pn) {
+      return wasmExports.lf2_vfs_mkdir(pp, pn);
+    });
+    if (rc === -17) throw fsError('EEXIST', 20, norm);
+  }
+
+  function vfsMkdirTree(path) {
+    var norm = normalizePath(path);
+    var parts = norm.split('/');
+    var cur = '';
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      cur += '/' + parts[i];
+      try { vfsMkdir(cur); } catch (err) {
+        if (!err || err.code !== 'EEXIST') throw err;
+      }
+    }
+  }
+
+  function vfsWriteFile(path, data) {
+    var norm = normalizePath(path);
+    var bytes = typeof data === 'string'
+      ? enc.encode(data)
+      : (data instanceof Uint8Array ? data : new Uint8Array(data));
+    if (!wasmReady) {
+      stagedFiles.set(norm, bytes.slice());
+      return;
+    }
+    var rc = withTempBytes(enc.encode(norm), function (pp, pn) {
+      return withTempBytes(bytes, function (dp, dn) {
+        return wasmExports.lf2_vfs_write(pp, pn, dp, dn);
+      });
+    });
+    if (rc < 0) throw fsError('EIO', 29, norm);
+  }
+
+  function vfsReadFile(path) {
+    var norm = normalizePath(path);
+    if (!wasmReady) {
+      if (!stagedFiles.has(norm)) throw fsError('ENOENT', 44, norm);
+      return stagedFiles.get(norm).slice();
+    }
+    return withTempBytes(enc.encode(norm), function (pp, pn) {
+      var len = wasmExports.lf2_vfs_read_len(pp, pn);
+      if (len < 0) throw fsError('ENOENT', 44, norm);
+      if (len === 0) return new Uint8Array(0);
+      var ptr = wasmExports.lf2_vfs_read_ptr(pp, pn);
+      if (!ptr) throw fsError('ENOENT', 44, norm);
+      return memU8().slice(ptr, ptr + len);
+    });
+  }
+
+  function vfsUnlink(path) {
+    var norm = normalizePath(path);
+    if (!wasmReady) {
+      if (!stagedFiles.delete(norm)) throw fsError('ENOENT', 44, norm);
+      return;
+    }
+    var rc = withTempBytes(enc.encode(norm), function (pp, pn) {
+      return wasmExports.lf2_vfs_unlink(pp, pn);
+    });
+    if (rc !== 0) throw fsError('ENOENT', 44, norm);
+  }
+
+  function flushStagedVfs() {
+    stagedDirs.forEach(function (dir) {
+      if (dir !== '/') {
+        try { vfsMkdirTree(dir); } catch (_) {}
+      }
+    });
+    stagedFiles.forEach(function (bytes, filePath) {
+      var slash = filePath.lastIndexOf('/');
+      if (slash > 0) vfsMkdirTree(filePath.slice(0, slash));
+      vfsWriteFile(filePath, bytes);
+    });
+    stagedDirs.clear();
+    stagedFiles.clear();
+  }
+
+  Module.FS = {
+    mkdir: vfsMkdir,
+    mkdirTree: vfsMkdirTree,
+    writeFile: vfsWriteFile,
+    readFile: vfsReadFile,
+    unlink: vfsUnlink
+  };
+
+  function utf8ToString(ptr) {
+    if (!ptr || !wasmExports) return '';
+    var u8 = memU8();
+    var end = ptr >>> 0;
+    while (end < u8.length && u8[end] !== 0) end++;
+    return dec.decode(u8.subarray(ptr >>> 0, end));
+  }
+
+  Module.UTF8ToString = utf8ToString;
+
+  function ccall(name, returnType, argTypes, args) {
+    if (!wasmExports) throw new Error('LF2 Wasm runtime is not initialized');
+    var fn = wasmExports[name] || Module['_' + name];
+    if (typeof fn !== 'function') throw new Error('Missing Wasm export: ' + name);
+    var types = argTypes || [];
+    var values = args || [];
+    var temps = [];
+    var callArgs = [];
+    try {
+      for (var i = 0; i < values.length; i++) {
+        var t = types[i] || 'number';
+        var v = values[i];
+        if (t === 'string') {
+          var encoded = enc.encode(String(v == null ? '' : v));
+          var n = encoded.length + 1;
+          var ptr = wasmExports.lf2_vfs_alloc(n);
+          if (!ptr) throw new Error('lf2_vfs_alloc failed for string argument');
+          var view = memU8();
+          view.set(encoded, ptr);
+          view[ptr + encoded.length] = 0;
+          temps.push([ptr, n]);
+          callArgs.push(ptr);
+        } else if (t === 'array') {
+          var arr = v instanceof Uint8Array ? v : new Uint8Array(v || []);
+          var ap = arr.length ? wasmExports.lf2_vfs_alloc(arr.length) : 0;
+          if (arr.length) {
+            memU8().set(arr, ap);
+            temps.push([ap, arr.length]);
+          }
+          callArgs.push(ap);
+        } else if (t === 'boolean') {
+          callArgs.push(v ? 1 : 0);
+        } else {
+          callArgs.push(v == null ? 0 : Number(v));
+        }
+      }
+      var ret = fn.apply(null, callArgs);
+      if (returnType === 'string') return utf8ToString(ret);
+      if (returnType === 'boolean') return Boolean(ret);
+      if (returnType === 'number') return ret;
+      return undefined;
+    } finally {
+      for (var j = temps.length - 1; j >= 0; j--) {
+        wasmExports.lf2_vfs_free(temps[j][0], temps[j][1]);
+      }
+    }
+  }
+
+  Module.ccall = ccall;
+  Module.cwrap = function cwrap(name, returnType, argTypes) {
+    return function () {
+      return ccall(name, returnType, argTypes, arguments);
+    };
+  };
+
+  // --- Low-Latency WebAudio Bridge (AudioWorkletNode 128f + ScriptProcessorNode 256f fallback) ---
+  var audioCtx = null;
+  var audioInitStarted = false;
+  var audioNode = null;
+
+  var WORKLET_SOURCE = [
+    'class Lf2PcmProcessor extends AudioWorkletProcessor {',
+    '  constructor() {',
+    '    super();',
+    '    this.cap = 2048;',
+    '    this.ring = new Float32Array(this.cap * 2);',
+    '    this.r = 0; this.w = 0; this.avail = 0; this.inflight = 0;',
+    '    this.port.onmessage = (ev) => {',
+    '      const chunk = ev.data;',
+    '      this.inflight = Math.max(0, this.inflight - 1);',
+    '      if (!(chunk instanceof Float32Array)) return;',
+    '      const frames = chunk.length >> 1;',
+    '      for (let i = 0; i < frames; i++) {',
+    '        if (this.avail >= this.cap) { this.r = (this.r + 1) % this.cap; this.avail--; }',
+    '        const o = this.w * 2;',
+    '        this.ring[o] = chunk[i * 2];',
+    '        this.ring[o + 1] = chunk[i * 2 + 1];',
+    '        this.w = (this.w + 1) % this.cap;',
+    '        this.avail++;',
+    '      }',
+    '    };',
+    '  }',
+    '  process(_inputs, outputs) {',
+    '    const out = outputs[0];',
+    '    if (!out || !out.length) return true;',
+    '    const L = out[0], R = out[1] || out[0];',
+    '    const n = L.length;',
+    '    for (let i = 0; i < n; i++) {',
+    '      if (this.avail > 0) {',
+    '        const o = this.r * 2;',
+    '        L[i] = this.ring[o]; R[i] = this.ring[o + 1];',
+    '        this.r = (this.r + 1) % this.cap; this.avail--;',
+    '      } else {',
+    '        L[i] = 0; R[i] = 0;',
+    '      }',
+    '    }',
+    '    if (this.avail < 384 && this.inflight < 2) {',
+    '      this.inflight++;',
+    '      this.port.postMessage(256);',
+    '    }',
+    '    return true;',
+    '  }',
+    '}',
+    'registerProcessor("lf2-pcm-worklet", Lf2PcmProcessor);'
+  ].join('\n');
+
+  function mixFramesFromWasm(frames) {
+    if (!wasmExports || typeof wasmExports.lf2_audio_mix_f32 !== 'function' ||
+        typeof wasmExports.lf2_audio_buf_ptr !== 'function') {
+      return null;
+    }
+    var mixed = wasmExports.lf2_audio_mix_f32(frames);
+    var count = (typeof mixed === 'number' && mixed > 0) ? mixed : frames;
+    var ptr = wasmExports.lf2_audio_buf_ptr();
+    if (!ptr || count <= 0) return null;
+    return new Float32Array(wasmExports.memory.buffer, ptr, count * 2).slice();
+  }
+
+  function installScriptProcessorFallback(ctx) {
+    if (typeof ctx.createScriptProcessor !== 'function') return;
+    var sp = ctx.createScriptProcessor(256, 0, 2);
+    sp.onaudioprocess = function (ev) {
+      var outL = ev.outputBuffer.getChannelData(0);
+      var outR = ev.outputBuffer.numberOfChannels > 1 ? ev.outputBuffer.getChannelData(1) : outL;
+      var n = outL.length;
+      var interleaved = mixFramesFromWasm(n);
+      if (!interleaved) {
+        outL.fill(0);
+        if (outR !== outL) outR.fill(0);
+        return;
+      }
+      var lim = Math.min(n, interleaved.length >> 1);
+      for (var i = 0; i < lim; i++) {
+        outL[i] = interleaved[i * 2];
+        outR[i] = interleaved[i * 2 + 1];
+      }
+      for (var k = lim; k < n; k++) {
+        outL[k] = 0;
+        outR[k] = 0;
+      }
+    };
+    sp.connect(ctx.destination);
+    audioNode = sp;
+  }
+
+  function ensureAudioStarted() {
+    var AC = global.AudioContext || global.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx || audioCtx.state === 'closed') {
+      try {
+        audioCtx = new AC({ sampleRate: 44100, latencyHint: 'interactive' });
+      } catch (_) {
+        audioCtx = new AC();
+      }
+      Module.audioContext = audioCtx;
+      Module.SDL2 = { audioContext: audioCtx };
+      audioInitStarted = false;
+      audioNode = null;
+    }
+    if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+      try { audioCtx.resume().catch(function () {}); } catch (_) {}
+    }
+    if (audioInitStarted) return audioCtx;
+    audioInitStarted = true;
+
+    var ctx = audioCtx;
+    var canWorklet = !!(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function' &&
+      typeof global.AudioWorkletNode === 'function' && typeof global.Blob === 'function' &&
+      global.URL && typeof global.URL.createObjectURL === 'function');
+
+    if (canWorklet) {
+      var blobUrl = '';
+      try {
+        blobUrl = global.URL.createObjectURL(new global.Blob([WORKLET_SOURCE], { type: 'application/javascript' }));
+      } catch (_) {
+        installScriptProcessorFallback(ctx);
+        return ctx;
+      }
+      ctx.audioWorklet.addModule(blobUrl).then(function () {
+        try { global.URL.revokeObjectURL(blobUrl); } catch (_) {}
+        if (ctx.state === 'closed') return;
+        var node = new global.AudioWorkletNode(ctx, 'lf2-pcm-worklet', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2]
+        });
+        node.port.onmessage = function (ev) {
+          var req = typeof ev.data === 'number' && ev.data > 0 ? ev.data : 128;
+          var chunk = mixFramesFromWasm(req);
+          if (chunk) {
+            node.port.postMessage(chunk, [chunk.buffer]);
+          } else {
+            var z = new Float32Array(req * 2);
+            node.port.postMessage(z, [z.buffer]);
+          }
+        };
+        node.connect(ctx.destination);
+        audioNode = node;
+      }).catch(function () {
+        try { global.URL.revokeObjectURL(blobUrl); } catch (_) {}
+        if (ctx.state !== 'closed' && !audioNode) installScriptProcessorFallback(ctx);
+      });
+    } else {
+      installScriptProcessorFallback(ctx);
+    }
+    return ctx;
+  }
+
+  // --- Dual Canvas Presentation (WebGL2 Texture2DArray Instanced Quads + Canvas2D 794x550) ---
+  var presenter = null;
+
+  function createWebGL2Presenter(canvas) {
+    var gl = null;
+    try {
+      gl = canvas.getContext('webgl2', {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: true,
+        desynchronized: false
+      });
+    } catch (_) {
+      return null;
+    }
+    if (!gl) return null;
+
+    var vsSrc = [
+      '#version 300 es',
+      'layout(location=0) in vec2 a_corner;',
+      'layout(location=1) in vec4 a_dst;',
+      'layout(location=2) in vec4 a_uv;',
+      'layout(location=3) in uvec2 a_meta;',
+      'layout(location=4) in vec4 a_tint;',
+      'uniform vec2 u_viewport;',
+      'uniform float u_atlas;',
+      'out vec3 v_uvw;',
+      'out vec4 v_tint;',
+      'void main() {',
+      '  vec2 pos = a_dst.xy + a_corner * a_dst.zw;',
+      '  vec2 ndc = (pos / u_viewport) * 2.0 - 1.0;',
+      '  gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);',
+      '  bool flipX = (a_meta.y & 1u) != 0u;',
+      '  vec2 c = vec2(flipX ? (1.0 - a_corner.x) : a_corner.x, a_corner.y);',
+      '  vec2 uv = (a_uv.xy + c * a_uv.zw) / u_atlas;',
+      '  v_uvw = vec3(uv, float(a_meta.x));',
+      '  v_tint = a_tint;',
+      '}'
+    ].join('\n');
+
+    var fsSrc = [
+      '#version 300 es',
+      'precision mediump float;',
+      'uniform mediump sampler2DArray u_atlas_tex;',
+      'in vec3 v_uvw;',
+      'in vec4 v_tint;',
+      'out vec4 fragColor;',
+      'void main() {',
+      '  vec4 tex = texture(u_atlas_tex, v_uvw);',
+      '  if (tex.a < 0.01) discard;',
+      '  fragColor = tex * v_tint;',
+      '}'
+    ].join('\n');
+
+    function compile(type, src) {
+      var sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    var vs = compile(gl.VERTEX_SHADER, vsSrc);
+    var fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
+    var prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+
+    var vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    var quadBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    var instBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+    // 32-byte GpuQuadInstance: 4*f32 dst (0..16), 4*u16 uv (16..24), 2*u16 layer+flags (24..28), 4*u8 tint (28..32)
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_SHORT, false, 32, 16);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribIPointer(3, 2, gl.UNSIGNED_SHORT, 32, 24);
+    gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 32, 28);
+    gl.vertexAttribDivisor(4, 1);
+
+    var atlasTex = gl.createTexture();
+    var allocatedLayers = 0;
+
+    gl.useProgram(prog);
+    gl.uniform2f(gl.getUniformLocation(prog, 'u_viewport'), FB_W, FB_H);
+    gl.uniform1f(gl.getUniformLocation(prog, 'u_atlas'), ATLAS_SIZE);
+    gl.uniform1i(gl.getUniformLocation(prog, 'u_atlas_tex'), 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    return {
+      kind: 'webgl2',
+      present: function () {
+        if (canvas.width !== FB_W || canvas.height !== FB_H) {
+          canvas.width = FB_W;
+          canvas.height = FB_H;
+        }
+        if (typeof wasmExports.lf2_gpu_atlas_dirty === 'function' && wasmExports.lf2_gpu_atlas_dirty()) {
+          var layers = typeof wasmExports.lf2_gpu_atlas_layers === 'function' ? wasmExports.lf2_gpu_atlas_layers() : 0;
+          if (layers > 0 && typeof wasmExports.lf2_gpu_atlas_layer_ptr === 'function') {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
+            if (layers !== allocatedLayers) {
+              gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, ATLAS_SIZE, ATLAS_SIZE, layers);
+              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+              allocatedLayers = layers;
+            }
+            var layerBytes = ATLAS_SIZE * ATLAS_SIZE * 4;
+            for (var l = 0; l < layers; l++) {
+              var lptr = wasmExports.lf2_gpu_atlas_layer_ptr(l);
+              if (!lptr) continue;
+              var pixels = new Uint8Array(wasmExports.memory.buffer, lptr, layerBytes);
+              gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, l, ATLAS_SIZE, ATLAS_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            }
+          }
+        }
+        var count = typeof wasmExports.lf2_gpu_quad_count === 'function' ? wasmExports.lf2_gpu_quad_count() : 0;
+        var qptr = typeof wasmExports.lf2_gpu_quad_ptr === 'function' ? wasmExports.lf2_gpu_quad_ptr() : 0;
+        gl.viewport(0, 0, FB_W, FB_H);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (count > 0 && qptr) {
+          gl.useProgram(prog);
+          gl.bindVertexArray(vao);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
+          gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+          var quadData = new Uint8Array(wasmExports.memory.buffer, qptr, count * 32);
+          gl.bufferData(gl.ARRAY_BUFFER, quadData, gl.STREAM_DRAW);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+        }
+      }
+    };
+  }
+
+  function createCanvas2DPresenter(canvas) {
+    if (canvas.width !== FB_W || canvas.height !== FB_H) {
+      canvas.width = FB_W;
+      canvas.height = FB_H;
+    }
+    var ctx = canvas.getContext('2d', { alpha: false, desynchronized: false }) || canvas.getContext('2d');
+    if (!ctx) return null;
+    var imgData = typeof ctx.createImageData === 'function'
+      ? ctx.createImageData(FB_W, FB_H)
+      : { width: FB_W, height: FB_H, data: new Uint8ClampedArray(FB_BYTES) };
+    return {
+      kind: '2d',
+      present: function () {
+        if (typeof wasmExports.lf2_frame_rgba_ptr !== 'function') return;
+        var ptr = wasmExports.lf2_frame_rgba_ptr();
+        if (!ptr) return;
+        var src = new Uint8ClampedArray(wasmExports.memory.buffer, ptr, FB_BYTES);
+        imgData.data.set(src);
+        ctx.putImageData(imgData, 0, 0);
+      }
+    };
+  }
+
+  function ensurePresenter() {
+    if (presenter) return presenter;
+    var canvas = Module.canvas || (global.document && global.document.getElementById('canvas'));
+    if (!canvas) return null;
+    var wantWebGL2 = wasmExports && typeof wasmExports.lf2_render_mode === 'function' &&
+      wasmExports.lf2_render_mode() === 1;
+    if (wantWebGL2) {
+      presenter = createWebGL2Presenter(canvas);
+    }
+    if (!presenter) {
+      presenter = createCanvas2DPresenter(canvas);
+    }
+    return presenter;
+  }
+
+  // --- Bubble-Phase Keyboard & Canvas Mouse Bridge ---
+  var inputInstalled = false;
+  var heldVks = new Set();
+
+  function releaseAllKeys() {
+    if (!wasmExports || typeof wasmExports.lf2_web_send_vk !== 'function') {
+      heldVks.clear();
+      return;
+    }
+    heldVks.forEach(function (vk) {
+      wasmExports.lf2_web_send_vk(vk, 0);
+    });
+    heldVks.clear();
+  }
+
+  function installInputListeners() {
+    if (inputInstalled || !global.addEventListener) return;
+    inputInstalled = true;
+
+    // Registered in bubble phase (capture = false) so index.html's capture gatekeeper runs first.
+    global.addEventListener('keydown', function (e) {
+      ensureAudioStarted();
+      if (!wasmExports || typeof wasmExports.lf2_web_send_vk !== 'function') return;
+      var vk = eventToVk(e);
+      if (vk > 0) {
+        heldVks.add(vk);
+        wasmExports.lf2_web_send_vk(vk, 1);
+      }
+    }, false);
+
+    global.addEventListener('keyup', function (e) {
+      if (!wasmExports || typeof wasmExports.lf2_web_send_vk !== 'function') return;
+      var vk = eventToVk(e);
+      if (vk > 0) {
+        heldVks.delete(vk);
+        wasmExports.lf2_web_send_vk(vk, 0);
+      }
+    }, false);
+
+    global.addEventListener('blur', releaseAllKeys, false);
+    if (global.document && global.document.addEventListener) {
+      global.document.addEventListener('visibilitychange', function () {
+        if (global.document.hidden) releaseAllKeys();
+      }, false);
+    }
+
+    var canvas = Module.canvas || (global.document && global.document.getElementById('canvas'));
+    if (canvas && canvas.addEventListener) {
+      var sendMouse = function (e) {
+        if (!wasmExports || typeof wasmExports.lf2_web_set_mouse !== 'function') return;
+        var rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: FB_W, height: FB_H };
+        var rw = rect.width || FB_W;
+        var rh = rect.height || FB_H;
+        var x = Math.max(0, Math.min(FB_W - 1, Math.floor(((e.clientX - rect.left) * FB_W) / rw)));
+        var y = Math.max(0, Math.min(FB_H - 1, Math.floor(((e.clientY - rect.top) * FB_H) / rh)));
+        var buttons = typeof e.buttons === 'number' ? (e.buttons >>> 0) : 0;
+        wasmExports.lf2_web_set_mouse(x, y, buttons);
+      };
+      var usePointer = typeof global.PointerEvent !== 'undefined';
+      var downEvt = usePointer ? 'pointerdown' : 'mousedown';
+      var moveEvt = usePointer ? 'pointermove' : 'mousemove';
+      var upEvt = usePointer ? 'pointerup' : 'mouseup';
+
+      canvas.addEventListener(moveEvt, sendMouse, false);
+      canvas.addEventListener(downEvt, function (e) {
+        ensureAudioStarted();
+        if (typeof canvas.focus === 'function') {
+          try { canvas.focus({ preventScroll: true }); } catch (_) { canvas.focus(); }
+        }
+        sendMouse(e);
+      }, false);
+      canvas.addEventListener(upEvt, sendMouse, false);
+      if (usePointer) {
+        canvas.addEventListener('pointercancel', sendMouse, false);
+      }
+    }
+  }
+
+  // --- Frame Loop ---
+  var rafRunning = false;
+  var rafId = 0;
+
+  function frameStep(nowMs) {
+    if (!rafRunning) return;
+    rafId = global.requestAnimationFrame(frameStep);
+    if (!wasmExports) return;
+    if (typeof wasmExports.lf2_frame_tick === 'function') {
+      wasmExports.lf2_frame_tick(typeof nowMs === 'number' ? nowMs : global.performance.now());
+    }
+    var p = ensurePresenter();
+    if (p) p.present();
+  }
+
+  function startFrameLoop() {
+    if (rafRunning || typeof global.requestAnimationFrame !== 'function') return;
+    rafRunning = true;
+    rafId = global.requestAnimationFrame(frameStep);
+  }
+
+  Module.callMain = function callMain(_args) {
+    if (!wasmExports) throw new Error('LF2 Wasm runtime is not initialized');
+    installInputListeners();
+    var rc = 0;
+    if (typeof wasmExports.main === 'function') {
+      rc = wasmExports.main(0, 0);
+    } else if (typeof wasmExports.lf2_web_main === 'function') {
+      rc = wasmExports.lf2_web_main(0, 0);
+    }
+    ensurePresenter();
+    startFrameLoop();
+    return rc;
+  };
+
+  // --- Wasm `env` Imports ---
+  function readSliceString(ptr, len) {
+    if (!wasmExports || !len) return '';
+    return dec.decode(memU8().subarray(ptr >>> 0, (ptr >>> 0) + (len >>> 0)));
+  }
+
+  function toggleFullscreenHost() {
+    var doc = global.document;
+    if (!doc) return;
+    var frame = doc.getElementById && doc.getElementById('canvasFrame');
+    var exitBtn = doc.getElementById && doc.getElementById('exitFull');
+    var enterBtn = doc.getElementById && doc.getElementById('fullscreen');
+    var isExpanded = !!(frame && (frame.classList.contains('expanded') || doc.fullscreenElement === frame));
+    if (isExpanded) {
+      if (exitBtn && typeof exitBtn.click === 'function') {
+        exitBtn.click();
+      } else if (doc.fullscreenElement && typeof doc.exitFullscreen === 'function') {
+        doc.exitFullscreen().catch(function () {});
+      }
+    } else if (enterBtn && typeof enterBtn.click === 'function') {
+      enterBtn.click();
+    } else if (Module.canvas && typeof Module.canvas.requestFullscreen === 'function') {
+      Module.canvas.requestFullscreen().catch(function () {});
+    }
+  }
+
+  var importObject = {
+    env: {
+      js_bgm_play: function (ptr, len, vol, loop_) {
+        if (typeof global.__lf2BgmPlay === 'function') {
+          global.__lf2BgmPlay(readSliceString(ptr, len), vol, Boolean(loop_));
+        }
+      },
+      js_bgm_stop: function () {
+        if (typeof global.__lf2BgmStop === 'function') global.__lf2BgmStop();
+      },
+      js_bgm_pause: function (paused) {
+        if (typeof global.__lf2BgmPause === 'function') global.__lf2BgmPause(Boolean(paused));
+      },
+      js_bgm_volume: function (vol) {
+        if (typeof global.__lf2BgmVolume === 'function') global.__lf2BgmVolume(vol);
+      },
+      js_show_kate_modal: function () {
+        if (typeof global.__lf2ShowKateModal === 'function') global.__lf2ShowKateModal();
+      },
+      js_open_online: function () {
+        if (typeof global.__lf2OpenOnline === 'function') global.__lf2OpenOnline();
+      },
+      js_toggle_fullscreen: function () {
+        toggleFullscreenHost();
+      },
+      js_now_ms: function () {
+        return (global.performance && typeof global.performance.now === 'function')
+          ? global.performance.now()
+          : Date.now();
+      },
+      js_log: function (level, ptr, len) {
+        var msg = readSliceString(ptr, len);
+        if (level >= 2 && typeof Module.printErr === 'function') Module.printErr(msg);
+        else if (typeof Module.print === 'function') Module.print(msg);
+      }
+    }
+  };
+
+  function bindExports(exports) {
+    wasmExports = exports;
+    Module.asm = exports;
+    Module.memory = exports.memory;
+
+    // Bind explicit contract functions
+    for (var i = 0; i < WEB_EXPORTS.length; i++) {
+      var name = WEB_EXPORTS[i];
+      if (typeof exports[name] === 'function') {
+        if (name === 'lf2_web_test_sound') {
+          Module._lf2_web_test_sound = (function (fn) {
+            return function () {
+              ensureAudioStarted();
+              return fn();
+            };
+          })(exports[name]);
+        } else if (name === 'lf2_web_online_begin') {
+          Module._lf2_web_online_begin = (function (fn) {
+            return function (mode, map, diff, seed, local, s0, s1, s2, s3, s4, s5, s6, s7) {
+              return fn(
+                mode | 0, map | 0, diff | 0, seed >>> 0, local | 0,
+                s0 >>> 0, s1 >>> 0, s2 >>> 0, s3 >>> 0,
+                s4 >>> 0, s5 >>> 0, s6 >>> 0, s7 >>> 0
+              );
+            };
+          })(exports[name]);
+        } else {
+          Module['_' + name] = exports[name];
+        }
+      }
+    }
+
+    if (typeof exports.main === 'function') {
+      Module._main = exports.main;
+    } else if (typeof exports.lf2_web_main === 'function') {
+      Module._main = exports.lf2_web_main;
+    }
+
+    // Bind any additional exported functions (e.g. qa_* or future lf2_web_* exports)
+    var keys = Object.keys(exports);
+    for (var k = 0; k < keys.length; k++) {
+      var ek = keys[k];
+      if (typeof exports[ek] === 'function' && !Object.prototype.hasOwnProperty.call(Module, '_' + ek)) {
+        Module['_' + ek] = exports[ek];
+      }
+    }
+
+    wasmReady = true;
+    flushStagedVfs();
+  }
+
+  function instantiateWasm() {
+    if (Module.wasmBinary) {
+      return WebAssembly.instantiate(Module.wasmBinary, importObject).then(function (res) {
+        return res.instance || res;
+      });
+    }
+    var prefix = getScriptPrefix();
+    var wasmUrl = typeof Module.locateFile === 'function'
+      ? Module.locateFile('lf2_kate.wasm', prefix)
+      : (prefix + 'lf2_kate.wasm');
+    var fetchPromise = global.fetch(wasmUrl).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading ' + wasmUrl);
+      return resp;
+    });
+    if (typeof WebAssembly.instantiateStreaming === 'function') {
+      return WebAssembly.instantiateStreaming(fetchPromise, importObject).then(function (res) {
+        return res.instance;
+      }).catch(function () {
+        return global.fetch(wasmUrl)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status + ' loading ' + wasmUrl);
+            return r.arrayBuffer();
+          })
+          .then(function (buf) { return WebAssembly.instantiate(buf, importObject); })
+          .then(function (res) { return res.instance; });
+      });
+    }
+    return fetchPromise
+      .then(function (r) { return r.arrayBuffer(); })
+      .then(function (buf) { return WebAssembly.instantiate(buf, importObject); })
+      .then(function (res) { return res.instance; });
+  }
+
+  Module.ready = instantiateWasm().then(function (instance) {
+    bindExports(instance.exports);
+    if (typeof Module.onRuntimeInitialized === 'function') {
+      Module.onRuntimeInitialized();
+    }
+    if (!Module.noInitialRun) {
+      Module.callMain([]);
+    }
+    return Module;
+  }).catch(function (err) {
+    if (typeof Module.printErr === 'function') Module.printErr(String(err));
+    else if (global.console && global.console.error) global.console.error('[LF2 loader]', err);
+    throw err;
+  });
+})(typeof globalThis !== 'undefined' ? globalThis : window);

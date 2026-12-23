@@ -59,7 +59,7 @@ node relay/bridge.mjs tcp 127.0.0.1 18767 18769
 node relay/bridge.mjs http 127.0.0.1 18766 18769
 ```
 
-原生客户端可直接复用 [openLink](../relay/link.mjs)，在 `open` 事件后发送命令。参考 [混合协议测试](../relay/rooms.test.mjs) 和 [四端真实对局](../relay/qa-wasm.mjs)。
+原生客户端可直接复用 [openLink](../relay/link.mjs)，在 `open` 事件后发送命令。构建 QA 产物（`python tools/build_engine.py --release --qa`）后，可参考 [混合协议测试](../relay/rooms.test.mjs) 和 [四端真实对局](../relay/qa-wasm.mjs) 验证跨传输一致性。
 
 - HTTP 首次 `POST /session` 获取令牌。后续携带 `Authorization: Bearer <token>`，POST 发送 `{"ack":0,"commands":[]}`。按 `events` 中递增的 `id` 处理 `data`，下一次回传已连续接收的最大编号。最后 DELETE 释放会话。
 - 协议版本 `v=1`。`create` 创建房间，`lookup` 查询版本，`join` 加入。收到 `seat` 后安全保存本次恢复票据。房间通过 `room` 广播角色、阵营与准备状态。`config`、`select`、`ready`、`start` 负责开局。`leave` 退出并等待 `left` 确认。
@@ -70,4 +70,4 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 - 默认预送 3 帧输入，每帧约 33 毫秒。可按往返延迟从 1–8 帧中选择。缓冲越大，输入响应越慢，短时抖动越不容易让所有人停住。面板右上角显示本机往返延迟。
 - 页面刷新或连接丢失时暂停对局，服务在检测到断开后为该席位保留 45 秒。同一标签页自动恢复，按已确认的输入记录快进，摘要一致后继续。输入历史最多 216,000 帧，约两小时。恢复票据只放在当前标签页的会话存储中，不要对外分享。
 - 主动退出、超时、服务重启和摘要不一致均可能结束本局。房主退出后由下一席接任。服务重启会清空内存里的房间和记录，其他页面无法依靠房间号接管旧席位。
-- 中继负责输入顺序，战斗逻辑在客户端执行。当前不支持回滚、持久回放、观战或排位。
+- 中继负责输入顺序，战斗逻辑在纯 Rust 客户端确定性执行（保留全部 `_lf2_web_online_*` 接口以完全兼容现有网页房间中继）。当前网页中继模式采用帧缓冲同步，不提供持久回放或排位；纯 Rust 底层核心同时规划 `lf2-net` 零本地延迟回滚对战扩展。

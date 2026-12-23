@@ -1,0 +1,802 @@
+//! 64-channel spatial stereo audio mixer (`0x00401970`..`0x00419e60`), dual virtual ears
+//! (`screen_x = 200` and `600`), Kate WAV-as-BGM management, and `AudioRollbackTracker`
+//! 8ms cosine micro-fade integration.
+
+use crate::bgm::BgmController;
+use crate::rollback::{cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES};
+use crate::wav::{decode_and_resample_44k, ResampledStereo, WavError, TARGET_SAMPLE_RATE};
+use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
+use std::collections::HashMap;
+
+pub const MAX_CHANNELS: usize = 64;
+pub const MAX_ITEM_SOUNDS: usize = 512;
+pub const MAX_FIXED_SOUNDS: usize = 80;
+pub const NUM_FIXED_SOUNDS: usize = 18;
+pub const FIXED_SOUND_BASE: u32 = 600;
+pub const UI_SOUND_BASE: u32 = 700;
+pub const MIX_MAX_VOLUME: i32 = 128;
+
+/// 18 fixed battle sound WAVs (`600..617`, parity `0x0041C000`).
+pub const FIXED_BATTLE_SOUND_PATHS: [&str; NUM_FIXED_SOUNDS] = [
+    "data/001.wav",
+    "data/002.wav",
+    "data/006.wav",
+    "data/010.wav",
+    "data/011.wav",
+    "data/004.wav",
+    "data/016.wav",
+    "data/017.wav",
+    "data/020.wav",
+    "data/021.wav",
+    "data/025.wav",
+    "data/032.wav",
+    "data/033.wav",
+    "data/039.wav",
+    "data/065.wav",
+    "data/066.wav",
+    "data/068.wav",
+    "data/085.wav",
+];
+
+/// 5 authentic UI sound WAVs (`700..704`).
+pub const UI_SOUND_PATHS: [(UiSoundId, &str); 5] = [
+    (UiSoundId::Join, "data/m_join.wav"),
+    (UiSoundId::Ok, "data/m_ok.wav"),
+    (UiSoundId::Cancel, "data/m_cancel.wav"),
+    (UiSoundId::Pass, "data/m_pass.wav"),
+    (UiSoundId::End, "data/m_end.wav"),
+];
+
+/// Computes dual virtual ear volumes at `screen_x = 200` (left ear) and `screen_x = 600` (right ear).
+///
+/// Parity: `0x00416fb0` / `0x00417090`:
+/// - `dist < 200 -> 100`
+/// - `200..400 -> ((400 - dist) * 100) / 200`
+/// - `>= 400 -> 0`
+#[inline]
+pub fn compute_ear_volumes(world_x: i32, camera_x: i32) -> (i32, i32) {
+    let screen_x = world_x - camera_x;
+
+    let left_dist = (screen_x - 200).abs();
+    let left = if left_dist < 200 {
+        100
+    } else if left_dist < 400 {
+        ((400 - left_dist) * 100) / 200
+    } else {
+        0
+    };
+
+    let right_dist = (screen_x - 600).abs();
+    let right = if right_dist < 200 {
+        100
+    } else if right_dist < 400 {
+        ((400 - right_dist) * 100) / 200
+    } else {
+        0
+    };
+
+    (left, right)
+}
+
+/// Returns true if `path` identifies a Kate WAV-as-BGM track (`data/m_`, `data/mn`, `data/mg`),
+/// excluding `data/m_none.wav` and the 5 UI sound WAVs (`m_join`, `m_ok`, `m_cancel`, `m_pass`, `m_end`).
+pub fn is_kate_music_track_path(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let s = to_lower_posix_path(path);
+    if matches!(
+        s.as_str(),
+        "data/m_none.wav"
+            | "data/m_join.wav"
+            | "data/m_ok.wav"
+            | "data/m_cancel.wav"
+            | "data/m_pass.wav"
+            | "data/m_end.wav"
+    ) {
+        return false;
+    }
+    s.starts_with("data/m_") || s.starts_with("data/mn") || s.starts_with("data/mg")
+}
+
+/// Returns the fixed battle sound path for `index in 0..18`.
+pub fn get_fixed_sound_path(index: usize) -> Option<&'static str> {
+    FIXED_BATTLE_SOUND_PATHS.get(index).copied()
+}
+
+/// Returns the UI sound path for a [`UiSoundId`].
+pub fn get_ui_sound_path(id: UiSoundId) -> &'static str {
+    match id {
+        UiSoundId::Join => "data/m_join.wav",
+        UiSoundId::Ok => "data/m_ok.wav",
+        UiSoundId::Cancel => "data/m_cancel.wav",
+        UiSoundId::Pass => "data/m_pass.wav",
+        UiSoundId::End => "data/m_end.wav",
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+struct ActiveChannel {
+    sound_id: u32,
+    frame_cursor: usize,
+    active: bool,
+    looping: bool,
+    volume: i32,
+    left_gain: i32,
+    right_gain: i32,
+    voice_id: u32,
+    /// When `fade_total > 0`, channel is executing an 8ms cosine micro-fade cancellation.
+    fade_step: usize,
+    fade_total: usize,
+}
+
+/// Pure-Rust 64-channel spatial audio mixer, Kate WAV-as-BGM controller, BGM state machine,
+/// and rollback deduplication/micro-fade tracker.
+pub struct AudioMixer {
+    pub bgm: BgmController,
+    pub rollback: AudioRollbackTracker,
+
+    muted: bool,
+    clean_kate_bgm: bool,
+    kate_bgm_paused: bool,
+    master_volume: i32,
+    camera_x: i32,
+
+    /// Loaded `44,100 Hz` stereo samples keyed by sound ID (`0..512` items, `600..617` fixed, `700..704` UI).
+    samples: HashMap<u32, ResampledStereo>,
+    /// Sound path lookup table for item sounds (`0..512`), typically populated from `AssetDb::sound_paths`.
+    sound_paths: Vec<String>,
+    channels: [ActiveChannel; MAX_CHANNELS],
+
+    // Per-tick deduplication queues (0x00457588 / 0x00453E10)
+    item_queued: [bool; MAX_ITEM_SOUNDS],
+    item_left: [i32; MAX_ITEM_SOUNDS],
+    item_right: [i32; MAX_ITEM_SOUNDS],
+    last_item_pan: [i32; MAX_ITEM_SOUNDS],
+    last_item_vol: [i32; MAX_ITEM_SOUNDS],
+    item_play_count: [u32; MAX_ITEM_SOUNDS],
+
+    fixed_queued: [bool; MAX_FIXED_SOUNDS],
+    fixed_left: [i32; MAX_FIXED_SOUNDS],
+    fixed_right: [i32; MAX_FIXED_SOUNDS],
+    last_fixed_pan: [i32; MAX_FIXED_SOUNDS],
+    last_fixed_vol: [i32; MAX_FIXED_SOUNDS],
+    fixed_play_count: [u32; MAX_FIXED_SOUNDS],
+}
+
+impl Default for AudioMixer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioMixer {
+    pub fn new() -> Self {
+        Self {
+            bgm: BgmController::new(),
+            rollback: AudioRollbackTracker::new(),
+            muted: false,
+            clean_kate_bgm: true,
+            kate_bgm_paused: false,
+            master_volume: MIX_MAX_VOLUME,
+            camera_x: 0,
+            samples: HashMap::new(),
+            sound_paths: Vec::new(),
+            channels: [ActiveChannel::default(); MAX_CHANNELS],
+            item_queued: [false; MAX_ITEM_SOUNDS],
+            item_left: [0; MAX_ITEM_SOUNDS],
+            item_right: [0; MAX_ITEM_SOUNDS],
+            last_item_pan: [0; MAX_ITEM_SOUNDS],
+            last_item_vol: [0; MAX_ITEM_SOUNDS],
+            item_play_count: [0; MAX_ITEM_SOUNDS],
+            fixed_queued: [false; MAX_FIXED_SOUNDS],
+            fixed_left: [0; MAX_FIXED_SOUNDS],
+            fixed_right: [0; MAX_FIXED_SOUNDS],
+            last_fixed_pan: [0; MAX_FIXED_SOUNDS],
+            last_fixed_vol: [0; MAX_FIXED_SOUNDS],
+            fixed_play_count: [0; MAX_FIXED_SOUNDS],
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Configuration & Sound Path Registry
+    // ---------------------------------------------------------------------
+
+    pub fn set_sound_paths(&mut self, paths: Vec<String>) {
+        self.sound_paths = paths.into_iter().map(|p| to_lower_posix_path(&p)).collect();
+    }
+
+    pub fn register_sound_path(&mut self, sound_id: u32, path: &str) {
+        let idx = sound_id as usize;
+        if idx >= MAX_ITEM_SOUNDS {
+            return;
+        }
+        if self.sound_paths.len() <= idx {
+            self.sound_paths.resize(idx + 1, String::new());
+        }
+        self.sound_paths[idx] = to_lower_posix_path(path);
+    }
+
+    pub fn sound_path(&self, sound_id: u32) -> Option<&str> {
+        self.sound_paths
+            .get(sound_id as usize)
+            .filter(|s| !s.is_empty())
+            .map(String::as_str)
+    }
+
+    pub fn is_kate_music_track_id(&self, sound_id: u32) -> bool {
+        if sound_id >= FIXED_SOUND_BASE {
+            return false;
+        }
+        self.sound_path(sound_id)
+            .is_some_and(is_kate_music_track_path)
+    }
+
+    pub fn set_clean_kate_bgm_mode(&mut self, enabled: bool) {
+        self.clean_kate_bgm = enabled;
+    }
+
+    pub fn is_clean_kate_bgm_mode(&self) -> bool {
+        self.clean_kate_bgm
+    }
+
+    pub fn set_kate_bgm_paused(&mut self, paused: bool) {
+        self.kate_bgm_paused = paused;
+    }
+
+    pub fn is_kate_bgm_paused(&self) -> bool {
+        self.kate_bgm_paused
+    }
+
+    pub fn set_camera_x(&mut self, camera_x: i32) {
+        self.camera_x = camera_x;
+    }
+
+    pub fn camera_x(&self) -> i32 {
+        self.camera_x
+    }
+
+    /// Sets raw mixer master volume (`0..=128`, parity `0x00402810`).
+    pub fn set_master_volume(&mut self, volume: i32) {
+        self.master_volume = volume.clamp(0, MIX_MAX_VOLUME);
+    }
+
+    pub fn master_volume(&self) -> i32 {
+        self.master_volume
+    }
+
+    /// Sets master volume by percentage (`0..=100`, matching `_lf2_web_set_master_volume`),
+    /// updating both the SFX mixer `(pct * 128) / 100` and `self.bgm.set_volume(pct)`.
+    pub fn set_master_volume_pct(&mut self, pct: i32) {
+        let clamped = pct.clamp(0, 100);
+        self.master_volume = (clamped * MIX_MAX_VOLUME) / 100;
+        self.bgm.set_volume(clamped);
+    }
+
+    pub fn set_mute(&mut self, mute: bool) {
+        self.muted = mute;
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn loaded_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn active_channel_count(&self) -> u32 {
+        self.channels.iter().filter(|c| c.active).count() as u32
+    }
+
+    pub fn active_kate_bgm_path(&self) -> Option<&str> {
+        for ch in &self.channels {
+            if ch.active && self.is_kate_music_track_id(ch.sound_id) {
+                return self.sound_path(ch.sound_id);
+            }
+        }
+        None
+    }
+
+    // ---------------------------------------------------------------------
+    // Loading Samples
+    // ---------------------------------------------------------------------
+
+    /// Decodes a WAV blob from memory (raw, Zstd, zlib, or `DP1\0`) and stores it at `sound_id`.
+    pub fn load_sound_from_memory(&mut self, sound_id: u32, data: &[u8]) -> Result<(), WavError> {
+        let resampled = decode_and_resample_44k(data)?;
+        self.samples.insert(sound_id, resampled);
+        Ok(())
+    }
+
+    /// Inserts a pre-decoded `44.1 kHz` stereo sample directly (useful for streaming & tests).
+    pub fn insert_sample(&mut self, sound_id: u32, sample: ResampledStereo) {
+        self.samples.insert(sound_id, sample);
+    }
+
+    /// Loads a WAV file from `MemoryVfs` into `sound_id`.
+    pub fn load_sound_from_vfs(&mut self, vfs: &MemoryVfs, sound_id: u32, path: &str) -> bool {
+        let Some(bytes) = vfs.read_file(path) else {
+            return false;
+        };
+        self.load_sound_from_memory(sound_id, bytes).is_ok()
+    }
+
+    /// Preloads all 18 fixed battle sound WAVs (`600..617`) from `MemoryVfs`.
+    pub fn preload_fixed_battle_sounds(&mut self, vfs: &MemoryVfs) -> usize {
+        let mut loaded = 0;
+        for (i, path) in FIXED_BATTLE_SOUND_PATHS.iter().enumerate() {
+            if self.load_sound_from_vfs(vfs, FIXED_SOUND_BASE + i as u32, path) {
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+
+    /// Preloads all 5 UI sound WAVs (`700..704`) from `MemoryVfs`.
+    pub fn preload_ui_sounds(&mut self, vfs: &MemoryVfs) -> usize {
+        let mut loaded = 0;
+        for &(id, path) in &UI_SOUND_PATHS {
+            if self.load_sound_from_vfs(vfs, id as u32, path) {
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+
+    // ---------------------------------------------------------------------
+    // Playback & Channel Management (0x00401a30)
+    // ---------------------------------------------------------------------
+
+    /// Plays `sound_id` on an available channel (or preempts a non-Kate-BGM channel when full).
+    /// Returns `Some(channel_index)` on success.
+    pub fn play_sound(
+        &mut self,
+        sound_id: u32,
+        looping: bool,
+        volume: i32,
+        left_gain: i32,
+        right_gain: i32,
+    ) -> Option<usize> {
+        self.play_sound_with_voice(sound_id, looping, volume, left_gain, right_gain, 0, 0)
+    }
+
+    /// Plays `sound_id` attached to a rollback `voice_id`, optionally fast-forwarding
+    /// `catchup_ticks` ticks (`1,470` stereo frames per 30fps tick).
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_sound_with_voice(
+        &mut self,
+        sound_id: u32,
+        looping: bool,
+        mut volume: i32,
+        mut left_gain: i32,
+        mut right_gain: i32,
+        voice_id: u32,
+        catchup_ticks: u32,
+    ) -> Option<usize> {
+        let frame_count = self.samples.get(&sound_id)?.frame_count();
+        if frame_count == 0 {
+            return None;
+        }
+
+        let is_kate_track = self.is_kate_music_track_id(sound_id);
+        if is_kate_track {
+            left_gain = 100;
+            right_gain = 100;
+            volume = MIX_MAX_VOLUME;
+            self.bgm.stop();
+        }
+
+        if is_kate_track && self.clean_kate_bgm {
+            for i in 0..MAX_CHANNELS {
+                if self.channels[i].active && self.is_kate_music_track_id(self.channels[i].sound_id)
+                {
+                    self.channels[i].active = false;
+                }
+            }
+        }
+
+        let mut chosen: Option<usize> = self.channels.iter().position(|c| !c.active);
+        if chosen.is_none() {
+            // Kate WAV-as-BGM channels are immune to SFX preemption!
+            for i in 0..MAX_CHANNELS {
+                if !self.is_kate_music_track_id(self.channels[i].sound_id) {
+                    chosen = Some(i);
+                    break;
+                }
+            }
+        }
+        let ch_idx = chosen.unwrap_or(0);
+
+        let frames_per_tick = (TARGET_SAMPLE_RATE as usize) / 30;
+        let start_cursor = (catchup_ticks as usize).saturating_mul(frames_per_tick);
+        if !looping && start_cursor >= frame_count {
+            return None;
+        }
+        let frame_cursor = if looping {
+            start_cursor % frame_count
+        } else {
+            start_cursor
+        };
+
+        self.channels[ch_idx] = ActiveChannel {
+            sound_id,
+            frame_cursor,
+            active: true,
+            looping,
+            volume: volume.clamp(0, MIX_MAX_VOLUME),
+            left_gain: left_gain.clamp(0, 100),
+            right_gain: right_gain.clamp(0, 100),
+            voice_id,
+            fade_step: 0,
+            fade_total: 0,
+        };
+        Some(ch_idx)
+    }
+
+    pub fn play_ui_sound(&mut self, id: UiSoundId) -> Option<usize> {
+        self.play_sound(id as u32, false, MIX_MAX_VOLUME, 100, 100)
+    }
+
+    pub fn stop_sound(&mut self, sound_id: u32) {
+        for ch in &mut self.channels {
+            if ch.active && ch.sound_id == sound_id {
+                ch.active = false;
+            }
+        }
+    }
+
+    pub fn stop_all(&mut self) {
+        for ch in &mut self.channels {
+            ch.active = false;
+        }
+    }
+
+    pub fn stop_kate_bgm(&mut self) {
+        self.kate_bgm_paused = false;
+        for i in 0..MAX_CHANNELS {
+            if self.channels[i].active && self.is_kate_music_track_id(self.channels[i].sound_id) {
+                self.channels[i].active = false;
+            }
+        }
+    }
+
+    /// Stops and removes all item sounds (`sound_id < 600`), including Kate WAV-as-BGM,
+    /// while preserving fixed battle sounds (`600..617`) and UI sounds (`700..704`).
+    pub fn clear_item_sounds(&mut self) {
+        for ch in &mut self.channels {
+            if ch.active && ch.sound_id < FIXED_SOUND_BASE {
+                ch.active = false;
+                ch.frame_cursor = 0;
+            }
+        }
+        self.samples.retain(|&id, _| id >= FIXED_SOUND_BASE);
+        self.item_queued.fill(false);
+        self.item_left.fill(0);
+        self.item_right.fill(0);
+        self.last_item_pan.fill(0);
+        self.last_item_vol.fill(0);
+        self.item_play_count.fill(0);
+    }
+
+    /// Triggers an 8ms raised-cosine micro-fade on any active channel matching `voice_id`.
+    pub fn cancel_voice_with_fade(&mut self, voice_id: u32) -> bool {
+        if voice_id == 0 {
+            return false;
+        }
+        let mut matched = false;
+        for ch in &mut self.channels {
+            if ch.active && ch.voice_id == voice_id && ch.fade_total == 0 {
+                ch.fade_step = 0;
+                ch.fade_total = MICRO_FADE_FRAMES;
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Rollback-aware sound trigger: consults `self.rollback` to suppress duplicate SFX on
+    /// re-simulation, or plays with `voice_id` & catchup frame offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_rollback_sound(
+        &mut self,
+        tick: u32,
+        current_live_tick: u32,
+        slot: u16,
+        sound_id: u32,
+        volume: i32,
+        left_gain: i32,
+        right_gain: i32,
+    ) -> AudioRollbackAction {
+        let action = self
+            .rollback
+            .emit(tick, current_live_tick, slot, sound_id as u16);
+        if let AudioRollbackAction::Play {
+            voice_id,
+            catchup_ticks,
+        } = action
+        {
+            self.play_sound_with_voice(
+                sound_id,
+                false,
+                volume,
+                left_gain,
+                right_gain,
+                voice_id,
+                catchup_ticks,
+            );
+        }
+        action
+    }
+
+    /// Finalizes rollback on `self.rollback` and applies 8ms cosine micro-fades to all
+    /// mispredicted voices that were cancelled.
+    pub fn finish_rollback_and_fade(&mut self, live_tick: u32) -> Vec<u32> {
+        let cancelled = self.rollback.finish_rollback(live_tick);
+        for &vid in &cancelled {
+            self.cancel_voice_with_fade(vid);
+        }
+        cancelled
+    }
+
+    // ---------------------------------------------------------------------
+    // Spatial Sound Queues & End-of-Frame Flush (0x00416fb0, 0x00417090, 0x00419e60)
+    // ---------------------------------------------------------------------
+
+    /// Parity: `0x00416fb0` (`queue_item_sound`).
+    pub fn queue_item_sound_at(&mut self, world_x: i32, camera_x: i32, sound_id: i32) {
+        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
+            return;
+        }
+        let sid = sound_id as usize;
+        let (left, right) = if self.is_kate_music_track_id(sound_id as u32) {
+            (100, 100)
+        } else {
+            compute_ear_volumes(world_x, camera_x)
+        };
+        if !self.item_queued[sid] {
+            self.item_left[sid] = 0;
+            self.item_right[sid] = 0;
+        }
+        self.item_left[sid] += left;
+        self.item_right[sid] += right;
+        self.item_queued[sid] = true;
+    }
+
+    pub fn queue_item_sound(&mut self, world_x: i32, sound_id: i32) {
+        self.queue_item_sound_at(world_x, self.camera_x, sound_id);
+    }
+
+    /// Parity: `0x00417090` (`queue_fixed_sound`).
+    pub fn queue_fixed_sound_at(&mut self, world_x: i32, camera_x: i32, fixed_idx: i32) {
+        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
+            return;
+        }
+        let fid = fixed_idx as usize;
+        let (left, right) = compute_ear_volumes(world_x, camera_x);
+        if !self.fixed_queued[fid] {
+            self.fixed_left[fid] = 0;
+            self.fixed_right[fid] = 0;
+        }
+        self.fixed_left[fid] += left;
+        self.fixed_right[fid] += right;
+        self.fixed_queued[fid] = true;
+    }
+
+    pub fn queue_fixed_sound(&mut self, world_x: i32, fixed_idx: i32) {
+        self.queue_fixed_sound_at(world_x, self.camera_x, fixed_idx);
+    }
+
+    /// Flushes deduplicated spatial sound queues, lazily loading missing WAVs from `vfs`
+    /// if provided (`0x00419e60`).
+    pub fn flush_queued_sounds(&mut self, vfs: Option<&MemoryVfs>) {
+        let master_pct = (self.master_volume * 100) / MIX_MAX_VOLUME;
+
+        for i in 0..MAX_ITEM_SOUNDS {
+            if !self.item_queued[i] {
+                continue;
+            }
+            let left = self.item_left[i];
+            let right = self.item_right[i];
+            self.item_queued[i] = false;
+            let strength = (left + right).min(100);
+            if strength < 1 {
+                continue;
+            }
+
+            self.last_item_pan[i] = ((right - left) * 1500) / 100;
+            self.last_item_vol[i] =
+                ((master_pct - 100) * 3800) / 100 + ((strength - 100) * 2000) / 100;
+
+            if master_pct > 0 {
+                let sid = i as u32;
+                if !self.samples.contains_key(&sid) {
+                    if let Some(vfs_ref) = vfs {
+                        if let Some(cached) = self.sound_path(sid).map(str::to_string) {
+                            self.load_sound_from_vfs(vfs_ref, sid, &cached);
+                        } else if sid > 0 {
+                            let fallback = format!("data/{sid:03}.wav");
+                            self.load_sound_from_vfs(vfs_ref, sid, &fallback);
+                        }
+                    }
+                }
+                self.item_play_count[i] += 1;
+                let ch_vol = (strength * MIX_MAX_VOLUME) / 100;
+                self.play_sound(sid, false, ch_vol, left.min(100), right.min(100));
+            }
+        }
+
+        for i in 0..MAX_FIXED_SOUNDS {
+            if !self.fixed_queued[i] {
+                continue;
+            }
+            let left = self.fixed_left[i];
+            let right = self.fixed_right[i];
+            self.fixed_queued[i] = false;
+            let strength = (left + right).min(100);
+            if strength < 1 {
+                continue;
+            }
+
+            self.last_fixed_pan[i] = ((right - left) * 1500) / 100;
+            self.last_fixed_vol[i] =
+                ((master_pct - 100) * 3800) / 100 + ((strength - 100) * 2000) / 100;
+
+            if master_pct > 0 {
+                let sid = FIXED_SOUND_BASE + i as u32;
+                if i < NUM_FIXED_SOUNDS && !self.samples.contains_key(&sid) {
+                    if let Some(vfs_ref) = vfs {
+                        if let Some(fp) = get_fixed_sound_path(i) {
+                            self.load_sound_from_vfs(vfs_ref, sid, fp);
+                        }
+                    }
+                }
+                self.fixed_play_count[i] += 1;
+                let ch_vol = (strength * MIX_MAX_VOLUME) / 100;
+                self.play_sound(sid, false, ch_vol, left.min(100), right.min(100));
+            }
+        }
+    }
+
+    pub fn last_item_pan(&self, sound_id: i32) -> i32 {
+        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
+            0
+        } else {
+            self.last_item_pan[sound_id as usize]
+        }
+    }
+
+    pub fn last_item_vol(&self, sound_id: i32) -> i32 {
+        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
+            0
+        } else {
+            self.last_item_vol[sound_id as usize]
+        }
+    }
+
+    pub fn last_fixed_pan(&self, fixed_idx: i32) -> i32 {
+        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
+            0
+        } else {
+            self.last_fixed_pan[fixed_idx as usize]
+        }
+    }
+
+    pub fn last_fixed_vol(&self, fixed_idx: i32) -> i32 {
+        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
+            0
+        } else {
+            self.last_fixed_vol[fixed_idx as usize]
+        }
+    }
+
+    pub fn item_play_count(&self, sound_id: i32) -> u32 {
+        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
+            0
+        } else {
+            self.item_play_count[sound_id as usize]
+        }
+    }
+
+    pub fn fixed_play_count(&self, fixed_idx: i32) -> u32 {
+        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
+            0
+        } else {
+            self.fixed_play_count[fixed_idx as usize]
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Real-Time Stereo Mixing (`cpal` & WebAudio `AudioWorklet`)
+    // ---------------------------------------------------------------------
+
+    /// Mixes all active voices into an interleaved stereo `f32` buffer (`[L0, R0, L1, R1, ...]`)
+    /// at `44,100 Hz`, clamped to `[-1.0, 1.0]`.
+    pub fn mix_f32(&mut self, out_interleaved_stereo: &mut [f32]) {
+        out_interleaved_stereo.fill(0.0);
+        if self.muted {
+            return;
+        }
+        let out_frames = out_interleaved_stereo.len() / 2;
+        if out_frames == 0 {
+            return;
+        }
+
+        let master_scale = (self.master_volume as f32) / (MIX_MAX_VOLUME as f32);
+        const INV_I16: f32 = 1.0 / 32768.0;
+
+        for i in 0..MAX_CHANNELS {
+            if !self.channels[i].active {
+                continue;
+            }
+            let sid = self.channels[i].sound_id;
+            if self.kate_bgm_paused && self.is_kate_music_track_id(sid) {
+                // Freeze Kate WAV-as-BGM while battle is F1-paused.
+                continue;
+            }
+            let Some(sample) = self.samples.get(&sid) else {
+                self.channels[i].active = false;
+                continue;
+            };
+            let total_frames = sample.frame_count();
+            if total_frames == 0 {
+                self.channels[i].active = false;
+                continue;
+            }
+
+            let ch = &mut self.channels[i];
+            let vol_scale = ((ch.volume as f32) / (MIX_MAX_VOLUME as f32)) * master_scale;
+            let gain_l = vol_scale * (ch.left_gain as f32) * 0.01 * INV_I16;
+            let gain_r = vol_scale * (ch.right_gain as f32) * 0.01 * INV_I16;
+            let pcm = &sample.stereo_i16;
+
+            for f in 0..out_frames {
+                if ch.frame_cursor >= total_frames {
+                    if ch.looping {
+                        ch.frame_cursor = 0;
+                    } else {
+                        ch.active = false;
+                        break;
+                    }
+                }
+                let fade = if ch.fade_total > 0 {
+                    if ch.fade_step >= ch.fade_total {
+                        ch.active = false;
+                        break;
+                    }
+                    let g = cosine_fade_gain(ch.fade_step, ch.fade_total);
+                    ch.fade_step += 1;
+                    g
+                } else {
+                    1.0
+                };
+
+                let src_idx = ch.frame_cursor * 2;
+                out_interleaved_stereo[f * 2] += f32::from(pcm[src_idx]) * gain_l * fade;
+                out_interleaved_stereo[f * 2 + 1] += f32::from(pcm[src_idx + 1]) * gain_r * fade;
+                ch.frame_cursor += 1;
+            }
+
+            if ch.active && ch.frame_cursor >= total_frames && !ch.looping {
+                ch.active = false;
+            }
+            if ch.active && ch.fade_total > 0 && ch.fade_step >= ch.fade_total {
+                ch.active = false;
+            }
+        }
+
+        for s in out_interleaved_stereo.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// Mixes all active voices into an interleaved stereo `i16` buffer at `44,100 Hz`.
+    pub fn mix_i16(&mut self, out_interleaved_stereo: &mut [i16]) {
+        let mut tmp = vec![0.0f32; out_interleaved_stereo.len()];
+        self.mix_f32(&mut tmp);
+        for (dst, src) in out_interleaved_stereo.iter_mut().zip(tmp.iter()) {
+            let v = (*src * 32768.0).round().clamp(-32768.0, 32767.0) as i32;
+            *dst = v as i16;
+        }
+    }
+}

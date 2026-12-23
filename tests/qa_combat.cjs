@@ -1,4 +1,4 @@
-// Requires locally mounted assets and tools/build_qa.py (never exported to the Web).
+// Requires locally mounted assets and tools/build_engine.py --qa (never exported to the Web).
 const assert = require('node:assert/strict');
 const { open } = require('../tools/qa_runtime.cjs');
 

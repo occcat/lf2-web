@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_wasm:
-        description: 额外下载固定版本的上游源码和 Emscripten，编译并验证 Wasm
+        description: 额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查
         type: boolean
         default: false
         required: false
@@ -16,7 +16,7 @@ jobs:
   checks:
     name: 快速检查
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,28 +27,32 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
       - name: 检查忽略规则与已跟踪文件
         run: |
           git ls-files --cached --ignored --exclude-standard > "$RUNNER_TEMP/ignored.txt"
           cat "$RUNNER_TEMP/ignored.txt"
           test ! -s "$RUNNER_TEMP/ignored.txt"
-          for path in .worktree/probe LF2-decomp/ emsdk/ resources/ dist/ build_wasm_obj/ .env; do
+          for path in .worktree/probe resources/ dist/ target/ .env; do
             git check-ignore -q "$path"
           done
-      - name: 检查 Python、网页脚本、资源清单与本地服务器
+      - name: 检查 Python、网页脚本、资源清单与联机中继
         run: |
           python -m pip install -r requirements.txt
           python -m compileall -q tools tests
           python -m unittest discover -s tests -v
           node --test tests/*.test.cjs
+          node --check web/lf2_loader.js
           node --check web/online.js
-          for script in relay/*.mjs tests/qa_*.cjs; do node --check "$script"; done
+          for script in relay/*.mjs tests/qa_*.cjs tools/qa_*.cjs; do node --check "$script"; done
           npm ci --prefix relay --ignore-scripts --no-audit --no-fund
           npm test --prefix relay
-          for script in tools/qa_*.cjs; do node --check "$script"; done
+      - name: 运行 Rust 工作区单元测试
+        run: |
+          cargo test --workspace
 
   wasm:
-    name: Wasm 构建
+    name: 纯 Rust Wasm 与桌面端检查
     needs: checks
     if: inputs.build_wasm
     runs-on: ubuntu-24.04
@@ -60,35 +64,28 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          repository: emscripten-core/emsdk
-          ref: 5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd # 7.0.5
-          path: emsdk
-          persist-credentials: false
-      - name: 应用补丁并编译
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: 编译纯 Rust Wasm（生产与 QA）并检查桌面端
         run: |
-          python tools/apply_wasm_patches.py
-          ./emsdk/emsdk install 7.0.5
-          ./emsdk/emsdk activate 7.0.5
-          source ./emsdk/emsdk_env.sh
-          python tools/build_wasm.py
-          src=LF2-decomp/lifted/src
-          em++ -std=c++20 -O2 -UNDEBUG -sUSE_SDL=2 -sENVIRONMENT=node \
-            -I"$src" -I"$src/core" tests/renderer.cpp \
-            build_wasm_obj/src_graphics_{renderer,embedded_ui_web}.o -o build_wasm_obj/test_renderer.js
-          node build_wasm_obj/test_renderer.js
-          em++ -std=c++20 -O2 -UNDEBUG -sUSE_SDL=2 -sUSE_ZLIB=1 -sENVIRONMENT=node \
-            -I"$src" -I"$src/core" tests/qa_stage_capacity.cpp \
-            build_wasm_obj/src_{app_stage,core_random,gameplay_entity,audio_bgm}.o \
-            -o build_wasm_obj/test_capacity.js
-          node build_wasm_obj/test_capacity.js
-          python tools/build_qa.py --skills
-          python tools/build_qa.py
-      - name: 验证网页、脚本和 Wasm 模块
+          python tools/build_engine.py --release --qa --desktop-check
+      - name: 验证网页、加载器、QA 垫片与 Wasm 模块
         run: |
           cmp web/index.html dist/index.html
           cmp web/online.js dist/online.js
+          cmp web/lf2_loader.js dist/lf2_kate.js
           node --check dist/lf2_kate.js
-          node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
+          node --check target/qa/qa.cjs
+          node --check target/qa/qa_skills.cjs
+          node -e '
+            const fs = require("fs");
+            for (const p of ["dist/lf2_kate.wasm", "target/qa/qa.wasm"]) {
+              const m = new WebAssembly.Module(fs.readFileSync(p));
+              console.log(p, "imports:", WebAssembly.Module.imports(m).length, "exports:", WebAssembly.Module.exports(m).length);
+            }
+          '
           git diff --exit-code

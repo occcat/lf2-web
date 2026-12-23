@@ -14,7 +14,7 @@ function simulate(Module, c, repeat, held, distance, opts = {}) {
     c.route.trigger_frame ?? -1, c.route.partner_id ?? -1, c.source_frame,
     Number(c.facing === 'left'), opts.playerY ?? (c.setup.grounded === false || descending ? -55 : 0), c.setup.grabbed || 0,
     opts.targetY ?? 0, opts.targetZ ?? 0, c.setup.can_hit_flag || 0, Number(!!c.setup.moving), Number(!!opts.friendly),
-    c.keys.map(k => key[k]).join(''), held, distance, 23 * repeat, limit, opts.playerX ?? 0];
+    c.keys.map(k => key[k]).join(''), held, distance, 23 * repeat, limit, opts.playerX ?? 0, opts.targetId ?? 1, opts.targetFrame ?? 0];
   return JSON.parse(Module.ccall('qa_skill', 'string', params.map(v => typeof v), params));
 }
 

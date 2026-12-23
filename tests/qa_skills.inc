@@ -127,7 +127,7 @@ void qa_enter(const void* object) {
 extern "C" EMSCRIPTEN_KEEPALIVE const char* qa_skill(
     int id, int kind, int from, int trigger, int partner, int source, int facing,
     int y, int grip, int target_y, int target_z, int can_hit, int moving, int friendly,
-    const char* sequence, int held, int distance, int seed, int limit, int edge_x) {
+    const char* sequence, int held, int distance, int seed, int limit, int edge_x, int target_id, int target_frame) {
     using namespace lf2;
     subject = nullptr;
     lf2_random_reset();
@@ -163,7 +163,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* qa_skill(
     p.owner = 0;
     p.team = 1;
     object_init(&d);
-    d.file = g_app->find_loaded_file(1);
+    d.file = g_app->find_loaded_file(target_id);
     if (!d.file) return R"({"error":"dummy-file"})";
     d.owner = 1;
     d.team = friendly ? 1 : 2;
@@ -180,8 +180,25 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* qa_skill(
     pose(p, source);
     // Spawned helpers enter their initial pose with no previous animation frame.
     if (!*sequence) p.frame_id2 = 0xffff;
+    if (target_frame < 0 || target_frame >= MAX_FRAMES || !d.file->frames[target_frame].present)
+        return R"({"error":"dummy-frame"})";
+    // A projectile or puppet is an auxiliary target, never a replacement for P2.
+    object_t* extra = nullptr;
+    if (d.file->type != TYPE_CHARACTER) {
+        extra = w.objects[2];
+        object_init(extra);
+        extra->file = d.file;
+        extra->owner = 1;
+        extra->team = 2;
+        w.is_object_exists[2] = 1;
+        place(*extra, d.x, d.y, d.z, facing);
+        pose(*extra, target_frame);
+        extra->hp = 1000;
+        d.file = g_app->find_loaded_file(1);
+    }
     pose(d, 0);
     if (grip == 1 && !initiate_grapple(&w, 0, 1)) return R"({"error":"grapple"})";
+    if (!extra && target_frame) pose(d, target_frame);
     g_app->reset_input();
     const int hp = 1000000;
     d.max_hp = d.dark_hp = d.hp = hp;
@@ -194,6 +211,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* qa_skill(
     spawned.clear();
     std::vector<int> frames;
     int hurt = 0, dx = 0, dy = 0, dz = 0, ticks = 0, invalid = -1;
+    int auxiliary_damage = 0;
     bool caught = false, healing = false, invisible = false;
     if ((kind == 3 || kind == 4) && std::string(sequence) == "LKJ") {
         for (char vk : std::string("LK")) {
@@ -212,6 +230,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* qa_skill(
         if (!friendly) {
             if (d.hp < hp) hurt += hp - d.hp;
             d.hp = d.dark_hp = hp;
+        }
+        if (extra && w.is_object_exists[2] && extra->file &&
+            static_cast<int>(extra->file->id) == target_id) {
+            auxiliary_damage = std::max(auxiliary_damage, 1000 - static_cast<int>(extra->hp));
         }
         healing |= d.heal_timer > 0 || p.heal_timer > 0;
         invisible |= p.blink_time < -25;
@@ -240,6 +262,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* qa_skill(
     write_ids(out, frames);
     out << R"(,"spawned":)";
     write_ids(out, spawned);
+    if (extra) out << R"(,"auxiliaryDamage":)" << auxiliary_damage;
     if (friendly) out << R"(,"allyHp":)" << d.hp << R"(,"healing":)" << healing;
     if (invisible) out << R"(,"invisible":1)";
     out << R"(,"dx":)" << dx << R"(,"dy":)" << dy << R"(,"dz":)" << dz

@@ -1,0 +1,249 @@
+import { randomBytes, randomInt } from 'node:crypto';
+
+export const PROTOCOL = 1;
+const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
+const token = () => randomBytes(24).toString('base64url');
+const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+const uint = n => integer(n, 0, 0xffffffff);
+const input = n => integer(n, 0, 254) && !(n & 1);
+const validName = s => typeof s === 'string' && s.trim().length && s.length <= 16 && !/[\x00-\x1f\x7f]/.test(s);
+const validBuild = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const reject = (peer, error) => peer.send({type: 'error', error});
+const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
+const publish = room => everybodyInRoom(room, {
+  type: 'room', code: room.code, edition: room.edition, config: room.config,
+  phase: room.phase, players: room.members.map(({name, team, fighter, ready, peer}) =>
+    ({name, team, fighter, ready, connected: !!peer})),
+});
+function everybodyInRoom(room, message) {
+  room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
+}
+
+function configuration(value) {
+  if (!value || !integer(value.mode, 0, 2) || !integer(value.difficulty, -1, 2) ||
+      !integer(value.map, 0, 999) || !integer(value.delay, 1, 8) ||
+      (value.mode === 2 && value.map !== 50) || !Array.isArray(value.bots) || value.bots.length > 6) return;
+  const bots = [];
+  for (const bot of value.bots) {
+    if (!bot || !integer(bot.fighter, 1, 65535) || !integer(bot.team, 1, 4)) return;
+    bots.push({fighter: bot.fighter, team: value.mode ? 1 : bot.team});
+  }
+  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, bots};
+}
+
+function reset(room, reason, result) {
+  room.game = null;
+  room.phase = 'lobby';
+  for (const member of room.members) member.ready = false;
+  everyone(room, {type: 'ended', reason, result});
+  publish(room);
+}
+
+// The relay owns the input timeline. World state and game assets stay on the clients.
+export class Rooms {
+  rooms = new Map();
+  tickets = new Map();
+  constructor({now = Date.now, grace = 45000, maxRooms = 128, maxFrames = 216000} = {}) {
+    this.now = now;
+    this.grace = grace;
+    this.maxRooms = maxRooms;
+    this.maxFrames = maxFrames;
+  }
+
+  detach(peer) {
+    const p = peer.member;
+    if (!p || p.peer !== peer) return;
+    peer.member = null;
+    p.peer = null;
+    p.until = this.now() + this.grace;
+    const room = p.room;
+    if (room.game) room.phase = 'waiting';
+    publish(room);
+  }
+
+  remove(p) {
+    const room = p.room;
+    this.tickets.delete(p.ticket);
+    if (p.peer) {
+      p.peer.member = null;
+      p.peer.send({type: 'left'});
+    }
+    room.members.splice(room.members.indexOf(p), 1);
+    if (!room.members.length) return void this.rooms.delete(room.code);
+    reset(room, '玩家已离开，重新准备后可开局');
+  }
+
+  seat(peer, p) {
+    // A reconnect always rotates the private credential, including on a stale socket.
+    this.tickets.delete(p.ticket);
+    if (p.peer && p.peer !== peer) {
+      p.peer.member = null;
+      p.peer.send({type: 'left'});
+    }
+    p.ticket = token();
+    this.tickets.set(p.ticket, p);
+    p.peer = peer;
+    peer.member = p;
+    peer.send({type: 'seat', ticket: p.ticket, code: p.room.code});
+    if (p.room.game && p.room.members.every(m => m.peer)) this.prepare(p.room);
+    else publish(p.room);
+  }
+
+  prepare(room) {
+    const g = room.game;
+    // A fresh epoch fences off inputs sent before a disconnection or pause.
+    g.epoch++;
+    g.pending = new Map();
+    g.barrier = {frame: g.n, votes: new Map()};
+    g.activity = this.now();
+    room.phase = 'sync';
+    publish(room);
+    everybodyInRoom(room, {type: 'prepare', epoch: g.epoch, game: g.id, seed: g.seed,
+      frame: g.n, config: room.config, slots: g.slots});
+  }
+
+  vote(room, p, msg) {
+    const g = room.game;
+    if (!uint(msg.hash)) return;
+    if (msg.type === 'finish') {
+      // Several future inputs may already be in flight when the result is drawn.
+      if (room.phase !== 'playing' || !integer(msg.result, -1, 4) ||
+          !integer(msg.frame, Math.max(1, g.n - room.config.delay), g.n)) return;
+      if (!g.barrier?.votes.size) g.barrier = {frame: msg.frame, votes: new Map()};
+    }
+    if (!g.barrier || g.barrier.frame !== msg.frame) return;
+    const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
+    if (g.barrier.votes.has(p)) return;
+    g.barrier.votes.set(p, vote);
+    if (g.barrier.votes.size < room.members.length) return;
+    for (const v of g.barrier.votes.values()) {
+      if (v.hash !== vote.hash || v.result !== vote.result) {
+        return reset(room, `第 ` + g.n + ' 帧状态不一致，本局已停止');
+      }
+    }
+    if (vote.result !== null) return reset(room, '对局结束', vote.result);
+    g.barrier = null;
+    g.activity = this.now();
+    if (room.phase === 'sync') {
+      room.phase = 'playing';
+      publish(room);
+      everyone(room, {type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
+    }
+    g.next = this.now() + 33;
+  }
+
+  receive(peer, msg) {
+    if (!msg || typeof msg.type !== 'string') return reject(peer, '无效消息');
+    if (msg.type === 'ping') return peer.send({type: 'pong', time: uint(msg.time) ? msg.time : 0});
+    const p = peer.member;
+    if (!p) {
+      if (msg.v !== PROTOCOL) return reject(peer, '联机协议不匹配，请更新游戏');
+      if (msg.type === 'resume') {
+        const old = this.tickets.get(msg.ticket);
+        if (!old || (!old.peer && old.until <= this.now()) || old.room.build !== msg.build)
+          return reject(peer, '房间已过期，或当前游戏版本不一致');
+        return this.seat(peer, old);
+      }
+      let room = this.rooms.get(msg.code);
+      if (msg.type === 'lookup') {
+        if (!room) return reject(peer, '找不到这个房间');
+        return peer.send({type: 'found', edition: room.edition, code: room.code});
+      }
+      if (!validName(msg.name) || !validBuild(msg.build) || !editions.has(msg.edition) ||
+          !integer(msg.fighter, 1, 65535)) return reject(peer, '请检查昵称、角色和版本');
+      if (msg.type === 'create') {
+        const config = configuration(msg.config);
+        if (!config) return reject(peer, '房间规则无效');
+        if (this.rooms.size >= this.maxRooms) return reject(peer, '房间已满，请稍后重试');
+        let code;
+        do code = String(randomInt(100000, 1000000)); while (this.rooms.has(code));
+        room = {code, config, build: msg.build, edition: msg.edition, phase: 'lobby', members: [], game: null};
+        this.rooms.set(code, room);
+      } else if (msg.type !== 'join' || !room) return reject(peer, '找不到这个房间');
+      if (msg.build !== room.build || msg.edition !== room.edition) return reject(peer, '游戏版本、引擎或玩法资源不一致');
+      if (room.game) return reject(peer, '房间正在对局中');
+      if (room.members.length >= 4 || room.members.length + room.config.bots.length >= 8)
+        return reject(peer, '房间没有空位');
+      const member = {room, name: msg.name.trim(), fighter: msg.fighter, ready: false,
+        team: room.config.mode ? 1 : room.members.length + 1};
+      for (const m of room.members) m.ready = false;
+      room.members.push(member);
+      return this.seat(peer, member);
+    }
+
+    const room = p.room;
+    const host = room.members[0] === p;
+    if (msg.type === 'leave') return this.remove(p);
+    if (!room.game) {
+      if (msg.type === 'select') {
+        if (!integer(msg.team, 1, 4) || !integer(msg.fighter, 1, 65535)) return reject(peer, '选角或队伍无效');
+        p.fighter = msg.fighter;
+        p.team = room.config.mode ? 1 : msg.team;
+        p.ready = false;
+      } else if (msg.type === 'ready') {
+        p.ready = msg.ready === true;
+      } else if (msg.type === 'config' && host) {
+        const config = configuration(msg.config);
+        if (!config || room.members.length + config.bots.length > 8) return reject(peer, '请检查地图和电脑席位');
+        for (const [i, m] of room.members.entries()) {
+          m.ready = false;
+          if (config.mode) m.team = 1;
+          else if (room.config.mode) m.team = i + 1;
+        }
+        room.config = config;
+      } else if (msg.type === 'start' && host) {
+        if (room.members.length < 2 || !room.members.every(m => m.peer && m.ready))
+          return reject(peer, '至少需要两名玩家，且所有人都要准备');
+        const seats = [...room.members, ...room.config.bots];
+        if (!room.config.mode && new Set(seats.map(s => s.team)).size < 2) return reject(peer, '对战至少需要两支队伍');
+        const slots = seats.map((s, i) => s.fighter | (s.team << 16) | (i >= room.members.length ? 1 << 24 : 0));
+        room.game = {id: token().slice(0, 12), seed: randomInt(1, 0x7fffffff), slots,
+          n: 0, epoch: 0, history: Buffer.alloc(4 * this.maxFrames)};
+        return this.prepare(room);
+      } else return reject(peer, '当前操作不可用');
+      return publish(room);
+    }
+
+    const g = room.game;
+    if (msg.game !== g.id || msg.epoch !== g.epoch) return;
+    if (msg.type === 'abort') return reset(room, '本局已取消，回到准备区');
+    if (msg.type === 'replay' && room.phase === 'sync' && integer(msg.from, 1, g.n)) {
+      const to = Math.min(g.n, msg.from + 179);
+      return peer.send({type: 'history', game: g.id, epoch: g.epoch, from: msg.from,
+        data: g.history.subarray(4 * (msg.from - 1), 4 * to).toString('base64')});
+    }
+    if (msg.type === 'check' || msg.type === 'finish') return this.vote(room, p, msg);
+    if (room.phase !== 'playing' || msg.type !== 'input') return;
+    if (!integer(msg.frame, g.n + 1, g.n + room.config.delay) || !input(msg.keys)) return;
+    const values = g.pending.get(msg.frame) ?? new Map();
+    if (!values.has(p)) values.set(p, msg.keys);
+    g.pending.set(msg.frame, values);
+  }
+
+  tick() {
+    const now = this.now();
+    for (const room of this.rooms.values()) {
+      for (const p of [...room.members]) if (!p.peer && now >= p.until) this.remove(p);
+      const g = room.game;
+      if (!g || room.phase === 'waiting') continue;
+      if (now - g.activity > (room.phase === 'sync' ? 90000 : 20000)) {
+        reset(room, '等待玩家超时，请重新准备');
+        continue;
+      }
+      if (room.phase !== 'playing' || g.barrier || now < g.next) continue;
+      const values = g.pending.get(g.n + 1);
+      if (values?.size !== room.members.length) continue;
+      if (g.n >= this.maxFrames) {
+        reset(room, '达到本局时长上限');
+        continue;
+      }
+      const keys = room.members.map(p => values.get(p));
+      g.history.set(keys, g.n * 4);
+      g.pending.delete(++g.n);
+      g.activity = now;
+      g.next = Math.max(now + 1, g.next + 33);
+      if (g.n % 60 === 0) g.barrier = {frame: g.n, votes: new Map()};
+      everyone(room, {type: 'frame', frame: g.n, keys, epoch: g.epoch, game: g.id});
+    }
+  }
+}

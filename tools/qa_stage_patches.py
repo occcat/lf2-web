@@ -66,6 +66,22 @@ def apply(root):
     )
     replace_block(
         root,
+        "src/app/app.cpp",
+        """                            object_t* obj = m_world.objects[i];
+                            if (obj->file->type < 1 || obj->weapon_type < 0) {
+                                int32_t co = obj->clone;""",
+        """                            object_t* obj = m_world.objects[i];
+                            // Retire the defeated stage actors before moving players into the next section.
+                            if (obj->file->type == TYPE_CHARACTER && obj->team == 5 && obj->hp <= 0 &&
+                                obj->reserve < 2 && obj->join_hp <= 0) {
+                                m_world.is_object_exists[i] = 0;
+                                continue;
+                            }
+                            if (obj->file->type < 1 || obj->weapon_type < 0) {
+                                int32_t co = obj->clone;""",
+    )
+    replace_block(
+        root,
         "src/app/stage.cpp",
         """                            if (tok == "x:") {
                                 if (stream >> cur.spawn_x) {

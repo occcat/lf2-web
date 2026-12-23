@@ -9,6 +9,7 @@ struct qa_stage_run_t {
     int32_t ticks = 0;
     int32_t round_ticks = 0;
     int32_t snapshot_round = 0;
+    int32_t completed_sections = 0;
     int32_t last_x = 0;
     int32_t stuck_ticks = 0;
     int32_t dead_ticks = 0;
@@ -222,7 +223,7 @@ EMSCRIPTEN_KEEPALIVE int lf2_qa_stage_start(int character, int stage, int diffic
     return 1;
 }
 
-EMSCRIPTEN_KEEPALIVE const char* lf2_qa_stage_advance(int budget) {
+EMSCRIPTEN_KEEPALIVE const char* lf2_qa_stage_advance(int budget, int stop_after) {
     std::ostringstream events;
     bool has_event = false;
     const auto& manager = g_app->get_stage_manager();
@@ -283,6 +284,7 @@ EMSCRIPTEN_KEEPALIVE const char* lf2_qa_stage_advance(int budget) {
                    << ",\"fromPhase\":" << qa_stage.last_phase
                    << ",\"stage\":" << stage << ",\"phase\":" << phase
                    << ",\"wave\":" << wave << ",\"hp\":" << qa_stage.last_hp << '}';
+            if (stage != qa_stage.last_stage) ++qa_stage.completed_sections;
             qa_stage.idle_combat_ticks = 0;
             qa_stage.last_stage = stage;
             qa_stage.last_phase = phase;
@@ -298,6 +300,8 @@ EMSCRIPTEN_KEEPALIVE const char* lf2_qa_stage_advance(int budget) {
             qa_stage.status = "cleared";
         } else if (g_app->is_survival_stage() && qa_stage.wave_goal && wave > qa_stage.wave_goal) {
             qa_stage.status = "wave-goal";
+        } else if (stop_after > 0 && qa_stage.completed_sections >= stop_after) {
+            qa_stage.status = "section-goal";
         } else if (round >= 80 && qa_stage.last_hp <= 0 && !manager.is_stage_cleared()) {
             qa_stage.status = "defeat";
         } else if (qa_stage.dead_ticks >= 1800 && crossing) {

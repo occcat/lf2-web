@@ -107,7 +107,7 @@ function run(Module, character, seed, options, sections) {
   let snapshot = { ticks: 0, status: 'running' };
   while (snapshot.ticks < options.budget && snapshot.status === 'running') {
     const budget = Math.min(1000, options.budget - snapshot.ticks);
-    const ptr = Module._lf2_qa_stage_advance(budget);
+    const ptr = Module._lf2_qa_stage_advance(budget, options.stopAfter ?? 0);
     snapshot = JSON.parse(Module.UTF8ToString(ptr));
     for (const event of snapshot.events) {
       events.push(event);
@@ -115,10 +115,6 @@ function run(Module, character, seed, options, sections) {
         completed.push(event.fromStage);
         process.stderr.write(`${options.edition} ${character.name} #${seed} cleared ${event.fromStage} @${event.tick}\n`);
       }
-    }
-    if (snapshot.status === 'running' && options.stopAfter !== undefined &&
-        completed.length >= options.stopAfter) {
-      snapshot.status = 'section-goal';
     }
   }
   delete snapshot.events;

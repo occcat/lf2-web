@@ -193,6 +193,31 @@ int main() {
         check(0, 140, green);
         check_edges(renderer, device, screen);
 
+        // Both candidates fit the BMP. Only the repeated 130-cell bank should
+        // retain the same row. A distinct alternate must keep its own pixels.
+        renderer.clear_textures();
+        SDL_Surface* bank = SDL_CreateRGBSurfaceWithFormat(0, 79, 15, 32, SDL_PIXELFORMAT_RGB888);
+        assert(bank);
+        SDL_FillRect(bank, nullptr, red);
+        SDL_Rect bottom{0, 8, 79, 7};
+        SDL_FillRect(bank, &bottom, blue);
+        assert(SDL_SaveBMP(bank, "bank.bmp") == 0);
+        SDL_FreeSurface(bank);
+        for (int i = 0; i < 2; ++i) {
+            file->sheet_start[i] = 280 + i * 130;
+            file->sheet_row[i] = 10;
+            std::strcpy(file->bmp_paths[i], "bank.bmp");
+        }
+        check(280, 0, red);
+        check(280, 140, red);
+        check(290, 140, blue);
+        make_sheet("unique.bmp", 79, 15, green);
+        std::strcpy(file->bmp_paths[1], "unique.bmp");
+        check(280, 140, green);
+        renderer.clear_textures();
+        assert(std::remove("bank.bmp") == 0);
+        assert(std::remove("unique.bmp") == 0);
+
         // A stage enemy may be outside the eight player HUD slots.
         lf2::global_t world{};
         world.objects[20] = &obj;

@@ -5,6 +5,7 @@
 /resources/
 /build_wasm_obj/
 /dist/
+/target/
 
 # 本机配置、凭据与缓存
 .env

@@ -1,0 +1,1811 @@
+//! Fault-tolerant LF2 `.dat` parser (`0x0040ef70`), memory-compact `SparseFrameTable`,
+//! 512-slot `SoundPathCache` (`0x0040bd90`), and `repair_missing_skill_links`.
+
+use lf2_core::{
+    accumulate_token_crc, to_lower_posix_path, Edition, Fnv1a64, MAX_BDYS_PER_FRAME,
+    MAX_BMP_SHEETS, MAX_FRAMES, MAX_ITRS_PER_FRAME, MAX_SOUND_SLOTS, TYPE_CHARACTER,
+};
+use std::ops::Range;
+
+/// Unthrown `cpoint.throwvx` sentinel preserved across MSVC uninitialized values (`-842150451` / `-559038737`).
+pub const CPOINT_THROWVX_SENTINEL: i32 = -0x2152_4111;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Itr {
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub dvx: i32,
+    pub dvy: i32,
+    /// Signed to preserve 215 real mod frames with `fall: -1` (non-staggering burn/poison).
+    pub fall: i32,
+    pub arest: u32,
+    pub vrest: u32,
+    pub respond: u32,
+    pub effect: u32,
+    pub catching_act_1: u32,
+    pub catching_act_2: u32,
+    pub caught_act_1: u32,
+    pub caught_act_2: u32,
+    pub bdefend: u32,
+    pub injury: i32,
+    pub zwidth: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bdy {
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opoint {
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub action: u32,
+    pub dvx: i32,
+    pub dvy: i32,
+    pub oid: u32,
+    pub facing: u32,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bpoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wpoint {
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub weaponact: u32,
+    pub attacking: u32,
+    pub cover: u32,
+    pub dvx: i32,
+    pub dvy: i32,
+    pub dvz: i32,
+}
+
+/// Catch point (`cpoint:`). Replaces the legacy C++ `union { injury, fronthurtact }` and
+/// `union { cover, backhurtact }` with explicit typed accessors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cpoint {
+    pub kind: i32,
+    pub x: i32,
+    pub y: i32,
+    pub injury_or_front: i32,
+    pub cover_or_back: i32,
+    pub vaction: i32,
+    pub aaction: i32,
+    pub jaction: i32,
+    pub daction: i32,
+    pub throwvx: i32,
+    pub throwvy: i32,
+    pub hurtable: i32,
+    pub decrease: i32,
+    pub dircontrol: i32,
+    pub taction: i32,
+    pub throwinjury: i32,
+    pub throwvz: i32,
+}
+
+impl Cpoint {
+    #[inline]
+    pub const fn injury(&self) -> i32 {
+        self.injury_or_front
+    }
+
+    #[inline]
+    pub const fn fronthurtact(&self) -> i32 {
+        self.injury_or_front
+    }
+
+    #[inline]
+    pub const fn cover(&self) -> i32 {
+        self.cover_or_back
+    }
+
+    #[inline]
+    pub const fn backhurtact(&self) -> i32 {
+        self.cover_or_back
+    }
+
+    #[inline]
+    pub const fn is_unthrown(&self) -> bool {
+        self.throwvx == CPOINT_THROWVX_SENTINEL
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpriteSheetDesc {
+    pub start_idx: i32,
+    pub end_idx: i32,
+    pub w: i32,
+    pub h: i32,
+    pub row: i32,
+    pub col: i32,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameDef {
+    pub frame_id: u16,
+    pub pic: u32,
+    pub state: u32,
+    pub wait: u32,
+    pub next: i32,
+    pub dvx: i32,
+    pub dvy: i32,
+    pub dvz: i32,
+    pub hit_a: u32,
+    pub hit_d: u32,
+    pub hit_j: u32,
+    pub hit_fa: u32,
+    pub hit_ua: u32,
+    pub hit_da: u32,
+    pub hit_fj: u32,
+    pub hit_uj: u32,
+    pub hit_dj: u32,
+    pub hit_ja: u32,
+    pub mp: i32,
+    pub centerx: i32,
+    pub centery: i32,
+    pub opoint: Opoint,
+    pub bpoint: Bpoint,
+    pub cpoint: Cpoint,
+    pub wpoint: Wpoint,
+    pub sound_id: i32,
+    pub name: [u8; 4],
+    pub itr_range: Range<u32>,
+    pub bdy_range: Range<u32>,
+}
+
+impl Default for FrameDef {
+    fn default() -> Self {
+        Self {
+            frame_id: 0,
+            pic: 0,
+            state: 0,
+            wait: 1,
+            next: 0,
+            dvx: 0,
+            dvy: 0,
+            dvz: 0,
+            hit_a: 0,
+            hit_d: 0,
+            hit_j: 0,
+            hit_fa: 0,
+            hit_ua: 0,
+            hit_da: 0,
+            hit_fj: 0,
+            hit_uj: 0,
+            hit_dj: 0,
+            hit_ja: 0,
+            mp: 0,
+            centerx: 0,
+            centery: 0,
+            opoint: Opoint::default(),
+            bpoint: Bpoint::default(),
+            cpoint: Cpoint::default(),
+            wpoint: Wpoint::default(),
+            sound_id: -1,
+            name: [0; 4],
+            itr_range: 0..0,
+            bdy_range: 0..0,
+        }
+    }
+}
+
+impl FrameDef {
+    #[inline]
+    pub fn itrs<'a>(&self, table: &'a SparseFrameTable) -> &'a [Itr] {
+        &table.itrs[self.itr_range.start as usize..self.itr_range.end as usize]
+    }
+
+    #[inline]
+    pub fn bdys<'a>(&self, table: &'a SparseFrameTable) -> &'a [Bdy] {
+        &table.bdys[self.bdy_range.start as usize..self.bdy_range.end as usize]
+    }
+}
+
+/// Memory-compact sparse frame storage (`10.5x` smaller than dense `[frame_t; 400]`):
+/// `[u16; 400]` LUT (`u16::MAX` = absent) + dense `Vec<FrameDef>` + flat `Vec<Itr>` / `Vec<Bdy>` arenas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SparseFrameTable {
+    pub lut: [u16; MAX_FRAMES],
+    pub frames: Vec<FrameDef>,
+    pub itrs: Vec<Itr>,
+    pub bdys: Vec<Bdy>,
+}
+
+impl Default for SparseFrameTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SparseFrameTable {
+    pub fn new() -> Self {
+        Self {
+            lut: [u16::MAX; MAX_FRAMES],
+            frames: Vec::new(),
+            itrs: Vec::new(),
+            bdys: Vec::new(),
+        }
+    }
+
+    /// Parity: `0x0040d940` (`dat_loader_t::is_frame_present`).
+    #[inline]
+    pub fn is_present(&self, frame_id: i32) -> bool {
+        if frame_id < 0 || (frame_id as usize) >= MAX_FRAMES {
+            return false;
+        }
+        self.lut[frame_id as usize] != u16::MAX
+    }
+
+    #[inline]
+    pub fn get(&self, frame_id: usize) -> Option<&FrameDef> {
+        let dense = *self.lut.get(frame_id)?;
+        if dense == u16::MAX {
+            None
+        } else {
+            self.frames.get(dense as usize)
+        }
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, frame_id: usize) -> Option<&mut FrameDef> {
+        let dense = *self.lut.get(frame_id)?;
+        if dense == u16::MAX {
+            None
+        } else {
+            self.frames.get_mut(dense as usize)
+        }
+    }
+
+    #[inline]
+    pub fn itrs(&self, frame_id: usize) -> &[Itr] {
+        match self.get(frame_id) {
+            Some(f) => f.itrs(self),
+            None => &[],
+        }
+    }
+
+    #[inline]
+    pub fn bdys(&self, frame_id: usize) -> &[Bdy] {
+        match self.get(frame_id) {
+            Some(f) => f.bdys(self),
+            None => &[],
+        }
+    }
+
+    #[inline]
+    pub fn present_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Inserts or replaces a frame at `frame_id`, appending its `itrs` and `bdys` into the flat arenas.
+    /// Returns `true` if an existing frame was overwritten.
+    pub fn upsert_frame(
+        &mut self,
+        frame_id: usize,
+        mut def: FrameDef,
+        itrs: &[Itr],
+        bdys: &[Bdy],
+    ) -> bool {
+        debug_assert!(frame_id < MAX_FRAMES);
+        def.frame_id = frame_id as u16;
+
+        let itr_start = self.itrs.len() as u32;
+        self.itrs.extend_from_slice(itrs);
+        def.itr_range = itr_start..(self.itrs.len() as u32);
+
+        let bdy_start = self.bdys.len() as u32;
+        self.bdys.extend_from_slice(bdys);
+        def.bdy_range = bdy_start..(self.bdys.len() as u32);
+
+        let existing = self.lut[frame_id];
+        if existing != u16::MAX {
+            self.frames[existing as usize] = def;
+            true
+        } else {
+            let dense_idx = self.frames.len() as u16;
+            self.lut[frame_id] = dense_idx;
+            self.frames.push(def);
+            false
+        }
+    }
+
+    /// Rebuilds the `itrs` and `bdys` arenas so overwritten duplicate frames leave zero dead entries.
+    pub fn compact_arenas(&mut self) {
+        let mut new_itrs = Vec::with_capacity(self.itrs.len());
+        let mut new_bdys = Vec::with_capacity(self.bdys.len());
+        for fr in &mut self.frames {
+            let is = new_itrs.len() as u32;
+            new_itrs.extend_from_slice(
+                &self.itrs[fr.itr_range.start as usize..fr.itr_range.end as usize],
+            );
+            fr.itr_range = is..(new_itrs.len() as u32);
+
+            let bs = new_bdys.len() as u32;
+            new_bdys.extend_from_slice(
+                &self.bdys[fr.bdy_range.start as usize..fr.bdy_range.end as usize],
+            );
+            fr.bdy_range = bs..(new_bdys.len() as u32);
+        }
+        self.itrs = new_itrs;
+        self.bdys = new_bdys;
+    }
+}
+
+/// Deduplicated 512-slot `.dat` sound path cache (replaces C++ global `s_sound_path_cache`).
+///
+/// Parity: `0x0040bd90` (`dat_loader_t::load_dat_sound_slot`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SoundPathCache {
+    paths: Vec<String>,
+    total_assigned: i32,
+}
+
+impl SoundPathCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn intern(&mut self, raw_sound_path: &str) -> i32 {
+        let norm = to_lower_posix_path(raw_sound_path);
+        if norm.len() < 64 {
+            for (idx, existing) in self.paths.iter().enumerate() {
+                if existing == &norm {
+                    return idx as i32;
+                }
+            }
+        }
+        let slot = self.total_assigned;
+        if self.paths.len() < MAX_SOUND_SLOTS {
+            let truncated = if norm.len() >= 64 {
+                norm[..63].to_string()
+            } else {
+                norm
+            };
+            self.paths.push(truncated);
+        }
+        self.total_assigned += 1;
+        slot
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    #[inline]
+    pub fn assigned_count(&self) -> i32 {
+        self.total_assigned
+    }
+
+    #[inline]
+    pub fn get(&self, slot: i32) -> Option<&str> {
+        if slot < 0 {
+            return None;
+        }
+        self.paths.get(slot as usize).map(String::as_str)
+    }
+
+    #[inline]
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+}
+
+/// Immutable parsed representation of a single `.dat` entity/weapon/projectile file (`file_t`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileDef {
+    pub id: u32,
+    pub obj_type: u32,
+    pub source_path: String,
+    pub name: String,
+    pub head: String,
+    pub small: String,
+    pub sheets: Vec<SpriteSheetDesc>,
+    pub walking_frame_rate: u32,
+    pub walking_speed: f64,
+    pub walking_speedz: f64,
+    pub running_frame_rate: u32,
+    pub running_speed: f64,
+    pub running_speedz: f64,
+    pub heavy_walking_speed: f64,
+    pub heavy_walking_speedz: f64,
+    pub heavy_running_speed: f64,
+    pub heavy_running_speedz: f64,
+    pub jump_height: f64,
+    pub jump_distance: f64,
+    pub jump_distancez: f64,
+    pub dash_height: f64,
+    pub dash_distance: f64,
+    pub dash_distancez: f64,
+    pub rowing_height: f64,
+    pub rowing_distance: f64,
+    pub weapon_hp: i32,
+    pub weapon_drop_hurt: i32,
+    pub weapon_hit_sound_id: i32,
+    pub weapon_drop_sound_id: i32,
+    pub weapon_broken_sound_id: i32,
+    /// 1-based weapon strength table (`entry: 1..=4`, index 0 unused for 1:1 parity with `file_t`).
+    pub attacking_itrs: [Itr; 5],
+    pub frames: SparseFrameTable,
+    pub data_crc: i32,
+}
+
+impl FileDef {
+    /// Initializes authentic LF2 defaults (`0x0040bbf0` / `0x004143d0`).
+    pub fn new(id: u32, obj_type: u32) -> Self {
+        Self {
+            id,
+            obj_type,
+            source_path: String::new(),
+            name: "none".into(),
+            head: "none".into(),
+            small: "none".into(),
+            sheets: Vec::new(),
+            walking_frame_rate: 3,
+            walking_speed: 3000.0,
+            walking_speedz: 3000.0,
+            running_frame_rate: 3,
+            running_speed: 3000.0,
+            running_speedz: 3000.0,
+            heavy_walking_speed: 3000.0,
+            heavy_walking_speedz: 3000.0,
+            heavy_running_speed: 3000.0,
+            heavy_running_speedz: 3000.0,
+            jump_height: 0.0,
+            jump_distance: 0.0,
+            jump_distancez: 0.0,
+            dash_height: 0.0,
+            dash_distance: 0.0,
+            dash_distancez: 0.0,
+            rowing_height: 0.0,
+            rowing_distance: 0.0,
+            weapon_hp: 0,
+            weapon_drop_hurt: 0,
+            weapon_hit_sound_id: -1,
+            weapon_drop_sound_id: -1,
+            weapon_broken_sound_id: -1,
+            attacking_itrs: Default::default(),
+            frames: SparseFrameTable::new(),
+            data_crc: 0,
+        }
+    }
+
+    #[inline]
+    pub fn bmp_count(&self) -> usize {
+        self.sheets.len()
+    }
+
+    /// Computes the exact 64-bit parity hash used by the C++ `exp3_cpp_ref` 380-file oracle.
+    pub fn hash_parity(&self) -> u64 {
+        let mut h = Fnv1a64::new();
+        h.write_u32(self.walking_frame_rate);
+        h.write_f64(self.walking_speed);
+        h.write_f64(self.walking_speedz);
+        h.write_u32(self.running_frame_rate);
+        h.write_f64(self.running_speed);
+        h.write_f64(self.running_speedz);
+        h.write_f64(self.heavy_walking_speed);
+        h.write_f64(self.heavy_walking_speedz);
+        h.write_f64(self.heavy_running_speed);
+        h.write_f64(self.heavy_running_speedz);
+        h.write_f64(self.jump_height);
+        h.write_f64(self.jump_distance);
+        h.write_f64(self.jump_distancez);
+        h.write_f64(self.dash_height);
+        h.write_f64(self.dash_distance);
+        h.write_f64(self.dash_distancez);
+        h.write_f64(self.rowing_height);
+        h.write_f64(self.rowing_distance);
+        h.write_i32(self.weapon_hp);
+        h.write_i32(self.weapon_drop_hurt);
+        for w in &self.attacking_itrs {
+            h.write_i32(w.dvx);
+            h.write_i32(w.dvy);
+            h.write_i32(w.fall);
+            h.write_u32(w.arest);
+            h.write_u32(w.vrest);
+            h.write_u32(w.respond);
+            h.write_u32(w.effect);
+            h.write_u32(w.bdefend);
+            h.write_i32(w.injury);
+        }
+        h.write_i32(self.sheets.len() as i32);
+        h.write_i32(self.data_crc);
+
+        for idx in 0..MAX_FRAMES {
+            let Some(fr) = self.frames.get(idx) else {
+                continue;
+            };
+            h.write_u32(idx as u32);
+            h.write_u32(1); // present
+            h.write_u32(fr.pic);
+            h.write_u32(fr.state);
+            h.write_u32(fr.wait);
+            h.write_i32(fr.next);
+            h.write_i32(fr.dvx);
+            h.write_i32(fr.dvy);
+            h.write_i32(fr.dvz);
+            h.write_u32(fr.hit_a);
+            h.write_u32(fr.hit_d);
+            h.write_u32(fr.hit_j);
+            h.write_u32(fr.hit_fa);
+            h.write_u32(fr.hit_ua);
+            h.write_u32(fr.hit_da);
+            h.write_u32(fr.hit_fj);
+            h.write_u32(fr.hit_uj);
+            h.write_u32(fr.hit_dj);
+            h.write_u32(fr.hit_ja);
+            h.write_i32(fr.mp);
+            h.write_i32(fr.centerx);
+            h.write_i32(fr.centery);
+            h.write_u32(fr.opoint.kind);
+            h.write_i32(fr.opoint.x);
+            h.write_i32(fr.opoint.y);
+            h.write_u32(fr.opoint.action);
+            h.write_i32(fr.opoint.dvx);
+            h.write_i32(fr.opoint.dvy);
+            h.write_u32(fr.opoint.oid);
+            h.write_u32(fr.opoint.facing);
+            h.write_i32(fr.bpoint.x);
+            h.write_i32(fr.bpoint.y);
+            h.write_i32(fr.cpoint.kind);
+            h.write_i32(fr.cpoint.x);
+            h.write_i32(fr.cpoint.y);
+            h.write_i32(fr.cpoint.injury_or_front);
+            h.write_i32(fr.cpoint.cover_or_back);
+            h.write_i32(fr.cpoint.vaction);
+            h.write_i32(fr.cpoint.aaction);
+            h.write_i32(fr.cpoint.jaction);
+            h.write_i32(fr.cpoint.daction);
+            h.write_i32(fr.cpoint.throwvx);
+            h.write_i32(fr.cpoint.throwvy);
+            h.write_i32(fr.cpoint.hurtable);
+            h.write_i32(fr.cpoint.decrease);
+            h.write_i32(fr.cpoint.dircontrol);
+            h.write_i32(fr.cpoint.taction);
+            h.write_i32(fr.cpoint.throwinjury);
+            h.write_i32(fr.cpoint.throwvz);
+            h.write_u32(fr.wpoint.kind);
+            h.write_i32(fr.wpoint.x);
+            h.write_i32(fr.wpoint.y);
+            h.write_u32(fr.wpoint.weaponact);
+            h.write_u32(fr.wpoint.attacking);
+            h.write_u32(fr.wpoint.cover);
+            h.write_i32(fr.wpoint.dvx);
+            h.write_i32(fr.wpoint.dvy);
+            h.write_i32(fr.wpoint.dvz);
+
+            let itrs = fr.itrs(&self.frames);
+            h.write_u32(itrs.len() as u32);
+            for it in itrs {
+                h.write_u32(it.kind);
+                h.write_i32(it.x);
+                h.write_i32(it.y);
+                h.write_i32(it.w);
+                h.write_i32(it.h);
+                h.write_i32(it.dvx);
+                h.write_i32(it.dvy);
+                h.write_i32(it.fall);
+                h.write_u32(it.arest);
+                h.write_u32(it.vrest);
+                h.write_u32(it.effect);
+                h.write_u32(it.catching_act_1);
+                h.write_u32(it.catching_act_2);
+                h.write_u32(it.caught_act_1);
+                h.write_u32(it.caught_act_2);
+                h.write_u32(it.bdefend);
+                h.write_i32(it.injury);
+                h.write_u32(it.zwidth);
+            }
+
+            let bdys = fr.bdys(&self.frames);
+            h.write_u32(bdys.len() as u32);
+            for b in bdys {
+                h.write_u32(b.kind);
+                h.write_i32(b.x);
+                h.write_i32(b.y);
+                h.write_i32(b.w);
+                h.write_i32(b.h);
+            }
+            h.write(&fr.name);
+        }
+        h.finish()
+    }
+}
+
+struct DatScanner {
+    tokens: Vec<Vec<u8>>, // reversed stack
+}
+
+#[inline]
+fn is_c_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+}
+
+impl DatScanner {
+    fn new(src: &[u8]) -> Self {
+        let mut tokens = Vec::new();
+        for mut line in src.split(|&b| b == b'\n') {
+            // Rule 1: strip '#' inline comments to EOL (object/bg .dat ONLY — never stage.dat!)
+            if let Some(pos) = line.iter().position(|&b| b == b'#') {
+                line = &line[..pos];
+            }
+            let mut i = 0;
+            while i < line.len() {
+                while i < line.len() && is_c_space(line[i]) {
+                    i += 1;
+                }
+                let start = i;
+                while i < line.len() && !is_c_space(line[i]) {
+                    i += 1;
+                }
+                if i > start {
+                    let tok = &line[start..i];
+                    // Rule 2: normalize malformed `<frame_end` / `<bmp_end` missing '>'
+                    if tok.starts_with(b"<frame_end") && tok != b"<frame_end>" {
+                        tokens.push(b"<frame_end>".to_vec());
+                    } else if tok.starts_with(b"<bmp_end") && tok != b"<bmp_end>" {
+                        tokens.push(b"<bmp_end>".to_vec());
+                    } else {
+                        tokens.push(tok.to_vec());
+                    }
+                }
+            }
+        }
+        tokens.reverse();
+        Self { tokens }
+    }
+
+    fn next(&mut self) -> Option<Vec<u8>> {
+        self.tokens.pop()
+    }
+
+    fn push_back(&mut self, tok: Vec<u8>) {
+        if !tok.is_empty() {
+            self.tokens.push(tok);
+        }
+    }
+
+    fn starts_numeric(s: &[u8]) -> bool {
+        if s.is_empty() {
+            return false;
+        }
+        let mut i = 0;
+        if s[0] == b'+' || s[0] == b'-' {
+            i += 1;
+        }
+        if i >= s.len() {
+            return false;
+        }
+        if s[i].is_ascii_digit() {
+            return true;
+        }
+        s[i] == b'.' && i + 1 < s.len() && s[i + 1].is_ascii_digit()
+    }
+
+    fn maybe_push_rest(&mut self, rest: &[u8]) {
+        if !rest.is_empty()
+            && (rest.ends_with(b":") || rest[0] == b'<' || rest[0].is_ascii_alphabetic())
+        {
+            self.push_back(rest.to_vec());
+        }
+    }
+
+    /// Mimics C `strtod` prefix parsing on an ASCII byte token.
+    fn parse_strtod_prefix(t: &[u8]) -> (f64, usize) {
+        let mut i = 0;
+        if i < t.len() && (t[i] == b'+' || t[i] == b'-') {
+            i += 1;
+        }
+        let mut saw_digit = false;
+        while i < t.len() && t[i].is_ascii_digit() {
+            saw_digit = true;
+            i += 1;
+        }
+        if i < t.len() && t[i] == b'.' {
+            i += 1;
+            while i < t.len() && t[i].is_ascii_digit() {
+                saw_digit = true;
+                i += 1;
+            }
+        }
+        if saw_digit && i < t.len() && (t[i] == b'e' || t[i] == b'E') {
+            let save = i;
+            i += 1;
+            if i < t.len() && (t[i] == b'+' || t[i] == b'-') {
+                i += 1;
+            }
+            let exp_start = i;
+            while i < t.len() && t[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == exp_start {
+                i = save;
+            }
+        }
+        let s = std::str::from_utf8(&t[..i]).unwrap_or("0");
+        let v = s.parse::<f64>().unwrap_or(0.0);
+        (if v.is_finite() { v } else { 0.0 }, i)
+    }
+
+    fn read_double(&mut self, out: &mut f64) -> bool {
+        let Some(t) = self.next() else {
+            return false;
+        };
+        if !Self::starts_numeric(&t) {
+            self.push_back(t);
+            *out = 0.0;
+            return false;
+        }
+        let (val, end) = Self::parse_strtod_prefix(&t);
+        self.maybe_push_rest(&t[end..]);
+        *out = val;
+        true
+    }
+
+    /// 1:1 parity with `dat_scanner_t::read_int_any` (`vc6_fscanf_wrapping_int32_parser_p6`).
+    fn read_i32(&mut self, out: &mut i32, preserve_cpoint_sentinel: bool) -> bool {
+        let Some(t) = self.next() else {
+            return false;
+        };
+        if !Self::starts_numeric(&t) {
+            self.push_back(t);
+            *out = 0;
+            return false;
+        }
+        let mut pos = 0usize;
+        let mut neg = false;
+        if t[pos] == b'+' || t[pos] == b'-' {
+            neg = t[pos] == b'-';
+            pos += 1;
+        }
+        let digit_start = pos;
+        let mut acc: u32 = 0;
+        while pos < t.len() && t[pos].is_ascii_digit() {
+            acc = acc.wrapping_mul(10).wrapping_add(u32::from(t[pos] - b'0'));
+            pos += 1;
+        }
+        let digit_count = pos - digit_start;
+        let is_float_tok = pos < t.len() && matches!(t[pos], b'.' | b'e' | b'E');
+        if !is_float_tok && digit_count > 0 {
+            self.maybe_push_rest(&t[pos..]);
+            let iv = if neg {
+                0u32.wrapping_sub(acc) as i32
+            } else {
+                acc as i32
+            };
+            if digit_count <= 10 && (iv == -842_150_451 || iv == -559_038_737) {
+                *out = if preserve_cpoint_sentinel {
+                    CPOINT_THROWVX_SENTINEL
+                } else {
+                    0
+                };
+                return true;
+            }
+            *out = iv;
+            return true;
+        }
+        let (mut val, end) = Self::parse_strtod_prefix(&t);
+        self.maybe_push_rest(&t[end..]);
+        let ll = val as i64;
+        if ll == -842_150_451 || ll == -559_038_737 {
+            *out = if preserve_cpoint_sentinel {
+                CPOINT_THROWVX_SENTINEL
+            } else {
+                0
+            };
+            return true;
+        }
+        val = val.clamp(-10_000_000.0, 10_000_000.0);
+        *out = val as i32;
+        true
+    }
+
+    fn read_u32(&mut self, out: &mut u32) -> bool {
+        let mut v = 0i32;
+        let ok = self.read_i32(&mut v, false);
+        *out = v as u32;
+        ok
+    }
+
+    fn read_path_token(&mut self) -> Option<Vec<u8>> {
+        let out = self.next()?;
+        if out.ends_with(b":")
+            || out == b"<frame_end>"
+            || out == b"<bmp_end>"
+            || out == b"<frame>"
+        {
+            self.push_back(out);
+            return None;
+        }
+        Some(out)
+    }
+}
+
+fn parse_file_range_header(tok: &[u8]) -> (i32, i32) {
+    let s = String::from_utf8_lossy(tok);
+    let Some(p1) = s.find('(') else {
+        return (0, 0);
+    };
+    let Some(p2) = s[p1 + 1..].find('-').map(|o| p1 + 1 + o) else {
+        return (0, 0);
+    };
+    let start = s[p1 + 1..p2].trim().parse::<i32>().unwrap_or(0);
+    let end = if let Some(p3) = s[p2 + 1..].find(')').map(|o| p2 + 1 + o) {
+        s[p2 + 1..p3].trim().parse::<i32>().unwrap_or(start)
+    } else {
+        start
+    };
+    (start, end)
+}
+
+/// Parses decrypted `.dat` content into a sparse `FileDef` without populating a sound path cache.
+pub fn parse_dat_content(content: &[u8], id: u32, obj_type: u32) -> FileDef {
+    parse_dat_content_with_sounds(content, id, obj_type, None, None)
+}
+
+/// Parses decrypted `.dat` content into a sparse `FileDef` with 1:1 parity to `0x0040ef70`
+/// (`dat_loader_t::parse_content`), optionally updating a shared `SoundPathCache` and `data_crc`.
+pub fn parse_dat_content_with_sounds(
+    content: &[u8],
+    id: u32,
+    obj_type: u32,
+    mut sound_cache: Option<&mut SoundPathCache>,
+    mut inout_crc: Option<&mut i32>,
+) -> FileDef {
+    let mut f = FileDef::new(id, obj_type);
+    let mut scan = DatScanner::new(content);
+    let mut had_duplicate_frame = false;
+
+    while let Some(token) = scan.next() {
+        accumulate_token_crc(&token, &mut f.data_crc);
+        if let Some(ext) = inout_crc.as_deref_mut() {
+            accumulate_token_crc(&token, ext);
+        }
+
+        if token == b"<bmp_begin>" {
+            while let Some(t) = scan.next() {
+                if t == b"<bmp_end>" {
+                    break;
+                }
+                if t == b"<frame>" {
+                    scan.push_back(t);
+                    break;
+                }
+                match t.as_slice() {
+                    b"name:" => {
+                        if let Some(v) = scan.next() {
+                            f.name = String::from_utf8_lossy(&v).into_owned();
+                        }
+                    }
+                    b"head:" => {
+                        if let Some(v) = scan.read_path_token() {
+                            f.head = String::from_utf8_lossy(&v).into_owned();
+                        }
+                    }
+                    b"small:" => {
+                        if let Some(v) = scan.read_path_token() {
+                            f.small = String::from_utf8_lossy(&v).into_owned();
+                        }
+                    }
+                    b"weapon_hit_sound:" => {
+                        if let Some(v) = scan.read_path_token() {
+                            let s = String::from_utf8_lossy(&v);
+                            if let Some(cache) = sound_cache.as_deref_mut() {
+                                f.weapon_hit_sound_id = cache.intern(&s);
+                            }
+                        }
+                    }
+                    b"weapon_drop_sound:" => {
+                        if let Some(v) = scan.read_path_token() {
+                            let s = String::from_utf8_lossy(&v);
+                            if let Some(cache) = sound_cache.as_deref_mut() {
+                                f.weapon_drop_sound_id = cache.intern(&s);
+                            }
+                        }
+                    }
+                    b"weapon_broken_sound:" => {
+                        if let Some(v) = scan.read_path_token() {
+                            let s = String::from_utf8_lossy(&v);
+                            if let Some(cache) = sound_cache.as_deref_mut() {
+                                f.weapon_broken_sound_id = cache.intern(&s);
+                            }
+                        }
+                    }
+                    s if s.starts_with(b"file(") => {
+                        let (start_idx, end_idx) = parse_file_range_header(s);
+                        let path_val = scan.read_path_token();
+                        let mut w = 79i32;
+                        let mut h = 79i32;
+                        let mut row = 10i32;
+                        let mut col = 7i32;
+                        while let Some(prop) = scan.next() {
+                            match prop.as_slice() {
+                                b"w:" => {
+                                    scan.read_i32(&mut w, false);
+                                }
+                                b"h:" => {
+                                    scan.read_i32(&mut h, false);
+                                }
+                                b"row:" => {
+                                    scan.read_i32(&mut row, false);
+                                }
+                                b"col:" => {
+                                    scan.read_i32(&mut col, false);
+                                    break;
+                                }
+                                _ => {
+                                    scan.push_back(prop);
+                                    break;
+                                }
+                            }
+                        }
+                        if f.sheets.len() < MAX_BMP_SHEETS {
+                            if let Some(pv) = path_val {
+                                f.sheets.push(SpriteSheetDesc {
+                                    start_idx,
+                                    end_idx,
+                                    w,
+                                    h,
+                                    row,
+                                    col,
+                                    path: String::from_utf8_lossy(&pv).into_owned(),
+                                });
+                            }
+                        }
+                    }
+                    b"walking_frame_rate" => {
+                        scan.read_u32(&mut f.walking_frame_rate);
+                    }
+                    b"walking_speed" => {
+                        scan.read_double(&mut f.walking_speed);
+                    }
+                    b"walking_speedz" => {
+                        scan.read_double(&mut f.walking_speedz);
+                    }
+                    b"running_frame_rate" => {
+                        scan.read_u32(&mut f.running_frame_rate);
+                    }
+                    b"running_speed" => {
+                        scan.read_double(&mut f.running_speed);
+                    }
+                    b"running_speedz" => {
+                        scan.read_double(&mut f.running_speedz);
+                    }
+                    b"heavy_walking_speed" => {
+                        scan.read_double(&mut f.heavy_walking_speed);
+                    }
+                    b"heavy_walking_speedz" => {
+                        scan.read_double(&mut f.heavy_walking_speedz);
+                    }
+                    b"heavy_running_speed" => {
+                        scan.read_double(&mut f.heavy_running_speed);
+                    }
+                    b"heavy_running_speedz" => {
+                        scan.read_double(&mut f.heavy_running_speedz);
+                    }
+                    b"jump_height" => {
+                        scan.read_double(&mut f.jump_height);
+                    }
+                    b"jump_distance" => {
+                        scan.read_double(&mut f.jump_distance);
+                    }
+                    b"jump_distancez" => {
+                        scan.read_double(&mut f.jump_distancez);
+                    }
+                    b"dash_height" => {
+                        scan.read_double(&mut f.dash_height);
+                    }
+                    b"dash_distance" => {
+                        scan.read_double(&mut f.dash_distance);
+                    }
+                    b"dash_distancez" => {
+                        scan.read_double(&mut f.dash_distancez);
+                    }
+                    b"rowing_height" => {
+                        scan.read_double(&mut f.rowing_height);
+                    }
+                    b"rowing_distance" => {
+                        scan.read_double(&mut f.rowing_distance);
+                    }
+                    b"weapon_hp:" => {
+                        scan.read_i32(&mut f.weapon_hp, false);
+                    }
+                    b"weapon_drop_hurt:" => {
+                        scan.read_i32(&mut f.weapon_drop_hurt, false);
+                    }
+                    b"<weapon_strength_list>" => {
+                        let mut cur_idx = 0i32;
+                        while let Some(wt) = scan.next() {
+                            if wt == b"<weapon_strength_list_end>" {
+                                break;
+                            }
+                            if wt == b"<bmp_end>" || wt == b"<frame>" {
+                                scan.push_back(wt);
+                                break;
+                            }
+                            if wt == b"entry:" {
+                                if scan.read_i32(&mut cur_idx, false) {
+                                    if let Some(maybe) = scan.next() {
+                                        if maybe.ends_with(b":") || maybe.starts_with(b"<") {
+                                            scan.push_back(maybe);
+                                        }
+                                    }
+                                }
+                            } else if (1..=4).contains(&cur_idx) {
+                                let w = &mut f.attacking_itrs[cur_idx as usize];
+                                match wt.as_slice() {
+                                    b"dvx:" => {
+                                        scan.read_i32(&mut w.dvx, false);
+                                    }
+                                    b"dvy:" => {
+                                        scan.read_i32(&mut w.dvy, false);
+                                    }
+                                    b"fall:" => {
+                                        scan.read_i32(&mut w.fall, false);
+                                    }
+                                    b"arest:" => {
+                                        scan.read_u32(&mut w.arest);
+                                    }
+                                    b"vrest:" => {
+                                        scan.read_u32(&mut w.vrest);
+                                    }
+                                    b"respond:" => {
+                                        scan.read_u32(&mut w.respond);
+                                    }
+                                    b"effect:" => {
+                                        scan.read_u32(&mut w.effect);
+                                    }
+                                    b"bdefend:" => {
+                                        scan.read_u32(&mut w.bdefend);
+                                    }
+                                    b"injury:" => {
+                                        scan.read_i32(&mut w.injury, false);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if token == b"<frame>" {
+            let Some(ftok) = scan.next() else {
+                break;
+            };
+            // Rule 7: skip non-numeric `<frame> transform` blocks without corrupting frame 0
+            if ftok.is_empty() || !ftok[0].is_ascii_digit() {
+                if ftok == b"<frame>" {
+                    scan.push_back(ftok);
+                } else if ftok != b"<frame_end>" {
+                    while let Some(t) = scan.next() {
+                        if t == b"<frame_end>" {
+                            break;
+                        }
+                        if t == b"<frame>" {
+                            scan.push_back(t);
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            let mut end = 0;
+            while end < ftok.len() && ftok[end].is_ascii_digit() {
+                end += 1;
+            }
+            let frame_id: i32 = std::str::from_utf8(&ftok[..end])
+                .unwrap_or("-1")
+                .parse()
+                .unwrap_or(-1);
+            let frame_name: Vec<u8> = if end < ftok.len() {
+                // Rule 6: glued frame ID & name (`362~~~Thunder_Wave~~~`)
+                ftok[end..].to_vec()
+            } else if let Some(maybe) = scan.next() {
+                if maybe.ends_with(b":") || maybe == b"<frame_end>" || maybe == b"<frame>" {
+                    scan.push_back(maybe);
+                    Vec::new()
+                } else {
+                    maybe
+                }
+            } else {
+                Vec::new()
+            };
+
+            if frame_id >= 0 && (frame_id as usize) < MAX_FRAMES {
+                let mut frame = FrameDef::default();
+                let n = frame_name.len().min(3);
+                frame.name[..n].copy_from_slice(&frame_name[..n]);
+                let mut frame_itrs: Vec<Itr> = Vec::new();
+                let mut frame_bdys: Vec<Bdy> = Vec::new();
+
+                let mut hit_boundary = false;
+                while !hit_boundary {
+                    let Some(t) = scan.next() else {
+                        break;
+                    };
+                    if t == b"<frame_end>" {
+                        break;
+                    }
+                    if t == b"<frame>" {
+                        scan.push_back(t);
+                        break;
+                    }
+                    match t.as_slice() {
+                        b"pic:" => {
+                            scan.read_u32(&mut frame.pic);
+                        }
+                        b"state:" => {
+                            scan.read_u32(&mut frame.state);
+                        }
+                        b"wait:" => {
+                            scan.read_u32(&mut frame.wait);
+                        }
+                        b"next:" => {
+                            scan.read_i32(&mut frame.next, false);
+                        }
+                        b"dvx:" => {
+                            scan.read_i32(&mut frame.dvx, false);
+                        }
+                        b"dvy:" => {
+                            scan.read_i32(&mut frame.dvy, false);
+                        }
+                        b"dvz:" => {
+                            scan.read_i32(&mut frame.dvz, false);
+                        }
+                        b"centerx:" => {
+                            scan.read_i32(&mut frame.centerx, false);
+                        }
+                        b"centery:" => {
+                            scan.read_i32(&mut frame.centery, false);
+                        }
+                        b"hit_a:" => {
+                            scan.read_u32(&mut frame.hit_a);
+                        }
+                        b"hit_d:" => {
+                            scan.read_u32(&mut frame.hit_d);
+                        }
+                        b"hit_j:" => {
+                            scan.read_u32(&mut frame.hit_j);
+                        }
+                        b"hit_Fa:" => {
+                            scan.read_u32(&mut frame.hit_fa);
+                        }
+                        b"hit_Ua:" => {
+                            scan.read_u32(&mut frame.hit_ua);
+                        }
+                        b"hit_Da:" => {
+                            scan.read_u32(&mut frame.hit_da);
+                        }
+                        b"hit_Fj:" => {
+                            scan.read_u32(&mut frame.hit_fj);
+                        }
+                        b"hit_Uj:" => {
+                            scan.read_u32(&mut frame.hit_uj);
+                        }
+                        b"hit_Dj:" => {
+                            scan.read_u32(&mut frame.hit_dj);
+                        }
+                        b"hit_ja:" => {
+                            scan.read_u32(&mut frame.hit_ja);
+                        }
+                        b"mp:" => {
+                            scan.read_i32(&mut frame.mp, false);
+                        }
+                        b"sound:" => {
+                            if let Some(v) = scan.read_path_token() {
+                                let s = String::from_utf8_lossy(&v);
+                                if let Some(cache) = sound_cache.as_deref_mut() {
+                                    frame.sound_id = cache.intern(&s);
+                                }
+                            }
+                        }
+                        b"bpoint:" => {
+                            while let Some(st) = scan.next() {
+                                if st == b"bpoint_end:" {
+                                    break;
+                                }
+                                if st == b"<frame_end>" {
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                if st == b"<frame>" {
+                                    scan.push_back(st);
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                match st.as_slice() {
+                                    b"x:" => {
+                                        scan.read_i32(&mut frame.bpoint.x, false);
+                                    }
+                                    b"y:" => {
+                                        scan.read_i32(&mut frame.bpoint.y, false);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        b"wpoint:" => {
+                            while let Some(st) = scan.next() {
+                                if st == b"wpoint_end:" {
+                                    break;
+                                }
+                                if st == b"<frame_end>" {
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                if st == b"<frame>" {
+                                    scan.push_back(st);
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                match st.as_slice() {
+                                    b"kind:" => {
+                                        scan.read_u32(&mut frame.wpoint.kind);
+                                    }
+                                    b"x:" => {
+                                        scan.read_i32(&mut frame.wpoint.x, false);
+                                    }
+                                    b"y:" => {
+                                        scan.read_i32(&mut frame.wpoint.y, false);
+                                    }
+                                    b"weaponact:" => {
+                                        scan.read_u32(&mut frame.wpoint.weaponact);
+                                    }
+                                    b"attacking:" => {
+                                        scan.read_u32(&mut frame.wpoint.attacking);
+                                    }
+                                    b"cover:" => {
+                                        scan.read_u32(&mut frame.wpoint.cover);
+                                    }
+                                    b"dvx:" => {
+                                        scan.read_i32(&mut frame.wpoint.dvx, false);
+                                    }
+                                    b"dvy:" => {
+                                        scan.read_i32(&mut frame.wpoint.dvy, false);
+                                    }
+                                    b"dvz:" => {
+                                        scan.read_i32(&mut frame.wpoint.dvz, false);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        b"cpoint:" => {
+                            frame.cpoint.throwvx = CPOINT_THROWVX_SENTINEL;
+                            while let Some(st) = scan.next() {
+                                if st == b"cpoint_end:" {
+                                    break;
+                                }
+                                if st == b"<frame_end>" {
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                if st == b"<frame>" {
+                                    scan.push_back(st);
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                match st.as_slice() {
+                                    b"kind:" => {
+                                        scan.read_i32(&mut frame.cpoint.kind, false);
+                                    }
+                                    b"x:" => {
+                                        scan.read_i32(&mut frame.cpoint.x, false);
+                                    }
+                                    b"y:" => {
+                                        scan.read_i32(&mut frame.cpoint.y, false);
+                                    }
+                                    b"injury:" | b"fronthurtact:" => {
+                                        scan.read_i32(&mut frame.cpoint.injury_or_front, false);
+                                    }
+                                    b"cover:" | b"backhurtact:" => {
+                                        scan.read_i32(&mut frame.cpoint.cover_or_back, false);
+                                    }
+                                    b"vaction:" => {
+                                        scan.read_i32(&mut frame.cpoint.vaction, false);
+                                    }
+                                    b"aaction:" => {
+                                        scan.read_i32(&mut frame.cpoint.aaction, false);
+                                    }
+                                    b"jaction:" => {
+                                        scan.read_i32(&mut frame.cpoint.jaction, false);
+                                    }
+                                    b"daction:" => {
+                                        scan.read_i32(&mut frame.cpoint.daction, false);
+                                    }
+                                    b"taction:" => {
+                                        scan.read_i32(&mut frame.cpoint.taction, false);
+                                    }
+                                    b"throwvx:" => {
+                                        scan.read_i32(&mut frame.cpoint.throwvx, true);
+                                    }
+                                    b"throwvy:" => {
+                                        scan.read_i32(&mut frame.cpoint.throwvy, false);
+                                    }
+                                    b"throwvz:" => {
+                                        scan.read_i32(&mut frame.cpoint.throwvz, false);
+                                    }
+                                    b"hurtable:" => {
+                                        scan.read_i32(&mut frame.cpoint.hurtable, false);
+                                    }
+                                    b"throwinjury:" => {
+                                        scan.read_i32(&mut frame.cpoint.throwinjury, false);
+                                    }
+                                    b"decrease:" => {
+                                        scan.read_i32(&mut frame.cpoint.decrease, false);
+                                    }
+                                    b"dircontrol:" => {
+                                        scan.read_i32(&mut frame.cpoint.dircontrol, false);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        b"opoint:" => {
+                            while let Some(st) = scan.next() {
+                                if st == b"opoint_end:" {
+                                    break;
+                                }
+                                if st == b"<frame_end>" {
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                if st == b"<frame>" {
+                                    scan.push_back(st);
+                                    hit_boundary = true;
+                                    break;
+                                }
+                                match st.as_slice() {
+                                    b"kind:" => {
+                                        scan.read_u32(&mut frame.opoint.kind);
+                                    }
+                                    b"x:" => {
+                                        scan.read_i32(&mut frame.opoint.x, false);
+                                    }
+                                    b"y:" => {
+                                        scan.read_i32(&mut frame.opoint.y, false);
+                                    }
+                                    b"action:" => {
+                                        scan.read_u32(&mut frame.opoint.action);
+                                    }
+                                    b"dvx:" => {
+                                        scan.read_i32(&mut frame.opoint.dvx, false);
+                                    }
+                                    b"dvy:" => {
+                                        scan.read_i32(&mut frame.opoint.dvy, false);
+                                    }
+                                    b"oid:" => {
+                                        scan.read_u32(&mut frame.opoint.oid);
+                                    }
+                                    b"facing:" => {
+                                        scan.read_u32(&mut frame.opoint.facing);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        b"bdy:" => {
+                            if frame_bdys.len() < MAX_BDYS_PER_FRAME {
+                                let mut b = Bdy::default();
+                                while let Some(st) = scan.next() {
+                                    if st == b"bdy_end:" {
+                                        break;
+                                    }
+                                    if st == b"<frame_end>" {
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                    if st == b"<frame>" {
+                                        scan.push_back(st);
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                    match st.as_slice() {
+                                        b"kind:" => {
+                                            scan.read_u32(&mut b.kind);
+                                        }
+                                        b"x:" => {
+                                            scan.read_i32(&mut b.x, false);
+                                        }
+                                        b"y:" => {
+                                            scan.read_i32(&mut b.y, false);
+                                        }
+                                        b"w:" => {
+                                            scan.read_i32(&mut b.w, false);
+                                        }
+                                        b"h:" => {
+                                            scan.read_i32(&mut b.h, false);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                frame_bdys.push(b);
+                            } else {
+                                while let Some(st) = scan.next() {
+                                    if st == b"bdy_end:" {
+                                        break;
+                                    }
+                                    if st == b"<frame_end>" {
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                    if st == b"<frame>" {
+                                        scan.push_back(st);
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        b"itr:" => {
+                            if frame_itrs.len() < MAX_ITRS_PER_FRAME {
+                                let mut it = Itr::default();
+                                while let Some(st) = scan.next() {
+                                    if st == b"itr_end:" {
+                                        break;
+                                    }
+                                    if st == b"<frame_end>" {
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                    if st == b"<frame>" {
+                                        scan.push_back(st);
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                    match st.as_slice() {
+                                        b"kind:" => {
+                                            scan.read_u32(&mut it.kind);
+                                        }
+                                        b"x:" => {
+                                            scan.read_i32(&mut it.x, false);
+                                        }
+                                        b"y:" => {
+                                            scan.read_i32(&mut it.y, false);
+                                        }
+                                        b"w:" => {
+                                            scan.read_i32(&mut it.w, false);
+                                        }
+                                        b"h:" => {
+                                            scan.read_i32(&mut it.h, false);
+                                        }
+                                        b"dvx:" => {
+                                            scan.read_i32(&mut it.dvx, false);
+                                        }
+                                        b"dvy:" => {
+                                            scan.read_i32(&mut it.dvy, false);
+                                        }
+                                        b"fall:" => {
+                                            scan.read_i32(&mut it.fall, false);
+                                        }
+                                        b"arest:" => {
+                                            scan.read_u32(&mut it.arest);
+                                        }
+                                        b"vrest:" => {
+                                            scan.read_u32(&mut it.vrest);
+                                        }
+                                        b"bdefend:" => {
+                                            scan.read_u32(&mut it.bdefend);
+                                        }
+                                        b"injury:" => {
+                                            scan.read_i32(&mut it.injury, false);
+                                        }
+                                        b"zwidth:" => {
+                                            scan.read_u32(&mut it.zwidth);
+                                        }
+                                        b"effect:" => {
+                                            scan.read_u32(&mut it.effect);
+                                        }
+                                        b"catchingact:" => {
+                                            scan.read_u32(&mut it.catching_act_1);
+                                            scan.read_u32(&mut it.catching_act_2);
+                                        }
+                                        b"caughtact:" => {
+                                            scan.read_u32(&mut it.caught_act_1);
+                                            scan.read_u32(&mut it.caught_act_2);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                frame_itrs.push(it);
+                            } else {
+                                while let Some(st) = scan.next() {
+                                    if st == b"itr_end:" {
+                                        break;
+                                    }
+                                    if st == b"<frame_end>" {
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                    if st == b"<frame>" {
+                                        scan.push_back(st);
+                                        hit_boundary = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                if f.frames
+                    .upsert_frame(frame_id as usize, frame, &frame_itrs, &frame_bdys)
+                {
+                    had_duplicate_frame = true;
+                }
+            } else {
+                while let Some(t) = scan.next() {
+                    if t == b"<frame_end>" {
+                        break;
+                    }
+                    if t == b"<frame>" {
+                        scan.push_back(t);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if had_duplicate_frame {
+        f.frames.compact_arenas();
+    }
+    f
+}
+
+/// Applies the known in-memory broken skill-link repairs for Kate & NTSD editions
+/// (1:1 parity with `app.cpp:530-578`).
+pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
+    if file_def.obj_type != TYPE_CHARACTER {
+        return;
+    }
+
+    let resume = |frames: &mut SparseFrameTable, source: usize, missing: usize, target: i32| {
+        let missing_absent = !frames.is_present(missing as i32);
+        let target_ok = target == 999 || frames.is_present(target);
+        if missing_absent && target_ok {
+            if let Some(fr) = frames.get_mut(source) {
+                if fr.next == missing as i32 {
+                    fr.next = target;
+                }
+            }
+        }
+    };
+
+    if edition.is_kate() && file_def.id == 5 {
+        resume(&mut file_def.frames, 360, 361, 362);
+    }
+
+    if edition == Edition::Ntsd && file_def.id == 15 {
+        resume(&mut file_def.frames, 124, 297, 999);
+        resume(&mut file_def.frames, 125, 297, 999);
+    }
+
+    if edition == Edition::Ntsd && (file_def.id == 24 || file_def.id == 56) {
+        let should_patch = !file_def.frames.is_present(29)
+            && file_def.frames.is_present(294)
+            && file_def
+                .frames
+                .get(292)
+                .map(|f| f.hit_a == 294 && f.hit_d == 294 && f.hit_j == 294)
+                .unwrap_or(false)
+            && file_def
+                .frames
+                .get(293)
+                .map(|f| f.hit_a == 294 && f.hit_d == 294 && f.hit_j == 29)
+                .unwrap_or(false);
+        if should_patch {
+            if let Some(f293) = file_def.frames.get_mut(293) {
+                f293.hit_j = 294;
+            }
+        }
+    }
+
+    if edition == Edition::Ntsd && file_def.id == 33 {
+        resume(&mut file_def.frames, 128, 260, 999);
+    }
+
+    if matches!(edition, Edition::Kate2 | Edition::Kate3) && file_def.id == 30 {
+        let has_bandit_chain = |frames: &SparseFrameTable| -> bool {
+            let mut next = 351i32;
+            for _ in 0..MAX_FRAMES {
+                if next < 0 || (next as usize) >= MAX_FRAMES {
+                    return false;
+                }
+                let Some(fr) = frames.get(next as usize) else {
+                    return false;
+                };
+                if next == 320 {
+                    return fr.state == 8053;
+                }
+                next = fr.next;
+            }
+            false
+        };
+
+        let should_synth = file_def
+            .frames
+            .get(0)
+            .map(|f0| f0.hit_ja == 350)
+            .unwrap_or(false)
+            && !file_def.frames.is_present(350)
+            && file_def
+                .frames
+                .get(351)
+                .map(|f351| f351.next == 352)
+                .unwrap_or(false)
+            && has_bandit_chain(&file_def.frames);
+
+        if should_synth {
+            let (pic, centerx, centery, wpoint, idle_bdys) = {
+                let idle = file_def.frames.get(0).unwrap();
+                (
+                    idle.pic,
+                    idle.centerx,
+                    idle.centery,
+                    idle.wpoint.clone(),
+                    idle.bdys(&file_def.frames).to_vec(),
+                )
+            };
+            let ready = FrameDef {
+                pic,
+                centerx,
+                centery,
+                wpoint,
+                state: 3,
+                wait: 20,
+                next: 999,
+                hit_a: 351,
+                mp: 25,
+                ..Default::default()
+            };
+            file_def.frames.upsert_frame(350, ready, &[], &idle_bdys);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_ten_malformed_dat_quirks_parsed_cleanly() {
+        let malformed = br#"
+<bmp_begin>
+name: MalformedMod
+head: sprite/sys/mod_f.bmp
+small: sprite/sys/mod_s.bmp
+file(0-69): sprite/sys/mod_0.bmp w: 79 h: 79 row: 10 col: 7
+running_frame_rate 3.5
+weapon_hit_sound: data\001.wav
+<weapon_strength_list>
+  entry: 1 Slash
+  dvx: 5 fall: -1 injury: 30
+<weapon_strength_list_end>
+<bmp_end
+<frame> transform
+  pic: 999
+<frame_end>
+<frame> 10 standing
+  pic: 1 wait: 0next: 11
+  hit_a: hit_d: 20
+  dvy: -1.5
+  itr: kind: 0 x: 5 y: -6842487454687 w: 50 h: 50 fall: -1
+<frame_end>
+<frame> 10 override_dup
+  pic: 2 wait: 4 next: 12
+  sound: DATA/001.WAV
+  itr: kind: 0 x: 10 y: -6842487454687 w: 60 h: 60 fall: -1
+  # unclosed itr hitting <frame_end>
+<frame_end>
+<frame> 244 kate_unsplit_hit_a
+  pic: 3 hit_a:122
+  cpoint: kind: 1 taction: -232 cpoint_end:
+<frame_end>
+<frame> 362~~~Thunder_Wave~~~
+  pic: 7
+  bdy: kind: 0 x: 0 y: 0 w: 30 h: 40
+  # unclosed bdy AND unclosed <frame> before next <frame>
+<frame> 20 unclosed_opoint
+  cpoint: kind: 1 x: 1 y: 2 throwvx: -842150451 fronthurtact: 15 backhurtact: 22 cpoint_end:
+  opoint: kind: 1 x: 3 y: 4 oid: 200
+  dvx: -842150451
+<frame_end
+"#;
+        let mut cache = SoundPathCache::new();
+        let pf = parse_dat_content_with_sounds(malformed, 11, TYPE_CHARACTER, Some(&mut cache), None);
+
+        assert_eq!(pf.name, "MalformedMod");
+        assert_eq!(pf.sheets.len(), 1);
+        assert_eq!(pf.sheets[0].end_idx, 69);
+        assert_eq!(pf.running_frame_rate, 3);
+        assert_eq!(pf.attacking_itrs[1].fall, -1);
+        assert_eq!(pf.attacking_itrs[1].injury, 30);
+        assert_eq!(pf.weapon_hit_sound_id, 0);
+        assert_eq!(cache.len(), 1, "sound path cache deduplicates case-insensitively");
+
+        assert!(!pf.frames.is_present(0), "<frame> transform must not corrupt frame 0");
+        let f10 = pf.frames.get(10).unwrap();
+        assert_eq!(f10.pic, 2);
+        assert_eq!(f10.sound_id, 0);
+        let itrs10 = f10.itrs(&pf.frames);
+        assert_eq!(itrs10.len(), 1, "duplicate frame 10 resets previous itrs");
+        assert_eq!(itrs10[0].y, -604_552_159, "VC6 32-bit wrapping");
+        assert_eq!(itrs10[0].fall, -1);
+
+        // Kate frame 244: hit_a:122 MUST NOT be split, so hit_a remains 0
+        let f244 = pf.frames.get(244).unwrap();
+        assert_eq!(f244.hit_a, 0);
+        assert_eq!(f244.cpoint.taction, -232);
+
+        let f362 = pf.frames.get(362).unwrap();
+        assert_eq!(&f362.name[..3], b"~~~");
+        assert_eq!(f362.bdys(&pf.frames).len(), 1);
+
+        let f20 = pf.frames.get(20).unwrap();
+        assert_eq!(f20.dvx, 0, "0xCDCDCDCD cleared to 0 on normal fields");
+        assert_eq!(f20.cpoint.throwvx, CPOINT_THROWVX_SENTINEL);
+        assert!(f20.cpoint.is_unthrown());
+        assert_eq!(f20.cpoint.fronthurtact(), 15);
+        assert_eq!(f20.cpoint.backhurtact(), 22);
+        assert_eq!(f20.opoint.oid, 200);
+    }
+
+    #[test]
+    fn repair_missing_skill_links_handles_kate_and_ntsd() {
+        // Kate Ver2/3 #30 bandit transform windup frame 350 synthesis
+        let bandit_dat = br#"
+<frame> 0 standing
+  pic: 5 centerx: 39 centery: 79 hit_ja: 350
+  bdy: kind: 0 x: 20 y: 15 w: 40 h: 60 bdy_end:
+<frame_end>
+<frame> 351 windup1 next: 352 <frame_end>
+<frame> 352 windup2 next: 320 <frame_end>
+<frame> 320 commit state: 8053 next: 0 <frame_end>
+"#;
+        let mut f30 = parse_dat_content(bandit_dat, 30, TYPE_CHARACTER);
+        assert!(!f30.frames.is_present(350));
+        repair_missing_skill_links(Edition::Kate2, &mut f30);
+        let synth = f30.frames.get(350).expect("synthesized frame 350");
+        assert_eq!(synth.pic, 5);
+        assert_eq!(synth.wait, 20);
+        assert_eq!(synth.state, 3);
+        assert_eq!(synth.next, 999);
+        assert_eq!(synth.hit_a, 351);
+        assert_eq!(synth.mp, 25);
+        assert_eq!(synth.bdys(&f30.frames).len(), 1);
+
+        // NTSD #24 bad hit_j link 29 -> 294
+        let ntsd24 = br#"
+<frame> 292 a hit_a: 294 hit_d: 294 hit_j: 294 <frame_end>
+<frame> 293 b hit_a: 294 hit_d: 294 hit_j: 29 <frame_end>
+<frame> 294 c next: 0 <frame_end>
+"#;
+        let mut f24 = parse_dat_content(ntsd24, 24, TYPE_CHARACTER);
+        repair_missing_skill_links(Edition::Ntsd, &mut f24);
+        assert_eq!(f24.frames.get(293).unwrap().hit_j, 294);
+    }
+}

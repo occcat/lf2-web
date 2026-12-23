@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lf2-core",
+    "crates/lf2-data",
+    "crates/lf2-gameplay",
+    "crates/lf2-render",
+    "crates/lf2-audio",
+    "crates/lf2-app",
+    "crates/lf2-wasm",
+    "crates/lf2-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+ruzstd = "0.9"
+serde_json = "1.0"
+lf2-core = { path = "crates/lf2-core" }
+lf2-data = { path = "crates/lf2-data" }
+lf2-gameplay = { path = "crates/lf2-gameplay" }
+lf2-render = { path = "crates/lf2-render" }
+lf2-audio = { path = "crates/lf2-audio" }
+lf2-app = { path = "crates/lf2-app" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.wasm-size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -151,4 +151,73 @@ test('real HTTP, WS, TCP and UDP clients share the same four-player game', {time
     members.forEach((c,i)=>c.send({...game,type:'input',frame,keys:2<<i}));
     for(const c of members)assert.deepEqual((await c.get('frame')).keys,[2,4,8,16]);
   }
+  for (const c of members) {
+    c.send({type:'leave'});
+    await c.get('left');
+  }
+  assert.equal(s.rooms.rooms.size,0);
+  assert.equal(s.rooms.tickets.size,0);
+});
+
+test('different round trips keep the input stream ordered through checkpoint barriers', () => {
+  for (const rtt of [20, 50, 100, 150, 250]) {
+    const {team, start, room, tick} = players(2);
+    team[0].post({type:'config', config:{...config, delay:Math.ceil(rtt/33)}});
+    const g = start();
+    const queue = new Map();
+    let time = 0;
+    const schedule = frame => team.forEach((p, i) => {
+      const at = time + (i ? rtt : 5);
+      const jobs = queue.get(at) || [];
+      jobs.push(() => p.post({...g, type:'input', keys:(frame+i)%128*2, frame}));
+      queue.set(at, jobs);
+    });
+    for (let i = 1; i <= room.config.delay; ++i) schedule(i);
+    let seen = 0;
+    while (seen < 180 && ++time < 12000) {
+      for (const job of queue.get(time) || []) job();
+      tick(1);
+      if (room.game.n === seen) continue;
+      const frame = ++seen;
+      assert.equal(room.game.n, frame);
+      for (const p of team) assert.deepEqual(p.last('frame').keys, [frame%128*2, (frame+1)%128*2]);
+      if (frame % 60 === 0) {
+        const jobs = queue.get(time + rtt) || [];
+        jobs.push(() => team.forEach(p => p.post({...g, type:'check', hash:frame, frame})));
+        queue.set(time + rtt, jobs);
+      }
+      schedule(frame + room.config.delay);
+    }
+    assert.equal(seen, 180, rtt + ' ms');
+  }
+});
+
+test('HTTP session creation, origin rules, acknowledgement and cleanup', async t => {
+  const s = await listen({port:0, tcpPort:0, udpPort:0});
+  t.after(s.close);
+  const url = 'http://127.0.0.1:' + s.port;
+  const post = headers => fetch(url + '/session', {method:'POST', headers});
+  assert.equal((await post({origin:'https://unlisted.invalid'})).status,403);
+  assert.equal((await post({authorization:'Bearer expired'})).status,401);
+  const {token} = await (await post({origin:'http://localhost:18765'})).json();
+  const headers = {authorization:'Bearer ' + token};
+  const poll = (ack, commands = []) => fetch(url + '/session',
+    {method:'POST',headers,body: JSON.stringify({ack, commands})}).then(r => r.json());
+  const first = await poll(0,[{type:'ping',time:100}]);
+  assert.deepEqual(first.events,[{id:1,data:{type:'pong',time:100}}]);
+  assert.deepEqual(await poll(0),first);
+  assert.deepEqual((await poll(1)).events,[]);
+  await fetch(url + '/session',{method:'DELETE',headers});
+  assert.equal((await fetch(url + '/healthz').then(r=>r.json())).peers,0);
+});
+
+test('a missing input pauses immediately and expires cleanly', () => {
+  const {team, start, room, tick} = players(2);
+  const g = start();
+  team[0].post({...g, type:'input', keys:32, frame:1});
+  tick(19000);
+  assert.equal(room.game.n,0);
+  tick(1001);
+  assert.equal(room.phase,'lobby');
+  assert.match(team[0].last('ended').reason,/超时/);
 });

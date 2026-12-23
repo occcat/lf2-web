@@ -18,8 +18,9 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
   const originOK = origin => !origin || origins.includes(origin) ||
     /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
   const peerFor = (write, end) => {
+    // Polls keep an idle seat alive but must not consume command refill time.
     const peer = {
-      last: Date.now(), allowance: 200,
+      last: Date.now(), refilledAt: Date.now(), allowance: 200,
       send: data => { if (peers.has(peer)) write(data); },
       close: () => {
         if (!peers.delete(peer)) return;
@@ -29,8 +30,8 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       receive: data => {
         if (!peers.has(peer)) return;
         const now = Date.now();
-        peer.allowance = Math.min(200, peer.allowance + (now - peer.last) * .12) - 1;
-        peer.last = now;
+        peer.allowance = Math.min(200, peer.allowance + (now - peer.refilledAt) * .12) - 1;
+        peer.last = peer.refilledAt = now;
         if (peer.allowance < 0 || !data || typeof data.type !== 'string') return peer.close();
         rooms.receive(peer, data);
       },

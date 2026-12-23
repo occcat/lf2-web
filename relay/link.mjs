@@ -98,7 +98,10 @@ export function openLink(transport, host, port) {
           link.emit('message', item.data);
         }
       } catch { link.close(); }
-      finally { active = false; }
+      finally {
+        active = false;
+        if (queue.length && !stopped) queueMicrotask(poll);
+      }
     };
     request('POST').then(data => {
       token = data.token;

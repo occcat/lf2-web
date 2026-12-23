@@ -94,6 +94,7 @@ export class Rooms {
     // A fresh epoch fences off inputs sent before a disconnection or pause.
     g.epoch++;
     g.pending = new Map();
+    g.replayed = new Map();
     g.barrier = {frame: g.n, votes: new Map()};
     g.activity = this.now();
     room.phase = 'sync';
@@ -111,7 +112,7 @@ export class Rooms {
           !integer(msg.frame, Math.max(1, g.n - room.config.delay), g.n)) return;
       if (!g.barrier?.votes.size) g.barrier = {frame: msg.frame, votes: new Map()};
     }
-    if (!g.barrier || g.barrier.frame !== msg.frame) return;
+    if (room.phase === 'waiting' || !g.barrier || g.barrier.frame !== msg.frame) return;
     const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
     if (g.barrier.votes.has(p)) return;
     g.barrier.votes.set(p, vote);
@@ -208,7 +209,11 @@ export class Rooms {
     if (msg.game !== g.id || msg.epoch !== g.epoch) return;
     if (msg.type === 'abort') return reset(room, '本局已取消，回到准备区');
     if (msg.type === 'replay' && room.phase === 'sync' && integer(msg.from, 1, g.n)) {
-      const to = Math.min(g.n, msg.from + 179);
+      const to = Math.min(g.n, msg.from + (peer.channel ? 180 : 2048) - 1);
+      if (msg.from > (g.replayed.get(p) || 0)) {
+        g.activity = this.now();
+        g.replayed.set(p, msg.from);
+      }
       return peer.send({type: 'history', game: g.id, epoch: g.epoch, from: msg.from,
         data: g.history.subarray(4 * (msg.from - 1), 4 * to).toString('base64')});
     }

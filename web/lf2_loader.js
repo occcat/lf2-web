@@ -281,6 +281,30 @@
     };
   };
 
+  // --- Stage-2 Lua Mod Evaluation & VFS Hot-Reload Bridge ---
+  Module.evalLuaMod = function evalLuaMod(name, code) {
+    if (!wasmExports || typeof wasmExports.lf2_web_eval_lua_mod !== 'function') {
+      throw new Error('LF2 Lua runtime export is unavailable');
+    }
+    var nameBytes = enc.encode(String(name || 'mod.lua'));
+    var codeBytes = enc.encode(String(code || ''));
+    return withTempBytes(nameBytes, function (np, nl) {
+      return withTempBytes(codeBytes, function (cp, cl) {
+        return wasmExports.lf2_web_eval_lua_mod(np, nl, cp, cl);
+      });
+    });
+  };
+
+  Module.hotReloadVfs = function hotReloadVfs(path) {
+    if (!wasmExports || typeof wasmExports.lf2_web_hot_reload_vfs !== 'function') {
+      throw new Error('LF2 VFS hot-reload export is unavailable');
+    }
+    var pathBytes = enc.encode(normalizePath(path));
+    return withTempBytes(pathBytes, function (pp, pl) {
+      return wasmExports.lf2_web_hot_reload_vfs(pp, pl);
+    });
+  };
+
   // --- Low-Latency WebAudio Bridge (AudioWorkletNode 128f + ScriptProcessorNode 256f fallback) ---
   var audioCtx = null;
   var audioInitStarted = false;

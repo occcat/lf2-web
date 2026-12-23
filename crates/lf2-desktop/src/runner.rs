@@ -13,7 +13,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::KeyCode;
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::audio::{DesktopAudio, SharedAudioState, TARGET_AUDIO_BUFFER_FRAMES};
+use crate::audio::{
+    AudioSink, DesktopAudio, SharedAudioState, TARGET_AUDIO_BUFFER_FRAMES, TARGET_QUEUED_SFX_FRAMES,
+};
 use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
 use crate::gpu::DesktopGpu;
@@ -49,16 +51,18 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
     }
 
     let bgm = BgmPlayer::new(cfg.assets_dir.clone(), cfg.edition, 44_100);
-    let shared = Arc::new(Mutex::new(SharedAudioState::new(host, bgm)));
+    let audio_sink = Arc::new(Mutex::new(AudioSink::new(bgm)));
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
-    let audio = DesktopAudio::start(Arc::clone(&shared), cfg.no_audio);
+    let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
     let event_loop = EventLoop::new().map_err(|e| format!("winit EventLoop::new failed: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
     let mut app = DesktopApp {
         cfg,
-        shared,
+        host,
+        audio_sink,
+        sfx_mix_buf: vec![0.0f32; TARGET_QUEUED_SFX_FRAMES * 2],
         watcher,
         _audio: audio,
         window: None,
@@ -134,7 +138,9 @@ pub fn run_headless<H: DesktopEngineHost>(
 
 struct DesktopApp<H: DesktopEngineHost> {
     cfg: CliConfig,
-    shared: Arc<Mutex<SharedAudioState<H>>>,
+    host: H,
+    audio_sink: Arc<Mutex<AudioSink>>,
+    sfx_mix_buf: Vec<f32>,
     watcher: HotReloadWatcher,
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
@@ -165,13 +171,34 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         if self.held_vks.is_empty() {
             return;
         }
-        if let Ok(mut guard) = self.shared.lock() {
-            for vk in self.held_vks.iter().copied() {
-                guard.host.on_key(vk, false);
-            }
+        for vk in self.held_vks.iter().copied() {
+            self.host.on_key(vk, false);
         }
         self.held_vks.clear();
         self.alt_down = false;
+    }
+
+    fn pump_audio_ring(&mut self) {
+        if self._audio.is_silent() {
+            return;
+        }
+        let needed_frames = self
+            .audio_sink
+            .lock()
+            .map(|s| TARGET_QUEUED_SFX_FRAMES.saturating_sub(s.available_frames()))
+            .unwrap_or(0);
+        if needed_frames < TARGET_AUDIO_BUFFER_FRAMES as usize {
+            return;
+        }
+        let frames = needed_frames.min(TARGET_QUEUED_SFX_FRAMES);
+        let len = frames * 2;
+        if self.sfx_mix_buf.len() < len {
+            self.sfx_mix_buf.resize(len, 0.0);
+        }
+        self.host.mix_audio(&mut self.sfx_mix_buf[..len]);
+        if let Ok(mut sink) = self.audio_sink.lock() {
+            sink.push_sfx_stereo(&self.sfx_mix_buf[..len]);
+        }
     }
 
     fn step_and_render(&mut self, event_loop: &ActiveEventLoop) {
@@ -187,30 +214,37 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         let mut should_exit = false;
         let step_ms = TICK_STEP_BATTLE_MS as f64;
 
-        if let Ok(mut guard) = self.shared.lock() {
-            if !changed.is_empty() {
-                guard.host.on_files_changed(&changed);
+        if !changed.is_empty() {
+            self.host.on_files_changed(&changed);
+        }
+        while self.accumulator_ms >= step_ms {
+            self.accumulator_ms -= step_ms;
+            if !self.host.tick(step_ms) {
+                should_exit = true;
+                break;
             }
-            while self.accumulator_ms >= step_ms {
-                self.accumulator_ms -= step_ms;
-                if !guard.host.tick(step_ms) {
-                    should_exit = true;
-                    break;
-                }
-                while let Some(cmd) = guard.host.take_bgm_command() {
-                    guard.apply_bgm_command(cmd);
-                }
+            let mut bgm_cmds = Vec::new();
+            while let Some(cmd) = self.host.take_bgm_command() {
+                bgm_cmds.push(cmd);
             }
-            if !should_exit {
-                if let Some(gpu) = self.gpu.as_mut() {
-                    let atlas = guard.host.gpu_atlas_frame();
-                    let fb = guard.host.rgba_framebuffer();
-                    if let Err(err) = gpu.render(fb, atlas) {
-                        self.gpu_error = Some(err);
-                        should_exit = true;
-                    } else {
-                        self.rendered_frames += 1;
+            if !bgm_cmds.is_empty() {
+                if let Ok(mut sink) = self.audio_sink.lock() {
+                    for cmd in bgm_cmds {
+                        sink.apply_bgm_command(cmd);
                     }
+                }
+            }
+        }
+        if !should_exit {
+            self.pump_audio_ring();
+            if let Some(gpu) = self.gpu.as_mut() {
+                let atlas = self.host.gpu_atlas_frame();
+                let fb = self.host.rgba_framebuffer();
+                if let Err(err) = gpu.render(fb, atlas) {
+                    self.gpu_error = Some(err);
+                    should_exit = true;
+                } else {
+                    self.rendered_frames += 1;
                 }
             }
         }
@@ -235,11 +269,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         if self.window.is_some() {
             return;
         }
-        let title = self
-            .shared
-            .lock()
-            .map(|g| g.host.window_title().to_string())
-            .unwrap_or_else(|_| "LF2 · Pure Rust 64-Bit".to_string());
+        let title = self.host.window_title().to_string();
 
         let scale = self.cfg.scale.clamp(1, 4);
         let mut attrs = Window::default_attributes()
@@ -322,9 +352,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                     } else {
                         self.held_vks.remove(&raw);
                     }
-                    if let Ok(mut guard) = self.shared.lock() {
-                        guard.host.on_key(raw, down);
-                    }
+                    self.host.on_key(raw, down);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -332,9 +360,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 if let Some(gpu) = self.gpu.as_ref() {
                     let (w, h) = gpu.surface_size();
                     let (lx, ly) = map_cursor_to_logical(position.x, position.y, w, h);
-                    if let Ok(mut guard) = self.shared.lock() {
-                        guard.host.on_mouse(lx, ly, self.mouse_buttons);
-                    }
+                    self.host.on_mouse(lx, ly, self.mouse_buttons);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -358,9 +384,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                             w,
                             h,
                         );
-                        if let Ok(mut guard) = self.shared.lock() {
-                            guard.host.on_mouse(lx, ly, self.mouse_buttons);
-                        }
+                        self.host.on_mouse(lx, ly, self.mouse_buttons);
                     }
                 }
             }

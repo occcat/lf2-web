@@ -63,7 +63,7 @@ pub enum BgmCommand {
 }
 
 /// Core trait implemented by `lf2-app` (and [`DemoHost`]) to drive the 64-bit desktop host.
-pub trait DesktopEngineHost: Send + 'static {
+pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
 

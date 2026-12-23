@@ -6,10 +6,14 @@ use crate::dat_loader::{
     parse_dat_content_with_sounds, repair_missing_skill_links, FileDef, SoundPathCache,
 };
 use crate::data_txt::DataTxt;
+use crate::lua_bridge::{
+    entity_script_to_file_def, stage_ir_to_lua_source, stage_script_to_stage_ir,
+};
 use crate::ruleset::{EditionRuleset, FileTraits};
 use crate::stage_dat::{parse_stage_dat_bytes, StageCatalog};
 use crate::DataError;
 use lf2_core::{Edition, FileIdx, MemoryVfs, MAX_FILES, RANDOM_ROSTER_ID, TYPE_CHARACTER};
+use lf2_lua::{EntityKind, EntityScriptDef, LuaSandbox, SandboxError, StageScriptDef};
 use std::collections::HashMap;
 
 /// Character roster entry for selection screens (`app/menu.h`).
@@ -37,6 +41,14 @@ pub struct AssetDb {
     pub sound_paths: Vec<String>,
     pub roster: Vec<RosterEntry>,
     pub data_crc: i32,
+    /// Dynamic Lua entity string ID indexed by allocated numeric `FileDef::id`.
+    pub lua_entity_ids: HashMap<u32, String>,
+    /// Reverse lookup from Lua string ID (e.g. `"shadow_blade"`) to allocated numeric ID.
+    pub lua_name_to_id: HashMap<String, u32>,
+    /// Dynamic Lua stage string ID indexed by stage numeric ID.
+    pub lua_stage_ids: HashMap<u32, String>,
+    /// Next auto-allocated numeric ID for pure-Lua entities without an explicit numeric ID.
+    pub next_dynamic_id: u32,
 }
 
 impl AssetDb {
@@ -129,7 +141,227 @@ impl AssetDb {
             sound_paths: sound_cache.paths().to_vec(),
             roster,
             data_crc: total_crc,
+            lua_entity_ids: HashMap::new(),
+            lua_name_to_id: HashMap::new(),
+            lua_stage_ids: HashMap::new(),
+            next_dynamic_id: 10_000,
         })
+    }
+
+    /// Creates an empty [`AssetDb`] suitable for pure-Lua mods running with zero `.dat` files.
+    pub fn empty(edition: Edition) -> Self {
+        let ruleset = EditionRuleset::for_edition(edition);
+        let roster = vec![RosterEntry {
+            id: RANDOM_ROSTER_ID,
+            name: "Random".into(),
+            dat_file: "lua:random".into(),
+            head_f: "RFACE".into(),
+            head_s: "sprite/sys/davis_s.bmp".into(),
+        }];
+        Self {
+            edition,
+            ruleset,
+            manifest: DataTxt::default(),
+            files: Vec::new(),
+            traits: Vec::new(),
+            file_id_map: HashMap::new(),
+            backgrounds: Vec::new(),
+            default_arena: default_arena_99(),
+            stages: StageCatalog::default(),
+            sound_paths: Vec::new(),
+            roster,
+            data_crc: 0,
+            lua_entity_ids: HashMap::new(),
+            lua_name_to_id: HashMap::new(),
+            lua_stage_ids: HashMap::new(),
+            next_dynamic_id: 10_000,
+        }
+    }
+
+    /// Interns a sound path into `self.sound_paths`, returning its slot index (`0..511`).
+    pub fn intern_sound_path(&mut self, raw_path: &str) -> i32 {
+        let norm = lf2_core::to_lower_posix_path(raw_path);
+        if let Some(pos) = self.sound_paths.iter().position(|p| p == &norm) {
+            return pos as i32;
+        }
+        if self.sound_paths.len() >= lf2_core::MAX_SOUND_SLOTS {
+            return -1;
+        }
+        let idx = self.sound_paths.len() as i32;
+        self.sound_paths.push(norm);
+        idx
+    }
+
+    /// Resolves a Lua entity string ID or decimal numeric string to its numeric `FileDef::id`.
+    #[inline]
+    pub fn resolve_entity_numeric_id(&self, id_str: &str) -> Option<u32> {
+        if let Some(&nid) = self.lua_name_to_id.get(id_str) {
+            return Some(nid);
+        }
+        id_str.parse::<u32>().ok().filter(|id| self.file_id_map.contains_key(id))
+    }
+
+    /// Returns the registered Lua entity string ID for `file_idx`, if any.
+    #[inline]
+    pub fn lua_entity_id_for_file(&self, file_idx: FileIdx) -> Option<&str> {
+        let f = self.file(file_idx)?;
+        self.lua_entity_ids.get(&f.id).map(String::as_str)
+    }
+
+    /// Returns the registered Lua stage string ID for `stage_id`, if any.
+    #[inline]
+    pub fn lua_stage_id_for_stage(&self, stage_id: u32) -> Option<&str> {
+        self.lua_stage_ids.get(&stage_id).map(String::as_str)
+    }
+
+    /// Registers or hot-updates a pure-Lua entity directly into `self.files` (preserving
+    /// `FileIdx` stability in-place so live fighters retain HP, MP, kinematics, and `EntityVars`!).
+    pub fn register_lua_entity(&mut self, def: &EntityScriptDef) -> Option<(u32, FileIdx)> {
+        let numeric_id = if let Some(&existing) = self.lua_name_to_id.get(&def.id) {
+            existing
+        } else if let Some(explicit) = def.numeric_id {
+            explicit
+        } else {
+            while self.file_id_map.contains_key(&self.next_dynamic_id) {
+                self.next_dynamic_id = self.next_dynamic_id.saturating_add(1);
+            }
+            let id = self.next_dynamic_id;
+            self.next_dynamic_id = self.next_dynamic_id.saturating_add(1);
+            id
+        };
+
+        let mut sound_cache = SoundPathCache::new();
+        for existing in &self.sound_paths {
+            sound_cache.intern(existing);
+        }
+        let lookup = self.lua_name_to_id.clone();
+        let file_id_map = self.file_id_map.clone();
+        let file_def = entity_script_to_file_def(def, numeric_id, &mut sound_cache, &|oid| {
+            lookup
+                .get(oid)
+                .copied()
+                .or_else(|| oid.parse::<u32>().ok().filter(|n| file_id_map.contains_key(n)))
+        });
+        self.sound_paths = sound_cache.paths().to_vec();
+
+        let file_traits = self.ruleset.derive_traits(&file_def);
+        let idx = if let Some(&existing_idx) = self.file_id_map.get(&numeric_id) {
+            let slot = existing_idx.as_usize();
+            self.files[slot] = file_def;
+            self.traits[slot] = file_traits;
+            existing_idx
+        } else {
+            if self.files.len() >= MAX_FILES {
+                return None;
+            }
+            let new_idx = FileIdx(self.files.len() as u16);
+            self.file_id_map.insert(numeric_id, new_idx);
+            self.files.push(file_def);
+            self.traits.push(file_traits);
+            new_idx
+        };
+
+        self.lua_entity_ids.insert(numeric_id, def.id.clone());
+        self.lua_name_to_id.insert(def.id.clone(), numeric_id);
+
+        if def.kind == EntityKind::Character {
+            let f = &self.files[idx.as_usize()];
+            let entry = RosterEntry {
+                id: numeric_id,
+                name: f.name.clone(),
+                dat_file: f.source_path.clone(),
+                head_f: f.head.clone(),
+                head_s: f.small.clone(),
+            };
+            if let Some(existing) = self.roster.iter_mut().find(|r| r.id == numeric_id) {
+                *existing = entry;
+            } else {
+                self.roster.push(entry);
+            }
+        }
+        Some((numeric_id, idx))
+    }
+
+    /// Registers or updates a Lua [`StageScriptDef`] into `self.stages`.
+    pub fn register_lua_stage(&mut self, def: &StageScriptDef) -> u32 {
+        let numeric_id = def.numeric_id.unwrap_or_else(|| {
+            if let Some((&existing, _)) = self.lua_stage_ids.iter().find(|(_, s)| *s == &def.id) {
+                existing
+            } else {
+                let mut cand = 60u32;
+                while self.stages.stages.contains_key(&cand) {
+                    cand += 1;
+                }
+                cand
+            }
+        });
+        let lookup = self.lua_name_to_id.clone();
+        let file_id_map = self.file_id_map.clone();
+        let ir = stage_script_to_stage_ir(def, numeric_id, &|s| {
+            lookup
+                .get(s)
+                .copied()
+                .or_else(|| s.parse::<u32>().ok().filter(|n| file_id_map.contains_key(n)))
+        });
+        self.stages.stages.insert(numeric_id, ir);
+        self.lua_stage_ids.insert(numeric_id, def.id.clone());
+        numeric_id
+    }
+
+    /// Synchronizes all entities and stages currently registered inside `sandbox` into this `AssetDb`.
+    ///
+    /// Performs a two-pass entity sync so `opoint.oid` cross-references (e.g. character referencing
+    /// a newly registered Lua projectile in the same script) resolve cleanly on first load.
+    pub fn sync_from_lua_sandbox(&mut self, sandbox: &LuaSandbox) -> usize {
+        // Pass 1: register non-characters (projectiles/items) first so character `opoint.oid` resolves!
+        let mut defs: Vec<&EntityScriptDef> = sandbox.registry().entities().collect();
+        defs.sort_by(|a, b| {
+            let rank = |k: EntityKind| match k {
+                EntityKind::Projectile => 0,
+                EntityKind::Item => 1,
+                EntityKind::Character => 2,
+            };
+            rank(a.kind).cmp(&rank(b.kind)).then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut synced = 0usize;
+        for def in &defs {
+            if self.register_lua_entity(def).is_some() {
+                synced += 1;
+            }
+        }
+        // Pass 2: re-resolve any forward opoint cross-references among entities.
+        for def in &defs {
+            if def.frames.values().any(|f| f.opoint.is_some()) {
+                let _ = self.register_lua_entity(def);
+            }
+        }
+
+        let mut stages: Vec<&StageScriptDef> = sandbox.registry().stages().collect();
+        stages.sort_by(|a, b| a.id.cmp(&b.id));
+        for st in stages {
+            if !st.from_legacy_ir {
+                self.register_lua_stage(st);
+                synced += 1;
+            }
+        }
+        synced
+    }
+
+    /// Compiles every legacy `stage.dat` stage in `self.stages` into `sandbox` via
+    /// `lf2.stage.from_legacy_ir(...)`, returning the compiled stage count.
+    pub fn compile_all_stages_to_lua(
+        &self,
+        sandbox: &mut LuaSandbox,
+    ) -> Result<usize, SandboxError> {
+        let mut count = 0usize;
+        for (&sid, stage) in &self.stages.stages {
+            let lua_src = stage_ir_to_lua_source(stage);
+            sandbox.load_script(&format!("legacy_stage_{sid}.lua"), &lua_src)?;
+            sandbox.gc_collect();
+            count += 1;
+        }
+        Ok(count)
     }
 
     #[inline]

@@ -18,11 +18,11 @@ pub use lf2_core::Edition;
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
 use std::alloc::{alloc, dealloc, Layout};
+use std::cell::RefCell;
 use std::ffi::c_char;
 #[cfg(feature = "qa")]
 use std::ffi::CStr;
 use std::ptr;
-use std::sync::{Mutex, OnceLock};
 
 // =============================================================================
 // Wasm `env` JS Imports (provided by web/lf2_loader.js & target/qa/qa.cjs)
@@ -66,14 +66,17 @@ fn dispatch_host_events(host: &mut QaHost) {
     let _ = events;
 }
 
-static QA_HOST: OnceLock<Mutex<QaHost>> = OnceLock::new();
+thread_local! {
+    static QA_HOST: RefCell<QaHost> = RefCell::new(QaHost::new());
+}
 
 fn with_host<R>(f: impl FnOnce(&mut QaHost) -> R) -> R {
-    let lock = QA_HOST.get_or_init(|| Mutex::new(QaHost::new()));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let ret = f(&mut guard);
-    dispatch_host_events(&mut guard);
-    ret
+    QA_HOST.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ret = f(&mut guard);
+        dispatch_host_events(&mut guard);
+        ret
+    })
 }
 
 unsafe fn bytes_from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
@@ -414,6 +417,53 @@ pub extern "C" fn lf2_web_online_hash() -> u32 {
 #[no_mangle]
 pub extern "C" fn lf2_web_online_end() {
     with_host(|host| host.app.online_end());
+}
+
+// =============================================================================
+// Stage-2 Lua Mod & Live Hot-Reload Exports (`Module.evalLuaMod` / `hotReloadVfs`)
+// =============================================================================
+
+/// Evaluates and hot-reloads a Lua mod script into the live sandbox & `AssetDb`.
+///
+/// Returns the number of registered/reloaded entity or stage IDs (`>= 0`), or
+/// negative on error (`-22` invalid UTF-8/args, `-1` sandbox/syntax/runtime error).
+///
+/// # Safety
+/// `name_ptr` (`name_len`) and `src_ptr` (`src_len`) must point to valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_eval_lua_mod(
+    name_ptr: *const u8,
+    name_len: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+) -> i32 {
+    let Some(name) = (unsafe { str_from_raw(name_ptr, name_len) }) else {
+        return -22;
+    };
+    let Some(src) = (unsafe { str_from_raw(src_ptr, src_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.eval_lua_mod(name, src) {
+        Ok(ids) => ids.len() as i32,
+        Err(_) => -1,
+    })
+}
+
+/// Hot-reloads a file already written to the in-memory VFS (`.lua`, `.bmp`, `.wav`, `.dat`).
+///
+/// Returns reloaded item count (`>= 0`), or negative on error.
+///
+/// # Safety
+/// `path_ptr` must point to `path_len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_hot_reload_vfs(path_ptr: *const u8, path_len: usize) -> i32 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.hot_reload_vfs(path) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    })
 }
 
 // =============================================================================

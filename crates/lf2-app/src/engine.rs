@@ -29,9 +29,10 @@ use lf2_core::{
 const TICK_STEP_FAST_MS: f64 = 3.0;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
-    AudioEvent, FrameInput, InputState, NoopObserver, PlayerSlotConfig, SimObserver,
-    SurvivalDifficulty, WorldEvent, WorldState,
+    step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
+    PlayerSlotConfig, SimObserver, SurvivalDifficulty, WorldEvent, WorldLuaBridge, WorldState,
 };
+use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 
 /// Host-side callback event emitted by [`Lf2App`] for the Web JS bridge or 64-bit Desktop host.
@@ -63,6 +64,9 @@ pub struct Lf2App {
 
     pub router: MenuRouter,
     pub world: WorldState,
+    pub lua: LuaSandbox,
+    pub lua_hot_reload: HotReloadManager,
+    pub last_lua_error: Option<String>,
     pub renderer: Lf2Renderer,
     pub sw: Software794x550Renderer,
     pub audio: AudioMixer,
@@ -110,6 +114,9 @@ impl Lf2App {
             fallback_roster: default_fallback_roster(),
             router,
             world: WorldState::new(edition),
+            lua: LuaSandbox::new(SandboxConfig::default()),
+            lua_hot_reload: HotReloadManager::new(),
+            last_lua_error: None,
             renderer,
             sw: Software794x550Renderer::new(),
             audio,
@@ -276,6 +283,9 @@ impl Lf2App {
         let loaded_count = db.files.len() as i32;
         self.db = Some(db);
         self.manifest_loaded = true;
+        self.lua = LuaSandbox::new(SandboxConfig::default());
+        self.last_lua_error = None;
+        let mod_count = self.load_vfs_lua_mods() as i32;
 
         // Step 6 & 7: Enter Title scene, start menu BGM if interactive, and render initial frame
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
@@ -286,13 +296,174 @@ impl Lf2App {
         } else {
             self.flush_bgm_commands();
         }
-        loaded_count
+        loaded_count + mod_count
+    }
+
+    /// Ensures `self.db` exists (creating an empty [`AssetDb`] for pure-Lua `.dat`-free mods).
+    pub fn ensure_db(&mut self) -> &mut AssetDb {
+        if self.db.is_none() {
+            let db = AssetDb::empty(self.edition);
+            self.world.set_background(&db.default_arena, 0);
+            self.db = Some(db);
+            self.manifest_loaded = true;
+        }
+        self.db.as_mut().expect("db initialized")
+    }
+
+    /// Synchronizes all Lua entities/stages currently inside `self.lua` into `self.db` and `self.audio`.
+    pub fn sync_lua_registry_to_db(&mut self) -> usize {
+        if self.lua.registry().entity_count() == 0 && self.lua.registry().stage_count() == 0 {
+            return 0;
+        }
+        if self.db.is_none() {
+            let db = AssetDb::empty(self.edition);
+            self.world.set_background(&db.default_arena, 0);
+            self.db = Some(db);
+            self.manifest_loaded = true;
+        }
+        let synced = {
+            let db = self.db.as_mut().expect("db initialized");
+            db.sync_from_lua_sandbox(&self.lua)
+        };
+        if let Some(db) = self.db.as_ref() {
+            self.audio.set_sound_paths(db.sound_paths.clone());
+        }
+        synced
+    }
+
+    /// Scans `mods/**/*.lua` and `data/mods/**/*.lua` in `self.vfs`, executing each in the sandbox
+    /// and registering pure-Lua characters/items/projectiles/stages directly into `AssetDb`.
+    pub fn load_vfs_lua_mods(&mut self) -> usize {
+        let mut lua_paths: Vec<String> = self
+            .vfs
+            .iter()
+            .filter_map(|(path, _)| {
+                let lower = path.to_ascii_lowercase();
+                if lower.ends_with(".lua")
+                    && (lower.starts_with("mods/") || lower.starts_with("data/mods/"))
+                {
+                    Some(path.to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        lua_paths.sort();
+
+        let mut loaded = 0usize;
+        for path in lua_paths {
+            let Some(raw) = self.vfs.read_file(&path) else {
+                continue;
+            };
+            let Ok(src) = std::str::from_utf8(raw) else {
+                continue;
+            };
+            match self.lua.load_script(&path, src) {
+                Ok(ids) => loaded += ids.len(),
+                Err(err) => {
+                    self.last_lua_error = Some(format!("{path}: {err}"));
+                }
+            }
+        }
+        if loaded > 0 {
+            self.sync_lua_registry_to_db();
+        }
+        loaded
+    }
+
+    /// Compiles every legacy `stage.dat` stage currently in `self.db` into `self.lua`
+    /// via `lf2.stage.from_legacy_ir(...)`.
+    pub fn compile_legacy_stages_to_lua(&mut self) -> Result<usize, SandboxError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(0);
+        };
+        db.compile_all_stages_to_lua(&mut self.lua)
+    }
+
+    /// Enqueues a Lua script update to be swapped atomically at the next tick boundary.
+    pub fn queue_lua_hot_reload(&self, module_name: &str, source: &str) {
+        self.lua_hot_reload.queue_reload(module_name, source);
+    }
+
+    /// Drains pending Lua hot reloads at a tick boundary, updating `AssetDb` in-place while
+    /// preserving live fighter kinematics, HP/MP, `EntityVars`, and `StageVars`.
+    pub fn apply_pending_lua_hot_reloads(&mut self) -> HotReloadReport {
+        if self.lua_hot_reload.pending_len() == 0 {
+            return HotReloadReport::default();
+        }
+        let active_slots: Vec<u16> = (0..MAX_OBJECTS)
+            .filter(|&i| self.world.pool.exists[i])
+            .map(|i| i as u16)
+            .collect();
+        let _ = self.ensure_db();
+        let report = {
+            let db = self.db.as_ref().expect("db initialized");
+            let mut bridge = WorldLuaBridge::new(&mut self.world, db);
+            self.lua_hot_reload
+                .apply_at_tick_boundary(&mut self.lua, &mut bridge, &active_slots)
+        };
+        if let Some((name, err)) = report.failed.first() {
+            self.last_lua_error = Some(format!("{name}: {err}"));
+        } else if report.any_applied() {
+            self.last_lua_error = None;
+        }
+        if report.any_applied() {
+            self.sync_lua_registry_to_db();
+        }
+        report
+    }
+
+    /// Evaluates and immediately hot-reloads a Lua mod script into the live engine.
+    pub fn eval_lua_mod(&mut self, name: &str, source: &str) -> Result<Vec<String>, SandboxError> {
+        if self.online.active {
+            return Err(SandboxError::Runtime(
+                "hot-reload disabled while online room match is active".into(),
+            ));
+        }
+        self.lua_hot_reload.queue_reload(name, source);
+        let report = self.apply_pending_lua_hot_reloads();
+        if let Some((_, err)) = report.failed.into_iter().next() {
+            return Err(err);
+        }
+        Ok(report.reloaded_ids)
+    }
+
+    /// Hot-reloads a file already updated inside `self.vfs` (`.lua`, `.bmp`, `.dat`, `.txt`, `.wav`).
+    pub fn hot_reload_vfs(&mut self, path: &str) -> Result<usize, String> {
+        let lower = lf2_core::to_lower_posix_path(path);
+        if lower.ends_with(".lua") {
+            let raw = self
+                .vfs
+                .read_file(path)
+                .ok_or_else(|| format!("VFS file not found: {path}"))?
+                .to_vec();
+            let src = String::from_utf8(raw).map_err(|e| format!("invalid UTF-8 in {path}: {e}"))?;
+            let ids = self.eval_lua_mod(path, &src).map_err(|e| e.to_string())?;
+            return Ok(ids.len());
+        }
+        if lower.ends_with(".bmp") {
+            let _ = self.renderer.release_texture(&self.vfs, path);
+            return Ok(1);
+        }
+        if lower.ends_with(".wav") {
+            if let Some(db) = self.db.as_ref() {
+                if let Some(pos) = db.sound_paths.iter().position(|p| p == &lower) {
+                    let _ = self.audio.load_sound_from_vfs(&self.vfs, pos as u32, path);
+                }
+            }
+            return Ok(1);
+        }
+        if (lower.ends_with(".dat") || lower.ends_with(".txt")) && !self.online.active {
+            return Ok(usize::from(self.reload_edition_assets()));
+        }
+        Ok(0)
     }
 
     /// Standard `main()` entry point invoked by `web/lf2_loader.js` and `lf2-desktop`.
     pub fn startup(&mut self) -> i32 {
         let _ = self.reload_edition_assets();
         if !self.manifest_loaded {
+            let _ = self.load_vfs_lua_mods();
             self.router.change_scene(SceneId::Title, Some(&self.vfs));
             self.render();
         }
@@ -1225,7 +1396,12 @@ impl Lf2App {
     ) -> Option<ReplayFrame10> {
         let rec = {
             let db = self.db.as_ref()?;
-            self.world.step_battle_frame(db, frame_in, observer)
+            let lua_before = LuaTickSnapshot::capture(&self.world, db, &self.lua);
+            let rec = self.world.step_battle_frame(db, frame_in, observer);
+            if !self.world.battle_paused {
+                step_lua_hooks_after_tick(&mut self.world, db, &mut self.lua, &lua_before);
+            }
+            rec
         };
 
         self.audio.set_camera_x(self.world.camera_x);
@@ -1249,6 +1425,7 @@ impl Lf2App {
 
         let events = std::mem::take(&mut self.world.world_events);
         let mut should_return = false;
+        let mut extra_sfx = false;
         for ev in events {
             match ev {
                 WorldEvent::BgmPlay(path) => {
@@ -1270,6 +1447,19 @@ impl Lf2App {
                         self.play_ui_sound(id);
                     }
                 }
+                WorldEvent::SfxPath { world_x, path } => {
+                    if !suppress_audio {
+                        if let Some(db) = self.db.as_mut() {
+                            let sid = db.intern_sound_path(&path);
+                            if sid >= 0 {
+                                self.audio.register_sound_path(sid as u32, &path);
+                                self.audio
+                                    .queue_item_sound_at(world_x, self.world.camera_x, sid);
+                                extra_sfx = true;
+                            }
+                        }
+                    }
+                }
                 WorldEvent::BackgroundChanged { bg_index } => {
                     if let Some(db) = self.db.as_ref() {
                         if let Some(bg) = db.backgrounds.get(bg_index) {
@@ -1284,6 +1474,9 @@ impl Lf2App {
                 }
                 WorldEvent::TournamentMatchFinished { .. } => {}
             }
+        }
+        if extra_sfx && !suppress_audio {
+            self.audio.flush_queued_sounds(Some(&self.vfs));
         }
         self.flush_bgm_commands();
         if should_return {
@@ -1301,6 +1494,9 @@ impl Lf2App {
     ) -> Option<ReplayFrame10> {
         if self.online.active {
             return None;
+        }
+        if self.lua_hot_reload.pending_len() > 0 {
+            let _ = self.apply_pending_lua_hot_reloads();
         }
         self.frame_counter = self.frame_counter.wrapping_add(1);
         self.router.input.tick_volume_osd();

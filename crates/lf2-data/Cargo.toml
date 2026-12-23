@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 lf2-core.workspace = true
+lf2-lua.workspace = true
 flate2.workspace = true
 ruzstd.workspace = true
 

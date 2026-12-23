@@ -140,11 +140,20 @@ impl DesktopEngineHost for AppDesktopHost {
                 continue;
             }
             if let Ok(bytes) = fs::read(path) {
-                self.app.vfs.write_file(&rel_str, bytes);
-                if lower.ends_with(".bmp") {
-                    let _ = self.app.renderer.release_texture(&self.app.vfs, &rel_str);
-                } else if lower.ends_with(".dat") || lower.ends_with(".txt") {
-                    need_data_reload = true;
+                if lower.ends_with(".lua") {
+                    if let Ok(src) = String::from_utf8(bytes.clone()) {
+                        self.app.vfs.write_file(&rel_str, bytes);
+                        if !self.app.is_online() {
+                            self.app.queue_lua_hot_reload(&rel_str, &src);
+                        }
+                    }
+                } else {
+                    self.app.vfs.write_file(&rel_str, bytes);
+                    if lower.ends_with(".bmp") {
+                        let _ = self.app.renderer.release_texture(&self.app.vfs, &rel_str);
+                    } else if lower.ends_with(".dat") || lower.ends_with(".txt") {
+                        need_data_reload = true;
+                    }
                 }
             }
         }
@@ -164,6 +173,7 @@ fn is_engine_asset_ext(lower_path: &str) -> bool {
         || lower_path.ends_with(".txt")
         || lower_path.ends_with(".bmp")
         || lower_path.ends_with(".wav")
+        || lower_path.ends_with(".lua")
 }
 
 /// Mounts assets from either `dist/manifests/<edition>.json` -> `dist/cas/*` or a raw LF2

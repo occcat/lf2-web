@@ -70,6 +70,15 @@ pub struct FrameInput {
     pub curtain_action_pressed: bool,
 }
 
+/// Active dialogue overlay triggered by a Lua stage script (`ctx.ui.dialogue` / `lf2.stage.sequence`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LuaDialogueBanner {
+    pub speaker: String,
+    pub portrait: String,
+    pub text: String,
+    pub ticks_remaining: u32,
+}
+
 /// Non-audio lifecycle/shell events emitted deterministically by `WorldState::step_battle_frame`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorldEvent {
@@ -77,6 +86,11 @@ pub enum WorldEvent {
     BgmStageDefault(u32),
     BgmPause(bool),
     UiSound(UiSoundId),
+    /// Dynamic path-based SFX requested by a Lua hook (`ctx.play_sfx(self, path)`).
+    SfxPath {
+        world_x: i32,
+        path: String,
+    },
     BackgroundChanged { bg_index: usize },
     ReturnToMenu,
     TournamentMatchFinished {
@@ -146,6 +160,12 @@ pub struct WorldState {
     pub curtain_active: bool,
     pub stage_runtime: StageRuntime,
     pub survival_runtime: SurvivalRuntime,
+
+    // Lua cutscene / camera / dialogue extensions (no-op when None/0)
+    pub lua_camera_lock: Option<(i32, i32)>,
+    pub lua_shake_amp: i32,
+    pub lua_shake_timer: u32,
+    pub active_dialogue: Option<LuaDialogueBanner>,
 
     // Battle & Tournament runtimes
     pub battle_runtime: BattleSkirmishRuntime,
@@ -219,6 +239,10 @@ impl WorldState {
             curtain_active: false,
             stage_runtime: StageRuntime::new(),
             survival_runtime: SurvivalRuntime::new(SurvivalDifficulty::Normal),
+            lua_camera_lock: None,
+            lua_shake_amp: 0,
+            lua_shake_timer: 0,
+            active_dialogue: None,
             battle_runtime: BattleSkirmishRuntime::new(),
             battle_hud_ctx: BattleHudContext::default(),
             last_battle_hud: BattleHudResult::default(),
@@ -268,6 +292,12 @@ impl WorldState {
         self.stage_clear_timer = 0;
         self.is_survival_stage = false;
         self.curtain_active = false;
+        self.lua_camera_lock = None;
+        self.lua_shake_amp = 0;
+        self.lua_shake_timer = 0;
+        self.active_dialogue = None;
+        self.stage_runtime.vars.clear();
+        self.stage_runtime.input_locked = false;
         self.battle_troop_death_counted = [false; MAX_OBJECTS];
         self.audio_events.clear();
         self.world_events.clear();
@@ -422,6 +452,7 @@ impl WorldState {
         for &h in &self.stage_runtime.hero_bag {
             push_u32(&mut buf, h);
         }
+        push_u64(&mut buf, self.stage_runtime.vars.state_hash64());
 
         for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
@@ -454,6 +485,7 @@ impl WorldState {
             push_i32(&mut buf, o.fusion_state);
             push_i32(&mut buf, o.firen_counter as i32);
             push_i32(&mut buf, o.transformed_to_id);
+            push_u64(&mut buf, o.vars.state_hash64());
         }
         fnv1a64(&buf)
     }
@@ -610,7 +642,11 @@ impl WorldState {
                     let obj = &mut self.pool.slots[i];
                     obj.latch_holding_from_click();
                     if clear_mode == 0 {
-                        let inp = input.slot_inputs[owner_u as usize].unwrap_or_default();
+                        let inp = if self.stage_runtime.input_locked {
+                            InputState::default()
+                        } else {
+                            input.slot_inputs[owner_u as usize].unwrap_or_default()
+                        };
                         obj.click_up = inp.up;
                         obj.click_down = inp.down;
                         obj.click_left = inp.left;
@@ -783,6 +819,21 @@ impl WorldState {
         }
 
         self.tick_count += 1;
+
+        if self.lua_shake_timer > 0 {
+            self.lua_shake_timer -= 1;
+            if self.lua_shake_timer == 0 {
+                self.lua_shake_amp = 0;
+            }
+        }
+        if let Some(ref mut dlg) = self.active_dialogue {
+            if dlg.ticks_remaining > 0 {
+                dlg.ticks_remaining -= 1;
+            }
+            if dlg.ticks_remaining == 0 {
+                self.active_dialogue = None;
+            }
+        }
 
         // 5. Modulo counters & mode round-end / stage progression state machine (0x0041BC90)
         self.shake = 1 - self.shake;
@@ -2757,6 +2808,11 @@ impl WorldState {
         if self.stage_camera_bound != 0 && target > self.stage_camera_bound {
             target = self.stage_camera_bound;
         }
+        if let Some((min_x, max_x)) = self.lua_camera_lock {
+            let lo = min_x.clamp(0, max_cam);
+            let hi = max_x.clamp(lo, max_cam);
+            target = target.clamp(lo, hi);
+        }
 
         self.camera_vx = ((target - self.camera_x) / 14 + self.camera_vx * 6) / 7;
         if self.camera_vx == 0 {
@@ -2772,6 +2828,11 @@ impl WorldState {
             self.camera_x = self.replay_cam_x;
         }
         self.camera_x = self.camera_x.clamp(0, max_cam);
+        if let Some((min_x, max_x)) = self.lua_camera_lock {
+            let lo = min_x.clamp(0, max_cam);
+            let hi = max_x.clamp(lo, max_cam);
+            self.camera_x = self.camera_x.clamp(lo, hi);
+        }
         if self.replay_panning {
             self.replay_cam_x = self.camera_x;
         }

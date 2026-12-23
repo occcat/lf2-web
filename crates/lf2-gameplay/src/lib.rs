@@ -14,6 +14,7 @@ pub mod broadphase;
 pub mod entity;
 pub mod events;
 pub mod grapple;
+pub mod lua_host;
 pub mod object;
 pub mod stage;
 pub mod survival;
@@ -52,6 +53,7 @@ pub use grapple::{
     release_grapple, world_process_cpoint_chain, world_process_cpoint_chain_observed,
     world_process_cpoint_sync, world_process_firzen_fusion,
 };
+pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
 pub use object::{Object, ObjectPool};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
@@ -67,8 +69,8 @@ pub use weapon::{
     world_validate_weapon_holders, wpoint_sync_single,
 };
 pub use world::{
-    FrameInput, PlayerSlotConfig, WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER,
-    FKEY_SECRET_LF2NET,
+    FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent, WorldState,
+    FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET,
 };
 
 #[cfg(test)]

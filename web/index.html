@@ -218,7 +218,7 @@
   #comboHintText { line-height: 2; color: var(--sub); margin-bottom: 18px; }
   .sheet { overflow: auto; }
   #movesheetImg { display: block; cursor: zoom-in; width: 100%; }
-  #movesheetImg.zoomed { cursor: zoom-out; width: 220%; }
+  #movesheetImg.zoomed { cursor: zoom-out; width: auto; max-width: none; }
 
 .empty, .player { padding: 14px 18px; color: var(--muted); font-size: 12px; }
   details { border-bottom: 1px solid var(--border); }
@@ -242,7 +242,12 @@
   .move + .move { border-top: 1px solid #ffffff0d; }
   .move-name { display: flex; gap: 6px; align-items: baseline; font-weight: 500; font-size: 12.5px; overflow-wrap: anywhere; }
   .move-name small { margin-left: auto; flex: none; font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
-  .move-name .i-star { width: 11px; height: 11px; fill: currentColor; color: var(--accent); }
+  .move-section { display: flex; align-items: center; gap: 7px; padding: 13px 18px 1px; font-size: 11px; color: var(--muted); }
+  .move-section::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  .move-when { font-size: 11px; color: var(--accent); margin-bottom: 3px; }
+  .move-input { font-size: 11px; color: var(--sub); margin-top: 3px; line-height: 1.6; overflow-wrap: anywhere; }
+  .key-step { display: inline-flex; align-items: center; gap: 4px; }
+  .guide-note { font-size: 11px; color: var(--muted); line-height: 1.65; margin: 6px 18px 14px; }
   .command { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; color: var(--muted); font-size: 11px; }
   .command kbd { line-height: 17px; min-width: 19px; font-size: 11px; }
   #comboHintText .move { margin-inline: 0; }
@@ -467,7 +472,7 @@
       <button class="icon-btn" id="closeDrawer" aria-label="关闭招式表"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <div id="drawerParsed">
-      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色或编号" aria-label="搜索角色或编号" /><kbd id="searchHint">Ctrl K</kbd></label>
+      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色、招式或编号" aria-label="搜索角色、招式或编号" /><kbd id="searchHint">Ctrl K</kbd></label>
       <div class="scopes">
         <button id="btnScopeAll" class="active">全部角色</button>
         <button id="btnScopeSelected">已选玩家</button>
@@ -480,7 +485,7 @@
       <div id="comboHintText"></div>
       <div id="kateMovesheetBlock">
         <h3>凯特招式表</h3>
-        <p>点击图片放大或还原。</p>
+        <p>点击放大后左右滚动查看原图，再点一次还原。</p>
         <div class="sheet"><img id="movesheetImg" src="movesheet.png" alt="凯特大改版招式表" /></div>
       </div>
     </div>
@@ -490,7 +495,7 @@
   <div class="row"><h2>凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <p>这里沿用 Keaton 制作的凯特 V0.91 标题与漫画界面，搭配 V1.00 的角色和三种模式。过去需要解压隐藏在 .mp3 文件里的内容才能切换模式，现在可直接从顶部选择。</p>
   <h3>原版模式</h3><p>从狮子山森林开始闯关，体验经典阵容。</p>
-  <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色 Katian 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
+  <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色凯特邪鬼 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
   <h3>隐藏模式 II · 2xPlus</h3><p>包含独立漫画标题、闯关小游戏和音乐盒。</p>
 </dialog>
 
@@ -1094,20 +1099,20 @@ function icon(name) {
   const editionActions = {
     kate: [
       ['qaStage1', 'flag', '森林第一关'],
-      ['qaKateVs', 'swords', '凯特 vs Boss'],
+      ['qaKateVs', 'swords', '凯特对战首领'],
       ['qaArticuno', 'snow', '急冻鸟与冰人'],
       ['qaStage57', 'crown', '隐藏关 5-7']
     ],
     ntsd: [
       ['qaNtsdStage1', 'flag', '疾风传第一关'],
-      ['qaNtsdValley', 'swords', '鸣人 vs 佐助'],
-      ['qaNtsdAkatsuki', 'swords', '鼬 vs 佩恩'],
-      ['qaNtsdAwaken', 'crown', '四尾鸣人 vs 咒印佐助']
+      ['qaNtsdValley', 'swords', '鸣人对战佐助'],
+      ['qaNtsdAkatsuki', 'swords', '鼬对战佩恩'],
+      ['qaNtsdAwaken', 'crown', '四尾鸣人对战咒印佐助']
     ],
     vanilla: [
       ['qaVanStage1', 'flag', '原版闯关第一关'],
-      ['qaVanFirzen', 'swords', 'Davis vs Firzen'],
-      ['qaVanJulian', 'crown', 'LouisEX vs Julian']
+      ['qaVanFirzen', 'swords', '戴维斯对战冰火人'],
+      ['qaVanJulian', 'crown', '破甲路易斯对战邪鬼']
     ]
   };
 
@@ -1117,15 +1122,19 @@ function icon(name) {
     ntsd: ['NTSD 2.4', '快速开始提供终结之谷、雨隐村与疾风传第一关。多数忍者可以用防御、跳跃和攻击的组合提炼查克拉。'],
     vanilla: ['Little Fighter 2 · v2.0a', '从狮子山森林开始挑战五个大关，或在游戏内进入生存模式。使用「解锁隐藏角色」可以选择额外的兵种与首领。']
   };
-  const combos = {
-    kate: [['凯特 · 无敌落雷链', '防+上+跳 → 连按跳'], ['巫师 · 急冻鸟', '防+前+跳 → 防 → 跳'], ['冰人 · 零度冰柱', '防+跳+攻 → 跳 → 防']],
-    ntsd: [['提炼查克拉', '防+跳+攻'], ['鸣人 · 螺旋丸', '防+前+跳'], ['鸣人 · 螺旋手里剑', '防+上+跳'], ['佐助 · 千鸟', '防+上+跳'], ['鼬 · 天照', '防+下+跳'], ['佩恩 · 神罗天征', '防+下+攻']],
-    vanilla: [['Davis · 昇龙霸', '防+上+攻'], ['Davis · 百烈拳', '防+下+攻'], ['Freeze · 冷冻波', '防+前+攻'], ['Freeze · 冰霜龙卷', '防+上+跳'], ['Louis · 残血爆甲', '防+跳+攻']]
+  // Choose examples by destination so the guide and the search results stay in sync.
+  const examples = {
+    kate: [[7, 269], [34, 305], [8, 307], [8, 330]],
+    ntsd: [[2, 240], [2, 325], [2, 300], [11, 300], [9, 293], [50, 320]],
+    vanilla: [[11, 300], [11, 270], [8, 235], [8, 260], [6, 300]]
   };
 
   function renderCombos(family) {
-    document.getElementById('comboHintText').innerHTML = combos[family]
-      .map(([skill, input]) => moveRow({skill, input})).join('');
+    document.getElementById('comboHintText').innerHTML = examples[family].map(([id, frame]) => {
+      const c = activeManifest?.characters.find(c => c.id === id);
+      const move = c?.moves.find(m => m.frame === frame);
+      return move ? moveRow({...move, skill: `${c.nameZh || c.name} · ${move.skill}`}) : '';
+    }).join('');
   }
 
   function renderEditionChrome(editionKey) {
@@ -1143,7 +1152,6 @@ function icon(name) {
     document.getElementById('kateMovesheetBlock').hidden = family !== 'kate';
     document.getElementById('editionGuideContainer').innerHTML =
       `<h3>${guides[family][0]}</h3><p>${guides[family][1]}</p>`;
-    renderCombos(family);
     document.getElementById('quickActionGroup').innerHTML = editionActions[family]
       .map(([id, glyph, label]) => `<button id="${id}">${icon(glyph)}${label}</button>`).join('');
     if (family === 'kate') {
@@ -1284,6 +1292,7 @@ function icon(name) {
       const manRes = await fetchWithRetry('manifests/' + editionKey + '.json?v=' + BUILD_VER);
       const manifest = await manRes.json();
       activeManifest = manifest;
+      renderCombos(manifest.family);
       currentBgmMap = manifest.bgm || {};
       document.getElementById('charSearch').value = '';
       renderCharacterMoves(manifest.characters || [], '');
@@ -1367,17 +1376,6 @@ function icon(name) {
   let lastHumanSig = '';
   let manualAllForSig = null;
 
-  function formatCharDisplayName(family, cId, rawName) {
-    let dispName = rawName || ('#' + cId);
-    if (family === 'kate' && cId === 99) dispName = 'Pkmnt · 宝可梦神兽 (5-7 急冻鸟/快龙)';
-    if (family === 'ntsd' && cId === 52) dispName = 'Naruto (4-Tails 四尾暴走)';
-    if (family === 'ntsd' && cId === 38) dispName = 'Sasuke (CS2 咒印二状态)';
-    if (family === 'ntsd' && cId === 51) dispName = 'Sasori (True Form 百机操演)';
-    if (family === 'ntsd' && cId === 56) dispName = 'Hidan (Jashin 邪神仪式)';
-    if (family === 'ntsd' && cId === 57) dispName = 'Kakuzu (4-Hearts 地怨虞解放)';
-    return dispName;
-  }
-
   function getPlayerKeySummary(slotIdx) {
     const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
     if (preset === 0) {
@@ -1424,19 +1422,36 @@ function updateDrawerScopeButtons() {
   function commandKeys(input) {
     const [up, left, down, right, attack, jump, guard] = currentKeys();
     const map = { 上: up, 左: left, 下: down, 前: right, 攻: attack, 跳: jump, 防: guard };
-    return escapeText(input.replace(/\s*\(D[^)]*\)$/, ''))
-      .replace(/[上下前左攻跳防]/g, key => `<kbd>${map[key]}</kbd>`);
+    if (!/^[上下前左攻跳防+ /→]+$/.test(input)) return '';
+    return input.split(' → ').map(step => {
+      const keys = step.replace(/[上下前左攻跳防]/g, key => `<kbd>${map[key]}</kbd>`);
+      return `<span class="key-step">${keys}</span>`;
+    }).join(' → ');
   }
 
   function moveRow(move) {
-    const signature = move.skill.startsWith('★');
-    const name = move.skill.replace(/[!~]{2,}/g, ' ').replace(/^★/, '').replaceAll('_', ' ').trim() || move.skill;
-    const title = [move.skill, move.input, move.frame != null ? '帧 ' + move.frame : ''].filter(Boolean).join(' · ');
-    const cost = move.cost ? `<small>${escapeText(move.cost)}</small>` : '';
+    const title = [move.raw, move.frame != null ? '第 ' + move.frame + ' 帧' : '',
+      move.also?.length ? '也可在' + move.also.join('、') + '使用' : ''].filter(Boolean).join(' · ');
+    const cost = move.cost ? `<small title="本段消耗">${escapeText(move.cost)}</small>` : '';
+    const when = move.condition ? `<div class="move-when">${escapeText(move.condition)}</div>` : '';
+    const keys = commandKeys(move.input);
     return `<div class="move" title="${escapeText(title)}">
-      <div class="move-name">${signature ? icon('star') : ''}${escapeText(name)}${cost}</div>
-      <div class="command">${commandKeys(move.input)}</div>
+      ${when}<div class="move-name">${escapeText(move.skill)}${cost}</div>
+      <div class="move-input">${escapeText(move.input)}</div>
+      ${keys ? `<div class="command">${keys}</div>` : ''}
     </div>`;
+  }
+
+  function moveGroups(moves) {
+    if (!moves.length) return '<p class="empty">未找到独立出招指令，可使用普通攻击。</p>';
+    const groups = { 起手招式: [], 派生连招: [], 特定状态: [] };
+    for (const move of moves) {
+      const label = move.condition ? '特定状态' : move.input.includes('→') ? '派生连招' : '起手招式';
+      groups[label].push(move);
+    }
+    return Object.entries(groups).filter(([, items]) => items.length)
+      .map(([label, items]) => `<div class="move-section">${label} · ${items.length}</div>${items.map(moveRow).join('')}`)
+      .join('') + '<p class="guide-note">按角色朝右显示，朝左时反向。箭头表示接招，斜线表示任选其一。消耗只计当前一段。部分名称按动作意译。</p>';
   }
 
   // Resolve optional portraits against this edition's own files, never a remote gallery.
@@ -1445,26 +1460,34 @@ function updateDrawerScopeButtons() {
     const files = activeManifest.files;
     const entry = files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
     if (!entry || !/^cas\/[a-f0-9]+\.bmp$/.test(entry.url)) {
-      return `<span class="avatar">${escapeText(name[0] || '?').toUpperCase()}</span>`;
+      return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }
     return `<img class="avatar" alt="" loading="lazy" src="${entry.url}" />`;
   }
 
   function characterRow(character, open, player) {
-    const family = EDITION_FAMILY[activeEdition];
-    const name = formatCharDisplayName(family, character.id, character.name);
+    const name = character.nameZh || character.name;
     const players = player ? [player] : latestHumanPlayers.filter(p => !p.isRandom && p.charId === character.id);
     const badges = players.map(p => `<b>${escapeText(p.label)}</b>`).join('');
     const lock = character.secret ? `<span class="locked" title="隐藏角色">${icon('lock')}</span>` : '';
     const team = player?.team ? '队伍 ' + player.team : '独立阵营';
     const info = player ? `<p class="player">${team} · ${player.ready ? '已锁定' : '选人中'}<br>${getPlayerKeySummary(player.slot)}</p>` : '';
-    const rows = character.moves?.length ? character.moves.map(moveRow).join('') : '<p class="empty">该角色使用普通连段或召唤支援。</p>';
-    return `<details ${open ? 'open' : ''}>
-      <summary>${portrait(character)}<span class="name">${escapeText(name)}</span>
-        <small>#${character.id}</small>${badges}${lock}${icon('right')}</summary>
-      ${info}${rows}
+    return `<details ${open ? 'open' : ''} data-id="${character.id}">
+      <summary aria-label="${escapeText(name)}" title="${escapeText(character.name)}">${portrait(character)}<span class="name">${escapeText(name)}</span>
+        <small>#${character.id} · ${character.moves.length} 条</small>${badges}${lock}${icon('right')}</summary>
+      ${info}<div class="move-list">${open ? moveGroups(character.moves) : ''}</div>
     </details>`;
   }
+
+  // Only render long move lists for characters the player actually opens.
+  document.getElementById('charList').addEventListener('toggle', event => {
+    const details = event.target;
+    if (!details.open) return;
+    const list = details.querySelector('.move-list');
+    if (!list || list.hasChildNodes()) return;
+    const character = activeManifest.characters.find(c => c.id === Number(details.dataset.id));
+    if (character) list.innerHTML = moveGroups(character.moves);
+  }, true);
 
   function renderSelectedPlayerMoves(chars) {
     if (!latestHumanPlayers.length) {
@@ -1488,30 +1511,25 @@ function updateDrawerScopeButtons() {
       listEl.innerHTML = renderSelectedPlayerMoves(chars);
       return;
     }
+    const aliases = {
+      kate: {7: '皮卡丘', 8: '冰神', 3: '烈火', 38: '朱利安', 60: '神箭', 99: 'pkmnt 宝可梦 快龙 dragonite'},
+      vanilla: {52: '朱利安', 11: '戴维斯 大卫'},
+      ntsd: {1: '小樱', 7: '小李', 8: '千代', 12: '赤丸', 24: '死司凭血', 32: '暗部', 51: '百机蝎 赤秘技', 52: '九尾暴走'}
+    };
     const family = EDITION_FAMILY[activeEdition];
-    const visibleChars = chars.filter(visibleCharacter);
-    const filtered = visibleChars.filter(c => {
-      let alias = '';
-      if (family === 'kate') {
-        const kateCnMap = { 7: '凯特 皮卡丘', 51: '觉醒凯特', 52: '凯特邪鬼 合体', 8: '冰人 冰神', 3: '火人 烈火', 34: '巫师 急冻鸟', 38: '邪鬼 朱利安', 55: '冰火人 合体', 56: '蝙蝠', 54: '陨石狂人', 60: '黑客 神箭', 99: 'pkmnt 宝可梦神兽 急冻鸟 快龙 articuno dragonite' };
-        alias = kateCnMap[c.id] || '';
-      } else if (family === 'ntsd') {
-        const cnMap = {
-          1: '小樱 春野樱', 2: '鸣人 漩涡鸣人', 3: '卡卡西 旗木卡卡西', 4: '佐井 超兽伪画', 5: '志乃 油女志乃',
-          6: '蝎 绯流琥', 7: '洛克李 小李 八门遁甲', 8: '千代 千代婆婆', 9: '宇智波鼬 鼬 天照', 10: '迪达拉 起爆粘土',
-          11: '佐助 宇智波佐助', 12: '犬冢牙 牙 赤丸', 13: '大和 木遁', 14: '勘九郎 傀儡', 15: '手鞠 风遁',
-          16: '我爱罗 砂瀑', 17: '鬼鲛 干柿鬼鲛', 18: '宁次 日向宁次', 19: '天天 忍具', 20: '大蛇丸 万蛇',
-          21: '自来也 仙人', 22: '鹿丸 奈良鹿丸 影子模仿术', 23: '药师兜 兜', 24: '飞段 死司凭血', 25: '角都 地怨虞',
-          30: '音忍 杂兵', 31: '突击音忍', 32: '追杀忍 暗部', 34: '鬼童丸 蜘蛛', 35: '左近 右近 罗生门',
-          36: '多由也 魔笛', 37: '次郎坊 土遁', 38: '咒印佐助 状态二 麒麟', 50: '佩恩 天道 神罗天征',
-          51: '百机蝎 赤秘技', 52: '四尾鸣人 九尾暴走', 56: '飞段 邪神觉醒', 57: '角都 四心脏解放', 58: '迪达拉 黏土飞龙 C2'
-        };
-        alias = cnMap[c.id] || '';
+    const matches = [];
+    for (const c of chars.filter(visibleCharacter)) {
+      const name = [c.nameZh, c.name, aliases[family][c.id]].join(' ').toLowerCase();
+      if (!q || name.includes(q) || String(c.id) === q.replace(/^#/, '')) {
+        matches.push(c);
+        continue;
       }
-      return !q || c.name.toLowerCase().includes(q) || alias.toLowerCase().includes(q) || String(c.id) === q;
-    });
-    listEl.innerHTML = filtered.map((c, index) => characterRow(c, index === 0)).join('')
-      || '<p class="empty">没有匹配的角色，请换个名字或编号。</p>';
+      const moves = c.moves.filter(m => [m.skill, m.raw, m.condition, m.input, ...(m.also || [])]
+        .join(' ').toLowerCase().includes(q));
+      if (moves.length) matches.push({...c, moves});
+    }
+    listEl.innerHTML = matches.map((c, index) => characterRow(c, !!q || index === 0)).join('')
+      || '<p class="empty">没有匹配的角色或招式，请换个关键词。</p>';
   }
 
   // Primary game family switcher
@@ -1775,7 +1793,7 @@ function updateDrawerScopeButtons() {
     }
   }, 300);
 
-  const BUILD_VER = '20261223k';
+  const BUILD_VER = '20261223m';
   window.Module = {
     canvas,
     noInitialRun: true,

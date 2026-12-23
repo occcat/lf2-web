@@ -55,6 +55,7 @@ name = "lf2-audio"
 version = "0.1.0"
 dependencies = [
  "lf2-core",
+ "lf2-data",
 ]
 
 [[package]]

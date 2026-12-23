@@ -1,5 +1,507 @@
 #![forbid(unsafe_code)]
 
-//! LF2 dual-mode renderer crate (stub for M1; implemented in M5).
+//! LF2 100% pure-Rust dual-mode renderer (`#![forbid(unsafe_code)]`):
+//! - Zero-dependency tolerant BMP decoder (1/4/8/16/24/32bpp `BI_RGB`, `BI_RLE8`/`BI_RLE4`,
+//!   `BI_BITFIELDS`, transparent Zstd/zlib unwrap) & 24bpp BMP encoder
+//! - Sprite sheet slicing (`0x0040be70`), `lf2_clip_rect` (`0x0043ef70`), bit-31 single-pass
+//!   `smooth_sprite_edges`, Kate `+140 -> +130` bank remap, OOB fallback, and `RowSpanSprite`
+//! - Unified `RenderCommand` stream shared by `Software794x550Renderer` (`1,746,800` B RGBA8888)
+//!   and `GpuAtlasPacker` (`2048×2048×N` `Texture2DArray` + `32 B` `GpuQuadInstance`)
+//! - Authentic scene rendering, 8-panel HUD, floating enemy HP bars, `ENDING.bmp` 13-strip
+//!   curtain blind wipe, and upgraded real-time world-space `F10` hitbox debug overlay.
 
+pub mod bmp;
+pub mod cache;
+pub mod command;
+pub mod font8x8;
+pub mod scene;
+pub mod software;
+pub mod sprite;
+
+pub use bmp::{
+    decode_bmp, encode_bmp_24bpp, encode_bmp_24bpp_dims, encode_bmp_8bpp, pack_rgb24, pack_rgba,
+    rgba_to_rgb24, unpack_rgba, BmpError, RgbaImage,
+};
+pub use cache::{TextureCache, TextureEntry};
+pub use command::{
+    encode_gpu_instances_bytes, AtlasPackStats, AtlasRegion, BlendMode, GpuAtlasBatcher,
+    GpuAtlasPacker, GpuDrawBatch, GpuQuadInstance, PackedCell, PackedTile, RenderCommand,
+    TextureId,
+};
+pub use font8x8::{glyph_8x8, FONT_8X8};
 pub use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
+pub use scene::{
+    compute_entity_draw_pos, compute_hud_panel_metrics, compute_opponent_hp,
+    format_battle_formation, format_hud_status, format_replay_time_segment, get_spark_subrect,
+    Camera, EntityDrawLayout, EntityRenderView, HitboxOverlaySummary, HudPanelMetrics,
+    HudPanelSlot, Lf2Renderer, ReplayHudLayout, VisibleOpponent,
+};
+pub use software::Software794x550Renderer;
+pub use sprite::{
+    clip_blit_rect, get_frame_height, get_frame_width, get_sprite_rect, lf2_clip_rect,
+    resolve_sprite_pic, smooth_sprite_edges, Rect, RowSpan, RowSpanSprite,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_core::{Edition, MemoryVfs, FACING_LEFT, FACING_RIGHT, TYPE_CHARACTER, TYPE_HEAVY_WEAPON};
+    use lf2_data::{BackgroundDef, Bdy, Bpoint, FileDef, FrameDef, Itr, SpriteSheetDesc};
+
+    const RED: u32 = 0x00FF_0000;
+    const GREEN: u32 = 0x0000_FF00;
+    const BLUE: u32 = 0x0000_00FF;
+
+    fn make_solid_sheet_bmp(w: u32, h: u32, rgb24: u32) -> Vec<u8> {
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let r = ((rgb24 >> 16) & 0xFF) as u8;
+        let g = ((rgb24 >> 8) & 0xFF) as u8;
+        let b = (rgb24 & 0xFF) as u8;
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+        encode_bmp_24bpp_dims(w, h, &rgba).unwrap()
+    }
+
+    fn make_edge_sheet_bmp(depth: u16) -> Vec<u8> {
+        // Exact port of tests/renderer.cpp::make_edge_sheet (23 x 11)
+        let w = 23usize;
+        let h = 11usize;
+        let pal = [
+            (0u8, 0u8, 0u8),
+            (255, 0, 0),
+            (0, 255, 0),
+            (255, 0, 255),
+            (4, 4, 4),
+        ];
+        let mut idx = vec![0u8; w * h];
+        let mut fill = |x0: usize, y0: usize, rw: usize, rh: usize, c: u8| {
+            for y in y0..(y0 + rh) {
+                for x in x0..(x0 + rw) {
+                    idx[y * w + x] = c;
+                }
+            }
+        };
+        for y in 0..=7 {
+            fill(7 - y, y, 4 + y, 1, 1); // red staircase
+        }
+        fill(0, 8, 11, 3, 1); // red bottom block
+        fill(1, 1, 2, 1, 4); // (4,4,4) near-black inside cell 0
+        fill(11, 0, 1, 11, 3); // magenta 1px gutter
+        fill(12, 0, 11, 11, 2); // green cell 1
+
+        if depth == 8 {
+            encode_bmp_8bpp(w as u32, h as u32, &pal, &idx).unwrap()
+        } else {
+            let mut rgba = vec![0u8; w * h * 4];
+            for (i, &c) in idx.iter().enumerate() {
+                let (r, g, b) = pal[c as usize];
+                rgba[i * 4] = r;
+                rgba[i * 4 + 1] = g;
+                rgba[i * 4 + 2] = b;
+                rgba[i * 4 + 3] = 255;
+            }
+            encode_bmp_24bpp_dims(w as u32, h as u32, &rgba).unwrap()
+        }
+    }
+
+    /// 1:1 port of ALL assertions from legacy `/Users/huiliu/Git/lf2-web/tests/renderer.cpp`.
+    #[test]
+    fn full_parity_port_of_legacy_tests_renderer_cpp() {
+        let mut screen = Software794x550Renderer::with_dimensions(32, 32);
+        let mut renderer = Lf2Renderer::new();
+        let mut vfs = MemoryVfs::new();
+
+        // --- Part 1: Sheet gutter, OOB fallback, missing alternate, pic 999 ---
+        let mut file = FileDef::new(11, TYPE_CHARACTER);
+        file.sheets = vec![
+            SpriteSheetDesc {
+                start_idx: 0,
+                end_idx: 3,
+                w: 7,
+                h: 7,
+                row: 2,
+                col: 2,
+                path: "base.bmp".into(),
+            },
+            SpriteSheetDesc {
+                start_idx: 140,
+                end_idx: 143,
+                w: 7,
+                h: 7,
+                row: 2,
+                col: 2,
+                path: "alt.bmp".into(),
+            },
+        ];
+        file.frames.upsert_frame(0, FrameDef::default(), &[], &[]);
+
+        vfs.write_file("base.bmp", make_solid_sheet_bmp(15, 15, RED));
+        vfs.write_file("alt.bmp", make_solid_sheet_bmp(15, 7, GREEN));
+
+        let mut obj = EntityRenderView {
+            x: 12,
+            z: 12,
+            ..Default::default()
+        };
+
+        let check = |renderer: &mut Lf2Renderer,
+                         screen: &mut Software794x550Renderer,
+                         vfs: &MemoryVfs,
+                         file: &mut FileDef,
+                         obj: &mut EntityRenderView,
+                         pic: u32,
+                         offset: i32,
+                         expected: u32| {
+            obj.pic_no_gain = offset;
+            file.frames.get_mut(0).unwrap().pic = pic;
+            for facing in [FACING_RIGHT, FACING_LEFT] {
+                obj.facing = facing;
+                renderer.begin_frame();
+                renderer.fill_surface(0);
+                renderer.draw_character(vfs, file, obj, 0, 0, 0, 0, None);
+                renderer.render_to_software(screen);
+                let x = obj.x + if facing != 0 { -4 } else { 3 };
+                let actual = screen.sample_rgb24(x, 15);
+                assert_eq!(
+                    actual, expected,
+                    "pic={pic} offset={offset} facing={facing} expected={expected:06x} actual={actual:06x}"
+                );
+            }
+        };
+
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 0, RED);
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 140, GREEN); // Last valid col flush with edge
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 2, 140, RED); // Declared row outside texture
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 280, RED); // No declared alternate
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 999, 140, 0); // Invisible sentinel
+
+        assert!(renderer.release_texture(&vfs, "alt.bmp"));
+        vfs.write_file("alt.bmp", make_solid_sheet_bmp(14, 15, BLUE));
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 140, RED); // Partial column
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 2, 140, BLUE);
+
+        renderer.clear_textures();
+        assert!(vfs.unlink("alt.bmp"));
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, RED); // Missing alternate
+
+        // --- Part 2: UI alias fallback & cache invalidation ---
+        vfs.write_file("data/ui/alt.bmp", make_solid_sheet_bmp(15, 15, GREEN));
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, GREEN);
+        let ui_alias = renderer.get_texture(&vfs, "data/ui/alt.bmp");
+        assert!(ui_alias.is_some());
+        assert_eq!(ui_alias, renderer.get_texture(&vfs, r"data\ui\alt.bmp"));
+        assert_eq!(ui_alias, renderer.get_texture(&vfs, "ALT.bmp"));
+
+        assert!(renderer.release_texture(&vfs, "data/ui/alt.bmp"));
+        vfs.write_file("alt.bmp", make_solid_sheet_bmp(15, 15, BLUE));
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, BLUE);
+        let direct_alias = renderer.get_texture(&vfs, "alt.bmp");
+        assert!(direct_alias.is_some());
+        assert_eq!(direct_alias, renderer.get_texture(&vfs, "./alt.bmp"));
+        assert_eq!(direct_alias, renderer.get_texture(&vfs, "ALT.bmp"));
+
+        renderer.clear_textures();
+        assert!(vfs.unlink("alt.bmp"));
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, GREEN);
+
+        // --- Part 3: check_edges (8bpp & 24bpp bit-31 smoothing, toggle, near-black preservation, UI preservation) ---
+        let mut edge_file = FileDef::new(11, TYPE_CHARACTER);
+        edge_file.sheets = vec![SpriteSheetDesc {
+            start_idx: 0,
+            end_idx: 1,
+            w: 11,
+            h: 11,
+            row: 2,
+            col: 1,
+            path: String::new(),
+        }];
+        edge_file.frames.upsert_frame(0, FrameDef::default(), &[], &[]);
+        let mut edge_obj = EntityRenderView {
+            x: 15,
+            z: 3,
+            ..Default::default()
+        };
+
+        let check_blend = |value: u32, r: i32, b: i32| {
+            assert!((((value >> 16) & 0xff) as i32 - r).abs() <= 2);
+            assert_eq!(value & 0x00ff00, 0);
+            assert!(((value & 0xff) as i32 - b).abs() <= 2);
+        };
+
+        for depth in [8u16, 24u16] {
+            let name = if depth == 8 { "edge8.bmp" } else { "edge24.bmp" };
+            vfs.write_file(name, make_edge_sheet_bmp(depth));
+            edge_file.sheets[0].path = name.into();
+
+            // Load as ordinary texture before drawing as sprite
+            let ordinary = renderer.load_texture(&vfs, name, false);
+            assert!(ordinary.is_some());
+
+            for enabled in [true, false, true] {
+                renderer.set_sprite_smoothing(enabled);
+                assert_eq!(renderer.is_sprite_smoothing_enabled(), enabled);
+
+                for flip in [false, true] {
+                    edge_file.frames.get_mut(0).unwrap().pic = 0;
+                    edge_obj.facing = if flip { FACING_LEFT } else { FACING_RIGHT };
+
+                    renderer.begin_frame();
+                    renderer.fill_surface(BLUE);
+                    if flip {
+                        renderer.draw_frame(&vfs, &edge_file, 0, edge_obj.x, 0, edge_obj.z, edge_obj.facing, 0, 0, 0);
+                    } else {
+                        renderer.draw_character(&vfs, &edge_file, &edge_obj, 0, 0, 0, 0, None);
+                    }
+                    renderer.render_to_software(&mut screen);
+
+                    let first_x = if flip { edge_obj.x - 1 } else { edge_obj.x };
+                    let rendered = |x: i32, y: i32, sc: &Software794x550Renderer| {
+                        sc.sample_rgb24(first_x + if flip { -x } else { x }, edge_obj.z + y)
+                    };
+
+                    if enabled {
+                        check_blend(rendered(3, 3, &screen), 32, 223);
+                        check_blend(rendered(3, 4, &screen), 223, 32);
+                    } else {
+                        assert_eq!(rendered(3, 3, &screen), BLUE);
+                        assert_eq!(rendered(3, 4, &screen), RED);
+                    }
+                    assert_eq!(rendered(2, 1, &screen), 0x040404);
+                    assert_eq!(rendered(3, 5, &screen), RED);
+                    assert_eq!(rendered(10, 0, &screen), RED);
+                    assert_eq!(rendered(11, 0, &screen), BLUE);
+
+                    edge_file.frames.get_mut(0).unwrap().pic = 1;
+                    renderer.begin_frame();
+                    renderer.fill_surface(BLUE);
+                    renderer.draw_character(&vfs, &edge_file, &edge_obj, 0, 0, 0, 0, None);
+                    renderer.render_to_software(&mut screen);
+                    assert_eq!(rendered(0, 0, &screen), GREEN);
+                    assert_eq!(rendered(10, 10, &screen), GREEN);
+                }
+                // Ordinary UI texture must NOT be invalidated by set_sprite_smoothing!
+                assert_eq!(renderer.get_texture(&vfs, name), ordinary);
+            }
+            assert!(renderer.release_texture(&vfs, name));
+            assert!(renderer.get_texture(&vfs, name).is_none());
+            assert!(vfs.unlink(name));
+        }
+
+        // --- Part 4: Kate repeated 130-cell bank +140 -> +130 remap vs unique alternate ---
+        renderer.clear_textures();
+        let mut bank_rgba = vec![0u8; 79 * 15 * 4];
+        for y in 0..15 {
+            for x in 0..79 {
+                let o = (y * 79 + x) * 4;
+                if y < 8 {
+                    bank_rgba[o] = 255; // top row red
+                } else {
+                    bank_rgba[o + 2] = 255; // bottom row blue
+                }
+                bank_rgba[o + 3] = 255;
+            }
+        }
+        vfs.write_file("bank.bmp", encode_bmp_24bpp_dims(79, 15, &bank_rgba).unwrap());
+        for i in 0..2 {
+            file.sheets[i].start_idx = 280 + (i as i32) * 130;
+            file.sheets[i].row = 10;
+            file.sheets[i].col = 2;
+            file.sheets[i].path = "bank.bmp".into();
+        }
+        renderer.set_edition(Edition::Kate1);
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 280, 0, RED);
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 280, 140, RED);
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 290, 140, BLUE);
+
+        vfs.write_file("unique.bmp", make_solid_sheet_bmp(79, 15, GREEN));
+        file.sheets[1].path = "unique.bmp".into();
+        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 280, 140, GREEN);
+        renderer.clear_textures();
+
+        // --- Part 5: Floating opponent HP bars (slot 20 outside HUD slots, #fa5458 fill) ---
+        let mut enemy = EntityRenderView {
+            slot: 20,
+            team: 5,
+            x: 100,
+            z: 195,
+            max_hp: 500,
+            hp: 250,
+            ..Default::default()
+        };
+        file.obj_type = TYPE_CHARACTER;
+        file.frames.get_mut(0).unwrap().pic = 0;
+
+        let mut bars = compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550);
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].slot, 20);
+        assert_eq!(bars[0].width, 23);
+
+        bars[0].x = 0;
+        bars[0].y = 0;
+        renderer.begin_frame();
+        renderer.fill_surface(0);
+        renderer.draw_opponent_hp(&bars);
+        renderer.render_to_software(&mut screen);
+        assert_eq!(screen.sample_rgb24(23, 13), 0xFA_5458);
+        assert_ne!(screen.sample_rgb24(24, 13), 0xFA_5458);
+
+        enemy.hp = 1;
+        assert_eq!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550)[0].width, 1);
+        enemy.team = 1;
+        assert!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550).is_empty());
+        enemy.team = 5;
+        enemy.hp = 0;
+        assert!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550).is_empty());
+        enemy.hp = 500;
+        file.frames.get_mut(0).unwrap().pic = 999;
+        assert!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550).is_empty());
+        file.frames.get_mut(0).unwrap().pic = 0;
+        file.obj_type = TYPE_HEAVY_WEAPON;
+        assert!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550).is_empty());
+    }
+
+    #[test]
+    fn opponent_hp_stacks_vertically_without_overlap() {
+        let mut file = FileDef::new(30, TYPE_CHARACTER);
+        file.frames.upsert_frame(
+            0,
+            FrameDef {
+                centery: 80,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        );
+        let e1 = EntityRenderView {
+            slot: 20,
+            team: 5,
+            x: 300,
+            z: 350,
+            hp: 200,
+            max_hp: 200,
+            ..Default::default()
+        };
+        let e2 = EntityRenderView {
+            slot: 21,
+            team: 5,
+            x: 310,
+            z: 350,
+            hp: 150,
+            max_hp: 200,
+            ..Default::default()
+        };
+        let bars = compute_opponent_hp([(&e1, &file), (&e2, &file)], 1, 0, 0, 794, 550);
+        assert_eq!(bars.len(), 2);
+        assert_eq!(bars[0].y - bars[1].y, 18);
+    }
+
+    #[test]
+    fn software_794x550_size_curtain_wipe_hud_and_f10_hitbox_overlay() {
+        let mut sw = Software794x550Renderer::new();
+        assert_eq!(sw.as_rgba_bytes().len(), 794 * 550 * 4);
+        assert_eq!(sw.as_rgba_bytes().len(), 1_746_800);
+
+        let vfs = MemoryVfs::new();
+        let mut renderer = Lf2Renderer::new();
+        let mut file = FileDef::new(11, TYPE_CHARACTER);
+        let f = FrameDef {
+            pic: 0,
+            centerx: 40,
+            centery: 80,
+            bpoint: Bpoint { x: 42, y: 30 },
+            ..Default::default()
+        };
+        file.frames.upsert_frame(
+            12,
+            f,
+            &[Itr {
+                x: 45,
+                y: 20,
+                w: 30,
+                h: 25,
+                ..Default::default()
+            }],
+            &[Bdy {
+                x: 20,
+                y: 10,
+                w: 40,
+                h: 65,
+                ..Default::default()
+            }],
+        );
+        let entity = EntityRenderView {
+            slot: 0,
+            frame_id: 12,
+            x: 200,
+            y: 0,
+            z: 300,
+            facing: FACING_RIGHT,
+            hp: 100,
+            max_hp: 500,
+            dark_hp: 300,
+            mp: 250,
+            ..Default::default()
+        };
+
+        // Check compute_entity_draw_pos blood drop (< 1/3 HP)
+        let layout = compute_entity_draw_pos(&file, &entity, 0, 0, 0, 0);
+        assert!(layout.valid && layout.draw_blood);
+        assert_eq!(layout.blood_x, 202);
+        assert_eq!(layout.blood_y, 250);
+
+        // Check F10 hitbox overlay draws blue BDY, red ITR, yellow crosshair, overhead F12 text
+        assert!(!renderer.is_hitbox_debug_enabled());
+        assert!(renderer.toggle_hitbox_debug());
+        renderer.begin_frame();
+        renderer.fill_surface(0);
+        let summary = renderer.draw_hitbox_debug_overlay([(&entity, &file)], 0, 0);
+        assert_eq!(summary.entities_drawn, 1);
+        assert_eq!(summary.bdy_count, 1);
+        assert_eq!(summary.itr_count, 1);
+        renderer.render_to_software(&mut sw);
+
+        // Yellow crosshair pixel at entity anchor (200, 300)
+        assert_eq!(sw.sample_rgb24(200, 300), 0xFF_EB3B);
+        // Blue BDY outline at (200 - 40 + 20, 300 - 80 + 10) = (180, 230)
+        assert_eq!(sw.sample_rgb24(180, 230), 0x40_B4FF);
+        // Red ITR outline at (200 - 40 + 45, 300 - 80 + 20) = (205, 240)
+        assert_eq!(sw.sample_rgb24(205, 240), 0xFF_5050);
+
+        // Curtain blind wipe emits 13 black blind strips when wipe == 0
+        renderer.begin_frame();
+        renderer.draw_curtain_wipe(&vfs, 0);
+        let black_strips = renderer
+            .commands()
+            .iter()
+            .filter(|c| matches!(c, RenderCommand::FillRect { w: 0x31a, h: 13, .. }))
+            .count();
+        assert_eq!(black_strips, 13);
+
+        // HUD status formatting parity
+        let (label, x, y) = format_hud_status(1, 50, -1, true);
+        assert_eq!(label, "Survival Stage (CRAZY!)");
+        assert_eq!(y, 0x1fe);
+        assert_eq!(x, (label.len() as i32) * -8 + 0x316);
+
+        // Background animation pause/resume & 24bpp framebuffer encode roundtrip
+        let bg = BackgroundDef::parse_content(
+            "name: Test\nwidth: 1200\nlayer:\n rect32: 16711680\n width: 794 height: 550 x: 0 y: 0 cc: 4 c1: 0 c2: 1\nlayer_end\n",
+            None,
+        );
+        renderer.set_bg_anim_paused(true);
+        renderer.begin_frame();
+        renderer.draw_background(&vfs, &bg, 0, 0);
+        assert_eq!(renderer.bg_anim_counter(), 0);
+        renderer.set_bg_anim_paused(false);
+        renderer.draw_background(&vfs, &bg, 0, 0);
+        assert_eq!(renderer.bg_anim_counter(), 1);
+
+        let bmp = sw.encode_bmp_24bpp().unwrap();
+        let dec = decode_bmp(&bmp, false).unwrap();
+        assert_eq!((dec.width, dec.height), (794, 550));
+    }
+}

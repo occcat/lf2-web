@@ -19,6 +19,11 @@ patch_once(
                     resume(124, 297, 999);
                     resume(125, 297, 999);
                 }
+                if (edition == 4 && (f->id == 24 || f->id == 56) &&
+                    !frames[29].present && frames[294].present &&
+                    frames[292].hit_a == 294 && frames[292].hit_d == 294 && frames[292].hit_j == 294 &&
+                    frames[293].hit_a == 294 && frames[293].hit_d == 294 && frames[293].hit_j == 29)
+                    frames[293].hit_j = 294;
                 if (edition == 4 && f->id == 33) resume(128, 260, 999);
                 auto has_bandit_chain = [&]() {
                     int next = 351;

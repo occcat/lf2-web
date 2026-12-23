@@ -139,6 +139,21 @@ void qa_stage_keyboard(const lf2::object_t* player, const lf2::object_t* target,
         up = dz < -5;
         down = dz > 5;
         attack = close_x && close_z && faces_target && qa_stage.ticks % 4 < 2;
+        // An enemy can remain beyond a closed GO boundary. Alternate ranged
+        // attacks and jumps instead of walking into that boundary indefinitely.
+        if (g_app->get_edition_index() == 1 && qa_stage.idle_combat_ticks >= 1000 &&
+            !close_x && close_z && faces_target) {
+            const int step = qa_stage.ticks % 240;
+            defend = step == 0 || step == 80;
+            attack = step == 2 || step == 82 || step == 166;
+            up = step == 81;
+            jump = step == 160;
+            if (step < 2 || (step >= 80 && step <= 82)) left = right = false;
+            if (step == 1) {
+                left = dx < 0;
+                right = dx >= 0;
+            }
+        }
     }
     qa_stage_key(ctrl_action_t::RIGHT, right);
     qa_stage_key(ctrl_action_t::LEFT, left);

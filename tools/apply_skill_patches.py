@@ -1,5 +1,5 @@
 """Repair specific broken links in the in-memory roster without rewriting assets."""
-from apply_phase6_patches import patch_once
+from apply_phase6_patches import patch_once, read_text
 
 
 patch_once(
@@ -166,4 +166,50 @@ patch_once(
     "                    size_t p2 = token.find('-');",
     """                    // single_picture_sheet_start: file(36) and file(36-40) both start at 36.
                     size_t p2 = token.find_first_of("-)", p1 + 1);""",
+)
+
+# Follow the eye during the blackout without moving fighters or the simulation camera.
+app_file = "src/app/app.cpp"
+app = read_text(app_file)
+start = app.index("    // 1. Arena background pass", app.index("void app_t::render_battle()"))
+end = app.index("    // 4. Authentic 8-panel top HUD", start)
+arena = app[start:end]
+patch_once(
+    "src/app/app.h", "battle_view_x() const", "    void render_battle();",
+    """    int32_t battle_view_x() const;
+    void render_battle();""",
+)
+patch_once(
+    "src/app/app.h", "opponent_hp(m_world, team, battle_view_x()",
+    "opponent_hp(m_world, team, m_camera.x,", "opponent_hp(m_world, team, battle_view_x(),",
+)
+patch_once(
+    app_file, "ntsd_genjutsu_view", "void app_t::render_battle() {",
+    """int32_t app_t::battle_view_x() const {
+    // ntsd_genjutsu_view: a long-range hit can darken an entirely empty screen.
+    // Keep the normal view for startup, misses, enemy casts and manual replay panning.
+    const int32_t view_x = m_camera.x;
+    if (get_edition_index() == 4 && !m_replay_panning && m_background.width > WINDOW_WIDTH) {
+        for (uint32_t i = 0; i < MAX_OBJECTS; ++i) {
+            if (!m_world.is_object_exists[i]) continue;
+            const object_t* fx = m_world.objects[i];
+            if (!fx || !fx->file || fx->file->id != 435 || fx->frame_id1 >= MAX_FRAMES ||
+                fx->owner >= 8 || !m_slots[fx->owner].joined || !m_slots[fx->owner].is_human) continue;
+            const auto pic = fx->file->frames[fx->frame_id1].pic;
+            if (pic != 36 && pic != 37 && (pic < 62 || pic > 65)) continue;
+            // During the full-screen flash/blackout the eye can be beyond the arena
+            // edge. Leave enough room to see the target even against the wall.
+            constexpr int margin = 200;
+            const int offset = std::clamp(fx->x - view_x, margin, WINDOW_WIDTH - margin);
+            return fx->x - offset;
+        }
+    }
+    return view_x;
+}
+
+void app_t::render_battle() {""",
+)
+patch_once(
+    app_file, "const int32_t view_x = battle_view_x();", arena,
+    "    const int32_t view_x = battle_view_x();\n" + arena.replace("m_camera.x", "view_x"),
 )

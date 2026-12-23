@@ -342,13 +342,42 @@ impl Object {
 
 /// Fixed 400-slot entity pool preserving original LF2 slot index semantics (`0..8` fighters,
 /// `0..20` replay checksums, `10..400` projectiles, `20..400` stage/opoint, `50..400` hit_Fa).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ObjectPool {
     pub exists: [bool; MAX_OBJECTS],
     pub spawned_this_tick: [bool; MAX_OBJECTS],
     pub active_attackers: Vec<ObjSlot>,
     pub active_targets: Vec<ObjSlot>,
     pub slots: Box<[Object; MAX_OBJECTS]>,
+}
+
+impl Clone for ObjectPool {
+    /// Heap-backed clone avoiding ~260 KiB `[Object; 400]` stack allocation in debug / wasm32.
+    fn clone(&self) -> Self {
+        let vec: Vec<Object> = self.slots.to_vec();
+        let slots: Box<[Object; MAX_OBJECTS]> = vec
+            .into_boxed_slice()
+            .try_into()
+            .expect("MAX_OBJECTS length");
+        Self {
+            exists: self.exists,
+            spawned_this_tick: self.spawned_this_tick,
+            active_attackers: self.active_attackers.clone(),
+            active_targets: self.active_targets.clone(),
+            slots,
+        }
+    }
+
+    /// Zero-allocation in-place copy for rollback snapshot restoration.
+    fn clone_from(&mut self, source: &Self) {
+        self.exists = source.exists;
+        self.spawned_this_tick = source.spawned_this_tick;
+        self.active_attackers.clone_from(&source.active_attackers);
+        self.active_targets.clone_from(&source.active_targets);
+        for (dst, src) in self.slots.iter_mut().zip(source.slots.iter()) {
+            dst.clone_from(src);
+        }
+    }
 }
 
 impl Default for ObjectPool {
@@ -379,6 +408,19 @@ impl ObjectPool {
         self.spawned_this_tick = [false; MAX_OBJECTS];
         self.active_attackers.clear();
         self.active_targets.clear();
+    }
+
+    /// Clears `vrest_of_objects[slot]` across all live entities (`app.cpp::clear_vrest_for_slot`).
+    pub fn clear_vrest_for_slot(&mut self, slot: ObjSlot) {
+        let idx = slot.as_usize();
+        if idx >= MAX_OBJECTS {
+            return;
+        }
+        for i in 0..MAX_OBJECTS {
+            if self.exists[i] {
+                self.slots[i].vrest_of_objects[idx] = 0;
+            }
+        }
     }
 
     #[inline]

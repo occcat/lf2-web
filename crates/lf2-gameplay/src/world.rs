@@ -1,0 +1,2751 @@
+//! Complete deterministic `WorldState` and 12-step battle simulation pipeline
+//! (`app.cpp:2550..4100`, `0x0041bc90`, `0x0041b5d0`, `0x00419a60`).
+//!
+//! Zero mutable statics, zero OS/SDL/DOM dependencies, and `Clone`-based full snapshot/rollback
+//! equivalence (`world_copy == world_stepped_from_snapshot`).
+
+use crate::ai::{ai_tick_observed, AiWorldParams};
+use crate::attack::attack_process;
+use crate::battle::{
+    step_battle_mode_spawner_and_hud, BattleHudContext, BattleHudResult, BattleSkirmishRuntime,
+};
+use crate::entity::{
+    compute_opoint_spread_vx, object_frame_advance, object_input_tick_observed,
+    object_physics_tick, object_process_hit_fa, slot_unpack_network_inputs,
+    world_average_velocities, world_step_collisions,
+};
+use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
+use crate::grapple::{
+    world_process_cpoint_chain_observed, world_process_cpoint_sync, world_process_firzen_fusion,
+};
+use crate::object::ObjectPool;
+use crate::stage::StageRuntime;
+use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
+use crate::teleport::teleport_entity;
+use crate::tournament::{TournamentManager, TournamentMatch, TournamentState};
+use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
+use lf2_core::{
+    fnv1a64, Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
+    UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
+    BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
+    FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
+    LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
+    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_DIZZY, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
+    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY,
+    TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON,
+    TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+};
+use lf2_data::{AssetDb, BackgroundDef};
+
+/// Secret cheat virtual-key codes matching `app.cpp::dispatch_fkey_action`.
+pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
+pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
+
+/// Player slot metadata (`0..8`) used by input dispatch, Stage, Tournament, and Camera.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct PlayerSlotConfig {
+    pub joined: bool,
+    pub is_human: bool,
+    pub char_id: u32,
+    pub team: u32,
+}
+
+/// Pure-data per-tick host input snapshot fed into `WorldState::step_battle_frame`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FrameInput {
+    /// Live human inputs for slots `0..8` (`Some` overrides slot when joined human).
+    pub slot_inputs: [Option<InputState>; 8],
+    /// Optional 8-slot packed input bytes for replay playback or lockstep net sync.
+    pub playback_inputs: Option<[u8; 8]>,
+    /// Optional replay function/unlock flags applied in phase 0 during playback.
+    pub playback_func_flags: u8,
+    pub playback_unlock_flags: u8,
+    /// True when driving from a recorded `.lfr` playback stream.
+    pub is_replay_playback: bool,
+    /// True when recording or running lockstep (causes 2-phase input clear cadence).
+    pub net_active: bool,
+    /// Function/secret key triggers pressed this tick (`VirtualKey::F1..F9 as u8`, `0xFE`, `0xFF`).
+    pub fkeys: Vec<u8>,
+    /// True when Space / Enter / Attack / Jump is pressed during Survival/Stage end curtain.
+    pub curtain_action_pressed: bool,
+}
+
+/// Non-audio lifecycle/shell events emitted deterministically by `WorldState::step_battle_frame`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorldEvent {
+    BgmPlay(String),
+    BgmStageDefault(u32),
+    BgmPause(bool),
+    UiSound(UiSoundId),
+    BackgroundChanged { bg_index: usize },
+    ReturnToMenu,
+    TournamentMatchFinished {
+        winner_team: i32,
+        survivor_hps: Vec<i32>,
+    },
+}
+
+/// Complete, self-contained deterministic LF2 simulation state (zero mutable statics).
+#[derive(Clone, Debug)]
+pub struct WorldState {
+    pub pool: ObjectPool,
+    pub rng: Lf2Prng,
+    pub visual_rng: VisualRng,
+
+    pub edition: Edition,
+    pub mode: GameMode,
+    pub difficulty: i32,
+    pub slots: [PlayerSlotConfig; 8],
+
+    // Active arena bounds & camera state
+    pub bg_width: i32,
+    pub bg_zmin: i32,
+    pub bg_zmax: i32,
+    pub bg_index: usize,
+    pub camera_x: i32,
+    pub camera_vx: i32,
+    pub replay_panning: bool,
+    pub replay_cam_x: i32,
+    pub replay_cam_vx: i32,
+
+    // Master battle loop state machine (0x0041BC90)
+    pub input_phase: i32,
+    pub pause_req: i32,
+    pub pause_next: i32,
+    pub pause_state: i32,
+    pub battle_paused: bool,
+    pub fast_forward: bool,
+    pub fkey_state: i32,
+    pub unlimited_mp: bool,
+    pub sky_weapon_cmd: i32,
+    pub recover_cmd: i32,
+    pub f6_uses: u32,
+    pub f7_uses: u32,
+    pub f8_uses: u32,
+    pub f9_uses: u32,
+    pub cheat_lf2net: bool,
+    pub cheat_herofighter: bool,
+
+    pub shake: i32,
+    pub counter_12: i32,
+    pub counter_3: i32,
+    pub round_counter: i32,
+    pub winning_team: i32,
+    pub battle_elapsed: u32,
+    pub tick_count: u64,
+    pub hud_visible: bool,
+
+    // Stage & Survival director state
+    pub stage_camera_bound: i32,
+    pub stage_player_x_bound: i32,
+    pub stage_go_indicator: bool,
+    pub stage_go_blink: i32,
+    pub stage_banner_timer: i32,
+    pub stage_clear_timer: i32,
+    pub is_survival_stage: bool,
+    pub curtain_active: bool,
+    pub stage_runtime: StageRuntime,
+    pub survival_runtime: SurvivalRuntime,
+
+    // Battle & Tournament runtimes
+    pub battle_runtime: BattleSkirmishRuntime,
+    pub battle_hud_ctx: BattleHudContext,
+    pub last_battle_hud: BattleHudResult,
+    pub battle_troop_death_counted: [bool; MAX_OBJECTS],
+    pub tournament_mgr: TournamentManager,
+    pub tournament_active_match: Option<TournamentMatch>,
+
+    // Per-tick deterministic output event buffers (drained/cleared each tick)
+    pub audio_events: Vec<AudioEvent>,
+    pub world_events: Vec<WorldEvent>,
+}
+
+impl Default for WorldState {
+    fn default() -> Self {
+        Self::new(Edition::Vanilla)
+    }
+}
+
+impl WorldState {
+    pub fn new(edition: Edition) -> Self {
+        Self {
+            pool: ObjectPool::new(),
+            rng: Lf2Prng::new(),
+            visual_rng: VisualRng::new(0x4C46_3252_5649_5331),
+            edition,
+            mode: GameMode::Vs,
+            difficulty: 1,
+            slots: [PlayerSlotConfig::default(); 8],
+            bg_width: 2400,
+            bg_zmin: 350,
+            bg_zmax: 470,
+            bg_index: 0,
+            camera_x: 0,
+            camera_vx: 0,
+            replay_panning: false,
+            replay_cam_x: -1000,
+            replay_cam_vx: 0,
+            input_phase: 0,
+            pause_req: 0,
+            pause_next: 0,
+            pause_state: 0,
+            battle_paused: false,
+            fast_forward: false,
+            fkey_state: 0,
+            unlimited_mp: false,
+            sky_weapon_cmd: 0,
+            recover_cmd: 0,
+            f6_uses: 0,
+            f7_uses: 0,
+            f8_uses: 0,
+            f9_uses: 0,
+            cheat_lf2net: false,
+            cheat_herofighter: false,
+            shake: 0,
+            counter_12: 0,
+            counter_3: 0,
+            round_counter: 0,
+            winning_team: -1,
+            battle_elapsed: 0,
+            tick_count: 0,
+            hud_visible: true,
+            stage_camera_bound: 0,
+            stage_player_x_bound: 0,
+            stage_go_indicator: false,
+            stage_go_blink: 0,
+            stage_banner_timer: 0,
+            stage_clear_timer: 0,
+            is_survival_stage: false,
+            curtain_active: false,
+            stage_runtime: StageRuntime::new(),
+            survival_runtime: SurvivalRuntime::new(SurvivalDifficulty::Normal),
+            battle_runtime: BattleSkirmishRuntime::new(),
+            battle_hud_ctx: BattleHudContext::default(),
+            last_battle_hud: BattleHudResult::default(),
+            battle_troop_death_counted: [false; MAX_OBJECTS],
+            tournament_mgr: TournamentManager::new(),
+            tournament_active_match: None,
+            audio_events: Vec::with_capacity(32),
+            world_events: Vec::with_capacity(8),
+        }
+    }
+
+    /// Resets battle simulation state for a fresh match (preserving edition & cheats).
+    pub fn reset_match(&mut self) {
+        self.pool.clear();
+        self.input_phase = 0;
+        self.pause_req = 0;
+        self.pause_next = 0;
+        self.pause_state = 0;
+        self.battle_paused = false;
+        self.fast_forward = false;
+        self.fkey_state = 0;
+        self.unlimited_mp = false;
+        self.sky_weapon_cmd = 0;
+        self.recover_cmd = 0;
+        self.f6_uses = 0;
+        self.f7_uses = 0;
+        self.f8_uses = 0;
+        self.f9_uses = 0;
+        self.shake = 0;
+        self.counter_12 = 0;
+        self.counter_3 = 0;
+        self.round_counter = 0;
+        self.winning_team = -1;
+        self.battle_elapsed = 0;
+        self.tick_count = 0;
+        self.hud_visible = true;
+        self.camera_x = 0;
+        self.camera_vx = 0;
+        self.replay_panning = false;
+        self.replay_cam_x = -1000;
+        self.replay_cam_vx = 0;
+        self.stage_camera_bound = 0;
+        self.stage_player_x_bound = 0;
+        self.stage_go_indicator = false;
+        self.stage_go_blink = 0;
+        self.stage_banner_timer = 0;
+        self.stage_clear_timer = 0;
+        self.is_survival_stage = false;
+        self.curtain_active = false;
+        self.battle_troop_death_counted = [false; MAX_OBJECTS];
+        self.audio_events.clear();
+        self.world_events.clear();
+    }
+
+    /// Configures arena geometry from a `BackgroundDef` and synchronizes `StageRuntime`.
+    pub fn set_background(&mut self, bg: &BackgroundDef, bg_index: usize) {
+        self.bg_width = bg.width;
+        self.bg_zmin = bg.zboundary_min;
+        self.bg_zmax = bg.zboundary_max;
+        self.bg_index = bg_index;
+        self.stage_runtime
+            .set_bg_bounds(bg.width, bg.zboundary_min, bg.zboundary_max);
+    }
+
+    /// Spawns a primary fighter into slot `0..8` (or any free slot) and updates `slots[slot]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_fighter(
+        &mut self,
+        db: &AssetDb,
+        slot: usize,
+        char_id: u32,
+        team: u32,
+        x: i32,
+        z: i32,
+        is_human: bool,
+    ) -> bool {
+        if slot >= MAX_OBJECTS {
+            return false;
+        }
+        let Some((fidx, file)) = db.file_by_id(char_id) else {
+            return false;
+        };
+        let obj = &mut self.pool.slots[slot];
+        obj.reset();
+        obj.file_idx = fidx;
+        obj.weapon_hp = file.weapon_hp;
+        obj.team = team;
+        obj.owner = slot as i32;
+        obj.x = x;
+        obj.z = z;
+        obj.x_position = f64::from(x);
+        obj.z_position = f64::from(z);
+        obj.facing = if x > self.bg_width / 2 {
+            FACING_LEFT
+        } else {
+            FACING_RIGHT
+        };
+        self.pool.exists[slot] = true;
+        self.pool.clear_vrest_for_slot(ObjSlot(slot as u16));
+
+        if slot < 8 {
+            self.slots[slot] = PlayerSlotConfig {
+                joined: true,
+                is_human,
+                char_id,
+                team,
+            };
+        }
+        true
+    }
+
+    /// Starts a Stage (or Survival Stage 50) and updates bounds + initial BGM event.
+    pub fn start_stage(&mut self, db: &AssetDb, stage_id: u32) {
+        self.mode = GameMode::Stage;
+        self.is_survival_stage = stage_id == 50;
+        self.stage_runtime.set_difficulty(self.difficulty);
+        let humans = self
+            .slots
+            .iter()
+            .filter(|s| s.joined && s.is_human)
+            .count()
+            .max(1) as i32;
+        self.stage_runtime.set_human_player_count(humans);
+        self.stage_runtime
+            .set_bg_bounds(self.bg_width, self.bg_zmin, self.bg_zmax);
+
+        if let Some(music) =
+            self.stage_runtime
+                .start_stage(stage_id, &mut self.pool, db, &mut self.rng)
+        {
+            self.world_events.push(WorldEvent::BgmPlay(music));
+        }
+        if let Some(p0) = self.stage_runtime.current_phase(&db.stages) {
+            self.stage_player_x_bound = if p0.bound > 0 { p0.bound } else { 0 };
+            self.stage_camera_bound = if p0.bound > 794 { p0.bound - 794 } else { 0 };
+        }
+        self.stage_banner_timer = 70;
+    }
+
+    #[inline]
+    pub const fn can_use_battle_helpers(&self) -> bool {
+        matches!(self.mode, GameMode::Vs) || self.cheat_herofighter
+    }
+
+    #[inline]
+    pub const fn is_entity_visible(blink_time: i32) -> bool {
+        let abs_blink = blink_time.abs();
+        (abs_blink % 4) < 2 && blink_time > -25
+    }
+
+    pub fn is_shadow_visible(&self, db: &AssetDb, slot: ObjSlot) -> bool {
+        if !slot.is_valid() || !self.pool.exists[slot.as_usize()] {
+            return false;
+        }
+        let obj = &self.pool.slots[slot.as_usize()];
+        let Some(file) = db.file(obj.file_idx) else {
+            return false;
+        };
+        if obj.weapon_type < 0 || obj.blink_time <= -70 || file.id == 0xdf || file.id == 0xe0 {
+            return false;
+        }
+        if let Some(fr) = file.frames.get(obj.frame_id1 as usize) {
+            if fr.state == 0xbbd || fr.state == 0x270d {
+                return false;
+            }
+        }
+        (obj.blink_time.abs() % 4) < 2
+    }
+
+    /// Computes authentic 20-slot active HP sum (`0x0041BC90` `.lfr` / lockstep checksum).
+    pub fn active_hp_sum(&self) -> i32 {
+        let mut sum = 0i32;
+        for i in 0..20usize {
+            if self.pool.exists[i] {
+                sum = sum.wrapping_add(self.pool.slots[i].hp);
+            }
+        }
+        sum
+    }
+
+    /// Deterministic 64-bit FNV-1a snapshot hash for rollback desync detection & parity tests.
+    pub fn state_hash64(&self) -> u64 {
+        let mut buf = Vec::with_capacity(256);
+        let push_i32 = |b: &mut Vec<u8>, v: i32| b.extend_from_slice(&v.to_le_bytes());
+        let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+        let push_u64 = |b: &mut Vec<u8>, v: u64| b.extend_from_slice(&v.to_le_bytes());
+
+        push_u64(&mut buf, self.tick_count);
+        push_i32(&mut buf, self.rng.index_i() as i32);
+        push_i32(&mut buf, self.camera_x);
+        push_i32(&mut buf, self.camera_vx);
+        push_i32(&mut buf, self.shake);
+        push_i32(&mut buf, self.counter_12);
+        push_i32(&mut buf, self.counter_3);
+        push_i32(&mut buf, self.round_counter);
+        push_i32(&mut buf, self.winning_team);
+        push_u32(&mut buf, self.stage_runtime.current_stage_id);
+        push_u32(&mut buf, self.stage_runtime.current_phase);
+        push_u32(&mut buf, self.stage_runtime.phase_ticks);
+        push_i32(&mut buf, self.stage_runtime.hero_bag_cursor);
+        for &h in &self.stage_runtime.hero_bag {
+            push_u32(&mut buf, h);
+        }
+
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let o = &self.pool.slots[i];
+            push_u32(&mut buf, i as u32);
+            push_u32(&mut buf, u32::from(o.file_idx.0));
+            push_i32(&mut buf, o.x);
+            push_i32(&mut buf, o.y);
+            push_i32(&mut buf, o.z);
+            push_u64(&mut buf, o.x_position.to_bits());
+            push_u64(&mut buf, o.y_position.to_bits());
+            push_u64(&mut buf, o.z_position.to_bits());
+            push_u64(&mut buf, o.x_velocity.to_bits());
+            push_u64(&mut buf, o.y_velocity.to_bits());
+            push_u64(&mut buf, o.z_velocity.to_bits());
+            push_i32(&mut buf, o.hp);
+            push_i32(&mut buf, o.dark_hp);
+            push_i32(&mut buf, o.mp);
+            push_u32(&mut buf, o.frame_id1);
+            push_u32(&mut buf, o.team);
+            push_u32(&mut buf, u32::from(o.facing));
+            push_i32(&mut buf, o.blink_time);
+            push_i32(&mut buf, o.wait_counter);
+            push_i32(&mut buf, o.weapon_type);
+            push_i32(&mut buf, o.weapon_id);
+            push_i32(&mut buf, o.cpoint_catcher);
+            push_i32(&mut buf, o.cpoint_caught);
+            push_i32(&mut buf, o.fusion_state);
+            push_i32(&mut buf, o.firen_counter as i32);
+            push_i32(&mut buf, o.transformed_to_id);
+        }
+        fnv1a64(&buf)
+    }
+
+    /// Folded 32-bit state checksum (`(h ^ (h >> 32)) as u32`) for `lf2-net` datagrams.
+    #[inline]
+    pub fn state_hash32(&self) -> u32 {
+        let h = self.state_hash64();
+        (h ^ (h >> 32)) as u32
+    }
+
+    /// 1:1 Lift of `app.cpp::dispatch_fkey_action` (`0x00416c70..0x00416f60`).
+    pub fn dispatch_fkey_action(&mut self, fkey_vk: u8, rec_out: &mut ReplayFrame10) {
+        let stage_fkeys_ok = self.can_use_battle_helpers();
+        match fkey_vk {
+            FKEY_SECRET_LF2NET => {
+                rec_out.unlock_flags |= ReplayUnlockBits::LF2NET;
+                self.cheat_lf2net = !self.cheat_lf2net;
+                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
+            }
+            FKEY_SECRET_HEROFIGHTER => {
+                rec_out.unlock_flags |= ReplayUnlockBits::HEROFIGHTER;
+                self.cheat_herofighter = !self.cheat_herofighter;
+                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
+            }
+            v if v == VirtualKey::F1 as u8 => {
+                self.pause_req = 1 - self.pause_state;
+                self.pause_next = self.pause_req;
+                self.battle_paused = self.pause_req == 1;
+                self.world_events
+                    .push(WorldEvent::BgmPause(self.battle_paused));
+                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
+            }
+            v if v == VirtualKey::F2 as u8 => {
+                self.pause_next = 1;
+                self.pause_req = 0;
+                self.battle_paused = false;
+            }
+            v if v == VirtualKey::F3 as u8 => {
+                rec_out.func_flags |= ReplayFuncBits::F3;
+                self.fkey_state = 2;
+            }
+            v if v == VirtualKey::F4 as u8 => {
+                self.pause_state = 0;
+                self.pause_req = 0;
+                self.pause_next = 0;
+                self.battle_paused = false;
+                self.fast_forward = false;
+                if self.mode != GameMode::OneOnOne && self.mode != GameMode::TwoOnTwo {
+                    self.round_counter = 350;
+                } else {
+                    self.round_counter = 0;
+                    self.world_events.push(WorldEvent::ReturnToMenu);
+                }
+            }
+            v if v == VirtualKey::F5 as u8 => {
+                self.fast_forward = !self.fast_forward;
+            }
+            v if v == VirtualKey::F6 as u8 => {
+                if self.fkey_state < 2 && stage_fkeys_ok {
+                    rec_out.func_flags |= ReplayFuncBits::F6;
+                    self.unlimited_mp = !self.unlimited_mp;
+                    self.f6_uses += 1;
+                    self.fkey_state = 1;
+                }
+            }
+            v if v == VirtualKey::F7 as u8 => {
+                if self.fkey_state < 2 && stage_fkeys_ok {
+                    rec_out.func_flags |= ReplayFuncBits::F7;
+                    if self.round_counter == 0 {
+                        self.recover_cmd = 1 - self.recover_cmd;
+                        self.f7_uses += 1;
+                        self.fkey_state = 1;
+                    }
+                }
+            }
+            v if v == VirtualKey::F8 as u8 => {
+                if self.fkey_state < 2 && stage_fkeys_ok {
+                    rec_out.func_flags |= ReplayFuncBits::F8;
+                    if self.round_counter == 0 {
+                        self.f8_uses += 1;
+                        self.sky_weapon_cmd = 1;
+                        self.fkey_state = 1;
+                    }
+                }
+            }
+            v if v == VirtualKey::F9 as u8 && self.fkey_state < 2 && stage_fkeys_ok => {
+                rec_out.func_flags |= ReplayFuncBits::F9;
+                if self.round_counter == 0 {
+                    self.f9_uses += 1;
+                    self.sky_weapon_cmd = 2;
+                    self.fkey_state = 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn dispatch_replay_fkey_flags(
+        &mut self,
+        func_flags: u8,
+        unlock_flags: u8,
+        rec_out: &mut ReplayFrame10,
+    ) {
+        if (unlock_flags & ReplayUnlockBits::LF2NET) != 0 {
+            self.dispatch_fkey_action(FKEY_SECRET_LF2NET, rec_out);
+        }
+        if (unlock_flags & ReplayUnlockBits::HEROFIGHTER) != 0 {
+            self.dispatch_fkey_action(FKEY_SECRET_HEROFIGHTER, rec_out);
+        }
+        if (func_flags & ReplayFuncBits::F3) != 0 {
+            self.dispatch_fkey_action(VirtualKey::F3 as u8, rec_out);
+        }
+        if (func_flags & ReplayFuncBits::F6) != 0 {
+            self.dispatch_fkey_action(VirtualKey::F6 as u8, rec_out);
+        }
+        if (func_flags & ReplayFuncBits::F7) != 0 {
+            self.dispatch_fkey_action(VirtualKey::F7 as u8, rec_out);
+        }
+        if (func_flags & ReplayFuncBits::F8) != 0 {
+            self.dispatch_fkey_action(VirtualKey::F8 as u8, rec_out);
+        }
+        if (func_flags & ReplayFuncBits::F9) != 0 {
+            self.dispatch_fkey_action(VirtualKey::F9 as u8, rec_out);
+        }
+    }
+
+    /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
+    /// latches human inputs for `0..8`, runs AI on joined CPU slots in `0..8`, and runs
+    /// `ai_tick_observed` / `object_process_hit_fa` across `10..400`.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_dispatch_inputs_and_ai_observed<O: SimObserver>(
+        &mut self,
+        db: &AssetDb,
+        input: &FrameInput,
+        ai_params: &AiWorldParams,
+        clear_mode: i32,
+        input_tick_done: &mut [bool; MAX_OBJECTS],
+        local_rec: &mut ReplayFrame10,
+        observer: &mut O,
+    ) {
+        if !input.is_replay_playback {
+            for (i, tick_done) in input_tick_done.iter_mut().enumerate().take(8) {
+                if !self.pool.exists[i] {
+                    continue;
+                }
+                let owner_u = self.pool.slots[i].owner;
+                let is_human_slot = owner_u >= 0
+                    && (owner_u as usize) < 4
+                    && self.slots[owner_u as usize].joined
+                    && self.slots[owner_u as usize].is_human;
+
+                if is_human_slot && (input.net_active || self.mode != GameMode::Demo) {
+                    let obj = &mut self.pool.slots[i];
+                    obj.latch_holding_from_click();
+                    if clear_mode == 0 {
+                        let inp = input.slot_inputs[owner_u as usize].unwrap_or_default();
+                        obj.click_up = inp.up;
+                        obj.click_down = inp.down;
+                        obj.click_left = inp.left;
+                        obj.click_right = inp.right;
+                        obj.click_attack = inp.attack;
+                        obj.click_jump = inp.jump;
+                        obj.click_defend = inp.defend;
+                        local_rec.inputs[i] = inp.to_packed_byte();
+                    }
+                } else if !input.net_active
+                    && owner_u >= 0
+                    && (owner_u as usize) < 8
+                    && self.slots[owner_u as usize].joined
+                    && db.file(self.pool.slots[i].file_idx).is_some()
+                {
+                    ai_tick_observed(
+                        &mut self.pool,
+                        db,
+                        &mut self.rng,
+                        &mut self.audio_events,
+                        ObjSlot(i as u16),
+                        ai_params,
+                        observer,
+                    );
+                    *tick_done = true;
+                }
+            }
+        }
+
+        for i in 10..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let fidx = self.pool.slots[i].file_idx;
+            let Some(file) = db.file(fidx) else {
+                continue;
+            };
+            if file.obj_type == TYPE_CHARACTER {
+                ai_tick_observed(
+                    &mut self.pool,
+                    db,
+                    &mut self.rng,
+                    &mut self.audio_events,
+                    ObjSlot(i as u16),
+                    ai_params,
+                    observer,
+                );
+            } else if file
+                .frames
+                .get(self.pool.slots[i].frame_id1 as usize)
+                .is_some_and(|f| f.hit_fa > 0)
+            {
+                object_process_hit_fa(&mut self.pool, db, &mut self.rng, ObjSlot(i as u16));
+            }
+        }
+    }
+
+    /// Convenience non-observed tick (`step_battle_frame` with `&mut NoopObserver`).
+    pub fn step_frame(&mut self, db: &AssetDb, input: &FrameInput) -> ReplayFrame10 {
+        self.step_battle_frame(db, input, &mut NoopObserver)
+    }
+
+    /// Master 12-step battle simulation tick (`app.cpp:2550..4100`, `0x0041bc90`).
+    ///
+    /// Monomorphized over `O: SimObserver` so `NoopObserver` incurs zero runtime overhead while
+    /// QA harnesses observe all 5 hook points without modifying simulation semantics.
+    pub fn step_battle_frame<O: SimObserver>(
+        &mut self,
+        db: &AssetDb,
+        input: &FrameInput,
+        observer: &mut O,
+    ) -> ReplayFrame10 {
+        self.audio_events.clear();
+        self.world_events.clear();
+        self.edition = db.edition;
+
+        // 1. Two-frame input phase alternation (0 <-> 1) & phase-0 pause latch
+        self.input_phase = (self.input_phase + 1) & 1;
+        let prev_paused = self.pause_state == 1;
+        if self.input_phase == 0 {
+            self.pause_state = self.pause_req;
+            self.pause_req = self.pause_next;
+        }
+        let paused = self.pause_state == 1;
+        self.battle_paused = paused;
+        if paused != prev_paused {
+            self.world_events.push(WorldEvent::BgmPause(paused));
+        }
+
+        let mut local_rec = ReplayFrame10::default();
+        let unlock_chars = i32::from(self.cheat_lf2net);
+        let z_min = self.bg_zmin;
+        let z_max = self.bg_zmax;
+        let stage_w = self.bg_width;
+
+        let ai_params = AiWorldParams {
+            mode: self.mode as i32,
+            difficulty: self.difficulty,
+            stage_width: stage_w,
+            zboundary_min: z_min,
+            zboundary_max: z_max,
+            stage_bound: if self.stage_player_x_bound > 0 {
+                self.stage_player_x_bound
+            } else {
+                stage_w
+            },
+            stage_last_phase: i32::from(self.stage_go_indicator),
+            random_game: self.mode == GameMode::Demo,
+            unlock_chars,
+        };
+
+        // 2. Per-slot human & AI input dispatch (0x00419a60)
+        let mut input_tick_done = [false; MAX_OBJECTS];
+        if !paused {
+            let clear_mode = if input.net_active || input.is_replay_playback {
+                self.input_phase
+            } else {
+                0
+            };
+            self.slot_dispatch_inputs_and_ai_observed(
+                db,
+                input,
+                &ai_params,
+                clear_mode,
+                &mut input_tick_done,
+                &mut local_rec,
+                observer,
+            );
+        }
+
+        // 3. Phase-0 F1-F9 & cheat flag dispatch
+        if self.input_phase == 0 {
+            if input.is_replay_playback {
+                for &fk in &input.fkeys {
+                    if fk == VirtualKey::F1 as u8
+                        || fk == VirtualKey::F2 as u8
+                        || fk == VirtualKey::F4 as u8
+                        || fk == VirtualKey::F5 as u8
+                    {
+                        self.dispatch_fkey_action(fk, &mut local_rec);
+                    }
+                }
+                self.dispatch_replay_fkey_flags(
+                    input.playback_func_flags,
+                    input.playback_unlock_flags,
+                    &mut local_rec,
+                );
+            } else {
+                for &fk in &input.fkeys {
+                    self.dispatch_fkey_action(fk, &mut local_rec);
+                }
+            }
+        }
+
+        // 4. Remote/playback packed input unpack
+        if !paused {
+            if let Some(ref packed) = input.playback_inputs {
+                slot_unpack_network_inputs(&mut self.pool, Some(packed), self.input_phase);
+                local_rec.inputs = *packed;
+            }
+        }
+
+        if paused {
+            self.fast_forward = false;
+            return local_rec;
+        }
+        if self.pause_state == 2 {
+            self.pause_state = 1;
+            self.battle_paused = true;
+        }
+
+        self.tick_count += 1;
+
+        // 5. Modulo counters & mode round-end / stage progression state machine (0x0041BC90)
+        self.shake = 1 - self.shake;
+        self.counter_12 = (self.counter_12 + 1) % 12;
+        self.counter_3 = (self.counter_3 + 1) % 3;
+
+        if self.curtain_active {
+            let mut action = input.curtain_action_pressed;
+            if !action {
+                for p in 0..8usize {
+                    if self.pool.slots[p].click_attack {
+                        action = true;
+                        break;
+                    }
+                }
+            }
+            self.survival_runtime.update_curtain_step(action);
+            if self.survival_runtime.is_curtain_finished() {
+                self.curtain_active = false;
+                self.round_counter = 0;
+                self.world_events.push(WorldEvent::ReturnToMenu);
+            }
+            return local_rec;
+        }
+
+        self.step_mode_progression(db);
+
+        if self.round_counter == 145 {
+            self.round_counter = 144;
+        } else if self.round_counter > 349 {
+            self.handle_round_end_reverts(db);
+            return local_rec;
+        }
+
+        if self.round_counter >= 144 {
+            for i in 0..8usize {
+                if self.pool.slots[i].click_attack || self.pool.slots[i].click_jump {
+                    self.round_counter = 350;
+                    break;
+                }
+            }
+        }
+
+        // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
+        self.step_loop_1(db, &input_tick_done, unlock_chars, observer);
+
+        // 7. Per-object Loop 2: physics + 9998 removal + Battle troop death + join/reserve + Rudolf revert
+        self.step_loop_2(db);
+
+        // 8. Mid-frame combat & sky weapon drop
+        self.step_mid_frame_combat(db, unlock_chars, observer);
+
+        // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
+        self.step_loop_3(db, observer);
+
+        // 10. F8 sky weapon rain
+        if self.sky_weapon_cmd == 1 {
+            self.spawn_f8_sky_weapons(db);
+        }
+
+        // 11. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
+        self.step_loop_4(db);
+
+        // 11b. Live Battle Mode Army HUD + Reserve Troop Spawner (0x0043a860)
+        if self.mode == GameMode::Battle {
+            self.battle_hud_ctx.bg_width = self.bg_width;
+            self.battle_hud_ctx.bg_zmin = self.bg_zmin;
+            self.battle_hud_ctx.bg_zmax = self.bg_zmax;
+            self.last_battle_hud = step_battle_mode_spawner_and_hud(
+                &mut self.pool,
+                db,
+                &mut self.rng,
+                &mut self.battle_hud_ctx,
+            );
+        }
+
+        // 12. Camera & stage bounds enforcement (0x0041b5d0)
+        self.apply_camera_and_stage_bounds(db);
+
+        local_rec
+    }
+
+    fn collect_stage_player_slots(&self, db: &AssetDb) -> Vec<ObjSlot> {
+        let mut players = Vec::new();
+        for i in 0..20usize {
+            if self.pool.exists[i]
+                && self.pool.slots[i].team != 5
+                && db
+                    .file(self.pool.slots[i].file_idx)
+                    .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
+            {
+                players.push(ObjSlot(i as u16));
+            }
+        }
+        players
+    }
+
+    fn step_mode_progression(&mut self, db: &AssetDb) {
+        if self.mode == GameMode::Stage {
+            let mut any_player_alive = false;
+            for i in 0..MAX_OBJECTS {
+                if !self.pool.exists[i] {
+                    continue;
+                }
+                let fighter = &self.pool.slots[i];
+                let is_char = db
+                    .file(fighter.file_idx)
+                    .is_some_and(|f| f.obj_type == TYPE_CHARACTER);
+                if !is_char || fighter.team == 0 || fighter.team >= 40 || fighter.team == 5 {
+                    continue;
+                }
+                // F7 is dispatched in step 3 and restores team-1 slots in Loop 4.
+                if fighter.hp > 0 || (self.recover_cmd == 1 && i < 8 && fighter.team == 1) {
+                    any_player_alive = true;
+                    break;
+                }
+            }
+
+            if any_player_alive && self.round_counter == 0 {
+                if self.stage_banner_timer > 0 {
+                    self.stage_banner_timer -= 1;
+                }
+                if self.stage_clear_timer > 0 {
+                    self.stage_clear_timer -= 1;
+                }
+                self.stage_go_blink = (self.stage_go_blink + 1) % 20;
+
+                self.stage_runtime
+                    .tick_active_spawns(&mut self.pool, db, &mut self.rng);
+                let enemies_alive = self.stage_runtime.has_pending_required_enemies(db)
+                    || StageRuntime::any_live_stage_enemies(&self.pool, db);
+
+                if !enemies_alive {
+                    let cur_sid = self.stage_runtime.current_stage_id;
+                    let cur_phase_idx = self.stage_runtime.current_phase as usize;
+                    let cur_stage = db.stages.get(cur_sid);
+                    let goto_p = cur_stage
+                        .and_then(|st| st.phases.get(cur_phase_idx))
+                        .map(|p| p.when_clear_goto_phase)
+                        .unwrap_or(-1);
+                    let next_phase_idx = if goto_p >= 0
+                        && cur_stage.is_some_and(|st| (goto_p as usize) < st.phases.len())
+                    {
+                        goto_p as usize
+                    } else {
+                        cur_phase_idx + 1
+                    };
+                    let has_next_phase =
+                        cur_stage.is_some_and(|st| next_phase_idx < st.phases.len());
+
+                    if self.is_survival_stage {
+                        let players = self.collect_stage_player_slots(db);
+                        self.survival_runtime
+                            .apply_wave_clear_vitals(&mut self.pool, &players);
+                        self.survival_runtime.advance_wave();
+                        let next_wave = self.survival_runtime.current_wave;
+                        if has_next_phase {
+                            let (_, music) = self.stage_runtime.advance_phase_and_spawn(
+                                &mut self.pool,
+                                db,
+                                &mut self.rng,
+                            );
+                            if let Some(m) = music {
+                                self.world_events.push(WorldEvent::BgmPlay(m));
+                            } else {
+                                self.world_events.push(WorldEvent::BgmPlay(
+                                    SurvivalRuntime::get_milestone_bgm(next_wave),
+                                ));
+                            }
+                        } else {
+                            let wave = self
+                                .survival_runtime
+                                .generate_wave(db.edition, next_wave);
+                            self.stage_runtime.spawn_custom_wave(
+                                &mut self.pool,
+                                db,
+                                &mut self.rng,
+                                &wave.spawns,
+                            );
+                            self.world_events.push(WorldEvent::BgmPlay(wave.bgm));
+                        }
+                        self.stage_banner_timer = 70;
+                    } else if has_next_phase {
+                        let cur_phase = &cur_stage.unwrap().phases[cur_phase_idx];
+                        let next_phase = &cur_stage.unwrap().phases[next_phase_idx];
+                        let mut player_crossed = next_phase_idx <= cur_phase_idx
+                            || cur_phase.bound <= 0
+                            || next_phase.bound <= cur_phase.bound;
+                        if !player_crossed {
+                            for i in 0..20usize {
+                                if self.pool.exists[i]
+                                    && self.pool.slots[i].team != 5
+                                    && self.pool.slots[i].hp > 0
+                                    && self.pool.slots[i].x >= cur_phase.bound - 120
+                                {
+                                    player_crossed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !player_crossed {
+                            self.stage_player_x_bound = 0;
+                            self.stage_camera_bound = if next_phase.bound > 794 {
+                                next_phase.bound - 794
+                            } else {
+                                0
+                            };
+                            self.stage_go_indicator = true;
+                        } else {
+                            let next_bound = next_phase.bound;
+                            self.stage_go_indicator = false;
+                            let (_, music) = self.stage_runtime.advance_phase_and_spawn(
+                                &mut self.pool,
+                                db,
+                                &mut self.rng,
+                            );
+                            if let Some(m) = music {
+                                self.world_events.push(WorldEvent::BgmPlay(m));
+                            }
+                            self.stage_player_x_bound = if next_bound > 0 { next_bound } else { 0 };
+                            self.stage_camera_bound = if next_bound > 794 {
+                                next_bound - 794
+                            } else {
+                                0
+                            };
+                        }
+                    } else {
+                        // Invariant #9: cross-major stage progression (1-1->1-2 or 1-5->2-1)
+                        let mut next_sid = cur_sid + 1;
+                        if db.stages.get(next_sid).is_none() {
+                            let next_major = ((cur_sid / 10) + 1) * 10;
+                            if next_major < 50 && db.stages.get(next_major).is_some() {
+                                next_sid = next_major;
+                            }
+                        }
+                        if db.stages.get(next_sid).is_some() {
+                            self.stage_clear_timer = 70;
+                            self.stage_go_indicator = false;
+                            let players = self.collect_stage_player_slots(db);
+                            self.survival_runtime
+                                .apply_wave_clear_vitals(&mut self.pool, &players);
+                            for &pslot in &players {
+                                let x = 50 + self.rng.next(0x10d, 30);
+                                let pl = &mut self.pool.slots[pslot.as_usize()];
+                                pl.x = x;
+                                pl.x_position = f64::from(x);
+                            }
+                            for i in 0..MAX_OBJECTS {
+                                self.pool.slots[i].ai_target_x = -1000;
+                                self.pool.slots[i].ai_target_z = -1000;
+                            }
+                            let mut clone_counts = [0i32; 20];
+                            for i in 20..MAX_OBJECTS {
+                                if !self.pool.exists[i] {
+                                    continue;
+                                }
+                                let obj = &self.pool.slots[i];
+                                let Some(of) = db.file(obj.file_idx) else {
+                                    continue;
+                                };
+                                // Retire defeated stage enemies before entering next section
+                                if of.obj_type == TYPE_CHARACTER
+                                    && obj.team == 5
+                                    && obj.hp <= 0
+                                    && obj.reserve < 2
+                                    && obj.join_hp <= 0
+                                {
+                                    self.pool.exists[i] = false;
+                                    continue;
+                                }
+                                if of.obj_type < 1 || obj.weapon_type < 0 {
+                                    let co = obj.clone;
+                                    if (0..20).contains(&co) {
+                                        if clone_counts[co as usize] >= 2 {
+                                            self.pool.exists[i] = false;
+                                        } else {
+                                            clone_counts[co as usize] += 1;
+                                        }
+                                    }
+                                } else {
+                                    self.pool.exists[i] = false;
+                                }
+                            }
+                            if (next_sid / 10) != (cur_sid / 10) {
+                                let next_bg_idx =
+                                    (((next_sid / 10) as i32).clamp(0, 5) + 1) as usize;
+                                if let Some(bg) = db.backgrounds.get(next_bg_idx) {
+                                    self.set_background(bg, next_bg_idx);
+                                    self.world_events.push(WorldEvent::BackgroundChanged {
+                                        bg_index: next_bg_idx,
+                                    });
+                                }
+                            }
+                            self.camera_x = 0;
+                            self.camera_vx = 0;
+                            let music = self.stage_runtime.start_stage(
+                                next_sid,
+                                &mut self.pool,
+                                db,
+                                &mut self.rng,
+                            );
+                            if let Some(m) = music {
+                                self.world_events.push(WorldEvent::BgmPlay(m));
+                            } else if (next_sid / 10) != (cur_sid / 10) {
+                                self.world_events
+                                    .push(WorldEvent::BgmStageDefault(next_sid / 10 + 1));
+                            }
+                            if let Some(p0) = self.stage_runtime.current_phase(&db.stages) {
+                                self.stage_player_x_bound = if p0.bound > 0 { p0.bound } else { 0 };
+                                self.stage_camera_bound =
+                                    if p0.bound > 794 { p0.bound - 794 } else { 0 };
+                            }
+                            self.stage_banner_timer = 70;
+                        } else {
+                            self.stage_runtime.mark_stage_cleared();
+                            self.stage_clear_timer = 100;
+                            self.round_counter += 1;
+                        }
+                    }
+                }
+            } else if !any_player_alive || self.stage_runtime.cleared {
+                self.round_counter += 1;
+                if !self.stage_runtime.cleared && self.round_counter == 80 {
+                    self.fast_forward = false;
+                    self.world_events.push(WorldEvent::BgmPause(true));
+                    self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
+                }
+                if (self.is_survival_stage || self.stage_runtime.cleared)
+                    && self.round_counter >= 100
+                {
+                    self.curtain_active = true;
+                    self.survival_runtime.reset();
+                    self.survival_runtime.difficulty =
+                        SurvivalDifficulty::from_i32(self.difficulty.clamp(0, 2));
+                }
+            }
+        } else {
+            let mut team_counts = [0i32; 40];
+            for i in 0..MAX_OBJECTS {
+                if !self.pool.exists[i] {
+                    continue;
+                }
+                let o = &self.pool.slots[i];
+                // vs_team_counts_exclude_clones_p4
+                if o.clone < 0
+                    && o.hp > 0
+                    && db
+                        .file(o.file_idx)
+                        .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
+                {
+                    let t = o.team as usize;
+                    if t > 0 && t < 40 && t != 5 {
+                        team_counts[t] += 1;
+                    }
+                }
+            }
+            let mut alive_teams = 0i32;
+            for (t, &cnt) in team_counts.iter().enumerate() {
+                if cnt > 0 {
+                    self.winning_team = t as i32;
+                    alive_teams += 1;
+                }
+            }
+            if alive_teams < 2 && self.mode != GameMode::Battle {
+                if alive_teams == 0 {
+                    self.winning_team = -1;
+                }
+                self.round_counter += 1;
+                if self.round_counter == 80 {
+                    if !matches!(
+                        self.mode,
+                        GameMode::Vs | GameMode::OneOnOne | GameMode::TwoOnTwo | GameMode::Demo
+                    ) {
+                        self.world_events.push(WorldEvent::BgmPause(true));
+                    }
+                    if self.mode != GameMode::Demo {
+                        self.fast_forward = false;
+                    }
+                    self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
+                }
+            } else if self.mode == GameMode::Battle && self.battle_hud_ctx.battle_over != 0 {
+                let t1_tot =
+                    self.last_battle_hud.team1_men + self.last_battle_hud.team1_reserve_total;
+                let t2_tot =
+                    self.last_battle_hud.team2_men + self.last_battle_hud.team2_reserve_total;
+                self.winning_team = if t1_tot > 0 && t2_tot == 0 {
+                    1
+                } else if t2_tot > 0 && t1_tot == 0 {
+                    2
+                } else {
+                    -1
+                };
+                self.round_counter += 1;
+                if self.round_counter == 80 {
+                    self.fast_forward = false;
+                    self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
+                }
+            } else if !matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
+                self.winning_team = -1;
+            }
+        }
+    }
+
+    fn handle_round_end_reverts(&mut self, db: &AssetDb) {
+        let louis_fidx = db.file_idx_by_id(LOUIS_DAT);
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let (uid, fid_opt, fusion_state, fusion_partner, fusion_self_id, fusion_partner_id) = {
+                let obj = &self.pool.slots[i];
+                (
+                    obj.uid,
+                    db.file(obj.file_idx).map(|f| f.id),
+                    obj.fusion_state,
+                    obj.fusion_partner,
+                    obj.fusion_self_id,
+                    obj.fusion_partner_id,
+                )
+            };
+            let Some(file_id) = fid_opt else {
+                continue;
+            };
+            if uid < 0 {
+                // ntsd_pein_no_louis_revert_p5
+                if db.edition != Edition::Ntsd && file_id == LOUISE_EX_DAT && !self.cheat_lf2net {
+                    if let Some(lf) = louis_fidx {
+                        self.pool.slots[i].file_idx = lf;
+                    }
+                } else if fusion_state >= 0 {
+                    self.pool.slots[i].fusion_state = -1;
+                    self.pool.slots[i].firen_counter = 900;
+                    if let Some(sf) = (fusion_self_id >= 0)
+                        .then(|| db.file_idx_by_id(fusion_self_id as u32))
+                        .flatten()
+                    {
+                        self.pool.slots[i].file_idx = sf;
+                    }
+                    if let Some(pslot) = fusion_partner {
+                        let pid = pslot.as_usize();
+                        if pid < MAX_OBJECTS && pid != i {
+                            let pf = (fusion_partner_id >= 0)
+                                .then(|| db.file_by_id(fusion_partner_id as u32))
+                                .flatten();
+                            let (hp_half, dhp_half, ox, oz, ofacing, oteam) = {
+                                let o = &mut self.pool.slots[i];
+                                o.hp /= 2;
+                                o.dark_hp /= 2;
+                                o.x_velocity = 0.0;
+                                o.frame_id1 = 112;
+                                o.mp = 0;
+                                (o.hp, o.dark_hp, o.x, o.z, o.facing, o.team)
+                            };
+                            let partner = &mut self.pool.slots[pid];
+                            partner.reset();
+                            if let Some((pf_idx, pf_def)) = pf {
+                                partner.file_idx = pf_idx;
+                                partner.weapon_hp = pf_def.weapon_hp;
+                            }
+                            self.pool.exists[pid] = true;
+                            partner.hp = hp_half;
+                            partner.dark_hp = dhp_half;
+                            partner.x = ox;
+                            partner.z = oz;
+                            partner.y = 0;
+                            partner.x_position = f64::from(ox);
+                            partner.z_position = f64::from(oz);
+                            partner.y_position = 0.0;
+                            partner.x_velocity = 0.0;
+                            partner.facing = 1 - ofacing;
+                            partner.frame_id1 = 112;
+                            partner.mp = 0;
+                            partner.team = oteam;
+                        }
+                    }
+                }
+            } else if let Some(orig) = db.file_idx_by_id(uid as u32) {
+                self.pool.slots[i].file_idx = orig;
+                self.pool.slots[i].uid = -1;
+            }
+        }
+
+        self.round_counter = 0;
+
+        if matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
+            if let Some(mut active_match) = self.tournament_active_match.take() {
+                let winner_team = if self.winning_team == 2 { 2 } else { 1 };
+                let win_len = if winner_team == 1 {
+                    active_match.team1_slots.len()
+                } else {
+                    active_match.team2_slots.len()
+                };
+                let t1_len = active_match.team1_slots.len();
+                let mut survivor_hps = Vec::with_capacity(win_len);
+                for k in 0..win_len {
+                    let expected_owner = if winner_team == 1 { k } else { t1_len + k } as i32;
+                    let mut hp_val = 100i32;
+                    for o in 0..8usize {
+                        if self.pool.exists[o] && self.pool.slots[o].owner == expected_owner {
+                            hp_val = self.pool.slots[o].hp.max(1);
+                            break;
+                        }
+                    }
+                    survivor_hps.push(hp_val);
+                }
+                self.tournament_mgr.complete_human_match(
+                    &mut active_match,
+                    winner_team,
+                    &survivor_hps,
+                );
+                self.tournament_mgr.state = if self.tournament_mgr.is_tournament_finished() {
+                    TournamentState::Victory
+                } else {
+                    TournamentState::Ladder
+                };
+                self.world_events.push(WorldEvent::TournamentMatchFinished {
+                    winner_team,
+                    survivor_hps,
+                });
+                return;
+            }
+        }
+        self.world_events.push(WorldEvent::ReturnToMenu);
+    }
+
+    fn step_loop_1<O: SimObserver>(
+        &mut self,
+        db: &AssetDb,
+        input_tick_done: &[bool; MAX_OBJECTS],
+        unlock_chars: i32,
+        observer: &mut O,
+    ) {
+        let stage_w = self.bg_width;
+        let z_min = self.bg_zmin;
+        let z_max = self.bg_zmax;
+        let match_running = self.round_counter == 0;
+
+        for (i, &tick_done) in input_tick_done.iter().enumerate() {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let fidx = self.pool.slots[i].file_idx;
+            let Some(file) = db.file(fidx) else {
+                continue;
+            };
+
+            let already_ticked = tick_done || (i >= 10 && file.obj_type == TYPE_CHARACTER);
+            if !already_ticked {
+                let traits = db.traits(fidx);
+                object_input_tick_observed(
+                    &mut self.pool.slots[i],
+                    ObjSlot(i as u16),
+                    file,
+                    traits,
+                    &mut self.rng,
+                    &mut self.audio_events,
+                    match_running,
+                    unlock_chars,
+                    observer,
+                );
+            }
+
+            let fid1 = self.pool.slots[i].frame_id1 as usize;
+            if let Some(fr) = file.frames.get(fid1) {
+                let state = fr.state;
+                // teleport_stage_wall_clamp_p5
+                if (state == 400 || state == 401) && self.shake == 0 {
+                    let mode = if state == 400 {
+                        TELEPORT_TO_ENEMY
+                    } else {
+                        TELEPORT_TO_TEAM
+                    };
+                    teleport_entity(&mut self.pool, db, ObjSlot(i as u16), mode);
+                    let min_tx = 20;
+                    let max_tx = (stage_w - 20).max(20);
+                    let obj = &mut self.pool.slots[i];
+                    obj.x = obj.x.clamp(min_tx, max_tx);
+                    obj.z = obj.z.clamp(z_min, z_max);
+                    obj.x_position = f64::from(obj.x);
+                    obj.z_position = f64::from(obj.z);
+                }
+                if state == 500
+                    && (self.pool.slots[i].transformed_to_id == -1 || self.pool.slots[i].uid > -1)
+                {
+                    self.pool.slots[i].frame_id1 = 0;
+                }
+                if state == 501 && self.pool.slots[i].transformed_to_id > -1 {
+                    let target_id = self.pool.slots[i].transformed_to_id as u32;
+                    if let Some(tf_idx) = db.file_idx_by_id(target_id) {
+                        self.pool.slots[i].uid = file.id as i32;
+                        self.pool.slots[i].file_idx = tf_idx;
+                        self.pool.slots[i].frame_id1 = 0;
+                        for c in 0..MAX_OBJECTS {
+                            if self.pool.exists[c]
+                                && self.pool.slots[c].clone == i as i32
+                                && self.pool.slots[c].hp > 0
+                            {
+                                self.pool.slots[c].file_idx = tf_idx;
+                                self.pool.slots[c].frame_id1 =
+                                    if self.pool.slots[c].y < 0 { 212 } else { 0 };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn step_loop_2(&mut self, db: &AssetDb) {
+        let etc_entry = db.file_by_id(ETC_DAT);
+
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let fidx = self.pool.slots[i].file_idx;
+            let Some(file) = db.file(fidx) else {
+                continue;
+            };
+            let traits = db.traits(fidx);
+
+            object_physics_tick(
+                &mut self.pool.slots[i],
+                file,
+                traits,
+                db.edition,
+                &mut self.audio_events,
+                self.counter_12,
+            );
+
+            let fid1 = self.pool.slots[i].frame_id1 as usize;
+            let state = file.frames.get(fid1).map(|f| f.state).unwrap_or(0);
+            if state == STATE_SELF_DESPAWN {
+                self.pool.exists[i] = false;
+                self.battle_troop_death_counted[i] = false;
+                continue;
+            }
+
+            if self.mode == GameMode::Battle && i >= 20 && file.obj_type == TYPE_CHARACTER {
+                if self.pool.slots[i].hp > 0 {
+                    self.battle_troop_death_counted[i] = false;
+                } else if !self.battle_troop_death_counted[i] {
+                    self.battle_troop_death_counted[i] = true;
+                    if self.pool.slots[i].player_index == 1 {
+                        self.battle_hud_ctx.team1_kills_or_deaths += 1;
+                    } else if self.pool.slots[i].player_index == 2 {
+                        self.battle_hud_ctx.team2_kills_or_deaths += 1;
+                    }
+                }
+            }
+
+            let lying_dead = state == STATE_LYING
+                && self.pool.slots[i].hp <= 0
+                && (self.pool.slots[i].clone >= 0 || self.pool.slots[i].team == 5 || i >= 20)
+                && self.pool.slots[i].blink_time > 0
+                && self.pool.slots[i].blink_time < 5;
+            if lying_dead {
+                if self.pool.slots[i].join_hp > 0 {
+                    let (ox, oy, oz, oteam) = {
+                        let obj = &mut self.pool.slots[i];
+                        obj.team = 1;
+                        obj.reserve = obj.join_reserve;
+                        obj.max_hp = obj.join_hp;
+                        obj.dark_hp = obj.join_hp;
+                        obj.hp = obj.join_hp;
+                        obj.join_hp = 0;
+                        obj.mp = 0;
+                        if (30..=36).contains(&file.id) {
+                            obj.pic_no_gain = 140;
+                        }
+                        obj.frame_id1 = 219;
+                        obj.shaking = 10;
+                        (obj.x, obj.y, obj.z, obj.team)
+                    };
+                    if let (Some(ms), Some((ef_idx, ef_def))) =
+                        (self.pool.find_free_slot(50), etc_entry)
+                    {
+                        let m = &mut self.pool.slots[ms.as_usize()];
+                        m.reset();
+                        m.file_idx = ef_idx;
+                        m.weapon_hp = ef_def.weapon_hp;
+                        m.x = ox;
+                        m.y = oy;
+                        m.z = oz + 1;
+                        m.team = oteam;
+                        m.x_position = f64::from(m.x);
+                        m.y_position = f64::from(m.y);
+                        m.z_position = f64::from(m.z);
+                        m.frame_id1 = 6;
+                        m.facing = FACING_RIGHT;
+                        self.pool.exists[ms.as_usize()] = true;
+                    }
+                } else if self.pool.slots[i].reserve < 2 {
+                    self.pool.exists[i] = false;
+                    continue;
+                } else {
+                    let obj_team = self.pool.slots[i].team;
+                    self.pool.slots[i].reserve -= 1;
+                    let (mut sum_x, mut sum_z, mut count) = (0i32, 0i32, 0i32);
+                    for t in 0..MAX_OBJECTS {
+                        if self.pool.exists[t]
+                            && self.pool.slots[t].team == obj_team
+                            && self.pool.slots[t].hp > 0
+                        {
+                            sum_x += self.pool.slots[t].x;
+                            sum_z += self.pool.slots[t].z;
+                            count += 1;
+                        }
+                    }
+                    let new_pos = (count > 0).then(|| {
+                        let rx = (sum_x / count) + self.rng.next(0, 51) - 26;
+                        let rz = (sum_z / count) + self.rng.next(0, 31) - 16;
+                        (rx, rz)
+                    });
+                    let obj = &mut self.pool.slots[i];
+                    if let Some((rx, rz)) = new_pos {
+                        obj.x = rx;
+                        obj.z = rz;
+                        obj.x_position = f64::from(rx);
+                        obj.z_position = f64::from(rz);
+                    }
+                    obj.y = -300;
+                    obj.y_position = -300.0;
+                    obj.mp = 500;
+                    obj.dark_hp = obj.max_hp;
+                    obj.hp = obj.max_hp;
+                    obj.blink_time = 20;
+                    obj.frame_id1 = 212;
+                    obj.y_velocity = 0.0;
+                }
+            }
+
+            // Rudolf revert via D+J+A while transformed
+            if self.pool.slots[i].uid > -1
+                && self.pool.slots[i].click_dja == 3
+                && self.pool.slots[i].y == 0
+                && self.pool.slots[i].hp > 0
+            {
+                let orig_id = self.pool.slots[i].uid as u32;
+                self.pool.slots[i].click_dja = 0;
+                if let Some(orig_fidx) = db.file_idx_by_id(orig_id) {
+                    self.pool.slots[i].file_idx = orig_fidx;
+                    self.pool.slots[i].frame_id1 = 245;
+                    self.pool.slots[i].uid = -1;
+                    for c in 0..MAX_OBJECTS {
+                        if self.pool.exists[c]
+                            && self.pool.slots[c].clone == i as i32
+                            && self.pool.slots[c].hp > 0
+                        {
+                            self.pool.slots[c].file_idx = orig_fidx;
+                            self.pool.slots[c].frame_id1 =
+                                if self.pool.slots[c].y < 0 { 212 } else { 0 };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn step_mid_frame_combat<O: SimObserver>(
+        &mut self,
+        db: &AssetDb,
+        unlock_chars: i32,
+        observer: &mut O,
+    ) {
+        let game_mode = self.mode as u32;
+        world_process_weapons(&mut self.pool, db, &mut self.rng);
+
+        for i in 0..MAX_OBJECTS {
+            if self.pool.exists[i] {
+                let o = &mut self.pool.slots[i];
+                o.successful_attacks = 0;
+                o.attackable_distance = 1000;
+                o.vulnerable_distance = 1000;
+                o.flag_eb = 0;
+            }
+        }
+
+        // Authentic double firzen_fusion cadence:
+        // #1 inside world_step_collisions (unlock_chars = 0)
+        // #2 directly after (unlock_chars)
+        world_step_collisions(&mut self.pool, db, &mut self.rng, game_mode);
+        world_process_firzen_fusion(&mut self.pool, db, unlock_chars);
+
+        let mut weapon_count = 0i32;
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let Some(t) = db.file(self.pool.slots[i].file_idx).map(|f| f.obj_type) else {
+                continue;
+            };
+            if matches!(
+                t,
+                TYPE_LIGHT_WEAPON | TYPE_HEAVY_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK
+            ) {
+                weapon_count += 1;
+            }
+            if t == TYPE_CHARACTER {
+                attack_process(
+                    &mut self.pool,
+                    db,
+                    &mut self.rng,
+                    &mut self.visual_rng,
+                    &mut self.audio_events,
+                    ObjSlot(i as u16),
+                    self.counter_12,
+                );
+            }
+        }
+
+        // Random sky weapon drop (weapon_count < 4 && rng(0, 200) == 0)
+        if weapon_count < 4 && self.rng.next(0, 200) == 0 {
+            let mut cands = Vec::new();
+            for (idx, fp) in db.files.iter().enumerate() {
+                if fp.id >= 100
+                    && fp.id < 200
+                    && !(db.edition == Edition::Ntsd && (fp.id == MILK_DAT || fp.id == BEER_DAT))
+                    && ((fp.id != MILK_DAT && fp.id != BEER_DAT)
+                        || (self.rng.next(0, 2) != 0
+                            && !matches!(
+                                self.mode,
+                                GameMode::Stage
+                                    | GameMode::OneOnOne
+                                    | GameMode::TwoOnTwo
+                                    | GameMode::Battle
+                            )))
+                {
+                    cands.push(lf2_core::FileIdx(idx as u16));
+                }
+            }
+            if !cands.is_empty() {
+                if let Some(fs) = self.pool.find_free_slot(50) {
+                    let wf_idx = cands[self.rng.next(0, cands.len() as i32) as usize];
+                    let wf = db.file(wf_idx).unwrap();
+                    let sx = self.rng.next(0, 30)
+                        + 30
+                        + self.rng.next(0, 30) * ((self.bg_width - 60) / 30);
+                    let zw = if self.bg_zmax > self.bg_zmin + 60 {
+                        self.bg_zmax - self.bg_zmin - 60
+                    } else {
+                        60
+                    };
+                    let sz = self.rng.next(0, 30)
+                        + self.bg_zmin
+                        + 30
+                        + self.rng.next(0, 30) * (zw / 30);
+                    let w = &mut self.pool.slots[fs.as_usize()];
+                    w.reset();
+                    w.file_idx = wf_idx;
+                    w.weapon_hp = wf.weapon_hp;
+                    w.x = sx;
+                    w.y = -500;
+                    w.z = sz;
+                    w.x_position = f64::from(sx);
+                    w.y_position = -500.0;
+                    w.z_position = f64::from(sz);
+                    w.owner = 99;
+                    if wf.id == MILK_DAT {
+                        w.hp = 200;
+                    }
+                    self.pool.exists[fs.as_usize()] = true;
+                    self.pool.clear_vrest_for_slot(fs);
+                }
+            }
+        }
+
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            if db
+                .file(self.pool.slots[i].file_idx)
+                .is_some_and(|f| f.obj_type > TYPE_CHARACTER)
+            {
+                attack_process(
+                    &mut self.pool,
+                    db,
+                    &mut self.rng,
+                    &mut self.visual_rng,
+                    &mut self.audio_events,
+                    ObjSlot(i as u16),
+                    self.counter_12,
+                );
+            }
+        }
+
+        world_process_cpoint_chain_observed(&mut self.pool, db, observer);
+        world_process_cpoint_sync(&mut self.pool, db);
+        world_validate_weapon_holders(&mut self.pool);
+        world_process_weapons(&mut self.pool, db, &mut self.rng);
+
+        if self.mode == GameMode::Battle {
+            self.battle_runtime.step_simulation();
+        }
+
+        // Pre-Loop-3 bounds enforcement
+        let d_z_min = f64::from(self.bg_zmin);
+        let d_z_max = f64::from(self.bg_zmax);
+        let d_stage_w = f64::from(self.bg_width);
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let Some(file) = db.file(self.pool.slots[i].file_idx) else {
+                continue;
+            };
+            let obj = &mut self.pool.slots[i];
+            if file.obj_type == TYPE_CHARACTER {
+                obj.z_position = obj.z_position.clamp(d_z_min, d_z_max);
+            } else {
+                obj.z_position = obj.z_position.clamp(d_z_min - 1.0, d_z_max + 1.0);
+            }
+            obj.z = obj.z_position as i32;
+
+            if file.obj_type == TYPE_ATTACK {
+                if obj.x_position < -300.0 || obj.x_position > d_stage_w + 300.0 {
+                    self.pool.exists[i] = false;
+                }
+            } else if file.obj_type == TYPE_CHARACTER {
+                let x_min = if i < 20 {
+                    if obj.team == 5 { -300.0 } else { 0.0 }
+                } else {
+                    -100.0
+                };
+                let x_max = if i < 20 { d_stage_w } else { d_stage_w + 100.0 };
+                obj.x_position = obj.x_position.clamp(x_min, x_max);
+            } else if (file.id == MILK_DAT || file.id == BEER_DAT) && obj.player_index > 0 {
+                obj.x_position = obj.x_position.clamp(10.0, d_stage_w - 10.0);
+            } else if (obj.x_position < 0.0 || obj.x_position > d_stage_w) && obj.y == 0 {
+                self.pool.exists[i] = false;
+            }
+            obj.x = obj.x_position as i32;
+        }
+
+        world_average_velocities(&mut self.pool);
+    }
+
+    fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, observer: &mut O) {
+        let mut spawned_this_tick = [false; MAX_OBJECTS];
+        let broken_entry = db.file_by_id(BROKEN_WEAPON_DAT);
+        let etc_entry = db.file_by_id(ETC_DAT);
+        let lex_fidx = db.file_idx_by_id(LOUISE_EX_DAT);
+        let armour_entry = db.file_by_id(LOUIS_ARMOUR_DAT);
+        let wrister_entry = db.file_by_id(LOUIS_WRISTER_DAT);
+
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] || spawned_this_tick[i] {
+                continue;
+            }
+            let Some(pre_file) = db.file(self.pool.slots[i].file_idx) else {
+                continue;
+            };
+
+            // state_4xxx_and_clone_master_ko_p4
+            if pre_file.obj_type == TYPE_CHARACTER {
+                let co = self.pool.slots[i].clone;
+                if co >= 0 && (co as usize) < MAX_OBJECTS && self.pool.slots[i].hp > 0 {
+                    let master_dead = !self.pool.exists[co as usize]
+                        || self.pool.slots[co as usize].hp <= 0;
+                    if master_dead {
+                        self.pool.slots[i].hp = 0;
+                        self.pool.slots[i].dark_hp = 0;
+                    }
+                }
+            }
+
+            if let Some(pre_fr) = pre_file.frames.get(self.pool.slots[i].frame_id1 as usize) {
+                let pre_state = pre_fr.state;
+                if pre_file.obj_type == TYPE_CHARACTER && pre_state == 9995 {
+                    if let Some(lex) = lex_fidx {
+                        self.pool.slots[i].file_idx = lex;
+                    }
+                    self.pool.slots[i].frame_id1 = 0;
+                } else if (4000..5000).contains(&pre_state) {
+                    if let Some(tf) = db.file_idx_by_id(pre_state - 4000) {
+                        self.pool.slots[i].file_idx = tf;
+                        self.pool.slots[i].frame_id1 = 0;
+                        self.pool.slots[i].pic_no_gain = 0;
+                    }
+                } else if pre_state > 7999 && pre_state < 9000 {
+                    if let Some(tf) = db.file_idx_by_id(pre_state - 8000) {
+                        self.pool.slots[i].file_idx = tf;
+                    }
+                    self.pool.slots[i].frame_id1 = 0;
+                    self.pool.slots[i].pic_no_gain = 140;
+                } else if pre_file.obj_type == TYPE_CHARACTER
+                    && pre_state == 9996
+                    && self.pool.slots[i].wait_counter == 1
+                {
+                    let (ox, oy, oz) = (
+                        self.pool.slots[i].x,
+                        self.pool.slots[i].y,
+                        self.pool.slots[i].z,
+                    );
+                    for p in 0..5i32 {
+                        let Some(s) = self.pool.find_free_slot(50) else {
+                            break;
+                        };
+                        let Some((pf_idx, pf_def)) =
+                            (if p == 4 { armour_entry } else { wrister_entry })
+                        else {
+                            continue;
+                        };
+                        let sx = ox + self.rng.next(0x9b, 7) - 3;
+                        let sy = oy + self.rng.next(0x9c, 7) - 9;
+                        let sz = oz + 1;
+                        let vy = -f64::from(self.rng.next(0x9d, 15) / 2) - 5.0;
+                        let vz = if p == 0 || p == 2 {
+                            f64::from(self.rng.next(0, 4)) + 3.0
+                        } else if p == 1 || p == 3 {
+                            -3.0 - f64::from(self.rng.next(0, 4))
+                        } else {
+                            1.0
+                        };
+                        let vx = if p < 2 {
+                            -10.0 - f64::from(self.rng.next(0, 4))
+                        } else if p < 4 {
+                            f64::from(self.rng.next(0, 4)) + 10.0
+                        } else {
+                            f64::from(self.rng.next(0, 7)) - 3.0
+                        };
+                        let fid = self.rng.next(0, 4) as u32;
+                        let face = self.rng.next(0, 2) as u8;
+
+                        let sh = &mut self.pool.slots[s.as_usize()];
+                        sh.reset();
+                        sh.file_idx = pf_idx;
+                        sh.weapon_hp = pf_def.weapon_hp;
+                        sh.x = sx;
+                        sh.y = sy;
+                        sh.z = sz;
+                        sh.x_position = f64::from(sx);
+                        sh.y_position = f64::from(sy);
+                        sh.z_position = f64::from(sz);
+                        sh.x_velocity = vx;
+                        sh.y_velocity = vy;
+                        sh.z_velocity = vz;
+                        sh.arest = 6;
+                        sh.frame_id1 = fid;
+                        sh.facing = face;
+                        self.pool.exists[s.as_usize()] = true;
+                    }
+                }
+            }
+
+            // Re-fetch active file after potential 9995/4xxx/8xxx transform
+            let fidx = self.pool.slots[i].file_idx;
+            let Some(file) = db.file(fidx) else {
+                continue;
+            };
+
+            if file.obj_type == TYPE_CHARACTER {
+                let obj = &mut self.pool.slots[i];
+                if obj.hp > 0 && obj.hp < obj.dark_hp && self.counter_12 == 0 {
+                    obj.hp += 1;
+                }
+                if obj.thrown_injury < 0 && self.counter_12 == 0 {
+                    let loss = if obj.armor_multiplier > 0 {
+                        900 / (obj.armor_multiplier as i32)
+                    } else {
+                        9
+                    };
+                    obj.hp = (obj.hp - loss).max(0);
+                    obj.dark_hp = (obj.dark_hp - loss / 3).max(0);
+                    obj.hp_lost = obj.hp_lost.wrapping_add(9);
+                }
+                if (obj.clone == -1 || obj.mp < 150)
+                    && obj.mp < 500
+                    && self.counter_3 == 0
+                    && obj.blink_time >= 0
+                {
+                    let mut eff_hp = obj.hp.min(500);
+                    // edition_boss_mp_regen_and_old_kind2_frame0_p5
+                    if (db.edition == Edition::Vanilla
+                        && (file.id == FIRZEN_DAT || file.id == JULIAN_DAT))
+                        || (db.edition.is_kate()
+                            && (file.id == 38 || file.id == FIRZEN_DAT || file.id == JULIAN_DAT))
+                    {
+                        eff_hp /= 2;
+                    }
+                    obj.mp += (500 - eff_hp) / 100 + 1;
+                }
+                if self.unlimited_mp && obj.mp < 500 {
+                    obj.mp = 500;
+                }
+            }
+
+            object_frame_advance(
+                &mut self.pool.slots[i],
+                file,
+                db.traits(fidx),
+                &mut self.audio_events,
+                self.mode as i32,
+                i,
+                i32::from(!self.unlimited_mp),
+                self.round_counter == 0,
+            );
+
+            let mut curr_f = self.pool.slots[i].frame_id1 as i32;
+            if curr_f / 100 == 11 || curr_f / 100 == 12 {
+                for c in 0..MAX_OBJECTS {
+                    if self.pool.exists[c] && self.pool.slots[c].clone == i as i32 {
+                        self.pool.slots[c].blink_time = 1100 - curr_f;
+                    }
+                }
+                self.pool.slots[i].blink_time = 1100 - curr_f;
+                self.pool.slots[i].frame_id1 = 0;
+                continue;
+            }
+
+            if !(0..=399).contains(&curr_f) {
+                // protect_living_primary_fighter_curr_f_oob_p6
+                let keep_primary_fighter = i < 8
+                    && file.obj_type == TYPE_CHARACTER
+                    && self.pool.slots[i].clone < 0
+                    && self.pool.slots[i].hp > 0;
+                self.pool.slots[i].frame_id1 =
+                    if keep_primary_fighter && self.pool.slots[i].y < 0 {
+                        212
+                    } else {
+                        0
+                    };
+                self.pool.slots[i].wait_counter = 0;
+                if !keep_primary_fighter {
+                    self.pool.exists[i] = false;
+                }
+                continue;
+            }
+
+            if file.obj_type == TYPE_CHARACTER
+                && self.pool.slots[i].hp < 1
+                && (curr_f < 12 || curr_f == 110 || curr_f == 111)
+            {
+                let obj = &mut self.pool.slots[i];
+                obj.frame_id1 = 186;
+                obj.y_velocity = -3.0;
+                obj.y_accl = -3.0;
+                obj.y_position = -1.0;
+                obj.y = -1;
+                curr_f = 186;
+            }
+
+            if file.obj_type == TYPE_CHARACTER
+                && self.pool.slots[i].y == 0
+                && self.pool.slots[i].y_position == 0.0
+                && self.pool.slots[i].y_velocity == 0.0
+                && self.pool.slots[i].y_accl == 0.0
+                && (((180..190).contains(&curr_f) && curr_f != 184) || (212..215).contains(&curr_f))
+            {
+                let obj = &mut self.pool.slots[i];
+                obj.frame_id1 = 186;
+                obj.y_velocity = -3.0;
+                obj.y_accl = -3.0;
+                obj.y_position = -1.0;
+                obj.y = -1;
+            }
+
+            // held_weapon_opoint_and_kind2_release_p4
+            if self.pool.slots[i].weapon_type < 0 {
+                self.pool.slots[i].wait_counter = 0;
+            }
+
+            let cur_fid1 = self.pool.slots[i].frame_id1 as usize;
+            let opoint_opt = file
+                .frames
+                .get(cur_fid1)
+                .filter(|cf| {
+                    cf.opoint.kind > 0
+                        && cf.opoint.oid > 0
+                        && self.pool.slots[i].wait_counter == 0
+                        && !(self.pool.slots[i].shaking < 0 && file.obj_type == TYPE_CHARACTER)
+                })
+                .map(|cf| (cf.centerx, cf.centery, cf.state, cf.opoint.clone()));
+
+            if let Some((cf_cx, cf_cy, cf_state, op)) = opoint_opt {
+                let mut count = 1usize;
+                let mut face_mode = op.facing;
+                if face_mode > 10 {
+                    count = (face_mode / 10) as usize;
+                    face_mode %= 10;
+                }
+                let mut spawned_slots = [0usize; 128];
+                let mut spawned_count = 0usize;
+
+                let (
+                    obj_owner,
+                    obj_facing,
+                    obj_x,
+                    obj_y,
+                    obj_z_pos,
+                    obj_team,
+                    obj_click_up,
+                    obj_click_down,
+                    obj_clone,
+                    obj_blink,
+                ) = {
+                    let o = &self.pool.slots[i];
+                    (
+                        o.owner,
+                        o.facing,
+                        o.x,
+                        o.y,
+                        o.z_position,
+                        o.team,
+                        o.click_up,
+                        o.click_down,
+                        o.clone,
+                        o.blink_time,
+                    )
+                };
+
+                for k in 0..count {
+                    if spawned_count >= 128 {
+                        break;
+                    }
+                    let (Some(ns_slot), Some((of_idx, of))) =
+                        (self.pool.find_free_slot(50), db.file_by_id(op.oid))
+                    else {
+                        break;
+                    };
+                    let ns = ns_slot.as_usize();
+                    spawned_slots[spawned_count] = ns;
+                    spawned_count += 1;
+
+                    let no = &mut self.pool.slots[ns];
+                    no.reset();
+                    no.file_idx = of_idx;
+                    no.weapon_hp = of.weapon_hp;
+                    no.owner = obj_owner;
+                    self.pool.exists[ns] = true;
+                    self.pool.clear_vrest_for_slot(ns_slot);
+
+                    let no = &mut self.pool.slots[ns];
+                    no.x = if obj_facing == FACING_RIGHT {
+                        (obj_x - cf_cx) + op.x
+                    } else {
+                        (cf_cx - op.x) + obj_x
+                    };
+                    no.y = (obj_y - cf_cy) + op.y;
+                    no.team = obj_team;
+                    no.z_position = obj_z_pos + 1.0;
+                    no.y_position = f64::from(no.y);
+                    no.x_position = f64::from(no.x);
+                    no.z = no.z_position as i32;
+
+                    // mark_opoint_spawned_slot_birth + QA hook #5
+                    spawned_this_tick[ns] = true;
+                    observer.on_opoint_spawn(no.owner, of.id);
+
+                    no.frame_id1 = op.action;
+                    no.frame_id2 = 0xFFFF;
+                    no.frame_id3 = op.action;
+                    no.frame_id4 = op.action;
+                    no.y_velocity = f64::from(op.dvy);
+                    no.z_velocity = 0.0;
+
+                    if let Some(nfr) = of.frames.get(no.frame_id1 as usize) {
+                        let nstate = nfr.state;
+                        if (nstate == 3000 || nstate == 1002 || nstate == 3006)
+                            && of.id != FIRZEN_BALL_DAT
+                            && of.id != BAT_BALL_DAT
+                        {
+                            if obj_click_up && !obj_click_down {
+                                no.z_velocity = -2.5;
+                            } else if obj_click_down {
+                                no.z_velocity = 2.5;
+                            }
+                            if of.id == FIREN_FLAME_DAT {
+                                no.z_velocity *= 0.25;
+                            }
+                        }
+                    }
+
+                    if of.obj_type == TYPE_CHARACTER {
+                        no.clone = if obj_clone < 0 { i as i32 } else { obj_clone };
+                        no.blink_time = obj_blink;
+                    }
+
+                    no.facing = if face_mode == 0 {
+                        obj_facing
+                    } else if face_mode == 1 {
+                        1 - obj_facing
+                    } else {
+                        FACING_RIGHT
+                    };
+
+                    let base_vx = if no.facing == FACING_RIGHT {
+                        f64::from(op.dvx)
+                    } else {
+                        -f64::from(op.dvx)
+                    };
+                    no.x_velocity = base_vx;
+
+                    if count > 1 {
+                        let spread = (k as f64 * 10.0) / ((count as f64) - 1.0) - 5.0;
+                        no.z_velocity += spread;
+                        // mirror_zero_speed_spread (a2b142b)
+                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread, no.facing);
+                    }
+
+                    if file.obj_type == TYPE_ATTACK && cf_state == 3003 {
+                        no.vrest_of_objects[i] = 10;
+                    }
+
+                    // clone_hp_and_opoint_kind2_old_weapon_p4
+                    if of.obj_type == TYPE_CHARACTER {
+                        let is_illusion_self_clone = db.edition != Edition::Ntsd
+                            && file.id == of.id
+                            && (of.id == RUDOLF_DAT || of.id == JULIAN_DAT);
+                        if is_illusion_self_clone {
+                            no.hp = 10;
+                            no.max_hp = 10;
+                            no.dark_hp = 10;
+                            no.mp = 5;
+                        } else {
+                            no.mp = 150;
+                        }
+                    }
+
+                    if op.kind == 2 {
+                        let old_wt = self.pool.slots[i].weapon_type;
+                        let old_wid = self.pool.slots[i].weapon_id;
+                        if old_wt != 0
+                            && old_wid >= 0
+                            && (old_wid as usize) < MAX_OBJECTS
+                            && self.pool.exists[old_wid as usize]
+                        {
+                            // opoint_kind2_old_weapon_frame0_reset_p5
+                            let ow_idx = old_wid as usize;
+                            let ow_fidx = self.pool.slots[ow_idx].file_idx;
+                            self.pool.slots[ow_idx].weapon_type = 0;
+                            self.pool.slots[ow_idx].holder_id = 0;
+                            self.pool.slots[ow_idx].frame_id1 = 0;
+                            if let Some(ow_file) = db.file(ow_fidx) {
+                                let next_oob = ow_file
+                                    .frames
+                                    .get(0)
+                                    .is_some_and(|f0| f0.next >= 1000);
+                                let ntsd_token = db.edition == Edition::Ntsd
+                                    && (ow_file.id == BEER_DAT || ow_file.id == MILK_DAT);
+                                if next_oob || ntsd_token {
+                                    self.pool.exists[ow_idx] = false;
+                                }
+                            }
+                        }
+                        self.pool.slots[i].weapon_type = 1;
+                        self.pool.slots[i].weapon_id = ns as i32;
+                        self.pool.slots[ns].weapon_type = -1;
+                        self.pool.slots[ns].holder_id = i as i32;
+                        self.pool.slots[ns].team = obj_team;
+                    }
+                }
+
+                if spawned_count > 1 {
+                    for a in 0..spawned_count {
+                        let sid = spawned_slots[a];
+                        if (spawned_count & 1) == 0 {
+                            if a + 1 < spawned_count / 2 {
+                                self.pool.slots[sid].arest =
+                                    ((spawned_count / 2 - a) * 2 - 2) as i32;
+                            } else if a > spawned_count / 2 {
+                                self.pool.slots[sid].arest = ((a - spawned_count / 2) * 2) as i32;
+                            }
+                        } else if a < spawned_count / 2 {
+                            self.pool.slots[sid].arest = ((spawned_count / 2 - a) * 2) as i32;
+                        } else if a > spawned_count / 2 {
+                            self.pool.slots[sid].arest = ((a - spawned_count / 2) * 2) as i32;
+                        }
+                        for &prev_sid in &spawned_slots[..a] {
+                            self.pool.slots[sid].vrest_of_objects[prev_sid] = 40;
+                            self.pool.slots[prev_sid].vrest_of_objects[sid] = 40;
+                        }
+                    }
+                }
+            } else if matches!(
+                file.obj_type,
+                TYPE_LIGHT_WEAPON | TYPE_HEAVY_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK
+            ) && self.pool.slots[i].weapon_hp < 0
+            {
+                self.pool.slots[i].weapon_hp = 0;
+                let wid = file.id;
+                let pieces = match wid {
+                    HOE_DAT | LOUIS_ARMOUR_DAT => 7,
+                    STICK_DAT | ICE_SWORD_DAT | LOUIS_WRISTER_DAT => 5,
+                    HENRY_ARROW1_DAT | KNIFE_DAT | BOOMERANG_DAT => 3,
+                    STONE_DAT => 13,
+                    WOODEN_BOX_DAT => 15,
+                    BASEBALL_DAT => 4,
+                    MILK_DAT | BEER_DAT => 9,
+                    _ => 0,
+                };
+                if file.weapon_broken_sound_id >= 0 {
+                    self.audio_events.push(AudioEvent::ItemSound {
+                        world_x: self.pool.slots[i].x,
+                        sound_id: file.weapon_broken_sound_id,
+                    });
+                }
+                let (ox, oy, oz) = (
+                    self.pool.slots[i].x,
+                    self.pool.slots[i].y,
+                    self.pool.slots[i].z,
+                );
+                if let Some((bw_idx, bw_def)) = broken_entry {
+                    for p in 0..pieces {
+                        let Some(s) = self.pool.find_free_slot(50) else {
+                            break;
+                        };
+                        let sx = ox + self.rng.next(0, 7) - 3;
+                        let sy = oy + self.rng.next(0, 7) - 3;
+                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
+                        let mut vy = if matches!(wid, STONE_DAT | WOODEN_BOX_DAT | ICE_SWORD_DAT) {
+                            -f64::from(self.rng.next(0, 11) / 2) - 8.0
+                        } else {
+                            -f64::from(self.rng.next(0, 11) / 2) - 6.0
+                        };
+                        let fid = match wid {
+                            STONE_DAT => {
+                                if p < 5 {
+                                    self.rng.next(0, 4) as u32
+                                } else {
+                                    (self.rng.next(0, 4) + 4) as u32
+                                }
+                            }
+                            STICK_DAT => {
+                                if p < 2 {
+                                    (self.rng.next(0, 4) + 10) as u32
+                                } else {
+                                    (self.rng.next(0, 4) + 14) as u32
+                                }
+                            }
+                            ICE_SWORD_DAT => {
+                                if p < 2 {
+                                    (self.rng.next(0, 4) + 150) as u32
+                                } else {
+                                    (self.rng.next(0, 4) + 154) as u32
+                                }
+                            }
+                            HOE_DAT => {
+                                if p < 5 {
+                                    (self.rng.next(0, 2) * 4 + 20 + self.rng.next(0, 2)) as u32
+                                } else {
+                                    (self.rng.next(0, 2) + 30) as u32
+                                }
+                            }
+                            WOODEN_BOX_DAT => {
+                                if p < 2 {
+                                    (self.rng.next(0, 4) + 40) as u32
+                                } else if p < 5 {
+                                    (self.rng.next(0, 4) + 44) as u32
+                                } else if p < 8 {
+                                    (self.rng.next(0, 4) + 50) as u32
+                                } else {
+                                    (self.rng.next(0, 4) + 54) as u32
+                                }
+                            }
+                            KNIFE_DAT => {
+                                if p < 2 {
+                                    (self.rng.next(0, 2) + 54) as u32
+                                } else {
+                                    (self.rng.next(0, 2) + 30) as u32
+                                }
+                            }
+                            BOOMERANG_DAT => (self.rng.next(0, 2) + 170) as u32,
+                            BASEBALL_DAT => (self.rng.next(0, 4) + 60) as u32,
+                            MILK_DAT => {
+                                if p < 1 {
+                                    (self.rng.next(0, 4) + 70) as u32
+                                } else if p < 3 {
+                                    (self.rng.next(0, 4) + 80) as u32
+                                } else {
+                                    let f = (self.rng.next(0, 4) + 74) as u32;
+                                    vy = -f64::from(self.rng.next(0, 11) / 2) - 4.0;
+                                    f
+                                }
+                            }
+                            BEER_DAT => {
+                                if p < 1 {
+                                    (self.rng.next(0, 4) + 160) as u32
+                                } else if p < 3 {
+                                    (self.rng.next(0, 4) + 164) as u32
+                                } else {
+                                    let f = (self.rng.next(0, 4) + 74) as u32;
+                                    vy = -f64::from(self.rng.next(0, 11) / 2) - 4.0;
+                                    f
+                                }
+                            }
+                            LOUIS_WRISTER_DAT | LOUIS_ARMOUR_DAT => {
+                                (self.rng.next(0, 4) + 174) as u32
+                            }
+                            _ => 0,
+                        };
+                        let sh = &mut self.pool.slots[s.as_usize()];
+                        sh.reset();
+                        sh.file_idx = bw_idx;
+                        sh.weapon_hp = bw_def.weapon_hp;
+                        sh.x = sx;
+                        sh.y = sy;
+                        sh.z = oz;
+                        sh.x_position = f64::from(sx);
+                        sh.y_position = f64::from(sy);
+                        sh.z_position = f64::from(oz);
+                        sh.x_velocity = vx;
+                        sh.y_velocity = vy;
+                        sh.frame_id1 = fid;
+                        self.pool.exists[s.as_usize()] = true;
+                    }
+                }
+                self.pool.exists[i] = false;
+                continue;
+            } else if i < 8
+                && self.pool.slots[i].hp > 0
+                && file.obj_type == TYPE_CHARACTER
+                && self.mode != GameMode::Demo
+                && self.pool.slots[i].owner >= 0
+                && (self.pool.slots[i].owner as usize) < 4
+                && self.slots[self.pool.slots[i].owner as usize].joined
+                && self.slots[self.pool.slots[i].owner as usize].is_human
+            {
+                // human_only_team_order_commands_p6: D-J-D-J (100 Come!), D-D-D-D (102 Stay!), D-A-D-A (104 Move!)
+                let hist = self.pool.slots[i].input_history;
+                let cmd = if hist[1] == 9 {
+                    if hist[2] == 0 && hist[3] == 9 && hist[4] == 0 {
+                        100
+                    } else if hist[2] == 9 && hist[3] == 9 && hist[4] == 9 {
+                        102
+                    } else if hist[2] == 5 && hist[3] == 9 && hist[4] == 5 {
+                        104
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                if cmd != 0 {
+                    self.pool.slots[i].input_history = [0; 5];
+                    let (ox, oz, oteam) = (
+                        self.pool.slots[i].x,
+                        self.pool.slots[i].z,
+                        self.pool.slots[i].team,
+                    );
+                    if let (Some(ms), Some((ef_idx, ef_def))) =
+                        (self.pool.find_free_slot(50), etc_entry)
+                    {
+                        let m = &mut self.pool.slots[ms.as_usize()];
+                        m.reset();
+                        m.file_idx = ef_idx;
+                        m.weapon_hp = ef_def.weapon_hp;
+                        m.x = ox;
+                        m.y = 0;
+                        m.z = oz;
+                        m.frame_id1 = (cmd - 100) as u32;
+                        m.x_position = f64::from(ox);
+                        m.y_position = 0.0;
+                        m.z_position = f64::from(oz);
+                        self.pool.exists[ms.as_usize()] = true;
+
+                        for t in 0..MAX_OBJECTS {
+                            if self.pool.exists[t]
+                                && self.pool.slots[t].hp > 0
+                                && self.pool.slots[t].team == oteam
+                                && db
+                                    .file(self.pool.slots[t].file_idx)
+                                    .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
+                            {
+                                if cmd == 100 {
+                                    let tx = ox + self.rng.next(0, 81) - 40;
+                                    let tz = oz + self.rng.next(0, 81) - 40;
+                                    self.pool.slots[t].ai_target_x = tx;
+                                    self.pool.slots[t].ai_target_z = tz;
+                                } else if cmd == 102 {
+                                    self.pool.slots[t].follow_order = 1;
+                                } else if cmd == 104 {
+                                    self.pool.slots[t].follow_order = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ice shatter (fixed sound 15) & Fire smoke FX comparing frame_id3 vs frame_id1
+            let pf = self.pool.slots[i].frame_id3 as usize;
+            let cf_id = self.pool.slots[i].frame_id1 as usize;
+            if let (Some(pfr), Some(cfr)) = (file.frames.get(pf), file.frames.get(cf_id)) {
+                let pstate = pfr.state;
+                let cstate = cfr.state;
+                let (ox, oy, oz, oxp, oyp, ozp, opxg, ovx) = {
+                    let o = &self.pool.slots[i];
+                    (
+                        o.x,
+                        o.y,
+                        o.z,
+                        o.x_position,
+                        o.y_position,
+                        o.z_position,
+                        o.pic_x_gain,
+                        o.x_velocity,
+                    )
+                };
+
+                if (pstate == STATE_ICE || pf == 200) && cstate != STATE_ICE && cf_id != 200 {
+                    self.audio_events.push(AudioEvent::FixedSound {
+                        world_x: ox,
+                        fixed_id: 15,
+                    });
+                    if let Some((bw_idx, bw_def)) = broken_entry {
+                        for k in 0..15i32 {
+                            let Some(s) = self.pool.find_free_slot(50) else {
+                                break;
+                            };
+                            let xp = f64::from(self.rng.next(200, 39) - 19) + oxp;
+                            let yp = oyp - f64::from(self.rng.next(199, 29));
+                            let vy = -f64::from(self.rng.next(201, 20) / 2) - 8.0;
+                            let vx = opxg * 0.5 + (f64::from(self.rng.next(202, 11)) - 5.0);
+                            let fid = if k < 2 {
+                                120
+                            } else if k < 5 {
+                                130
+                            } else if k < 9 {
+                                125
+                            } else {
+                                135
+                            };
+                            let sh = &mut self.pool.slots[s.as_usize()];
+                            sh.reset();
+                            sh.file_idx = bw_idx;
+                            sh.weapon_hp = bw_def.weapon_hp;
+                            sh.x = ox;
+                            sh.y = oy;
+                            sh.z = oz;
+                            sh.x_position = xp;
+                            sh.y_position = yp;
+                            sh.z_position = ozp;
+                            sh.y_velocity = vy;
+                            sh.x_velocity = vx;
+                            sh.frame_id1 = fid;
+                            self.pool.exists[s.as_usize()] = true;
+                        }
+                    }
+                }
+
+                if pstate == STATE_BURNING || pstate == STATE_DIZZY || pstate == STATE_FIRE_RUN {
+                    let puffs = if cstate == STATE_BURNING
+                        || cstate == STATE_DIZZY
+                        || cstate == STATE_FIRE_RUN
+                    {
+                        if self.rng.next(0, 4) == 0 { 1 } else { 0 }
+                    } else {
+                        7
+                    };
+                    if puffs > 0 {
+                        if let Some((bw_idx, bw_def)) = broken_entry {
+                            for _ in 0..puffs {
+                                let Some(s) = self.pool.find_free_slot(50) else {
+                                    break;
+                                };
+                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
+                                let yp = oyp - f64::from(self.rng.next(0xcc, 29));
+                                let vx = (f64::from(self.rng.next(0xce, 11)) - 5.0) + ovx;
+                                let fid = (self.rng.next(0xcf, 2) + 140) as u32;
+                                let sm = &mut self.pool.slots[s.as_usize()];
+                                sm.reset();
+                                sm.file_idx = bw_idx;
+                                sm.weapon_hp = bw_def.weapon_hp;
+                                sm.x = ox;
+                                sm.y = oy;
+                                sm.z = oz;
+                                sm.x_position = xp;
+                                sm.y_position = yp;
+                                sm.z_position = ozp;
+                                sm.y_velocity = -1.0;
+                                sm.x_velocity = vx;
+                                sm.frame_id1 = fid;
+                                self.pool.exists[s.as_usize()] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            self.pool.slots[i].frame_id3 = self.pool.slots[i].frame_id1;
+        }
+    }
+
+    fn spawn_f8_sky_weapons(&mut self, db: &AssetDb) {
+        let zw = if self.bg_zmax > self.bg_zmin + 60 {
+            self.bg_zmax - self.bg_zmin - 60
+        } else {
+            60
+        };
+        for (idx, wf) in db.files.iter().enumerate() {
+            // f8_rain_skip_ntsd_chakra_tokens_p5
+            if wf.id >= 100
+                && wf.id < 200
+                && !(db.edition == Edition::Ntsd && (wf.id == MILK_DAT || wf.id == BEER_DAT))
+                && (wf.id != MILK_DAT || self.rng.next(0, 2) != 0)
+            {
+                let Some(s) = self.pool.find_free_slot(50) else {
+                    break;
+                };
+                let sx = self.rng.next(0xd2, 30)
+                    + 30
+                    + self.rng.next(0xd1, 30) * ((self.bg_width - 60) / 30);
+                let sz = self.rng.next(0xd4, 30)
+                    + self.bg_zmin
+                    + 30
+                    + self.rng.next(0xd3, 30) * (zw / 30);
+                let w = &mut self.pool.slots[s.as_usize()];
+                w.reset();
+                w.file_idx = lf2_core::FileIdx(idx as u16);
+                w.weapon_hp = wf.weapon_hp;
+                w.x = sx;
+                w.y = -500;
+                w.z = sz;
+                w.x_position = f64::from(sx);
+                w.y_position = -500.0;
+                w.z_position = f64::from(sz);
+                if wf.id == MILK_DAT {
+                    w.hp = 200;
+                }
+                self.pool.exists[s.as_usize()] = true;
+                self.pool.clear_vrest_for_slot(s);
+            }
+        }
+    }
+
+    fn step_loop_4(&mut self, db: &AssetDb) {
+        for i in 0..MAX_OBJECTS {
+            if !self.pool.exists[i] {
+                continue;
+            }
+            let Some(file) = db.file(self.pool.slots[i].file_idx) else {
+                continue;
+            };
+            let obj = &mut self.pool.slots[i];
+
+            if self.sky_weapon_cmd == 2 {
+                let t = file.obj_type;
+                if matches!(
+                    t,
+                    TYPE_LIGHT_WEAPON | TYPE_HEAVY_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK
+                ) {
+                    obj.weapon_hp = -1;
+                } else if self.mode == GameMode::Stage
+                    && obj.team == 5
+                    && t == TYPE_CHARACTER
+                    && file.id != CRIMINAL_DAT
+                {
+                    obj.hp = 0;
+                    obj.mp = 0;
+                }
+            }
+
+            if self.recover_cmd == 1
+                && (self.mode != GameMode::Stage || (i < 8 && obj.team == 1))
+            {
+                if obj.max_hp < 500 {
+                    obj.max_hp = 500;
+                }
+                obj.dark_hp = obj.max_hp;
+                obj.hp = obj.dark_hp;
+                obj.mp = 500;
+            }
+
+            if obj.curing_hp / 1000 == 1 && obj.hp > 0 {
+                obj.curing_hp -= 1;
+                if obj.curing_hp % 8 == 0 {
+                    if obj.hp < obj.dark_hp {
+                        obj.hp = (obj.hp + 8).min(obj.dark_hp);
+                    } else {
+                        obj.curing_hp = 0;
+                    }
+                }
+                if obj.curing_hp % 1000 == 0 {
+                    obj.curing_hp = 0;
+                }
+            }
+
+            if obj.heal_timer > 0 && obj.hp > 0 {
+                obj.heal_timer -= 1;
+                if obj.heal_timer % 8 == 0 && obj.hp < obj.dark_hp {
+                    obj.hp += 8;
+                    if obj.hp > obj.dark_hp {
+                        obj.hp = obj.dark_hp;
+                        obj.heal_timer = 0;
+                    }
+                }
+            }
+
+            if file
+                .frames
+                .get(obj.frame_id1 as usize)
+                .is_some_and(|f| f.state == STATE_SELF_HEAL)
+            {
+                obj.curing_hp = 1100;
+            }
+
+            obj.attackable_distance = 1000;
+            obj.vulnerable_distance = 1000;
+            obj.successful_attacks = 0;
+            obj.flag_eb = 0;
+        }
+
+        self.recover_cmd = 0;
+        self.sky_weapon_cmd = 0;
+
+        if self.round_counter < 100 {
+            self.battle_elapsed += 1;
+        }
+    }
+
+    /// 1:1 Lift of `app.cpp::apply_camera_and_stage_bounds` (`0x0041b5d0`).
+    pub fn apply_camera_and_stage_bounds(&mut self, db: &AssetDb) {
+        let bg_width = self.bg_width;
+        let bg_zmin = self.bg_zmin;
+        let bg_zmax = self.bg_zmax;
+        let d_bg_w = f64::from(bg_width);
+
+        // Pass 1: Z/X bounds, runaway velocity clamp (|v| > 120), stage player_x_bound & despawns
+        for idx in 0..MAX_OBJECTS {
+            if !self.pool.exists[idx] {
+                continue;
+            }
+            let Some(file) = db.file(self.pool.slots[idx].file_idx) else {
+                continue;
+            };
+            let obj = &mut self.pool.slots[idx];
+
+            if file.obj_type == TYPE_CHARACTER {
+                obj.z_position = obj
+                    .z_position
+                    .clamp(f64::from(bg_zmin), f64::from(bg_zmax));
+            } else {
+                obj.z_position = obj
+                    .z_position
+                    .clamp(f64::from(bg_zmin) - 1.0, f64::from(bg_zmax) + 1.0);
+            }
+            obj.z = obj.z_position as i32;
+
+            if file.obj_type == TYPE_ATTACK {
+                if obj.x_position < -300.0 || d_bg_w + 300.0 < obj.x_position {
+                    self.pool.exists[idx] = false;
+                }
+            } else if file.obj_type == TYPE_CHARACTER {
+                // clamp_runaway_edge_velocity
+                if obj.x_velocity < -120.0 || obj.x_velocity > 120.0 {
+                    obj.x_velocity = 0.0;
+                }
+                if obj.y_velocity < -120.0 || obj.y_velocity > 120.0 {
+                    obj.y_velocity = 0.0;
+                }
+                if obj.z_velocity < -120.0 || obj.z_velocity > 120.0 {
+                    obj.z_velocity = 0.0;
+                }
+                if idx < 20 {
+                    let min_x = if obj.team == 5 { -300.0 } else { 0.0 };
+                    if obj.x_position < min_x {
+                        obj.x_position = min_x;
+                        if obj.x_velocity < 0.0 {
+                            obj.x_velocity = 0.0;
+                        }
+                    }
+                    if d_bg_w < obj.x_position {
+                        obj.x_position = d_bg_w;
+                        if obj.x_velocity > 0.0 {
+                            obj.x_velocity = 0.0;
+                        }
+                    }
+                } else {
+                    if obj.x_position < -100.0 {
+                        obj.x_position = -100.0;
+                        if obj.x_velocity < 0.0 {
+                            obj.x_velocity = 0.0;
+                        }
+                    }
+                    if d_bg_w + 100.0 < obj.x_position {
+                        obj.x_position = d_bg_w + 100.0;
+                        if obj.x_velocity > 0.0 {
+                            obj.x_velocity = 0.0;
+                        }
+                    }
+                }
+
+                if self.stage_player_x_bound > 0
+                    && f64::from(self.stage_player_x_bound) < obj.x_position
+                    && obj.team != 5
+                    && obj.blink_time == 0
+                {
+                    obj.x_position = f64::from(self.stage_player_x_bound);
+                }
+            } else if (file.id == MILK_DAT || file.id == BEER_DAT)
+                && (obj.player_index > 0 || (self.mode == GameMode::Stage && self.is_survival_stage))
+            {
+                obj.x_position = obj.x_position.clamp(10.0, d_bg_w - 10.0);
+            } else if (obj.x_position < 0.0 || d_bg_w < obj.x_position) && obj.y == 0 {
+                self.pool.exists[idx] = false;
+            }
+            obj.x = obj.x_position as i32;
+        }
+
+        // Pass 2: Smooth camera focus across active human player slots 0..8 with facing lookahead
+        let mut sum_x = 0i32;
+        let mut count = 0i32;
+        for i in 0..8usize {
+            if self.pool.exists[i] && self.slots[i].joined && self.slots[i].is_human {
+                let obj = &self.pool.slots[i];
+                if obj.hp > 0 {
+                    let is_lying = db
+                        .file(obj.file_idx)
+                        .and_then(|f| f.frames.get(obj.frame_id1 as usize))
+                        .is_some_and(|fr| fr.state == STATE_LYING);
+                    if is_lying {
+                        sum_x += obj.x;
+                    } else {
+                        sum_x += 0x82 + obj.x - i32::from(obj.facing as i8) * 0x104;
+                    }
+                    count += 1;
+                }
+            }
+        }
+
+        if count == 0 {
+            for i in 0..MAX_OBJECTS {
+                if self.pool.exists[i] {
+                    let obj = &self.pool.slots[i];
+                    if obj.hp > 0
+                        && db
+                            .file(obj.file_idx)
+                            .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
+                    {
+                        sum_x += obj.x;
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                sum_x = 800;
+                count = 1;
+            }
+        }
+
+        let max_cam = (bg_width - 0x31a).max(0);
+        let mut target = ((sum_x / count) - 0x18d).clamp(0, max_cam);
+        if self.stage_camera_bound != 0 && target > self.stage_camera_bound {
+            target = self.stage_camera_bound;
+        }
+
+        self.camera_vx = ((target - self.camera_x) / 14 + self.camera_vx * 6) / 7;
+        if self.camera_vx == 0 {
+            if self.camera_x < target {
+                self.camera_vx = 1;
+            } else if target < self.camera_x {
+                self.camera_vx = -1;
+            }
+        }
+
+        self.camera_x += self.camera_vx;
+        if self.replay_panning {
+            self.camera_x = self.replay_cam_x;
+        }
+        self.camera_x = self.camera_x.clamp(0, max_cam);
+        if self.replay_panning {
+            self.replay_cam_x = self.camera_x;
+        }
+    }
+}

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from move_guide import COMMANDS, catch_commands, parse_frames, read_asset
+from move_guide import COMMANDS, catch_commands, parse_frames, read_asset, repair_move_frames
 from move_names import skill_name
 
 
@@ -37,12 +37,15 @@ BASIC = {
     220: ("injured", ()), 222: ("injured", ()), 224: ("injured", ()),
     226: ("dizzy", ()), 230: ("lying", ()), 231: ("lying", ()),
 }
-BASIC_ATTACKS = (
-    ("standing_attack", 0, (60, 65)),
-    ("super_punch", 0, (70,)),
-    ("run_attack", 9, (85,)),
-    ("jump_attack", 212, (80,)),
-    ("dash_attack", 213, (90,)),
+BASIC_ACTIONS = (
+    ("standing_attack", (0, 1, 2, 3, 4), (0, 1), "a", (60, 65)),
+    ("super_punch", (0, 1, 2, 3, 4), (0, 1), "a", (70,)),
+    ("run_attack", (9, 10, 11), (2,), "a", (85,)),
+    ("jump_attack", (212,), (4,), "a", (80,)),
+    ("dash_attack", (213,), (5,), "a", (90,)),
+    ("standing_jump", (0, 1, 2, 3, 4), (0, 1), "j", (210,)),
+    ("standing_defend", (0, 1, 2, 3, 4), (0, 1), "d", (110,)),
+    ("run_roll", (9, 10, 11), (2,), "d", (102,)),
 )
 
 
@@ -289,22 +292,25 @@ def projectile_profiles(all_frames, objects, cases):
 
 
 def basic_cases_for(cid, edition, frames, objects, route):
-    for role, source, candidates in BASIC_ATTACKS:
-        if source not in frames:
-            continue
+    for role, sources, states, command, candidates in BASIC_ACTIONS:
+        available = [fid for fid in sources if fid in frames and frames[fid]["state"] in states
+                     and not frames[fid].get("hit_" + command)]
         targets = [fid for fid in candidates if fid in frames]
-        if not targets:
+        if not available or not targets:
             continue
+        source = available[0]
+        state = frames[source]["state"]
         options = {fid: expectation(frames, fid, objects) for fid in targets}
         for facing in ("right", "left"):
             path = describe_path(source, {source: (source, ())}, facing)
             yield {
                 "character_id": cid, "route": route, "facing": facing,
                 "case_id": f"{edition}:{cid}:{role}:{facing}",
-                "source_frame": source, "source_frames": [source], "command": "a", "keys": ["attack"],
-                "target_frame": targets[0], "mechanism": "engine", "source_state": frames[source]["state"],
+                "source_frame": source, "source_frames": available,
+                "command": command, "keys": inputs(command, facing),
+                "target_frame": targets[0], "mechanism": "engine", "source_state": state,
                 "path": path, "setup": {
-                    "state": path["setup"], "grounded": source not in (212, 213),
+                    "state": NAMES[state], "grounded": state not in (4, 5), "grabbed": 0,
                     "can_hit_flag": int(role == "super_punch"), "moving": role == "dash_attack",
                 },
                 "expected": options[targets[0]], "target_alternatives": options,
@@ -318,7 +324,7 @@ def basic_cases_for(cid, edition, frames, objects, route):
                 "source_frame": source, "source_frames": [source], "command": "automatic", "keys": [],
                 "target_frame": source, "mechanism": "engine", "source_state": frames[source]["state"],
                 "path": {"start_frame": source, "setup": "origin", "keys": [], "steps": []},
-                "setup": {"state": "origin"},
+                "setup": {"state": "origin", "grounded": frames[source]["state"] not in (4, 5), "grabbed": 0},
                 "expected": expectation(frames, source, objects),
             }
 
@@ -335,12 +341,28 @@ def build_edition(root, edition, manifest):
         objects[int(number)] = {"type": int(ftype), "file": path}
     characters = {}
     all_frames = {}
+    issues = []
+    repairs = []
     for cid, obj in objects.items():
         data = read(obj["file"])
         frames = parse_frames(data)
         all_frames[cid] = frames
         if obj["type"] != 0:
             continue
+        invalid = [
+            {"character_id": cid, **describe_edge(source, command, raw, mechanism, "right")}
+            for source, command, raw, mechanism in command_edges(frames) if next_frame(raw) not in frames
+        ]
+        applied = repair_move_frames(family, cid, frames, kate_bandit=edition in ("ver2", "ver3"))
+        repairs.extend({"character_id": cid, **change} for change in applied)
+        redirects = {(change["source_frame"], change["field"]): change["replacement_frame"]
+                     for change in applied if change["kind"] == "input"}
+        for entry in invalid:
+            replacement = redirects.get((entry["source_frame"], "hit_" + entry["command"]))
+            if entry["target_frame"] in frames or replacement is not None:
+                entry["repaired"] = True
+                entry["effective_target"] = replacement if replacement is not None else entry["target_frame"]
+        issues.extend(invalid)
         name = re.search(r"\bname:[ \t]*([^\r\n]+)", data)
         direct = cid > 0 and bool(frames) and (cid < 30 or frames.get(0, {}).get("next") != 1000)
         if family == "ntsd" and cid in (33, 39, 55):
@@ -353,8 +375,10 @@ def build_edition(root, edition, manifest):
     transformations = []
     cases = []
     basic_cases = []
-    issues = []
     by_character = defaultdict(list)
+    basic_by_character = {}
+    repaired_inputs = {(change["character_id"], change["source_frame"], change["field"])
+                       for change in repairs if change["kind"] == "input"}
     for cid, char in characters.items():
         frames = all_frames[cid]
         edges = list(command_edges(frames))
@@ -376,15 +400,16 @@ def build_edition(root, edition, manifest):
         groups = defaultdict(list)
         for source, command, raw, mechanism in edges:
             if next_frame(raw) not in frames:
-                issues.append({"character_id": cid, **describe_edge(source, command, raw, mechanism, "right")})
                 continue
             frame = frames[source]
             name = frame["label"]
             if source < 12 and name.lower().startswith(("stand", "walk", "run")):
                 name = NAMES.get(frame["state"], name)
             override = command_override(frame, command, mechanism)
-            groups[(frame["state"], name, command, raw, mechanism, override)].append(source)
-        for (state, _, command, raw, mechanism, override), sources in groups.items():
+            # Exercise the actual repaired frame even when an adjacent one already used the same input.
+            specific = source if (cid, source, "hit_" + command) in repaired_inputs else None
+            groups[(frame["state"], name, command, raw, mechanism, override, specific)].append(source)
+        for (state, _, command, raw, mechanism, override, _), sources in groups.items():
             source = min(sources, key=lambda fid: (fid not in reached, len(reached.get(fid, (0, ()))[1]), fid))
             target = next_frame(raw)
             frame = frames[target]
@@ -435,16 +460,19 @@ def build_edition(root, edition, manifest):
             route = {"kind": "helper", "mechanism": "helper", "target_id": cid,
                      "origins": helpers.get(cid, []), "requires_control_fixture": True}
             cases.extend(route_case(case, route) for case in by_character[cid])
-        if not by_character[cid]:
-            basic_cases.extend(basic_cases_for(cid, edition, all_frames[cid], objects, route))
+        initial = list(basic_cases_for(cid, edition, all_frames[cid], objects, route))
+        basic_by_character[cid] = [case for case in initial if case["command"] != "automatic"]
+        basic_cases.extend(initial)
     for route in transformations:
         cases.extend(route_case(case, route) for case in by_character[route["target_id"]])
+        basic_cases.extend(route_case(case, route) for case in basic_by_character[route["target_id"]])
     return {
         "characters": list(characters.values()),
         "cases": cases, "transformations": transformations, "invalid_edges": issues,
         "helper_origins": dict(helpers),
         "projectile_expectations": projectile_profiles(all_frames, objects, (*cases, *basic_cases)),
         "basic_cases": basic_cases,
+        "frame_repairs": repairs,
     }
 
 
@@ -466,7 +494,8 @@ def main():
     temp.write_text(json.dumps(matrix, ensure_ascii=False), encoding="utf-8")
     temp.replace(args.output)
     for edition, plan in matrix.items():
-        print(edition, len(plan["characters"]), len(plan["cases"]), len(plan["transformations"]))
+        print(edition, len(plan["characters"]), len(plan["cases"]), len(plan["basic_cases"]),
+              len(plan["transformations"]), len(plan["frame_repairs"]))
 
 
 if __name__ == "__main__":

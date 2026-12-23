@@ -2,10 +2,13 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from move_guide import moves_for, parse_frames
+from move_guide import moves_for, parse_frames, repair_move_frames
 from qa_moves import (
+    basic_cases_for,
+    build_edition,
     command_edges,
     copy_routes,
     describe_path,
@@ -153,3 +156,156 @@ class MoveMatrixTests(unittest.TestCase):
         broken = expectation(frames, 360, {})
         self.assertEqual(broken["end"], "missing")
         self.assertEqual(broken["missing_frame"], 361)
+
+    def test_repairs_only_known_missing_recovery_frames(self):
+        frames = {360: {"next": 361}, 362: {"next": 0}}
+        self.assertEqual(repair_move_frames("vanilla", 5, frames), [])
+        self.assertEqual(repair_move_frames("kate", 5, {**frames, 361: {}}), [])
+        self.assertEqual(repair_move_frames("kate", 5, {360: frames[360]}), [])
+        self.assertEqual(repair_move_frames("kate", 5, frames), [
+            {"kind": "next", "source_frame": 360, "missing_frame": 361,
+             "replacement_frame": 362, "effective_next": 362},
+        ])
+        self.assertEqual(frames[360]["next"], 362)
+
+        for cid, sources, missing in ((15, (124, 125), 297), (33, (128,), 260)):
+            frames = {source: {"next": missing} for source in sources}
+            self.assertFalse(repair_move_frames("ntsd", cid, {**frames, missing: {}}))
+            changes = repair_move_frames("ntsd", cid, frames)
+            self.assertEqual([change["source_frame"] for change in changes], list(sources))
+            self.assertTrue(all(frames[source]["next"] == 999 for source in sources))
+
+    def test_bandit_preparation_requires_live_transform_chain(self):
+        frames = parse_frames("""
+            <frame> 0 standing
+              pic: 0 state: 0 centerx: 39 centery: 79 hit_ja: 350
+              bdy: kind: 0 x: 21 y: 18 w: 43 h: 62 bdy_end:
+            <frame_end>
+            <frame> 351 transform
+              state: 7 next: 352
+            <frame_end>
+            <frame> 352 transform
+              state: 7 next: 320
+            <frame_end>
+            <frame> 320 transform
+              state: 8053 next: 999
+            <frame_end>
+        """)
+        self.assertFalse(repair_move_frames("kate", 30, frames))
+        self.assertFalse(repair_move_frames("kate", 30, {0: frames[0], 351: frames[351]}, kate_bandit=True))
+        self.assertEqual(repair_move_frames("kate", 30, frames, kate_bandit=True), [
+            {"kind": "restore_preparation", "missing_frame": 350, "replacement_frame": 350},
+        ])
+        self.assertEqual(frames[350]["bdy"], frames[0]["bdy"])
+        self.assertEqual(frames[350]["mp"], 25)
+        self.assertEqual(frames[350]["wait"], 20)
+        self.assertNotIn("hit_ja", frames[350])
+        guide = {m["frame"]: m["input"] for m in moves_for("kate", 30, frames)}
+        self.assertEqual(guide[350], "防+跳+攻")
+        self.assertEqual(guide[351], "防+跳+攻 → 攻")
+        self.assertFalse(repair_move_frames("kate", 30, frames, kate_bandit=True))
+
+    def test_kate_grab_ignores_glued_attack_header(self):
+        text = """
+            <frame> 122 grapple hit
+              state: 9
+            <frame_end>
+            <frame> 232 grapple throw
+              state: 9
+            <frame_end>
+            <frame> 244 catching
+              state: 9 hit_a:122
+              cpoint: kind: 1 aaction: 122 taction: -232 cpoint_end:
+            <frame_end>
+        """
+        for cid in (7, 51, 52):
+            frames = parse_frames(text)
+            self.assertEqual(repair_move_frames("kate", cid, frames)[0]["raw_target"], 122)
+            self.assertIn(("方向+攻", 232), {(m["input"], m["frame"]) for m in moves_for("kate", cid, frames)})
+        frames = parse_frames(text.replace("hit_a:122", "hit_a: 122"))
+        self.assertFalse(repair_move_frames("kate", 7, frames))
+        self.assertNotIn(("方向+攻", 232), {(m["input"], m["frame"]) for m in moves_for("kate", 7, frames)})
+
+    def test_hidan_charge_repair_requires_matching_exit_inputs(self):
+        frames = {
+            292: {"hit_a": 294, "hit_d": 294, "hit_j": 294},
+            293: {"hit_a": 294, "hit_d": 294, "hit_j": 29},
+            294: {"next": 999},
+        }
+        for cid in (24, 56):
+            self.assertFalse(repair_move_frames("ntsd", cid, {**frames, 29: {}}))
+            self.assertFalse(repair_move_frames("ntsd", cid, {292: frames[292], 293: frames[293]}))
+            for source, field in ((292, "hit_a"), (292, "hit_d"), (292, "hit_j"),
+                                  (293, "hit_a"), (293, "hit_d")):
+                mismatched = {**frames, source: {**frames[source], field: 0}}
+                self.assertFalse(repair_move_frames("ntsd", cid, mismatched))
+            actual = frames.copy()
+            self.assertEqual(repair_move_frames("ntsd", cid, actual), [
+                {"kind": "input", "source_frame": 293, "field": "hit_j",
+                 "missing_frame": 29, "replacement_frame": 294},
+            ])
+            self.assertEqual(actual[293]["hit_j"], 294)
+        self.assertFalse(repair_move_frames("vanilla", 24, frames))
+        self.assertFalse(repair_move_frames("ntsd", 25, frames))
+        self.assertEqual(frames[293]["hit_j"], 29)
+
+    def test_matrix_tests_the_repaired_charge_frame_independently(self):
+        data = {
+            "data/data.txt": "<object> id: 24 type: 0 file: player.dat <object_end>",
+            "player.dat": """
+                <frame> 0 standing
+                  state: 0 hit_Dj: 292
+                <frame_end>
+                <frame> 292 charge
+                  state: 17 next: 293 hit_a: 294 hit_d: 294 hit_j: 294
+                <frame_end>
+                <frame> 293 charge
+                  state: 17 next: 292 hit_a: 294 hit_d: 294 hit_j: 29
+                <frame_end>
+                <frame> 294 charge
+                  state: 15 next: 999
+                <frame_end>
+            """,
+        }
+        with patch("qa_moves.read_asset", side_effect=lambda files, root, path, family: data.get(path, "")):
+            edition = build_edition(Path("."), "ntsd", {"files": {}, "family": "ntsd"})
+        jump = [case for case in edition["cases"] if case["command"] == "j"]
+        self.assertEqual({(c["source_frame"], c["target_frame"], c["facing"]) for c in jump}, {
+            (292, 294, "left"), (292, 294, "right"), (293, 294, "left"), (293, 294, "right"),
+        })
+        original, = edition["invalid_edges"]
+        self.assertEqual((original["raw_target"], original["effective_target"]), (29, 294))
+
+    def test_basic_cases_use_native_actions_without_overridden_inputs(self):
+        frames = parse_frames("""
+            <frame> 0 standing
+              state: 0 hit_j: 212
+            <frame_end>
+            <frame> 60 punch
+              state: 3 next: 999
+            <frame_end>
+            <frame> 65 punch
+              state: 3 next: 999
+            <frame_end>
+            <frame> 70 punch
+              state: 3 next: 999
+            <frame_end>
+            <frame> 80 jump attack
+              state: 3 next: 999
+            <frame_end>
+            <frame> 110 defend
+              state: 7 next: 999
+            <frame_end>
+            <frame> 210 jump
+              state: 4 next: 212
+            <frame_end>
+            <frame> 212 airborne
+              state: 4
+            <frame_end>
+        """)
+        cases = [case for case in basic_cases_for(7, "vanilla", frames, {}, {"kind": "direct"})
+                 if case["facing"] == "right"]
+        self.assertEqual([case["target_frame"] for case in cases], [60, 70, 80, 110])
+        self.assertEqual(set(cases[0]["target_alternatives"]), {60, 65})
+        self.assertEqual(cases[1]["setup"]["can_hit_flag"], 1)
+        self.assertFalse(cases[2]["setup"]["grounded"])

@@ -50,6 +50,9 @@ FRAME = re.compile(r"<frame>\s*(\d+)[ \t]*([^<\r\n]*?)(?=pic:|[\r\n<])(.*?)(?=<f
 FIELD = re.compile(r"\b([a-zA-Z_]\w*)\s*:\s*(-?\d+)")
 ACTION_PAIR = re.compile(r"\b(catchingact|caughtact)\s*:\s*(-?\d+)[ \t]+(-?\d+)")
 SUBBLOCK = re.compile(r"\b(bdy|itr|opoint|bpoint|wpoint|cpoint)\s*:")
+CHARACTER = re.compile(r"\bid:\s*(-?\d+)\s+type:\s*0\s+file:\s*([^\s#]+)")
+GLUED_HIT = re.compile(r"(?<!\S)(hit_\w+):(?=[+-]?\d)")
+HIT_TOKEN = re.compile(r"(?<!\S)(hit_\w+):(?=\s|$)")
 
 
 def parse_frames(text):
@@ -64,6 +67,9 @@ def parse_frames(text):
         frame.setdefault("wait", 1)
         frame.setdefault("state", 0)
         frame["label"] = label.strip()
+        glued_hits = set(GLUED_HIT.findall(sections[0])) - set(HIT_TOKEN.findall(sections[0]))
+        if glued_hits:
+            frame["glued_hit_fields"] = sorted(glued_hits)
         for tag, section in zip(sections[1::2], sections[2::2]):
             raw = section.partition(tag + "_end:")[0]
             block = {attr: int(value) for attr, value in FIELD.findall(raw)}
@@ -90,6 +96,61 @@ def read_asset(files, root, path, family):
     if not source.is_relative_to(root.resolve()):
         raise ValueError(f"资源路径超出目录 {path}")
     return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+
+
+def bandit_transform_chain(frames):
+    current, seen = 351, set()
+    while current in frames and current not in seen:
+        if current == 320:
+            return frames[current]["state"] == 8053
+        seen.add(current)
+        current = abs(frames[current].get("next", 0))
+    return False
+
+
+def repair_move_frames(family, cid, frames, *, kate_bandit=False):
+    """Mirror the engine's edition-specific compatibility fixes on parsed frames."""
+    changes = []
+    redirects = {
+        ("kate", 5): ((360, 361, 362),),
+        ("ntsd", 15): ((124, 297, 999), (125, 297, 999)),
+        ("ntsd", 33): ((128, 260, 999),),
+    }
+    for source, missing, replacement in redirects.get((family, cid), ()):
+        frame = frames.get(source, {})
+        if frame.get("next") == missing and missing not in frames and (replacement == 999 or replacement in frames):
+            frames[source] = {**frame, "next": replacement}
+            changes.append({"kind": "next", "source_frame": source, "missing_frame": missing,
+                            "replacement_frame": 0 if replacement == 999 else replacement,
+                            "effective_next": replacement})
+
+    if (family == "kate" and cid == 30 and kate_bandit and 350 not in frames
+            and frames.get(0, {}).get("hit_ja") == 350 and frames.get(351, {}).get("next") == 352
+            and bandit_transform_chain(frames)):
+        standing = frames[0]
+        prepared = {name: standing[name] for name in ("pic", "centerx", "centery", "bdy", "wpoint")
+                    if name in standing}
+        frames[350] = {
+            **prepared, "label": "transform", "state": 3, "wait": 20, "next": 999,
+            "hit_a": 351, "mp": 25,
+        }
+        changes.append({"kind": "restore_preparation", "missing_frame": 350, "replacement_frame": 350})
+    if family == "kate" and cid in (7, 51, 52):
+        frame = frames.get(244, {})
+        if frame.get("hit_a") == 122 and "hit_a" in frame.get("glued_hit_fields", ()):
+            # The loader accepts a standalone hit_a: token, so this header does not consume Attack.
+            frames[244] = {**frame, "hit_a": 0}
+            changes.append({"kind": "ignored_glued_input", "source_frame": 244,
+                            "field": "hit_a", "raw_target": 122})
+    if family == "ntsd" and cid in (24, 56) and 29 not in frames and 294 in frames:
+        prior, current = frames.get(292, {}), frames.get(293, {})
+        if (current.get("hit_j") == 29
+                and all(prior.get(key) == 294 for key in ("hit_a", "hit_d", "hit_j"))
+                and all(current.get(key) == 294 for key in ("hit_a", "hit_d"))):
+            frames[293] = {**current, "hit_j": 294}
+            changes.append({"kind": "input", "source_frame": 293, "field": "hit_j",
+                            "missing_frame": 29, "replacement_frame": 294})
+    return changes
 
 
 def cost(mp):
@@ -222,18 +283,22 @@ def build_characters(files, family, root: Path):
         return read_asset(files, root, path, family)
 
     objects = read("data/data.txt").partition("<object_end>")[0]
+    definitions = [(int(cid), path) for cid, path in CHARACTER.findall(objects)]
+    # These two entries distinguish the latter Kate editions in the mounted roster.
+    kate_bandit = family == "kate" and {52, 99} <= {cid for cid, _ in definitions}
     priority = PRIORITY_BY_FAMILY[family]
     chars = []
-    for number, path in re.findall(r"\bid:\s*(-?\d+)\s+type:\s*0\s+file:\s*([^\s#]+)", objects):
-        cid = int(number)
+    for cid, path in definitions:
         text = read(path)
         if not text:
             continue
         match = re.search(r"\bname:[ \t]*([^\r\n]+)", text)
         name = match[1].strip() if match else f"ID_{cid}"
+        frames = parse_frames(text)
+        repair_move_frames(family, cid, frames, kate_bandit=kate_bandit)
         chars.append({
             "id": cid, "name": name, "nameZh": character_name(family, cid),
             "featured": cid in priority, "secret": not 1 <= cid <= 29,
-            "moves": moves_for(family, cid, parse_frames(text)) if cid else [],
+            "moves": moves_for(family, cid, frames) if cid else [],
         })
     return sorted(chars, key=lambda c: (priority.get(c["id"], 100), c["id"] <= 0, c["id"]))

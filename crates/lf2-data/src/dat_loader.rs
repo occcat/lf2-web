@@ -847,12 +847,17 @@ fn parse_file_range_header(tok: &[u8]) -> (i32, i32) {
     let Some(p1) = s.find('(') else {
         return (0, 0);
     };
-    let Some(p2) = s[p1 + 1..].find('-').map(|o| p1 + 1 + o) else {
+    // single_picture_sheet_start: file(36) and file(36-40) both start at 36.
+    let Some(p2) = s[p1 + 1..].find(['-', ')']).map(|o| p1 + 1 + o) else {
         return (0, 0);
     };
     let start = s[p1 + 1..p2].trim().parse::<i32>().unwrap_or(0);
-    let end = if let Some(p3) = s[p2 + 1..].find(')').map(|o| p2 + 1 + o) {
-        s[p2 + 1..p3].trim().parse::<i32>().unwrap_or(start)
+    let end = if s.as_bytes()[p2] == b'-' {
+        if let Some(p3) = s[p2 + 1..].find(')').map(|o| p2 + 1 + o) {
+            s[p2 + 1..p3].trim().parse::<i32>().unwrap_or(start)
+        } else {
+            start
+        }
     } else {
         start
     };
@@ -1597,6 +1602,21 @@ pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
 
     if edition.is_kate() && file_def.id == 5 {
         resume(&mut file_def.frames, 360, 361, 362);
+    }
+
+    // One input completes Itachi's Amaterasu. Defend during startup still casts early.
+    if edition == Edition::Ntsd && file_def.id == 9 {
+        let should_amaterasu = file_def
+            .frames
+            .get(293)
+            .is_some_and(|f| f.next == 999 && f.hit_d == 294)
+            && file_def.frames.get(294).is_some_and(|f| f.next == 295)
+            && file_def.frames.is_present(295);
+        if should_amaterasu {
+            if let Some(f293) = file_def.frames.get_mut(293) {
+                f293.next = 294;
+            }
+        }
     }
 
     if edition == Edition::Ntsd && file_def.id == 15 {

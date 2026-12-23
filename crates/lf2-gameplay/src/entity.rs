@@ -815,12 +815,32 @@ fn run_standard_combo<F, O: SimObserver>(
     target_getter: F,
     override_facing: Option<u8>,
     match_running: bool,
+    paired_combo_inputs: bool,
     observer: &mut O,
 ) where
     F: Fn(&FrameDef) -> u32,
 {
     let mut stage = stage_getter(obj);
+    let initial_stage = stage;
     let mut advanced = 0i32;
+
+    // ntsd_paired_combo_inputs: only ignore presses consumed by this combo when Guard+Dir
+    // or Dir+Finisher land on the same browser update tick.
+    let interrupted = |obj: &Object, cur_stage: u8, expected: char, adv: i32| -> bool {
+        if cur_stage < initial_stage + 2
+            || !paired_combo_inputs
+            || (cur_stage == 3 && obj.frame_id1 != 110 && obj.frame_id1 != 111)
+        {
+            return object_combo_interrupted(obj, expected, adv);
+        }
+        (obj.defend_press == 5 && initial_stage != 0)
+            || (obj.up_press == 5 && mid_key != 'U')
+            || (obj.down_press == 5 && mid_key != 'D')
+            || (obj.left_press == 5 && mid_key != 'L')
+            || (obj.right_press == 5 && mid_key != 'R')
+            || (obj.jump_press == 5 && (cur_stage != 3 || final_key != 'j'))
+            || (obj.attack_press == 5 && (cur_stage != 3 || final_key != 'a'))
+    };
 
     if stage == 0 && obj.defend_press == 5 {
         stage = 1;
@@ -838,7 +858,7 @@ fn run_standard_combo<F, O: SimObserver>(
         if final_press == 5 {
             stage = 3;
             advanced = 1;
-        } else if object_combo_interrupted(obj, mid_key, advanced) {
+        } else if interrupted(obj, stage, mid_key, advanced) {
             stage = 0;
         }
     }
@@ -854,7 +874,7 @@ fn run_standard_combo<F, O: SimObserver>(
                 return;
             }
         }
-        if object_combo_interrupted(obj, final_key, advanced) {
+        if interrupted(obj, stage, final_key, advanced) {
             stage = 0;
         }
     }
@@ -1650,22 +1670,23 @@ pub fn object_input_tick_observed<O: SimObserver>(
     }
 
     // 9 special-move combos (0x00412800..0x00412f40)
+    let paired = traits.is_some_and(|t| t.paired_combo_inputs);
     let (rp, ap) = (obj.right_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dra, |o, v| o.click_dra = v, rp, 'R', ap, 'a', |f| f.hit_fa, Some(FACING_RIGHT), match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_dra, |o, v| o.click_dra = v, rp, 'R', ap, 'a', |f| f.hit_fa, Some(FACING_RIGHT), match_running, paired, observer);
     let (lp, ap) = (obj.left_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dla, |o, v| o.click_dla = v, lp, 'L', ap, 'a', |f| f.hit_fa, Some(FACING_LEFT), match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_dla, |o, v| o.click_dla = v, lp, 'L', ap, 'a', |f| f.hit_fa, Some(FACING_LEFT), match_running, paired, observer);
     let (up, ap) = (obj.up_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dua, |o, v| o.click_dua = v, up, 'U', ap, 'a', |f| f.hit_ua, None, match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_dua, |o, v| o.click_dua = v, up, 'U', ap, 'a', |f| f.hit_ua, None, match_running, paired, observer);
     let (dp, ap) = (obj.down_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dda, |o, v| o.click_dda = v, dp, 'D', ap, 'a', |f| f.hit_da, None, match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_dda, |o, v| o.click_dda = v, dp, 'D', ap, 'a', |f| f.hit_da, None, match_running, paired, observer);
     let (rp, jp) = (obj.right_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_drj, |o, v| o.click_drj = v, rp, 'R', jp, 'j', |f| f.hit_fj, Some(FACING_RIGHT), match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_drj, |o, v| o.click_drj = v, rp, 'R', jp, 'j', |f| f.hit_fj, Some(FACING_RIGHT), match_running, paired, observer);
     let (lp, jp) = (obj.left_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dlj, |o, v| o.click_dlj = v, lp, 'L', jp, 'j', |f| f.hit_fj, Some(FACING_LEFT), match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_dlj, |o, v| o.click_dlj = v, lp, 'L', jp, 'j', |f| f.hit_fj, Some(FACING_LEFT), match_running, paired, observer);
     let (up, jp) = (obj.up_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_duj, |o, v| o.click_duj = v, up, 'U', jp, 'j', |f| f.hit_uj, None, match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_duj, |o, v| o.click_duj = v, up, 'U', jp, 'j', |f| f.hit_uj, None, match_running, paired, observer);
     let (dp, jp) = (obj.down_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_ddj, |o, v| o.click_ddj = v, dp, 'D', jp, 'j', |f| f.hit_dj, None, match_running, observer);
+    run_standard_combo(obj, slot, file, |o| o.click_ddj, |o, v| o.click_ddj = v, dp, 'D', jp, 'j', |f| f.hit_dj, None, match_running, paired, observer);
     object_combo_dja_observed(obj, slot, file, traits, match_running, unlock_chars, observer);
 
     if let Some(cur) = file.frames.get(obj.frame_id1 as usize) {

@@ -541,6 +541,36 @@ pub extern "C" fn qa_visual_result() -> *const c_char {
     })
 }
 
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_duel(player: i32, target: i32, seat: i32, depth: i32) {
+    with_host(|host| host.qa_duel(player, target, seat, depth));
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_set_hp(idx: i32, hp: i32) {
+    with_host(|host| host.qa_set_hp(idx, hp));
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_master(idx: i32) -> i32 {
+    with_host(|host| host.qa_master(idx))
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_p2_multi_clone() {
+    with_host(|host| host.qa_p2_multi_clone());
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_sheet_start(id: i32, index: i32) -> i32 {
+    with_host(|host| host.qa_sheet_start(id, index))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

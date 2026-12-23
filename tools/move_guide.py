@@ -151,6 +151,11 @@ def repair_move_frames(family, cid, frames, *, kate_bandit=False):
             frames[244] = {**frame, "hit_a": 0}
             changes.append({"kind": "ignored_glued_input", "source_frame": 244,
                             "field": "hit_a", "raw_target": 122})
+    if (family == "ntsd" and cid == 9 and frames.get(293, {}).get("next") == 999
+            and frames[293].get("hit_d") == 294 and frames.get(294, {}).get("next") == 295
+            and 295 in frames):
+        frames[293] = {**frames[293], "next": 294}
+        changes.append({"kind": "auto_cast", "source_frame": 293, "effective_next": 294})
     if family == "ntsd" and cid in (24, 56) and 29 not in frames and 294 in frames:
         prior, current = frames.get(292, {}), frames.get(293, {})
         if (current.get("hit_j") == 29
@@ -280,6 +285,13 @@ def moves_for(family, cid, frames):
             "mp": mp, "cost": cost(mp),
         }
     moves = list(groups.values())
+    if family == "ntsd" and cid == 9:
+        notes = {260: "对准同一横线的敌人，命中后展开写轮眼",
+                 293: "起手后自动发动，按攻、跳或防收招",
+                 294: "起手时再按防，可提前发动"}
+        for move in moves:
+            if move["frame"] in notes:
+                move["note"] = notes[move["frame"]]
     moves.sort(key=lambda m: (bool(m["condition"]), m["input"].count("→")))
     if family != "ntsd" and cid in (8, 3 if family == "kate" else 7):
         moves.append({"skill": "冰火合体", "condition": "双方体力均低于 177 或已解锁隐藏角色",

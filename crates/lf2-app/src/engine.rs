@@ -68,6 +68,8 @@ pub struct Lf2App {
     pub audio: AudioMixer,
 
     pub active_bg_id: i32,
+    pub round_bg_id: i32,
+    pub round_roster: [usize; 8],
     pub frame_counter: u32,
     pub loading_state: LoadingRenderState,
     pub recording_notify: RecordingNotifyState,
@@ -112,6 +114,8 @@ impl Lf2App {
             sw: Software794x550Renderer::new(),
             audio,
             active_bg_id: 99,
+            round_bg_id: 99,
+            round_roster: [0; 8],
             frame_counter: 0,
             loading_state: LoadingRenderState::new(),
             recording_notify: RecordingNotifyState::new(),
@@ -572,7 +576,7 @@ impl Lf2App {
         };
         self.router.char_select.selected_mode = GameMode::Vs;
         self.router.char_select.selected_bg_id = bg_id;
-        self.enter_battle_from_loading();
+        self.enter_battle_from_loading(false);
     }
 
     pub fn quick_stage(&mut self, p1_char_id: i32, stage_choice: i32) {
@@ -596,14 +600,25 @@ impl Lf2App {
         };
         self.router.char_select.selected_mode = GameMode::Stage;
         self.router.char_select.selected_stage_choice = stage_choice;
-        self.enter_battle_from_loading();
+        self.enter_battle_from_loading(false);
+    }
+
+    /// True when local F7 post-round rematch is permitted (`tools/apply_rematch_patches.py`).
+    pub fn can_rematch(&self) -> bool {
+        self.in_battle()
+            && self.world.round_counter > 0
+            && self.world.round_counter < 350
+            && matches!(self.world.mode, GameMode::Vs | GameMode::Stage)
+            && !self.online.active
+            && self.world.can_use_battle_helpers()
+            && self.world.fkey_state < 2
     }
 
     // =========================================================================
     // Match Initialization (`app.cpp::update_loading`)
     // =========================================================================
 
-    pub fn enter_battle_from_loading(&mut self) {
+    pub fn enter_battle_from_loading(&mut self, rematch: bool) {
         let Some(db) = self.db.clone() else {
             return;
         };
@@ -620,8 +635,12 @@ impl Lf2App {
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
         self.world.slots = [PlayerSlotConfig::default(); 8];
 
-        // Choose arena background (Random -1 -> id lookup -> first manifest -> default Arena 99)
-        let mut chosen_bg_id = selected_bg_id;
+        // Choose arena background (rematch preserves prior rolled bg; Random -1 -> id lookup -> Arena 99)
+        let mut chosen_bg_id = if rematch {
+            self.round_bg_id
+        } else {
+            selected_bg_id
+        };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
             let pool_count = (db.backgrounds.len() + 1) as i32;
             let pick = self.world.rng.next(0xda, pool_count).max(0) as usize;
@@ -631,6 +650,7 @@ impl Lf2App {
                 99
             };
         }
+        self.round_bg_id = chosen_bg_id;
 
         let (bg_def, bg_idx) = if let Some((idx, bg)) = db
             .backgrounds
@@ -701,7 +721,11 @@ impl Lf2App {
             if !ui_slot.joined {
                 continue;
             }
-            let mut r_idx = ui_slot.roster_idx;
+            let mut r_idx = if rematch {
+                self.round_roster[i]
+            } else {
+                ui_slot.roster_idx
+            };
             if r_idx == 0 || r_idx >= roster.len() {
                 r_idx = if !std_heroes.is_empty() {
                     let pick = self
@@ -714,6 +738,7 @@ impl Lf2App {
                     1.min(roster.len().saturating_sub(1))
                 };
             }
+            self.round_roster[i] = r_idx;
             let Some(entry) = roster.get(r_idx) else {
                 continue;
             };
@@ -793,9 +818,13 @@ impl Lf2App {
             self.world.stage_banner_timer = 70;
 
             if is_survival && db.stages.get(50).is_none() {
+                // Custom survival bypasses start_stage: drop the previous stage's active queue
+                self.world.stage_runtime.active_queue.clear();
                 self.world.stage_runtime.current_stage_id = 50;
                 self.world.stage_runtime.current_phase = 0;
+                self.world.stage_runtime.phase_ticks = 0;
                 self.world.stage_runtime.phase_spawned = true;
+                self.world.stage_runtime.phase_has_boss = false;
                 self.world.stage_runtime.cleared = false;
                 self.world.stage_runtime.failed = false;
                 let wave = self.world.survival_runtime.generate_wave(db.edition, 1);
@@ -999,7 +1028,7 @@ impl Lf2App {
         self.renderer.set_bg_anim_paused(false);
         self.renderer.reset_bg_anim();
 
-        self.enter_battle_from_loading();
+        self.enter_battle_from_loading(false);
         true
     }
 
@@ -1280,6 +1309,21 @@ impl Lf2App {
 
         match self.router.scene {
             SceneId::Battle => {
+                // F7 post-round local rematch (even while paused; runs on Phase-0 matching app.cpp)
+                let next_phase = (self.world.input_phase + 1) & 1;
+                if next_phase == 0
+                    && self.can_rematch()
+                    && self.router.input.take_fkey_latched(VirtualKey::F7)
+                {
+                    self.reset_input();
+                    self.audio.stop_all();
+                    self.audio.set_kate_bgm_paused(false);
+                    self.audio.bgm.set_paused(false);
+                    self.renderer.set_bg_anim_paused(false);
+                    self.renderer.reset_bg_anim();
+                    self.enter_battle_from_loading(true);
+                    return None;
+                }
                 let frame_in = self.build_local_frame_input();
                 let rec = self.step_world_tick_inner(&frame_in, observer, false);
                 self.router.input.end_tick();
@@ -1287,7 +1331,7 @@ impl Lf2App {
             }
             SceneId::Loading => {
                 self.loading_state.step_pulse();
-                self.enter_battle_from_loading();
+                self.enter_battle_from_loading(false);
                 self.router.input.end_tick();
                 None
             }
@@ -1330,7 +1374,7 @@ impl Lf2App {
                     self.host_events.push(HostCallbackEvent::ToggleFullscreen);
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
-                    self.enter_battle_from_loading();
+                    self.enter_battle_from_loading(false);
                 }
                 HostAction::RequestQuit => {
                     self.quit_requested = true;
@@ -1471,6 +1515,7 @@ impl Lf2App {
         snap.function_unlocked = !self.online.active && self.world.can_use_battle_helpers();
         snap.stage_mode = self.world.mode == GameMode::Stage;
         snap.round_ending = self.world.round_counter != 0;
+        snap.can_rematch = self.can_rematch();
         snap.playback = false;
         snap.hud_visible = self.world.hud_visible;
         snap.function_uses = [

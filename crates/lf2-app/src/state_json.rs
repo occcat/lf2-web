@@ -100,6 +100,7 @@ pub struct StateJsonSnapshot {
     pub function_unlocked: bool,
     pub stage_mode: bool,
     pub round_ending: bool,
+    pub can_rematch: bool,
     pub playback: bool,
     pub hud_visible: bool,
     pub function_uses: [i32; 4],
@@ -158,6 +159,7 @@ impl Default for StateJsonSnapshot {
             function_unlocked: true,
             stage_mode: false,
             round_ending: false,
+            can_rematch: false,
             playback: false,
             hud_visible: true,
             function_uses: [0; 4],
@@ -298,7 +300,7 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
     );
     let _ = write!(
         out,
-        "\"lf2net\":{},\"fastForward\":{},\"unlimitedMp\":{},\"functionLocked\":{},\"functionUnlocked\":{},\"stageMode\":{},\"roundEnding\":{},\"playback\":{},\"hudVisible\":{},",
+        "\"lf2net\":{},\"fastForward\":{},\"unlimitedMp\":{},\"functionLocked\":{},\"functionUnlocked\":{},\"stageMode\":{},\"roundEnding\":{},\"canRematch\":{},\"playback\":{},\"hudVisible\":{},",
         bool_str(s.lf2net),
         bool_str(s.fast_forward),
         bool_str(s.unlimited_mp),
@@ -306,6 +308,7 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
         bool_str(s.function_unlocked),
         bool_str(s.stage_mode),
         bool_str(s.round_ending),
+        bool_str(s.can_rematch),
         bool_str(s.playback),
         bool_str(s.hud_visible)
     );
@@ -569,7 +572,7 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_49_KEYS: [&str; 49] = [
+    const EXPECTED_50_KEYS: [&str; 50] = [
         // Scene, cursor & online (12)
         "scene",
         "titleCursor",
@@ -583,7 +586,7 @@ pub(crate) mod tests {
         "localSlot",
         "onlineFrame",
         "onlineResult",
-        // Battle & function keys (14)
+        // Battle & function keys (15)
         "inBattle",
         "paused",
         "fastForward",
@@ -592,6 +595,7 @@ pub(crate) mod tests {
         "functionUnlocked",
         "stageMode",
         "roundEnding",
+        "canRematch",
         "playback",
         "hudVisible",
         "functionUses",
@@ -692,9 +696,9 @@ pub(crate) mod tests {
             panic!("expected top-level JSON object");
         };
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
-        let expected_keys: BTreeSet<&str> = EXPECTED_49_KEYS.into_iter().collect();
+        let expected_keys: BTreeSet<&str> = EXPECTED_50_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 49);
+        assert_eq!(actual_keys.len(), 50);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(obj["activeBgName"], TestJson::Str("HK \"Coliseum\"\\ Line".into()));

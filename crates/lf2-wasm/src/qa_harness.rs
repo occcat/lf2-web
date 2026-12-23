@@ -192,6 +192,96 @@ impl QaHost {
     }
 
     // =========================================================================
+    // QA Combat Helpers (1:1 port of tests/qa_combat.inc)
+    // =========================================================================
+
+    pub fn qa_duel(&mut self, player: i32, target: i32, seat: i32, depth: i32) {
+        let random = player < 0;
+        let seat_idx = seat.clamp(0, 7) as usize;
+        self.app.ensure_ui_sounds_loaded();
+        self.app.unlock_lf2net();
+
+        for slot in &mut self.app.router.char_select.slots {
+            *slot = lf2_app::CharSlotUi::default();
+        }
+        let r0 = if random {
+            0
+        } else {
+            self.app.roster_index_for_id(player).unwrap_or(1)
+        };
+        let r1 = if random {
+            0
+        } else {
+            self.app.roster_index_for_id(target).unwrap_or(1)
+        };
+        self.app.router.char_select.slots[0] = lf2_app::CharSlotUi {
+            joined: true,
+            is_human: true,
+            is_ready: true,
+            roster_idx: r0,
+            team: 1,
+            ..Default::default()
+        };
+        self.app.router.char_select.slots[seat_idx] = lf2_app::CharSlotUi {
+            joined: true,
+            is_human: true,
+            is_ready: true,
+            roster_idx: r1,
+            team: 2,
+            ..Default::default()
+        };
+        self.app.router.char_select.selected_mode = lf2_core::GameMode::Vs;
+        self.app.router.char_select.selected_bg_id = if random { -1 } else { 2 };
+        self.app.enter_battle_from_loading(false);
+
+        if self.app.world.pool.exists[0] && self.app.world.pool.exists[1] {
+            let az = self.app.world.pool.slots[0].z;
+            self.app.world.pool.slots[0].blink_time = 0;
+            let b = &mut self.app.world.pool.slots[1];
+            b.z = az + depth;
+            b.z_position = f64::from(b.z);
+            b.blink_time = 0;
+        }
+    }
+
+    pub fn qa_set_hp(&mut self, idx: i32, hp: i32) {
+        if idx >= 0 && (idx as usize) < MAX_OBJECTS && self.app.world.pool.exists[idx as usize] {
+            let o = &mut self.app.world.pool.slots[idx as usize];
+            o.hp = hp;
+            o.dark_hp = hp;
+            o.mp = 0;
+        }
+    }
+
+    pub fn qa_master(&self, idx: i32) -> i32 {
+        if idx < 0 || (idx as usize) >= MAX_OBJECTS || !self.app.world.pool.exists[idx as usize] {
+            return -1;
+        }
+        self.app.world.pool.slots[idx as usize].clone
+    }
+
+    pub fn qa_p2_multi_clone(&mut self) {
+        if self.app.world.pool.exists[1] {
+            let fighter = &mut self.app.world.pool.slots[1];
+            fighter.frame_id1 = 271;
+            fighter.wait_counter = 0;
+        }
+    }
+
+    pub fn qa_sheet_start(&self, id: i32, index: i32) -> i32 {
+        if id < 0 || index < 0 {
+            return -1;
+        }
+        self.app
+            .db
+            .as_ref()
+            .and_then(|db| db.file_by_id(id as u32))
+            .and_then(|(_, file)| file.sheets.get(index as usize))
+            .map(|sh| sh.start_idx)
+            .unwrap_or(-1)
+    }
+
+    // =========================================================================
     // QA #7 & #8: qa_visual_select / qa_visual_result / qa_visual_capture / step
     // =========================================================================
 

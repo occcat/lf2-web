@@ -208,6 +208,8 @@ pub struct FileTraits {
     pub mp_regen: MpRegenProfile,
     pub roster_meta: RosterAndModeMeta,
     pub ai_profile: AiProfile,
+    /// Preserves NTSD paired Guard+Direction / Direction+Finisher chords landing on the same tick.
+    pub paired_combo_inputs: bool,
 }
 
 /// Immutable per-edition ruleset consolidating all five LF2 editions' rule differences.
@@ -724,6 +726,7 @@ impl EditionRuleset {
             mp_regen,
             roster_meta,
             ai_profile,
+            paired_combo_inputs: self.edition == Edition::Ntsd,
         }
     }
 }

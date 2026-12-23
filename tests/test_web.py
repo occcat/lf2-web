@@ -171,6 +171,12 @@ class WebTests(unittest.TestCase):
         assert.deepEqual(enabled({...battle, functionUnlocked:false}), [1,2,3,4,5,10,11,12]);
         assert.deepEqual(enabled({...battle, functionLocked:true}), [1,2,4,5,10,11,12]);
         assert.deepEqual(enabled({...battle, roundEnding:true}), [1,2,3,4,5,6,10,11,12]);
+        const result = {...battle, roundEnding:true, canRematch:true};
+        assert.deepEqual(enabled(result), [1,2,3,4,5,6,7,10,11,12]);
+        for (const flag of ['functionLocked', 'playback', 'online']) {
+          assert.ok(!enabled({...result, [flag]:true}).includes(7));
+        }
+        assert.ok(!enabled({...result, functionUnlocked:false}).includes(7));
         assert.deepEqual(enabled({...battle, playback:true, paused:true}), [1,2,4,6,10,11,12]);
         assert.ok(functionWarning(3, battle) && functionWarning(4, battle));
         assert.ok(functionWarning(9, {...battle, stageMode:true}));

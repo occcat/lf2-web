@@ -350,11 +350,11 @@ mod tests {
 
         let snap = router.build_base_state_snapshot(&roster);
         let json = serialize_state_json(&snap);
-        let parsed = crate::state_json::tests::parse_strict_json(&json).expect("valid 49-key JSON");
+        let parsed = crate::state_json::tests::parse_strict_json(&json).expect("valid 50-key JSON");
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 49);
+        assert_eq!(obj.len(), 50);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

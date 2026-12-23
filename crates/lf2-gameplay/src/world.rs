@@ -2057,8 +2057,36 @@ impl WorldState {
                         }
                     }
 
+                    let mut resolved_clone_master = if obj_clone < 0 { i as i32 } else { obj_clone };
+                    // ntsd_shadow_clone_master: wind relays (id=204) only survive a few ticks;
+                    // owner is a player seat, not necessarily the packed world slot index.
+                    if of.obj_type == TYPE_CHARACTER
+                        && db.edition == Edition::Ntsd
+                        && of.id == 33
+                        && file.obj_type == TYPE_ATTACK
+                        && file.id == 204
+                    {
+                        for k_slot in 0..MAX_OBJECTS {
+                            if !self.pool.exists[k_slot] || k_slot == ns {
+                                continue;
+                            }
+                            let caster = &self.pool.slots[k_slot];
+                            if caster.clone < 0
+                                && caster.owner == obj_owner
+                                && caster.team == obj_team
+                                && db
+                                    .file(caster.file_idx)
+                                    .is_some_and(|cf| cf.obj_type == TYPE_CHARACTER)
+                            {
+                                resolved_clone_master = k_slot as i32;
+                                break;
+                            }
+                        }
+                    }
+
+                    let no = &mut self.pool.slots[ns];
                     if of.obj_type == TYPE_CHARACTER {
-                        no.clone = if obj_clone < 0 { i as i32 } else { obj_clone };
+                        no.clone = resolved_clone_master;
                         no.blink_time = obj_blink;
                     }
 

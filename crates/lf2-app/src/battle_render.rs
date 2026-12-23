@@ -14,7 +14,8 @@
 //! 8. Real-time world-space `F10` hitbox debug overlay (`draw_hitbox_debug_overlay`)
 
 use lf2_core::{
-    GameMode, MemoryVfs, ObjSlot, MAX_OBJECTS, TYPE_CHARACTER, WINDOW_HEIGHT, WINDOW_WIDTH,
+    Edition, GameMode, MemoryVfs, ObjSlot, MAX_FRAMES, MAX_OBJECTS, TYPE_CHARACTER, WINDOW_HEIGHT,
+    WINDOW_WIDTH,
 };
 use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{Object, WorldState};
@@ -59,6 +60,43 @@ pub fn object_to_render_view(slot: usize, obj: &Object) -> EntityRenderView {
     }
 }
 
+/// Computes the presentation camera X (`app.cpp::battle_view_x`), tracking NTSD Itachi's
+/// Sharingan eye (`id == 435`) during long-range blackout without mutating simulation `camera_x`.
+pub fn battle_view_x(world: &WorldState, db: &AssetDb, bg_width: i32) -> i32 {
+    let view_x = world.camera_x;
+    if db.edition == Edition::Ntsd && !world.replay_panning && bg_width > WINDOW_WIDTH {
+        for i in 0..MAX_OBJECTS {
+            if !world.pool.exists[i] {
+                continue;
+            }
+            let fx = &world.pool.slots[i];
+            let Some(file) = db.file(fx.file_idx) else {
+                continue;
+            };
+            if file.id != 435
+                || (fx.frame_id1 as usize) >= MAX_FRAMES
+                || fx.owner < 0
+                || (fx.owner as usize) >= 8
+                || !world.slots[fx.owner as usize].joined
+                || !world.slots[fx.owner as usize].is_human
+            {
+                continue;
+            }
+            let Some(fr) = file.frames.get(fx.frame_id1 as usize) else {
+                continue;
+            };
+            let pic = fr.pic;
+            if pic != 36 && pic != 37 && !(62..=65).contains(&pic) {
+                continue;
+            }
+            const MARGIN: i32 = 200;
+            let offset = (fx.x - view_x).clamp(MARGIN, WINDOW_WIDTH - MARGIN);
+            return fx.x - offset;
+        }
+    }
+    view_x
+}
+
 /// Computes floating enemy HP bars (`VisibleOpponent`) for the active battle world.
 pub fn compute_world_visible_opponents(
     world: &WorldState,
@@ -87,12 +125,13 @@ pub fn compute_world_visible_opponents(
         pairs.push((object_to_render_view(i, obj), obj.file_idx.as_usize()));
     }
 
+    let view_x = battle_view_x(world, db, world.bg_width);
     compute_opponent_hp(
         pairs
             .iter()
             .map(|(view, fidx)| (view, &db.files[*fidx])),
         ally_team,
-        world.camera_x,
+        view_x,
         0,
         WINDOW_WIDTH,
         WINDOW_HEIGHT,
@@ -119,23 +158,43 @@ pub fn render_battle_world(
 
     // 1. Arena background pass (custom bg.dat layers or Arena 99 BACK99_1..3 fallback)
     let active_bg = bg.unwrap_or(&db.default_arena);
+    let view_x = battle_view_x(world, db, active_bg.width);
     if active_bg.id != 99 && !active_bg.layers.is_empty() {
-        renderer.draw_background(vfs, active_bg, world.camera_x, 0);
+        renderer.draw_background(vfs, active_bg, view_x, 0);
     } else {
         let sky_tex = renderer.load_texture(vfs, "BACK99_1.bmp", true);
         let bldg_tex = renderer.load_texture(vfs, "BACK99_2.bmp", true);
         let road_tex = renderer.load_texture(vfs, "BACK99_3.bmp", true);
-        renderer.draw_default_arena_bg(world.camera_x, sky_tex, bldg_tex, road_tex);
+        renderer.draw_default_arena_bg(view_x, sky_tex, bldg_tex, road_tex);
     }
 
     // 2. Collect ONLY active slots (eliminates ghost sprites) & ascending-Z stable sort
+    //    (with ntsd_genjutsu_backdrop always ordered behind actors & Sharingan eye)
     let mut active_indices: Vec<usize> = Vec::with_capacity(64);
     for i in 0..MAX_OBJECTS {
         if world.pool.exists[i] && db.file(world.pool.slots[i].file_idx).is_some() {
             active_indices.push(i);
         }
     }
-    active_indices.sort_by_key(|&i| world.pool.slots[i].z);
+    let is_ntsd = db.edition == Edition::Ntsd;
+    active_indices.sort_by(|&a, &b| {
+        if is_ntsd {
+            let is_backdrop = |idx: usize| -> bool {
+                let o = &world.pool.slots[idx];
+                o.frame_id1 == 56 && db.file(o.file_idx).is_some_and(|f| f.id == 214)
+            };
+            let ba = is_backdrop(a);
+            let bb = is_backdrop(b);
+            if ba != bb {
+                return if ba {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
+            }
+        }
+        world.pool.slots[a].z.cmp(&world.pool.slots[b].z)
+    });
 
     let shadow_tex = if !active_bg.shadow_path.is_empty() {
         renderer.load_texture(vfs, &active_bg.shadow_path, true)
@@ -171,7 +230,7 @@ pub fn render_battle_world(
                     sh_tex,
                     o.x,
                     o.z,
-                    world.camera_x,
+                    view_x,
                     0,
                     sh_w,
                     sh_h,
@@ -203,7 +262,7 @@ pub fn render_battle_world(
 
         let view = object_to_render_view(idx, &world.pool.slots[idx]);
         if !hide_held_no_wpoint && WorldState::is_entity_visible(blink_time) {
-            renderer.draw_character(vfs, file, &view, world.camera_x, 0, 0, world.shake, bars_tex);
+            renderer.draw_character(vfs, file, &view, view_x, 0, 0, world.shake, bars_tex);
         }
 
         // "xN" reserve label
@@ -211,7 +270,7 @@ pub fn render_battle_world(
             if let Some(fr) = file.frames.get(world.pool.slots[idx].frame_id1 as usize) {
                 let res_str = format!("x{}", world.pool.slots[idx].reserve);
                 let half_w = (res_str.len() as i32 * 9) / 2;
-                let rx = view.x + view.gain_x - world.camera_x - half_w;
+                let rx = view.x + view.gain_x - view_x - half_w;
                 let ry = view.z - fr.centery - 7 + view.y;
                 renderer.draw_text(&res_str, rx, ry, 255, 255, 255, 1, true);
             }
@@ -227,7 +286,7 @@ pub fn render_battle_world(
                 "Com".to_string()
             };
             let tag_w = (tag.len() as i32) * 9;
-            let tx = (view.x + view.gain_x - world.camera_x - (tag_w / 2))
+            let tx = (view.x + view.gain_x - view_x - (tag_w / 2))
                 .clamp(0, (0x31a - tag_w).max(0));
             let ty = view.z + 3;
             let (tr, tg, tb) = match view.team {
@@ -247,7 +306,7 @@ pub fn render_battle_world(
         while j < obj.spark_count.min(10) {
             if let Some((srect, ox, oy)) = get_spark_subrect(obj.sparks[j].kind) {
                 if let Some(stex) = spark_tex {
-                    let sx = obj.sparks[j].x + gain_x - world.camera_x + ox;
+                    let sx = obj.sparks[j].x + gain_x - view_x + ox;
                     let sy = obj.sparks[j].y + oy;
                     renderer.draw_sprite(stex, Some(srect), sx, sy, false, 255);
                 }
@@ -548,7 +607,7 @@ pub fn render_battle_world(
         }
         renderer.draw_hitbox_debug_overlay(
             dbg_entities.iter().map(|(v, f)| (v, &db.files[*f])),
-            world.camera_x,
+            view_x,
             0,
         );
     }

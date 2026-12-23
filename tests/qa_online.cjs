@@ -84,6 +84,7 @@ function checkControls(a, b) {
   assert.equal(hash(a), initial);
   assert.equal(state(a).p1Preset, 0);
   assert.equal(state(a).functionUnlocked, false);
+  assert.equal(state(a).canRematch, false);
   for (let i = 1; i <= 10; ++i) {
     assert.equal(a._lf2_web_online_step(i, 16, 32, 0, 0), 1);
     assert.equal(b._lf2_web_online_step(i, 16, 32, 0, 0), 1);

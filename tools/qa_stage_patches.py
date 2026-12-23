@@ -165,6 +165,16 @@ def apply(root):
     replace_block(
         root,
         "src/app/stage.cpp",
+        """            q.remaining_times = (total_times > 1u) ? (total_times - 1u) : 0u;""",
+        """            q.remaining_times = total_times - 1u;
+            if (q.active_obj_slot < 0 && !q.is_soldier && !q.is_ambient_loop &&
+                is_character_spawn_id(world, q.unit_state.id)) {
+                ++q.remaining_times;
+            }""",
+    )
+    replace_block(
+        root,
+        "src/app/stage.cpp",
         """                q.active_obj_slot = spawn_unit(world, q.unit_state, idx, env);""",
         """                q.active_obj_slot = spawn_queued_unit(world, q, idx, env);""",
     )

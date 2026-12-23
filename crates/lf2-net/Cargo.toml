@@ -1,0 +1,8 @@
+[package]
+name = "lf2-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "100% pure-Rust sub-5ms deterministic GGPO rollback netcode, 48B 8-frame redundant datagram protocol, audio rollback deduplicator, and lightweight UDP room relay"
+
+[dependencies]

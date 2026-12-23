@@ -16,6 +16,7 @@ pub mod events;
 pub mod grapple;
 pub mod lua_host;
 pub mod object;
+pub mod rollback_sim;
 pub mod stage;
 pub mod survival;
 pub mod teleport;
@@ -55,6 +56,9 @@ pub use grapple::{
 };
 pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
 pub use object::{Object, ObjectPool};
+pub use rollback_sim::{
+    RollbackAudioTrigger, WorldAuxSnapshot, WorldCompactSnapshot, WorldRollbackSim,
+};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
 };

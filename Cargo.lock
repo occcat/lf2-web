@@ -1271,6 +1271,7 @@ dependencies = [
  "lf2-data",
  "lf2-gameplay",
  "lf2-lua",
+ "lf2-net",
  "lf2-render",
  "lf2-stream",
  "serde_json",
@@ -1311,6 +1312,7 @@ dependencies = [
  "lf2-app",
  "lf2-core",
  "lf2-data",
+ "lf2-net",
  "lf2-stream",
  "notify",
  "pollster",
@@ -1326,6 +1328,7 @@ dependencies = [
  "lf2-core",
  "lf2-data",
  "lf2-lua",
+ "lf2-net",
 ]
 
 [[package]]
@@ -1335,6 +1338,10 @@ dependencies = [
  "lf2-wasm-rng",
  "piccolo",
 ]
+
+[[package]]
+name = "lf2-net"
+version = "0.1.0"
 
 [[package]]
 name = "lf2-render"
@@ -1371,6 +1378,7 @@ dependencies = [
  "lf2-data",
  "lf2-gameplay",
  "lf2-lua",
+ "lf2-net",
  "lf2-render",
  "lf2-stream",
 ]

@@ -1,0 +1,239 @@
+//! End-to-end Milestone M8 integration tests:
+//! 1. Two full `Lf2App` instances running deterministic GGPO rollback via the Wasm datagram
+//!    bridge (`rollback_begin` / `rollback_push_datagram` / `rollback_pop_datagram`) under
+//!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
+//! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
+//! 3. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
+//!    correction without altering integer simulation coordinates or `state_hash64`.
+
+use std::collections::VecDeque;
+use std::thread;
+use std::time::Duration;
+
+use lf2_app::Lf2App;
+use lf2_core::{Edition, VirtualKey};
+use lf2_data::encrypt_dat;
+use lf2_net::{encode_relay_control, PeerId, UdpRoomRelay, UdpTransport, RELAY_CMD_JOIN};
+
+fn build_app_with_fighters() -> Lf2App {
+    let mut app = Lf2App::new(Edition::Vanilla, true);
+    let data_txt = r#"
+<object>
+id: 11 type: 0 file: data\davis.dat
+id: 10 type: 0 file: data\woody.dat
+<object_end>
+<background>
+id: 0 file: bg\arena.dat
+<background_end>
+"#;
+    let fighter_dat = br#"
+<bmp_begin>
+name: Fighter
+walking_frame_rate 3
+walking_speed 4.0
+walking_speedz 2.0
+running_frame_rate 3
+running_speed 8.0
+running_speedz 2.0
+jump_height -16.0
+jump_distance 8.0
+jump_distancez 3.0
+<bmp_end>
+<frame> 0 standing
+  pic: 0 state: 0 wait: 5 next: 0 centerx: 40 centery: 79
+  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
+<frame_end>
+<frame> 5 walking
+  pic: 1 state: 1 wait: 4 next: 5 centerx: 40 centery: 79
+  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
+<frame_end>
+<frame> 60 punch
+  pic: 2 state: 3 wait: 4 next: 0 centerx: 40 centery: 79
+  itr: kind: 0 x: 30 y: 10 w: 50 h: 55 dvx: 6 fall: 25 bdefend: 16 injury: 30 itr_end:
+  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
+<frame_end>
+"#;
+    app.vfs.write_file("data/data.txt", data_txt.as_bytes().to_vec());
+    app.vfs.write_file("data/davis.dat", encrypt_dat(fighter_dat));
+    app.vfs.write_file("data/woody.dat", encrypt_dat(fighter_dat));
+    app.vfs.write_file(
+        "bg/arena.dat",
+        encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"),
+    );
+    assert!(app.load_edition_internal(Edition::Vanilla, false) >= 2);
+    app
+}
+
+#[test]
+fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
+    let mut p0 = build_app_with_fighters();
+    let mut p1 = build_app_with_fighters();
+
+    assert!(p0.rollback_begin(0, 99, 1, 0xCAFE_BABE, 0, 0b11));
+    assert!(p1.rollback_begin(0, 99, 1, 0xCAFE_BABE, 1, 0b11));
+    assert!(p0.is_rollback_active());
+    assert!(p1.is_rollback_active());
+
+    // Delayed + lossy wire pipes: (deliver_at_tick, 48B datagram)
+    let mut pipe_0_to_1: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    let mut pipe_1_to_0: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    let mut buf = [0u8; 64];
+
+    for tick in 0..80usize {
+        // Deliver arrived packets (with 2-tick simulated latency)
+        while pipe_0_to_1.front().is_some_and(|(at, _)| *at <= tick) {
+            let (_, pkt) = pipe_0_to_1.pop_front().unwrap();
+            assert_eq!(p1.rollback_push_datagram(&pkt), 1);
+        }
+        while pipe_1_to_0.front().is_some_and(|(at, _)| *at <= tick) {
+            let (_, pkt) = pipe_1_to_0.pop_front().unwrap();
+            assert_eq!(p0.rollback_push_datagram(&pkt), 1);
+        }
+
+        // Drive opposing P1/P2 inputs (P1 preset 0: D=Right, A=Left, J=Attack)
+        p0.send_vk_down(b'D');
+        if tick % 7 == 0 {
+            p0.send_vk_down(b'J');
+        } else {
+            p0.send_vk_up(b'J');
+        }
+        if tick % 11 < 6 {
+            p1.send_vk_down(b'A');
+        } else {
+            p1.send_vk_up(b'A');
+            p1.send_vk_down(b'J');
+        }
+
+        p0.step_one_tick();
+        p1.step_one_tick();
+
+        // Drain outbound 48B datagrams; drop every 3rd packet (~33% loss) to test 8-frame redundancy!
+        loop {
+            let n = p0.rollback_pop_datagram(&mut buf);
+            if n <= 0 {
+                break;
+            }
+            assert_eq!(n, 48);
+            if tick % 3 != 1 || tick >= 72 {
+                pipe_0_to_1.push_back((tick + 2, buf[..48].to_vec()));
+            }
+        }
+        loop {
+            let n = p1.rollback_pop_datagram(&mut buf);
+            if n <= 0 {
+                break;
+            }
+            assert_eq!(n, 48);
+            if tick % 3 != 2 || tick >= 72 {
+                pipe_1_to_0.push_back((tick + 2, buf[..48].to_vec()));
+            }
+        }
+    }
+
+    // Flush final in-flight datagrams and reconcile both peers to tick 80
+    while let Some((_, pkt)) = pipe_0_to_1.pop_front() {
+        p1.rollback_push_datagram(&pkt);
+    }
+    while let Some((_, pkt)) = pipe_1_to_0.pop_front() {
+        p0.rollback_push_datagram(&pkt);
+    }
+    let _ = p0.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
+    let _ = p1.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
+    p0.world = p0.rollback.as_ref().unwrap().session.sim.world.clone();
+    p1.world = p1.rollback.as_ref().unwrap().session.sim.world.clone();
+
+    assert_eq!(
+        p0.world.state_hash64(),
+        p1.world.state_hash64(),
+        "Peer 0 and Peer 1 MUST converge to bit-identical WorldState despite latency & 33% loss"
+    );
+    let stats0: serde_json::Value = serde_json::from_str(&p0.rollback_stats_json()).unwrap();
+    let stats1: serde_json::Value = serde_json::from_str(&p1.rollback_stats_json()).unwrap();
+    assert_eq!(stats0["active"], true);
+    assert_eq!(stats0["desync"], false);
+    assert_eq!(stats1["desync"], false);
+    assert!(
+        stats0["totalRollbacks"].as_u64().unwrap() > 0 || stats1["totalRollbacks"].as_u64().unwrap() > 0,
+        "latency + changing inputs should exercise real GGPO rollbacks"
+    );
+
+    p0.rollback_end();
+    assert!(!p0.is_rollback_active());
+    let _ = VirtualKey::Return;
+}
+
+#[test]
+fn two_lf2_apps_converge_over_live_udp_room_relay() {
+    let relay = UdpRoomRelay::bind("127.0.0.1:0").expect("bind relay");
+    let relay_handle = relay.spawn().expect("spawn relay");
+    let relay_addr = relay_handle.addr;
+
+    let mut t0 = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let mut t1 = UdpTransport::bind("127.0.0.1:0").unwrap();
+    t0.set_relay(relay_addr);
+    t1.set_relay(relay_addr);
+    let _ = t0.send_raw_to(relay_addr, &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(0)));
+    let _ = t1.send_raw_to(relay_addr, &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(1)));
+    thread::sleep(Duration::from_millis(15));
+
+    let mut p0 = build_app_with_fighters();
+    let mut p1 = build_app_with_fighters();
+    assert!(p0.rollback_begin_udp(0, 99, 1, 0x1234_5678, 0, 0b11, t0));
+    assert!(p1.rollback_begin_udp(0, 99, 1, 0x1234_5678, 1, 0b11, t1));
+
+    for tick in 0..30usize {
+        if tick % 4 == 0 {
+            p0.send_vk_down(b'D');
+        }
+        if tick % 5 == 0 {
+            p1.send_vk_down(b'A');
+        }
+        p0.step_one_tick();
+        p1.step_one_tick();
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    thread::sleep(Duration::from_millis(20));
+    let _ = p0.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
+    let _ = p1.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
+    assert_eq!(
+        p0.rollback.as_ref().unwrap().session.sim.world.state_hash64(),
+        p1.rollback.as_ref().unwrap().session.sim.world.state_hash64(),
+        "Live UDP room relay rollback peers must converge bit-for-bit"
+    );
+    drop(relay_handle);
+}
+
+#[test]
+fn subtick_interpolation_and_rollback_smoothing_preserve_integer_simulation() {
+    let mut app = build_app_with_fighters();
+    app.quick_vs(11, 10, 99);
+    app.set_subtick_interpolation(true);
+
+    // Move fighter slot 0 by +10 px in one tick
+    app.visual_interp.capture_prev(&app.world);
+    let sim_x_before = app.world.pool.slots[0].x;
+    app.world.pool.slots[0].x += 10;
+    app.world.pool.slots[0].x_position += 10.0;
+    let sim_hash_before = app.world.state_hash64();
+
+    // At 120 Hz sub-tick alpha = 0.5, visual x is halfway (+5 px) while simulation x stays exact (+10)!
+    let ov_half = app.visual_interp.build_overrides(&app.world, 0.5);
+    let vis0 = ov_half.iter().find(|&&(s, _, _, _)| s == 0).unwrap();
+    assert_eq!(vis0.1, sim_x_before + 5);
+    assert_eq!(app.world.pool.slots[0].x, sim_x_before + 10);
+    assert_eq!(app.world.state_hash64(), sim_hash_before);
+
+    // Simulate a >8px rollback correction (+20 px snap) -> activates 2-frame visual smoothing!
+    let mut before_active = [false; 400];
+    let mut before_pos = [(0i32, 0i32); 400];
+    before_active[0] = true;
+    before_pos[0] = (sim_x_before + 30, 0);
+    app.visual_interp
+        .on_rollback_correction(&before_active, &before_pos, &app.world);
+    assert_eq!(app.visual_interp.smoothing_frames_remaining(0), 2);
+    app.visual_interp.step_render_smoothing();
+    assert_eq!(app.visual_interp.smoothing_frames_remaining(0), 1);
+    app.visual_interp.step_render_smoothing();
+    assert_eq!(app.visual_interp.smoothing_frames_remaining(0), 0);
+}

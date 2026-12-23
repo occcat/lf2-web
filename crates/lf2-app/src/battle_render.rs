@@ -34,6 +34,9 @@ pub struct BattleRenderConfig {
     pub replay_cur_frame: i32,
     pub replay_author: String,
     pub replay_info: String,
+    /// Optional presentation-only `(slot, x, y, z)` overrides for 120/240Hz sub-tick
+    /// interpolation & 2-frame rollback smoothing (simulation hitboxes remain untouched).
+    pub visual_overrides: Vec<(usize, i32, i32, i32)>,
 }
 
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
@@ -223,13 +226,20 @@ pub fn render_battle_world(
             continue;
         };
 
+        let vis_override = cfg
+            .visual_overrides
+            .iter()
+            .find(|&&(s, _, _, _)| s == idx)
+            .map(|&(_, vx, vy, vz)| (vx, vy, vz));
+
         if let Some(sh_tex) = shadow_tex {
             if world.is_shadow_visible(db, ObjSlot(idx as u16)) {
                 let o = &world.pool.slots[idx];
+                let (sx, sz) = vis_override.map(|(vx, _, vz)| (vx, vz)).unwrap_or((o.x, o.z));
                 renderer.draw_shadow(
                     sh_tex,
-                    o.x,
-                    o.z,
+                    sx,
+                    sz,
                     view_x,
                     0,
                     sh_w,
@@ -260,7 +270,12 @@ pub fn render_battle_world(
             }
         }
 
-        let view = object_to_render_view(idx, &world.pool.slots[idx]);
+        let mut view = object_to_render_view(idx, &world.pool.slots[idx]);
+        if let Some((vx, vy, vz)) = vis_override {
+            view.x = vx;
+            view.y = vy;
+            view.z = vz;
+        }
         if !hide_held_no_wpoint && WorldState::is_entity_visible(blink_time) {
             renderer.draw_character(vfs, file, &view, view_x, 0, 0, world.shake, bars_tex);
         }

@@ -4,9 +4,13 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
     use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
     use lf2_desktop::host::DemoHost;
+    use lf2_net::{encode_relay_control, PeerId, UdpRoomRelay, UdpTransport, RELAY_CMD_JOIN};
 
     let cfg = match CliConfig::parse_env() {
         Ok(cfg) => cfg,
@@ -20,11 +24,106 @@ fn main() -> std::process::ExitCode {
         }
     };
 
+    // Standalone UDP room relay mode: `--net-relay <bind_addr>` without `--net-host` / `--net-connect`
+    if let Some(relay_bind) = cfg.net_relay.as_deref() {
+        if cfg.net_host.is_none() && cfg.net_connect.is_none() {
+            match UdpRoomRelay::bind(relay_bind) {
+                Ok(mut relay) => {
+                    let bound = relay
+                        .local_addr()
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|_| relay_bind.to_string());
+                    eprintln!("[lf2-desktop] UDP room relay listening on {bound}");
+                    let mut iters = 0u64;
+                    loop {
+                        if relay.poll_once() == 0 {
+                            std::thread::sleep(Duration::from_micros(250));
+                        }
+                        iters += 1;
+                        if let Some(limit) = cfg.max_frames {
+                            if iters >= limit {
+                                break;
+                            }
+                        }
+                    }
+                    return std::process::ExitCode::SUCCESS;
+                }
+                Err(err) => {
+                    eprintln!("[lf2-desktop] UDP relay bind failed: {err}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
     match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition) {
-        Ok(host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
+        Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             for pack_src in &cfg.mount_packs {
                 host.mount_pack_async(pack_src);
             }
+
+            // Optional native GGPO UDP rollback netplay (`--net-host` / `--net-connect` / `--net-relay`)
+            if cfg.net_host.is_some() || cfg.net_connect.is_some() {
+                let is_host = cfg.net_host.is_some();
+                let bind_addr = cfg.net_host.as_deref().unwrap_or("0.0.0.0:0");
+                let local_slot = if is_host { 0 } else { 1 };
+                let remote_slot = if is_host { 1 } else { 0 };
+                match UdpTransport::bind(bind_addr) {
+                    Ok(mut transport) => {
+                        if let Some(peer_str) = cfg.net_connect.as_deref() {
+                            match peer_str.parse::<SocketAddr>() {
+                                Ok(addr) => transport.register_peer(PeerId(remote_slot), addr),
+                                Err(e) => {
+                                    eprintln!("[lf2-desktop] invalid --net-connect '{peer_str}': {e}");
+                                    return std::process::ExitCode::FAILURE;
+                                }
+                            }
+                        }
+                        if let Some(relay_str) = cfg.net_relay.as_deref() {
+                            match relay_str.parse::<SocketAddr>() {
+                                Ok(raddr) => {
+                                    transport.set_relay(raddr);
+                                    let join = encode_relay_control(
+                                        RELAY_CMD_JOIN,
+                                        cfg.net_room,
+                                        PeerId(local_slot),
+                                    );
+                                    let _ = transport.send_raw_to(raddr, &join);
+                                }
+                                Err(e) => {
+                                    eprintln!("[lf2-desktop] invalid --net-relay '{relay_str}': {e}");
+                                    return std::process::ExitCode::FAILURE;
+                                }
+                            }
+                        }
+                        let local_bound = transport
+                            .local_addr()
+                            .map(|a| a.to_string())
+                            .unwrap_or_else(|_| bind_addr.to_string());
+                        let started = host.app_mut().rollback_begin_udp(
+                            0,
+                            99,
+                            1,
+                            cfg.net_seed,
+                            i32::from(local_slot),
+                            0b11,
+                            transport,
+                        );
+                        eprintln!(
+                            "[lf2-desktop] GGPO rollback UDP {} on {} (slot {}, started={})",
+                            if is_host { "host" } else { "peer" },
+                            local_bound,
+                            local_slot,
+                            started
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("[lf2-desktop] UDP rollback transport bind failed: {err}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                }
+            }
+
             eprintln!(
                 "[lf2-desktop] loaded {} engine ({} mounted assets, {} .dat files, {} queued packs)",
                 cfg.edition.as_str(),

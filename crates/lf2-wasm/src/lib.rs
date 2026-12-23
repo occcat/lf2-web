@@ -531,6 +531,72 @@ pub extern "C" fn lf2_web_pack_commit() -> i32 {
 }
 
 // =============================================================================
+// Stage-2 Sub-5ms GGPO Deterministic Rollback Exports (`Module.rollback`)
+// =============================================================================
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_subtick_interpolation(enabled: i32) {
+    with_host(|host| host.app.set_subtick_interpolation(enabled != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_begin(
+    mode: i32,
+    map: i32,
+    diff: i32,
+    seed: u32,
+    local_slot: i32,
+    player_mask: u32,
+) -> i32 {
+    with_host(|host| {
+        i32::from(
+            host.app
+                .rollback_begin(mode, map, diff, seed, local_slot, player_mask),
+        )
+    })
+}
+
+/// Pushes one arriving unreliable `48 B` GGPO datagram from WebRTC `RTCDataChannel`
+/// or WebTransport into the active rollback session.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_rollback_push_datagram(ptr: *const u8, len: usize) -> i32 {
+    let Some(bytes) = (unsafe { bytes_from_raw(ptr, len) }) else {
+        return -22;
+    };
+    with_host(|host| host.app.rollback_push_datagram(bytes))
+}
+
+/// Pops the next outbound `48 B` GGPO datagram into `out_ptr[..cap]`, returning
+/// the written byte length (`0` if queue empty, negative on error).
+///
+/// # Safety
+/// `out_ptr` must point to at least `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_rollback_pop_datagram(out_ptr: *mut u8, cap: usize) -> i32 {
+    if out_ptr.is_null() || cap == 0 {
+        return -22;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, cap) };
+    with_host(|host| host.app.rollback_pop_datagram(out))
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_stats_json() -> *const c_char {
+    with_host(|host| {
+        let json = host.app.rollback_stats_json();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_end() {
+    with_host(|host| host.app.rollback_end());
+}
+
+// =============================================================================
 // QA C-ABI Exports (--features qa)
 // =============================================================================
 

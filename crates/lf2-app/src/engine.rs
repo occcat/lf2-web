@@ -11,6 +11,7 @@ use crate::menu_render::{
     RecordingNotifyState,
 };
 use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
     default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
 };
@@ -32,9 +33,13 @@ const TICK_STEP_FAST_MS: f64 = 3.0;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
-    PlayerSlotConfig, SimObserver, SurvivalDifficulty, WorldEvent, WorldLuaBridge, WorldState,
+    PlayerSlotConfig, SimObserver, SurvivalDifficulty, WorldEvent, WorldLuaBridge,
+    WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
+use lf2_net::{PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue};
+#[cfg(not(target_arch = "wasm32"))]
+use lf2_net::UdpTransport;
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 use lf2_stream::{MountedPack, PendingMountQueue, StreamError};
 
@@ -84,6 +89,9 @@ pub struct Lf2App {
     pub loading_state: LoadingRenderState,
     pub recording_notify: RecordingNotifyState,
     pub online: OnlineRoomState,
+    pub rollback: Option<RollbackMatchSession>,
+    pub visual_interp: VisualInterpState,
+    pub render_subtick_alpha: f32,
 
     pub last_frame_time_ms: Option<f64>,
     pub accumulator_ms: f64,
@@ -136,6 +144,9 @@ impl Lf2App {
             loading_state: LoadingRenderState::new(),
             recording_notify: RecordingNotifyState::new(),
             online: OnlineRoomState::default(),
+            rollback: None,
+            visual_interp: VisualInterpState::new(false),
+            render_subtick_alpha: 1.0,
             last_frame_time_ms: None,
             accumulator_ms: 0.0,
             quit_requested: false,
@@ -171,7 +182,23 @@ impl Lf2App {
 
     #[inline]
     pub fn is_online(&self) -> bool {
-        self.online.active
+        self.online.active || self.rollback.is_some()
+    }
+
+    /// Enables or disables 120/240Hz sub-tick visual position interpolation (leaves
+    /// simulation hitboxes & integer coordinates 100% unchanged).
+    #[inline]
+    pub fn set_subtick_interpolation(&mut self, enabled: bool) {
+        self.visual_interp.enabled = enabled;
+        if !enabled {
+            self.visual_interp.reset();
+            self.render_subtick_alpha = 1.0;
+        }
+    }
+
+    #[inline]
+    pub fn is_rollback_active(&self) -> bool {
+        self.rollback.is_some()
     }
 
     /// Stores a UTF-8 string as NUL-terminated bytes in `self.json_cstr_buf`.
@@ -792,6 +819,11 @@ impl Lf2App {
     }
 
     pub fn send_vk_down(&mut self, vk: u8) {
+        if let Some(rb) = self.rollback.as_mut() {
+            let p1_keys = self.router.control_cfg.players[0].keys;
+            rb.on_local_key(vk, true, &p1_keys);
+            return;
+        }
         if self.online.active {
             let p1_keys = self.router.control_cfg.players[0].keys;
             self.online.on_local_key(vk, true, &p1_keys);
@@ -804,6 +836,11 @@ impl Lf2App {
     }
 
     pub fn send_vk_up(&mut self, vk: u8) {
+        if let Some(rb) = self.rollback.as_mut() {
+            let p1_keys = self.router.control_cfg.players[0].keys;
+            rb.on_local_key(vk, false, &p1_keys);
+            return;
+        }
         if self.online.active {
             let p1_keys = self.router.control_cfg.players[0].keys;
             self.online.on_local_key(vk, false, &p1_keys);
@@ -1459,6 +1496,323 @@ impl Lf2App {
     }
 
     // =========================================================================
+    // Stage-2 Sub-5ms GGPO Deterministic Rollback Netplay (`lf2-net`)
+    // =========================================================================
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_rollback_with_transport(
+        &mut self,
+        mode: i32,
+        map: i32,
+        difficulty: i32,
+        seed: u32,
+        local_slot: i32,
+        player_mask: u32,
+        transport: RollbackTransport,
+    ) -> bool {
+        if !self.manifest_loaded
+            || !(0..=2).contains(&mode)
+            || !(-1..=2).contains(&difficulty)
+            || !(0..8).contains(&local_slot)
+        {
+            return false;
+        }
+        let mask = (player_mask & 0xFF) as u8;
+        if mask.count_ones() < 2 || (mask & (1u8 << (local_slot as u8))) == 0 {
+            return false;
+        }
+        let Some(db_cloned) = self.db.clone() else {
+            return false;
+        };
+        if db_cloned.roster.len() <= 1 {
+            return false;
+        }
+
+        if self.online.active {
+            self.online_end();
+        }
+        if self.rollback.is_some() {
+            self.rollback_end();
+        }
+
+        let saved_slots = self.router.char_select.slots;
+        let saved_mode = self.router.char_select.selected_mode;
+        let saved_bg_id = self.router.char_select.selected_bg_id;
+        let saved_stage_choice = self.router.char_select.selected_stage_choice;
+        let saved_difficulty = self.router.char_select.difficulty;
+        let saved_interp = self.visual_interp.enabled;
+
+        let mut players = [CharSlotUi::default(); 8];
+        let mut remote_peers = Vec::new();
+        let playable_count = db_cloned.roster.len() - 1;
+        for (slot, ui) in players.iter_mut().enumerate() {
+            if (mask & (1u8 << (slot as u8))) == 0 {
+                continue;
+            }
+            let r_idx = 1 + (slot % playable_count);
+            let team = if mode == 0 {
+                (slot % 2) as i32 + 1
+            } else {
+                1
+            };
+            *ui = CharSlotUi {
+                joined: true,
+                is_human: true,
+                is_ready: true,
+                roster_idx: r_idx,
+                team,
+                ..Default::default()
+            };
+            if slot != local_slot as usize {
+                remote_peers.push(RemotePeerConfig {
+                    peer_id: PeerId(slot as u8),
+                    player_slots: vec![slot],
+                });
+            }
+        }
+
+        self.router.char_select.slots = players;
+        self.router.char_select.selected_mode = if mode == 0 {
+            GameMode::Vs
+        } else {
+            GameMode::Stage
+        };
+        self.router.char_select.selected_bg_id = if mode == 0 { map } else { 99 };
+        self.router.char_select.selected_stage_choice = if mode == 0 { 0 } else { map + 100 };
+        self.router.char_select.difficulty = difficulty;
+        self.router.input.reset();
+
+        self.world.rng.reset();
+        let tbl = *self.world.rng.table();
+        self.world
+            .rng
+            .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
+        self.world.stage_runtime.reset_hero_bag();
+        self.world.survival_runtime.reset();
+
+        self.audio.stop_all();
+        self.enter_battle_from_loading(false);
+
+        let sim_world = self.world.clone();
+        let sim = WorldRollbackSim::new(sim_world, Arc::new(db_cloned));
+        let cfg = SessionConfig {
+            local_peer_id: PeerId(local_slot as u8),
+            player_count: mask.count_ones() as usize,
+            local_players: vec![local_slot as usize],
+            remote_peers,
+            spectator_delay_frames: 2,
+        };
+
+        self.visual_interp.enabled = true;
+        self.visual_interp.reset();
+        self.visual_interp.capture_prev(&self.world);
+
+        self.rollback = Some(RollbackMatchSession::new(
+            sim,
+            transport,
+            cfg,
+            local_slot as usize,
+            mask,
+            mode,
+            map,
+            difficulty,
+            seed,
+            saved_slots,
+            saved_mode,
+            saved_bg_id,
+            saved_stage_choice,
+            saved_difficulty,
+            saved_interp,
+        ));
+        true
+    }
+
+    /// Starts a zero-local-delay GGPO rollback session over `WasmDatagramQueue`
+    /// (WebRTC `RTCDataChannel` / WebTransport datagrams / in-memory tests).
+    pub fn rollback_begin(
+        &mut self,
+        mode: i32,
+        map: i32,
+        difficulty: i32,
+        seed: u32,
+        local_slot: i32,
+        player_mask: u32,
+    ) -> bool {
+        self.start_rollback_with_transport(
+            mode,
+            map,
+            difficulty,
+            seed,
+            local_slot,
+            player_mask,
+            RollbackTransport::Wasm(WasmDatagramQueue::new()),
+        )
+    }
+
+    /// Starts a zero-local-delay GGPO rollback session over non-blocking native UDP.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn rollback_begin_udp(
+        &mut self,
+        mode: i32,
+        map: i32,
+        difficulty: i32,
+        seed: u32,
+        local_slot: i32,
+        player_mask: u32,
+        transport: UdpTransport,
+    ) -> bool {
+        self.start_rollback_with_transport(
+            mode,
+            map,
+            difficulty,
+            seed,
+            local_slot,
+            player_mask,
+            RollbackTransport::Udp(transport),
+        )
+    }
+
+    /// Pushes one arriving `48 B` `InputDatagram` from WebRTC / WebTransport.
+    pub fn rollback_push_datagram(&mut self, data: &[u8]) -> i32 {
+        let Some(rb) = self.rollback.as_mut() else {
+            return -1;
+        };
+        if rb.push_datagram(data) {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Pops one outbound `48 B` `InputDatagram` for transmission over WebRTC / WebTransport.
+    pub fn rollback_pop_datagram(&mut self, out: &mut [u8]) -> i32 {
+        let Some(rb) = self.rollback.as_mut() else {
+            return -1;
+        };
+        rb.pop_datagram(out) as i32
+    }
+
+    /// Advances the active GGPO rollback session by 1 local tick (0-frame local delay),
+    /// applying rollback audio deduplication, 8 ms cosine micro-fades on cancelled voices,
+    /// and 2-frame visual smoothing on `>8px` rollback corrections.
+    pub fn rollback_step_local_tick(&mut self) -> Option<TickReport> {
+        self.rollback.as_ref()?;
+        let mut before_active = [false; MAX_OBJECTS];
+        let mut before_pos = [(0i32, 0i32); MAX_OBJECTS];
+        for i in 0..MAX_OBJECTS {
+            if self.world.pool.exists[i] {
+                before_active[i] = true;
+                before_pos[i] = (self.world.pool.slots[i].x, self.world.pool.slots[i].y);
+            }
+        }
+        self.visual_interp.capture_prev(&self.world);
+
+        let (report, emitted_audio, world_events) = {
+            let rb = self.rollback.as_mut().expect("checked");
+            let slot = rb.local_slot;
+            let bits = rb.consume_local_input();
+            let report = rb.session.advance_tick(&[(slot, bits)]);
+            rb.last_report = report.clone();
+            let audio_triggers = rb.session.sim.drain_emitted_audio();
+            let w_events = rb.session.sim.drain_world_events();
+            self.world = rb.session.sim.world.clone();
+            (report, audio_triggers, w_events)
+        };
+
+        if report.rollback_depth > 0 {
+            self.visual_interp
+                .on_rollback_correction(&before_active, &before_pos, &self.world);
+        }
+
+        // Apply 8 ms cosine micro-fade on any mispredicted voices cancelled during rollback!
+        for cancel in &report.audio_cancellations {
+            let _ = self.audio.cancel_voice_with_fade(cancel.voice_id);
+        }
+
+        // Play deduplicated rollback-tracked SFX using their assigned `voice_id` & `catchup_ticks`!
+        self.audio.set_camera_x(self.world.camera_x);
+        for trig in emitted_audio {
+            match trig.event {
+                AudioEvent::ItemSound { world_x, sound_id } => {
+                    if sound_id >= 0 {
+                        let (l, r) = lf2_audio::compute_ear_volumes(world_x, self.world.camera_x);
+                        if l > 0 || r > 0 {
+                            let sid = sound_id as u32;
+                            if let Some(p) = self.audio.sound_path(sid).map(str::to_owned) {
+                                let _ = self.audio.load_sound_from_vfs(&self.vfs, sid, &p);
+                            }
+                            let _ = self.audio.play_sound_with_voice(
+                                sid,
+                                false,
+                                lf2_audio::MIX_MAX_VOLUME,
+                                l,
+                                r,
+                                trig.voice_id,
+                                trig.catchup_ticks,
+                            );
+                        }
+                    }
+                }
+                AudioEvent::FixedSound { world_x, fixed_id } => {
+                    let (l, r) = lf2_audio::compute_ear_volumes(world_x, self.world.camera_x);
+                    if l > 0 || r > 0 {
+                        let sid = lf2_audio::FIXED_SOUND_BASE + fixed_id;
+                        let _ = self.audio.play_sound_with_voice(
+                            sid,
+                            false,
+                            lf2_audio::MIX_MAX_VOLUME,
+                            l,
+                            r,
+                            trig.voice_id,
+                            trig.catchup_ticks,
+                        );
+                    }
+                }
+            }
+        }
+
+        for ev in world_events {
+            if let WorldEvent::BgmPlay(path) = ev {
+                self.audio.bgm.play(&path);
+            }
+        }
+        self.flush_bgm_commands();
+        Some(report)
+    }
+
+    /// Returns JSON telemetry for the active GGPO rollback session (`lf2_web_rollback_stats_json`).
+    pub fn rollback_stats_json(&self) -> String {
+        if let Some(rb) = self.rollback.as_ref() {
+            rb.stats_json(self.visual_interp.enabled)
+        } else {
+            format!(
+                "{{\"active\":false,\"subtickInterp\":{}}}",
+                self.visual_interp.enabled
+            )
+        }
+    }
+
+    /// Cleanly tears down an active GGPO rollback session and restores prior menu state.
+    pub fn rollback_end(&mut self) {
+        let Some(rb) = self.rollback.take() else {
+            return;
+        };
+        self.return_to_menu();
+        self.router.char_select.slots = rb.saved_slots;
+        self.router.char_select.selected_mode = rb.saved_mode;
+        self.router.char_select.selected_bg_id = rb.saved_bg_id;
+        self.router.char_select.selected_stage_choice = rb.saved_stage_choice;
+        self.router.char_select.difficulty = rb.saved_difficulty;
+        self.visual_interp.enabled = rb.saved_interp;
+        self.visual_interp.reset();
+        self.router.input.reset();
+        self.world.rng.reset();
+        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.render();
+    }
+
+    // =========================================================================
     // Main Simulation Loop & Rendering (33ms / 3ms Fixed Timestep)
     // =========================================================================
 
@@ -1631,6 +1985,11 @@ impl Lf2App {
         if self.online.active {
             return None;
         }
+        if self.rollback.is_some() {
+            self.frame_counter = self.frame_counter.wrapping_add(1);
+            let _ = self.rollback_step_local_tick();
+            return None;
+        }
         if self.mount_queue.pending_len() > 0 {
             let _ = self.apply_pending_mounted_packs();
         }
@@ -1644,6 +2003,9 @@ impl Lf2App {
 
         match self.router.scene {
             SceneId::Battle => {
+                if self.visual_interp.enabled {
+                    self.visual_interp.capture_prev(&self.world);
+                }
                 // F7 post-round local rematch (even while paused; runs on Phase-0 matching app.cpp)
                 let next_phase = (self.world.input_phase + 1) & 1;
                 if next_phase == 0
@@ -1729,10 +2091,15 @@ impl Lf2App {
         if !self.online.active {
             let clamped = dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
             self.accumulator_ms += clamped;
-            let step = if self.in_battle() && self.world.fast_forward {
+            let pacing_ms = self
+                .rollback
+                .as_ref()
+                .map(|rb| f64::from(rb.last_report.recommended_pacing_us) / 1000.0)
+                .unwrap_or(0.0);
+            let step = if self.in_battle() && self.world.fast_forward && self.rollback.is_none() {
                 TICK_STEP_FAST_MS
             } else {
-                TICK_STEP_BATTLE_MS as f64
+                (TICK_STEP_BATTLE_MS as f64 + pacing_ms).max(16.0)
             };
             let mut steps = 0u32;
             while self.accumulator_ms >= step && steps < 12 {
@@ -1743,6 +2110,11 @@ impl Lf2App {
                     return false;
                 }
             }
+            self.render_subtick_alpha = if self.visual_interp.enabled {
+                (self.accumulator_ms / step).clamp(0.0, 1.0) as f32
+            } else {
+                1.0
+            };
         }
         self.render();
         !self.quit_requested
@@ -1767,9 +2139,23 @@ impl Lf2App {
                     .background_by_id(self.active_bg_id)
                     .or_else(|| db.backgrounds.get(self.world.bg_index))
                     .unwrap_or(&db.default_arena);
+                let visual_overrides = if self.visual_interp.enabled {
+                    let ov = self
+                        .visual_interp
+                        .build_overrides(&self.world, self.render_subtick_alpha);
+                    self.visual_interp.step_render_smoothing();
+                    ov
+                } else {
+                    Vec::new()
+                };
                 let cfg = BattleRenderConfig {
                     hitbox_debug: self.router.input.frame_debugger_active,
-                    local_slot: self.online.active.then_some(self.online.local as usize),
+                    local_slot: self
+                        .online
+                        .active
+                        .then_some(self.online.local as usize)
+                        .or_else(|| self.rollback.as_ref().map(|r| r.local_slot)),
+                    visual_overrides,
                     ..Default::default()
                 };
                 render_battle_world(

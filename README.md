@@ -20,7 +20,9 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 ## 特性
 
 - **100% 纯 Rust 双端同源**。无需 Emscripten、SDL2 或 C/C++ 工具链，标准 `cargo` 即可构建 WebAssembly 与 64 位桌面端。
-- **好友联机**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。兼容现有房间中继与断线重放，并面向纯 Rust 低延迟回滚联机演进。
+- **沙箱化 Lua 5.4 脚本与热重载**。内置纯 Rust `piccolo` Lua 沙箱（只读 `_ENV`、10k fuel / 512 KiB 堆上限、72B `EntityVars` / 64B `StageVars` 回滚安全 POD 黑板），支持零 `.dat` 角色/道具/飞行物/闯关定义、五版本 `stage.dat` 无损转译及帧边界秒级热重载（`mods/**/*.lua`、桌面 `notify`、`Module.evalLuaMod` / `Module.hotReloadVfs`）。
+- **内容寻址流式角色包与四重安全防线**。通过 `tools/build_pack.py` 生成 `pack.json` 与 `blobs/<sha256>`，桌面端支持 `--mount-pack <URL|DIR>`，网页端支持 `Module.mountRemotePack(manifestUrl)` + IndexedDB `lf2-cas-v1`，挂载前强制执行 POSIX 路径净化、解压前 SHA-256 校验、`Read::take` 防压缩炸弹与非信任 Lua 沙箱预检。
+- **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。
 - **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
 - **按差异加载与可选无损压缩**。打包时按内容摘要去重，支持可选 `--compress zstd`（Zstd-19 与一阶差分 Delta-PCM）并自动跳过 `Thumbs.db` 等垃圾文件。切换版本时只卸载或挂载增量差异。
 - **随选随查的招式表**。按中文角色名、技能名、英文原名或角色编号搜索。展开角色即可按起手、派生和特定状态查看招式，悬停可核对原始动作名和目标帧。

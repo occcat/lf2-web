@@ -446,6 +446,106 @@
     });
   };
 
+  // --- Stage-2 Sub-5ms GGPO Deterministic Rollback Bridge (WebRTC DataChannel / WebTransport) ---
+  var rollbackOutboundSink = null;
+
+  function flushRollbackOutbound() {
+    if (!rollbackOutboundSink || !wasmExports || typeof wasmExports.lf2_web_rollback_pop_datagram !== 'function') {
+      return;
+    }
+    for (var i = 0; i < 16; i++) {
+      var pkt = Module.rollback.popDatagram();
+      if (!pkt) break;
+      try { rollbackOutboundSink(pkt); } catch (_) { break; }
+    }
+  }
+
+  Module.rollback = {
+    begin: function (opts) {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_begin !== 'function') {
+        throw new Error('LF2 GGPO rollback exports are unavailable');
+      }
+      var o = opts || {};
+      return Boolean(wasmExports.lf2_web_rollback_begin(
+        (o.mode != null ? o.mode : 0) | 0,
+        (o.map != null ? o.map : 99) | 0,
+        (o.diff != null ? o.diff : 1) | 0,
+        (o.seed != null ? o.seed : 0x1F2026) >>> 0,
+        (o.localSlot != null ? o.localSlot : 0) | 0,
+        (o.playerMask != null ? o.playerMask : 0x03) >>> 0
+      ));
+    },
+    pushDatagram: function (data) {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_push_datagram !== 'function') return -1;
+      var bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      return withTempBytes(bytes, function (ptr, len) {
+        return wasmExports.lf2_web_rollback_push_datagram(ptr, len);
+      });
+    },
+    popDatagram: function () {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_pop_datagram !== 'function') return null;
+      var cap = 128;
+      var ptr = wasmExports.lf2_vfs_alloc(cap);
+      if (!ptr) return null;
+      try {
+        var n = wasmExports.lf2_web_rollback_pop_datagram(ptr, cap);
+        if (n <= 0) return null;
+        return memU8().slice(ptr, ptr + n);
+      } finally {
+        wasmExports.lf2_vfs_free(ptr, cap);
+      }
+    },
+    stats: function () {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_stats_json !== 'function') {
+        return { active: false };
+      }
+      var ptr = wasmExports.lf2_web_rollback_stats_json();
+      try { return JSON.parse(utf8ToString(ptr) || '{}'); } catch (_) { return { active: false }; }
+    },
+    end: function () {
+      rollbackOutboundSink = null;
+      if (wasmExports && typeof wasmExports.lf2_web_rollback_end === 'function') {
+        wasmExports.lf2_web_rollback_end();
+      }
+    },
+    attachDataChannel: function (dc) {
+      if (!dc) return;
+      dc.binaryType = 'arraybuffer';
+      dc.onmessage = function (ev) {
+        var payload = ev && ev.data;
+        if (payload instanceof ArrayBuffer) {
+          Module.rollback.pushDatagram(new Uint8Array(payload));
+        } else if (ArrayBuffer.isView(payload)) {
+          Module.rollback.pushDatagram(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength));
+        }
+      };
+      rollbackOutboundSink = function (pkt) {
+        if (dc.readyState === 'open') dc.send(pkt);
+      };
+    },
+    attachWebTransport: function (transport) {
+      if (!transport || !transport.datagrams) return;
+      var writer = transport.datagrams.writable && transport.datagrams.writable.getWriter
+        ? transport.datagrams.writable.getWriter()
+        : null;
+      if (writer) {
+        rollbackOutboundSink = function (pkt) {
+          writer.write(pkt).catch(function () {});
+        };
+      }
+      if (transport.datagrams.readable && transport.datagrams.readable.getReader) {
+        var reader = transport.datagrams.readable.getReader();
+        (function pump() {
+          reader.read().then(function (res) {
+            if (res.done) return;
+            if (res.value) Module.rollback.pushDatagram(res.value);
+            pump();
+          }).catch(function () {});
+        })();
+      }
+    }
+  };
+
   // --- Low-Latency WebAudio Bridge (AudioWorkletNode 128f + ScriptProcessorNode 256f fallback) ---
   var audioCtx = null;
   var audioInitStarted = false;
@@ -885,6 +985,7 @@
     if (typeof wasmExports.lf2_frame_tick === 'function') {
       wasmExports.lf2_frame_tick(typeof nowMs === 'number' ? nowMs : global.performance.now());
     }
+    flushRollbackOutbound();
     var p = ensurePresenter();
     if (p) p.present();
   }

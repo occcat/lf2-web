@@ -1,0 +1,320 @@
+//! Deterministic GGPO rollback match controller (`RollbackMatchSession`) and
+//! `120/240Hz` sub-tick visual interpolation + 2-frame rollback smoothing
+//! (`VisualInterpState`), keeping integer simulation hitboxes 100% untouched.
+
+use lf2_core::{CtrlAction, MAX_OBJECTS};
+use lf2_gameplay::{WorldRollbackSim, WorldState};
+use lf2_net::{
+    GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport, WasmDatagramQueue,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use lf2_net::UdpTransport;
+
+use crate::scenes::CharSlotUi;
+use lf2_core::GameMode;
+
+/// Presentation-only sub-tick (`120/240Hz`) interpolation & 2-frame rollback smoothing state.
+///
+/// Never mutated into `WorldState` or `state_hash64`: simulation physics and hitboxes
+/// remain 100% integer-exact at 30.3 Hz.
+#[derive(Clone, Debug)]
+pub struct VisualInterpState {
+    pub enabled: bool,
+    prev_valid: [bool; MAX_OBJECTS],
+    prev_pos: [(i32, i32, i32); MAX_OBJECTS],
+    smooth_offset: [(f32, f32); MAX_OBJECTS],
+    smooth_frames: [u8; MAX_OBJECTS],
+}
+
+impl Default for VisualInterpState {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl VisualInterpState {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            prev_valid: [false; MAX_OBJECTS],
+            prev_pos: [(0, 0, 0); MAX_OBJECTS],
+            smooth_offset: [(0.0, 0.0); MAX_OBJECTS],
+            smooth_frames: [0; MAX_OBJECTS],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.prev_valid = [false; MAX_OBJECTS];
+        self.smooth_offset = [(0.0, 0.0); MAX_OBJECTS];
+        self.smooth_frames = [0; MAX_OBJECTS];
+    }
+
+    /// Captures current active positions prior to stepping a simulation tick.
+    pub fn capture_prev(&mut self, world: &WorldState) {
+        for i in 0..MAX_OBJECTS {
+            if world.pool.exists[i] {
+                let o = &world.pool.slots[i];
+                self.prev_valid[i] = true;
+                self.prev_pos[i] = (o.x, o.y, o.z);
+            } else {
+                self.prev_valid[i] = false;
+                self.smooth_frames[i] = 0;
+                self.smooth_offset[i] = (0.0, 0.0);
+            }
+        }
+    }
+
+    /// Records a 2-frame visual smoothing offset whenever a rollback misprediction
+    /// corrects an active entity's screen position by more than `8 px`.
+    pub fn on_rollback_correction(
+        &mut self,
+        before_active: &[bool; MAX_OBJECTS],
+        before_pos: &[(i32, i32); MAX_OBJECTS],
+        world: &WorldState,
+    ) {
+        for i in 0..MAX_OBJECTS {
+            if before_active[i] && world.pool.exists[i] {
+                let o = &world.pool.slots[i];
+                let dx = before_pos[i].0 - o.x;
+                let dy = before_pos[i].1 - o.y;
+                if dx.abs() > 8 || dy.abs() > 8 {
+                    self.smooth_offset[i] = (dx as f32, dy as f32);
+                    self.smooth_frames[i] = 2;
+                }
+            }
+        }
+    }
+
+    /// Decays active 2-frame rollback smoothing offsets once per presented render frame.
+    pub fn step_render_smoothing(&mut self) {
+        for i in 0..MAX_OBJECTS {
+            if self.smooth_frames[i] > 0 {
+                self.smooth_frames[i] -= 1;
+                if self.smooth_frames[i] == 0 {
+                    self.smooth_offset[i] = (0.0, 0.0);
+                } else {
+                    self.smooth_offset[i].0 *= 0.5;
+                    self.smooth_offset[i].1 *= 0.5;
+                }
+            }
+        }
+    }
+
+    /// Computes interpolated `(x, y, z)` display overrides for all active slots at sub-tick `alpha` (`0.0..=1.0`).
+    pub fn build_overrides(&self, world: &WorldState, alpha: f32) -> Vec<(usize, i32, i32, i32)> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        let a = alpha.clamp(0.0, 1.0);
+        let mut out = Vec::with_capacity(32);
+        for i in 0..MAX_OBJECTS {
+            if !world.pool.exists[i] {
+                continue;
+            }
+            let o = &world.pool.slots[i];
+            let (mut vx, mut vy, mut vz) = (o.x as f32, o.y as f32, o.z as f32);
+            if self.prev_valid[i] {
+                let (px, py, pz) = self.prev_pos[i];
+                let dx = o.x - px;
+                let dy = o.y - py;
+                let dz = o.z - pz;
+                // Skip interpolation across teleports/warps (> 96 px single-tick jump).
+                if dx.abs() <= 96 && dy.abs() <= 96 && dz.abs() <= 48 {
+                    vx = px as f32 + (dx as f32) * a;
+                    vy = py as f32 + (dy as f32) * a;
+                    vz = pz as f32 + (dz as f32) * a;
+                }
+            }
+            if self.smooth_frames[i] > 0 {
+                vx += self.smooth_offset[i].0;
+                vy += self.smooth_offset[i].1;
+            }
+            out.push((i, vx.round() as i32, vy.round() as i32, vz.round() as i32));
+        }
+        out
+    }
+
+    /// Returns remaining rollback smoothing frames for `slot` (diagnostic/test helper).
+    #[inline]
+    pub fn smoothing_frames_remaining(&self, slot: usize) -> u8 {
+        self.smooth_frames.get(slot).copied().unwrap_or(0)
+    }
+}
+
+/// Cross-platform transport backing [`RollbackMatchSession`]:
+/// `WasmDatagramQueue` on WebRTC/WebTransport & tests, or non-blocking `UdpTransport` on 64-bit native.
+pub enum RollbackTransport {
+    Wasm(WasmDatagramQueue),
+    #[cfg(not(target_arch = "wasm32"))]
+    Udp(UdpTransport),
+}
+
+impl NetTransport for RollbackTransport {
+    fn send_datagram(&mut self, to: PeerId, data: &[u8]) -> Result<(), NetError> {
+        match self {
+            Self::Wasm(q) => q.send_datagram(to, data),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Udp(u) => u.send_datagram(to, data),
+        }
+    }
+
+    fn recv_datagram(&mut self, out: &mut [u8]) -> Option<(PeerId, usize)> {
+        match self {
+            Self::Wasm(q) => q.recv_datagram(out),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Udp(u) => u.recv_datagram(out),
+        }
+    }
+}
+
+/// Active GGPO rollback match state embedded inside [`crate::Lf2App`].
+pub struct RollbackMatchSession {
+    pub session: GgpoSession<WorldRollbackSim, RollbackTransport>,
+    pub local_slot: usize,
+    pub player_mask: u8,
+    pub mode: i32,
+    pub map: i32,
+    pub difficulty: i32,
+    pub seed: u32,
+    pub held: u8,
+    pub pressed: u8,
+    pub last_report: TickReport,
+    pub saved_slots: [CharSlotUi; 8],
+    pub saved_mode: GameMode,
+    pub saved_bg_id: i32,
+    pub saved_stage_choice: i32,
+    pub saved_difficulty: i32,
+    pub saved_interp: bool,
+}
+
+impl RollbackMatchSession {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        sim: WorldRollbackSim,
+        transport: RollbackTransport,
+        config: SessionConfig,
+        local_slot: usize,
+        player_mask: u8,
+        mode: i32,
+        map: i32,
+        difficulty: i32,
+        seed: u32,
+        saved_slots: [CharSlotUi; 8],
+        saved_mode: GameMode,
+        saved_bg_id: i32,
+        saved_stage_choice: i32,
+        saved_difficulty: i32,
+        saved_interp: bool,
+    ) -> Self {
+        Self {
+            session: GgpoSession::new(sim, transport, config),
+            local_slot,
+            player_mask,
+            mode,
+            map,
+            difficulty,
+            seed,
+            held: 0,
+            pressed: 0,
+            last_report: TickReport::default(),
+            saved_slots,
+            saved_mode,
+            saved_bg_id,
+            saved_stage_choice,
+            saved_difficulty,
+            saved_interp,
+        }
+    }
+
+    /// Maps local P1 virtual-key transitions into the 7-bit LF2 packed input byte (`0x80..0x02`).
+    pub fn on_local_key(&mut self, vk: u8, down: bool, p1_keys: &[i32]) {
+        const BITS: [(CtrlAction, u8); 7] = [
+            (CtrlAction::Up, 0x80),
+            (CtrlAction::Down, 0x40),
+            (CtrlAction::Left, 0x20),
+            (CtrlAction::Right, 0x10),
+            (CtrlAction::Attack, 0x08),
+            (CtrlAction::Jump, 0x04),
+            (CtrlAction::Defend, 0x02),
+        ];
+        for (action, bit) in BITS {
+            if let Some(&bound) = p1_keys.get(action as usize) {
+                if bound >= 0 && bound == i32::from(vk) {
+                    if down {
+                        self.held |= bit;
+                        self.pressed |= bit;
+                    } else {
+                        self.held &= !bit;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Consumes current local input byte (union of held + sub-tick tapped presses).
+    #[inline]
+    pub fn consume_local_input(&mut self) -> u8 {
+        let out = self.held | self.pressed;
+        self.pressed = 0;
+        out
+    }
+
+    /// Enqueues an incoming `48 B` datagram from WebRTC DataChannel / WebTransport.
+    pub fn push_datagram(&mut self, data: &[u8]) -> bool {
+        if data.len() < 2 {
+            return false;
+        }
+        let from = PeerId(data[1] & 0x0F);
+        match &mut self.session.transport {
+            RollbackTransport::Wasm(q) => {
+                q.push_incoming(from, data.to_vec());
+                true
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            RollbackTransport::Udp(_) => false,
+        }
+    }
+
+    /// Pops the next outbound `48 B` datagram into `out`, returning byte length (`0` if none).
+    pub fn pop_datagram(&mut self, out: &mut [u8]) -> usize {
+        match &mut self.session.transport {
+            RollbackTransport::Wasm(q) => {
+                let Some((_, pkt)) = q.pop_outgoing() else {
+                    return 0;
+                };
+                if pkt.len() > out.len() {
+                    return 0;
+                }
+                out[..pkt.len()].copy_from_slice(&pkt);
+                pkt.len()
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            RollbackTransport::Udp(_) => 0,
+        }
+    }
+
+    /// Serializes live GGPO rollback telemetry as compact JSON (`lf2_web_rollback_stats_json`).
+    pub fn stats_json(&self, subtick_interp: bool) -> String {
+        let r = &self.last_report;
+        let h32 = self.session.sim.world.state_hash32();
+        let desync = self.session.last_desync.is_some();
+        format!(
+            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"stateHash32\":{},\"subtickInterp\":{}}}",
+            self.local_slot,
+            self.player_mask,
+            self.session.sim.world.tick_count,
+            self.session.confirmed_tick(),
+            r.rollback_depth,
+            self.session.total_rollbacks,
+            self.session.total_resim_frames,
+            r.clock_advantage_frames,
+            r.recommended_pacing_us,
+            self.session.audio.played_count,
+            self.session.audio.suppressed_count,
+            self.session.audio.cancelled_count,
+            desync,
+            h32,
+            subtick_interp
+        )
+    }
+}

@@ -5,6 +5,7 @@ members = [
     "crates/lf2-core",
     "crates/lf2-lua",
     "crates/lf2-stream",
+    "crates/lf2-net",
     "crates/lf2-data",
     "crates/lf2-gameplay",
     "crates/lf2-render",
@@ -27,6 +28,7 @@ lf2-wasm-rng = { path = "crates/lf2-wasm-rng" }
 lf2-core = { path = "crates/lf2-core" }
 lf2-lua = { path = "crates/lf2-lua" }
 lf2-stream = { path = "crates/lf2-stream" }
+lf2-net = { path = "crates/lf2-net" }
 lf2-data = { path = "crates/lf2-data" }
 lf2-gameplay = { path = "crates/lf2-gameplay" }
 lf2-render = { path = "crates/lf2-render" }

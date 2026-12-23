@@ -8,6 +8,7 @@ pub mod engine;
 pub mod input;
 pub mod menu_render;
 pub mod online;
+pub mod rollback;
 pub mod scenes;
 pub mod state_json;
 pub mod stream_mount;
@@ -18,6 +19,7 @@ pub use battle_render::{
 };
 pub use engine::{HostCallbackEvent, Lf2App};
 pub use online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+pub use rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 
 pub use input::{
     CheatUnlockEvent, InputState, KeyDownOutcome, MenuTriggers, SlotKeyClick, KEY_DOWN, KEY_UP,

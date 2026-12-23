@@ -5,35 +5,21 @@
 //! Zero `unsafe`, zero OS/SDL/DOM dependencies. All BMP captures are written directly
 //! into `self.vfs` as `/frame-N.bmp` via `Software794x550Renderer::encode_bmp_24bpp()`.
 
-use crate::battle_render::{
-    compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
-};
+use lf2_app::{Lf2App, KEY_DOWN, KEY_UP};
 use lf2_core::{
-    ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ObjSlot, ReplayFrame10, VirtualKey,
-    FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, RANDOM_ROSTER_ID, TYPE_CHARACTER, TYPE_CRIMINAL,
+    CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
+    TYPE_CHARACTER, TYPE_CRIMINAL,
 };
-use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{
-    initiate_grapple, world_process_firzen_fusion, FrameInput, InputState, Object, SimObserver,
-    WorldEvent, WorldState,
+    initiate_grapple, world_process_firzen_fusion, Object, SimObserver,
 };
-use lf2_render::{Camera, Lf2Renderer, Software794x550Renderer};
+use lf2_render::Camera;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::ops::{Deref, DerefMut};
 
-/// Minimal RFC-8259 JSON string escaper matching `main_web.cpp::json_escape`.
-pub fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 32 => out.push(' '),
-            c => out.push(c),
-        }
-    }
-    out
-}
+/// Re-export of `lf2_app::json_escape` for compatibility.
+pub use lf2_app::json_escape;
 
 /// Zero-overhead `SimObserver` used during `qa_skill` to trace frame entries & opoint spawns.
 #[derive(Default)]
@@ -118,26 +104,9 @@ pub struct QaStageRun {
     pub status: String,
 }
 
-/// Self-contained pure-Rust QA & Battle-render host (zero `unsafe`).
+/// Unified pure-Rust Wasm + QA host wrapping [`Lf2App`] (zero `unsafe`).
 pub struct QaHost {
-    pub vfs: MemoryVfs,
-    pub edition: Edition,
-    pub db: Option<AssetDb>,
-    pub world: WorldState,
-    pub renderer: Lf2Renderer,
-    pub sw: Software794x550Renderer,
-    pub control_cfg: ControlConfig,
-    pub p1_preset: i32,
-
-    // Sub-tick key latch state matching app.cpp (256-entry VK table)
-    pub key_states: [bool; 256],
-    pub key_pressed_since_update: [bool; 256],
-    pub key_pending_up: [bool; 256],
-    pub fkey_latched: [bool; 12],
-
-    pub in_battle: bool,
-    pub active_bg_id: i32,
-    pub hitbox_debug: bool,
+    pub app: Lf2App,
 
     // Visual QA capture state (tests/qa_visual.inc)
     pub visual_enabled: bool,
@@ -147,10 +116,6 @@ pub struct QaHost {
 
     // Stage QA state (tests/qa_stage.inc)
     pub stage_run: QaStageRun,
-
-    // Scratch buffers for C-ABI pointer returns
-    pub vfs_read_scratch: Vec<u8>,
-    pub json_cstr_buf: Vec<u8>,
 }
 
 impl Default for QaHost {
@@ -159,256 +124,52 @@ impl Default for QaHost {
     }
 }
 
+impl Deref for QaHost {
+    type Target = Lf2App;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.app
+    }
+}
+
+impl DerefMut for QaHost {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.app
+    }
+}
+
 impl QaHost {
     pub fn new() -> Self {
-        let mut control_cfg = ControlConfig::authentic_defaults();
-        control_cfg.apply_web_preset(0, None);
         Self {
-            vfs: MemoryVfs::new(),
-            edition: Edition::Vanilla,
-            db: None,
-            world: WorldState::new(Edition::Vanilla),
-            renderer: Lf2Renderer::new(),
-            sw: Software794x550Renderer::new(),
-            control_cfg,
-            p1_preset: 0,
-            key_states: [false; 256],
-            key_pressed_since_update: [false; 256],
-            key_pending_up: [false; 256],
-            fkey_latched: [false; 12],
-            in_battle: false,
-            active_bg_id: 99,
-            hitbox_debug: false,
+            app: Lf2App::new(Edition::Vanilla, true),
             visual_enabled: false,
             visual_entered: false,
             visual_requested: BTreeSet::new(),
             visual_records: Vec::new(),
             stage_run: QaStageRun::default(),
-            vfs_read_scratch: Vec::new(),
-            json_cstr_buf: b"{}\0".to_vec(),
-        }
-    }
-
-    /// Stores a UTF-8 JSON string as NUL-terminated bytes in `self.json_cstr_buf`.
-    pub fn store_cstr(&mut self, s: &str) -> &[u8] {
-        self.json_cstr_buf.clear();
-        self.json_cstr_buf.extend_from_slice(s.as_bytes());
-        self.json_cstr_buf.push(0);
-        &self.json_cstr_buf
-    }
-
-    pub fn set_edition_index(&mut self, idx: i32) {
-        self.edition = Edition::from_index(idx);
-    }
-
-    pub fn apply_p1_preset(&mut self, preset_id: i32) {
-        self.p1_preset = preset_id;
-        self.control_cfg.apply_web_preset(preset_id, Some(&self.vfs));
-    }
-
-    pub fn set_sprite_smoothing(&mut self, enabled: bool) {
-        self.renderer.set_sprite_smoothing(enabled);
-    }
-
-    pub fn toggle_hitbox_debug(&mut self) -> bool {
-        self.hitbox_debug = !self.hitbox_debug;
-        self.renderer.set_hitbox_debug(self.hitbox_debug);
-        self.hitbox_debug
-    }
-
-    pub fn unlock_lf2net(&mut self) {
-        self.world.cheat_lf2net = true;
-        self.world.cheat_herofighter = true;
-    }
-
-    pub fn refill_mp(&mut self) {
-        for i in 0..8usize {
-            if self.world.pool.exists[i] {
-                let o = &mut self.world.pool.slots[i];
-                if o.hp > 0 && o.hp < 500 {
-                    o.hp = 500;
-                    o.dark_hp = 500;
-                }
-                o.mp = 500;
-            }
-        }
-    }
-
-    pub fn reset_input(&mut self) {
-        self.key_states = [false; 256];
-        self.key_pressed_since_update = [false; 256];
-        self.key_pending_up = [false; 256];
-        self.fkey_latched = [false; 12];
-    }
-
-    pub fn send_vk_down(&mut self, vk: u8) {
-        let idx = vk as usize;
-        self.key_states[idx] = true;
-        self.key_pressed_since_update[idx] = true;
-        self.key_pending_up[idx] = false;
-        let f1 = VirtualKey::F1 as u8;
-        let f12 = VirtualKey::F12 as u8;
-        if vk >= f1 && vk <= f12 {
-            self.fkey_latched[(vk - f1) as usize] = true;
-        }
-    }
-
-    pub fn send_vk_up(&mut self, vk: u8) {
-        let idx = vk as usize;
-        if self.key_pressed_since_update[idx] {
-            self.key_pending_up[idx] = true;
-        } else {
-            self.key_states[idx] = false;
         }
     }
 
     pub fn set_key_state(&mut self, vk: u8, down: bool) {
         let idx = vk as usize;
-        self.key_states[idx] = down;
-        self.key_pressed_since_update[idx] = false;
-        self.key_pending_up[idx] = false;
+        self.app.router.input.key_states[idx] = if down { KEY_DOWN } else { KEY_UP };
+        self.app.router.input.key_pressed_since_update[idx] = false;
+        self.app.router.input.key_pending_up[idx] = false;
     }
 
-    fn flush_subtick_pending_ups(&mut self) {
-        for k in 0..256usize {
-            self.key_pressed_since_update[k] = false;
-            if self.key_pending_up[k] {
-                self.key_states[k] = false;
-                self.key_pending_up[k] = false;
-            }
-        }
-    }
-
-    fn sample_player_input(&self, player_idx: usize) -> InputState {
-        let ctrl = &self.control_cfg.players[player_idx];
-        let down = |k: i32| -> bool {
-            (0..256).contains(&k) && self.key_states[k as usize]
-        };
-        InputState {
-            up: down(ctrl.keys[CtrlAction::Up as usize]),
-            down: down(ctrl.keys[CtrlAction::Down as usize]),
-            left: down(ctrl.keys[CtrlAction::Left as usize]),
-            right: down(ctrl.keys[CtrlAction::Right as usize]),
-            attack: down(ctrl.keys[CtrlAction::Attack as usize]),
-            jump: down(ctrl.keys[CtrlAction::Jump as usize]),
-            defend: down(ctrl.keys[CtrlAction::Defend as usize]),
-        }
-    }
-
-    fn collect_phase0_fkeys(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        // Match app.cpp Phase-0 F-key order: F4, F1, F2, F3, F5, F6, F7, F8, F9
-        let order = [
-            VirtualKey::F4,
-            VirtualKey::F1,
-            VirtualKey::F2,
-            VirtualKey::F3,
-            VirtualKey::F5,
-            VirtualKey::F6,
-            VirtualKey::F7,
-            VirtualKey::F8,
-            VirtualKey::F9,
-        ];
-        for fk in order {
-            let vk = fk as u8;
-            let fidx = (vk - VirtualKey::F1 as u8) as usize;
-            if self.key_states[vk as usize] || self.fkey_latched[fidx] {
-                self.key_states[vk as usize] = false;
-                self.key_pending_up[vk as usize] = false;
-                self.fkey_latched[fidx] = false;
-                out.push(vk);
-            }
-        }
-        out
-    }
-
-    fn active_bg_def<'a>(&self, db: &'a AssetDb) -> &'a BackgroundDef {
-        db.background_by_id(self.active_bg_id)
-            .or_else(|| db.backgrounds.get(self.world.bg_index))
-            .unwrap_or(&db.default_arena)
-    }
-
-    fn build_frame_input(&mut self) -> FrameInput {
-        let next_phase = (self.world.input_phase + 1) & 1;
-        let fkeys = if next_phase == 0 {
-            self.collect_phase0_fkeys()
-        } else {
-            Vec::new()
-        };
-        let mut slot_inputs = [None; 8];
-        for (p, slot) in slot_inputs.iter_mut().enumerate().take(4) {
-            if self.world.slots[p].joined && self.world.slots[p].is_human {
-                *slot = Some(self.sample_player_input(p));
-            }
-        }
-        let curtain_action_pressed = self.key_states[VirtualKey::Space as usize]
-            || self.key_states[VirtualKey::Return as usize]
-            || (0..4).any(|p| {
-                let inp = self.sample_player_input(p);
-                inp.attack || inp.jump
-            });
-        FrameInput {
-            slot_inputs,
-            fkeys,
-            curtain_action_pressed,
-            ..Default::default()
-        }
-    }
-
-    /// Advances one battle tick with a custom `SimObserver`, handling ReturnToMenu & bg changes.
+    /// Advances one battle tick with a custom `SimObserver`, delegating to `Lf2App`.
     pub fn step_one_tick<O: SimObserver>(&mut self, observer: &mut O) -> Option<ReplayFrame10> {
-        if !self.in_battle {
-            self.flush_subtick_pending_ups();
-            return None;
-        }
-        let frame_in = self.build_frame_input();
-        let rec = {
-            let db = self.db.as_ref()?;
-            self.world.step_battle_frame(db, &frame_in, observer)
-        };
-        for ev in &self.world.world_events {
-            match ev {
-                WorldEvent::BackgroundChanged { bg_index } => {
-                    if let Some(db) = self.db.as_ref() {
-                        if let Some(bg) = db.backgrounds.get(*bg_index) {
-                            self.active_bg_id = bg.id;
-                        }
-                    }
-                }
-                WorldEvent::ReturnToMenu => {
-                    self.in_battle = false;
-                }
-                _ => {}
-            }
-        }
-        self.flush_subtick_pending_ups();
-        Some(rec)
+        self.app.step_one_tick_observed(observer)
     }
 
     pub fn step_one_tick_noop(&mut self) {
-        let mut obs = lf2_gameplay::NoopObserver;
-        let _ = self.step_one_tick(&mut obs);
+        self.app.step_one_tick();
     }
 
     /// Renders the current battle frame into `self.sw` (`794×550` RGBA8888).
     pub fn render_battle(&mut self) {
-        let Some(db) = self.db.as_ref() else {
-            return;
-        };
-        let bg = self.active_bg_def(db);
-        let cfg = BattleRenderConfig {
-            hitbox_debug: self.hitbox_debug,
-            ..Default::default()
-        };
-        render_battle_world(
-            &mut self.world,
-            db,
-            &self.vfs,
-            Some(bg),
-            &mut self.renderer,
-            &mut self.sw,
-            &cfg,
-        );
+        self.app.render();
     }
 
     // =========================================================================
@@ -416,37 +177,8 @@ impl QaHost {
     // =========================================================================
 
     pub fn qa_init(&mut self, edition_idx: i32) -> i32 {
-        self.edition = Edition::from_index(edition_idx);
-        self.renderer.clear_textures();
-        self.renderer.set_edition(self.edition);
-        self.apply_p1_preset(0);
-        self.reset_input();
-
-        match AssetDb::load_from_vfs(
-            self.edition,
-            &self.vfs,
-            "data/data.txt",
-            Some("data/stage.dat"),
-        ) {
-            Ok(db) => {
-                let count = db.files.len() as i32;
-                self.world = WorldState::new(self.edition);
-                if let Some(bg) = db.backgrounds.first() {
-                    self.active_bg_id = bg.id;
-                    self.world.set_background(bg, 0);
-                } else {
-                    self.active_bg_id = 99;
-                    self.world.set_background(&db.default_arena, 0);
-                }
-                self.in_battle = false;
-                self.db = Some(db);
-                count
-            }
-            Err(_) => {
-                self.db = None;
-                0
-            }
-        }
+        self.app
+            .load_edition_internal(Edition::from_index(edition_idx), false)
     }
 
     // =========================================================================
@@ -455,116 +187,8 @@ impl QaHost {
 
     pub fn qa_ticks(&mut self, count: i32) {
         for _ in 0..count.max(0) {
-            self.step_one_tick_noop();
+            self.app.step_one_tick();
         }
-    }
-
-    // =========================================================================
-    // Web Quick-Start helpers used by QA scripts (qa_skills / qa_stage / qa_rudolf)
-    // =========================================================================
-
-    fn roster_index_for_id(&self, id: i32) -> Option<usize> {
-        if id < 0 {
-            return None;
-        }
-        let db = self.db.as_ref()?;
-        let uid = id as u32;
-        db.roster
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find(|(_, r)| r.id == uid)
-            .map(|(i, _)| i)
-    }
-
-    fn resolve_roster_char_id(&self, char_id: i32) -> u32 {
-        let Some(db) = self.db.as_ref() else {
-            return 1;
-        };
-        if let Some(ridx) = self.roster_index_for_id(char_id) {
-            return db.roster[ridx].id;
-        }
-        db.roster
-            .get(1)
-            .filter(|r| r.id != RANDOM_ROSTER_ID)
-            .map(|r| r.id)
-            .or_else(|| db.files.first().map(|f| f.id))
-            .unwrap_or(1)
-    }
-
-    pub fn quick_vs(&mut self, p1_char_id: i32, p2_char_id: i32, bg_id: i32) {
-        let Some(db) = self.db.as_ref() else {
-            return;
-        };
-        let p1 = self.resolve_roster_char_id(p1_char_id);
-        let p2 = self.resolve_roster_char_id(p2_char_id);
-        let bg = db
-            .background_by_id(bg_id)
-            .or_else(|| db.backgrounds.first())
-            .unwrap_or(&db.default_arena);
-        let bg_idx = db
-            .backgrounds
-            .iter()
-            .position(|b| b.id == bg.id)
-            .unwrap_or(0);
-        let bg_id_resolved = bg.id;
-        let bg_clone = bg.clone();
-
-        self.world.reset_match();
-        self.world.mode = GameMode::Vs;
-        self.world.cheat_lf2net = true;
-        self.world.cheat_herofighter = true;
-        self.world.slots = Default::default();
-        self.world.set_background(&bg_clone, bg_idx);
-        self.active_bg_id = bg_id_resolved;
-
-        let z_mid = (bg_clone.zboundary_min + bg_clone.zboundary_max) / 2;
-        let db = self.db.as_ref().unwrap();
-        self.world.spawn_fighter(db, 0, p1, 1, 250, z_mid, true);
-        self.world.spawn_fighter(db, 1, p2, 2, 550, z_mid, false);
-        self.in_battle = true;
-    }
-
-    pub fn quick_stage(&mut self, p1_char_id: i32, stage_choice: i32) {
-        let Some(db) = self.db.as_ref() else {
-            return;
-        };
-        let p1 = self.resolve_roster_char_id(p1_char_id);
-        let stage_id = if stage_choice >= 100 {
-            (stage_choice - 100) as u32
-        } else if stage_choice == 5 {
-            50u32
-        } else {
-            (stage_choice.clamp(0, 4) as u32) * 10
-        };
-        let bg_idx = if stage_id == 50 {
-            0usize
-        } else {
-            (((stage_id / 10) as i32).clamp(0, 5) + 1) as usize
-        };
-        let bg_clone = db
-            .backgrounds
-            .get(bg_idx)
-            .or_else(|| db.backgrounds.first())
-            .unwrap_or(&db.default_arena)
-            .clone();
-
-        self.world.reset_match();
-        self.world.mode = GameMode::Stage;
-        self.world.cheat_lf2net = true;
-        self.world.cheat_herofighter = true;
-        self.world.slots = Default::default();
-        self.world.set_background(&bg_clone, bg_idx);
-        self.active_bg_id = bg_clone.id;
-        self.world.survival_runtime.reset();
-        self.world.survival_runtime.difficulty =
-            lf2_gameplay::SurvivalDifficulty::from_i32(self.world.difficulty.clamp(0, 2));
-
-        let z_mid = (bg_clone.zboundary_min + bg_clone.zboundary_max) / 2;
-        let db = self.db.as_ref().unwrap();
-        self.world.spawn_fighter(db, 0, p1, 1, 100, z_mid, true);
-        self.world.start_stage(db, stage_id);
-        self.in_battle = true;
     }
 
     // =========================================================================
@@ -781,18 +405,20 @@ impl QaHost {
                     let p = &self.world.pool.slots[0];
                     (p.x, p.z, p.team)
                 };
-                let ally = &mut self.world.pool.slots[2];
-                ally.reset();
-                ally.file_idx = pfidx;
-                ally.team = pteam;
-                self.world.pool.exists[2] = true;
-                Self::place_obj(ally, px - 25, 0, pz, 0);
-                ally.hp = 176;
-                Self::pose_obj(ally, 9);
-                self.world.pool.slots[0].hp = 176;
-                Self::pose_obj(&mut self.world.pool.slots[0], 9);
-                let db = self.db.as_ref().unwrap();
-                world_process_firzen_fusion(&mut self.world.pool, db, 0);
+                {
+                    let ally = &mut self.app.world.pool.slots[2];
+                    ally.reset();
+                    ally.file_idx = pfidx;
+                    ally.team = pteam;
+                    Self::place_obj(ally, px - 25, 0, pz, 0);
+                    ally.hp = 176;
+                    Self::pose_obj(ally, 9);
+                }
+                self.app.world.pool.exists[2] = true;
+                self.app.world.pool.slots[0].hp = 176;
+                Self::pose_obj(&mut self.app.world.pool.slots[0], 9);
+                let db = self.app.db.as_ref().unwrap();
+                world_process_firzen_fusion(&mut self.app.world.pool, db, 0);
                 if self.world.pool.slots[0].fusion_partner != Some(ObjSlot(2))
                     || self.world.pool.exists[2]
                 {
@@ -821,8 +447,8 @@ impl QaHost {
                 }
                 Self::pose_obj(&mut self.world.pool.slots[0], 121);
                 let grappled = {
-                    let db = self.db.as_ref().unwrap();
-                    initiate_grapple(&mut self.world.pool, db, ObjSlot(0), ObjSlot(1))
+                    let db = self.app.db.as_ref().unwrap();
+                    initiate_grapple(&mut self.app.world.pool, db, ObjSlot(0), ObjSlot(1))
                 };
                 if !grappled {
                     return false;
@@ -1031,25 +657,27 @@ impl QaHost {
                 let d = &self.world.pool.slots[1];
                 (d.x, d.y, d.z)
             };
-            let extra = &mut self.world.pool.slots[2];
-            extra.reset();
-            extra.file_idx = target_fidx;
-            extra.owner = 1;
-            extra.team = 2;
-            self.world.pool.exists[2] = true;
-            Self::place_obj(extra, dx_p, dy_p, dz_p, facing_u8);
-            Self::pose_obj(extra, args.target_frame as u32);
-            extra.hp = 1000;
-            if let Some(f1) = self.db.as_ref().unwrap().file_idx_by_id(1) {
-                self.world.pool.slots[1].file_idx = f1;
+            {
+                let extra = &mut self.app.world.pool.slots[2];
+                extra.reset();
+                extra.file_idx = target_fidx;
+                extra.owner = 1;
+                extra.team = 2;
+                Self::place_obj(extra, dx_p, dy_p, dz_p, facing_u8);
+                Self::pose_obj(extra, args.target_frame as u32);
+                extra.hp = 1000;
+            }
+            self.app.world.pool.exists[2] = true;
+            if let Some(f1) = self.app.db.as_ref().unwrap().file_idx_by_id(1) {
+                self.app.world.pool.slots[1].file_idx = f1;
             }
         }
 
-        Self::pose_obj(&mut self.world.pool.slots[1], 0);
+        Self::pose_obj(&mut self.app.world.pool.slots[1], 0);
         if args.grip == 1 {
             let ok = {
-                let db = self.db.as_ref().unwrap();
-                initiate_grapple(&mut self.world.pool, db, ObjSlot(0), ObjSlot(1))
+                let db = self.app.db.as_ref().unwrap();
+                initiate_grapple(&mut self.app.world.pool, db, ObjSlot(0), ObjSlot(1))
             };
             if !ok {
                 return r#"{"error":"grapple"}"#.to_string();
@@ -1284,32 +912,34 @@ impl QaHost {
             seed.wrapping_mul(83),
             seed.wrapping_mul(211),
         );
+        self.router.char_select.difficulty = difficulty;
         self.world.difficulty = difficulty;
         self.quick_stage(character, stage + 100);
 
-        let Some(db) = self.db.as_ref() else {
+        let Some(db) = self.app.db.as_ref() else {
             return 0;
         };
-        if !self.in_battle || !self.world.pool.exists[0] {
+        if !self.app.in_battle() || !self.app.world.pool.exists[0] {
             return 0;
         }
-        let player = &self.world.pool.slots[0];
+        let player = &self.app.world.pool.slots[0];
         let pid_matches = db
             .file(player.file_idx)
             .is_some_and(|f| f.id == character as u32);
         if !pid_matches
-            || self.world.stage_runtime.current_stage_id != stage as u32
-            || (self.world.stage_runtime.current_phase(&db.stages).is_none()
-                && !self.world.is_survival_stage)
+            || self.app.world.stage_runtime.current_stage_id != stage as u32
+            || (self.app.world.stage_runtime.current_phase(&db.stages).is_none()
+                && !self.app.world.is_survival_stage)
         {
             return 0;
         }
 
-        self.stage_run.last_hp = player.hp;
-        self.stage_run.last_x = player.x;
-        self.stage_run.last_stage = self.world.stage_runtime.current_stage_id;
-        self.stage_run.last_phase = self.world.stage_runtime.current_phase;
-        self.stage_run.last_wave = self.world.survival_runtime.current_wave;
+        let (p_hp, p_x) = (player.hp, player.x);
+        self.stage_run.last_hp = p_hp;
+        self.stage_run.last_x = p_x;
+        self.stage_run.last_stage = self.app.world.stage_runtime.current_stage_id;
+        self.stage_run.last_phase = self.app.world.stage_runtime.current_phase;
+        self.stage_run.last_wave = self.app.world.survival_runtime.current_wave;
         1
     }
 
@@ -1467,7 +1097,7 @@ impl QaHost {
             }
         }
 
-        let keys = self.control_cfg.players[0].keys;
+        let keys = self.router.control_cfg.players[0].keys;
         self.set_key_state(keys[CtrlAction::Right as usize] as u8, right);
         self.set_key_state(keys[CtrlAction::Left as usize] as u8, left);
         self.set_key_state(keys[CtrlAction::Up as usize] as u8, up);
@@ -1652,7 +1282,7 @@ impl QaHost {
                 self.stage_run.status = "defeat-at-go".to_string();
             } else if self.stage_run.round_ticks >= 180 {
                 self.stage_run.status = "ending-stalled".to_string();
-            } else if !self.in_battle {
+            } else if !self.in_battle() {
                 self.stage_run.status = "left-battle".to_string();
             }
         }
@@ -1702,133 +1332,6 @@ impl QaHost {
             }
         }
         let _ = write!(out, ",\"enemySample\":[{details}],\"events\":[{events}]}}");
-        out
-    }
-
-    // =========================================================================
-    // QA State JSON Snapshot (matches main_web.cpp::lf2_web_get_state_json)
-    // =========================================================================
-
-    pub fn build_state_json(&self) -> String {
-        let Some(db) = self.db.as_ref() else {
-            return "{}".to_string();
-        };
-        let abg = self.active_bg_def(db);
-        let active_objs = self.world.pool.exists.iter().filter(|&&e| e).count();
-        let opponents = compute_world_visible_opponents(&self.world, db, None);
-
-        let mut out = String::with_capacity(1024);
-        let _ = write!(
-            out,
-            "{{\"scene\":{},\"editionIdx\":{},\"p1Preset\":{},\"p1UpVk\":{},\"inBattle\":{},\"paused\":{},\"stageId\":{},\"stagePhase\":{},\"activeBgId\":{},\"activeBgName\":\"{}\",\"activeBgWidth\":{},\"loadedFiles\":{},\"rosterCount\":{},\"bgCount\":{},\"lf2net\":{},\"fastForward\":{},\"unlimitedMp\":{},\"functionLocked\":{},\"functionUnlocked\":{},\"stageMode\":{},\"roundEnding\":{},\"hudVisible\":{},\"functionUses\":[{},{},{},{}],\"hitboxDebug\":{},\"spriteSmoothing\":{},\"activeObjects\":{},\"cameraX\":{},\"battleElapsed\":{}",
-            if self.in_battle { 4 } else { 0 },
-            self.edition.as_index(),
-            self.p1_preset,
-            self.control_cfg.players[0].keys[1],
-            self.in_battle,
-            self.world.battle_paused,
-            self.world.stage_runtime.current_stage_id,
-            self.world.stage_runtime.current_phase,
-            abg.id,
-            json_escape(&abg.name),
-            abg.width,
-            db.files.len(),
-            db.roster.len(),
-            db.backgrounds.len(),
-            self.world.cheat_lf2net,
-            self.world.fast_forward,
-            self.world.unlimited_mp,
-            self.world.fkey_state == 2,
-            self.world.can_use_battle_helpers(),
-            self.world.mode == GameMode::Stage,
-            self.world.round_counter != 0,
-            self.world.hud_visible,
-            self.world.f6_uses,
-            self.world.f7_uses,
-            self.world.f8_uses,
-            self.world.f9_uses,
-            self.hitbox_debug,
-            self.renderer.is_sprite_smoothing_enabled(),
-            active_objs,
-            self.world.camera_x,
-            self.world.battle_elapsed
-        );
-
-        out.push_str(",\"opponents\":[");
-        for (idx, e) in opponents.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            let _ = write!(
-                out,
-                "{{\"slot\":{},\"hp\":{},\"maxHp\":{},\"x\":{},\"y\":{}}}",
-                e.slot, e.hp, e.max_hp, e.x, e.y
-            );
-        }
-        out.push_str("],\"fighters\":[");
-        let mut first_f = true;
-        for i in 0..8usize {
-            if !self.world.pool.exists[i] {
-                continue;
-            }
-            let o = &self.world.pool.slots[i];
-            let Some(f) = db.file(o.file_idx) else {
-                continue;
-            };
-            if !first_f {
-                out.push(',');
-            }
-            first_f = false;
-            let _ = write!(
-                out,
-                "{{\"slot\":{i},\"owner\":{},\"id\":{},\"name\":\"{}\",\"team\":{},\"hp\":{},\"mp\":{},\"x\":{},\"y\":{},\"z\":{},\"facing\":{},\"frame\":{},\"wtype\":{},\"follow\":{}}}",
-                o.owner,
-                f.id,
-                json_escape(&f.name),
-                o.team,
-                o.hp,
-                o.mp,
-                o.x,
-                o.y,
-                o.z,
-                o.facing,
-                o.frame_id1,
-                o.weapon_type,
-                o.follow_order
-            );
-        }
-        out.push_str("],\"spawnedSample\":[");
-        let mut first_s = true;
-        let mut shown = 0usize;
-        for i in 8..MAX_OBJECTS {
-            if shown >= 25 {
-                break;
-            }
-            if !self.world.pool.exists[i] {
-                continue;
-            }
-            let o = &self.world.pool.slots[i];
-            let Some(f) = db.file(o.file_idx) else {
-                continue;
-            };
-            if !first_s {
-                out.push(',');
-            }
-            first_s = false;
-            shown += 1;
-            let _ = write!(
-                out,
-                "{{\"slot\":{i},\"id\":{},\"type\":{},\"name\":\"{}\",\"hp\":{},\"x\":{},\"y\":{},\"frame\":{}}}",
-                f.id,
-                f.obj_type,
-                json_escape(&f.name),
-                o.hp,
-                o.x,
-                o.y,
-                o.frame_id1
-            );
-        }
-        out.push_str("]}");
         out
     }
 }

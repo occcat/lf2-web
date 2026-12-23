@@ -1,0 +1,322 @@
+//! Live `DesktopEngineHost` adapter connecting `lf2-app::Lf2App` to the 64-bit native desktop
+//! shell (`winit` + `wgpu` + `cpal` + `symphonia` + `notify`).
+//!
+//! Supports mounting assets from either:
+//! 1. Web CAS + Manifest layout (`<assets>/manifests/<edition>.json` -> `<assets>/cas/*`), or
+//! 2. Raw LF2 directory layout (`<assets>/data/data.txt`, `bg/`, `sprite/`, `data/`).
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use lf2_app::{HostCallbackEvent, Lf2App};
+use lf2_core::constants::Edition;
+use lf2_core::vfs::MemoryVfs;
+
+use crate::host::{BgmCommand, DesktopEngineHost};
+
+/// Production 64-bit native host wrapping [`Lf2App`].
+pub struct AppDesktopHost {
+    app: Lf2App,
+    assets_dir: PathBuf,
+    title: String,
+    mounted_files: usize,
+    pending_bgm: VecDeque<BgmCommand>,
+}
+
+impl AppDesktopHost {
+    /// Creates a new `AppDesktopHost`, mounting available assets from `assets_dir` for `edition`
+    /// and running `Lf2App::startup()`.
+    pub fn load(assets_dir: PathBuf, edition: Edition) -> Result<Self, String> {
+        let mut app = Lf2App::new(edition, false);
+        let mounted_files = mount_assets_into_vfs(&assets_dir, edition, &mut app.vfs)?;
+        let _ = app.startup();
+
+        let title = format!(
+            "LF2 · Pure Rust 64-Bit ({}{})",
+            edition.as_str(),
+            if app.manifest_loaded { "" } else { " · No Assets" }
+        );
+        let mut host = Self {
+            app,
+            assets_dir,
+            title,
+            mounted_files,
+            pending_bgm: VecDeque::new(),
+        };
+        host.drain_app_events();
+        Ok(host)
+    }
+
+    pub fn app(&self) -> &Lf2App {
+        &self.app
+    }
+
+    pub fn app_mut(&mut self) -> &mut Lf2App {
+        &mut self.app
+    }
+
+    pub fn mounted_files(&self) -> usize {
+        self.mounted_files
+    }
+
+    pub fn manifest_loaded(&self) -> bool {
+        self.app.manifest_loaded
+    }
+
+    fn drain_app_events(&mut self) {
+        for ev in self.app.drain_host_events() {
+            match ev {
+                HostCallbackEvent::BgmPlay {
+                    wma_path,
+                    volume,
+                    looping,
+                    ..
+                } => self.pending_bgm.push_back(BgmCommand::Play {
+                    path: wma_path,
+                    volume: volume.clamp(0, 100) as u8,
+                    looping,
+                }),
+                HostCallbackEvent::BgmStop => self.pending_bgm.push_back(BgmCommand::Stop),
+                HostCallbackEvent::BgmPause(p) => self.pending_bgm.push_back(BgmCommand::Pause(p)),
+                HostCallbackEvent::BgmVolume(v) => {
+                    self.pending_bgm
+                        .push_back(BgmCommand::SetVolume(v.clamp(0, 100) as u8));
+                }
+                HostCallbackEvent::ShowKateModal
+                | HostCallbackEvent::OpenOnline
+                | HostCallbackEvent::ToggleFullscreen
+                | HostCallbackEvent::QuitRequested => {}
+            }
+        }
+    }
+}
+
+impl DesktopEngineHost for AppDesktopHost {
+    fn on_key(&mut self, vk: u8, down: bool) {
+        if down {
+            self.app.send_vk_down(vk);
+        } else {
+            self.app.send_vk_up(vk);
+        }
+        self.drain_app_events();
+    }
+
+    fn on_mouse(&mut self, x: i32, y: i32, buttons: u32) {
+        self.app.set_mouse(x, y, buttons);
+    }
+
+    fn tick(&mut self, dt_ms: f64) -> bool {
+        let keep = self.app.tick_with_dt_ms(dt_ms);
+        self.drain_app_events();
+        keep
+    }
+
+    fn rgba_framebuffer(&self) -> &[u8] {
+        self.app.sw.as_rgba_bytes()
+    }
+
+    fn mix_audio(&mut self, out_stereo_f32: &mut [f32]) {
+        if self.app.online.catching_up {
+            out_stereo_f32.fill(0.0);
+        } else {
+            self.app.audio.mix_f32(out_stereo_f32);
+        }
+    }
+
+    fn take_bgm_command(&mut self) -> Option<BgmCommand> {
+        self.pending_bgm.pop_front()
+    }
+
+    fn on_files_changed(&mut self, paths: &[PathBuf]) {
+        let mut need_data_reload = false;
+        for path in paths {
+            let Ok(rel) = path.strip_prefix(&self.assets_dir) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let lower = rel_str.to_ascii_lowercase();
+            if !is_engine_asset_ext(&lower) {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(path) {
+                self.app.vfs.write_file(&rel_str, bytes);
+                if lower.ends_with(".bmp") {
+                    let _ = self.app.renderer.release_texture(&self.app.vfs, &rel_str);
+                } else if lower.ends_with(".dat") || lower.ends_with(".txt") {
+                    need_data_reload = true;
+                }
+            }
+        }
+        if need_data_reload && !self.app.is_online() {
+            let _ = self.app.reload_edition_assets();
+            self.drain_app_events();
+        }
+    }
+
+    fn window_title(&self) -> &str {
+        &self.title
+    }
+}
+
+fn is_engine_asset_ext(lower_path: &str) -> bool {
+    lower_path.ends_with(".dat")
+        || lower_path.ends_with(".txt")
+        || lower_path.ends_with(".bmp")
+        || lower_path.ends_with(".wav")
+}
+
+/// Mounts assets from either `dist/manifests/<edition>.json` -> `dist/cas/*` or a raw LF2
+/// directory tree (`data/`, `bg/`, `sprite/`, `sys/`) into `vfs`.
+pub fn mount_assets_into_vfs(
+    assets_dir: &Path,
+    edition: Edition,
+    vfs: &mut MemoryVfs,
+) -> Result<usize, String> {
+    // 1. Check CAS + Manifest layout (`<assets_dir>/manifests/<ed>.json` or `<assets_dir>/dist/manifests/<ed>.json`)
+    let manifest_name = format!("{}.json", edition.as_str());
+    let direct_manifest = assets_dir.join("manifests").join(&manifest_name);
+    let nested_dist = assets_dir.join("dist");
+    let nested_manifest = nested_dist.join("manifests").join(&manifest_name);
+
+    if direct_manifest.is_file() {
+        return mount_cas_manifest(assets_dir, &direct_manifest, vfs);
+    }
+    if nested_manifest.is_file() {
+        return mount_cas_manifest(&nested_dist, &nested_manifest, vfs);
+    }
+
+    // 2. Check raw LF2 directory layout (`<assets_dir>/data/data.txt`)
+    if assets_dir.join("data").join("data.txt").is_file() {
+        return mount_raw_directory(assets_dir, vfs);
+    }
+
+    Ok(0)
+}
+
+fn mount_cas_manifest(
+    dist_root: &Path,
+    manifest_path: &Path,
+    vfs: &mut MemoryVfs,
+) -> Result<usize, String> {
+    let text = fs::read_to_string(manifest_path)
+        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+    let Some(files_pos) = text.find("\"files\"") else {
+        return Err(format!(
+            "manifest {} missing \"files\" object",
+            manifest_path.display()
+        ));
+    };
+    let bytes = &text.as_bytes()[files_pos..];
+    let mut i = 0usize;
+    let mut current_key: Option<String> = None;
+    let mut count = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut s = String::new();
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                }
+                s.push(bytes[i] as char);
+                i += 1;
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b':' {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'{' {
+                    if s != "files" {
+                        current_key = Some(s);
+                    }
+                } else if s == "url" && i < bytes.len() && bytes[i] == b'"' {
+                    i += 1;
+                    let mut url = String::new();
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                            i += 1;
+                        }
+                        url.push(bytes[i] as char);
+                        i += 1;
+                    }
+                    i += 1;
+                    if let Some(ref logical) = current_key {
+                        let lower = logical.to_ascii_lowercase();
+                        if is_engine_asset_ext(&lower)
+                            && !logical.split('/').any(|seg| seg == "..")
+                        {
+                            let disk = dist_root.join(&url);
+                            if let Ok(raw) = fs::read(&disk) {
+                                vfs.write_file(logical, raw);
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    Ok(count)
+}
+
+fn mount_raw_directory(root: &Path, vfs: &mut MemoryVfs) -> Result<usize, String> {
+    let mut count = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(name.as_str(), ".git" | "target" | ".worktree" | "node_modules") {
+                    continue;
+                }
+                stack.push(path);
+            } else if path.is_file() {
+                let Ok(rel) = path.strip_prefix(root) else {
+                    continue;
+                };
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let lower = rel_str.to_ascii_lowercase();
+                if is_engine_asset_ext(&lower) {
+                    if let Ok(raw) = fs::read(&path) {
+                        vfs.write_file(&rel_str, raw);
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::FB_BYTE_LEN;
+
+    #[test]
+    fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
+        let mut host = AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Vanilla)
+            .expect("graceful startup without assets");
+        assert!(!host.manifest_loaded());
+        assert_eq!(host.mounted_files(), 0);
+        assert!(host.tick(33.0));
+        assert_eq!(host.rgba_framebuffer().len(), FB_BYTE_LEN);
+        let mut pcm = [1.0f32; 256];
+        host.mix_audio(&mut pcm);
+        assert!(pcm.iter().all(|&s| s == 0.0));
+    }
+}

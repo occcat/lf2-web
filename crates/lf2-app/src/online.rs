@@ -1,0 +1,301 @@
+//! Deterministic Online Room Driver & 32-bit FNV-1a Simulation Checksum.
+//!
+//! 1:1 port of `tools/online/engine.inc` and `tools/online/bridge.inc`:
+//! no wall clock, local key state, audio device, renderer hit sparks, or `local_slot`
+//! ever enters an online simulation tick or `online_hash`.
+
+use crate::scenes::CharSlotUi;
+use crate::state_json::json_escape;
+use lf2_core::{Edition, GameMode, MAX_OBJECTS};
+use lf2_data::AssetDb;
+use lf2_gameplay::WorldState;
+use std::fmt::Write as _;
+
+/// Online room match state and saved local pre-match session backup.
+#[derive(Clone, Debug)]
+pub struct OnlineRoomState {
+    pub active: bool,
+    pub local: i32,
+    pub seed: u32,
+    pub frame: u32,
+    pub result: i32,
+    pub catching_up: bool,
+    pub held: u8,
+    pub pressed: u8,
+    pub inputs: [u8; 4],
+
+    // Saved local state restored cleanly on `online_end()`
+    pub saved_slots: [CharSlotUi; 8],
+    pub saved_mode: GameMode,
+    pub saved_bg_id: i32,
+    pub saved_stage_choice: i32,
+    pub saved_difficulty: i32,
+    pub saved_unlock: bool,
+    pub saved_helpers: bool,
+    pub saved_debug: bool,
+}
+
+impl Default for OnlineRoomState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            local: 0,
+            seed: 0,
+            frame: 0,
+            result: 0,
+            catching_up: false,
+            held: 0,
+            pressed: 0,
+            inputs: [0; 4],
+            saved_slots: [CharSlotUi::default(); 8],
+            saved_mode: GameMode::Vs,
+            saved_bg_id: 99,
+            saved_stage_choice: 0,
+            saved_difficulty: 1,
+            saved_unlock: false,
+            saved_helpers: false,
+            saved_debug: false,
+        }
+    }
+}
+
+impl OnlineRoomState {
+    pub fn clear_input(&mut self) {
+        self.held = 0;
+        self.pressed = 0;
+    }
+
+    /// Consumes latched rising-edge bits (`pressed`) combined with currently held bits (`held`).
+    pub fn consume_input(&mut self) -> i32 {
+        let mask = self.held | self.pressed;
+        self.pressed = 0;
+        i32::from(mask)
+    }
+
+    /// Records a local P1 action key transition into the 7-bit online action mask (`0x80..0x02`).
+    ///
+    /// Bit mapping matches `InputState::from_packed_byte` and `tools/online/engine.inc`:
+    /// `action 1..=7` -> `0x100 >> action` (`Up=0x80, Down=0x40, Left=0x20, Right=0x10, A=0x08, J=0x04, D=0x02`).
+    pub fn on_local_key(&mut self, vk: u8, down: bool, p1_keys: &[i32]) {
+        if self.catching_up || self.result != 0 {
+            return;
+        }
+        for action in 1..=7usize {
+            if action >= p1_keys.len() || i32::from(vk) != p1_keys[action] {
+                continue;
+            }
+            let bit = (0x100u32 >> action) as u8;
+            if down {
+                self.held |= bit;
+                self.pressed |= bit;
+            } else {
+                self.held &= !bit;
+            }
+        }
+    }
+}
+
+/// Serializes the online lobby catalog (`lf2_web_online_options`):
+/// `{"fighters":[...],"maps":[{"id":..,"name":".."},...,{"id":99,"name":"Arena 99"}],"stages":[...]}`.
+pub fn build_online_options_json(db: &AssetDb) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str("{\"fighters\":[");
+    for (idx, entry) in db.roster.iter().skip(1).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{}", entry.id);
+    }
+    out.push_str("],\"maps\":[");
+    for bg in &db.backgrounds {
+        let _ = write!(
+            out,
+            "{{\"id\":{},\"name\":\"{}\"}},",
+            bg.id,
+            json_escape(&bg.name)
+        );
+    }
+    out.push_str("{\"id\":99,\"name\":\"Arena 99\"}],\"stages\":[");
+    let mut first = true;
+    for id in 0..50u32 {
+        if db
+            .stages
+            .get(id)
+            .is_some_and(|st| !st.phases.is_empty())
+        {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let _ = write!(out, "{id}");
+        }
+    }
+    out.push_str("]}");
+    out
+}
+
+/// Deterministic 32-bit FNV-1a simulation hash (`tools/online/engine.inc::online_hash`).
+///
+/// Never includes process pointers, `local_slot`, local key latches, `p1_preset`,
+/// renderer-owned hit sparks, or audio device state.
+pub fn compute_online_hash(
+    edition: Edition,
+    db: &AssetDb,
+    online: &OnlineRoomState,
+    world: &WorldState,
+    ui_slots: &[CharSlotUi; 8],
+    active_bg_id: i32,
+) -> u32 {
+    if !online.active {
+        return 0;
+    }
+
+    let mut h: u32 = 2_166_136_261;
+    #[inline]
+    fn add(h: &mut u32, val: u32) {
+        *h = (*h ^ val).wrapping_mul(16_777_619);
+    }
+    #[inline]
+    fn add_f64(h: &mut u32, val: f64) {
+        let bits = val.to_bits();
+        add(h, bits as u32);
+        add(h, (bits >> 32) as u32);
+    }
+
+    add(&mut h, edition.as_index() as u32);
+    add(&mut h, db.data_crc as u32);
+    add(&mut h, online.seed);
+    add(&mut h, online.frame);
+    add(&mut h, online.result as u32);
+    add(&mut h, world.mode as u32);
+    add(&mut h, world.difficulty as u32);
+    add(&mut h, active_bg_id as u32);
+    add(&mut h, world.stage_camera_bound as u32);
+    add(&mut h, world.stage_player_x_bound as u32);
+    add(&mut h, u32::from(world.stage_go_indicator));
+    add(&mut h, world.battle_elapsed);
+    add(&mut h, world.input_phase as u32);
+    add(&mut h, world.counter_12 as u32);
+    add(&mut h, world.counter_3 as u32);
+    add(&mut h, world.round_counter as u32);
+    add(&mut h, world.winning_team as u32);
+    add(&mut h, world.camera_x as u32);
+    add(&mut h, world.camera_vx as u32);
+    add(&mut h, world.rng.index_i());
+    add(&mut h, world.rng.index_j());
+
+    for slot in ui_slots {
+        add(&mut h, u32::from(slot.joined));
+        add(&mut h, u32::from(slot.is_human));
+        add(&mut h, slot.team as u32);
+        add(&mut h, slot.roster_idx as u32);
+    }
+
+    if world.mode == GameMode::Stage {
+        let sr = &world.stage_runtime;
+        add(&mut h, sr.current_stage_id);
+        add(&mut h, sr.current_phase);
+        add(&mut h, sr.phase_ticks);
+        add(&mut h, u32::from(sr.cleared));
+        add(&mut h, u32::from(sr.failed));
+        add(&mut h, u32::from(sr.phase_spawned));
+        add(&mut h, u32::from(sr.phase_has_boss));
+        add(&mut h, sr.hero_bag_cursor as u32);
+        for &hb in &sr.hero_bag {
+            add(&mut h, hb);
+        }
+        add(&mut h, sr.active_queue.len() as u32);
+        for q in &sr.active_queue {
+            add(&mut h, q.unit_state.id as u32);
+            add(&mut h, q.remaining_times);
+            add(&mut h, q.active_obj_slot as u32);
+            add(&mut h, q.cooldown as u32);
+        }
+        add(&mut h, world.survival_runtime.current_wave);
+    }
+
+    for i in 0..MAX_OBJECTS {
+        if !world.pool.exists[i] {
+            continue;
+        }
+        let o = &world.pool.slots[i];
+        let file_id = db.file(o.file_idx).map(|f| f.id).unwrap_or(u32::MAX);
+        add(&mut h, i as u32);
+        add(&mut h, file_id);
+        add(&mut h, o.x as u32);
+        add(&mut h, o.y as u32);
+        add(&mut h, o.z as u32);
+        add_f64(&mut h, o.x_position);
+        add_f64(&mut h, o.y_position);
+        add_f64(&mut h, o.z_position);
+        add_f64(&mut h, o.x_velocity);
+        add_f64(&mut h, o.y_velocity);
+        add_f64(&mut h, o.z_velocity);
+        add_f64(&mut h, o.pic_x_gain);
+        add_f64(&mut h, o.y_accl);
+        add_f64(&mut h, o.z_accl);
+        add(&mut h, u32::from(o.facing));
+        add(&mut h, o.frame_id1);
+        add(&mut h, o.frame_id2);
+        add(&mut h, o.frame_id3);
+        add(&mut h, o.frame_id4);
+        add(&mut h, o.wait_counter as u32);
+        add(&mut h, o.hp as u32);
+        add(&mut h, o.dark_hp as u32);
+        add(&mut h, o.max_hp as u32);
+        add(&mut h, o.mp as u32);
+        add(&mut h, o.bdefend as u32);
+        add(&mut h, o.fall as u32);
+        add(&mut h, o.shaking as u32);
+        add(&mut h, o.dash_counter as u32);
+        add(&mut h, o.blink_time as u32);
+        add(&mut h, o.team);
+        add(&mut h, o.owner as u32);
+        add(&mut h, o.weapon_type as u32);
+        add(&mut h, o.weapon_id as u32);
+        add(&mut h, o.holder_id as u32);
+        add(&mut h, o.weapon_hp as u32);
+        add(&mut h, o.uid as u32);
+        add(&mut h, o.transformed_to_id as u32);
+        add(&mut h, o.pic_no_gain as u32);
+        add(&mut h, o.reserve as u32);
+        add(&mut h, o.curing_hp as u32);
+        add(&mut h, o.heal_timer as u32);
+        add(&mut h, o.arest as u32);
+        add(&mut h, u32::from(o.has_arest));
+        add(&mut h, o.can_hit_flag as u32);
+        add(&mut h, o.follow_order as u32);
+        add(&mut h, o.fusion_state as u32);
+        add(&mut h, o.fusion_partner.map(|s| s.0 as u32).unwrap_or(u32::MAX));
+        add(&mut h, o.firen_counter);
+        add(&mut h, o.ai_target_x as u32);
+        add(&mut h, o.ai_target_z as u32);
+        let input_bits = (u32::from(o.click_up))
+            | (u32::from(o.click_down) << 1)
+            | (u32::from(o.click_left) << 2)
+            | (u32::from(o.click_right) << 3)
+            | (u32::from(o.click_attack) << 4)
+            | (u32::from(o.click_jump) << 5)
+            | (u32::from(o.click_defend) << 6)
+            | (u32::from(o.holding_up) << 8)
+            | (u32::from(o.holding_down) << 9)
+            | (u32::from(o.holding_left) << 10)
+            | (u32::from(o.holding_right) << 11)
+            | (u32::from(o.holding_attack) << 12)
+            | (u32::from(o.holding_jump) << 13)
+            | (u32::from(o.holding_defend) << 14);
+        add(&mut h, input_bits);
+        let combo_bits = u32::from(o.click_dra)
+            | (u32::from(o.click_dla) << 3)
+            | (u32::from(o.click_dua) << 6)
+            | (u32::from(o.click_dda) << 9)
+            | (u32::from(o.click_drj) << 12)
+            | (u32::from(o.click_dlj) << 15)
+            | (u32::from(o.click_duj) << 18)
+            | (u32::from(o.click_ddj) << 21)
+            | (u32::from(o.click_dja) << 24);
+        add(&mut h, combo_bits);
+    }
+
+    h
+}

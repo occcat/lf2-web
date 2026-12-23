@@ -1,0 +1,1599 @@
+//! Unified 10-Scene LF2 Application Core (`Lf2App`) connecting `MenuRouter`,
+//! `render_non_battle_scene`, `WorldState`, `render_battle_world`, `AudioMixer`,
+//! `BgmController`, fixed-timestep simulation (`33ms` / `3ms` fast-forward),
+//! 7-step hot-reload (`reload_edition_assets`), and the deterministic Online Room Driver.
+
+use crate::battle_render::{
+    compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
+};
+use crate::menu_render::{
+    render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
+    RecordingNotifyState,
+};
+use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+use crate::scenes::{
+    default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
+};
+use crate::state_json::{
+    build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
+    StateJsonSnapshot,
+};
+use crate::MenuRouter;
+use lf2_audio::{AudioMixer, BgmCommand};
+use lf2_core::{
+    ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ReplayFrame10, UiSoundId, VirtualKey,
+    FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
+    TICK_STEP_BATTLE_MS,
+};
+
+const TICK_STEP_FAST_MS: f64 = 3.0;
+use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
+use lf2_gameplay::{
+    AudioEvent, FrameInput, InputState, NoopObserver, PlayerSlotConfig, SimObserver,
+    SurvivalDifficulty, WorldEvent, WorldState,
+};
+use lf2_render::{Lf2Renderer, Software794x550Renderer};
+
+/// Host-side callback event emitted by [`Lf2App`] for the Web JS bridge or 64-bit Desktop host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostCallbackEvent {
+    BgmPlay {
+        wma_path: String,
+        mp3_path: String,
+        volume: i32,
+        looping: bool,
+    },
+    BgmStop,
+    BgmPause(bool),
+    BgmVolume(i32),
+    ShowKateModal,
+    OpenOnline,
+    ToggleFullscreen,
+    QuitRequested,
+}
+
+/// Complete, zero-`unsafe`, host-agnostic LF2 engine instance driving both WebAssembly and Desktop.
+pub struct Lf2App {
+    pub vfs: MemoryVfs,
+    pub edition: Edition,
+    pub is_web: bool,
+    pub db: Option<AssetDb>,
+    pub manifest_loaded: bool,
+    pub fallback_roster: Vec<RosterEntry>,
+
+    pub router: MenuRouter,
+    pub world: WorldState,
+    pub renderer: Lf2Renderer,
+    pub sw: Software794x550Renderer,
+    pub audio: AudioMixer,
+
+    pub active_bg_id: i32,
+    pub frame_counter: u32,
+    pub loading_state: LoadingRenderState,
+    pub recording_notify: RecordingNotifyState,
+    pub online: OnlineRoomState,
+
+    pub last_frame_time_ms: Option<f64>,
+    pub accumulator_ms: f64,
+    pub quit_requested: bool,
+    pub ui_sounds_loaded: bool,
+
+    pub host_events: Vec<HostCallbackEvent>,
+    pub audio_mix_buf: Vec<f32>,
+    pub vfs_read_scratch: Vec<u8>,
+    pub json_cstr_buf: Vec<u8>,
+}
+
+impl Default for Lf2App {
+    fn default() -> Self {
+        Self::new(Edition::Vanilla, true)
+    }
+}
+
+impl Lf2App {
+    pub fn new(edition: Edition, is_web: bool) -> Self {
+        let mut router = MenuRouter::new(edition, is_web);
+        router.apply_p1_key_preset(0, None);
+        let mut audio = AudioMixer::new();
+        audio.set_master_volume_pct(85);
+        let mut renderer = Lf2Renderer::new();
+        renderer.set_edition(edition);
+
+        Self {
+            vfs: MemoryVfs::new(),
+            edition,
+            is_web,
+            db: None,
+            manifest_loaded: false,
+            fallback_roster: default_fallback_roster(),
+            router,
+            world: WorldState::new(edition),
+            renderer,
+            sw: Software794x550Renderer::new(),
+            audio,
+            active_bg_id: 99,
+            frame_counter: 0,
+            loading_state: LoadingRenderState::new(),
+            recording_notify: RecordingNotifyState::new(),
+            online: OnlineRoomState::default(),
+            last_frame_time_ms: None,
+            accumulator_ms: 0.0,
+            quit_requested: false,
+            ui_sounds_loaded: false,
+            host_events: Vec::with_capacity(16),
+            audio_mix_buf: vec![0.0f32; 4096],
+            vfs_read_scratch: Vec::new(),
+            json_cstr_buf: b"{}\0".to_vec(),
+        }
+    }
+
+    #[inline]
+    pub fn roster(&self) -> &[RosterEntry] {
+        self.db
+            .as_ref()
+            .filter(|db| db.roster.len() > 1)
+            .map(|db| db.roster.as_slice())
+            .unwrap_or(&self.fallback_roster)
+    }
+
+    #[inline]
+    pub fn backgrounds(&self) -> &[BackgroundDef] {
+        self.db
+            .as_ref()
+            .map(|db| db.backgrounds.as_slice())
+            .unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn in_battle(&self) -> bool {
+        self.router.scene == SceneId::Battle
+    }
+
+    #[inline]
+    pub fn is_online(&self) -> bool {
+        self.online.active
+    }
+
+    /// Stores a UTF-8 string as NUL-terminated bytes in `self.json_cstr_buf`.
+    pub fn store_cstr(&mut self, s: &str) -> &[u8] {
+        self.json_cstr_buf.clear();
+        self.json_cstr_buf.extend_from_slice(s.as_bytes());
+        self.json_cstr_buf.push(0);
+        &self.json_cstr_buf
+    }
+
+    /// Drains all host callback events (BGM commands, Kate modal, Online modal, Fullscreen, Quit).
+    pub fn drain_host_events(&mut self) -> Vec<HostCallbackEvent> {
+        self.flush_bgm_commands();
+        std::mem::take(&mut self.host_events)
+    }
+
+    pub fn flush_bgm_commands(&mut self) {
+        for cmd in self.audio.bgm.take_commands() {
+            match cmd {
+                BgmCommand::Play {
+                    wma_path,
+                    mp3_path,
+                    volume,
+                    looping,
+                } => self.host_events.push(HostCallbackEvent::BgmPlay {
+                    wma_path,
+                    mp3_path,
+                    volume,
+                    looping,
+                }),
+                BgmCommand::Stop => self.host_events.push(HostCallbackEvent::BgmStop),
+                BgmCommand::Pause(p) => self.host_events.push(HostCallbackEvent::BgmPause(p)),
+                BgmCommand::SetVolume(v) => self.host_events.push(HostCallbackEvent::BgmVolume(v)),
+            }
+        }
+    }
+
+    pub fn ensure_ui_sounds_loaded(&mut self) {
+        if self.ui_sounds_loaded {
+            return;
+        }
+        let ui_n = self.audio.preload_ui_sounds(&self.vfs);
+        let fixed_n = self.audio.preload_fixed_battle_sounds(&self.vfs);
+        if ui_n > 0 || fixed_n > 0 {
+            self.ui_sounds_loaded = true;
+        }
+    }
+
+    pub fn play_ui_sound(&mut self, id: UiSoundId) {
+        self.ensure_ui_sounds_loaded();
+        self.audio.play_ui_sound(id);
+    }
+
+    /// 7-step authentic edition asset loader (`app.cpp::reload_edition_assets`).
+    ///
+    /// Blocked while an online room match is active (`qa_online.cjs`).
+    pub fn reload_edition_assets(&mut self) -> bool {
+        if self.online.active {
+            return false;
+        }
+        self.load_edition_internal(self.edition, true) > 0
+    }
+
+    /// Loads `data/data.txt` & `data/stage.dat` for `edition`, returning loaded `.dat` count.
+    ///
+    /// Used by both `reload_edition_assets` (with title BGM & initial render) and headless `qa_init`.
+    pub fn load_edition_internal(&mut self, edition: Edition, enter_title_with_bgm: bool) -> i32 {
+        self.edition = edition;
+        // Step 1: Tear down previous audio/textures cleanly
+        self.audio.stop_all();
+        self.audio.bgm.stop();
+        self.audio.clear_item_sounds();
+        self.ui_sounds_loaded = false;
+        self.renderer.clear_textures();
+        self.renderer.set_edition(edition);
+        self.router.edition = edition;
+
+        // Step 2: Parse data.txt, all object .dat files, backgrounds, stage.dat, and dynamic roster
+        let db = match AssetDb::load_from_vfs(
+            edition,
+            &self.vfs,
+            "data/data.txt",
+            Some("data/stage.dat"),
+        ) {
+            Ok(db) => db,
+            Err(_) => {
+                self.db = None;
+                self.manifest_loaded = false;
+                self.flush_bgm_commands();
+                return 0;
+            }
+        };
+
+        // Step 3: Register item sound paths & preload UI/fixed WAVs if present in VFS
+        self.audio.set_sound_paths(db.sound_paths.clone());
+        self.ensure_ui_sounds_loaded();
+
+        // Step 4: Load control.txt if present and re-apply P1 preset
+        if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
+            let text = String::from_utf8_lossy(raw_ctrl);
+            if let Ok(parsed) = ControlConfig::parse(&text) {
+                self.router.control_cfg = parsed;
+            }
+        }
+        let preset = self.router.p1_preset;
+        self.router.apply_p1_key_preset(preset, Some(&self.vfs));
+
+        // Step 5: Reset simulation world & arena bounds
+        self.world = WorldState::new(edition);
+        if let Some(bg) = db.backgrounds.first() {
+            self.active_bg_id = bg.id;
+            self.world.set_background(bg, 0);
+        } else {
+            self.active_bg_id = 99;
+            self.world.set_background(&db.default_arena, 0);
+        }
+
+        let loaded_count = db.files.len() as i32;
+        self.db = Some(db);
+        self.manifest_loaded = true;
+
+        // Step 6 & 7: Enter Title scene, start menu BGM if interactive, and render initial frame
+        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        if enter_title_with_bgm {
+            self.audio.bgm.play("bgm/main.wma");
+            self.flush_bgm_commands();
+            self.render();
+        } else {
+            self.flush_bgm_commands();
+        }
+        loaded_count
+    }
+
+    /// Standard `main()` entry point invoked by `web/lf2_loader.js` and `lf2-desktop`.
+    pub fn startup(&mut self) -> i32 {
+        let _ = self.reload_edition_assets();
+        if !self.manifest_loaded {
+            self.router.change_scene(SceneId::Title, Some(&self.vfs));
+            self.render();
+        }
+        0
+    }
+
+    // =========================================================================
+    // Input & Web Control Bridge (24 lf2_web_* methods)
+    // =========================================================================
+
+    pub fn set_edition_index(&mut self, idx: i32) {
+        if self.online.active {
+            return;
+        }
+        self.edition = Edition::from_index(idx);
+        self.router.edition = self.edition;
+        self.renderer.set_edition(self.edition);
+    }
+
+    pub fn apply_p1_preset(&mut self, preset_id: i32) {
+        if self.online.active {
+            return;
+        }
+        self.router.apply_p1_key_preset(preset_id, Some(&self.vfs));
+    }
+
+    pub fn set_master_volume_pct(&mut self, pct: i32) {
+        let clamped = pct.clamp(0, 100);
+        self.router.input.set_master_volume_pct(clamped);
+        self.audio.set_master_volume_pct(clamped);
+        self.flush_bgm_commands();
+    }
+
+    pub fn master_volume_pct(&self) -> i32 {
+        self.router.input.master_volume_pct()
+    }
+
+    pub fn set_sprite_smoothing(&mut self, enabled: bool) {
+        self.renderer.set_sprite_smoothing(enabled);
+    }
+
+    pub fn set_clean_bgm(&mut self, enabled: bool) {
+        self.audio.set_clean_kate_bgm_mode(enabled);
+    }
+
+    pub fn toggle_hitbox_debug(&mut self) -> bool {
+        let next = !self.router.input.frame_debugger_active;
+        self.router.input.frame_debugger_active = next;
+        self.renderer.set_hitbox_debug(next);
+        next
+    }
+
+    pub fn unlock_lf2net(&mut self) {
+        if self.online.active {
+            return;
+        }
+        self.router.input.cheat_lf2net = true;
+        self.router.input.cheat_herofighter = true;
+        self.world.cheat_lf2net = true;
+        self.world.cheat_herofighter = true;
+    }
+
+    pub fn test_sound(&mut self) -> i32 {
+        self.ensure_ui_sounds_loaded();
+        if self.master_volume_pct() == 0 {
+            self.set_master_volume_pct(85);
+        }
+        self.audio.set_mute(false);
+        self.audio.play_ui_sound(UiSoundId::Pass);
+        self.audio.play_ui_sound(UiSoundId::Join);
+        self.audio.active_channel_count() as i32
+    }
+
+    pub fn refill_mp(&mut self) {
+        if self.online.active {
+            return;
+        }
+        for i in 0..8usize {
+            if self.world.pool.exists[i] {
+                let o = &mut self.world.pool.slots[i];
+                if o.hp > 0 && o.hp < 500 {
+                    o.hp = 500;
+                    o.dark_hp = 500;
+                }
+                o.mp = 500;
+            }
+        }
+        self.play_ui_sound(UiSoundId::Join);
+    }
+
+    /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`).
+    pub fn trigger_p1_frame(&mut self, frame_id: i32, facing: i32) -> i32 {
+        if self.online.active {
+            return 0;
+        }
+        let Some(db) = self.db.as_ref() else {
+            return 0;
+        };
+        if !self.world.pool.exists[0] {
+            return 0;
+        }
+        let fidx = self.world.pool.slots[0].file_idx;
+        let Some(file) = db.file(fidx) else {
+            return 0;
+        };
+        let o = &self.world.pool.slots[0];
+        let actively_caught = (o.frame_id1 as usize) < MAX_FRAMES
+            && file
+                .frames
+                .get(o.frame_id1 as usize)
+                .is_some_and(|fr| fr.cpoint.kind == 2);
+        if o.hp <= 0 || o.weapon_type == 2 || actively_caught {
+            return -2;
+        }
+
+        let is_safe_chain = |start_f: i32| -> bool {
+            if !(0..=399).contains(&start_f) {
+                return false;
+            }
+            let mut cur = start_f;
+            for _ in 0..8 {
+                if !(0..=399).contains(&cur) {
+                    return false;
+                }
+                let Some(cf) = file.frames.get(cur as usize) else {
+                    return false;
+                };
+                if cf.state == 9998 {
+                    return false;
+                }
+                if cf.state == 9995
+                    || (4000..5000).contains(&cf.state)
+                    || (8000..9000).contains(&cf.state)
+                {
+                    return true;
+                }
+                let nxt = cf.next.abs();
+                if nxt == 0 || nxt == 999 || nxt == cur {
+                    return true;
+                }
+                if nxt > 399 {
+                    return false;
+                }
+                cur = nxt;
+            }
+            true
+        };
+
+        let mut chosen = frame_id;
+        if !is_safe_chain(chosen) {
+            let f0 = file.frames.get(0);
+            let mut candidates = [0i32; 17];
+            if let Some(f0) = f0 {
+                candidates[0] = f0.hit_fa as i32;
+                candidates[1] = f0.hit_ua as i32;
+                candidates[2] = f0.hit_da as i32;
+                candidates[3] = f0.hit_fj as i32;
+                candidates[4] = f0.hit_uj as i32;
+                candidates[5] = f0.hit_dj as i32;
+                candidates[6] = f0.hit_ja as i32;
+            }
+            let fallbacks = [240, 235, 250, 260, 270, 280, 290, 300, 60];
+            candidates[7..16].copy_from_slice(&fallbacks);
+            candidates[16] = 0;
+
+            chosen = -1;
+            for cand in candidates {
+                if cand > 0 && is_safe_chain(cand) {
+                    chosen = cand;
+                    break;
+                }
+            }
+            if chosen < 0 {
+                return -1;
+            }
+        }
+
+        let o = &mut self.world.pool.slots[0];
+        o.mp = 500;
+        if o.hp < 200 {
+            o.hp = 500;
+            o.dark_hp = 500;
+        }
+        if facing == 0 || facing == 1 {
+            o.facing = facing as u8;
+        }
+        o.frame_id1 = chosen as u32;
+        o.wait_counter = 0;
+        1
+    }
+
+    pub fn send_vk_down(&mut self, vk: u8) {
+        if self.online.active {
+            let p1_keys = self.router.control_cfg.players[0].keys;
+            self.online.on_local_key(vk, true, &p1_keys);
+            return;
+        }
+        let shift = self.router.input.is_key_down(VirtualKey::Shift.as_u8());
+        let acts = self.router.on_key_down(vk, shift, false);
+        self.sync_input_side_effects();
+        self.handle_host_actions(&acts);
+    }
+
+    pub fn send_vk_up(&mut self, vk: u8) {
+        if self.online.active {
+            let p1_keys = self.router.control_cfg.players[0].keys;
+            self.online.on_local_key(vk, false, &p1_keys);
+            return;
+        }
+        self.router.on_key_up(vk);
+    }
+
+    pub fn set_mouse(&mut self, x: i32, y: i32, buttons: u32) {
+        if self.online.active {
+            return;
+        }
+        self.router.input.on_mouse_move(x as i16, y as i16);
+        self.router.input.on_mouse_left((buttons & 1) != 0);
+        self.router.input.on_mouse_right((buttons & 2) != 0);
+    }
+
+    pub fn reset_input(&mut self) {
+        self.router.input.reset();
+    }
+
+    fn sync_input_side_effects(&mut self) {
+        // Mirror cheat unlocks & F10 debugger & F11/F12 volume changes from MenuRouter::input
+        self.world.cheat_lf2net = self.router.input.cheat_lf2net;
+        self.world.cheat_herofighter = self.router.input.cheat_herofighter;
+        self.renderer
+            .set_hitbox_debug(self.router.input.frame_debugger_active);
+        let pct = self.router.input.master_volume_pct();
+        if (self.audio.master_volume() * 100) / lf2_audio::MIX_MAX_VOLUME != pct
+            || self.audio.bgm.volume() != pct
+        {
+            self.audio.set_master_volume_pct(pct);
+            self.flush_bgm_commands();
+        }
+    }
+
+    pub fn roster_index_for_id(&self, id: i32) -> Option<usize> {
+        if id < 0 {
+            return None;
+        }
+        let uid = id as u32;
+        self.roster()
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, e)| e.id == uid)
+            .map(|(i, _)| i)
+    }
+
+    pub fn quick_vs(&mut self, p1_char_id: i32, p2_char_id: i32, bg_id: i32) {
+        if self.online.active || self.db.is_none() {
+            return;
+        }
+        self.ensure_ui_sounds_loaded();
+        self.unlock_lf2net();
+
+        for slot in &mut self.router.char_select.slots {
+            *slot = CharSlotUi::default();
+        }
+        let r1 = self.roster_index_for_id(p1_char_id).unwrap_or(1);
+        let r2 = self.roster_index_for_id(p2_char_id).unwrap_or(1);
+        self.router.char_select.slots[0] = CharSlotUi {
+            joined: true,
+            is_human: true,
+            is_ready: true,
+            roster_idx: r1,
+            team: 1,
+            ..Default::default()
+        };
+        self.router.char_select.slots[1] = CharSlotUi {
+            joined: true,
+            is_human: false,
+            is_ready: true,
+            roster_idx: r2,
+            team: 2,
+            ..Default::default()
+        };
+        self.router.char_select.selected_mode = GameMode::Vs;
+        self.router.char_select.selected_bg_id = bg_id;
+        self.enter_battle_from_loading();
+    }
+
+    pub fn quick_stage(&mut self, p1_char_id: i32, stage_choice: i32) {
+        if self.online.active || self.db.is_none() {
+            return;
+        }
+        self.ensure_ui_sounds_loaded();
+        self.unlock_lf2net();
+
+        for slot in &mut self.router.char_select.slots {
+            *slot = CharSlotUi::default();
+        }
+        let r1 = self.roster_index_for_id(p1_char_id).unwrap_or(1);
+        self.router.char_select.slots[0] = CharSlotUi {
+            joined: true,
+            is_human: true,
+            is_ready: true,
+            roster_idx: r1,
+            team: 1,
+            ..Default::default()
+        };
+        self.router.char_select.selected_mode = GameMode::Stage;
+        self.router.char_select.selected_stage_choice = stage_choice;
+        self.enter_battle_from_loading();
+    }
+
+    // =========================================================================
+    // Match Initialization (`app.cpp::update_loading`)
+    // =========================================================================
+
+    pub fn enter_battle_from_loading(&mut self) {
+        let Some(db) = self.db.clone() else {
+            return;
+        };
+
+        let selected_mode = self.router.char_select.selected_mode;
+        let selected_bg_id = self.router.char_select.selected_bg_id;
+        let selected_stage_choice = self.router.char_select.selected_stage_choice;
+        let difficulty = self.router.char_select.difficulty;
+
+        self.world.reset_match();
+        self.world.mode = selected_mode;
+        self.world.difficulty = difficulty;
+        self.world.cheat_lf2net = self.router.input.cheat_lf2net;
+        self.world.cheat_herofighter = self.router.input.cheat_herofighter;
+        self.world.slots = [PlayerSlotConfig::default(); 8];
+
+        // Choose arena background (Random -1 -> id lookup -> first manifest -> default Arena 99)
+        let mut chosen_bg_id = selected_bg_id;
+        if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
+            let pool_count = (db.backgrounds.len() + 1) as i32;
+            let pick = self.world.rng.next(0xda, pool_count).max(0) as usize;
+            chosen_bg_id = if pick < db.backgrounds.len() {
+                db.backgrounds[pick].id
+            } else {
+                99
+            };
+        }
+
+        let (bg_def, bg_idx) = if let Some((idx, bg)) = db
+            .backgrounds
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.id == chosen_bg_id)
+        {
+            (bg.clone(), idx)
+        } else if chosen_bg_id == 99 || db.backgrounds.is_empty() {
+            (db.default_arena.clone(), 0)
+        } else {
+            (db.backgrounds[0].clone(), 0)
+        };
+        self.active_bg_id = bg_def.id;
+        self.world.set_background(&bg_def, bg_idx);
+
+        // In Stage mode, select stage background BEFORE spawning fighters so z_mid matches stage BG
+        let mut stage_id_to_start: Option<u32> = None;
+        if selected_mode == GameMode::Stage {
+            let mut stage_id = if selected_stage_choice >= 100 {
+                (selected_stage_choice - 100) as u32
+            } else {
+                (selected_stage_choice.clamp(0, 5) * 10) as u32
+            };
+            if stage_id == 0 && db.stages.get(0).is_none() && db.stages.get(1).is_some() {
+                stage_id = 1;
+            }
+            let is_survival = stage_id >= 50;
+            let mut stage_bg_idx = ((stage_id / 10).min(5) + 1) as usize;
+            if is_survival && db.stages.get(50).is_none() {
+                if let Some((bi, _)) = db
+                    .backgrounds
+                    .iter()
+                    .enumerate()
+                    .find(|(_, b)| (794..=1280).contains(&b.width))
+                {
+                    stage_bg_idx = bi;
+                }
+            }
+            if let Some(bg) = db.backgrounds.get(stage_bg_idx) {
+                self.active_bg_id = bg.id;
+                self.world.set_background(bg, stage_bg_idx);
+            } else if let Some((bi, bg)) = db
+                .backgrounds
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.id == stage_bg_idx as i32)
+            {
+                self.active_bg_id = bg.id;
+                self.world.set_background(bg, bi);
+            }
+            stage_id_to_start = Some(stage_id);
+        }
+
+        let z_mid = (self.world.bg_zmin + self.world.bg_zmax) / 2;
+        let roster = db.roster.as_slice();
+        let std_heroes: Vec<usize> = roster
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, e)| e.id > 0 && e.id < 30)
+            .map(|(i, _)| i)
+            .collect();
+
+        let mut num_fighters = 0usize;
+        for i in 0..8usize {
+            let ui_slot = self.router.char_select.slots[i];
+            if !ui_slot.joined {
+                continue;
+            }
+            let mut r_idx = ui_slot.roster_idx;
+            if r_idx == 0 || r_idx >= roster.len() {
+                r_idx = if !std_heroes.is_empty() {
+                    let pick = self
+                        .world
+                        .rng
+                        .next(0xd9 + i as u32, std_heroes.len() as i32)
+                        .max(0) as usize;
+                    std_heroes[pick % std_heroes.len()]
+                } else {
+                    1.min(roster.len().saturating_sub(1))
+                };
+            }
+            let Some(entry) = roster.get(r_idx) else {
+                continue;
+            };
+            let Some((fidx, file)) = db.file_by_id(entry.id) else {
+                continue;
+            };
+
+            let x = if selected_mode == GameMode::Stage {
+                50 + self.world.rng.next(0xdf + i as u32, 30)
+            } else if num_fighters == 0 {
+                250
+            } else {
+                450 + ((num_fighters as i32) - 1) * 130
+            };
+            let z = z_mid + if num_fighters.is_multiple_of(2) { -20 } else { 20 };
+            let facing = if selected_mode == GameMode::Stage || num_fighters == 0 {
+                FACING_RIGHT
+            } else {
+                FACING_LEFT
+            };
+
+            let obj = &mut self.world.pool.slots[num_fighters];
+            obj.reset();
+            obj.file_idx = fidx;
+            obj.weapon_hp = file.weapon_hp;
+            obj.team = ui_slot.team.max(0) as u32;
+            obj.owner = i as i32;
+            obj.hp = 500;
+            obj.dark_hp = 500;
+            obj.max_hp = 500;
+            obj.mp = 500;
+            obj.blink_time = 75;
+            obj.x = x;
+            obj.y = 0;
+            obj.z = z;
+            obj.x_position = f64::from(x);
+            obj.y_position = 0.0;
+            obj.z_position = f64::from(z);
+            obj.facing = facing;
+            obj.frame_id1 = 0;
+
+            self.world.pool.exists[num_fighters] = true;
+            self.world.slots[i] = PlayerSlotConfig {
+                joined: true,
+                is_human: ui_slot.is_human,
+                char_id: entry.id,
+                team: ui_slot.team.max(0) as u32,
+            };
+            num_fighters += 1;
+        }
+
+        self.world.camera_x = 0;
+        self.world.camera_vx = 0;
+        self.audio.set_camera_x(0);
+
+        if let Some(stage_id) = stage_id_to_start {
+            let is_survival = stage_id >= 50;
+            self.world.is_survival_stage = is_survival;
+            let humans = self
+                .world
+                .slots
+                .iter()
+                .take(4)
+                .filter(|s| s.joined && s.is_human)
+                .count()
+                .max(1) as i32;
+            self.world.stage_runtime.set_human_player_count(humans);
+            self.world.stage_runtime.set_difficulty(difficulty);
+            self.world.stage_runtime.set_bg_bounds(
+                self.world.bg_width,
+                self.world.bg_zmin,
+                self.world.bg_zmax,
+            );
+            let surv_diff = SurvivalDifficulty::from_i32(difficulty.clamp(0, 2));
+            self.world.survival_runtime.difficulty = surv_diff;
+            self.world.survival_runtime.reset();
+            self.world.stage_banner_timer = 70;
+
+            if is_survival && db.stages.get(50).is_none() {
+                self.world.stage_runtime.current_stage_id = 50;
+                self.world.stage_runtime.current_phase = 0;
+                self.world.stage_runtime.phase_spawned = true;
+                self.world.stage_runtime.cleared = false;
+                self.world.stage_runtime.failed = false;
+                let wave = self.world.survival_runtime.generate_wave(db.edition, 1);
+                self.world.stage_runtime.spawn_custom_wave(
+                    &mut self.world.pool,
+                    &db,
+                    &mut self.world.rng,
+                    &wave.spawns,
+                );
+                self.audio.bgm.play(&wave.bgm);
+            } else {
+                let stage_music = db
+                    .stages
+                    .get(stage_id)
+                    .and_then(|st| st.phases.first())
+                    .map(|p| p.music.clone())
+                    .unwrap_or_default();
+                if !stage_music.is_empty() {
+                    self.audio.bgm.play(&stage_music);
+                } else {
+                    self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
+                }
+                self.world.start_stage(&db, stage_id);
+                // Drain world_events from start_stage so BGM doesn't double-fire
+                self.world.world_events.clear();
+            }
+        } else {
+            self.audio.bgm.play("bgm/stage1.wma");
+        }
+
+        self.router.scene = SceneId::Battle;
+        self.router.input.clear_fkey_latches();
+        self.flush_bgm_commands();
+    }
+
+    pub fn return_to_menu(&mut self) {
+        self.world.reset_match();
+        self.audio.stop_all();
+        self.audio.set_kate_bgm_paused(false);
+        self.audio.bgm.set_paused(false);
+        self.renderer.set_bg_anim_paused(false);
+        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.audio.bgm.play("bgm/main.wma");
+        self.flush_bgm_commands();
+    }
+
+    // =========================================================================
+    // Online Room Driver (8 lf2_web_online_* methods)
+    // =========================================================================
+
+    pub fn online_options_json(&self) -> String {
+        if !self.manifest_loaded {
+            return "{}".to_string();
+        }
+        let Some(db) = self.db.as_ref() else {
+            return "{}".to_string();
+        };
+        build_online_options_json(db)
+    }
+
+    pub fn online_begin(
+        &mut self,
+        mode: i32,
+        map: i32,
+        difficulty: i32,
+        seed: u32,
+        local: i32,
+        slots: [u32; 8],
+    ) -> bool {
+        if !self.manifest_loaded
+            || !(0..=2).contains(&mode)
+            || !(-1..=2).contains(&difficulty)
+            || !(0..4).contains(&local)
+        {
+            return false;
+        }
+        let Some(db) = self.db.as_ref() else {
+            return false;
+        };
+
+        if mode == 0 && map != 99 && db.background_by_id(map).is_none() {
+            return false;
+        }
+        if mode == 1 {
+            if !(0..50).contains(&map) {
+                return false;
+            }
+            let Some(st) = db.stages.get(map as u32) else {
+                return false;
+            };
+            if st.phases.is_empty() {
+                return false;
+            }
+        }
+        if mode == 2 && map != 50 {
+            return false;
+        }
+
+        let mut players = [CharSlotUi::default(); 8];
+        let mut teams = 0u32;
+        for (i, &raw) in slots.iter().enumerate() {
+            if raw == 0 {
+                continue;
+            }
+            let id = raw & 0xFFFF;
+            let team = (raw >> 16) & 0xFF;
+            let ai = (raw & 0x0100_0000) != 0;
+            if (raw >> 25) != 0
+                || !(1..=4).contains(&team)
+                || (mode != 0 && team != 1)
+                || (!ai && i >= 4)
+                || (ai && i as i32 == local)
+            {
+                return false;
+            }
+            let Some(r_idx) = db
+                .roster
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, e)| e.id == id)
+                .map(|(idx, _)| idx)
+            else {
+                return false;
+            };
+            if db.file_by_id(id).is_none() {
+                return false;
+            }
+            players[i] = CharSlotUi {
+                joined: true,
+                is_human: !ai,
+                is_ready: true,
+                roster_idx: r_idx,
+                team: team as i32,
+                ..Default::default()
+            };
+            teams |= 1u32 << team;
+        }
+
+        if !players[local as usize].joined || (mode == 0 && (teams & teams.wrapping_sub(1)) == 0) {
+            return false;
+        }
+
+        // Replace any active online or local match cleanly
+        if self.online.active {
+            self.online_end();
+        }
+        if self.in_battle() {
+            self.return_to_menu();
+        }
+
+        self.online = OnlineRoomState {
+            active: true,
+            local,
+            seed,
+            frame: 0,
+            result: 0,
+            catching_up: false,
+            held: 0,
+            pressed: 0,
+            inputs: [0; 4],
+            saved_slots: self.router.char_select.slots,
+            saved_mode: self.router.char_select.selected_mode,
+            saved_bg_id: self.router.char_select.selected_bg_id,
+            saved_stage_choice: self.router.char_select.selected_stage_choice,
+            saved_difficulty: self.router.char_select.difficulty,
+            saved_unlock: self.router.input.cheat_lf2net,
+            saved_helpers: self.router.input.cheat_herofighter,
+            saved_debug: self.router.input.frame_debugger_active,
+        };
+
+        self.router.char_select.slots = players;
+        self.router.input.frame_debugger_active = false;
+        self.renderer.set_hitbox_debug(false);
+        self.router.input.cheat_lf2net = true;
+        self.router.input.cheat_herofighter = false;
+        self.router.char_select.selected_mode = if mode == 0 {
+            GameMode::Vs
+        } else {
+            GameMode::Stage
+        };
+        self.router.char_select.selected_bg_id = if mode == 0 { map } else { 99 };
+        self.router.char_select.selected_stage_choice = if mode == 0 { 0 } else { map + 100 };
+        self.router.char_select.difficulty = difficulty;
+        self.router.input.reset();
+
+        // Deterministic PRNG & runtime reset matching tools/online/engine.inc
+        self.world.rng.reset();
+        let tbl = *self.world.rng.table();
+        self.world
+            .rng
+            .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
+        self.world.stage_runtime.reset_hero_bag();
+        self.world.survival_runtime.reset();
+        self.world.stage_runtime.current_stage_id = if mode == 0 { 0 } else { map as u32 };
+        self.world.stage_runtime.current_phase = 0;
+
+        self.audio.stop_all();
+        self.audio.set_kate_bgm_paused(false);
+        self.audio.bgm.set_paused(false);
+        self.renderer.set_bg_anim_paused(false);
+        self.renderer.reset_bg_anim();
+
+        self.enter_battle_from_loading();
+        true
+    }
+
+    pub fn online_step(&mut self, frame: u32, actions: [u32; 4]) -> i32 {
+        if !self.online.active
+            || !self.in_battle()
+            || self.online.result != 0
+            || frame == 0
+            || frame != self.online.frame + 1
+        {
+            return 0;
+        }
+        for (p, &act) in actions.iter().enumerate() {
+            let slot = self.router.char_select.slots[p];
+            if (act & !0xFE) != 0 || (act != 0 && (!slot.joined || !slot.is_human)) {
+                return 0;
+            }
+        }
+        let mut slot_inputs = [None; 8];
+        for (p, &act) in actions.iter().enumerate() {
+            self.online.inputs[p] = act as u8;
+            if self.router.char_select.slots[p].joined && self.router.char_select.slots[p].is_human
+            {
+                slot_inputs[p] = Some(InputState::from_packed_byte(act as u8));
+            }
+        }
+
+        let frame_in = FrameInput {
+            slot_inputs,
+            ..Default::default()
+        };
+        let mut obs = NoopObserver;
+        self.step_world_tick_inner(&frame_in, &mut obs, self.online.catching_up);
+        self.online.frame = frame;
+
+        if self.world.mode == GameMode::Stage && self.world.round_counter >= 80 {
+            self.online.result = if self.world.stage_runtime.cleared {
+                1
+            } else {
+                -1
+            };
+        } else if self.world.mode == GameMode::Vs && self.world.round_counter >= 120 {
+            self.online.result = if self.world.winning_team > 0 {
+                self.world.winning_team
+            } else {
+                -1
+            };
+        }
+        if self.online.result != 0 {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn online_input(&mut self) -> i32 {
+        self.online.consume_input()
+    }
+
+    pub fn online_clear_input(&mut self) {
+        self.online.clear_input();
+    }
+
+    pub fn online_catchup(&mut self, enabled: bool) {
+        if !self.online.active || enabled == self.online.catching_up {
+            return;
+        }
+        self.online.catching_up = enabled;
+        self.online.clear_input();
+        self.audio.stop_all();
+        let pct = self.master_volume_pct();
+        self.audio.set_master_volume_pct(pct);
+        self.flush_bgm_commands();
+    }
+
+    pub fn online_hash(&self) -> u32 {
+        if !self.online.active {
+            return 0;
+        }
+        let Some(db) = self.db.as_ref() else {
+            return 0;
+        };
+        compute_online_hash(
+            self.edition,
+            db,
+            &self.online,
+            &self.world,
+            &self.router.char_select.slots,
+            self.active_bg_id,
+        )
+    }
+
+    pub fn online_end(&mut self) {
+        if !self.online.active {
+            return;
+        }
+        self.online_catchup(false);
+        let saved = self.online.clone();
+        self.online = OnlineRoomState::default();
+
+        self.return_to_menu();
+        self.router.char_select.slots = saved.saved_slots;
+        self.router.char_select.selected_mode = saved.saved_mode;
+        self.router.char_select.selected_bg_id = saved.saved_bg_id;
+        self.router.char_select.selected_stage_choice = saved.saved_stage_choice;
+        self.router.char_select.difficulty = saved.saved_difficulty;
+        self.router.input.cheat_lf2net = saved.saved_unlock;
+        self.router.input.cheat_herofighter = saved.saved_helpers;
+        self.router.input.frame_debugger_active = saved.saved_debug;
+        self.world.cheat_lf2net = saved.saved_unlock;
+        self.world.cheat_herofighter = saved.saved_helpers;
+        self.renderer.set_hitbox_debug(saved.saved_debug);
+        self.router.input.reset();
+        self.world.rng.reset();
+        self.world.stage_runtime.reset_hero_bag();
+        self.world.stage_runtime.current_stage_id = 0;
+        self.world.stage_runtime.current_phase = 0;
+        self.world.survival_runtime.reset();
+        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.render();
+    }
+
+    // =========================================================================
+    // Main Simulation Loop & Rendering (33ms / 3ms Fixed Timestep)
+    // =========================================================================
+
+    fn sample_player_input(&self, player_idx: usize) -> InputState {
+        let ctrl = &self.router.control_cfg.players[player_idx];
+        let down = |k: i32| -> bool { (0..256).contains(&k) && self.router.input.is_key_down(k as u8) };
+        InputState {
+            up: down(ctrl.keys[CtrlAction::Up as usize]),
+            down: down(ctrl.keys[CtrlAction::Down as usize]),
+            left: down(ctrl.keys[CtrlAction::Left as usize]),
+            right: down(ctrl.keys[CtrlAction::Right as usize]),
+            attack: down(ctrl.keys[CtrlAction::Attack as usize]),
+            jump: down(ctrl.keys[CtrlAction::Jump as usize]),
+            defend: down(ctrl.keys[CtrlAction::Defend as usize]),
+        }
+    }
+
+    fn collect_phase0_fkeys(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let order = [
+            VirtualKey::F4,
+            VirtualKey::F1,
+            VirtualKey::F2,
+            VirtualKey::F3,
+            VirtualKey::F5,
+            VirtualKey::F6,
+            VirtualKey::F7,
+            VirtualKey::F8,
+            VirtualKey::F9,
+        ];
+        for fk in order {
+            if self.router.input.take_fkey_latched(fk) {
+                out.push(fk as u8);
+            }
+        }
+        out
+    }
+
+    fn build_local_frame_input(&mut self) -> FrameInput {
+        let next_phase = (self.world.input_phase + 1) & 1;
+        let fkeys = if next_phase == 0 {
+            self.collect_phase0_fkeys()
+        } else {
+            Vec::new()
+        };
+        let mut slot_inputs = [None; 8];
+        for (p, slot) in slot_inputs.iter_mut().enumerate().take(4) {
+            if self.world.slots[p].joined && self.world.slots[p].is_human {
+                *slot = Some(self.sample_player_input(p));
+            }
+        }
+        let curtain_action_pressed = self.router.input.is_key_down(VirtualKey::Space.as_u8())
+            || self.router.input.is_key_down(VirtualKey::Return.as_u8())
+            || (0..4).any(|p| {
+                let inp = self.sample_player_input(p);
+                inp.attack || inp.jump
+            });
+        FrameInput {
+            slot_inputs,
+            fkeys,
+            curtain_action_pressed,
+            ..Default::default()
+        }
+    }
+
+    fn step_world_tick_inner<O: SimObserver>(
+        &mut self,
+        frame_in: &FrameInput,
+        observer: &mut O,
+        suppress_audio: bool,
+    ) -> Option<ReplayFrame10> {
+        let rec = {
+            let db = self.db.as_ref()?;
+            self.world.step_battle_frame(db, frame_in, observer)
+        };
+
+        self.audio.set_camera_x(self.world.camera_x);
+        if !suppress_audio {
+            for ev in &self.world.audio_events {
+                match *ev {
+                    AudioEvent::ItemSound { world_x, sound_id } => {
+                        self.audio.queue_item_sound_at(world_x, self.world.camera_x, sound_id);
+                    }
+                    AudioEvent::FixedSound { world_x, fixed_id } => {
+                        self.audio.queue_fixed_sound_at(
+                            world_x,
+                            self.world.camera_x,
+                            fixed_id as i32,
+                        );
+                    }
+                }
+            }
+            self.audio.flush_queued_sounds(Some(&self.vfs));
+        }
+
+        let events = std::mem::take(&mut self.world.world_events);
+        let mut should_return = false;
+        for ev in events {
+            match ev {
+                WorldEvent::BgmPlay(path) => {
+                    if !suppress_audio {
+                        self.audio.bgm.play(&path);
+                    }
+                }
+                WorldEvent::BgmStageDefault(stage_num) => {
+                    if !suppress_audio {
+                        self.audio.bgm.on_stage_start(stage_num as i32);
+                    }
+                }
+                WorldEvent::BgmPause(paused) => {
+                    self.audio.set_kate_bgm_paused(paused);
+                    self.audio.bgm.set_paused(paused);
+                }
+                WorldEvent::UiSound(id) => {
+                    if !suppress_audio {
+                        self.play_ui_sound(id);
+                    }
+                }
+                WorldEvent::BackgroundChanged { bg_index } => {
+                    if let Some(db) = self.db.as_ref() {
+                        if let Some(bg) = db.backgrounds.get(bg_index) {
+                            self.active_bg_id = bg.id;
+                        }
+                    }
+                }
+                WorldEvent::ReturnToMenu => {
+                    if !self.online.active {
+                        should_return = true;
+                    }
+                }
+                WorldEvent::TournamentMatchFinished { .. } => {}
+            }
+        }
+        self.flush_bgm_commands();
+        if should_return {
+            self.return_to_menu();
+        }
+        Some(rec)
+    }
+
+    /// Steps one local simulation tick with a custom [`SimObserver`].
+    ///
+    /// No-op while `online.active` is true (online ticks are exclusively driven by `online_step`).
+    pub fn step_one_tick_observed<O: SimObserver>(
+        &mut self,
+        observer: &mut O,
+    ) -> Option<ReplayFrame10> {
+        if self.online.active {
+            return None;
+        }
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        self.router.input.tick_volume_osd();
+        self.recording_notify.tick(self.world.battle_paused);
+        self.sync_input_side_effects();
+
+        match self.router.scene {
+            SceneId::Battle => {
+                let frame_in = self.build_local_frame_input();
+                let rec = self.step_world_tick_inner(&frame_in, observer, false);
+                self.router.input.end_tick();
+                rec
+            }
+            SceneId::Loading => {
+                self.loading_state.step_pulse();
+                self.enter_battle_from_loading();
+                self.router.input.end_tick();
+                None
+            }
+            _ => {
+                let roster_owned = self.roster().to_vec();
+                let bgs_owned = self.backgrounds().to_vec();
+                let acts = self.router.tick_menu(
+                    &roster_owned,
+                    &bgs_owned,
+                    &mut self.world.rng,
+                    Some(&self.vfs),
+                    ReplayTimestamp::default(),
+                );
+                self.handle_host_actions(&acts);
+                None
+            }
+        }
+    }
+
+    pub fn step_one_tick(&mut self) {
+        let mut obs = NoopObserver;
+        let _ = self.step_one_tick_observed(&mut obs);
+    }
+
+    fn handle_host_actions(&mut self, actions: &[HostAction]) {
+        for act in actions {
+            match act {
+                HostAction::PlayUiSound(id) => self.play_ui_sound(*id),
+                HostAction::ShowKateModal => {
+                    self.host_events.push(HostCallbackEvent::ShowKateModal);
+                }
+                HostAction::OpenOnline => {
+                    self.host_events.push(HostCallbackEvent::OpenOnline);
+                }
+                HostAction::SaveControlConfig(cfg) => {
+                    let txt = cfg.to_control_txt();
+                    self.vfs.write_file("data/control.txt", txt.into_bytes());
+                }
+                HostAction::ToggleFullscreen => {
+                    self.host_events.push(HostCallbackEvent::ToggleFullscreen);
+                }
+                HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
+                    self.enter_battle_from_loading();
+                }
+                HostAction::RequestQuit => {
+                    self.quit_requested = true;
+                    self.host_events.push(HostCallbackEvent::QuitRequested);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Advances the fixed-timestep accumulator (`33ms` normal / `3ms` fast-forward), renders
+    /// the current frame to `self.sw`, and returns `false` if a clean exit was requested.
+    pub fn tick_with_dt_ms(&mut self, dt_ms: f64) -> bool {
+        if self.quit_requested {
+            return false;
+        }
+        if !self.online.active {
+            let clamped = dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
+            self.accumulator_ms += clamped;
+            let step = if self.in_battle() && self.world.fast_forward {
+                TICK_STEP_FAST_MS
+            } else {
+                TICK_STEP_BATTLE_MS as f64
+            };
+            let mut steps = 0u32;
+            while self.accumulator_ms >= step && steps < 12 {
+                self.accumulator_ms -= step;
+                self.step_one_tick();
+                steps += 1;
+                if self.quit_requested {
+                    return false;
+                }
+            }
+        }
+        self.render();
+        !self.quit_requested
+    }
+
+    /// Browser `requestAnimationFrame` tick driven by `lf2_frame_tick(now_ms)`.
+    pub fn frame_tick(&mut self, now_ms: f64) {
+        let dt = match self.last_frame_time_ms {
+            Some(prev) if now_ms >= prev => now_ms - prev,
+            _ => TICK_STEP_BATTLE_MS as f64,
+        };
+        self.last_frame_time_ms = Some(now_ms);
+        let _ = self.tick_with_dt_ms(dt);
+    }
+
+    /// Renders the current scene (either Battle compositor or one of the 9 non-battle scenes)
+    /// into `self.sw` (`794×550` RGBA8888).
+    pub fn render(&mut self) {
+        if self.in_battle() {
+            if let Some(db) = self.db.as_ref() {
+                let bg = db
+                    .background_by_id(self.active_bg_id)
+                    .or_else(|| db.backgrounds.get(self.world.bg_index))
+                    .unwrap_or(&db.default_arena);
+                let cfg = BattleRenderConfig {
+                    hitbox_debug: self.router.input.frame_debugger_active,
+                    local_slot: self.online.active.then_some(self.online.local as usize),
+                    ..Default::default()
+                };
+                render_battle_world(
+                    &mut self.world,
+                    db,
+                    &self.vfs,
+                    Some(bg),
+                    &mut self.renderer,
+                    &mut self.sw,
+                    &cfg,
+                );
+                if self.router.input.volume_display_timer > 0
+                    || self.recording_notify.kind
+                        != crate::menu_render::RecordingNotifyKind::Idle
+                {
+                    render_volume_and_notify_osd(
+                        &mut self.renderer,
+                        &self.router.input,
+                        &self.recording_notify,
+                    );
+                    self.renderer.render_to_software(&mut self.sw);
+                }
+                return;
+            }
+        }
+
+        let roster = self.roster().to_vec();
+        let bgs = self.backgrounds().to_vec();
+        let ctx = MenuRenderContext {
+            vfs: &self.vfs,
+            roster: &roster,
+            backgrounds: &bgs,
+            frame_counter: self.frame_counter,
+            loading: &self.loading_state,
+            recording: &self.recording_notify,
+        };
+        render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
+        self.renderer.render_to_software(&mut self.sw);
+    }
+
+    /// Mixes `frames` stereo f32 frames (`frames * 2` floats) into `self.audio_mix_buf`.
+    pub fn mix_audio_f32(&mut self, frames: usize) -> &[f32] {
+        let clamped = frames.min(2048);
+        let needed = clamped * 2;
+        if self.audio_mix_buf.len() < needed {
+            self.audio_mix_buf.resize(needed, 0.0);
+        }
+        let out = &mut self.audio_mix_buf[..needed];
+        if self.online.catching_up {
+            out.fill(0.0);
+        } else {
+            self.audio.mix_f32(out);
+        }
+        &self.audio_mix_buf[..needed]
+    }
+
+    // =========================================================================
+    // 49-Key State JSON Snapshot (`_lf2_web_get_state_json`)
+    // =========================================================================
+
+    pub fn build_state_json(&self) -> String {
+        let roster = self.roster();
+        let mut snap: StateJsonSnapshot = self.router.build_base_state_snapshot(roster);
+
+        snap.online = self.online.active;
+        snap.local_slot = if self.online.active {
+            self.online.local
+        } else {
+            -1
+        };
+        snap.online_frame = self.online.frame;
+        snap.online_result = self.online.result;
+        snap.in_battle = self.in_battle();
+        snap.paused = self.world.battle_paused;
+        snap.fast_forward = self.world.fast_forward;
+        snap.unlimited_mp = self.world.unlimited_mp;
+        snap.function_locked = self.world.fkey_state == 2;
+        snap.function_unlocked = !self.online.active && self.world.can_use_battle_helpers();
+        snap.stage_mode = self.world.mode == GameMode::Stage;
+        snap.round_ending = self.world.round_counter != 0;
+        snap.playback = false;
+        snap.hud_visible = self.world.hud_visible;
+        snap.function_uses = [
+            self.world.f6_uses as i32,
+            self.world.f7_uses as i32,
+            self.world.f8_uses as i32,
+            self.world.f9_uses as i32,
+        ];
+        snap.hitbox_debug = self.router.input.frame_debugger_active;
+        snap.sprite_smoothing = self.renderer.is_sprite_smoothing_enabled();
+        snap.lf2net = self.world.cheat_lf2net;
+
+        snap.stage_id = self.world.stage_runtime.current_stage_id;
+        snap.stage_phase = self.world.stage_runtime.current_phase as i32;
+        snap.survival_wave = if self.world.is_survival_stage {
+            self.world.survival_runtime.current_wave as i32
+        } else {
+            0
+        };
+        snap.clean_bgm = self.audio.is_clean_kate_bgm_mode();
+        snap.master_vol = self.master_volume_pct();
+        snap.active_audio_ch = self.audio.active_channel_count() as usize;
+        snap.loaded_sounds = self.audio.loaded_count();
+        snap.kate_bgm = self
+            .audio
+            .active_kate_bgm_path()
+            .unwrap_or("")
+            .to_string();
+        snap.wma_bgm = self.audio.bgm.wma_path().to_string();
+        snap.wma_playing = self.audio.bgm.is_playing();
+        snap.camera_x = self.world.camera_x;
+        snap.battle_elapsed = self.world.battle_elapsed;
+
+        if let Some(db) = self.db.as_ref() {
+            let abg = db
+                .background_by_id(self.active_bg_id)
+                .or_else(|| db.backgrounds.get(self.world.bg_index))
+                .unwrap_or(&db.default_arena);
+            snap.active_bg_id = abg.id;
+            snap.active_bg_name = abg.name.clone();
+            snap.active_bg_width = abg.width;
+            snap.loaded_files = db.files.len();
+            snap.roster_count = db.roster.len();
+            snap.bg_count = db.backgrounds.len();
+
+            snap.active_objects = self.world.pool.exists.iter().filter(|&&e| e).count();
+
+            for i in 0..8usize {
+                if !self.world.pool.exists[i] {
+                    continue;
+                }
+                let o = &self.world.pool.slots[i];
+                let Some(f) = db.file(o.file_idx) else {
+                    continue;
+                };
+                snap.fighters.push(FighterJson {
+                    slot: i as i32,
+                    id: f.id,
+                    name: f.name.clone(),
+                    owner: o.owner.max(0) as u32,
+                    team: o.team,
+                    hp: o.hp,
+                    mp: o.mp,
+                    x: o.x,
+                    y: o.y,
+                    z: o.z,
+                    facing: i32::from(o.facing),
+                    frame: o.frame_id1,
+                    wtype: o.weapon_type,
+                    follow: o.follow_order,
+                });
+            }
+
+            snap.human_players = build_human_players_json(
+                self.router.scene,
+                snap.in_battle,
+                &self.router.char_select.slots,
+                roster,
+                &snap.fighters,
+            );
+
+            let opps = compute_world_visible_opponents(
+                &self.world,
+                db,
+                self.online.active.then_some(self.online.local as usize),
+            );
+            snap.opponents = opps
+                .into_iter()
+                .map(|e| OpponentJson {
+                    slot: e.slot as i32,
+                    hp: e.hp,
+                    max_hp: e.max_hp,
+                    x: e.x,
+                    y: e.y,
+                })
+                .collect();
+
+            let mut shown = 0usize;
+            for i in 8..MAX_OBJECTS {
+                if shown >= 25 {
+                    break;
+                }
+                if !self.world.pool.exists[i] {
+                    continue;
+                }
+                let o = &self.world.pool.slots[i];
+                let Some(f) = db.file(o.file_idx) else {
+                    continue;
+                };
+                shown += 1;
+                snap.spawned_sample.push(SpawnedSampleJson {
+                    slot: i as u32,
+                    id: f.id,
+                    obj_type: f.obj_type,
+                    name: f.name.clone(),
+                    hp: o.hp,
+                    x: o.x,
+                    y: o.y,
+                    frame: o.frame_id1,
+                });
+            }
+        }
+
+        serialize_state_json(&snap)
+    }
+}

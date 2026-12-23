@@ -1,5 +1,5 @@
-//! Local real-asset BMP decoding & GPU atlas tiling parity tests against `dist/cas/`
-//! and `LF2-decomp/lifted/data/ui/` (READ-ONLY).
+//! Local real-asset BMP decoding & GPU atlas tiling parity tests against `dist/cas/`,
+//! `dist/manifests/vanilla.json` (`data/ui/*.bmp`), or `resources/vanilla-ui/` (READ-ONLY).
 //!
 //! Run via: `cargo test --workspace --release -- --ignored`
 
@@ -80,23 +80,80 @@ fn parity_all_1345_cas_bmps_and_ultra_wide_wall_tiling() {
 }
 
 #[test]
-#[ignore = "requires local LF2-decomp/lifted/data/ui/ RLE8 UI bitmaps"]
+#[ignore = "requires local dist/manifests/vanilla.json or resources/vanilla-ui/ RLE8 UI bitmaps"]
 fn parity_all_64_ui_rle8_bmps() {
-    let ui_dir = locate_repo_root()
-        .join("LF2-decomp")
-        .join("lifted")
-        .join("data")
-        .join("ui");
-    let mut bmps: Vec<PathBuf> = fs::read_dir(&ui_dir)
-        .expect("read LF2-decomp/lifted/data/ui")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("bmp"))
-        })
-        .collect();
+    let root = locate_repo_root();
+    let vanilla_ui_dir = root.join("resources").join("vanilla-ui");
+    let mut bmps: Vec<PathBuf> = if vanilla_ui_dir.is_dir() {
+        fs::read_dir(&vanilla_ui_dir)
+            .expect("read resources/vanilla-ui")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bmp"))
+            })
+            .collect()
+    } else {
+        // Fallback: collect all data/ui/*.bmp entries directly from dist/manifests/vanilla.json
+        let dist_dir = root.join("dist");
+        let text = fs::read_to_string(dist_dir.join("manifests").join("vanilla.json"))
+            .expect("read dist/manifests/vanilla.json");
+        let files_pos = text.find("\"files\"").expect("find files key");
+        let bytes = &text.as_bytes()[files_pos..];
+        let mut i = 0usize;
+        let mut cur_key: Option<String> = None;
+        let mut paths = Vec::new();
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                i += 1;
+                let mut s = String::new();
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 1;
+                    }
+                    s.push(bytes[i] as char);
+                    i += 1;
+                }
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b':' {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b'{' {
+                        if s != "files" {
+                            cur_key = Some(s);
+                        }
+                    } else if s == "url" && i < bytes.len() && bytes[i] == b'"' {
+                        i += 1;
+                        let mut url = String::new();
+                        while i < bytes.len() && bytes[i] != b'"' {
+                            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                i += 1;
+                            }
+                            url.push(bytes[i] as char);
+                            i += 1;
+                        }
+                        i += 1;
+                        if let Some(ref k) = cur_key {
+                            let lower = k.to_ascii_lowercase();
+                            if lower.starts_with("data/ui/") && lower.ends_with(".bmp") {
+                                paths.push(dist_dir.join(&url));
+                            }
+                        }
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        paths
+    };
     bmps.sort();
     assert_eq!(bmps.len(), 64, "expected 64 UI RLE8 .bmp files");
 

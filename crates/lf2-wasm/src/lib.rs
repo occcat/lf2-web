@@ -1,18 +1,19 @@
 //! LF2 Pure-Rust WebAssembly Host Bridge & Headless QA Harness.
 //!
-//! All simulation, rendering, VFS, and QA logic in `battle_render` and `qa_harness` is
-//! 100% safe Rust; `unsafe` is strictly isolated to the thin `extern "C"` C-ABI pointer
-//! boundary matching `web/lf2_loader.js` and `tools/build_engine.py` (`#42`).
+//! All simulation, rendering, audio mixing, menu routing, online room sync, VFS, and QA logic
+//! lives in `#![forbid(unsafe_code)]` crates (`lf2-core`, `lf2-data`, `lf2-gameplay`,
+//! `lf2-render`, `lf2-audio`, `lf2-app`, and `qa_harness`). `unsafe` is strictly isolated
+//! to the thin `extern "C"` C-ABI pointer boundary matching `web/lf2_loader.js` and
+//! `tools/build_engine.py` (`#42`).
 
-#[forbid(unsafe_code)]
-pub mod battle_render;
 #[forbid(unsafe_code)]
 pub mod qa_harness;
 
-pub use battle_render::{
-    compute_world_visible_opponents, object_to_render_view, render_battle_world,
+pub use lf2_app::battle_render::{
+    self, compute_world_visible_opponents, object_to_render_view, render_battle_world,
     BattleRenderConfig,
 };
+pub use lf2_app::{HostCallbackEvent, Lf2App};
 pub use lf2_core::Edition;
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
@@ -23,12 +24,56 @@ use std::ffi::CStr;
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
+// =============================================================================
+// Wasm `env` JS Imports (provided by web/lf2_loader.js & target/qa/qa.cjs)
+// =============================================================================
+
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn js_bgm_play(ptr: *const u8, len: usize, vol: i32, loop_: i32);
+    fn js_bgm_stop();
+    fn js_bgm_pause(paused: i32);
+    fn js_bgm_volume(vol: i32);
+    fn js_show_kate_modal();
+    fn js_open_online();
+    fn js_toggle_fullscreen();
+}
+
+fn dispatch_host_events(host: &mut QaHost) {
+    let events = host.app.drain_host_events();
+    #[cfg(target_arch = "wasm32")]
+    for ev in events {
+        match ev {
+            HostCallbackEvent::BgmPlay {
+                wma_path,
+                volume,
+                looping,
+                ..
+            } => unsafe {
+                js_bgm_play(wma_path.as_ptr(), wma_path.len(), volume, i32::from(looping));
+            },
+            HostCallbackEvent::BgmStop => unsafe { js_bgm_stop() },
+            HostCallbackEvent::BgmPause(p) => unsafe { js_bgm_pause(i32::from(p)) },
+            HostCallbackEvent::BgmVolume(v) => unsafe { js_bgm_volume(v) },
+            HostCallbackEvent::ShowKateModal => unsafe { js_show_kate_modal() },
+            HostCallbackEvent::OpenOnline => unsafe { js_open_online() },
+            HostCallbackEvent::ToggleFullscreen => unsafe { js_toggle_fullscreen() },
+            HostCallbackEvent::QuitRequested => {}
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = events;
+}
+
 static QA_HOST: OnceLock<Mutex<QaHost>> = OnceLock::new();
 
 fn with_host<R>(f: impl FnOnce(&mut QaHost) -> R) -> R {
     let lock = QA_HOST.get_or_init(|| Mutex::new(QaHost::new()));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
+    let ret = f(&mut guard);
+    dispatch_host_events(&mut guard);
+    ret
 }
 
 unsafe fn bytes_from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
@@ -163,8 +208,24 @@ pub unsafe extern "C" fn lf2_vfs_unlink(path_ptr: *const u8, path_len: usize) ->
 }
 
 // =============================================================================
-// Framebuffer & QA-used Web Bridge Exports
+// Main Loop, Software Framebuffer & Audio Mixer Exports
 // =============================================================================
+
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn main(_argc: i32, _argv: i32) -> i32 {
+    with_host(|host| host.app.startup())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_main(_argc: i32, _argv: i32) -> i32 {
+    with_host(|host| host.app.startup())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_frame_tick(now_ms: f64) {
+    with_host(|host| host.app.frame_tick(now_ms));
+}
 
 #[no_mangle]
 pub extern "C" fn lf2_frame_rgba_ptr() -> *const u8 {
@@ -172,43 +233,77 @@ pub extern "C" fn lf2_frame_rgba_ptr() -> *const u8 {
 }
 
 #[no_mangle]
+pub extern "C" fn lf2_audio_mix_f32(frames: i32) -> i32 {
+    if frames <= 0 {
+        return 0;
+    }
+    with_host(|host| (host.app.mix_audio_f32(frames as usize).len() / 2) as i32)
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_buf_ptr() -> *const f32 {
+    with_host(|host| host.app.audio_mix_buf.as_ptr())
+}
+
+// =============================================================================
+// All 24 Web Bridge Exports (`WEB_EXPORTS` in web/lf2_loader.js)
+// =============================================================================
+
+#[no_mangle]
 pub extern "C" fn lf2_web_unlock_lf2net() {
-    with_host(|host| host.unlock_lf2net());
+    with_host(|host| host.app.unlock_lf2net());
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_toggle_hitbox_debug() {
     with_host(|host| {
-        host.toggle_hitbox_debug();
+        host.app.toggle_hitbox_debug();
     });
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_set_sprite_smoothing(enabled: i32) {
-    with_host(|host| host.set_sprite_smoothing(enabled != 0));
+    with_host(|host| host.app.set_sprite_smoothing(enabled != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_clean_bgm(enabled: i32) {
+    with_host(|host| host.app.set_clean_bgm(enabled != 0));
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_set_edition_index(idx: i32) {
-    with_host(|host| host.set_edition_index(idx));
+    with_host(|host| host.app.set_edition_index(idx));
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_reload_edition() -> i32 {
-    with_host(|host| {
-        let idx = host.edition.as_index();
-        i32::from(host.qa_init(idx) > 0)
-    })
+    with_host(|host| i32::from(host.app.reload_edition_assets()))
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_set_p1_preset(preset_id: i32) {
-    with_host(|host| host.apply_p1_preset(preset_id));
+    with_host(|host| host.app.apply_p1_preset(preset_id));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_master_volume(pct: i32) {
+    with_host(|host| host.app.set_master_volume_pct(pct));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_test_sound() -> i32 {
+    with_host(|host| host.app.test_sound())
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_refill_mp() {
-    with_host(|host| host.refill_mp());
+    with_host(|host| host.app.refill_mp());
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_trigger_p1_frame(frame_id: i32, facing: i32) -> i32 {
+    with_host(|host| host.app.trigger_p1_frame(frame_id, facing))
 }
 
 #[no_mangle]
@@ -218,29 +313,107 @@ pub extern "C" fn lf2_web_send_vk(vk: i32, is_down: i32) {
     }
     with_host(|host| {
         if is_down != 0 {
-            host.send_vk_down(vk as u8);
+            host.app.send_vk_down(vk as u8);
         } else {
-            host.send_vk_up(vk as u8);
+            host.app.send_vk_up(vk as u8);
         }
     });
 }
 
 #[no_mangle]
+pub extern "C" fn lf2_web_set_mouse(x: i32, y: i32, buttons: u32) {
+    with_host(|host| host.app.set_mouse(x, y, buttons));
+}
+
+#[no_mangle]
 pub extern "C" fn lf2_web_quick_vs(p1_char_id: i32, p2_char_id: i32, bg_id: i32) {
-    with_host(|host| host.quick_vs(p1_char_id, p2_char_id, bg_id));
+    with_host(|host| host.app.quick_vs(p1_char_id, p2_char_id, bg_id));
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_quick_stage(p1_char_id: i32, stage_choice: i32) {
-    with_host(|host| host.quick_stage(p1_char_id, stage_choice));
+    with_host(|host| host.app.quick_stage(p1_char_id, stage_choice));
 }
 
 #[no_mangle]
 pub extern "C" fn lf2_web_get_state_json() -> *const c_char {
     with_host(|host| {
-        let json = host.build_state_json();
-        host.store_cstr(&json).as_ptr().cast::<c_char>()
+        let json = host.app.build_state_json();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
     })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_options() -> *const c_char {
+    with_host(|host| {
+        let json = host.app.online_options_json();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn lf2_web_online_begin(
+    mode: i32,
+    map: i32,
+    difficulty: i32,
+    seed: u32,
+    local: i32,
+    s0: u32,
+    s1: u32,
+    s2: u32,
+    s3: u32,
+    s4: u32,
+    s5: u32,
+    s6: u32,
+    s7: u32,
+) -> i32 {
+    with_host(|host| {
+        i32::from(host.app.online_begin(
+            mode,
+            map,
+            difficulty,
+            seed,
+            local,
+            [s0, s1, s2, s3, s4, s5, s6, s7],
+        ))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_step(
+    frame: u32,
+    p0: u32,
+    p1: u32,
+    p2: u32,
+    p3: u32,
+) -> i32 {
+    with_host(|host| host.app.online_step(frame, [p0, p1, p2, p3]))
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_input() -> i32 {
+    with_host(|host| host.app.online_input())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_clear_input() {
+    with_host(|host| host.app.online_clear_input());
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_catchup(enabled: i32) {
+    with_host(|host| host.app.online_catchup(enabled != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_hash() -> u32 {
+    with_host(|host| host.app.online_hash())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_online_end() {
+    with_host(|host| host.app.online_end());
 }
 
 // =============================================================================
@@ -315,7 +488,7 @@ pub unsafe extern "C" fn qa_skill(
             target_frame,
         };
         let json = host.qa_skill(&args);
-        host.store_cstr(&json).as_ptr().cast::<c_char>()
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
     })
 }
 
@@ -346,7 +519,7 @@ pub extern "C" fn lf2_qa_stage_start(
 pub extern "C" fn lf2_qa_stage_advance(budget: i32, stop_after: i32) -> *const c_char {
     with_host(|host| {
         let json = host.qa_stage_advance(budget, stop_after);
-        host.store_cstr(&json).as_ptr().cast::<c_char>()
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
     })
 }
 
@@ -364,7 +537,7 @@ pub unsafe extern "C" fn qa_visual_select(frames: *const c_char) {
 pub extern "C" fn qa_visual_result() -> *const c_char {
     with_host(|host| {
         let json = host.qa_visual_result();
-        host.store_cstr(&json).as_ptr().cast::<c_char>()
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
     })
 }
 
@@ -469,7 +642,6 @@ jump_distancez 3.0
         populate_synthetic_vfs(&mut host);
         assert_eq!(host.qa_init(0), 5);
 
-        // Select visual capture on frame 60 (punch) + run qa_skill pressing 'J' (Attack)
         host.qa_visual_select("60");
         let args = QaSkillArgs {
             id: 11,
@@ -507,21 +679,19 @@ jump_distancez 3.0
         assert!(vis.contains("\"phase\":\"impact\""), "visual must capture impact: {vis}");
         assert!(vis.contains("\"phase\":\"recovery\""), "visual must capture recovery: {vis}");
 
-        // Verify /frame-0.bmp in MemoryVfs is a valid 794x550 24bpp BMP!
         let bmp = host.vfs.read_file("/frame-0.bmp").expect("/frame-0.bmp written to VFS");
         assert_eq!(&bmp[0..2], b"BM");
         let expected_row = (WINDOW_WIDTH as usize * 3).div_ceil(4) * 4;
         assert_eq!(bmp.len(), 54 + expected_row * (WINDOW_HEIGHT as usize));
 
-        // Verify F10 hitbox debug overlay renders cleanly without panic
         host.toggle_hitbox_debug();
-        assert!(host.hitbox_debug);
+        assert!(host.router.input.frame_debugger_active);
         host.render_battle();
         assert_eq!(host.sw.as_rgba_bytes().len(), (WINDOW_WIDTH * WINDOW_HEIGHT * 4) as usize);
     }
 
     #[test]
-    fn qa_stage_start_advance_and_state_json_work() {
+    fn qa_stage_start_advance_and_online_determinism_work() {
         let mut host = QaHost::new();
         populate_synthetic_vfs(&mut host);
         assert_eq!(host.qa_init(0), 5);
@@ -536,6 +706,34 @@ jump_distancez 3.0
         let st = host.build_state_json();
         assert!(st.contains("\"stageMode\":true"));
         assert!(st.contains("\"fighters\":["));
+
+        // Online room deterministic lockstep check between two independent Lf2App hosts
+        let mut a = QaHost::new();
+        let mut b = QaHost::new();
+        populate_synthetic_vfs(&mut a);
+        populate_synthetic_vfs(&mut b);
+        assert_eq!(a.qa_init(0), 5);
+        assert_eq!(b.qa_init(0), 5);
+        b.apply_p1_preset(1);
+        b.set_master_volume_pct(0);
+
+        let p0 = 1u32 | (1u32 << 16);
+        let p1 = 11u32 | (2u32 << 16);
+        let slots = [p0, p1, 0, 0, 0, 0, 0, 0];
+        assert!(a.online_begin(0, 2, 1, 7, 0, slots));
+        assert!(b.online_begin(0, 2, 1, 7, 1, slots));
+        assert_eq!(a.online_hash(), b.online_hash());
+        assert_ne!(a.online_hash(), 0);
+        assert!(!a.reload_edition_assets());
+        assert_eq!(a.trigger_p1_frame(60, 1), 0);
+
+        for f in 1..=10u32 {
+            assert_eq!(a.online_step(f, [16, 32, 0, 0]), 1);
+            assert_eq!(b.online_step(f, [16, 32, 0, 0]), 1);
+            assert_eq!(a.online_hash(), b.online_hash());
+        }
+        a.online_end();
+        assert_eq!(a.online_hash(), 0);
     }
 
     #[test]
@@ -559,5 +757,7 @@ jump_distancez 3.0
             assert!(!mem.is_null());
             lf2_vfs_free(mem, 64);
         }
+        assert_eq!(lf2_audio_mix_f32(128), 128);
+        assert!(!lf2_audio_buf_ptr().is_null());
     }
 }

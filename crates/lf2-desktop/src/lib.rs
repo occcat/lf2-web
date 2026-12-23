@@ -9,9 +9,12 @@
 //! - MP3 BGM playback: `symphonia` (`mp3` + `pcm`, pure Rust)
 //! - Hot-reload watcher: `notify 9`
 
+pub mod app_host;
 pub mod bgm;
 pub mod cli;
 pub mod host;
+
+pub use app_host::{mount_assets_into_vfs, AppDesktopHost};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod audio;

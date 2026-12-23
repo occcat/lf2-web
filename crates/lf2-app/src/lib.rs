@@ -3,10 +3,20 @@
 //! LF2 application layer: non-battle 10-scene menu state machines, sub-tick input latching,
 //! secret cheat FSMs, F11/F12 volume OSD, and 49-key deterministic state JSON serializer.
 
+pub mod battle_render;
+pub mod engine;
 pub mod input;
 pub mod menu_render;
+pub mod online;
 pub mod scenes;
 pub mod state_json;
+
+pub use battle_render::{
+    compute_world_visible_opponents, object_to_render_view, render_battle_world,
+    BattleRenderConfig,
+};
+pub use engine::{HostCallbackEvent, Lf2App};
+pub use online::{build_online_options_json, compute_online_hash, OnlineRoomState};
 
 pub use input::{
     CheatUnlockEvent, InputState, KeyDownOutcome, MenuTriggers, SlotKeyClick, KEY_DOWN, KEY_UP,

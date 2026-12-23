@@ -4,6 +4,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
+    use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
     use lf2_desktop::host::DemoHost;
 
@@ -19,12 +20,37 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let host = DemoHost::new(cfg.edition);
-    if let Err(err) = lf2_desktop::run_with_host(cfg, host) {
-        eprintln!("[lf2-desktop] fatal: {err}");
-        return std::process::ExitCode::FAILURE;
+    match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition) {
+        Ok(host) if host.manifest_loaded() => {
+            eprintln!(
+                "[lf2-desktop] loaded {} engine ({} mounted assets, {} .dat files)",
+                cfg.edition.as_str(),
+                host.mounted_files(),
+                host.app().db.as_ref().map(|d| d.files.len()).unwrap_or(0),
+            );
+            if let Err(err) = lf2_desktop::run_with_host(cfg, host) {
+                eprintln!("[lf2-desktop] fatal: {err}");
+                return std::process::ExitCode::FAILURE;
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Ok(_) => {
+            eprintln!(
+                "[lf2-desktop] no LF2 data/manifest found under '{}'; starting fallback demo host",
+                cfg.assets_dir.display()
+            );
+            let host = DemoHost::new(cfg.edition);
+            if let Err(err) = lf2_desktop::run_with_host(cfg, host) {
+                eprintln!("[lf2-desktop] fatal: {err}");
+                return std::process::ExitCode::FAILURE;
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("[lf2-desktop] asset load error: {err}");
+            std::process::ExitCode::FAILURE
+        }
     }
-    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -40,6 +40,8 @@ jobs:
           python -m pip install -r requirements.txt
           python -m compileall -q tools tests
           python -m unittest discover -s tests -v
+          node --test tests/*.test.cjs
+          for script in tools/qa_*.cjs; do node --check "$script"; done
 
   wasm:
     name: Wasm 构建
@@ -72,6 +74,13 @@ jobs:
             -I"$src" -I"$src/core" tests/renderer.cpp \
             build_wasm_obj/src_graphics_{renderer,embedded_ui_web}.o -o build_wasm_obj/test_renderer.js
           node build_wasm_obj/test_renderer.js
+          em++ -std=c++20 -O2 -UNDEBUG -sUSE_SDL=2 -sUSE_ZLIB=1 -sENVIRONMENT=node \
+            -I"$src" -I"$src/core" tests/qa_stage_capacity.cpp \
+            build_wasm_obj/src_{app_stage,core_random,gameplay_entity,audio_bgm}.o \
+            -o build_wasm_obj/test_capacity.js
+          node build_wasm_obj/test_capacity.js
+          python tools/build_qa.py --skills
+          python tools/build_qa.py
       - name: 验证网页、脚本和 Wasm 模块
         run: |
           cmp web/index.html dist/index.html

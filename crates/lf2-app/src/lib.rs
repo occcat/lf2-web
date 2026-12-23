@@ -4,12 +4,19 @@
 //! secret cheat FSMs, F11/F12 volume OSD, and 49-key deterministic state JSON serializer.
 
 pub mod input;
+pub mod menu_render;
 pub mod scenes;
 pub mod state_json;
 
 pub use input::{
     CheatUnlockEvent, InputState, KeyDownOutcome, MenuTriggers, SlotKeyClick, KEY_DOWN, KEY_UP,
     VOLUME_DISPLAY_TICKS, VOLUME_MAX, VOLUME_MIN, VOLUME_STEP,
+};
+pub use menu_render::{
+    render_battle_setup, render_char_select, render_loading, render_menu_cursor,
+    render_mode_select, render_net_lobby, render_non_battle_scene, render_options,
+    render_replay_browser, render_title, render_tournament, render_volume_and_notify_osd,
+    LoadingRenderState, MenuRenderContext, RecordingNotifyKind, RecordingNotifyState,
 };
 pub use scenes::battle_setup::{
     calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,

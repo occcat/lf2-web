@@ -243,3 +243,19 @@ for key in ("mid_key", "final_key"):
         f"if (object_combo_interrupted(obj, {key}, advanced) != 0)",
         f"if (interrupted({key}))",
     )
+
+patch_once(
+    app_file, "ntsd_genjutsu_backdrop",
+    "        return m_world.objects[a]->z < m_world.objects[b]->z;",
+    """        // ntsd_genjutsu_backdrop: the blackout spawns one Z unit in front
+        // of the eye. Draw it behind the actors regardless of slot reuse or Z clamping.
+        const auto* left = m_world.objects[a];
+        const auto* right = m_world.objects[b];
+        if (get_edition_index() == 4) {
+            auto backdrop = [](const object_t* o) {
+                return o->file->id == 214 && o->frame_id1 == 56;
+            };
+            if (backdrop(left) != backdrop(right)) return backdrop(left);
+        }
+        return left->z < right->z;""",
+)

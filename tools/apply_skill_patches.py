@@ -135,3 +135,23 @@ patch_once(
     obj->z = static_cast<int32_t>(obj->z_position);
     if (obj->frame_id1 < MAX_FRAMES &&""",
 )
+
+patch_once(
+    "src/app/app.cpp", "ntsd_shadow_clone_master",
+    "                    no->blink_time = obj->blink_time;",
+    """                    // ntsd_shadow_clone_master: wind relays only survive a few ticks.
+                    // Owner is a player seat, not necessarily the packed world index.
+                    if (get_edition_index() == 4 && of->id == 33 &&
+                        obj->file->type == TYPE_ATTACK && obj->file->id == 204) {
+                        for (uint32_t k = 0; k < MAX_OBJECTS; ++k) {
+                            auto* caster = m_world.objects[k];
+                            if (m_world.is_object_exists[k] && caster && caster->file &&
+                                caster->file->type == TYPE_CHARACTER && caster->clone < 0 &&
+                                caster->owner == obj->owner && caster->team == obj->team) {
+                                no->clone = static_cast<int32_t>(k);
+                                break;
+                            }
+                        }
+                    }
+                    no->blink_time = obj->blink_time;""",
+)

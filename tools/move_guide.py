@@ -29,6 +29,9 @@ COMMANDS = {
     "Fa": "防+前+攻", "Fj": "防+前+跳", "Ua": "防+上+攻", "Uj": "防+上+跳",
     "Da": "防+下+攻", "Dj": "防+下+跳", "ja": "防+跳+攻", "a": "攻", "j": "跳", "d": "防",
 }
+CATCH_COMMANDS = {
+    "aaction": ("a", "攻"), "jaction": ("j", "跳"), "taction": ("throw", "方向+攻"),
+}
 CONDITIONS = {
     "stand": "", "walking": "", "running": "跑动中", "dash": "冲跳中",
     "jump_attack": "跳跃攻击中", "jump": "空中", "rowing": "翻滚中", "crouch": "蹲下时",
@@ -44,7 +47,9 @@ CONDITIONS = {
     "throw_lying_man": "投掷对手时", "mpdrain": "吸收查克拉时",
 }
 FRAME = re.compile(r"<frame>\s*(\d+)[ \t]*([^<\r\n]*?)(?=pic:|[\r\n<])(.*?)(?=<frame_end>|<frame>|\Z)", re.S)
-FIELD = re.compile(r"\b(next|mp|hit_\w+)\s*:\s*(-?\d+)")
+FIELD = re.compile(r"\b([a-zA-Z_]\w*)\s*:\s*(-?\d+)")
+ACTION_PAIR = re.compile(r"\b(catchingact|caughtact)\s*:\s*(-?\d+)[ \t]+(-?\d+)")
+SUBBLOCK = re.compile(r"\b(bdy|itr|opoint|bpoint|wpoint|cpoint)\s*:")
 
 
 def parse_frames(text):
@@ -53,18 +58,44 @@ def parse_frames(text):
         fid = int(number)
         if fid >= 400:
             continue
-        # Nested hit boxes have their own fields. Only the header controls player input.
-        header = re.split(r"\b(?:bdy|itr|opoint|bpoint|wpoint|cpoint)\s*:", body, 1)[0]
-        frames[fid] = {tag: int(n) for tag, n in FIELD.findall(header)}
-        frames[fid]["label"] = label.strip()
+        sections = SUBBLOCK.split(body)
+        # Only the header controls player input.
+        frame = {tag: int(value) for tag, value in FIELD.findall(sections[0])}
+        frame.setdefault("wait", 1)
+        frame.setdefault("state", 0)
+        frame["label"] = label.strip()
+        for tag, section in zip(sections[1::2], sections[2::2]):
+            raw = section.partition(tag + "_end:")[0]
+            block = {attr: int(value) for attr, value in FIELD.findall(raw)}
+            if tag == "itr":
+                for field, _, second in ACTION_PAIR.findall(raw):
+                    block[field + "_alternate"] = int(second)
+            entries = frame.setdefault(tag, [])
+            if tag in ("itr", "bdy"):
+                if len(entries) < 5:
+                    entries.append(block)
+            elif entries:
+                entries[0].update(block)
+            else:
+                entries.append(block)
+        frames[fid] = frame
     return frames
 
 
+def read_asset(files, root, path, family):
+    entry = files.get(path.lower().replace("\\", "/"))
+    if not entry:
+        return ""
+    source = (root / entry["url"]).resolve()
+    if not source.is_relative_to(root.resolve()):
+        raise ValueError(f"资源路径超出目录 {path}")
+    return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+
+
 def cost(mp):
-    if mp < 0:
-        return "持续耗气"
-    hp, energy = divmod(mp, 1000)
-    return " · ".join(s for s in (f"体力 {hp * 10}" if hp else "", f"气 {energy}" if energy else "") if s)
+    hp, energy = divmod(abs(mp), 1000)
+    resources = " · ".join(s for s in (f"体力 {hp * 10}" if hp else "", f"气 {energy}" if energy else "") if s)
+    return ("回复 " if mp < 0 else "") + resources
 
 
 def condition(label, fid):
@@ -72,6 +103,15 @@ def condition(label, fid):
         if label.lower().startswith(prefix):
             return name
     return f"动作第 {fid} 帧"
+
+
+def catch_commands(frame):
+    catch = frame.get("cpoint", [{}])[0]
+    if catch.get("kind") == 1:
+        for field, (command, key) in CATCH_COMMANDS.items():
+            if target := catch.get(field, 0):
+                override = frame.get("hit_j" if command == "j" else "hit_a", 0)
+                yield command, key, target, override
 
 
 def transitions(frames):
@@ -82,8 +122,16 @@ def transitions(frames):
         choices = defaultdict(list)
         for tag, key in COMMANDS.items():
             target = abs(frame.get("hit_" + tag, 0))
-            if target and target in frames:
+            if target == 999 and src > 11 and 0 in frames:
+                choices[0, len(tag) == 1].append(key)
+                targets.add(0)
+            elif target and target in frames:
                 choices[target, len(tag) == 1].append(key)
+                targets.add(target)
+        for _, key, raw, override in catch_commands(frame):
+            target = abs(raw)
+            if not override and target in frames and key not in choices[target, True]:
+                choices[target, True].append(key)
                 targets.add(target)
         for (target, _), keys in choices.items():
             edges[src].append((" / ".join(keys), target))
@@ -118,7 +166,11 @@ def transitions(frames):
                     follow(src, context, path)
 
     # Prefer a complete standing combo over a shorter route from an obscure state.
-    contexts = {src: condition(frames[src]["label"], src) for src in edges}
+    contexts = {
+        src: CONDITIONS["catching"] if frames[src].get("cpoint", [{}])[0].get("kind") == 1
+        else condition(frames[src]["label"], src)
+        for src in edges
+    }
     for src, context in contexts.items():
         if not context:
             follow(src, "", ())
@@ -147,13 +199,14 @@ def moves_for(family, cid, frames):
             entry = groups[key]
             if context and not context.startswith("动作第"):
                 if entry["condition"]:
-                    entry["condition"] += "、" + context
-                else:
+                    if context not in entry["condition"].split("、"):
+                        entry["condition"] += "、" + context
+                elif context not in entry.get("also", ()):
                     entry.setdefault("also", []).append(context)
             continue
         groups[key] = {
             "input": " → ".join(path), "condition": context,
-            "skill": skill_name(family, cid, target, raw), "raw": raw, "frame": target,
+            "skill": "收招" if target == 0 else skill_name(family, cid, target, raw), "raw": raw, "frame": target,
             "mp": mp, "cost": cost(mp),
         }
     moves = list(groups.values())
@@ -166,13 +219,7 @@ def moves_for(family, cid, frames):
 
 def build_characters(files, family, root: Path):
     def read(path):
-        entry = files.get(path.lower().replace("\\", "/"))
-        if not entry:
-            return ""
-        source = (root / entry["url"]).resolve()
-        if not source.is_relative_to(root.resolve()):
-            raise ValueError("角色文件超出资源目录")
-        return decrypt_dat_bytes(source.read_bytes(), "cp950" if family == "kate" else "latin1")
+        return read_asset(files, root, path, family)
 
     objects = read("data/data.txt").partition("<object_end>")[0]
     priority = PRIORITY_BY_FAMILY[family]

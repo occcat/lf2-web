@@ -18,6 +18,7 @@ use crate::state_json::{
     build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
     StateJsonSnapshot,
 };
+use crate::stream_mount::PackStagingSession;
 use crate::MenuRouter;
 use lf2_audio::{AudioMixer, BgmCommand};
 use lf2_core::{
@@ -25,6 +26,7 @@ use lf2_core::{
     FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
     TICK_STEP_BATTLE_MS,
 };
+use std::sync::Arc;
 
 const TICK_STEP_FAST_MS: f64 = 3.0;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
@@ -34,6 +36,7 @@ use lf2_gameplay::{
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
+use lf2_stream::{MountedPack, PendingMountQueue, StreamError};
 
 /// Host-side callback event emitted by [`Lf2App`] for the Web JS bridge or 64-bit Desktop host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +70,9 @@ pub struct Lf2App {
     pub lua: LuaSandbox,
     pub lua_hot_reload: HotReloadManager,
     pub last_lua_error: Option<String>,
+    pub mount_queue: Arc<PendingMountQueue>,
+    pub pack_staging: Option<PackStagingSession>,
+    pub last_pack_error: Option<String>,
     pub renderer: Lf2Renderer,
     pub sw: Software794x550Renderer,
     pub audio: AudioMixer,
@@ -117,6 +123,9 @@ impl Lf2App {
             lua: LuaSandbox::new(SandboxConfig::default()),
             lua_hot_reload: HotReloadManager::new(),
             last_lua_error: None,
+            mount_queue: Arc::new(PendingMountQueue::new()),
+            pack_staging: None,
+            last_pack_error: None,
             renderer,
             sw: Software794x550Renderer::new(),
             audio,
@@ -457,6 +466,133 @@ impl Lf2App {
             return Ok(usize::from(self.reload_edition_assets()));
         }
         Ok(0)
+    }
+
+    // =========================================================================
+    // Stage-2 Content-Addressed Streaming Pack Mounting (`lf2-stream`)
+    // =========================================================================
+
+    /// Returns the shared tick-boundary [`PendingMountQueue`] handle for background loaders.
+    #[inline]
+    pub fn mount_queue(&self) -> Arc<PendingMountQueue> {
+        Arc::clone(&self.mount_queue)
+    }
+
+    /// Begins a progressive pack mount session (`lf2_web_pack_begin`), validating
+    /// `pack.json` schema, canonical `manifest_root_sha256`, and all VFS paths.
+    pub fn pack_begin(&mut self, manifest_json: &[u8]) -> Result<usize, StreamError> {
+        if self.online.active {
+            return Err(StreamError::Io(
+                "pack mounting disabled while online room match is active".into(),
+            ));
+        }
+        match PackStagingSession::begin(manifest_json) {
+            Ok(session) => {
+                let count = session.expected_entries();
+                self.pack_staging = Some(session);
+                self.last_pack_error = None;
+                Ok(count)
+            }
+            Err(err) => {
+                self.pack_staging = None;
+                self.last_pack_error = Some(err.to_string());
+                Err(err)
+            }
+        }
+    }
+
+    /// Pushes one content-addressed wire blob into the active staging session
+    /// (`lf2_web_pack_push_blob`), running all 4 security guards before acceptance.
+    pub fn pack_push_blob(&mut self, sha256_hex: &str, wire_bytes: &[u8]) -> Result<usize, StreamError> {
+        let Some(session) = self.pack_staging.as_mut() else {
+            let err = StreamError::Codec("no active pack staging session; call pack_begin first".into());
+            self.last_pack_error = Some(err.to_string());
+            return Err(err);
+        };
+        match session.push_blob(sha256_hex, wire_bytes) {
+            Ok(n) => Ok(n),
+            Err(err) => {
+                self.last_pack_error = Some(err.to_string());
+                Err(err)
+            }
+        }
+    }
+
+    /// Finalizes the active staging session (`lf2_web_pack_commit`), verifying all blobs
+    /// are present, swapping into the `ArcSwap` mount DB, and hot-registering all VFS/sprite/
+    /// sound/Lua assets atomically into the live engine.
+    pub fn pack_commit(&mut self) -> Result<String, StreamError> {
+        let Some(session) = self.pack_staging.take() else {
+            let err = StreamError::Codec("no active pack staging session to commit".into());
+            self.last_pack_error = Some(err.to_string());
+            return Err(err);
+        };
+        let pack = match session.commit() {
+            Ok(p) => p,
+            Err(err) => {
+                self.last_pack_error = Some(err.to_string());
+                return Err(err);
+            }
+        };
+        let pack_id = pack.pack_id.clone();
+        self.mount_queue.enqueue(pack);
+        let _ = self.apply_pending_mounted_packs();
+        self.last_pack_error = None;
+        Ok(pack_id)
+    }
+
+    /// Drains any background-verified packs from [`Self::mount_queue`] at a tick boundary,
+    /// swaps `ArcSwap<MountedAssetDb>`, writes decoded assets to `MemoryVfs`, invalidates
+    /// updated BMP textures, registers WAV SFX, and hot-mounts Lua characters/items/stages
+    /// into `AssetDb` & the selectable roster with zero dropped frames.
+    pub fn apply_pending_mounted_packs(&mut self) -> Vec<String> {
+        let mounted_ids = self.mount_queue.drain_and_swap();
+        if mounted_ids.is_empty() {
+            return mounted_ids;
+        }
+        let packs: Vec<Arc<MountedPack>> = {
+            let snap = self.mount_queue.snapshot();
+            mounted_ids
+                .iter()
+                .filter_map(|id| snap.get_pack(id).cloned())
+                .collect()
+        };
+
+        let mut any_lua = false;
+        for pack in &packs {
+            let mut paths: Vec<&String> = pack.assets.keys().collect();
+            paths.sort();
+            for path in paths {
+                let asset = &pack.assets[path];
+                self.vfs.write_file(path, asset.bytes.clone());
+                if path.ends_with(".bmp") {
+                    let _ = self.renderer.release_texture(&self.vfs, path);
+                } else if path.ends_with(".wav") {
+                    let sid = self.ensure_db().intern_sound_path(path);
+                    if sid >= 0 {
+                        self.audio.register_sound_path(sid as u32, path);
+                        let _ = self.audio.load_sound_from_vfs(&self.vfs, sid as u32, path);
+                    }
+                }
+            }
+
+            let mut lua_paths: Vec<&String> = pack.lua_scripts.keys().collect();
+            lua_paths.sort();
+            for lp in lua_paths {
+                let src = &pack.lua_scripts[lp];
+                match self.lua.load_script(lp, src) {
+                    Ok(_) => any_lua = true,
+                    Err(err) => {
+                        self.last_lua_error = Some(format!("{lp}: {err}"));
+                    }
+                }
+            }
+        }
+
+        if any_lua {
+            self.sync_lua_registry_to_db();
+        }
+        mounted_ids
     }
 
     /// Standard `main()` entry point invoked by `web/lf2_loader.js` and `lf2-desktop`.
@@ -1494,6 +1630,9 @@ impl Lf2App {
     ) -> Option<ReplayFrame10> {
         if self.online.active {
             return None;
+        }
+        if self.mount_queue.pending_len() > 0 {
+            let _ = self.apply_pending_mounted_packs();
         }
         if self.lua_hot_reload.pending_len() > 0 {
             let _ = self.apply_pending_lua_hot_reloads();

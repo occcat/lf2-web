@@ -467,6 +467,70 @@ pub unsafe extern "C" fn lf2_web_hot_reload_vfs(path_ptr: *const u8, path_len: u
 }
 
 // =============================================================================
+// Stage-2 Content-Addressed Streaming Pack Exports (`Module.mountRemotePack`)
+// =============================================================================
+
+/// Begins a verified streaming pack session by validating `pack.json` schema,
+/// canonical `manifest_root_sha256`, and all VFS paths.
+///
+/// Returns expected manifest entry count (`>= 0`), or negative on error.
+///
+/// # Safety
+/// `manifest_ptr` must point to `manifest_len` valid readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_pack_begin(
+    manifest_ptr: *const u8,
+    manifest_len: usize,
+) -> i32 {
+    let Some(manifest) = (unsafe { bytes_from_raw(manifest_ptr, manifest_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.pack_begin(manifest) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    })
+}
+
+/// Pushes one content-addressed wire blob for 4-layer security verification
+/// (path sanitization, pre-decompression SHA-256, anti-zip-bomb `Read::take`,
+/// Delta-PCM WAV reconstruction, and untrusted `lf2-lua` sandbox dry-run).
+///
+/// Returns satisfied entry count (`>= 0`), or negative on security rejection.
+///
+/// # Safety
+/// `sha_ptr` (`sha_len`) must be valid UTF-8 and `data_ptr` (`data_len`) readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_pack_push_blob(
+    sha_ptr: *const u8,
+    sha_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+) -> i32 {
+    let Some(sha) = (unsafe { str_from_raw(sha_ptr, sha_len) }) else {
+        return -22;
+    };
+    let Some(data) = (unsafe { bytes_from_raw(data_ptr, data_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.pack_push_blob(sha, data) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    })
+}
+
+/// Commits the verified pack staging session and atomically mounts all assets
+/// (VFS, BMP textures, WAV sounds, Lua scripts, and roster entries) into `Lf2App`.
+///
+/// Returns `1` on success or negative on missing blobs / error.
+#[no_mangle]
+pub extern "C" fn lf2_web_pack_commit() -> i32 {
+    with_host(|host| match host.app.pack_commit() {
+        Ok(_) => 1,
+        Err(_) => -1,
+    })
+}
+
+// =============================================================================
 // QA C-ABI Exports (--features qa)
 // =============================================================================
 

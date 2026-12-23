@@ -21,12 +21,16 @@ fn main() -> std::process::ExitCode {
     };
 
     match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition) {
-        Ok(host) if host.manifest_loaded() => {
+        Ok(host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
+            for pack_src in &cfg.mount_packs {
+                host.mount_pack_async(pack_src);
+            }
             eprintln!(
-                "[lf2-desktop] loaded {} engine ({} mounted assets, {} .dat files)",
+                "[lf2-desktop] loaded {} engine ({} mounted assets, {} .dat files, {} queued packs)",
                 cfg.edition.as_str(),
                 host.mounted_files(),
                 host.app().db.as_ref().map(|d| d.files.len()).unwrap_or(0),
+                cfg.mount_packs.len(),
             );
             if let Err(err) = lf2_desktop::run_with_host(cfg, host) {
                 eprintln!("[lf2-desktop] fatal: {err}");

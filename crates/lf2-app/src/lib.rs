@@ -10,6 +10,7 @@ pub mod menu_render;
 pub mod online;
 pub mod scenes;
 pub mod state_json;
+pub mod stream_mount;
 
 pub use battle_render::{
     compute_world_visible_opponents, object_to_render_view, render_battle_world,
@@ -55,6 +56,7 @@ pub use state_json::{
     build_human_players_json, json_escape, serialize_state_json, FighterJson, HumanPlayerJson,
     OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
+pub use stream_mount::PackStagingSession;
 
 use lf2_core::{ControlConfig, Edition, GameMode, Lf2Prng, MemoryVfs, VisualRng};
 use lf2_data::{BackgroundDef, RosterEntry};

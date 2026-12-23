@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use lf2_app::{HostCallbackEvent, Lf2App};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
+#[cfg(not(target_arch = "wasm32"))]
+use lf2_stream::{CasDiskCache, NativePackLoader};
 
 use crate::host::{BgmCommand, DesktopEngineHost};
 
@@ -62,6 +64,39 @@ impl AppDesktopHost {
 
     pub fn manifest_loaded(&self) -> bool {
         self.app.manifest_loaded
+    }
+
+    /// Spawns a non-blocking background thread to stream, verify (all 4 security guards),
+    /// decode, and enqueue a content-addressed pack into `Lf2App::mount_queue()` for
+    /// zero-frame-drop tick-boundary mounting.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn mount_pack_async(&self, url_or_path: &str) {
+        let cas_root = std::env::temp_dir().join("lf2-cas-v1");
+        let cache = CasDiskCache::new(&cas_root).ok();
+        let loader = NativePackLoader::new(cache);
+        let queue = self.app.mount_queue();
+        let src = url_or_path.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("lf2-pack-mount".into())
+            .spawn(move || {
+                match loader.spawn_fetch_pack(src.clone(), queue).join() {
+                    Ok(Ok(stats)) => {
+                        eprintln!(
+                            "[lf2-desktop] queued pack '{}' (cache={}, http={}, decoded={} B)",
+                            src,
+                            stats.blobs_from_cache,
+                            stats.blobs_from_http,
+                            stats.decoded_bytes_total
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        eprintln!("[lf2-desktop] pack '{}' rejected: {err}", src);
+                    }
+                    Err(_) => {
+                        eprintln!("[lf2-desktop] pack '{}' loader thread panicked", src);
+                    }
+                }
+            });
     }
 
     fn drain_app_events(&mut self) {

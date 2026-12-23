@@ -305,6 +305,147 @@
     });
   };
 
+  // --- Stage-2 Content-Addressed Remote Pack Streaming (`IndexedDB lf2-cas-v1` + 4-Layer Rust Guard) ---
+  function openCasDb() {
+    if (!global.indexedDB || typeof global.indexedDB.open !== 'function') {
+      return Promise.resolve(null);
+    }
+    return new Promise(function (resolve) {
+      try {
+        var req = global.indexedDB.open('lf2-cas-v1', 1);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains('blobs')) {
+            db.createObjectStore('blobs');
+          }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { resolve(null); };
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function casGet(db, sha) {
+    if (!db) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction('blobs', 'readonly');
+        var req = tx.objectStore('blobs').get(sha);
+        req.onsuccess = function () {
+          var v = req.result;
+          if (v instanceof Uint8Array) resolve(v);
+          else if (v instanceof ArrayBuffer) resolve(new Uint8Array(v));
+          else resolve(null);
+        };
+        req.onerror = function () { resolve(null); };
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function casPut(db, sha, bytes) {
+    if (!db) return Promise.resolve();
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction('blobs', 'readwrite');
+        tx.objectStore('blobs').put(bytes, sha);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { resolve(); };
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  Module.mountRemotePack = function mountRemotePack(manifestUrl) {
+    if (!wasmExports ||
+        typeof wasmExports.lf2_web_pack_begin !== 'function' ||
+        typeof wasmExports.lf2_web_pack_push_blob !== 'function' ||
+        typeof wasmExports.lf2_web_pack_commit !== 'function') {
+      return Promise.reject(new Error('LF2 streaming pack exports are unavailable'));
+    }
+    var rawUrl = String(manifestUrl || '');
+    var fullManifestUrl = /\.json(?:$|\?)/i.test(rawUrl)
+      ? rawUrl
+      : rawUrl.replace(/\/+$/, '') + '/pack.json';
+    var baseUrl = fullManifestUrl.replace(/\/[^/?#]+(?:\?.*)?$/, '');
+
+    return global.fetch(fullManifestUrl).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' fetching ' + fullManifestUrl);
+      return resp.arrayBuffer();
+    }).then(function (buf) {
+      var manifestBytes = new Uint8Array(buf);
+      var manifest = JSON.parse(dec.decode(manifestBytes));
+      var beginRc = withTempBytes(manifestBytes, function (mp, ml) {
+        return wasmExports.lf2_web_pack_begin(mp, ml);
+      });
+      if (beginRc < 0) {
+        throw new Error('Pack manifest rejected by Rust security guard (code ' + beginRc + ')');
+      }
+
+      var entries = Array.isArray(manifest.entries) ? manifest.entries : [];
+      var uniqueShas = [];
+      var seen = new Set();
+      for (var i = 0; i < entries.length; i++) {
+        var sha = String(entries[i].sha256 || '').toLowerCase();
+        if (sha && !seen.has(sha)) {
+          seen.add(sha);
+          uniqueShas.push(sha);
+        }
+      }
+
+      var stats = {
+        packId: String(manifest.pack_id || ''),
+        entries: entries.length,
+        cacheHits: 0,
+        networkFetches: 0
+      };
+
+      return openCasDb().then(function (db) {
+        var chain = Promise.resolve();
+        uniqueShas.forEach(function (sha) {
+          chain = chain.then(function () {
+            return casGet(db, sha).then(function (cached) {
+              if (cached) {
+                stats.cacheHits++;
+                return cached;
+              }
+              var blobUrl = baseUrl + '/blobs/' + sha;
+              return global.fetch(blobUrl).then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status + ' fetching blob ' + sha);
+                return r.arrayBuffer();
+              }).then(function (ab) {
+                stats.networkFetches++;
+                var bytes = new Uint8Array(ab);
+                return casPut(db, sha, bytes).then(function () { return bytes; });
+              });
+            }).then(function (blobBytes) {
+              var shaBytes = enc.encode(sha);
+              var rc = withTempBytes(shaBytes, function (sp, sl) {
+                return withTempBytes(blobBytes, function (dp, dl) {
+                  return wasmExports.lf2_web_pack_push_blob(sp, sl, dp, dl);
+                });
+              });
+              if (rc < 0) {
+                throw new Error('Blob ' + sha + ' rejected by 4-layer Rust security sandbox');
+              }
+            });
+          });
+        });
+        return chain.then(function () {
+          var commitRc = wasmExports.lf2_web_pack_commit();
+          if (commitRc < 0) {
+            throw new Error('Pack commit failed (code ' + commitRc + ')');
+          }
+          return stats;
+        });
+      });
+    });
+  };
+
   // --- Low-Latency WebAudio Bridge (AudioWorkletNode 128f + ScriptProcessorNode 256f fallback) ---
   var audioCtx = null;
   var audioInitStarted = false;

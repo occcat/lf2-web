@@ -24,6 +24,8 @@ pub struct CliConfig {
     pub fullscreen: bool,
     /// Disable OS audio stream initialization (force silent mixer).
     pub no_audio: bool,
+    /// Dynamic content-addressed character/mod packs (`http(s)://...` or local dir) to stream & mount.
+    pub mount_packs: Vec<String>,
 }
 
 impl Default for CliConfig {
@@ -43,6 +45,7 @@ impl Default for CliConfig {
             linear_filter: false,
             fullscreen: false,
             no_audio: false,
+            mount_packs: Vec::new(),
         }
     }
 }
@@ -102,6 +105,12 @@ impl CliConfig {
                 "--linear" => cfg.linear_filter = true,
                 "--fullscreen" => cfg.fullscreen = true,
                 "--no-audio" => cfg.no_audio = true,
+                "--mount-pack" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --mount-pack".to_string())?;
+                    cfg.mount_packs.push(val);
+                }
                 "-h" | "--help" => return Err(Self::usage().to_string()),
                 other => return Err(format!("unknown argument: {other}\n\n{}", Self::usage())),
             }
@@ -124,7 +133,8 @@ impl CliConfig {
            --scale <1..4>         Initial window integer scale (default: 1)\n\
            --linear               Enable linear filtering on framebuffer upscaling\n\
            --fullscreen           Start in borderless fullscreen\n\
-           --no-audio             Disable OS audio device output"
+           --no-audio             Disable OS audio device output\n\
+           --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack"
     }
 }
 

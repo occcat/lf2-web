@@ -1,5 +1,563 @@
-#![forbid(unsafe_code)]
+//! LF2 Pure-Rust WebAssembly Host Bridge & Headless QA Harness.
+//!
+//! All simulation, rendering, VFS, and QA logic in `battle_render` and `qa_harness` is
+//! 100% safe Rust; `unsafe` is strictly isolated to the thin `extern "C"` C-ABI pointer
+//! boundary matching `web/lf2_loader.js` and `tools/build_engine.py` (`#42`).
 
-//! LF2 WebAssembly host bridge crate (stub for M1; implemented in M6).
+#[forbid(unsafe_code)]
+pub mod battle_render;
+#[forbid(unsafe_code)]
+pub mod qa_harness;
 
+pub use battle_render::{
+    compute_world_visible_opponents, object_to_render_view, render_battle_world,
+    BattleRenderConfig,
+};
 pub use lf2_core::Edition;
+pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
+
+use std::alloc::{alloc, dealloc, Layout};
+use std::ffi::c_char;
+#[cfg(feature = "qa")]
+use std::ffi::CStr;
+use std::ptr;
+use std::sync::{Mutex, OnceLock};
+
+static QA_HOST: OnceLock<Mutex<QaHost>> = OnceLock::new();
+
+fn with_host<R>(f: impl FnOnce(&mut QaHost) -> R) -> R {
+    let lock = QA_HOST.get_or_init(|| Mutex::new(QaHost::new()));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+unsafe fn bytes_from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+unsafe fn str_from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
+    let bytes = unsafe { bytes_from_raw(ptr, len)? };
+    std::str::from_utf8(bytes).ok()
+}
+
+#[cfg(feature = "qa")]
+unsafe fn str_from_cstr<'a>(ptr: *const c_char) -> &'a str {
+    if ptr.is_null() {
+        return "";
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
+}
+
+// =============================================================================
+// 7 VFS ABI Exports (Contract #42: web/lf2_loader.js & tools/build_engine.py)
+// =============================================================================
+
+#[no_mangle]
+pub extern "C" fn lf2_vfs_alloc(size: usize) -> *mut u8 {
+    if size == 0 {
+        return ptr::null_mut();
+    }
+    let Ok(layout) = Layout::from_size_align(size, 1) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: `size > 0` and alignment is 1.
+    unsafe { alloc(layout) }
+}
+
+/// # Safety
+/// `ptr` must have been allocated by `lf2_vfs_alloc(size)` with the exact same `size`.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_vfs_free(ptr: *mut u8, size: usize) {
+    if ptr.is_null() || size == 0 {
+        return;
+    }
+    if let Ok(layout) = Layout::from_size_align(size, 1) {
+        unsafe { dealloc(ptr, layout) };
+    }
+}
+
+/// # Safety
+/// `path_ptr` must point to `path_len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_vfs_mkdir(path_ptr: *const u8, path_len: usize) -> i32 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return -22; // EINVAL
+    };
+    with_host(|host| {
+        if host.vfs.dir_exists(path) {
+            return -17; // EEXIST
+        }
+        host.vfs.mkdir(path);
+        0
+    })
+}
+
+/// # Safety
+/// `path_ptr` (`path_len`) and `data_ptr` (`data_len`) must point to valid memory slices.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_vfs_write(
+    path_ptr: *const u8,
+    path_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+) -> i32 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return -22;
+    };
+    let Some(data) = (unsafe { bytes_from_raw(data_ptr, data_len) }) else {
+        return -22;
+    };
+    with_host(|host| {
+        host.vfs.write_file(path, data.to_vec());
+        0
+    })
+}
+
+/// # Safety
+/// `path_ptr` must point to `path_len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_vfs_read_len(path_ptr: *const u8, path_len: usize) -> i32 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return -2;
+    };
+    with_host(|host| {
+        host.vfs
+            .read_file(path)
+            .map(|b| b.len() as i32)
+            .unwrap_or(-2)
+    })
+}
+
+/// # Safety
+/// `path_ptr` must point to `path_len` valid UTF-8 bytes.
+/// Returned pointer remains valid until the next `lf2_vfs_read_ptr` call.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_vfs_read_ptr(path_ptr: *const u8, path_len: usize) -> *const u8 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return ptr::null();
+    };
+    with_host(|host| {
+        let Some(bytes) = host.vfs.read_file(path) else {
+            return ptr::null();
+        };
+        let copy = bytes.to_vec();
+        host.vfs_read_scratch = copy;
+        host.vfs_read_scratch.as_ptr()
+    })
+}
+
+/// # Safety
+/// `path_ptr` must point to `path_len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_vfs_unlink(path_ptr: *const u8, path_len: usize) -> i32 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return -2;
+    };
+    with_host(|host| if host.vfs.unlink(path) { 0 } else { -2 })
+}
+
+// =============================================================================
+// Framebuffer & QA-used Web Bridge Exports
+// =============================================================================
+
+#[no_mangle]
+pub extern "C" fn lf2_frame_rgba_ptr() -> *const u8 {
+    with_host(|host| host.sw.as_rgba_bytes().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_unlock_lf2net() {
+    with_host(|host| host.unlock_lf2net());
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_toggle_hitbox_debug() {
+    with_host(|host| {
+        host.toggle_hitbox_debug();
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_sprite_smoothing(enabled: i32) {
+    with_host(|host| host.set_sprite_smoothing(enabled != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_edition_index(idx: i32) {
+    with_host(|host| host.set_edition_index(idx));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_reload_edition() -> i32 {
+    with_host(|host| {
+        let idx = host.edition.as_index();
+        i32::from(host.qa_init(idx) > 0)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_p1_preset(preset_id: i32) {
+    with_host(|host| host.apply_p1_preset(preset_id));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_refill_mp() {
+    with_host(|host| host.refill_mp());
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_send_vk(vk: i32, is_down: i32) {
+    if !(0..=255).contains(&vk) {
+        return;
+    }
+    with_host(|host| {
+        if is_down != 0 {
+            host.send_vk_down(vk as u8);
+        } else {
+            host.send_vk_up(vk as u8);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_quick_vs(p1_char_id: i32, p2_char_id: i32, bg_id: i32) {
+    with_host(|host| host.quick_vs(p1_char_id, p2_char_id, bg_id));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_quick_stage(p1_char_id: i32, stage_choice: i32) {
+    with_host(|host| host.quick_stage(p1_char_id, stage_choice));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_get_state_json() -> *const c_char {
+    with_host(|host| {
+        let json = host.build_state_json();
+        host.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+// =============================================================================
+// QA C-ABI Exports (--features qa)
+// =============================================================================
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_init(edition: i32) -> i32 {
+    with_host(|host| host.qa_init(edition))
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_ticks(count: i32) {
+    with_host(|host| host.qa_ticks(count));
+}
+
+/// # Safety
+/// `sequence` must be a valid NUL-terminated UTF-8 C string (or null).
+#[cfg(feature = "qa")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn qa_skill(
+    id: i32,
+    kind: i32,
+    from: i32,
+    trigger: i32,
+    partner: i32,
+    source: i32,
+    facing: i32,
+    y: i32,
+    grip: i32,
+    target_y: i32,
+    target_z: i32,
+    can_hit: i32,
+    moving: i32,
+    friendly: i32,
+    sequence: *const c_char,
+    held: i32,
+    distance: i32,
+    seed: i32,
+    limit: i32,
+    edge_x: i32,
+    target_id: i32,
+    target_frame: i32,
+) -> *const c_char {
+    let seq = unsafe { str_from_cstr(sequence) };
+    with_host(|host| {
+        let args = QaSkillArgs {
+            id,
+            kind,
+            from,
+            trigger,
+            partner,
+            source,
+            facing,
+            y,
+            grip,
+            target_y,
+            target_z,
+            can_hit,
+            moving,
+            friendly,
+            sequence: seq,
+            held,
+            distance,
+            seed,
+            limit,
+            edge_x,
+            target_id,
+            target_frame,
+        };
+        let json = host.qa_skill(&args);
+        host.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn lf2_qa_stage_phase_count(stage: i32) -> i32 {
+    with_host(|host| host.qa_stage_phase_count(stage))
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn lf2_qa_stage_start(
+    character: i32,
+    stage: i32,
+    difficulty: i32,
+    seed: u32,
+    assisted: i32,
+    cpu: i32,
+    wave_goal: u32,
+) -> i32 {
+    with_host(|host| {
+        host.qa_stage_start(character, stage, difficulty, seed, assisted, cpu, wave_goal)
+    })
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn lf2_qa_stage_advance(budget: i32, stop_after: i32) -> *const c_char {
+    with_host(|host| {
+        let json = host.qa_stage_advance(budget, stop_after);
+        host.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+/// # Safety
+/// `frames` must be a valid NUL-terminated UTF-8 C string (or null).
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub unsafe extern "C" fn qa_visual_select(frames: *const c_char) {
+    let csv = unsafe { str_from_cstr(frames) };
+    with_host(|host| host.qa_visual_select(csv));
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_visual_result() -> *const c_char {
+    with_host(|host| {
+        let json = host.qa_visual_result();
+        host.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_data::encrypt_dat;
+    use lf2_render::{encode_bmp_24bpp_dims, WINDOW_HEIGHT, WINDOW_WIDTH};
+
+    fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+        encode_bmp_24bpp_dims(w, h, &rgba).unwrap()
+    }
+
+    fn populate_synthetic_vfs(host: &mut QaHost) {
+        host.vfs.write_file(
+            "data/data.txt",
+            br#"
+<object>
+id: 1   type: 0 file: data\deep.dat
+id: 11  type: 0 file: data\davis.dat
+id: 30  type: 0 file: data\bandit.dat
+id: 101 type: 1 file: data\hoe.dat
+id: 200 type: 3 file: data\ball.dat
+<object_end>
+<background>
+id: 2 file: bg\arena.dat
+<background_end>
+"#
+            .to_vec(),
+        );
+        host.vfs.write_file(
+            "bg/arena.dat",
+            encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 470\n"),
+        );
+
+        let fighter_dat = br#"
+<bmp_begin>
+name: Davis
+file(0-9): sprite\f.bmp w: 40 h: 40 row: 5 col: 2
+walking_frame_rate 3
+walking_speed 4.0
+walking_speedz 2.0
+running_frame_rate 3
+running_speed 8.0
+running_speedz 2.0
+jump_height -16.0
+jump_distance 8.0
+jump_distancez 3.0
+<bmp_end>
+<frame> 0 standing
+  pic: 0 state: 0 wait: 5 next: 0 centerx: 20 centery: 39 hit_a: 60 hit_Fa: 240
+  bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
+  bpoint: x: 20 y: 20 bpoint_end:
+<frame_end>
+<frame> 9 running
+  pic: 1 state: 2 wait: 3 next: 9 centerx: 20 centery: 39
+  bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
+<frame_end>
+<frame> 60 punch
+  pic: 2 state: 3 wait: 3 next: 0 centerx: 20 centery: 39
+  itr: kind: 0 x: 10 y: 5 w: 50 h: 35 dvx: 6 fall: 20 injury: 35 itr_end:
+  bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
+<frame_end>
+<frame> 110 defend
+  pic: 3 state: 7 wait: 5 next: 0 centerx: 20 centery: 39 hit_Fa: 240
+  bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
+<frame_end>
+<frame> 240 fireball
+  pic: 4 state: 3 wait: 3 next: 0 mp: 25 centerx: 20 centery: 39
+  opoint: kind: 1 x: 35 y: 20 action: 0 dvx: 10 dvy: 0 oid: 200 facing: 0 opoint_end:
+  bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
+<frame_end>
+"#;
+        host.vfs.write_file("data/deep.dat", encrypt_dat(fighter_dat));
+        host.vfs.write_file("data/davis.dat", encrypt_dat(fighter_dat));
+        host.vfs.write_file("data/bandit.dat", encrypt_dat(fighter_dat));
+        host.vfs.write_file(
+            "data/hoe.dat",
+            encrypt_dat(b"<bmp_begin>\nname: Hoe\nweapon_hp: 100\n<bmp_end>\n<frame> 0 i pic: 0 state: 1004 wait: 5 next: 0 centerx: 10 centery: 10 <frame_end>\n"),
+        );
+        host.vfs.write_file(
+            "data/ball.dat",
+            encrypt_dat(b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 0 fly pic: 0 state: 3000 wait: 5 next: 0 centerx: 10 centery: 10 itr: kind: 0 x: 0 y: 0 w: 20 h: 20 injury: 40 itr_end: <frame_end>\n<frame> 10 hit pic: 0 state: 3000 wait: 3 next: 999 centerx: 10 centery: 10 <frame_end>\n"),
+        );
+        host.vfs.write_file(
+            "data/stage.dat",
+            encrypt_dat(b"<stage>\nid: 0\n<phase> bound: 1200\n  id: 30 hp: 50 times: 1 x: 500\n<phase_end>\n<stage_end>\n"),
+        );
+        host.vfs.write_file("sprite/f.bmp", make_solid_bmp(200, 80, 64, 180, 255));
+    }
+
+    #[test]
+    fn qa_skill_visual_bmp_capture_and_battle_render_compositor() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+
+        // Select visual capture on frame 60 (punch) + run qa_skill pressing 'J' (Attack)
+        host.qa_visual_select("60");
+        let args = QaSkillArgs {
+            id: 11,
+            kind: 0,
+            from: 11,
+            trigger: -1,
+            partner: -1,
+            source: 0,
+            facing: 0,
+            y: 0,
+            grip: 0,
+            target_y: 0,
+            target_z: 0,
+            can_hit: 0,
+            moving: 0,
+            friendly: 0,
+            sequence: "J",
+            held: 1,
+            distance: 35,
+            seed: 0,
+            limit: 40,
+            edge_x: 0,
+            target_id: 1,
+            target_frame: 0,
+        };
+        let json = host.qa_skill(&args);
+        assert!(json.contains("\"entries\":[60]"), "qa_skill must observe frame 60 entry: {json}");
+        assert!(json.contains("\"damage\":35"), "qa_skill must record 35 punch damage: {json}");
+        assert!(json.contains("\"invalid\":-1"), "no invalid frames: {json}");
+        assert!(json.contains("\"lost\":0"), "lost must serialize as 0: {json}");
+
+        let vis = host.qa_visual_result();
+        assert!(vis.contains("\"phase\":\"ready\""), "visual must capture ready: {vis}");
+        assert!(vis.contains("\"phase\":\"action\""), "visual must capture action frame 60: {vis}");
+        assert!(vis.contains("\"phase\":\"impact\""), "visual must capture impact: {vis}");
+        assert!(vis.contains("\"phase\":\"recovery\""), "visual must capture recovery: {vis}");
+
+        // Verify /frame-0.bmp in MemoryVfs is a valid 794x550 24bpp BMP!
+        let bmp = host.vfs.read_file("/frame-0.bmp").expect("/frame-0.bmp written to VFS");
+        assert_eq!(&bmp[0..2], b"BM");
+        let expected_row = (WINDOW_WIDTH as usize * 3).div_ceil(4) * 4;
+        assert_eq!(bmp.len(), 54 + expected_row * (WINDOW_HEIGHT as usize));
+
+        // Verify F10 hitbox debug overlay renders cleanly without panic
+        host.toggle_hitbox_debug();
+        assert!(host.hitbox_debug);
+        host.render_battle();
+        assert_eq!(host.sw.as_rgba_bytes().len(), (WINDOW_WIDTH * WINDOW_HEIGHT * 4) as usize);
+    }
+
+    #[test]
+    fn qa_stage_start_advance_and_state_json_work() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        assert_eq!(host.qa_stage_phase_count(0), 1);
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 1, 1, 0), 1);
+
+        let snap = host.qa_stage_advance(25, 0);
+        assert!(snap.contains("\"ticks\":25"), "stage advance ticks: {snap}");
+        assert!(snap.contains("\"stage\":0"), "stage id 0: {snap}");
+        assert!(snap.contains("\"f6\":1"), "assisted mode taps F6: {snap}");
+
+        let st = host.build_state_json();
+        assert!(st.contains("\"stageMode\":true"));
+        assert!(st.contains("\"fighters\":["));
+    }
+
+    #[test]
+    fn vfs_c_abi_roundtrip_and_errno_codes() {
+        let p = b"/qa/test.bin";
+        let d = b"hello-lf2";
+        unsafe {
+            assert_eq!(lf2_vfs_mkdir(b"/qa".as_ptr(), 3), 0);
+            assert_eq!(lf2_vfs_mkdir(b"/qa".as_ptr(), 3), -17);
+            assert_eq!(lf2_vfs_write(p.as_ptr(), p.len(), d.as_ptr(), d.len()), 0);
+            let len = lf2_vfs_read_len(p.as_ptr(), p.len());
+            assert_eq!(len, d.len() as i32);
+            let ptr = lf2_vfs_read_ptr(p.as_ptr(), p.len());
+            assert!(!ptr.is_null());
+            assert_eq!(std::slice::from_raw_parts(ptr, len as usize), d);
+            assert_eq!(lf2_vfs_unlink(p.as_ptr(), p.len()), 0);
+            assert_eq!(lf2_vfs_read_len(p.as_ptr(), p.len()), -2);
+            assert_eq!(lf2_vfs_unlink(p.as_ptr(), p.len()), -2);
+
+            let mem = lf2_vfs_alloc(64);
+            assert!(!mem.is_null());
+            lf2_vfs_free(mem, 64);
+        }
+    }
+}

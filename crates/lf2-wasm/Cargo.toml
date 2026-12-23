@@ -7,7 +7,14 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+qa = []
+
 [dependencies]
 lf2-core.workspace = true
 lf2-data.workspace = true
+lf2-gameplay.workspace = true
+lf2-render.workspace = true
+lf2-audio.workspace = true
 lf2-app.workspace = true

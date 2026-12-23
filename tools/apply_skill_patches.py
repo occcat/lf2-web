@@ -1,0 +1,71 @@
+"""Repair specific broken links in the in-memory roster without rewriting assets."""
+from apply_phase6_patches import patch_once
+
+
+patch_once(
+    "src/app/app.cpp", "repair_missing_skill_links",
+    "            m_loaded_files[count] = f;",
+    """            // repair_missing_skill_links: only repair the known incomplete definitions.
+            const int edition = get_edition_index();
+            if (f->type == TYPE_CHARACTER) {
+                auto& frames = f->frames;
+                auto resume = [&](int source, int missing, int target) {
+                    if (frames[source].present && frames[source].next == missing &&
+                        !frames[missing].present && (target == 999 || frames[target].present))
+                        frames[source].next = target;
+                };
+                if (edition >= 1 && edition <= 3 && f->id == 5) resume(360, 361, 362);
+                if (edition == 4 && f->id == 15) {
+                    resume(124, 297, 999);
+                    resume(125, 297, 999);
+                }
+                if (edition == 4 && f->id == 33) resume(128, 260, 999);
+                auto has_bandit_chain = [&]() {
+                    int next = 351;
+                    for (int step = 0; step < static_cast<int>(MAX_FRAMES); ++step) {
+                        if (next < 0 || next >= static_cast<int>(MAX_FRAMES) || !frames[next].present)
+                            return false;
+                        if (next == 320) return frames[next].state == 8053;
+                        next = frames[next].next;
+                    }
+                    return false;
+                };
+                if ((edition == 2 || edition == 3) && f->id == 30 &&
+                    frames[0].present && frames[0].hit_ja == 350 && !frames[350].present &&
+                    frames[351].next == 352 && has_bandit_chain()) {
+                    // The same transformation in the first edition has a 20-tick
+                    // windup. Reuse this edition's standing pose and own the hit boxes.
+                    auto& ready = frames[350];
+                    const auto& idle = frames[0];
+                    ready.present = 1;
+                    ready.pic = idle.pic;
+                    ready.centerx = idle.centerx;
+                    ready.centery = idle.centery;
+                    ready.wpoint = idle.wpoint;
+                    ready.state = 3;
+                    ready.wait = 20;
+                    ready.next = 999;
+                    ready.hit_a = 351;
+                    ready.mp = 25;
+                    if (idle.bdys && idle.bdys_size) {
+                        ready.bdys_size = idle.bdys_size;
+                        ready.bdys = new bdy_t[5]();
+                        std::copy_n(idle.bdys, idle.bdys_size, ready.bdys);
+                    }
+                }
+            }
+            m_loaded_files[count] = f;""",
+)
+
+patch_once(
+    "src/gameplay/entity.cpp", "file->frames[212].present && obj->y",
+    "file->frames[obj->frame_id1].state == STATE_STANDING && obj->y < 0) {",
+    "file->frames[obj->frame_id1].state == STATE_STANDING && file->frames[212].present && obj->y < 0) {",
+)
+patch_once(
+    "src/gameplay/entity.cpp", "airborne_from_999 = file->frames",
+    """                    airborne_from_999 = true;
+                    obj->frame_id1 = 212;""",
+    """                    airborne_from_999 = file->frames[212].present != 0;
+                    obj->frame_id1 = airborne_from_999 ? 212 : 0;""",
+)

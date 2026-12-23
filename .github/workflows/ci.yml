@@ -1,0 +1,75 @@
+name: 手动检查
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_wasm:
+        description: 额外下载固定版本的上游源码和 Emscripten，编译并验证 Wasm
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: 快速检查
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: 检查忽略规则与已跟踪文件
+        run: |
+          git ls-files --cached --ignored --exclude-standard > "$RUNNER_TEMP/ignored.txt"
+          cat "$RUNNER_TEMP/ignored.txt"
+          test ! -s "$RUNNER_TEMP/ignored.txt"
+          for path in .worktree/probe LF2-decomp/ emsdk/ resources/ dist/ build_wasm_obj/ .env; do
+            git check-ignore -q "$path"
+          done
+      - name: 检查 Python、网页脚本、资源清单与本地服务器
+        run: |
+          python -m pip install -r requirements.txt
+          python -m compileall -q tools tests
+          python -m unittest discover -s tests -v
+
+  wasm:
+    name: Wasm 构建
+    needs: checks
+    if: inputs.build_wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: emscripten-core/emsdk
+          ref: 5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd # 7.0.5
+          path: emsdk
+          persist-credentials: false
+      - name: 应用补丁并编译
+        run: |
+          python tools/apply_wasm_patches.py
+          ./emsdk/emsdk install 7.0.5
+          ./emsdk/emsdk activate 7.0.5
+          source ./emsdk/emsdk_env.sh
+          python tools/build_wasm.py
+      - name: 验证网页、脚本和 Wasm 模块
+        run: |
+          cmp web/index.html dist/index.html
+          node --check dist/lf2_kate.js
+          node -e 'new WebAssembly.Module(require("fs").readFileSync("dist/lf2_kate.wasm"))'
+          git diff --exit-code

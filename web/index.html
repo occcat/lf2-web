@@ -146,7 +146,7 @@
   .status { color: var(--muted); font-size: 12px; margin: 0 1px 13px; height: 20px; }
   #statusDot, #audioDot { width: 7px; height: 7px; background: #898b96; border-radius: 50%; flex: none; }
   #statusDot.live, #audioDot.live { background: var(--ok); }
-  #scene { white-space: nowrap; color: var(--sub); }
+  #scene { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--sub); flex: 0 0 auto; max-width: 55%; }
   #engineTelemetry { display: flex; gap: 16px; min-width: 0; font-variant-numeric: tabular-nums; }
   #engineTelemetry span { display: flex; gap: 6px; align-items: center; }
   #engineTelemetry .icon { width: 14px; }
@@ -156,8 +156,17 @@
     box-shadow: 0 0 0 1px #ffffff26, 0 12px 30px -14px #000a;
   }
   #canvas { display: block; width: 100%; height: auto; aspect-ratio: 794 / 550; outline: none; }
-  #canvasFrame:fullscreen { background: #000; display: grid; place-items: center; border-radius: 0; }
-  #canvasFrame:fullscreen canvas { width: min(100vw, 100dvh * 794 / 550); max-height: 100dvh; object-fit: contain; }
+  #canvasFrame.expanded {
+    position: fixed; inset: 0; z-index: 9; display: grid; place-items: center;
+    background: #070709; border-radius: 0;
+  }
+  #exitFull { display: none; }
+  #canvasFrame.expanded #exitFull {
+    display: flex; position: absolute; right: 14px; top: 14px; color: #fff;
+    background: #15151bcc; border: 1px solid #ffffff26; opacity: .55;
+  }
+  #canvasFrame.expanded #exitFull:hover, #canvasFrame.expanded #exitFull:focus-visible { opacity: 1; }
+  #canvasFrame.expanded canvas { width: min(100vw, 100dvh * 794 / 550); max-height: 100dvh; object-fit: contain; }
   #bootOverlay {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 13px; background: var(--surface); transition: opacity .16s;
@@ -278,6 +287,39 @@
     .console { width: min(100%, (100dvh - 182px) * 794 / 550); }
     .controls { margin-top: 12px; }
   }
+  @media(max-width: 660px) and (orientation: portrait) {
+    .console #quickSection { border-top: 1px solid var(--border); padding-top: 18px; margin-top: 24px; }
+    .console #quickSection h2 { color: var(--muted); font-size: 12px; font-weight: 500; margin-bottom: 12px; }
+    .console #quickActionGroup { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .console #quickActionGroup button {
+      padding: 11px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--border); white-space: normal; text-align: left;
+    }
+    .console #quickActionGroup .icon { color: var(--accent); }
+  }
+  @media(max-height: 520px) and (orientation: landscape) {
+    header { height: 43px; padding: 0 10px; flex-wrap: nowrap; }
+    header > .i-game, header .divider { display: none; }
+    #modePills { order: unset; width: auto; margin: 0; }
+    #modePills button { padding: 0 6px; }
+    .theater { padding: 8px 14px; }
+    .console {
+      width: min(100%, (100dvh - 60px) * 794 / 550 + 200px); min-width: 0; margin: auto;
+      display: grid; grid-template-columns: minmax(0, 1fr) 180px; column-gap: 20px;
+      grid-template-rows: auto auto;
+    }
+    #canvasFrame { grid-area: 1 / 1 / 3 / 2; align-self: center; }
+    .status { height: auto; align-self: end; flex-wrap: wrap; }
+    #engineTelemetry { width: 100%; gap: 8px; }
+    .controls { align-self: start; margin: 0; gap: 10px; flex-wrap: wrap; }
+    .preset, #btnCastUltimate { flex: 1; justify-content: center; padding: 0 5px; font-size: 12px; }
+    #keyGuide { order: 1; gap: 8px 12px; }
+  }
+  @media(max-height: 520px) and (min-width: 846px) and (orientation: landscape) {
+    .console { width: min(100%, (100dvh - 78px) * 794 / 550 + 200px); }
+  }
+  @media(max-height: 520px) and (max-width: 490px) and (orientation: landscape) {
+    header h1, #btnEasterEgg { display: none; }
+  }
   @media(prefers-reduced-motion: reduce) {
     * { transition: none !important; }
   }
@@ -335,7 +377,7 @@
         <button data-family="vanilla" class="family-pill"><svg class="icon i-layers" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers"/></svg>官方原版 <small>v2.0a</small><svg class="icon i-check" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></button>
       </div>
     </section>
-    <section>
+    <section id="quickSection">
       <h2>快速开始</h2>
       <div id="quickActionGroup"></div>
     </section>
@@ -396,6 +438,7 @@
         </div>
         <div id="canvasFrame">
           <canvas id="canvas" width="794" height="550" oncontextmenu="event.preventDefault()" tabindex="0" aria-label="游戏画面"></canvas>
+          <button id="exitFull" class="icon-btn" title="退出全屏 (Esc)" aria-label="退出全屏"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
           <div id="bootOverlay">
             <strong id="bootTitle">正在启动 LF2 Web</strong>
             <div class="progress-track"><div id="bootBar"></div></div>
@@ -424,7 +467,7 @@
       <button class="icon-btn" id="closeDrawer" aria-label="关闭招式表"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <div id="drawerParsed">
-      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色或编号" aria-label="搜索角色或编号" /><kbd>/</kbd></label>
+      <label class="search"><svg class="icon i-search" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="charSearch" autocomplete="off" placeholder="搜索角色或编号" aria-label="搜索角色或编号" /><kbd id="searchHint">Ctrl K</kbd></label>
       <div class="scopes">
         <button id="btnScopeAll" class="active">全部角色</button>
         <button id="btnScopeSelected">已选玩家</button>
@@ -544,7 +587,9 @@
   document.getElementById('btnCloseModal').onclick = () => kateModal.close();
   kateModal.onclose = () => canvas.focus();
   kateModal.onclick = e => {
-    if (e.target === kateModal && !kateModal.matches(':hover')) kateModal.close();
+    if (e.target !== kateModal) return;
+    const bounds = kateModal.getBoundingClientRect();
+    if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) kateModal.close();
   };
 
   // 2. HTML5 MP3 BGM Bridge + Master Volume Sync
@@ -782,6 +827,11 @@
         return;
       }
       if (evtName === 'keydown' && e.key === 'Escape') {
+        if (frame.classList.contains('expanded')) {
+          exitFull();
+          e.stopImmediatePropagation();
+          return;
+        }
         if (audioSinkPopover.classList.contains('open') || (mobileDrawer.matches && !document.body.classList.contains('drawer-closed')) ||
             (mobileNav.matches && !document.body.classList.contains('nav-closed'))) {
           closePanels();
@@ -789,12 +839,13 @@
           return;
         }
       }
-      if (evtName === 'keydown' && e.key === '/' && !e.ctrlKey && !e.metaKey && !isFormTypingTarget(e.target) && !document.fullscreenElement) {
+      if (evtName === 'keydown' && (e.ctrlKey || e.metaKey) && e.code === 'KeyK' && !frame.classList.contains('expanded')) {
         e.preventDefault();
         e.stopImmediatePropagation();
         setDrawer(true);
         document.getElementById('tabParsed').click();
         search.focus();
+        search.select();
         return;
       }
       if (e.target.closest?.('select, input[type=range], button, summary') && ['Enter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
@@ -836,13 +887,8 @@
 
   async function runFullSoundTest(openPopoverOnMultiSink = false) {
     if (masterVolPct === 0) {
-      masterVolPct = 85;
-      volSlider.value = '85';
+      volSlider.value = restoreVol;
       volSlider.dispatchEvent(new Event('input'));
-      syncBgmElementVolume();
-      if (engineStarted && Module._lf2_web_set_master_volume) {
-        Module._lf2_web_set_master_volume(85);
-      }
     }
     await unlockAudio();
     const chimeOk = await playWebAudioTestChime();
@@ -953,6 +999,7 @@ function icon(name) {
   const mobileDrawer = matchMedia('(max-width: 1120px)');
   const drawerButton = document.getElementById('btnDrawer');
   const search = document.getElementById('charSearch');
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) document.getElementById('searchHint').textContent = '⌘ K';
 
   function setNav(open) {
     document.body.classList.toggle('nav-closed', !open);
@@ -984,6 +1031,15 @@ function icon(name) {
   document.querySelector('.nav-scroll').addEventListener('click', e => {
     if (e.target.closest('button') && mobileNav.matches) closePanels();
   });
+  const portraitLayout = matchMedia('(max-width: 660px) and (orientation: portrait)');
+  function placeQuickActions() {
+    const quick = document.getElementById('quickSection');
+    if (portraitLayout.matches) document.querySelector('.console').append(quick);
+    else document.getElementById('familyPills').parentElement.after(quick);
+  }
+  portraitLayout.onchange = placeQuickActions;
+  placeQuickActions();
+
   mobileNav.onchange = () => setNav(!mobileNav.matches);
   mobileDrawer.onchange = () => setDrawer(!mobileDrawer.matches);
   setNav(!mobileNav.matches);
@@ -991,11 +1047,21 @@ function icon(name) {
 
   const frame = document.getElementById('canvasFrame');
   const full = document.getElementById('fullscreen');
-  full.hidden = !document.fullscreenEnabled;
-  full.onclick = async () => {
-    await frame.requestFullscreen();
+  full.onclick = () => {
+    frame.classList.add('expanded');
     canvas.focus();
+    // Some embedded browsers advertise fullscreen but reject the request.
+    if (document.fullscreenEnabled) frame.requestFullscreen().catch(() => canvas.focus());
   };
+  function exitFull() {
+    if (document.fullscreenElement === frame) document.exitFullscreen();
+    frame.classList.remove('expanded');
+    canvas.focus();
+  }
+  document.getElementById('exitFull').onclick = exitFull;
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) exitFull();
+  });
 
   const mute = document.getElementById('mute');
   let restoreVol = 85;
@@ -1170,9 +1236,15 @@ function icon(name) {
     }
   }
 
+  function setLoading(loading) {
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #btnUnlock, #btnHitbox, #btnRefillMp, #btnCastUltimate')
+      .forEach(button => { button.disabled = loading; });
+  }
+  setLoading(true);
+
   async function mountEdition(editionKey) {
     if (!Object.hasOwn(EDITION_FAMILY, editionKey)) editionKey = 'ver1';
-    if (mountingPromise) await mountingPromise;
+    while (mountingPromise) await mountingPromise;
     let resolveMount;
     mountingPromise = new Promise(r => { resolveMount = r; });
     try {
@@ -1181,8 +1253,10 @@ function icon(name) {
         lastKateEdition = editionKey;
       }
       renderEditionChrome(editionKey);
+      setLoading(true);
       document.getElementById('scene').textContent = '正在加载';
       document.getElementById('statusDot').classList.remove('live');
+      lastStatus = '';
       telemetryEl.replaceChildren();
       window.__lf2BgmStop();
       try { localStorage.setItem('lf2_collection_edition', editionKey); } catch (_) {}
@@ -1276,7 +1350,13 @@ function icon(name) {
       document.title = familyNames[EDITION_FAMILY[editionKey]] + ' · LF2 Web';
       unlockAudio();
       canvas.focus();
+    } catch (err) {
+      document.getElementById('scene').textContent = '加载失败';
+      bootTitle.textContent = '资源挂载出错';
+      bootSub.textContent = String(err);
+      throw err;
     } finally {
+      setLoading(false);
       resolveMount();
       mountingPromise = null;
     }
@@ -1350,7 +1430,7 @@ function updateDrawerScopeButtons() {
 
   function moveRow(move) {
     const signature = move.skill.startsWith('★');
-    const name = move.skill.replace(/^[★\s~!]+|[!~]+$/g, '').replaceAll('_', ' ') || move.skill;
+    const name = move.skill.replace(/[!~]{2,}/g, ' ').replace(/^★/, '').replaceAll('_', ' ').trim() || move.skill;
     const title = [move.skill, move.input, move.frame != null ? '帧 ' + move.frame : ''].filter(Boolean).join(' · ');
     const cost = move.cost ? `<small>${escapeText(move.cost)}</small>` : '';
     return `<div class="move" title="${escapeText(title)}">
@@ -1658,10 +1738,11 @@ function updateDrawerScopeButtons() {
     }
   };
 
+  let lastStatus = '';
   setInterval(() => {
     updateAudioBadge();
     const st = window.__lf2KateWeb.getState();
-    if (!st || mountingPromise) return;
+    if (!st || !window.__lf2KateWeb.isReady()) return;
 
     const hpList = Array.isArray(st.humanPlayers) ? st.humanPlayers.slice(0, 4) : [];
     const nextSig = hpList.map(p => [p.slot, p.charId, p.isRandom ? 1 : 0, p.ready ? 1 : 0, p.team].join(':')).join('|');
@@ -1671,7 +1752,7 @@ function updateDrawerScopeButtons() {
       if (hpList.length === 0) {
         manualAllForSig = null;
         if (drawerScope !== 'all') drawerScope = 'all';
-      } else if (manualAllForSig !== nextSig) {
+      } else if (!search.value && manualAllForSig !== nextSig) {
         drawerScope = 'selected';
       }
       if (activeManifest) {
@@ -1680,15 +1761,18 @@ function updateDrawerScopeButtons() {
     }
     const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
     const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
+    const stats = (st.fighters || []).slice(0, 2).map(f => `${f.name}  HP ${f.hp}  MP ${f.mp}`).join('  /  ');
+    const status = [st.scene, map, stats, st.rosterCount, st.bgCount].join('|');
+    telemetryEl.title = st.kateBgm || (!bgmAudio.paused && bgmAudio.src.split('/').pop()) || '';
+    if (status === lastStatus) return;
+    lastStatus = status;
     document.getElementById('scene').textContent = (sceneNames[st.scene] || '运行中') + map;
-    if (st.fighters?.length) {
-      const stats = st.fighters.slice(0, 2).map(f => `${f.name}  HP ${f.hp}  MP ${f.mp}`);
-      telemetryEl.innerHTML = `<span class="battle">${escapeText(stats.join('  /  '))}</span>`;
+    if (stats) {
+      telemetryEl.innerHTML = `<span class="battle">${escapeText(stats)}</span>`;
     } else {
       telemetryEl.innerHTML = `<span>${icon('users')}${Math.max(0, st.rosterCount - 1)} 名角色</span>
         <span>${icon('map')}${st.bgCount} 张地图</span>`;
     }
-    telemetryEl.title = st.kateBgm || (!bgmAudio.paused && bgmAudio.src.split('/').pop()) || '';
   }, 300);
 
   const BUILD_VER = '20261223k';
@@ -1705,11 +1789,7 @@ function updateDrawerScopeButtons() {
       if (urlMode && ['ver1','ver2','ver3','ntsd','vanilla'].includes(urlMode)) {
         initialEd = urlMode;
       }
-      mountEdition(initialEd).catch((err) => {
-        console.error(err);
-        bootTitle.textContent = '资源挂载出错';
-        bootSub.textContent = String(err);
-      });
+      mountEdition(initialEd).catch(console.error);
     }
   };
 })();

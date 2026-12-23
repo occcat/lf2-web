@@ -1,0 +1,50 @@
+# 本地工作区、上游源码与工具链
+/.worktree/
+/LF2-decomp/
+/emsdk/
+/resources/
+/build_wasm_obj/
+/dist/
+
+# 本机配置、凭据与缓存
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.p12
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+node_modules/
+
+# 编译输出与本地资源包
+*.o
+*.obj
+*.wasm
+*.exe
+*.dll
+*.zip
+*.rar
+*.7z
+*.tar.gz
+
+# 本地诊断、截图和预览
+/qa_shots/
+/tools/shots/
+/tmp_*
+/shot_*
+/s_*.jpg
+/sm_*.jpg
+/articuno_detail.json
+/artifacts_diag.json
+/deep_scan.json

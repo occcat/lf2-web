@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
-import {existsSync, readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {open} from '../tools/qa_runtime.cjs';
 import {openLink} from './link.mjs';
@@ -12,9 +12,7 @@ import {listen} from './server.mjs';
 
 const transports = ['ws', 'http', 'tcp', 'udp'];
 const fighters = [11, 7, 8, 5];
-const targetWasm = new URL('../target/qa/qa.wasm', import.meta.url);
-const legacyWasm = new URL('../build_wasm_obj/qa.wasm', import.meta.url);
-const binary = readFileSync(existsSync(targetWasm) ? targetWasm : legacyWasm);
+const binary = readFileSync(new URL('../target/qa/qa.wasm', import.meta.url));
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
 const hash = m => m._lf2_web_online_hash() >>> 0;
 

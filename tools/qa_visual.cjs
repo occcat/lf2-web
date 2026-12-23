@@ -6,8 +6,6 @@ const {simulate, examine} = require('./qa_skills.cjs');
 function resolveQaSkills(build) {
   const primary = path.resolve(build, 'target/qa/qa_skills.cjs');
   if (fs.existsSync(primary)) return primary;
-  const legacy = path.resolve(build, 'build_wasm_obj/qa_skills.cjs');
-  if (fs.existsSync(legacy)) return legacy;
   throw new Error(`Missing visual QA runner (${primary}); run: python tools/build_engine.py --qa`);
 }
 

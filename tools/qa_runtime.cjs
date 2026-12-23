@@ -7,8 +7,6 @@ function resolveQaModule(skills) {
   const name = skills ? 'qa_skills.cjs' : 'qa.cjs';
   const primary = path.resolve(__dirname, '../target/qa', name);
   if (fs.existsSync(primary)) return primary;
-  const legacy = path.resolve(__dirname, '../build_wasm_obj', name);
-  if (fs.existsSync(legacy)) return legacy;
   throw new Error(`Missing QA Wasm runner (${primary}); run: python tools/build_engine.py --qa`);
 }
 

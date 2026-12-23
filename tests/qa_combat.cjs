@@ -76,6 +76,34 @@ async function main() {
     ticks(1);
     for (const key of keys) m._lf2_web_send_vk(key.charCodeAt(0), 0);
   };
+  // A keyboard chord may span three updates or coalesce either pair of keys.
+  function entersMove(keys, delays, target) {
+    for (let tick = 0; tick < 24; tick++) {
+      for (let i = 0; i < keys.length; i++) {
+        if (delays[i] === tick) m._lf2_web_send_vk(keys.charCodeAt(i), 1);
+        if (delays.at(-1) + 4 === tick) m._lf2_web_send_vk(keys.charCodeAt(i), 0);
+      }
+      ticks(1);
+      if (state().fighters[0].frame === target) {
+        for (const key of keys) m._lf2_web_send_vk(key.charCodeAt(0), 0);
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const [id, keys, target] of [[9, 'LDK', 260], [9, 'LSK', 293], [2, 'LSK', 271]]) {
+    for (let a = 0; a <= 4; a++) {
+      for (let b = 0; b <= 4; b++) {
+        duel(id);
+        assert.ok(entersMove(keys, [0, a, a + b], target), [id, keys, a, b].join('/'));
+      }
+    }
+    duel(id);
+    assert.ok(!entersMove('L' + keys[1] + 'WK', [0, 0, 1, 3], target));
+    duel(id);
+    assert.ok(!entersMove('LW' + keys.slice(1), [0, 0, 0, 2], target));
+  }
+  console.log('NTSD 75 chord timings and 6 conflicting input sequences passed');
   const clones = () => state().spawnedSample.filter(o => o.id === 33 && o.hp > 0);
   for (const [keys, total, caster] of [['LSK', 6, 0], ['LWJ', 1, 0], [null, 6, 1]]) {
     if (caster === 0) {

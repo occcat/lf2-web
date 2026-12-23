@@ -213,3 +213,33 @@ patch_once(
     app_file, "const int32_t view_x = battle_view_x();", arena,
     "    const int32_t view_x = battle_view_x();\n" + arena.replace("m_camera.x", "view_x"),
 )
+
+# Browser key events often share one update. Keep a valid directional prefix
+# when Guard + direction or direction + finisher land on the same tick.
+patch_once(
+    "src/gameplay/entity.cpp", "ntsd_paired_combo_inputs",
+    """    int32_t advanced = 0;
+    if (combo_stage == 0 && obj->defend_press == 5) {""",
+    """    // ntsd_paired_combo_inputs: only ignore presses consumed by this combo.
+    int32_t advanced = 0;
+    const int initial_stage = combo_stage;
+    auto interrupted = [&](char expected) {
+        if (combo_stage < initial_stage + 2 || get_active_edition_index() != 4 ||
+            (combo_stage == 3 && obj->frame_id1 != 110 && obj->frame_id1 != 111))
+            return object_combo_interrupted(obj, expected, advanced) != 0;
+        return (obj->defend_press == 5 && initial_stage != 0) ||
+               (obj->up_press == 5 && mid_key != 'U') ||
+               (obj->down_press == 5 && mid_key != 'D') ||
+               (obj->left_press == 5 && mid_key != 'L') ||
+               (obj->right_press == 5 && mid_key != 'R') ||
+               (obj->jump_press == 5 && (combo_stage != 3 || final_key != 'j')) ||
+               (obj->attack_press == 5 && (combo_stage != 3 || final_key != 'a'));
+    };
+    if (combo_stage == 0 && obj->defend_press == 5) {""",
+)
+for key in ("mid_key", "final_key"):
+    patch_once(
+        "src/gameplay/entity.cpp", f"if (interrupted({key}))",
+        f"if (object_combo_interrupted(obj, {key}, advanced) != 0)",
+        f"if (interrupted({key}))",
+    )

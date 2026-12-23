@@ -1021,7 +1021,8 @@
     if (n === 5 && st.paused) return false;
     if (st.playback) return [1, 2, 4, 5, 6].includes(n);
     if (n === 3) return !st.functionLocked;
-    if (n >= 6) return st.functionUnlocked && !st.functionLocked && (n === 6 || !st.roundEnding);
+    if (n >= 6) return st.functionUnlocked && !st.functionLocked &&
+      (n === 6 || !st.roundEnding || (n === 7 && st.canRematch === true && !st.online));
     return true;
   }
 
@@ -1044,7 +1045,8 @@
     const labels = [
       st.paused ? '继续游戏' : '暂停游戏', '单步推进', '锁定 F6–F9', st.playback ? '退出回放' : '结束本局',
       st.fastForward ? '恢复常速' : '加速游戏', st.playback ? '回放信息' : '无限魔力',
-      st.stageMode ? '我方回满血蓝' : '全员回满血蓝', '空投武器', st.stageMode ? '清道具和敌人' : '清除道具',
+      st.canRematch ? '回满血蓝再战' : (st.stageMode ? '我方回满血蓝' : '全员回满血蓝'),
+      '空投武器', st.stageMode ? '清道具和敌人' : '清除道具',
       '碰撞框透视', '音量 −5%', '音量 +5%'
     ];
     const pressed = { 1: st.paused, 5: st.fastForward, 6: st.playback ? st.hudVisible : st.unlimitedMp, 10: st.hitboxDebug };
@@ -1070,6 +1072,7 @@
     else if (st.playback) hint = '回放中可用 F6 切换战斗信息';
     else if (st.functionLocked) hint = 'F6–F9 已锁定，新一局恢复可用';
     else if (!st.functionUnlocked) hint = '当前模式需先解锁 F6–F9';
+    else if (st.canRematch) hint = st.stageMode ? 'F7 从所选关卡开头再战' : 'F7 沿用本局阵容和地图再战';
     else if (st.roundEnding) hint = '本局结算中，F7–F9 暂不可用';
     else if (st.paused) hint = '已暂停，F7–F9 在推进或继续时生效';
     if (functionStatus.textContent !== hint) functionStatus.textContent = hint;
@@ -1108,7 +1111,7 @@
     if (n <= 9) {
       game.sendVk(0x6f + n, true);
       game.sendVk(0x6f + n, false);
-      if (n === 4) showFunctions(false);
+      if (n === 4 || (n === 7 && st.canRematch)) showFunctions(false);
     } else if (n === 10) {
       document.getElementById('btnHitbox').click();
     } else {
@@ -1778,7 +1781,8 @@ function updateDrawerScopeButtons() {
     const title = [move.raw, move.frame != null ? '第 ' + move.frame + ' 帧' : '',
       move.also?.length ? '也可在' + move.also.join('、') + '使用' : ''].filter(Boolean).join(' · ');
     const cost = move.cost ? `<small title="本段消耗">${escapeText(move.cost)}</small>` : '';
-    const when = move.condition ? `<div class="move-when">${escapeText(move.condition)}</div>` : '';
+    const hint = move.condition || move.note;
+    const when = hint ? `<div class="move-when">${escapeText(hint)}</div>` : '';
     const keys = commandKeys(move.input);
     return `<div class="move" title="${escapeText(title)}">
       ${when}<div class="move-name">${escapeText(move.skill)}${cost}</div>
@@ -1869,7 +1873,7 @@ function updateDrawerScopeButtons() {
         matches.push(c);
         continue;
       }
-      const moves = c.moves.filter(m => [m.skill, m.raw, m.condition, m.input, ...(m.also || [])]
+      const moves = c.moves.filter(m => [m.skill, m.raw, m.condition, m.note, m.input, ...(m.also || [])]
         .join(' ').toLowerCase().includes(q));
       if (moves.length) matches.push({...c, moves});
     }

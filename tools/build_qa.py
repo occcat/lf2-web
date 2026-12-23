@@ -66,6 +66,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void qa_ticks(int count) {
         code += '#include "qa_skills.inc"\n'
     else:
         code += '#include "qa_stage.inc"\n'
+        code += '#include "qa_combat.inc"\n'
     harness = OUT / ("qa_skills.cpp" if skills else "qa.cpp")
     harness.write_text(code, encoding="utf-8")
     subprocess.run([

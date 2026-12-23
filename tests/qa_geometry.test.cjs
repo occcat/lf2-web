@@ -31,6 +31,7 @@ test('requires a full valid zero-damage first pass and a damaging interaction', 
     move({hitboxes: [hit]}),
     move({hitboxes: [
       {...hit, kind: 5}, {...hit, kind: 8}, {...hit, effect: 4}, {...hit, w: 0},
+      {...hit, y: -9848643544945},
     ]}),
     move({hitboxes: [hit]}),
   ];
@@ -47,7 +48,7 @@ test('requires a full valid zero-damage first pass and a damaging interaction', 
 });
 
 test('uses observed projectile ancestry to propose a longer placement', async () => {
-  const c = move({spawns: [{frame: 30, oid: 100, x: 290, projectile_profile: '100:0'}]});
+  const c = move({spawns: [{frame: 30, oid: 100, x: 850, projectile_profile: '100:0'}]});
   const cases = [c, c];
   const grouped = await groupFirstPass(cases, [
     ...firstPass(0, {spawned: [100]}),
@@ -58,7 +59,8 @@ test('uses observed projectile ancestry to propose a longer placement', async ()
   assert.equal(others.length, 0);
   const probes = placements(c, item.hold, item.evidence);
   assert.ok(probes.length <= 35);
-  assert.equal(probes[0].distance, 250);
+  assert.equal(probes[0].distance, 810);
+  assert.equal(probes[0].playerX, 64);
   assert.ok(probes.some(p => p.targetZ === -44));
   assert.ok(probes.some(p => p.targetY === -300));
   assert.ok(probes.every(p => p.targetY !== 0 || p.targetZ !== 0 || p.playerY !== 0 ||

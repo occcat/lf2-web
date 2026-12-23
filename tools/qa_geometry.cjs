@@ -7,6 +7,7 @@ const {open} = require('./qa_runtime.cjs');
 const {simulate, examine} = require('./qa_skills.cjs');
 
 const REPEATS = 5;
+const MAX_PLACEMENTS = 35;
 
 function reachedTarget(c, run) {
   if (run.error || run.lost || run.invalid !== -1 || run.flags.includes('input')) return false;
@@ -44,8 +45,9 @@ async function groupFirstPass(cases, lines) {
 }
 
 function directDamage(box) {
-  // Zero-area ITRs can be used as mod script signals. Held weapon strength,
-  // healing, reflections and status effects use other collision contracts.
+  // Mod script signals use remote or zero-area ITRs that cannot contact a
+  // normal fighter. Weapons, healing, reflections and status use other checks.
+  if (Math.abs(box.x ?? 0) >= 10000 || Math.abs(box.y ?? 0) >= 10000) return false;
   return box.injury > 0 && box.w > 0 && box.h > 0 &&
     ((box.kind === 0 && box.effect !== 4) || box.kind === 9 || box.kind === 16);
 }
@@ -86,31 +88,41 @@ function damageEvidence(plan, c, hold) {
 function placements(c, hold, evidence) {
   const playerY = c.setup.grounded === false ? -55 : 0;
   const alternateY = playerY === 0 ? -25 : 0;
-  const preferred = Math.max(-300, Math.min(360, evidence.horizontalHint || 25));
+  const preferred = evidence.horizontalHint || 25;
+  const projectile = evidence.projectileProfiles.length > 0;
   const probes = new Map();
   const add = (distance, y = playerY, targetY = 0, targetZ = 0) => {
-    if (y === playerY && targetY === 0 && targetZ === 0 && hold.distances.has(distance)) return;
-    const placement = {distance, playerY: y, targetY, targetZ};
+    // Spawn near the wall behind the attacker to leave room for distant targets.
+    const playerX = distance > 350 ? 64 : undefined;
+    if (playerX === undefined && y === playerY && targetY === 0 && targetZ === 0 &&
+        hold.distances.has(distance)) return;
+    const placement = {distance, playerX, playerY: y, targetY, targetZ};
     probes.set([distance, y, targetY, targetZ].join(','), placement);
   };
 
   // Cover close contact, both sides, and impact points that may lie far ahead.
-  for (const distance of [preferred, preferred - 35, preferred + 35, 10, -50, 230, 285, 310]) add(distance);
+  for (const distance of [preferred, preferred - 35, preferred + 35, 10, -50, 230, 285, projectile ? 450 : 350]) {
+    add(distance);
+  }
   // The first pass cannot reach hitboxes above a standing target.
-  for (const targetY of [-30, -60, -100, -160, -300]) {
-    for (const distance of [preferred, 115, 25]) add(distance, playerY, targetY);
+  for (const [targetY, thirdDistance] of [[-30, -65], [-60, 160], [-100, 25], [-160, 25], [-300, 25]]) {
+    for (const distance of [preferred, 115, thirdDistance]) add(distance, playerY, targetY);
   }
   for (const distance of [preferred, 25, 62, 115]) add(distance, alternateY);
   for (const targetZ of [-44, 44]) {
     add(preferred, playerY, 0, targetZ);
     add(-65, playerY, 0, targetZ);
   }
-  if (evidence.projectileProfiles.length) {
+  if (projectile) {
     // Travelling projectiles can enter a separate depth lane before activation.
     for (const targetZ of [-75, 75]) add(preferred, playerY, 0, targetZ);
   }
   if (playerY === 0) add(25, -55);
-  return [...probes.values()];
+  if (projectile) {
+    add(-65, playerY, -400);
+    add(preferred, playerY, -400);
+  }
+  return [...probes.values()].slice(0, MAX_PLACEMENTS);
 }
 
 function* candidates(plan, cases, grouped) {

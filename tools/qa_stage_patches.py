@@ -90,6 +90,85 @@ def apply(root):
                             } else if (tok == "y:") {""",
     )
 
+    replace_block(
+        root,
+        "src/app/stage.h",
+        """    void spawn_phase_enemies(global_t* world, const stage_phase_t& phase);""",
+        """    void spawn_phase_enemies(global_t* world, const stage_phase_t& phase);
+    int32_t spawn_queued_unit(global_t* world, stage_active_queue_slot_t& queue,
+                              int32_t index, const stage_spawn_env_t& env);""",
+    )
+    replace_block(
+        root,
+        "src/app/stage.cpp",
+        """// Authentic sequential single-slot spawner (0x0041B5D0 + 0x00437400):""",
+        """int32_t stage_manager_t::spawn_queued_unit(global_t* world, stage_active_queue_slot_t& queue,
+                                           int32_t index, const stage_spawn_env_t& env)
+{
+    int32_t spawned = spawn_unit(world, queue.unit_state, index, env);
+    if (!world || spawned >= 0 || queue.is_soldier || queue.is_ambient_loop ||
+        !is_character_spawn_id(world, queue.unit_state.id)) {
+        return spawned;
+    }
+
+    // Preserve a completed section's rescued fighters until a full pool blocks a required spawn.
+    constexpr uint32_t first_dynamic_slot = 20;
+    for (uint32_t slot = first_dynamic_slot; slot < MAX_OBJECTS; ++slot) {
+        if (!world->is_object_exists[slot]) return -1;
+    }
+    std::array<bool, MAX_OBJECTS> queued_slots{};
+    for (const auto& item : m_active_queue) {
+        if (item.active_obj_slot >= 0 && item.active_obj_slot < static_cast<int32_t>(MAX_OBJECTS)) {
+            queued_slots[static_cast<size_t>(item.active_obj_slot)] = true;
+        }
+    }
+
+    constexpr int32_t max_recruit_hp = 200;
+    int32_t replace = -1;
+    int32_t weakest_hp = max_recruit_hp + 1;
+    for (uint32_t slot = first_dynamic_slot; slot < MAX_OBJECTS; ++slot) {
+        if (queued_slots[slot] || (env.slot_reserved && env.slot_reserved[slot])) continue;
+        const auto* obj = world->objects[slot];
+        if (!obj || !obj->file || obj->reserve >= 2 || obj->join_hp > 0 || obj->weapon_type != 0) continue;
+        const bool expiring = obj->frame_id1 >= MAX_FRAMES ||
+            obj->file->frames[obj->frame_id1].state == 9998 ||
+            (obj->file->type == TYPE_CHARACTER && obj->hp <= 0 && obj->blink_time > 0 &&
+             obj->file->frames[obj->frame_id1].state == STATE_LYING);
+        if (expiring) {
+            replace = static_cast<int32_t>(slot);
+            break;
+        }
+
+        // Only ordinary low-health recruits can be retired when no expiring object is available.
+        if (obj->file->type == TYPE_CHARACTER && obj->team == 1 && obj->owner == slot &&
+            obj->clone < 0 && obj->file->id >= 30 && obj->file->id <= 37 &&
+            obj->file->frames[obj->frame_id1].cpoint.kind == 0 && obj->max_hp < weakest_hp) {
+            weakest_hp = obj->max_hp;
+            replace = static_cast<int32_t>(slot);
+        }
+    }
+    if (replace < 0) return -1;
+    world->is_object_exists[replace] = 0;
+    spawned = spawn_unit(world, queue.unit_state, index, env);
+    if (spawned < 0) world->is_object_exists[replace] = 1;
+    return spawned;
+}
+
+// Authentic sequential single-slot spawner (0x0041B5D0 + 0x00437400):""",
+    )
+    replace_block(
+        root,
+        "src/app/stage.cpp",
+        """            q.active_obj_slot = spawn_unit(world, q.unit_state, 0, env);""",
+        """            q.active_obj_slot = spawn_queued_unit(world, q, 0, env);""",
+    )
+    replace_block(
+        root,
+        "src/app/stage.cpp",
+        """                q.active_obj_slot = spawn_unit(world, q.unit_state, idx, env);""",
+        """                q.active_obj_slot = spawn_queued_unit(world, q, idx, env);""",
+    )
+
 
 if __name__ == "__main__":
     apply(Path(__file__).resolve().parents[1] / "LF2-decomp" / "lifted")

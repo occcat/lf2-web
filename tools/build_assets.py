@@ -4,6 +4,7 @@ from pathlib import Path
 import imageio_ffmpeg
 
 from move_guide import build_characters
+from music import silent_tracks
 
 sys.stdout.reconfigure(encoding="utf-8")
 t0 = time.time()
@@ -427,7 +428,7 @@ def transcode_bgm_dir(src_bgm_dir: str, family_sub: str):
         if f.lower().endswith(".wma"):
             stem = os.path.splitext(f)[0].lower()
             out_mp3 = os.path.join(out_sub_dir, f"{stem}.mp3")
-            if not os.path.exists(out_mp3):
+            if not os.path.exists(out_mp3) or os.path.getmtime(os.path.join(src_bgm_dir, f)) > os.path.getmtime(out_mp3):
                 subprocess.run([
                     ffmpeg_exe, "-y", "-i", os.path.join(src_bgm_dir, f),
                     "-vn", "-ac", "2", "-ar", "44100", "-b:a", "128k", out_mp3
@@ -442,6 +443,8 @@ bgm_by_family = {
     "ntsd":    transcode_bgm_dir(os.path.join(NTSD_ROOT, "bgm"), "ntsd"),
     "vanilla": transcode_bgm_dir(os.path.join(VANILLA_ROOT, "bgm"), "vanilla"),
 }
+
+kate_silence = silent_tracks(DIST_ROOT, bgm_by_family["kate"], bgm_by_family["vanilla"])
 
 movesheet_src = os.path.join(KATE_V100_ROOT, "凱特大改版招式表.png")
 if os.path.exists(movesheet_src):
@@ -502,6 +505,7 @@ for ver_key, family, vdir, base_ui_map in EDITIONS:
         "fileCount": len(files_map),
         "totalBytes": sum(x["size"] for x in files_map.values()),
         "bgm": bgm_by_family[family],
+        "silentBgm": kate_silence if family == "kate" else {},
         "characters": chars_info,
         "files": files_map
     }

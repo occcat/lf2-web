@@ -23,7 +23,7 @@ class WebTests(unittest.TestCase):
         self.dist = self.root / "dist"
         self.resources = self.root / "inputs"
         (self.root / "tools").mkdir()
-        for script in ("build_assets.py", "server.py", "move_guide.py", "move_names.py"):
+        for script in ("build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py"):
             shutil.copy(ROOT / "tools" / script, self.root / "tools")
 
     def test_web_scripts(self):

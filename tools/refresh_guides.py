@@ -4,13 +4,17 @@ import json
 from pathlib import Path
 
 from move_guide import build_characters
+from music import silent_tracks
 
 
 def refresh(root):
     manifests = {p: json.loads(p.read_text(encoding="utf-8")) for p in (root / "manifests").glob("*.json")}
     if not manifests:
         raise SystemExit("未找到版本清单，请先运行 tools/build_assets.py")
+    music = {m["family"]: m.get("bgm", {}) for m in manifests.values()}
+    silence = silent_tracks(root, music.get("kate", {}), music.get("vanilla", {}))
     for path, manifest in manifests.items():
+        manifest["silentBgm"] = silence if manifest["family"] == "kate" else {}
         chars = build_characters(manifest["files"], manifest["family"], root)
         if not chars or {c["id"] for c in manifest["characters"]} - {c["id"] for c in chars}:
             raise SystemExit(f"{path.name} 缺少角色数据，保留原有清单")

@@ -24,6 +24,18 @@ pub struct CliConfig {
     pub fullscreen: bool,
     /// Disable OS audio stream initialization (force silent mixer).
     pub no_audio: bool,
+    /// Dynamic content-addressed character/mod packs (`http(s)://...` or local dir) to stream & mount.
+    pub mount_packs: Vec<String>,
+    /// Host a 2P GGPO rollback match bound to this UDP address (e.g. `0.0.0.0:19999`).
+    pub net_host: Option<String>,
+    /// Connect to a remote GGPO rollback peer UDP address (e.g. `127.0.0.1:19999`).
+    pub net_connect: Option<String>,
+    /// Run a standalone `UdpRoomRelay` on this bind address, or route rollback UDP through it.
+    pub net_relay: Option<String>,
+    /// Room ID (`u32`) used when joining a `UdpRoomRelay` (default: `1`).
+    pub net_room: u32,
+    /// Deterministic PRNG seed used for GGPO rollback matches (default: `0x1F2026`).
+    pub net_seed: u32,
 }
 
 impl Default for CliConfig {
@@ -43,6 +55,12 @@ impl Default for CliConfig {
             linear_filter: false,
             fullscreen: false,
             no_audio: false,
+            mount_packs: Vec::new(),
+            net_host: None,
+            net_connect: None,
+            net_relay: None,
+            net_room: 1,
+            net_seed: 0x001F_2026,
         }
     }
 }
@@ -102,6 +120,46 @@ impl CliConfig {
                 "--linear" => cfg.linear_filter = true,
                 "--fullscreen" => cfg.fullscreen = true,
                 "--no-audio" => cfg.no_audio = true,
+                "--mount-pack" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --mount-pack".to_string())?;
+                    cfg.mount_packs.push(val);
+                }
+                "--net-host" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --net-host".to_string())?;
+                    cfg.net_host = Some(val);
+                }
+                "--net-connect" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --net-connect".to_string())?;
+                    cfg.net_connect = Some(val);
+                }
+                "--net-relay" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --net-relay".to_string())?;
+                    cfg.net_relay = Some(val);
+                }
+                "--net-room" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --net-room".to_string())?;
+                    cfg.net_room = val
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid --net-room value: {val}"))?;
+                }
+                "--net-seed" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --net-seed".to_string())?;
+                    cfg.net_seed = val
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid --net-seed value: {val}"))?;
+                }
                 "-h" | "--help" => return Err(Self::usage().to_string()),
                 other => return Err(format!("unknown argument: {other}\n\n{}", Self::usage())),
             }
@@ -124,7 +182,13 @@ impl CliConfig {
            --scale <1..4>         Initial window integer scale (default: 1)\n\
            --linear               Enable linear filtering on framebuffer upscaling\n\
            --fullscreen           Start in borderless fullscreen\n\
-           --no-audio             Disable OS audio device output"
+           --no-audio             Disable OS audio device output\n\
+           --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack\n\
+           --net-host <ADDR>      Host a deterministic GGPO rollback match on UDP bind ADDR\n\
+           --net-connect <ADDR>   Connect to remote GGPO rollback peer at UDP ADDR\n\
+           --net-relay <ADDR>     Run standalone UDP room relay (or route peers via ADDR)\n\
+           --net-room <ID>        Relay room ID (default: 1)\n\
+           --net-seed <SEED>      Deterministic GGPO rollback match seed"
     }
 }
 

@@ -70,4 +70,15 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 - 默认预送 3 帧输入，每帧约 33 毫秒。可按往返延迟从 1–8 帧中选择。缓冲越大，输入响应越慢，短时抖动越不容易让所有人停住。面板右上角显示本机往返延迟。
 - 页面刷新或连接丢失时暂停对局，服务在检测到断开后为该席位保留 45 秒。同一标签页自动恢复，按已确认的输入记录快进，摘要一致后继续。输入历史最多 216,000 帧，约两小时。恢复票据只放在当前标签页的会话存储中，不要对外分享。
 - 主动退出、超时、服务重启和摘要不一致均可能结束本局。房主退出后由下一席接任。服务重启会清空内存里的房间和记录，其他页面无法依靠房间号接管旧席位。
-- 中继负责输入顺序，战斗逻辑在纯 Rust 客户端确定性执行（保留全部 `_lf2_web_online_*` 接口以完全兼容现有网页房间中继）。当前网页中继模式采用帧缓冲同步，不提供持久回放或排位；纯 Rust 底层核心同时规划 `lf2-net` 零本地延迟回滚对战扩展。
+- 中继负责输入顺序，战斗逻辑在纯 Rust 客户端确定性执行（保留全部 `_lf2_web_online_*` 接口以完全兼容现有网页房间中继）。
+
+## 确定性回滚联机（`lf2-net`）
+
+除上述兼容房间中继外，纯 Rust 引擎已内置 `lf2-net` 零本地输入延迟 GGPO 确定性回滚联机（`<= 5 ms` 非链路开销、48 字节 8 帧冗余数据报可容忍连续 7 包丢包、8 帧回滚重算、紧凑活跃槽位零分配快照环、`AudioRollbackTracker` 去重与 8 ms 余弦微淡出、以及 120/240Hz 子帧视觉插值与 >8 px 纠偏 2 帧平滑）：
+
+- **64 位桌面端（直连 UDP 或轻量纯 Rust UDP 中继）**：
+  - 启动轻量纯 Rust 中继：`lf2-desktop --net-relay 0.0.0.0:19999`
+  - 房主开局：`lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:19991 --net-connect <peer_ip>:19992`（或追加 `--net-relay <relay_ip>:19999 --net-room 1`）
+  - 客机加入：`lf2-desktop --assets dist --edition vanilla --net-connect <host_ip>:19991`
+- **网页端（WebRTC `RTCDataChannel` / `WebTransport`）**：
+  - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧与不同步状态。

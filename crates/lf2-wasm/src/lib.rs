@@ -18,11 +18,11 @@ pub use lf2_core::Edition;
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
 use std::alloc::{alloc, dealloc, Layout};
+use std::cell::RefCell;
 use std::ffi::c_char;
 #[cfg(feature = "qa")]
 use std::ffi::CStr;
 use std::ptr;
-use std::sync::{Mutex, OnceLock};
 
 // =============================================================================
 // Wasm `env` JS Imports (provided by web/lf2_loader.js & target/qa/qa.cjs)
@@ -66,14 +66,17 @@ fn dispatch_host_events(host: &mut QaHost) {
     let _ = events;
 }
 
-static QA_HOST: OnceLock<Mutex<QaHost>> = OnceLock::new();
+thread_local! {
+    static QA_HOST: RefCell<QaHost> = RefCell::new(QaHost::new());
+}
 
 fn with_host<R>(f: impl FnOnce(&mut QaHost) -> R) -> R {
-    let lock = QA_HOST.get_or_init(|| Mutex::new(QaHost::new()));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let ret = f(&mut guard);
-    dispatch_host_events(&mut guard);
-    ret
+    QA_HOST.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ret = f(&mut guard);
+        dispatch_host_events(&mut guard);
+        ret
+    })
 }
 
 unsafe fn bytes_from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
@@ -414,6 +417,183 @@ pub extern "C" fn lf2_web_online_hash() -> u32 {
 #[no_mangle]
 pub extern "C" fn lf2_web_online_end() {
     with_host(|host| host.app.online_end());
+}
+
+// =============================================================================
+// Stage-2 Lua Mod & Live Hot-Reload Exports (`Module.evalLuaMod` / `hotReloadVfs`)
+// =============================================================================
+
+/// Evaluates and hot-reloads a Lua mod script into the live sandbox & `AssetDb`.
+///
+/// Returns the number of registered/reloaded entity or stage IDs (`>= 0`), or
+/// negative on error (`-22` invalid UTF-8/args, `-1` sandbox/syntax/runtime error).
+///
+/// # Safety
+/// `name_ptr` (`name_len`) and `src_ptr` (`src_len`) must point to valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_eval_lua_mod(
+    name_ptr: *const u8,
+    name_len: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+) -> i32 {
+    let Some(name) = (unsafe { str_from_raw(name_ptr, name_len) }) else {
+        return -22;
+    };
+    let Some(src) = (unsafe { str_from_raw(src_ptr, src_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.eval_lua_mod(name, src) {
+        Ok(ids) => ids.len() as i32,
+        Err(_) => -1,
+    })
+}
+
+/// Hot-reloads a file already written to the in-memory VFS (`.lua`, `.bmp`, `.wav`, `.dat`).
+///
+/// Returns reloaded item count (`>= 0`), or negative on error.
+///
+/// # Safety
+/// `path_ptr` must point to `path_len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_hot_reload_vfs(path_ptr: *const u8, path_len: usize) -> i32 {
+    let Some(path) = (unsafe { str_from_raw(path_ptr, path_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.hot_reload_vfs(path) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    })
+}
+
+// =============================================================================
+// Stage-2 Content-Addressed Streaming Pack Exports (`Module.mountRemotePack`)
+// =============================================================================
+
+/// Begins a verified streaming pack session by validating `pack.json` schema,
+/// canonical `manifest_root_sha256`, and all VFS paths.
+///
+/// Returns expected manifest entry count (`>= 0`), or negative on error.
+///
+/// # Safety
+/// `manifest_ptr` must point to `manifest_len` valid readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_pack_begin(
+    manifest_ptr: *const u8,
+    manifest_len: usize,
+) -> i32 {
+    let Some(manifest) = (unsafe { bytes_from_raw(manifest_ptr, manifest_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.pack_begin(manifest) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    })
+}
+
+/// Pushes one content-addressed wire blob for 4-layer security verification
+/// (path sanitization, pre-decompression SHA-256, anti-zip-bomb `Read::take`,
+/// Delta-PCM WAV reconstruction, and untrusted `lf2-lua` sandbox dry-run).
+///
+/// Returns satisfied entry count (`>= 0`), or negative on security rejection.
+///
+/// # Safety
+/// `sha_ptr` (`sha_len`) must be valid UTF-8 and `data_ptr` (`data_len`) readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_pack_push_blob(
+    sha_ptr: *const u8,
+    sha_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+) -> i32 {
+    let Some(sha) = (unsafe { str_from_raw(sha_ptr, sha_len) }) else {
+        return -22;
+    };
+    let Some(data) = (unsafe { bytes_from_raw(data_ptr, data_len) }) else {
+        return -22;
+    };
+    with_host(|host| match host.app.pack_push_blob(sha, data) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    })
+}
+
+/// Commits the verified pack staging session and atomically mounts all assets
+/// (VFS, BMP textures, WAV sounds, Lua scripts, and roster entries) into `Lf2App`.
+///
+/// Returns `1` on success or negative on missing blobs / error.
+#[no_mangle]
+pub extern "C" fn lf2_web_pack_commit() -> i32 {
+    with_host(|host| match host.app.pack_commit() {
+        Ok(_) => 1,
+        Err(_) => -1,
+    })
+}
+
+// =============================================================================
+// Stage-2 Sub-5ms GGPO Deterministic Rollback Exports (`Module.rollback`)
+// =============================================================================
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_subtick_interpolation(enabled: i32) {
+    with_host(|host| host.app.set_subtick_interpolation(enabled != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_begin(
+    mode: i32,
+    map: i32,
+    diff: i32,
+    seed: u32,
+    local_slot: i32,
+    player_mask: u32,
+) -> i32 {
+    with_host(|host| {
+        i32::from(
+            host.app
+                .rollback_begin(mode, map, diff, seed, local_slot, player_mask),
+        )
+    })
+}
+
+/// Pushes one arriving unreliable `48 B` GGPO datagram from WebRTC `RTCDataChannel`
+/// or WebTransport into the active rollback session.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_rollback_push_datagram(ptr: *const u8, len: usize) -> i32 {
+    let Some(bytes) = (unsafe { bytes_from_raw(ptr, len) }) else {
+        return -22;
+    };
+    with_host(|host| host.app.rollback_push_datagram(bytes))
+}
+
+/// Pops the next outbound `48 B` GGPO datagram into `out_ptr[..cap]`, returning
+/// the written byte length (`0` if queue empty, negative on error).
+///
+/// # Safety
+/// `out_ptr` must point to at least `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_rollback_pop_datagram(out_ptr: *mut u8, cap: usize) -> i32 {
+    if out_ptr.is_null() || cap == 0 {
+        return -22;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, cap) };
+    with_host(|host| host.app.rollback_pop_datagram(out))
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_stats_json() -> *const c_char {
+    with_host(|host| {
+        let json = host.app.rollback_stats_json();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_end() {
+    with_host(|host| host.app.rollback_end());
 }
 
 // =============================================================================

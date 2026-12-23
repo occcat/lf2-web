@@ -281,6 +281,271 @@
     };
   };
 
+  // --- Stage-2 Lua Mod Evaluation & VFS Hot-Reload Bridge ---
+  Module.evalLuaMod = function evalLuaMod(name, code) {
+    if (!wasmExports || typeof wasmExports.lf2_web_eval_lua_mod !== 'function') {
+      throw new Error('LF2 Lua runtime export is unavailable');
+    }
+    var nameBytes = enc.encode(String(name || 'mod.lua'));
+    var codeBytes = enc.encode(String(code || ''));
+    return withTempBytes(nameBytes, function (np, nl) {
+      return withTempBytes(codeBytes, function (cp, cl) {
+        return wasmExports.lf2_web_eval_lua_mod(np, nl, cp, cl);
+      });
+    });
+  };
+
+  Module.hotReloadVfs = function hotReloadVfs(path) {
+    if (!wasmExports || typeof wasmExports.lf2_web_hot_reload_vfs !== 'function') {
+      throw new Error('LF2 VFS hot-reload export is unavailable');
+    }
+    var pathBytes = enc.encode(normalizePath(path));
+    return withTempBytes(pathBytes, function (pp, pl) {
+      return wasmExports.lf2_web_hot_reload_vfs(pp, pl);
+    });
+  };
+
+  // --- Stage-2 Content-Addressed Remote Pack Streaming (`IndexedDB lf2-cas-v1` + 4-Layer Rust Guard) ---
+  function openCasDb() {
+    if (!global.indexedDB || typeof global.indexedDB.open !== 'function') {
+      return Promise.resolve(null);
+    }
+    return new Promise(function (resolve) {
+      try {
+        var req = global.indexedDB.open('lf2-cas-v1', 1);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains('blobs')) {
+            db.createObjectStore('blobs');
+          }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { resolve(null); };
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function casGet(db, sha) {
+    if (!db) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction('blobs', 'readonly');
+        var req = tx.objectStore('blobs').get(sha);
+        req.onsuccess = function () {
+          var v = req.result;
+          if (v instanceof Uint8Array) resolve(v);
+          else if (v instanceof ArrayBuffer) resolve(new Uint8Array(v));
+          else resolve(null);
+        };
+        req.onerror = function () { resolve(null); };
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function casPut(db, sha, bytes) {
+    if (!db) return Promise.resolve();
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction('blobs', 'readwrite');
+        tx.objectStore('blobs').put(bytes, sha);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { resolve(); };
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  Module.mountRemotePack = function mountRemotePack(manifestUrl) {
+    if (!wasmExports ||
+        typeof wasmExports.lf2_web_pack_begin !== 'function' ||
+        typeof wasmExports.lf2_web_pack_push_blob !== 'function' ||
+        typeof wasmExports.lf2_web_pack_commit !== 'function') {
+      return Promise.reject(new Error('LF2 streaming pack exports are unavailable'));
+    }
+    var rawUrl = String(manifestUrl || '');
+    var fullManifestUrl = /\.json(?:$|\?)/i.test(rawUrl)
+      ? rawUrl
+      : rawUrl.replace(/\/+$/, '') + '/pack.json';
+    var baseUrl = fullManifestUrl.replace(/\/[^/?#]+(?:\?.*)?$/, '');
+
+    return global.fetch(fullManifestUrl).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' fetching ' + fullManifestUrl);
+      return resp.arrayBuffer();
+    }).then(function (buf) {
+      var manifestBytes = new Uint8Array(buf);
+      var manifest = JSON.parse(dec.decode(manifestBytes));
+      var beginRc = withTempBytes(manifestBytes, function (mp, ml) {
+        return wasmExports.lf2_web_pack_begin(mp, ml);
+      });
+      if (beginRc < 0) {
+        throw new Error('Pack manifest rejected by Rust security guard (code ' + beginRc + ')');
+      }
+
+      var entries = Array.isArray(manifest.entries) ? manifest.entries : [];
+      var uniqueShas = [];
+      var seen = new Set();
+      for (var i = 0; i < entries.length; i++) {
+        var sha = String(entries[i].sha256 || '').toLowerCase();
+        if (sha && !seen.has(sha)) {
+          seen.add(sha);
+          uniqueShas.push(sha);
+        }
+      }
+
+      var stats = {
+        packId: String(manifest.pack_id || ''),
+        entries: entries.length,
+        cacheHits: 0,
+        networkFetches: 0
+      };
+
+      return openCasDb().then(function (db) {
+        var chain = Promise.resolve();
+        uniqueShas.forEach(function (sha) {
+          chain = chain.then(function () {
+            return casGet(db, sha).then(function (cached) {
+              if (cached) {
+                stats.cacheHits++;
+                return cached;
+              }
+              var blobUrl = baseUrl + '/blobs/' + sha;
+              return global.fetch(blobUrl).then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status + ' fetching blob ' + sha);
+                return r.arrayBuffer();
+              }).then(function (ab) {
+                stats.networkFetches++;
+                var bytes = new Uint8Array(ab);
+                return casPut(db, sha, bytes).then(function () { return bytes; });
+              });
+            }).then(function (blobBytes) {
+              var shaBytes = enc.encode(sha);
+              var rc = withTempBytes(shaBytes, function (sp, sl) {
+                return withTempBytes(blobBytes, function (dp, dl) {
+                  return wasmExports.lf2_web_pack_push_blob(sp, sl, dp, dl);
+                });
+              });
+              if (rc < 0) {
+                throw new Error('Blob ' + sha + ' rejected by 4-layer Rust security sandbox');
+              }
+            });
+          });
+        });
+        return chain.then(function () {
+          var commitRc = wasmExports.lf2_web_pack_commit();
+          if (commitRc < 0) {
+            throw new Error('Pack commit failed (code ' + commitRc + ')');
+          }
+          return stats;
+        });
+      });
+    });
+  };
+
+  // --- Stage-2 Sub-5ms GGPO Deterministic Rollback Bridge (WebRTC DataChannel / WebTransport) ---
+  var rollbackOutboundSink = null;
+
+  function flushRollbackOutbound() {
+    if (!rollbackOutboundSink || !wasmExports || typeof wasmExports.lf2_web_rollback_pop_datagram !== 'function') {
+      return;
+    }
+    for (var i = 0; i < 16; i++) {
+      var pkt = Module.rollback.popDatagram();
+      if (!pkt) break;
+      try { rollbackOutboundSink(pkt); } catch (_) { break; }
+    }
+  }
+
+  Module.rollback = {
+    begin: function (opts) {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_begin !== 'function') {
+        throw new Error('LF2 GGPO rollback exports are unavailable');
+      }
+      var o = opts || {};
+      return Boolean(wasmExports.lf2_web_rollback_begin(
+        (o.mode != null ? o.mode : 0) | 0,
+        (o.map != null ? o.map : 99) | 0,
+        (o.diff != null ? o.diff : 1) | 0,
+        (o.seed != null ? o.seed : 0x1F2026) >>> 0,
+        (o.localSlot != null ? o.localSlot : 0) | 0,
+        (o.playerMask != null ? o.playerMask : 0x03) >>> 0
+      ));
+    },
+    pushDatagram: function (data) {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_push_datagram !== 'function') return -1;
+      var bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      return withTempBytes(bytes, function (ptr, len) {
+        return wasmExports.lf2_web_rollback_push_datagram(ptr, len);
+      });
+    },
+    popDatagram: function () {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_pop_datagram !== 'function') return null;
+      var cap = 128;
+      var ptr = wasmExports.lf2_vfs_alloc(cap);
+      if (!ptr) return null;
+      try {
+        var n = wasmExports.lf2_web_rollback_pop_datagram(ptr, cap);
+        if (n <= 0) return null;
+        return memU8().slice(ptr, ptr + n);
+      } finally {
+        wasmExports.lf2_vfs_free(ptr, cap);
+      }
+    },
+    stats: function () {
+      if (!wasmExports || typeof wasmExports.lf2_web_rollback_stats_json !== 'function') {
+        return { active: false };
+      }
+      var ptr = wasmExports.lf2_web_rollback_stats_json();
+      try { return JSON.parse(utf8ToString(ptr) || '{}'); } catch (_) { return { active: false }; }
+    },
+    end: function () {
+      rollbackOutboundSink = null;
+      if (wasmExports && typeof wasmExports.lf2_web_rollback_end === 'function') {
+        wasmExports.lf2_web_rollback_end();
+      }
+    },
+    attachDataChannel: function (dc) {
+      if (!dc) return;
+      dc.binaryType = 'arraybuffer';
+      dc.onmessage = function (ev) {
+        var payload = ev && ev.data;
+        if (payload instanceof ArrayBuffer) {
+          Module.rollback.pushDatagram(new Uint8Array(payload));
+        } else if (ArrayBuffer.isView(payload)) {
+          Module.rollback.pushDatagram(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength));
+        }
+      };
+      rollbackOutboundSink = function (pkt) {
+        if (dc.readyState === 'open') dc.send(pkt);
+      };
+    },
+    attachWebTransport: function (transport) {
+      if (!transport || !transport.datagrams) return;
+      var writer = transport.datagrams.writable && transport.datagrams.writable.getWriter
+        ? transport.datagrams.writable.getWriter()
+        : null;
+      if (writer) {
+        rollbackOutboundSink = function (pkt) {
+          writer.write(pkt).catch(function () {});
+        };
+      }
+      if (transport.datagrams.readable && transport.datagrams.readable.getReader) {
+        var reader = transport.datagrams.readable.getReader();
+        (function pump() {
+          reader.read().then(function (res) {
+            if (res.done) return;
+            if (res.value) Module.rollback.pushDatagram(res.value);
+            pump();
+          }).catch(function () {});
+        })();
+      }
+    }
+  };
+
   // --- Low-Latency WebAudio Bridge (AudioWorkletNode 128f + ScriptProcessorNode 256f fallback) ---
   var audioCtx = null;
   var audioInitStarted = false;
@@ -720,6 +985,7 @@
     if (typeof wasmExports.lf2_frame_tick === 'function') {
       wasmExports.lf2_frame_tick(typeof nowMs === 'number' ? nowMs : global.performance.now());
     }
+    flushRollbackOutbound();
     var p = ensurePresenter();
     if (p) p.present();
   }

@@ -600,7 +600,9 @@ def strip_ntsd_grid_green(raw: bytes, max_y: int = 410, bmp_stats: dict | None =
 
 
 def main(argv=None):
-    sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     t0 = time.time()
 
     default_compress = os.environ.get("LF2_ASSET_COMPRESS", "none").strip().lower() or "none"

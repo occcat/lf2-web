@@ -3,6 +3,7 @@
 
 use crate::events::HitSpark;
 use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
+use lf2_lua::EntityVars;
 
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 #[derive(Clone, Debug, PartialEq)]
@@ -157,8 +158,15 @@ pub struct Object {
     pub follow_order: i32,
     pub input_history: [i32; 5],
 
-    /// Rollback-safe POD blackboard for Stage-2 `lf2-lua` scripts.
-    pub lua_vars: [i32; 16],
+    /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
+    pub vars: EntityVars,
+    /// Inline POD UTF-8 tag for `ctx.find_tagged("boss")` (zero heap allocation).
+    pub tag: [u8; 24],
+    pub tag_len: u8,
+    /// True once `lf2-lua`'s `on_spawn` hook has executed for this entity instance.
+    pub lua_spawn_notified: bool,
+    /// Last `frame_id1` delivered to `lf2-lua`'s `on_frame_enter` (`u32::MAX` = none).
+    pub lua_last_frame_notified: u32,
 }
 
 impl Default for Object {
@@ -288,8 +296,44 @@ impl Object {
             ai_target_z: -1000,
             follow_order: 0,
             input_history: [0; 5],
-            lua_vars: [0; 16],
+            vars: EntityVars::new(),
+            tag: [0; 24],
+            tag_len: 0,
+            lua_spawn_notified: false,
+            lua_last_frame_notified: u32::MAX,
         }
+    }
+
+    /// Sets the inline POD entity tag (truncated cleanly to 24 UTF-8 bytes).
+    pub fn set_tag(&mut self, tag: &str) {
+        self.tag = [0; 24];
+        let mut len = 0usize;
+        for ch in tag.chars() {
+            let n = ch.len_utf8();
+            if len + n > self.tag.len() {
+                break;
+            }
+            ch.encode_utf8(&mut self.tag[len..len + n]);
+            len += n;
+        }
+        self.tag_len = len as u8;
+    }
+
+    /// Clears the inline POD entity tag.
+    #[inline]
+    pub fn clear_tag(&mut self) {
+        self.tag = [0; 24];
+        self.tag_len = 0;
+    }
+
+    /// Returns the inline POD entity tag if non-empty.
+    #[inline]
+    pub fn tag_str(&self) -> Option<&str> {
+        let len = (self.tag_len as usize).min(self.tag.len());
+        if len == 0 {
+            return None;
+        }
+        std::str::from_utf8(&self.tag[..len]).ok()
     }
 
     /// Resets this slot in-place with exact `0x004061d0` defaults.

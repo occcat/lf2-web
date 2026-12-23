@@ -11,6 +11,7 @@ use lf2_core::{
     STATE_LYING, STATE_SELF_DESPAWN, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
 use lf2_data::{AssetDb, EnemySpawnIr, PhaseIr, StageCatalog, StageIr};
+use lf2_lua::StageVars;
 
 /// Default LF2 Hero-Bag (`id: 1000` random hero rotation inside `StageRuntime`).
 pub const DEFAULT_HERO_BAG: [u32; 10] = [1, 2, 4, 5, 6, 11, 9, 10, 8, 7];
@@ -102,6 +103,10 @@ pub struct StageRuntime {
     pub hero_bag: [u32; 10],
     /// Rollback-safe hero bag cursor (previously file-static `s_hero_bag_cursor`).
     pub hero_bag_cursor: i32,
+    /// Rollback-safe POD stage blackboard (`64 B`, `Copy`) for `lf2-lua` stage hooks & sequences.
+    pub vars: StageVars,
+    /// True while a Lua cutscene (`lf2.stage.sequence`) holds player input locked.
+    pub input_locked: bool,
 }
 
 impl Default for StageRuntime {
@@ -128,6 +133,8 @@ impl StageRuntime {
             bg_zmax: 470,
             hero_bag: DEFAULT_HERO_BAG,
             hero_bag_cursor: -1,
+            vars: StageVars::new(),
+            input_locked: false,
         }
     }
 
@@ -445,6 +452,8 @@ impl StageRuntime {
         self.failed = false;
         self.phase_spawned = false;
         self.active_queue.clear();
+        self.vars.clear();
+        self.input_locked = false;
 
         let phase = db.stages.get(stage_id)?.phases.first()?.clone();
         self.spawn_phase_enemies(pool, db, rng, &phase);
@@ -494,6 +503,8 @@ impl StageRuntime {
             self.active_queue.clear();
             return (false, None);
         };
+        self.vars.reset_sequence();
+        self.input_locked = false;
         self.spawn_phase_enemies(pool, db, rng, &next_phase);
         let music = (!next_phase.music.is_empty()).then_some(next_phase.music);
         (true, music)

@@ -4,6 +4,11 @@
 /dist/
 /target/
 
+# Legacy local build/checkout folders (ignored if present on local disk)
+/LF2-decomp/
+/emsdk/
+/build_wasm_obj/
+
 # 本机配置、凭据与缓存
 .env
 .env.*

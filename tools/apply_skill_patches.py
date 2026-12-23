@@ -109,3 +109,29 @@ patch_once(
     if (attacker->file->id == BAT_CHASE_DAT) half_shift = static_cast<int32_t>(half_shift);
     injured->x_position += half_shift;""",
 )
+
+patch_once(
+    "src/gameplay/entity.cpp", "mirror_vanilla_bat_launch",
+    "                bat->x_velocity = static_cast<double>(lf2_random(4, 21) - 11);",
+    """                // mirror_vanilla_bat_launch: keep the same random draw relative
+                // to the caster, including the backward part of the spread.
+                bat->x_velocity = static_cast<double>(lf2_random(4, 21) - 11);
+                if (get_active_edition_index() == 0 && obj->facing == FACING_LEFT)
+                    bat->x_velocity = -bat->x_velocity;""",
+)
+patch_once(
+    "src/gameplay/entity.cpp", "round_vanilla_bat_motion",
+    """    obj->x = static_cast<int32_t>(obj->x_position);
+    obj->y = static_cast<int32_t>(obj->y_position);
+    obj->z = static_cast<int32_t>(obj->z_position);
+    if (obj->frame_id1 < MAX_FRAMES &&""",
+    """    // round_vanilla_bat_motion: quantize displacement from the last
+    // collision coordinate. Keep the precise position for the next tick.
+    if (file->id == BAT_CHASE_DAT && get_active_edition_index() == 0)
+        obj->x += static_cast<int32_t>(std::round(obj->x_position - obj->x));
+    else
+        obj->x = static_cast<int32_t>(obj->x_position);
+    obj->y = static_cast<int32_t>(obj->y_position);
+    obj->z = static_cast<int32_t>(obj->z_position);
+    if (obj->frame_id1 < MAX_FRAMES &&""",
+)

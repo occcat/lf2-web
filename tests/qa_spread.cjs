@@ -7,6 +7,19 @@ const {simulate} = require('../tools/qa_skills.cjs');
 
 async function check(edition, plan) {
   const {Module} = await open(edition, true);
+  if (edition === 'vanilla') {
+    // The sandbox steps the random stream by (23 * seed) % 127.
+    // Exercise all its offsets for each original summon and copy route.
+    for (const route of ['direct','copy','recopy']) {
+      for (const source of [0, 5, 9, 110]) {
+        const bats = plan.cases.filter(c => (c.route.mechanism || c.route.kind) === route &&
+          c.character_id === 38 && c.source_frame === source && c.command === 'Uj');
+        assert.deepEqual(bats.map(c => c.facing).sort(), ['left','right']);
+        compare(Module, 'vanilla bats ' + route + ' F' + source, bats, 225, 127);
+      }
+    }
+    return;
+  }
   const ninja = edition === 'ntsd';
   const cases = plan.cases.filter(c => c.route.kind === 'direct' &&
     (ninja ? c.character_id === 23 && c.source_frame === 0 && c.command === 'Da'
@@ -23,10 +36,11 @@ async function check(edition, plan) {
   }
 }
 
-function compare(Module, edition, cases, spawned) {
+function compare(Module, edition, cases, spawned, seeds = 5) {
   let hits = 0;
-  for (const distance of [25, 33, 62, 90, 115, 175, 210]) {
-    for (let seed = 0; seed < 5; ++seed) {
+  const distances = [25, 33, 62, 90, 115, 175, 210];
+  for (const distance of distances) {
+    for (let seed = 0; seed < seeds; ++seed) {
       const damage = cases.map(c => {
         const result = simulate(Module, c, seed, 1, distance);
         assert.equal(result.error, undefined);
@@ -39,11 +53,11 @@ function compare(Module, edition, cases, spawned) {
     }
   }
   assert.ok(hits > 0, 'The two directions must not both miss every trial');
-  console.log(edition, '35 mirrored spawn pairs checked, hits:', hits);
+  console.log(edition, distances.length * seeds, 'mirrored spawn pairs checked, hits:', hits);
 }
 
 async function main() {
   const matrix = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  for (const ed of ['ver1','ver2','ver3','ntsd']) await check(ed, matrix[ed]);
+  for (const ed of ['vanilla','ver1','ver2','ver3','ntsd']) await check(ed, matrix[ed]);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

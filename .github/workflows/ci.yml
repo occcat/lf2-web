@@ -67,6 +67,11 @@ jobs:
           ./emsdk/emsdk activate 7.0.5
           source ./emsdk/emsdk_env.sh
           python tools/build_wasm.py
+          src=LF2-decomp/lifted/src
+          em++ -std=c++20 -O2 -UNDEBUG -sUSE_SDL=2 -sENVIRONMENT=node \
+            -I"$src" -I"$src/core" tests/renderer.cpp \
+            build_wasm_obj/src_graphics_{renderer,embedded_ui_web}.o -o build_wasm_obj/test_renderer.js
+          node build_wasm_obj/test_renderer.js
       - name: 验证网页、脚本和 Wasm 模块
         run: |
           cmp web/index.html dist/index.html

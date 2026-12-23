@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from move_guide import moves_for, parse_frames
+from move_guide import moves_for, parse_frames, repair_move_frames
 from move_names import character_name
 
 
@@ -13,6 +13,33 @@ def guide(text, family="kate", cid=8):
 
 
 class MoveGuideTests(unittest.TestCase):
+    def test_itachi_startup_and_optional_defend(self):
+        frames = parse_frames("""
+            <frame> 0 standing
+              hit_Fj: 260 hit_Dj: 293
+            <frame_end>
+            <frame> 260 kunai2
+              next: 999
+            <frame_end>
+            <frame> 293 amaterasu
+              next: 999 hit_d: 294
+            <frame_end>
+            <frame> 294 amaterasu
+              next: 295
+            <frame_end>
+            <frame> 295 amaterasu
+              hit_a: 999
+            <frame_end>
+        """)
+        self.assertFalse(repair_move_frames("kate", 9, frames))
+        self.assertFalse(repair_move_frames("ntsd", 8, frames))
+        self.assertTrue(repair_move_frames("ntsd", 9, frames))
+        moves = {m["frame"]: m for m in moves_for("ntsd", 9, frames)}
+        self.assertEqual(moves[260]["skill"], "写轮眼幻术")
+        self.assertIn("同一横线", moves[260]["note"])
+        self.assertEqual(moves[294]["skill"], "天照·提前发动")
+        self.assertEqual(moves[0]["input"], "防+下+跳 → 攻")
+
     def test_followup_across_automatic_frames_and_back_edge(self):
         moves = guide("""
             <frame> 0 standing

@@ -33,3 +33,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE void qa_p2_multi_clone() {
     fighter->frame_id1 = 271;
     fighter->wait_counter = 0;
 }
+
+extern "C" EMSCRIPTEN_KEEPALIVE int qa_sheet_start(int id, int index) {
+    auto* file = g_app->find_loaded_file(id);
+    return file && index >= 0 && index < file->bmp_count ? file->sheet_start[index] : -1;
+}

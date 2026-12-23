@@ -38,6 +38,38 @@ async function main() {
     assert.equal(clones().length, 0, 'clones must still fall when their master is defeated');
   }
   console.log('NTSD clone survival, combat and master KO passed');
+
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => m._qa_sheet_start(435, i)),
+    [0, 36, 37, 38, 62, 63, 64, 65]);
+  for (const depth of [0, 40]) {
+    duel(9, 11, 1, depth);
+    tap('LDK');
+    const frames = new Set();
+    for (let i = 0; i < 85; i++) {
+      for (const o of state().spawnedSample) if (o.id === 435) frames.add(o.frame);
+      ticks(1);
+    }
+    assert.ok(frames.has(116) && frames.has(110));
+    for (const f of [111, 112, 129, 132, 135]) assert.equal(frames.has(f), depth === 0);
+    assert.equal(state().fighters[1].hp < 500, depth === 0);
+  }
+  for (const early of [false, true]) {
+    duel(9);
+    tap('LSK');
+    assert.equal(state().fighters[0].frame, 293);
+    ticks(3);
+    if (early) tap('L');
+    ticks(3);
+    assert.equal(state().fighters[0].frame === 293, !early);
+    ticks(83);
+    assert.equal(state().fighters[0].frame, 301);
+    assert.ok(state().spawnedSample.some(o => o.id === 205 && o.frame >= 80 && o.frame <= 88));
+    assert.ok(state().fighters[1].hp < 500);
+    tap('J');
+    ticks(12);
+    assert.notEqual(state().fighters[0].frame, 301);
+  }
+  console.log('NTSD genjutsu hit/miss, Amaterasu auto/early cast and recovery passed');
 }
 
 main().catch(err => { console.error(err); process.exitCode = 1; });

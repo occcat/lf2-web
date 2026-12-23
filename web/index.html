@@ -1778,7 +1778,8 @@ function updateDrawerScopeButtons() {
     const title = [move.raw, move.frame != null ? '第 ' + move.frame + ' 帧' : '',
       move.also?.length ? '也可在' + move.also.join('、') + '使用' : ''].filter(Boolean).join(' · ');
     const cost = move.cost ? `<small title="本段消耗">${escapeText(move.cost)}</small>` : '';
-    const when = move.condition ? `<div class="move-when">${escapeText(move.condition)}</div>` : '';
+    const hint = move.condition || move.note;
+    const when = hint ? `<div class="move-when">${escapeText(hint)}</div>` : '';
     const keys = commandKeys(move.input);
     return `<div class="move" title="${escapeText(title)}">
       ${when}<div class="move-name">${escapeText(move.skill)}${cost}</div>
@@ -1869,7 +1870,7 @@ function updateDrawerScopeButtons() {
         matches.push(c);
         continue;
       }
-      const moves = c.moves.filter(m => [m.skill, m.raw, m.condition, m.input, ...(m.also || [])]
+      const moves = c.moves.filter(m => [m.skill, m.raw, m.condition, m.note, m.input, ...(m.also || [])]
         .join(' ').toLowerCase().includes(q));
       if (moves.length) matches.push({...c, moves});
     }

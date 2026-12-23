@@ -23,6 +23,11 @@ patch_once(
                         frames[source].next = target;
                 };
                 if (edition >= 1 && edition <= 3 && f->id == 5) resume(360, 361, 362);
+                // One input completes Amaterasu. Defend during startup still casts early.
+                if (edition == 4 && f->id == 9 && frames[293].present &&
+                    frames[293].next == 999 && frames[293].hit_d == 294 &&
+                    frames[294].present && frames[294].next == 295 && frames[295].present)
+                    frames[293].next = 294;
                 if (edition == 4 && f->id == 15) {
                     resume(124, 297, 999);
                     resume(125, 297, 999);
@@ -154,4 +159,11 @@ patch_once(
                         }
                     }
                     no->blink_time = obj->blink_time;""",
+)
+
+patch_once(
+    "src/data/dat_loader.cpp", "single_picture_sheet_start",
+    "                    size_t p2 = token.find('-');",
+    """                    // single_picture_sheet_start: file(36) and file(36-40) both start at 36.
+                    size_t p2 = token.find_first_of("-)", p1 + 1);""",
 )

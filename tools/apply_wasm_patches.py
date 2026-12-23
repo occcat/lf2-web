@@ -2361,3 +2361,4 @@ apply_stage_fixes(LIFTED)
 import apply_hud_patches
 import apply_skill_patches
 import apply_online_patches
+import apply_rematch_patches

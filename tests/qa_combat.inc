@@ -1,7 +1,9 @@
 // Test-only battle controls. Keep the production input and summon paths intact.
 extern "C" EMSCRIPTEN_KEEPALIVE void qa_duel(int player, int target, int seat, int depth) {
-    lf2_web_quick_vs(player, target, 2);
-    const int selected = g_app->get_slot(1).roster_idx;
+    const bool random = player < 0;
+    lf2_web_quick_vs(player, target, random ? -1 : 2);
+    if (random) g_app->set_slot_config(0, true, true, 0, 1);
+    const int selected = random ? 0 : g_app->get_slot(1).roster_idx;
     if (seat != 1) g_app->set_slot_config(1, false, false, 0, 2);
     g_app->set_slot_config(seat, true, true, selected, 2);
     g_app->update();

@@ -2,6 +2,67 @@
 const assert = require('node:assert/strict');
 const { open } = require('../tools/qa_runtime.cjs');
 
+async function testRematch(edition) {
+  const { Module: m } = await open(edition);
+  const state = () => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
+  const key = n => {
+    m._lf2_web_send_vk(111 + n, 1);
+    m._lf2_web_send_vk(111 + n, 0);
+    m._qa_ticks(5);
+  };
+  const lineup = s => s.fighters.slice(0, s.stageMode ? 1 : 2).map(o => [o.id, o.team, o.owner]);
+  const retry = (victim, delay, pause = false) => {
+    const before = state();
+    assert.equal(before.canRematch, false);
+    m._qa_set_hp(victim, 0);
+    m._qa_ticks(delay);
+    assert.equal(state().canRematch, true);
+    if (pause) {
+      key(1);
+      assert.equal(state().paused, true);
+    }
+    key(7);
+    const after = state();
+    assert.ok(after.inBattle && !after.roundEnding && !after.canRematch && !after.paused);
+    assert.ok(after.battleElapsed < 6 && !after.fastForward);
+    assert.deepEqual(lineup(after), lineup(before));
+    assert.equal(after.activeBgId, before.activeBgId);
+    assert.equal(after.stageMode, before.stageMode);
+    if (before.stageMode) {
+      assert.equal(after.stageId, before.stageId);
+      assert.equal(after.stagePhase, 0);
+    }
+    for (const f of after.fighters.slice(0, after.stageMode ? 1 : 2)) {
+      assert.deepEqual([f.hp, f.mp], [500, 500]);
+    }
+  };
+  m._qa_duel(2, 11, 3, 0);
+  m._qa_ticks(15);
+  m._qa_set_hp(0, 100);
+  m._qa_set_hp(1, 100);
+  key(7);
+  assert.ok(state().battleElapsed >= 15);
+  for (const f of state().fighters.slice(0, 2)) assert.deepEqual([f.hp, f.mp], [500, 500]);
+  retry(1, 160, true);
+  retry(0, 5);
+  m._qa_duel(-1, -1, 1, 0);
+  retry(0, 160);
+  retry(1, 160);
+  key(3);
+  m._qa_set_hp(0, 0);
+  m._qa_ticks(160);
+  key(7);
+  assert.ok(state().functionLocked && state().roundEnding && !state().canRematch);
+
+  for (const stage of [0, 1, 5]) {
+    m._lf2_web_quick_stage(2, stage);
+    m._qa_ticks(5);
+    assert.equal(state().stageId, stage * 10);
+    retry(0, 160);
+  }
+  console.log(edition, 'in-round recovery, local rematches, random roster, lock and stages passed');
+}
+
 async function main() {
   const { Module: m } = await open('ntsd');
   const state = () => JSON.parse(m.ccall('lf2_web_get_state_json', 'string', [], []));
@@ -70,6 +131,7 @@ async function main() {
     assert.notEqual(state().fighters[0].frame, 301);
   }
   console.log('NTSD genjutsu hit/miss, Amaterasu auto/early cast and recovery passed');
+  for (const edition of ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']) await testRematch(edition);
 }
 
 main().catch(err => { console.error(err); process.exitCode = 1; });

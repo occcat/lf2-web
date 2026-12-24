@@ -80,7 +80,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
   - 从菜单进入：主菜单选 `network game`。房主选 `Host Game`，把画面上的 `Your IP` 告诉对方。开着代理或 VPN 时，这里优先显示局域网地址。对方选 `Connect to Opponent`，输入这个地址后按回车。端口固定为 UDP 12345。等待时按 `Esc` 取消，连不上时原因显示在选项下方。
   - 从命令行进入：房主 `lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:12345`，客机 `lf2-desktop --assets dist --edition vanilla --net-connect <房主地址>:12345`。
   - 双方要选同一个版本。种子由房主决定，客机加入时得到。人物固定为名单里的前两名，地图随机。
-  - 只支持能直接访问到的地址，通常是同一个局域网。房主的防火墙要允许这个端口的 UDP 入站。
+  - 只支持能直接访问到的地址，通常是同一个局域网。房主的防火墙要允许这个端口的 UDP 入站。Windows 会在第一次建主机时询问，选“允许”，否则别的电脑连不进来。
 - **64 位桌面端经过中继**，用于双方不能直接访问时：
   - 启动中继：`lf2-desktop --net-relay 0.0.0.0:19999`
   - 房主：`lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:0 --net-relay <中继地址>:19999 --net-room 1`

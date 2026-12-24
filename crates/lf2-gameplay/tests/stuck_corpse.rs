@@ -127,6 +127,28 @@ fn only_a_waiting_body_that_never_lies_is_counted() {
     }
 }
 
+/// Firzen's ice balls can keep a body frozen where it stands. Whoever is hit pauses with a negative
+/// `shaking`.
+#[test]
+fn a_body_hit_on_the_ground_for_good_changes_sides_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| {
+        (enemy.hp, enemy.join_hp, enemy.frame_id1) = (0, 80, SCENE);
+    });
+    let mut hit_until_it_joins = |limit: u16| {
+        (0..limit).find(|_| {
+            let enemy = &mut world.pool.slots[ENEMY];
+            if enemy.shaking == 0 {
+                enemy.shaking = -3;
+            }
+            world.step_frame(&db, &FrameInput::default());
+            world.pool.slots[ENEMY].team == 1
+        })
+    };
+    assert_eq!(hit_until_it_joins(STUCK_CORPSE_TICKS - 1), None);
+    assert!(hit_until_it_joins(STUCK_CORPSE_TICKS).is_some());
+}
+
 /// A boss may play a long scene on the ground before it falls for the last time.
 #[test]
 fn a_scene_on_the_ground_is_not_cut_short() {

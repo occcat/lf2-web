@@ -1673,8 +1673,9 @@ impl WorldState {
     /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
     /// once the limit is reached.
     ///
-    /// Only ticks in the air or in a hit pause count. Some of Kate's bosses play a scene of almost
-    /// 600 ticks on the ground between their last hit and lying down.
+    /// Only ticks in the air or in a hit pause count, and the pause of whoever was hit is negative.
+    /// Some of Kate's bosses play a scene of almost 600 ticks on the ground between their last hit
+    /// and lying down.
     fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
@@ -1686,7 +1687,7 @@ impl WorldState {
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
             *timer = 0;
-        } else if obj.y < 0 || obj.shaking > 0 {
+        } else if obj.y < 0 || obj.shaking != 0 {
             *timer += 1;
         }
         if *timer < STUCK_CORPSE_TICKS {

@@ -1198,13 +1198,15 @@ impl QaHost {
                     right = walk && (turn != (p.facing == FACING_RIGHT));
                     left = walk && !right;
                     let blocked = p.blocked_left || p.blocked_right;
-                    // Stones also stand in the way of walking up and down.
+                    // Stones also stand in the way of walking up and down. Jump over them, or pick
+                    // them up and throw them away.
                     let detour = !close_z && self.stage_run.ticks % 240 < 2;
+                    let clears = !close_z && (120..124).contains(&(self.stage_run.ticks % 240));
                     let strikes = ((there && close_z) || blocked) && self.stage_run.ticks % 4 < 2;
                     jump = p.y == 0 && (strikes || detour);
                     // Nobody jumps with a stone in their hands.
                     let carries = matches!(p.frame_id1, 12..=18);
-                    attack = (p.y < -60 || carries) && self.stage_run.ticks % 4 < 2;
+                    attack = (p.y < -60 || carries || clears) && self.stage_run.ticks % 4 < 2;
                 }
                 let step = self.stage_run.ticks % 240;
                 let runs_in = self.stage_run.ticks % 480 >= 240;

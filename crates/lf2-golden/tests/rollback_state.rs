@@ -1,5 +1,5 @@
 //! What rollback matches need from the simulation: both sides stay identical, whichever of them had
-//! to roll back.
+//! to roll back, and all eight seats belong to humans.
 
 use lf2_core::{Edition, ObjSlot, VisualRng, MAX_OBJECTS};
 use lf2_data::AssetDb;
@@ -8,7 +8,7 @@ use lf2_gameplay::{AudioEvent, HitSpark, Object, WorldRollbackSim, WorldState};
 use lf2_golden::assets::synthetic_db;
 use lf2_golden::battle::{Match, Scenario, SCENARIOS};
 use lf2_golden::digest::{world_differences, Hasher};
-use lf2_net::{RollbackSim, MAX_ROLLBACK_FRAMES};
+use lf2_net::{AudioRollbackTracker, RollbackSim, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
 use std::sync::Arc;
 
 /// Runs `check` on every scenario under every edition's rules and fails with all it reports.
@@ -219,4 +219,32 @@ fn state_outside_the_hash_does_not_influence_the_match() {
         }
         Ok(())
     });
+}
+
+/// Pressing defend, jump, defend, jump calls the whole team over. Only humans can do that.
+#[test]
+fn every_seat_can_give_team_orders() {
+    const DEFEND: u8 = 0x02;
+    const JUMP: u8 = 0x04;
+    let db = Arc::new(synthetic_db(Edition::Vanilla));
+    for seat in 0..MAX_PLAYERS {
+        let mut world = WorldState::new(Edition::Vanilla);
+        for fighter in 0..MAX_PLAYERS {
+            let team = fighter as u32 % 2 + 1;
+            let x = 300 + 200 * fighter as i32;
+            assert!(world.spawn_fighter(&db, fighter, 11, team, x, 400, true));
+        }
+        let mut sim = WorldRollbackSim::new(world, Arc::clone(&db));
+        let mut audio = AudioRollbackTracker::new();
+        for button in [DEFEND, 0, JUMP, 0, DEFEND, 0, JUMP, 0] {
+            let mut inputs = [0; MAX_PLAYERS];
+            inputs[seat] = button;
+            let tick = sim.tick() + 1;
+            sim.step(&inputs, tick, &mut audio);
+        }
+        let called: [bool; MAX_PLAYERS] =
+            std::array::from_fn(|fighter| sim.world.pool.slots[fighter].ai_target_x != -1000);
+        let team: [bool; MAX_PLAYERS] = std::array::from_fn(|fighter| fighter % 2 == seat % 2);
+        assert_eq!(called, team, "called from seat {seat}");
+    }
 }

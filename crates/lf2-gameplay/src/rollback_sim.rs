@@ -72,6 +72,7 @@ impl RollbackSim for WorldRollbackSim {
         }
         let frame_in = FrameInput {
             slot_inputs,
+            eight_humans: true,
             ..Default::default()
         };
         self.world.advance_hit_sparks();

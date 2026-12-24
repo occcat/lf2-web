@@ -55,6 +55,9 @@ pub struct PlayerSlotConfig {
 pub struct FrameInput {
     /// Live human inputs for slots `0..8` (`Some` overrides slot when joined human).
     pub slot_inputs: [Option<InputState>; 8],
+    /// Lets humans play in all eight seats, as in a rollback match. Otherwise the last four belong
+    /// to the AI whatever their configuration says, because the original game has four players.
+    pub eight_humans: bool,
     /// Optional 8-slot packed input bytes for replay playback or lockstep net sync.
     pub playback_inputs: Option<[u8; 8]>,
     /// Optional replay function/unlock flags applied in phase 0 during playback.
@@ -638,6 +641,13 @@ impl WorldState {
         }
     }
 
+    /// Whether a human plays the seat that `Object::owner` names.
+    fn is_human_seat(&self, owner: i32, input: &FrameInput) -> bool {
+        let seats = if input.eight_humans { 8 } else { 4 };
+        usize::try_from(owner)
+            .is_ok_and(|seat| seat < seats && self.slots[seat].joined && self.slots[seat].is_human)
+    }
+
     /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
     /// latches human inputs for `0..8`, runs AI on joined CPU slots in `0..8`, and runs
     /// `ai_tick_observed` / `object_process_hit_fa` across `10..400`.
@@ -658,12 +668,10 @@ impl WorldState {
                     continue;
                 }
                 let owner_u = self.pool.slots[i].owner;
-                let is_human_slot = owner_u >= 0
-                    && (owner_u as usize) < 4
-                    && self.slots[owner_u as usize].joined
-                    && self.slots[owner_u as usize].is_human;
 
-                if is_human_slot && (input.net_active || self.mode != GameMode::Demo) {
+                if self.is_human_seat(owner_u, input)
+                    && (input.net_active || self.mode != GameMode::Demo)
+                {
                     let obj = &mut self.pool.slots[i];
                     obj.latch_holding_from_click();
                     if clear_mode == 0 {
@@ -912,7 +920,7 @@ impl WorldState {
         self.step_mid_frame_combat(db, unlock_chars, observer);
 
         // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
-        self.step_loop_3(db, observer);
+        self.step_loop_3(db, input, observer);
 
         // 10. F8 sky weapon rain
         if self.sky_weapon_cmd == 1 {
@@ -1799,7 +1807,7 @@ impl WorldState {
         world_average_velocities(&mut self.pool);
     }
 
-    fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, observer: &mut O) {
+    fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
         let mut spawned_this_tick = [false; MAX_OBJECTS];
         let broken_entry = db.file_by_id(BROKEN_WEAPON_DAT);
         let etc_entry = db.file_by_id(ETC_DAT);
@@ -2407,10 +2415,7 @@ impl WorldState {
                 && self.pool.slots[i].hp > 0
                 && file.obj_type == TYPE_CHARACTER
                 && self.mode != GameMode::Demo
-                && self.pool.slots[i].owner >= 0
-                && (self.pool.slots[i].owner as usize) < 4
-                && self.slots[self.pool.slots[i].owner as usize].joined
-                && self.slots[self.pool.slots[i].owner as usize].is_human
+                && self.is_human_seat(self.pool.slots[i].owner, input)
             {
                 // human_only_team_order_commands_p6: D-J-D-J (100 Come!), D-D-D-D (102 Stay!), D-A-D-A (104 Move!)
                 let hist = self.pool.slots[i].input_history;

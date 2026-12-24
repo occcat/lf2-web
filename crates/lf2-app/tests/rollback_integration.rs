@@ -3,11 +3,13 @@
 //!    bridge (`rollback_begin` / `rollback_push_datagram` / `rollback_pop_datagram`) under
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
-//! 3. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
+//! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
+//! 4. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
 
 use std::collections::VecDeque;
 
+use lf2_app::rollback::RollbackTransport;
 use lf2_app::Lf2App;
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
@@ -255,6 +257,93 @@ fn two_lf2_apps_converge_over_live_udp_room_relay() {
         "Live UDP room relay rollback peers must converge bit-for-bit"
     );
     drop(relay_handle);
+}
+
+/// The original game has four human seats at most, a rollback match has eight.
+#[test]
+fn every_seat_of_an_eight_player_rollback_match_obeys_its_player() {
+    const SEATS: usize = 8;
+    const TICKS: u32 = 60;
+    /// Ticks a datagram travels, so that every change of input arrives late and causes a rollback.
+    const LATENCY: u32 = 3;
+    /// Seat 0 starts walking at this tick, every other seat one tick after the seat before it.
+    const FIRST_STEP: u32 = 20;
+    let walks_right = |seat: usize| !seat.is_multiple_of(3);
+    let positions = |app: &Lf2App| -> [i32; SEATS] {
+        let world = &app.rollback.as_ref().unwrap().session.sim.world;
+        std::array::from_fn(|seat| {
+            assert!(world.pool.exists[seat]);
+            assert_eq!(world.pool.slots[seat].owner, seat as i32);
+            world.pool.slots[seat].x
+        })
+    };
+
+    let mut peers: Vec<Lf2App> = (0..SEATS)
+        .map(|seat| {
+            let mut app = build_app_with_fighters();
+            assert!(app.rollback_begin(0, 99, 1, 0x5EED, seat as i32, 0xFF));
+            app
+        })
+        .collect();
+    let start = positions(&peers[0]);
+
+    let mut wire: VecDeque<(u32, PeerId, Vec<u8>)> = VecDeque::new();
+    for tick in 1..=TICKS {
+        while wire.front().is_some_and(|&(arrival, ..)| arrival <= tick) {
+            let (_, to, packet) = wire.pop_front().unwrap();
+            assert_eq!(peers[to.0 as usize].rollback_push_datagram(&packet), 1);
+        }
+        for (seat, app) in peers.iter_mut().enumerate() {
+            if tick == FIRST_STEP + seat as u32 {
+                app.send_vk_down(if walks_right(seat) { b'D' } else { b'A' });
+            }
+            app.step_one_tick();
+            let transport = &mut app.rollback.as_mut().unwrap().session.transport;
+            let RollbackTransport::Wasm(queue) = transport else {
+                unreachable!("rollback_begin uses the datagram queue");
+            };
+            while let Some((to, packet)) = queue.pop_outgoing() {
+                wire.push_back((tick + LATENCY, to, packet));
+            }
+        }
+        if tick == FIRST_STEP - 1 {
+            for app in &peers {
+                assert_eq!(
+                    positions(app),
+                    start,
+                    "a fighter moved before its player did"
+                );
+            }
+        }
+    }
+    for (_, to, packet) in wire {
+        assert_eq!(peers[to.0 as usize].rollback_push_datagram(&packet), 1);
+    }
+
+    for app in &mut peers {
+        let session = &mut app.rollback.as_mut().unwrap().session;
+        session.flush_remote_and_reconcile();
+        assert_eq!(session.confirmed_tick(), TICKS);
+        assert_eq!(session.last_desync, None);
+        assert!(session.total_rollbacks > 0);
+    }
+    let end = positions(&peers[0]);
+    for seat in 0..SEATS {
+        let walked = end[seat] - start[seat];
+        let forward = if walks_right(seat) { walked } else { -walked };
+        assert!(
+            forward > 50,
+            "seat {seat} should have walked the other way or further than {walked} px"
+        );
+    }
+    let hash = |app: &Lf2App| {
+        let session = &app.rollback.as_ref().unwrap().session;
+        session.sim.world.state_hash64()
+    };
+    for app in &peers {
+        assert_eq!(positions(app), end);
+        assert_eq!(hash(app), hash(&peers[0]));
+    }
 }
 
 #[test]

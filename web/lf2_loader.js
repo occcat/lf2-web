@@ -283,6 +283,13 @@
     };
   };
 
+  // Goes back to the text that `__lf2ControlsSaved` got for the loaded edition. False if it is damaged.
+  Module.restoreControls = function restoreControls(text) {
+    return withTempBytes(enc.encode(text), function (ptr, len) {
+      return Boolean(wasmExports.lf2_web_restore_controls(ptr, len));
+    });
+  };
+
   // --- Stage-2 Lua Mod Evaluation & VFS Hot-Reload Bridge ---
   Module.evalLuaMod = function evalLuaMod(name, code) {
     if (!wasmExports || typeof wasmExports.lf2_web_eval_lua_mod !== 'function') {
@@ -1830,6 +1837,10 @@
       },
       js_toggle_fullscreen: function () {
         toggleFullscreenHost();
+      },
+      js_controls_saved: function (editionIndex, ptr, len) {
+        if (typeof global.__lf2ControlsSaved !== 'function') return 0;
+        return global.__lf2ControlsSaved(editionIndex, readSliceString(ptr, len)) ? 1 : 0;
       },
       js_now_ms: function () {
         return (global.performance && typeof global.performance.now === 'function')

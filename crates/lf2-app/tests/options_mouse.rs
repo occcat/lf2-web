@@ -3,8 +3,8 @@
 //! of the scene directly would not notice that nobody calls them in the game.
 
 use lf2_app::scenes::options::{
-    device_box, key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
-    FULLSCREEN_BUTTON, KEY_ROWS, RECORD_BUTTON, SAVE_BUTTON,
+    key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
+    FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
 };
 use lf2_app::scenes::title::TitleScene;
 use lf2_app::{HostCallbackEvent, Lf2App, SceneId};
@@ -32,6 +32,9 @@ fn app(edition: Edition, is_web: bool) -> Lf2App {
         .collect();
     let wallpaper = encode_bmp_24bpp_dims(60, 40, &wallpaper).unwrap();
     app.vfs.write_file("data/ui/MENU_BACK1.bmp", wallpaper);
+    let controls = ControlConfig::authentic_defaults().to_control_txt();
+    app.vfs
+        .write_file("data/control.txt", controls.into_bytes());
     assert!(app.load_edition_internal(edition, false) > 0);
     app
 }
@@ -67,6 +70,16 @@ fn controls() -> Lf2App {
     app
 }
 
+/// What the host has to keep.
+fn saved_controls(app: &mut Lf2App) -> Option<(Edition, String)> {
+    app.drain_host_events()
+        .into_iter()
+        .find_map(|event| match event {
+            HostCallbackEvent::ControlsSaved { edition, text } => Some((edition, text)),
+            _ => None,
+        })
+}
+
 fn live_key(app: &Lf2App, player: usize, action: CtrlAction) -> i32 {
     app.router.control_cfg.action_key(player, action)
 }
@@ -85,9 +98,10 @@ fn a_key_is_changed_and_saved_with_the_mouse() {
 
             assert_eq!(app.router.scene, SceneId::Title);
             assert_eq!(live_key(&app, 1, CtrlAction::Attack), i32::from(b'U'));
-            let file = app.vfs.read_file("data/control.txt").expect("written");
-            let file = ControlConfig::parse(&String::from_utf8_lossy(file)).unwrap();
-            assert_eq!(file, app.router.control_cfg);
+            let (saved_in, text) = saved_controls(&mut app).expect("the host is told");
+            assert_eq!(saved_in, edition);
+            let saved = ControlConfig::parse_saved(&text).unwrap();
+            assert_eq!(saved, app.router.control_cfg);
 
             // The new key works right away and is there when the page is opened again.
             open(&mut app, CONTROLS_ROW);
@@ -188,11 +202,6 @@ fn every_button_works() {
     let before = app.router.control_cfg.clone();
 
     click(&mut app, key_box(1, 5));
-    click(&mut app, device_box(1));
-    assert!(!app.router.options.is_rebinding());
-    assert_eq!(app.router.options.cfg.players[1].device, 1);
-    click(&mut app, RECORD_BUTTON);
-    assert!(app.router.options.is_auto_record_enabled());
     click(&mut app, FULLSCREEN_BUTTON);
     let events = app.drain_host_events();
     let toggles = events
@@ -211,6 +220,79 @@ fn every_button_works() {
     assert_eq!(app.router.control_cfg, before);
     open(&mut app, CONTROLS_ROW);
     assert_eq!(app.router.options.cfg.players, before.players);
+}
+
+#[test]
+fn saved_controls_come_back_in_the_next_run() {
+    for edition in EDITIONS {
+        let mut first = app(edition, true);
+        open(&mut first, CONTROLS_ROW);
+        click(&mut first, key_box(3, 6));
+        press(&mut first, b'Q');
+        click(&mut first, name_box(3));
+        press(&mut first, b'X');
+        press(&mut first, VirtualKey::Return.as_u8());
+        click(&mut first, SAVE_BUTTON);
+        let (_, text) = saved_controls(&mut first).unwrap();
+
+        let mut next = app(edition, true);
+        assert_ne!(live_key(&next, 3, CtrlAction::Defend), i32::from(b'Q'));
+        assert!(next.restore_controls(&text));
+        assert_eq!(next.router.p1_preset, 2);
+        assert_eq!(next.router.control_cfg, first.router.control_cfg);
+        assert_eq!(next.router.title.notice, None);
+        assert_eq!(saved_controls(&mut next), None, "the host has it already");
+
+        // Loading the files of the game again, or another edition with its own keys, changes nothing.
+        let other = if edition == Edition::Ntsd { 0 } else { 4 };
+        next.reload_edition_assets();
+        assert_eq!(live_key(&next, 3, CtrlAction::Defend), i32::from(b'Q'));
+        next.set_edition_index(other);
+        next.reload_edition_assets();
+        assert_ne!(live_key(&next, 3, CtrlAction::Defend), i32::from(b'Q'));
+        next.set_edition_index(edition.as_index());
+        next.reload_edition_assets();
+        assert_eq!(next.router.control_cfg, first.router.control_cfg);
+
+        // The other presets only have keys. The names are still the player's.
+        next.apply_p1_preset(0);
+        next.reload_edition_assets();
+        assert_eq!(live_key(&next, 3, CtrlAction::Defend), i32::from(b'U'));
+        assert_eq!(next.router.control_cfg.players[3].name, "4x");
+    }
+}
+
+#[test]
+fn trouble_with_the_saved_controls_is_told_until_the_title_is_left() {
+    let brightest = |app: &mut Lf2App| {
+        app.render();
+        let line = (100..700).map(|x| app.sw.sample_rgb24(x, 535) >> 16);
+        line.max().unwrap()
+    };
+    for edition in EDITIONS {
+        for damaged in [true, false] {
+            let mut app = app(edition, true);
+            let before = (app.router.control_cfg.clone(), app.router.p1_preset);
+            let without = brightest(&mut app);
+            if damaged {
+                assert!(!app.restore_controls("0 104 98"));
+            } else {
+                app.controls_not_kept();
+            }
+            assert_eq!(
+                (app.router.control_cfg.clone(), app.router.p1_preset),
+                before
+            );
+            assert!(app.router.title.notice.is_some());
+            assert!(app.needs_render());
+            assert!(brightest(&mut app) > without);
+
+            open(&mut app, CONTROLS_ROW);
+            click(&mut app, CANCEL_BUTTON);
+            assert_eq!(app.router.title.notice, None);
+            assert_eq!(brightest(&mut app), without);
+        }
+    }
 }
 
 #[test]

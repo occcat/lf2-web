@@ -13,6 +13,10 @@ pub enum ControlParseError {
         section: &'static str,
         token: String,
     },
+    /// No keyboard or gamepad has this key.
+    UnknownKey {
+        code: i32,
+    },
 }
 
 impl fmt::Display for ControlParseError {
@@ -24,6 +28,7 @@ impl fmt::Display for ControlParseError {
             Self::InvalidInt { section, token } => {
                 write!(f, "invalid integer '{token}' in control.txt {section}")
             }
+            Self::UnknownKey { code } => write!(f, "there is no key {code}"),
         }
     }
 }
@@ -161,6 +166,18 @@ impl ControlConfig {
         }
 
         Ok(cfg)
+    }
+
+    /// Reads back what [`Self::to_control_txt`] wrote for a player. It was kept outside the game, so
+    /// it is only trusted if every key exists.
+    pub fn parse_saved(text: &str) -> Result<Self, ControlParseError> {
+        let cfg = Self::parse(text)?;
+        let actions = CtrlAction::Up as usize..=CtrlAction::Defend as usize;
+        let mut keys = cfg.players.iter().flat_map(|p| &p.keys[actions.clone()]);
+        match keys.find(|key| !matches!(key, 0..=255 | 1000..=1015)) {
+            Some(&code) => Err(ControlParseError::UnknownKey { code }),
+            None => Ok(cfg),
+        }
     }
 
     /// Serializes to authentic `data/control.txt` format (1:1 parity `0x00423230`),
@@ -399,6 +416,30 @@ mod tests {
         assert_eq!(reparsed.profile_email, "test@example.com");
         assert_eq!(reparsed.profile_info, "LF2 Pure Rust");
         assert_eq!(reparsed.players[0].keys, cfg.players[0].keys);
+    }
+
+    #[test]
+    fn damaged_saved_controls_are_refused() {
+        let mut cfg = ControlConfig::authentic_defaults();
+        cfg.players[2].name = "Lin 2".into();
+        cfg.players[3].keys[CtrlAction::Defend as usize] = b'Q' as i32;
+        let text = cfg.to_control_txt();
+        assert_eq!(ControlConfig::parse_saved(&text), Ok(cfg));
+
+        let keys = text.lines().take(4).collect::<Vec<_>>().join("\n");
+        let damaged = [
+            String::new(),
+            "\0".repeat(200),
+            keys[..keys.len() / 2].to_string(),
+            keys.clone(),
+            text.replacen("104", "1O4", 1),
+            text.replacen("104", "10498", 1),
+            text.replacen("104", "-104", 1),
+            text.replacen("104", "99999999999", 1),
+        ];
+        for text in damaged {
+            assert!(ControlConfig::parse_saved(&text).is_err(), "{text:?}");
+        }
     }
 
     #[test]

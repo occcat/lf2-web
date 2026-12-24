@@ -42,6 +42,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
   // 10: (i32, i32, i32) -> ()
   // 11: 13*i32 -> i32 (lf2_web_online_begin)
   // 12: 5*i32 -> i32 (lf2_web_online_step)
+  // 13: (i32, i32, i32) -> i32
   const I32 = 0x7f, F64 = 0x7c;
   const funcType = (params, results) => [0x60, ...uleb(params.length), ...params, ...uleb(results.length), ...results];
   const types = [
@@ -58,9 +59,10 @@ function buildTestWasm({ frameSerial = false } = {}) {
     funcType([I32, I32, I32], []),
     funcType(Array(13).fill(I32), [I32]),
     funcType(Array(5).fill(I32), [I32]),
+    funcType([I32, I32, I32], [I32]),
   ];
 
-  // Imports (indices 0..7): all 8 env.js_* callbacks
+  // Imports (indices 0..8): all 9 env.js_* callbacks
   const imports = [
     ['env', 'js_bgm_play', 2],
     ['env', 'js_bgm_stop', 0],
@@ -70,6 +72,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
     ['env', 'js_open_online', 0],
     ['env', 'js_toggle_fullscreen', 0],
     ['env', 'js_now_ms', 3],
+    ['env', 'js_controls_saved', 13],
   ];
 
   // Globals:
@@ -92,7 +95,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
     initGlob(0), initGlob(0),
   ];
 
-  // Defined functions (indices 8+):
+  // Defined functions (indices 9+):
   // Helper opcodes
   const END = 0x0b;
   const localGet = i => [0x20, ...uleb(i)];
@@ -263,7 +266,13 @@ function buildTestWasm({ frameSerial = false } = {}) {
   addFn('test_get_online_sum', 8, [], [...globalGet(11)]);
   addFn('test_force_grow', 8, [], [...i32Const(1), 0x40, 0x00]); // memory.grow(1)
 
-  // Trigger all 8 env.js_* imports
+  // lf2_web_restore_controls(ptr, len) -> len
+  addFn('lf2_web_restore_controls', 6, [], [...localGet(1)]);
+  addFn('test_save_controls', 8, [], [
+    ...i32Const(4), ...i32Const(300), ...i32Const(11), 0x10, 8, // js_controls_saved(4, "bgm/top.wma")
+  ]);
+
+  // Trigger the other 8 env.js_* imports
   addFn('test_fire_imports', 8, [], [
     ...i32Const(300), ...i32Const(11), ...i32Const(80), ...i32Const(1), 0x10, 0, // js_bgm_play("bgm/a.wma", 80, 1)
     0x10, 1, // js_bgm_stop
@@ -517,6 +526,17 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
   // Toggle fullscreen again while expanded -> clicks exitFull
   Module._test_fire_imports();
   assert.ok(events.includes('exitFull.click'));
+
+  // The engine learns whether the page kept the controls, and the page whether they were usable.
+  assert.equal(Module._test_save_controls(), 0, 'no page to keep them');
+  for (const kept of [true, false]) {
+    let saved;
+    sandbox.__lf2ControlsSaved = (...call) => { saved = call; return kept; };
+    assert.equal(Module._test_save_controls(), Number(kept));
+    assert.deepEqual(saved, [4, 'bgm/top.wma']);
+  }
+  assert.equal(Module.restoreControls('0 104'), true);
+  assert.equal(Module.restoreControls(''), false);
 });
 
 test('tools/build_engine.py QA CommonJS shim (qa.cjs / qa_skills.cjs) executes cleanly with multi-instance isolation', async () => {

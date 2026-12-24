@@ -2056,7 +2056,9 @@ function updateDrawerScopeButtons() {
   });
 
   const gpu = document.getElementById('btnGpu');
-  const RENDER_PATHS = { 'gpu-scale': 'CPU 绘制，GPU 放大', canvas2d: 'CPU 绘制，浏览器放大' };
+  const RENDER_PATHS = {
+    'gpu-compose': 'GPU 绘制并放大', 'gpu-scale': 'CPU 绘制，GPU 放大', canvas2d: 'CPU 绘制，浏览器放大'
+  };
   function storedRenderMode() {
     try { return localStorage.getItem('lf2_render') === 'cpu' ? 'cpu' : 'auto'; } catch (_) { return 'auto'; }
   }
@@ -2068,8 +2070,8 @@ function updateDrawerScopeButtons() {
     }
     const enabled = Boolean(status) && status.mode !== 'cpu';
     if (status) {
-      const why = enabled && status.reason ? `。GPU 不可用：${status.reason}` : '';
-      gpu.title = `用显卡显示画面，全屏和高分屏上更清晰。出错时自动改用 CPU。当前：${RENDER_PATHS[status.path] || '尚未开始'}${why}`;
+      const why = enabled && status.reason ? `，因为 ${status.reason}` : '';
+      gpu.title = `用显卡绘制并放大画面，全屏和高分屏上更清晰。出错时自动改用 CPU。当前：${RENDER_PATHS[status.path] || '尚未开始'}${why}`;
     }
     gpu.classList.toggle('active', enabled);
     gpu.setAttribute('aria-pressed', String(enabled));
@@ -2168,8 +2170,8 @@ function updateDrawerScopeButtons() {
       const ptr = Module._lf2_web_get_state_json();
       const state = JSON.parse(Module.UTF8ToString(ptr));
       if (Module.renderStatus) {
-        const { path, reason } = Module.renderStatus();
-        Object.assign(state, { renderPath: path, renderReason: reason });
+        const { path, reason, drawing } = Module.renderStatus();
+        Object.assign(state, { renderPath: path, renderReason: reason || (drawing ? drawing.problem : '') });
       }
       return state;
     },

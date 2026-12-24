@@ -5,7 +5,8 @@
 //!
 //! 100% pure Rust with zero C/C++ runtime dependencies:
 //! - Windowing & input: `winit 0.30`
-//! - Presentation: `wgpu 30` enlarges the `794x550` RGBA8888 picture to the window
+//! - Presentation: `wgpu 30` draws the `794x550` picture (or uploads the one of the software
+//!   rasterizer) and enlarges it to the window
 //! - Low-latency audio: `cpal 0.18` (`128`-frame buffer with graceful silent fallback)
 //! - MP3 BGM playback: `symphonia` (`mp3` + `pcm`, pure Rust)
 //! - Hot-reload watcher: `notify 9`
@@ -20,6 +21,8 @@ pub use app_host::{mount_assets_into_vfs, AppDesktopHost};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod audio;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod compositor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]

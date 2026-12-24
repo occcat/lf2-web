@@ -1,12 +1,16 @@
-//! Pure-Rust `wgpu` 64-bit desktop presenter (Metal / DX12 / Vulkan): uploads the `794x550` software
-//! picture when it changed and lets [`Scaler`] enlarge it to the window.
+//! Pure-Rust `wgpu` 64-bit desktop presenter (Metal / DX12 / Vulkan): draws each new `794x550`
+//! picture with [`Compositor`], or uploads the one of the software rasterizer, and lets [`Scaler`]
+//! enlarge it to the window.
 
 use std::sync::{Arc, Mutex};
 
+use lf2_app::Lf2App;
 use winit::window::Window;
 
-use crate::host::{FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
+use crate::compositor::Compositor;
+use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::input::letterbox_rect;
+use crate::offscreen::read_rgba;
 use crate::scaler::Scaler;
 
 /// What happened to one [`DesktopGpu::render`] call.
@@ -27,16 +31,22 @@ pub enum AdapterChoice {
     Software,
 }
 
+/// The game's pixels as they are, without any colour conversion.
+const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// Active `wgpu` rendering context of one window.
 pub struct DesktopGpu {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    choice: AdapterChoice,
     picture: wgpu::Texture,
+    /// Draws the picture. Without it, the software rasterizer does.
+    compositor: Option<Compositor>,
     scaler: Scaler,
-    /// Host picture (see `DesktopEngineHost::frame_serial`) already copied to GPU memory.
-    uploaded_serial: Option<u32>,
+    /// Host picture (see `DesktopEngineHost::frame_serial`) that `picture` shows.
+    shown_serial: Option<u32>,
     /// First error the driver reported outside of a call, e.g. a lost device.
     failure: Arc<Mutex<Option<String>>>,
     adapter_name: String,
@@ -118,10 +128,10 @@ impl DesktopGpu {
         surface.configure(&device, &config);
 
         // Follow the surface, so that sampling and writing cancel each other out exactly.
-        let picture_format = if surface_format.is_srgb() {
+        let sampled_format = if surface_format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
-            wgpu::TextureFormat::Rgba8Unorm
+            PICTURE_FORMAT
         };
         let picture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lf2-picture"),
@@ -133,14 +143,21 @@ impl DesktopGpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: picture_format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+            format: PICTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[sampled_format],
         });
         let mut scaler = Scaler::new(
             &device,
             surface_format,
-            &picture.create_view(&Default::default()),
+            &picture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(sampled_format),
+                usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                ..Default::default()
+            }),
             (FB_WIDTH, FB_HEIGHT),
             linear_filter,
         );
@@ -151,9 +168,11 @@ impl DesktopGpu {
             device,
             queue,
             config,
+            choice,
             picture,
+            compositor: None,
             scaler,
-            uploaded_serial: None,
+            shown_serial: None,
             failure,
             adapter_name,
             backend_name,
@@ -168,6 +187,57 @@ impl DesktopGpu {
             Ok(mut failure) => failure.take().map_or(Ok(()), Err),
             Err(_) => Ok(()),
         }
+    }
+
+    /// Takes over drawing `app` from the software rasterizer, unless this device gets a single pixel
+    /// of the test picture wrong.
+    pub fn start_drawing(&mut self, app: &mut Lf2App) -> Result<(), String> {
+        self.compositor = None;
+        self.shown_serial = None;
+        if self.choice == AdapterChoice::Software {
+            app.set_gpu_drawing(false);
+            return Err("no hardware acceleration".to_string());
+        }
+        let compositor = Compositor::new(&self.device, PICTURE_FORMAT);
+        let expected = app.begin_gpu_self_test().to_vec();
+        let drawn = self.compose(&compositor, app);
+        let got = read_rgba(&self.device, &self.queue, &self.picture);
+        let wrong = got
+            .iter()
+            .zip(expected.as_chunks().0)
+            .filter(|(got, expected)| got != expected)
+            .count();
+        let result = match self.check() {
+            Err(err) => Err(err),
+            Ok(()) if !drawn || got.len() * 4 != expected.len() => {
+                Err("self-check: no picture".to_string())
+            }
+            Ok(()) if wrong > 0 => Err(format!("self-check: {wrong} wrong pixels")),
+            Ok(()) => Ok(()),
+        };
+        app.set_gpu_drawing(result.is_ok());
+        if result.is_ok() {
+            self.compositor = Some(compositor);
+        }
+        result
+    }
+
+    /// Draws the app's current picture. Returns false if the software rasterizer has it.
+    fn compose(&self, compositor: &Compositor, app: &mut Lf2App) -> bool {
+        if app.gpu_picture().is_none() {
+            return false;
+        }
+        while let Some(page) = app.next_gpu_page() {
+            compositor.upload(&self.queue, &page);
+        }
+        let Some(picture) = app.gpu_picture() else {
+            return false;
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let target = self.picture.create_view(&Default::default());
+        compositor.draw(&self.queue, &mut encoder, picture, &target);
+        self.queue.submit([encoder.finish()]);
+        true
     }
 
     pub fn adapter_summary(&self) -> (&str, &str) {
@@ -189,9 +259,13 @@ impl DesktopGpu {
             .set_rect(&self.queue, letterbox_rect(width, height));
     }
 
-    /// Shows the `794x550` software picture. `serial` identifies it; it is uploaded only if it
-    /// differs from the last one. After an error this instance is of no use any more.
-    pub fn render(&mut self, rgba_fb: &[u8], serial: u32) -> Result<PresentOutcome, String> {
+    /// Shows the current picture of `host`. `serial` identifies it; nothing but the enlarging is done
+    /// if it is still the last one. After an error this instance is of no use any more.
+    pub fn render(
+        &mut self,
+        host: &mut dyn DesktopEngineHost,
+        serial: u32,
+    ) -> Result<PresentOutcome, String> {
         self.check()?;
         let (frame_tex, reconfigure_after) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
@@ -212,18 +286,15 @@ impl DesktopGpu {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        if self.uploaded_serial != Some(serial) && rgba_fb.len() >= FB_BYTE_LEN {
-            self.queue.write_texture(
-                self.picture.as_image_copy(),
-                &rgba_fb[..FB_BYTE_LEN],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(FB_WIDTH * 4),
-                    rows_per_image: Some(FB_HEIGHT),
-                },
-                self.picture.size(),
-            );
-            self.uploaded_serial = Some(serial);
+        if self.shown_serial != Some(serial) {
+            let composed = match (&self.compositor, host.gpu_drawing()) {
+                (Some(compositor), Some(app)) => self.compose(compositor, app),
+                _ => false,
+            };
+            if !composed {
+                self.upload(host.rgba_framebuffer());
+            }
+            self.shown_serial = Some(serial);
         }
 
         let mut encoder = self
@@ -254,5 +325,21 @@ impl DesktopGpu {
             self.surface.configure(&self.device, &self.config);
         }
         Ok(PresentOutcome::Presented)
+    }
+
+    fn upload(&self, rgba_fb: &[u8]) {
+        let Some(pixels) = rgba_fb.get(..FB_BYTE_LEN) else {
+            return;
+        };
+        self.queue.write_texture(
+            self.picture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(FB_WIDTH * 4),
+                rows_per_image: Some(FB_HEIGHT),
+            },
+            self.picture.size(),
+        );
     }
 }

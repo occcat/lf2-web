@@ -222,7 +222,18 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         let mut errors = Vec::new();
         for choice in choices {
             match DesktopGpu::new(Arc::clone(win), choice, self.cfg.linear_filter) {
-                Ok(gpu) => {
+                Ok(mut gpu) => {
+                    let drawing = match self.host.gpu_drawing() {
+                        None => "CPU".to_string(),
+                        Some(app) if self.cfg.cpu_drawing => {
+                            app.set_gpu_drawing(false);
+                            "CPU (--render cpu)".to_string()
+                        }
+                        Some(app) => match gpu.start_drawing(app) {
+                            Ok(()) => "GPU".to_string(),
+                            Err(err) => format!("CPU ({err})"),
+                        },
+                    };
                     let (adapter, backend) = gpu.adapter_summary();
                     let audio = if self._audio.is_silent() {
                         "silent"
@@ -230,7 +241,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
                         "cpal-128f"
                     };
                     eprintln!(
-                        "[lf2-desktop] GPU initialized: {adapter} ({backend}, {choice:?}), audio={audio}"
+                        "[lf2-desktop] GPU initialized: {adapter} ({backend}, {choice:?}), drawing={drawing}, audio={audio}"
                     );
                     self.gpu = Some(gpu);
                     self.gate.invalidate();
@@ -297,7 +308,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
             return;
         };
         let serial = self.host.frame_serial();
-        match gpu.render(self.host.rgba_framebuffer(), serial) {
+        match gpu.render(&mut self.host, serial) {
             Ok(outcome) => self.gate.finish(serial, outcome),
             Err(err) => {
                 if let Err(err) = self.restart_gpu(&err) {

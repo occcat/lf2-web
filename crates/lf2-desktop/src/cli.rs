@@ -18,6 +18,8 @@ pub struct CliConfig {
     pub edition: Edition,
     /// Initial window scale multiplier (`1` = `794x550`, `2` = `1588x1100`).
     pub scale: u32,
+    /// Let the CPU draw the picture even if the graphics card could.
+    pub cpu_drawing: bool,
     /// Blur the enlarged picture like a plain linear filter instead of keeping pixels crisp.
     pub linear_filter: bool,
     /// Keep the original 16-bit ground fill colour instead of matching it to the ground tiles.
@@ -56,6 +58,7 @@ impl Default for CliConfig {
             assets_dir: default_assets,
             edition: Edition::Kate1,
             scale: 1,
+            cpu_drawing: false,
             linear_filter: false,
             no_ground_blend: false,
             interpolate: false,
@@ -123,6 +126,16 @@ impl CliConfig {
                         .map_err(|_| format!("invalid --scale value: {val}"))?;
                     cfg.scale = parsed.clamp(1, 4);
                 }
+                "--render" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --render".to_string())?;
+                    cfg.cpu_drawing = match val.as_str() {
+                        "auto" => false,
+                        "cpu" => true,
+                        _ => return Err(format!("invalid --render value: {val}")),
+                    };
+                }
                 "--linear" => cfg.linear_filter = true,
                 "--no-ground-blend" => cfg.no_ground_blend = true,
                 "--interpolate" => cfg.interpolate = true,
@@ -188,6 +201,7 @@ impl CliConfig {
            --assets <DIR>         Asset/script root directory (default: ./dist or .)\n\
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
            --scale <1..4>         Initial window integer scale (default: 1)\n\
+           --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
            --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\
            --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\

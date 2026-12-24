@@ -1071,15 +1071,18 @@
   }
 
   // --- Presentation ---
-  // 'gpu-scale' uploads the software picture and enlarges it in a shader. 'canvas2d' hands it to the
-  // browser, which blurs it when the page shows it larger. Whatever fails moves the game to
-  // 'canvas2d' without stopping it.
-  var RENDER_MODES = ['auto', 'cpu'];
+  // 'gpu-compose' draws the picture on the GPU and enlarges it in a shader. 'gpu-scale' uploads the
+  // picture of the software rasterizer instead. 'canvas2d' hands that one to the browser, which blurs
+  // it when the page shows it larger. All three show the same game pixels. Whatever fails moves the
+  // game on to the next path without stopping it.
+  //
+  // Modes: 'auto' picks the first path that works, 'scale' skips drawing on the GPU, 'cpu' skips both.
+  var RENDER_MODES = ['auto', 'scale', 'cpu'];
   // After this many lost contexts the GPU is considered unreliable until the player asks again.
   var MAX_CONTEXT_LOSSES = 3;
   // Output pixels per game pixel are rarely a whole number. Every output pixel shows the game pixel
   // below it, and only the ones on a border between two game pixels mix both.
-  var SCALE_VS = [
+  var FULL_SCREEN_VS = [
     '#version 300 es',
     'void main() {',
     '  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);',
@@ -1104,25 +1107,44 @@
     '}'
   ].join('\n');
 
-  // Compiles the shader above. `picture(width, height)` makes a texture that `draw` puts, first row on
-  // top, on the whole current framebuffer.
-  function createScaler(gl) {
-    function compile(type, source) {
-      var shader = gl.createShader(type);
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        throw new Error('shader: ' + (gl.getShaderInfoLog(shader) || 'GPU context lost'));
-      }
-      return shader;
-    }
+  // Starts compiling. `linked` waits for the result and throws if there is an error.
+  function startProgram(gl, fragmentSource) {
     var program = gl.createProgram();
-    gl.attachShader(program, compile(gl.VERTEX_SHADER, SCALE_VS));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, SCALE_FS));
+    var shaders = [[gl.VERTEX_SHADER, FULL_SCREEN_VS], [gl.FRAGMENT_SHADER, fragmentSource]].map(function (part) {
+      var shader = gl.createShader(part[0]);
+      gl.shaderSource(shader, part[1]);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      return shader;
+    });
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error('shader: ' + (gl.getProgramInfoLog(program) || 'GPU context lost'));
-    }
+    var parallel = gl.getExtension('KHR_parallel_shader_compile');
+    return {
+      done: function () {
+        return !parallel || !!gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR);
+      },
+      linked: function () {
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+          var log = shaders.map(function (shader) { return gl.getShaderInfoLog(shader); }).join('') ||
+            gl.getProgramInfoLog(program) || 'GPU context lost';
+          throw new Error('shader: ' + log);
+        }
+        return program;
+      }
+    };
+  }
+
+  function framebufferFor(gl, texture) {
+    var framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    return framebuffer;
+  }
+
+  // `picture(width, height)` makes a texture that `draw` puts, first row on top, on the whole current
+  // framebuffer.
+  function createScaler(gl) {
+    var program = startProgram(gl, SCALE_FS).linked();
     var sizeAt = gl.getUniformLocation(program, 'u_size');
     var outputAt = gl.getUniformLocation(program, 'u_output');
 
@@ -1164,10 +1186,8 @@
     for (var i = 0; i < pattern.length; i++) pattern[i] = i % 4 === 3 ? 255 : (i * 73 + (i >> 3) * 31) & 255;
     var source = scaler.picture(W, H);
     var target = scaler.picture(OUT_W, OUT_H);
-    var framebuffer = gl.createFramebuffer();
     source.upload(pattern);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+    var framebuffer = framebufferFor(gl, target.texture);
     source.draw(OUT_W, OUT_H);
     var got = new Uint8Array(OUT_W * OUT_H * 4);
     gl.readPixels(0, 0, OUT_W, OUT_H, gl.RGBA, gl.UNSIGNED_BYTE, got);
@@ -1188,9 +1208,118 @@
     }
   }
 
+  // Draws pictures from the lists that Wasm prepares. Their layout, the shader and the test picture all
+  // come from the same Wasm (crates/lf2-render/src/compose.rs), so only the sizes are repeated here.
+  var GPU_ABI = 1;
+  var ATLAS_SIZE = 2048, ATLAS_LAYERS = 4;
+  var QUAD_COLUMNS = 256, QUAD_ROWS = 256;
+  var WORD_COLUMNS = 1024, WORD_ROWS = 512;
+  var GPU_EXPORTS = ['shader', 'set_enabled', 'self_test', 'picture', 'next_page', 'status_json'];
+
+  // Why the loaded Wasm cannot prepare pictures for this loader.
+  function gpuDrawingMissing() {
+    var complete = GPU_EXPORTS.every(function (name) {
+      return typeof wasmExports['lf2_gpu_' + name] === 'function';
+    });
+    if (!complete || typeof wasmExports.lf2_gpu_abi !== 'function') return 'engine without GPU drawing';
+    return wasmExports.lf2_gpu_abi() === GPU_ABI ? '' : 'engine and page are different versions';
+  }
+
+  // `target` is the picture that receives what `draw` does.
+  function createComposer(gl, target) {
+    var building = startProgram(gl, utf8ToString(wasmExports.lf2_gpu_shader()));
+    var program, framebuffer, atlas, quads, words;
+
+    function dataTexture(unit, kind) {
+      var texture = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(kind, texture);
+      [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER].forEach(function (filter) {
+        gl.texParameteri(kind, filter, gl.NEAREST);
+      });
+      return texture;
+    }
+    function wasmWords(ptr, count) {
+      return new Uint32Array(wasmExports.memory.buffer, ptr, count);
+    }
+    function uploadRows(unit, texture, columns, rows, format, ptr, perTexel) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, columns, rows, format, gl.UNSIGNED_INT,
+        wasmWords(ptr, columns * rows * perTexel));
+    }
+    // Returns false if this picture has to come from the software rasterizer.
+    function draw() {
+      var ptr = wasmExports.lf2_gpu_picture();
+      if (!ptr) return false;
+      var lists = wasmWords(ptr, 4).slice();
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
+      while ((ptr = wasmExports.lf2_gpu_next_page())) {
+        var page = wasmWords(ptr, 6);
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, page[1], page[2], page[0], page[3], page[4], 1,
+          gl.RGBA_INTEGER, gl.UNSIGNED_BYTE,
+          new Uint8Array(wasmExports.memory.buffer, page[5], page[3] * page[4] * 4));
+      }
+      uploadRows(2, quads, QUAD_COLUMNS, lists[1], gl.RGBA_INTEGER, lists[0], 4);
+      uploadRows(3, words, WORD_COLUMNS, lists[3], gl.RED_INTEGER, lists[2], 1);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.useProgram(program);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(0, 0, FB_W, FB_H);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return true;
+    }
+
+    // Reads the last picture back and compares it with one in Wasm memory. Stalls the GPU.
+    function wrongPixels(expected) {
+      var got = new Uint32Array(FB_W * FB_H);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.readPixels(0, 0, FB_W, FB_H, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(got.buffer));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      var want = wasmWords(expected, got.length);
+      var wrong = 0;
+      for (var i = 0; i < got.length; i++) if (got[i] !== want[i]) wrong++;
+      return wrong;
+    }
+
+    return {
+      compiled: building.done,
+      // Finishes the setup and draws the test picture. Throws if any pixel is wrong.
+      prepare: function () {
+        program = building.linked();
+        gl.useProgram(program);
+        ['u_atlas', 'u_quads', 'u_words'].forEach(function (name, i) {
+          gl.uniform1i(gl.getUniformLocation(program, name), i + 1);
+        });
+        atlas = dataTexture(1, gl.TEXTURE_2D_ARRAY);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8UI, ATLAS_SIZE, ATLAS_SIZE, ATLAS_LAYERS);
+        quads = dataTexture(2, gl.TEXTURE_2D);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, QUAD_COLUMNS, QUAD_ROWS);
+        words = dataTexture(3, gl.TEXTURE_2D);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, WORD_COLUMNS, WORD_ROWS);
+        gl.activeTexture(gl.TEXTURE0);
+        framebuffer = framebufferFor(gl, target.texture);
+        var error = gl.getError();
+        if (error) throw new Error('GL error ' + error);
+
+        var expected = wasmExports.lf2_gpu_self_test();
+        if (!draw()) throw new Error('self-check: no picture');
+        var wrong = wrongPixels(expected);
+        error = gl.getError();
+        if (error) throw new Error('self-check: GL error ' + error);
+        if (wrong) throw new Error('self-check: ' + wrong + ' wrong pixels');
+      },
+      draw: draw,
+      wrongPixels: wrongPixels
+    };
+  }
+
   // Lays a canvas with the resolution of the screen exactly over `host`, which keeps the layout, the
   // focus and the input. A canvas never changes its kind of context, so `host` stays free for 2D.
-  // `events` receives `lost()` and `restored(error)`. Throws if WebGL2 cannot be used.
+  // `events` receives `lost()`, `restored(error)` and, when `path` or `reason` changed, `changed()`.
+  // Throws if WebGL2 cannot be used.
   function createGpuPresenter(host, events) {
     var doc = global.document;
     if (!doc || typeof doc.createElement !== 'function' || !host.parentNode ||
@@ -1205,17 +1334,49 @@
     });
     if (!gl) throw new Error('WebGL2 unavailable');
 
-    var picture = null;
+    // Pictures of the software rasterizer and of the composer, and which one is on the screen.
+    var uploaded = null, composed = null, shown = null;
+    var composer = null;
+    var visible = false;
     var info = gl.getExtension('WEBGL_debug_renderer_info');
     var limit = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+    var self = { path: 'gpu-scale', reason: '' };
 
     function build() {
       var scaler = createScaler(gl);
       checkScaler(gl, scaler);
-      picture = scaler.picture(FB_W, FB_H);
+      uploaded = shown = scaler.picture(FB_W, FB_H);
+      composed = scaler.picture(FB_W, FB_H);
+    }
+    // Without a composer the software rasterizer draws again.
+    function stopComposing(reason) {
+      if (composer) wasmExports.lf2_gpu_set_enabled(0);
+      composer = null;
+      self.path = 'gpu-scale';
+      self.reason = reason;
+    }
+    // Moves on from the uploaded pictures as soon as the shader is compiled.
+    function advanceComposer() {
+      if (self.path === 'gpu-compose' || self.reason || !visible) return;
+      try {
+        if (!composer) {
+          var missing = gpuDrawingMissing();
+          if (missing) throw new Error(missing);
+          composer = createComposer(gl, composed);
+        }
+        if (!composer.compiled()) return;
+        composer.prepare();
+      } catch (err) {
+        stopComposing(messageOf(err));
+        events.changed();
+        return;
+      }
+      wasmExports.lf2_gpu_set_enabled(1);
+      self.path = 'gpu-compose';
+      events.changed();
     }
     function redraw() {
-      if (picture) picture.draw(layer.width, layer.height);
+      if (shown) shown.draw(layer.width, layer.height);
     }
     function resize(width, height) {
       var shrink = Math.min(1, limit / Math.max(width, height, 1));
@@ -1271,7 +1432,8 @@
 
     layer.addEventListener('webglcontextlost', function (e) {
       e.preventDefault();
-      picture = null;
+      uploaded = composed = shown = null;
+      stopComposing('');
       events.lost();
     }, false);
     layer.addEventListener('webglcontextrestored', function () {
@@ -1280,23 +1442,43 @@
       events.restored(error);
     }, false);
 
-    return {
-      path: 'gpu-scale',
-      detail: String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
-      ready: function () { return picture !== null; },
-      size: function () { return [layer.width, layer.height]; },
-      show: function () {
-        layer.style.display = 'block';
-        place();
-      },
-      hide: function () { layer.style.display = 'none'; },
-      present: function () {
+    self.detail = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    self.ready = function () { return uploaded !== null; };
+    self.size = function () { return [layer.width, layer.height]; };
+    self.show = function (compose) {
+      visible = true;
+      layer.style.display = 'block';
+      place();
+      if (!compose) stopComposing('chosen by the player');
+      else if (!composer) self.reason = '';
+    };
+    self.hide = function () {
+      visible = false;
+      layer.style.display = 'none';
+      stopComposing('');
+    };
+    self.wrongPixels = function () {
+      return shown === composed && composed ? composer.wrongPixels(wasmExports.lf2_frame_rgba_ptr()) : null;
+    };
+    self.present = function () {
+      advanceComposer();
+      shown = uploaded;
+      if (self.path === 'gpu-compose') {
+        try {
+          if (composer.draw()) shown = composed;
+        } catch (err) {
+          stopComposing(messageOf(err));
+          events.changed();
+        }
+      }
+      if (shown === uploaded) {
         var ptr = wasmExports.lf2_frame_rgba_ptr();
         if (!ptr) return;
-        picture.upload(new Uint8Array(wasmExports.memory.buffer, ptr, FB_BYTES));
-        redraw();
+        uploaded.upload(new Uint8Array(wasmExports.memory.buffer, ptr, FB_BYTES));
       }
+      redraw();
     };
+    return self;
   }
 
   function createCanvas2DPresenter(canvas) {
@@ -1330,7 +1512,9 @@
   var contextLosses = 0;
   // Why the GPU is not used any more, until the player asks for it again.
   var gpuFailure = '';
-  var renderStatus = { mode: initialRenderMode(), path: 'none', reason: '' };
+  // Why the canvas is drawn without the GPU.
+  var fallbackReason = '';
+  var renderMode = initialRenderMode();
 
   function initialRenderMode() {
     var m = /[?&]render=(\w+)/.exec((global.location && global.location.search) || '');
@@ -1338,17 +1522,21 @@
     return RENDER_MODES.indexOf(mode) >= 0 ? mode : 'auto';
   }
 
+  function announceRenderPath() {
+    var status = Module.renderStatus();
+    if (global.console && typeof global.console.info === 'function') {
+      global.console.info('[LF2 render] ' + status.path + (status.reason ? ' (' + status.reason + ')' : ''));
+    }
+    if (typeof Module.onRenderPath === 'function') Module.onRenderPath(status);
+  }
+
   function usePresenter(next, reason) {
     if (gpuPresenter && next !== gpuPresenter) gpuPresenter.hide();
-    if (next && next === gpuPresenter) gpuPresenter.show();
+    if (next && next === gpuPresenter) gpuPresenter.show(renderMode !== 'scale');
     presenter = next;
     presentedSerial = null;
-    renderStatus.path = next ? next.path : 'none';
-    renderStatus.reason = reason || '';
-    if (global.console && typeof global.console.info === 'function') {
-      global.console.info('[LF2 render] ' + renderStatus.path + (reason ? ' (' + reason + ')' : ''));
-    }
-    if (typeof Module.onRenderPath === 'function') Module.onRenderPath(Module.renderStatus());
+    fallbackReason = reason || '';
+    announceRenderPath();
   }
 
   function messageOf(err) {
@@ -1361,7 +1549,7 @@
   }
 
   function choosePresenter(canvas) {
-    if (renderStatus.mode === 'cpu') {
+    if (renderMode === 'cpu') {
       useCanvas2D(canvas, 'chosen by the player');
       return;
     }
@@ -1375,6 +1563,9 @@
             if (presenter !== gpuPresenter) return;
             choosePresenter(canvas);
             presentIfNew();
+          },
+          changed: function () {
+            if (presenter === gpuPresenter) announceRenderPath();
           },
           restored: function (error) {
             if (error) gpuFailure = messageOf(error);
@@ -1397,10 +1588,9 @@
     return presenter;
   }
 
-  // 'auto' picks the best path that works, 'cpu' stays away from the GPU.
   Module.setRenderMode = function (mode) {
-    if (RENDER_MODES.indexOf(mode) < 0 || mode === renderStatus.mode) return;
-    renderStatus.mode = mode;
+    if (RENDER_MODES.indexOf(mode) < 0 || mode === renderMode) return;
+    renderMode = mode;
     contextLosses = 0;
     gpuFailure = '';
     if (!presenter) return;
@@ -1409,15 +1599,24 @@
     presentIfNew();
   };
 
+  // Draws the picture on the screen again with the software rasterizer and counts the pixels that the
+  // GPU drew differently. null if the GPU did not draw it. For diagnosis, far too slow for every frame.
+  Module.countWrongPixels = function () {
+    return presenter && presenter === gpuPresenter ? gpuPresenter.wrongPixels() : null;
+  };
+
   Module.renderStatus = function () {
     var gpu = presenter && presenter === gpuPresenter ? presenter : null;
-    return {
-      mode: renderStatus.mode,
-      path: renderStatus.path,
-      reason: renderStatus.reason,
+    var status = {
+      mode: renderMode,
+      path: presenter ? presenter.path : 'none',
+      reason: gpu ? gpu.reason : fallbackReason,
       gpu: gpu ? gpu.detail : '',
       size: gpu ? gpu.size() : [FB_W, FB_H]
     };
+    // Atlas usage, and why the last picture was too much for the GPU if it was.
+    if (status.path === 'gpu-compose') status.drawing = JSON.parse(utf8ToString(wasmExports.lf2_gpu_status_json()));
+    return status;
   };
 
   // --- Bubble-Phase Keyboard & Canvas Mouse Bridge ---

@@ -1,9 +1,12 @@
 // Usage: node tools/stress_wasm.cjs --plan plan.json --out DIR [--wasm FILE] [--label TEXT] [--threads N] [--cases 1,2] [--repeat N]
+//                                   [--hz N [--loader FILE]]
 // Plays a plan made by `lf2-stress plan` on the QA Wasm build and writes the same run format as `lf2-stress run`.
+// With --hz it plays the way the web page does instead, see stress_page.cjs.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {Worker, isMainThread, parentPort, workerData} = require('node:worker_threads');
+const {openPage, PagePlayer, PAGE_COLUMNS, summarize} = require('./stress_page.cjs');
 
 const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
 const FRAMEBUFFER_BYTES = 794 * 550 * 4;
@@ -54,13 +57,19 @@ class Player {
     return Module._lf2_qa_stage_start(action.character, action.stage, 1, action.seed, 1, 1, 0) ? null : 'stage';
   }
 
+  buttons(seed, tick) { return brawlInput(seed, tick); }
+
+  // `qa_skill` leaves a tap pending; pressing again turns it into a hold.
+  hold({args, held}, tick) {
+    if (held <= 1 || (tick !== 0 && tick !== held)) return;
+    for (const key of args[14]) this.Module._lf2_web_send_vk(key.charCodeAt(0), Number(tick === 0));
+  }
+
   // Returns false once the match is over.
   step({kind, action}, tick) {
     const {Module} = this;
     if (kind === 'skill') {
-      if (action.held > 1 && (tick === 0 || tick === action.held)) {
-        for (const key of action.args[14]) Module._lf2_web_send_vk(key.charCodeAt(0), Number(tick === 0));
-      }
+      this.hold(action, tick);
       Module._qa_ticks(1);
       return true;
     }
@@ -111,17 +120,15 @@ class Player {
   }
 }
 
-async function mount(edition, wasm) {
+function mount(edition, Module) {
   const root = path.resolve(process.env.LF2_DIST_DIR || path.join(__dirname, '../dist'));
   const {files} = JSON.parse(fs.readFileSync(path.join(root, 'manifests', edition + '.json')));
-  const Module = await require('../target/qa/qa.cjs')({wasmPath: wasm});
   for (const [file, {url}] of Object.entries(files)) {
     if (!/\.(dat|txt|bmp|wav)$/i.test(file)) continue;
     if (!/^cas\/[\w.-]+$/.test(url) || file.split('/').includes('..')) throw new Error('Unexpected manifest entry ' + file);
     Module.FS.mkdirTree('/' + path.posix.dirname(file));
     Module.FS.writeFile('/' + file, fs.readFileSync(path.join(root, url)));
   }
-  return Module;
 }
 
 async function work() {
@@ -134,7 +141,13 @@ async function work() {
     const jobs = selected.filter(index => cases[index].edition === edition);
     let player = null;
     for (let next; (next = Atomics.add(counters, slot, 1)) < jobs.length;) {
-      player ??= new Player(await mount(edition, options.wasm), edition);
+      if (!player) {
+        const page = options.hz && await openPage(options.loader, options.wasm);
+        const Module = page ? page.Module : await require('../target/qa/qa.cjs')({wasmPath: options.wasm});
+        mount(edition, Module);
+        player = new Player(Module, edition);
+        if (page) player = new PagePlayer(player, page, options.hz);
+      }
       const {log, rows} = player.run(jobs[next], cases[jobs[next]]);
       fs.writeSync(rowsFile, new Uint8Array(rows.buffer, rows.byteOffset, rows.byteLength));
       fs.writeSync(logFile, JSON.stringify(log) + '\n');
@@ -146,7 +159,7 @@ async function work() {
 }
 
 async function main() {
-  const options = {wasm: path.join(__dirname, '../target/qa/qa.wasm'), label: 'wasm', threads: os.availableParallelism(), repeat: 1};
+  const options = {wasm: path.join(__dirname, '../target/qa/qa.wasm'), loader: path.join(__dirname, '../web/lf2_loader.js'), label: 'wasm', threads: os.availableParallelism(), repeat: 1};
   const argv = process.argv.slice(2);
   while (argv.length) {
     const name = argv.shift();
@@ -155,6 +168,7 @@ async function main() {
   }
   if (!options.plan || !options.out) throw new Error('--plan and --out are required');
   options.threads = Number(options.threads);
+  if (options.hz !== undefined && !((options.hz = Number(options.hz)) > 0)) throw new Error('--hz must be a refresh rate');
   fs.mkdirSync(options.out, {recursive: true});
   const {cases} = JSON.parse(fs.readFileSync(options.plan, 'utf8'));
   const picked = options.cases ? options.cases.split(',').map(Number) : cases.map((_, index) => index);
@@ -168,10 +182,12 @@ async function main() {
     thread.on('exit', code => (code ? reject(new Error('worker exited with ' + code)) : resolve()));
   })));
   const seconds = (performance.now() - start) / 1000;
-  fs.writeFileSync(path.join(options.out, 'run.json'), JSON.stringify({label: options.label,
-    target: 'wasm32-node-' + process.version, threads: options.threads, cores: os.availableParallelism(),
-    seconds, columns: COLUMNS}));
+  const run = {label: options.label, target: 'wasm32-node-' + process.version, threads: options.threads,
+    cores: os.availableParallelism(), seconds, columns: COLUMNS};
+  if (options.hz) Object.assign(run, {columns: PAGE_COLUMNS, hz: options.hz, summary: summarize(options.out, options.hz)});
+  fs.writeFileSync(path.join(options.out, 'run.json'), JSON.stringify(run));
   console.log(`${selected.length} cases, ${seconds.toFixed(1)}s`);
+  if (options.hz) console.table(run.summary);
 }
 
 module.exports = {brawlInput, COLUMNS};

@@ -267,14 +267,36 @@ fn decode(data: &[u8]) -> Option<LobbyMessage> {
 }
 
 /// The address of this computer in its network, which is what a guest there has to enter.
-///
-/// Asks the system from which address it would reach another network. This sends nothing.
 pub fn local_ip() -> Option<IpAddr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    pick_local_ip(address_towards).map(IpAddr::V4)
+}
+
+/// `towards(target)` is the address of this computer from which it would reach `target`.
+fn pick_local_ip(towards: impl Fn(Ipv4Addr) -> Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     // Reserved for documentation, so it is not a neighbour.
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified()).then_some(ip)
+    let default = towards(Ipv4Addr::new(192, 0, 2, 1))?;
+    if matches!(default.octets(), [192, 168, ..]) {
+        return Some(default);
+    }
+    // A proxy or VPN may take everything that leaves the home network, with an address of its own
+    // that is of no use to a neighbour. What stays in the home network does not go through it.
+    let at_home = |net| {
+        let router = Ipv4Addr::new(192, 168, net, 1);
+        let ip = towards(router)?;
+        // This computer is the router of the networks of its virtual machines.
+        (ip != router && ip.octets()[..3] == router.octets()[..3]).then_some(ip)
+    };
+    (0..=255).find_map(at_home).or(Some(default))
+}
+
+/// Asks the system from which address it would reach `target`. This sends nothing.
+fn address_towards(target: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((target, 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -403,5 +425,24 @@ mod tests {
     fn a_taken_port_is_an_error() {
         let (_host, addr) = host();
         assert!(MatchLobby::host(&addr.to_string(), EDITION, SEED).is_err());
+    }
+
+    #[test]
+    fn the_shown_address_is_the_one_neighbours_can_reach() {
+        let ip = |a, b, c, d| Ipv4Addr::new(a, b, c, d);
+        // Which address the system would use: of the network the target is in, else the default.
+        let pick = |default: Ipv4Addr, networks: &[Ipv4Addr]| {
+            pick_local_ip(|target| {
+                let same = |own: &&Ipv4Addr| own.octets()[..3] == target.octets()[..3];
+                Some(networks.iter().find(same).copied().unwrap_or(default))
+            })
+        };
+        let home = ip(192, 168, 51, 166);
+        assert_eq!(pick(home, &[home]), Some(home));
+        let (proxy, virtual_machines) = (ip(198, 18, 0, 1), ip(192, 168, 40, 1));
+        assert_eq!(pick(proxy, &[virtual_machines, home]), Some(home));
+        let office = ip(10, 1, 2, 3);
+        assert_eq!(pick(office, &[virtual_machines]), Some(office));
+        assert_eq!(pick_local_ip(|_| None), None);
     }
 }

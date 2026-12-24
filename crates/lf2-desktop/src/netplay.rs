@@ -32,11 +32,16 @@ impl AppDesktopHost {
                     "[lf2-desktop] --net-connect is ignored: a host learns the guest's address"
                 );
             }
-            let lobby = MatchLobby::host(bind_addr, self.edition_id(), cfg.net_seed)
-                .map_err(|err| format!("cannot host on '{bind_addr}': {err}"))?;
-            let port = lobby.local_addr().map_or(0, |addr| addr.port());
+            let failed = |err| format!("cannot host on '{bind_addr}': {err}");
+            let lobby =
+                MatchLobby::host(bind_addr, self.edition_id(), cfg.net_seed).map_err(failed)?;
+            let bound = lobby.local_addr().map_err(failed)?;
             self.show_lobby();
-            let _ = self.app.router.net_lobby.start_host(false, port);
+            let screen = &mut self.app.router.net_lobby;
+            if !bound.ip().is_unspecified() {
+                screen.local_ip = bound.ip().to_string();
+            }
+            let _ = screen.start_host(false, bound.port());
             self.wait_in(lobby);
         } else if let Some(host) = &cfg.net_connect {
             let addr: SocketAddr = host
@@ -328,8 +333,9 @@ mod tests {
         let [host, guest] = &mut computers;
         let cfg = CliConfig::parse_args(["--net-host", "127.0.0.1:0", "--net-seed", "77"]);
         host.start_netplay(&cfg.unwrap()).unwrap();
-        assert_eq!(host.app.router.scene, SceneId::NetLobby);
         let address = format!("127.0.0.1:{}", lobby_port(host));
+        assert_eq!(host.app.router.scene, SceneId::NetLobby);
+        assert!(host.app.router.net_lobby.status_msg.ends_with(&address));
         let cfg = CliConfig::parse_args(["--net-connect", &address]);
         guest.start_netplay(&cfg.unwrap()).unwrap();
         play(&mut computers);

@@ -41,6 +41,8 @@ pub fn compile<'gc>(
     Ok(Closure::new(&ctx, prototype, Some(env)).expect("a chunk only needs its environment"))
 }
 
+type Elementary = fn(f64) -> f64;
+
 /// A function of numbers.
 fn numeric<'gc, A: FromMultiValue<'gc>>(
     ctx: Context<'gc>,
@@ -86,7 +88,7 @@ pub fn install<'gc>(ctx: Context<'gc>, env: Table<'gc>, math: Table<'gc>, table:
     }
     set(table, "unpack", tables::unpack(ctx));
 
-    let functions: [(&'static str, fn(f64) -> f64); 6] = [
+    let functions: [(&'static str, Elementary); 6] = [
         ("sin", math::sin),
         ("cos", math::cos),
         ("tan", math::tan),

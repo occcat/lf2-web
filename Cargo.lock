@@ -1404,6 +1404,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf2-stress"
+version = "0.1.0"
+dependencies = [
+ "lf2-app",
+ "lf2-audio",
+ "lf2-core",
+ "lf2-data",
+ "lf2-render",
+ "lf2-testkit",
+ "lf2-wasm",
+ "serde_json",
+]
+
+[[package]]
 name = "lf2-testkit"
 version = "0.1.0"
 dependencies = [

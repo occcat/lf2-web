@@ -134,3 +134,32 @@ fn a_released_object_runs_at_once_in_a_later_slot() {
         [(50, STAR_FLIES), (60, STAR_WINDUP + 1)]
     );
 }
+
+/// A hit stops the attacker on its frame for three ticks. `0x0041BC90` lets no fighter release
+/// anything meanwhile, or the same `opoint` would fire again on each of them.
+#[test]
+fn a_fighter_in_hit_stop_releases_nothing() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db, PUNCH_WINDUP);
+    assert!(world.spawn_fighter(&db, 1, FIGHTER, 2, 640, 400, true));
+    let played: Vec<_> = (0..7)
+        .map(|_| {
+            step(&mut world, &db);
+            let fighter = &world.pool.slots[0];
+            (fighter.frame_id1, fighter.shaking, stars(&world, &db).len())
+        })
+        .collect();
+    assert_eq!(world.pool.slots[1].hp, 470);
+    assert_eq!(
+        played,
+        [
+            (PUNCH, 0, 1),
+            (PUNCH, 3, 1),
+            (PUNCH, 2, 1),
+            (PUNCH, 1, 1),
+            (PUNCH, 0, 1),
+            (PUNCH, 0, 1),
+            (RECOVERY, 0, 1),
+        ]
+    );
+}

@@ -2116,7 +2116,7 @@ impl WorldState {
                     cf.opoint.kind > 0
                         && cf.opoint.oid > 0
                         && self.pool.slots[i].wait_counter == 0
-                        && !(self.pool.slots[i].shaking < 0 && file.obj_type == TYPE_CHARACTER)
+                        && !(self.pool.slots[i].shaking != 0 && file.obj_type == TYPE_CHARACTER)
                 })
                 .map(|cf| (cf.centerx, cf.centery, cf.state, cf.opoint.clone()));
 

@@ -11,6 +11,7 @@
     'lf2_web_unlock_lf2net',
     'lf2_web_toggle_hitbox_debug',
     'lf2_web_set_sprite_smoothing',
+    'lf2_web_set_ground_blend',
     'lf2_web_set_clean_bgm',
     'lf2_web_set_edition_index',
     'lf2_web_reload_edition',

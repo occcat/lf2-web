@@ -1140,9 +1140,14 @@ jump_distancez 3.0
     }
 
     /// Casts the fixture fireball, whose `opoint` asks for frame 0 of object 200.
-    fn audited_fireball(ball_dat: &[u8]) -> String {
+    fn audited_fireball(object_type: u32, ball_dat: &[u8]) -> String {
         let mut host = QaHost::new();
         populate_synthetic_vfs(&mut host);
+        let objects = String::from_utf8(host.vfs.read_file("data/data.txt").unwrap().to_vec());
+        let retyped = objects
+            .unwrap()
+            .replace("id: 200 type: 3", &format!("id: 200 type: {object_type}"));
+        host.vfs.write_file("data/data.txt", retyped.into_bytes());
         host.vfs.write_file("data/ball.dat", encrypt_dat(ball_dat));
         assert_eq!(host.qa_init(0), 5);
         host.qa_duel(11, 1, 1, 80);
@@ -1155,11 +1160,13 @@ jump_distancez 3.0
 
     #[test]
     fn audit_reports_objects_spawned_into_undefined_frames() {
+        // A weapon keeps falling on a frame it does not define; a projectile would be gone at once.
         let report = audited_fireball(
+            1,
             b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 10 hit pic: 0 state: 3000 wait: 3 next: 1000 centerx: 10 centery: 10 <frame_end>\n",
         );
         assert!(
-            report.contains("\"missing\":[{\"id\":200,\"frame\":0,\"type\":3,\"objects\":"),
+            report.contains("\"missing\":[{\"id\":200,\"frame\":0,\"type\":1,\"objects\":"),
             "the ball must be followed while it has no frame data: {report}"
         );
         assert!(
@@ -1167,14 +1174,15 @@ jump_distancez 3.0
             "the caster's frame must be named as the source: {report}"
         );
         assert!(
-            report.contains("\"residue\":[{\"id\":200,\"frame\":0,\"type\":3,\"count\":"),
-            "stuck balls must still be alive at the end: {report}"
+            report.contains("\"residue\":[]"),
+            "nothing may stay behind on an undefined frame: {report}"
         );
     }
 
     #[test]
     fn audit_reports_sprites_without_a_sheet_cell_and_motionless_effects() {
         let report = audited_fireball(
+            3,
             b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 0 stay pic: 7 state: 3005 wait: 5 next: 0 centerx: 10 centery: 10 <frame_end>\n",
         );
         assert!(

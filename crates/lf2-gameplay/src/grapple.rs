@@ -363,7 +363,7 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
 
                 // Use obj's current file_idx (which may have just changed on Rudolf copy!)
                 if let Some(cur_file) = db.file(obj.file_idx) {
-                    if let Some(f1) = cur_file.frames.get(obj.frame_id1 as usize) {
+                    if let Some(f1) = cur_file.frames.get_or_blank(obj.frame_id1 as usize) {
                         if cp.y > -500 {
                             victim.y = (obj.y - f1.centery) + cp.y;
                             victim.y_position = f64::from(victim.y);
@@ -523,7 +523,11 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                     {
                         continue;
                     }
-                    let Some(p_state) = pf.frames.get(p.frame_id1 as usize).map(|f| f.state) else {
+                    let Some(p_state) = pf
+                        .frames
+                        .get_or_blank(p.frame_id1 as usize)
+                        .map(|f| f.state)
+                    else {
                         continue;
                     };
                     if p_state == STATE_RUNNING || (p_state != STATE_LYING && p.y == 0 && j > 9) {

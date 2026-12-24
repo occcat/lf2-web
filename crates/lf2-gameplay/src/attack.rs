@@ -202,8 +202,10 @@ pub fn does_attack_success(
 
     let a_fid4 = pool.slots[aid].frame_id4 as usize;
     let i_fid4 = pool.slots[iid].frame_id4 as usize;
-    let (Some(a_f4), Some(i_f4)) = (att_file.frames.get(a_fid4), inj_file.frames.get(i_fid4))
-    else {
+    let (Some(a_f4), Some(i_f4)) = (
+        att_file.frames.get_or_blank(a_fid4),
+        inj_file.frames.get_or_blank(i_fid4),
+    ) else {
         return;
     };
     let a_itrs = a_f4.itrs(&att_file.frames);
@@ -214,15 +216,15 @@ pub fn does_attack_success(
 
     let a_fid1 = pool.slots[aid].frame_id1 as usize;
     let i_fid1 = pool.slots[iid].frame_id1 as usize;
-    let a_f1 = att_file.frames.get(a_fid1).unwrap_or(a_f4);
-    let i_f1 = inj_file.frames.get(i_fid1).unwrap_or(i_f4);
+    let a_f1 = att_file.frames.get_or_blank(a_fid1).unwrap_or(a_f4);
+    let i_f1 = inj_file.frames.get_or_blank(i_fid1).unwrap_or(i_f4);
     let a_f3 = att_file
         .frames
-        .get(pool.slots[aid].frame_id3 as usize)
+        .get_or_blank(pool.slots[aid].frame_id3 as usize)
         .unwrap_or(a_f4);
     let i_f3 = inj_file
         .frames
-        .get(pool.slots[iid].frame_id3 as usize)
+        .get_or_blank(pool.slots[iid].frame_id3 as usize)
         .unwrap_or(i_f4);
 
     // Pre-fetch holder metadata if attacker is a held weapon (avoids extra borrows inside pair_mut)
@@ -566,7 +568,7 @@ pub fn attack_process(
     } else {
         pool.slots[aid].frame_id1 as usize
     };
-    let Some(a_f4) = att_file.frames.get(a_fid4) else {
+    let Some(a_f4) = att_file.frames.get_or_blank(a_fid4) else {
         return;
     };
     let a_itrs = a_f4.itrs(&att_file.frames);
@@ -600,14 +602,15 @@ pub fn attack_process(
 
         let i_fid1 = pool.slots[iid].frame_id1 as usize;
         let i_fid4 = pool.slots[iid].frame_id4 as usize;
-        let (Some(inj_f1), Some(inj_f4)) =
-            (inj_file.frames.get(i_fid1), inj_file.frames.get(i_fid4))
-        else {
+        let (Some(inj_f1), Some(inj_f4)) = (
+            inj_file.frames.get_or_blank(i_fid1),
+            inj_file.frames.get_or_blank(i_fid4),
+        ) else {
             continue;
         };
         let inj_f3 = inj_file
             .frames
-            .get(pool.slots[iid].frame_id3 as usize)
+            .get_or_blank(pool.slots[iid].frame_id3 as usize)
             .unwrap_or(inj_f1);
 
         // Non-hurtable caught victim guard
@@ -617,7 +620,7 @@ pub fn attack_process(
                 let c_obj = &pool.slots[c_id as usize];
                 if c_obj.cpoint_catcher == injured_id {
                     if let Some(cf) = db.file(c_obj.file_idx) {
-                        if let Some(cf4) = cf.frames.get(c_obj.frame_id4 as usize) {
+                        if let Some(cf4) = cf.frames.get_or_blank(c_obj.frame_id4 as usize) {
                             if cf4.cpoint.hurtable == 0 {
                                 continue;
                             }
@@ -743,7 +746,7 @@ pub fn attack_process(
         }
 
         let a_fid1 = pool.slots[aid].frame_id1 as usize;
-        let att_f1 = att_file.frames.get(a_fid1).unwrap_or(a_f4);
+        let att_f1 = att_file.frames.get_or_blank(a_fid1).unwrap_or(a_f4);
         let freeze_ball_fidx = db.file_idx_by_id(FREEZE_BALL_DAT);
 
         let mut early_return = false;
@@ -1322,6 +1325,13 @@ fn apply_plain_hit(
     }
 
     if injured_type == TYPE_ATTACK {
+        // 0x0042e100 reads the state after the knockdown above has already picked frame 180 / 186.
+        // Projectiles rarely define those, so the original sees state 0 and always deflects.
+        let struck_state = if inj_file.frames.is_blank(injured.frame_id1 as usize) {
+            0
+        } else {
+            inj_f1.state
+        };
         apply_struck_projectile_reaction(
             attacker,
             aid,
@@ -1330,7 +1340,7 @@ fn apply_plain_hit(
             att_traits,
             injured,
             inj_file,
-            inj_f1.state,
+            struck_state,
             inj_is_convertible,
             att_holder,
             freeze_ball_fidx,

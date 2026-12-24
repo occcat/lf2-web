@@ -242,7 +242,7 @@ pub fn ai_find_nearest_target(
         let Some(cf) = db.file(cand.file_idx) else {
             continue;
         };
-        let Some(cfr) = cf.frames.get(cand.frame_id1 as usize) else {
+        let Some(cfr) = cf.frames.get_or_blank(cand.frame_id1 as usize) else {
             continue;
         };
         if cand.hp <= 0 || cand.team == self_obj.team || cf.obj_type != TYPE_CHARACTER {
@@ -322,7 +322,7 @@ pub fn ai_evaluate_character_special(
     let (Some(self_file), Some(tgt_file)) = (db.file(self_fidx), db.file(tgt_fidx)) else {
         return false;
     };
-    let Some(cf) = self_file.frames.get(self_fid1 as usize) else {
+    let Some(cf) = self_file.frames.get_or_blank(self_fid1 as usize) else {
         return false;
     };
 
@@ -1276,7 +1276,7 @@ pub fn ai_evaluate_weapon_decision(
         if i != ai_id && pool.exists[i] {
             let ally = &pool.slots[i];
             if let Some(af) = db.file(ally.file_idx) {
-                if let Some(afr) = af.frames.get(ally.frame_id1 as usize) {
+                if let Some(afr) = af.frames.get_or_blank(ally.frame_id1 as usize) {
                     // Original binary 0x00408D46 checks target->team == self->team alongside ally->team != 0
                     if ally.team != 0
                         && tgt_team == self_team
@@ -1599,7 +1599,7 @@ pub fn ai_control_object(
         return;
     };
     let self_fid1 = pool.slots[ai_id].frame_id1;
-    let Some(self_frame) = self_file.frames.get(self_fid1 as usize) else {
+    let Some(self_frame) = self_file.frames.get_or_blank(self_fid1 as usize) else {
         return;
     };
 
@@ -1801,7 +1801,7 @@ pub fn ai_control_object(
         let Some(cf) = db.file(cand.file_idx) else {
             continue;
         };
-        let Some(cfr) = cf.frames.get(cand.frame_id1 as usize) else {
+        let Some(cfr) = cf.frames.get_or_blank(cand.frame_id1 as usize) else {
             continue;
         };
         let cstate = cfr.state;
@@ -1836,7 +1836,7 @@ pub fn ai_control_object(
             let Some(cf) = db.file(cand.file_idx) else {
                 continue;
             };
-            let Some(cfr) = cf.frames.get(cand.frame_id1 as usize) else {
+            let Some(cfr) = cf.frames.get_or_blank(cand.frame_id1 as usize) else {
                 continue;
             };
             let hostile =
@@ -1892,7 +1892,7 @@ pub fn ai_control_object(
             let Some(of) = db.file(obj.file_idx) else {
                 continue;
             };
-            let Some(ofr) = of.frames.get(obj.frame_id1 as usize) else {
+            let Some(ofr) = of.frames.get_or_blank(obj.frame_id1 as usize) else {
                 continue;
             };
             let oid = of.id;
@@ -2004,7 +2004,7 @@ pub fn ai_control_object(
             let tidx = target_id as usize;
             let tgt_info = db.file(pool.slots[tidx].file_idx).and_then(|tf| {
                 tf.frames
-                    .get(pool.slots[tidx].frame_id1 as usize)
+                    .get_or_blank(pool.slots[tidx].frame_id1 as usize)
                     .map(|tfr| {
                         (
                             tf.id,

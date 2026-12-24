@@ -12,6 +12,7 @@
     'lf2_web_toggle_hitbox_debug',
     'lf2_web_set_sprite_smoothing',
     'lf2_web_set_ground_blend',
+    'lf2_web_set_subtick_interpolation',
     'lf2_web_set_clean_bgm',
     'lf2_web_set_edition_index',
     'lf2_web_reload_edition',
@@ -547,102 +548,468 @@
     }
   };
 
-  // --- Low-Latency WebAudio Bridge (AudioWorkletNode 128f + ScriptProcessorNode 256f fallback) ---
+  // --- Low-Latency WebAudio Bridge ---
+  //
+  // Sound effects take the first of these paths that works, and drop to the next one on failure:
+  //   worklet-wasm      a second instance of this Wasm mixes inside the AudioWorklet; the main
+  //                     thread only sends voice commands, so it can stall without interrupting sound
+  //   worklet-ring      the main thread mixes; the AudioWorklet plays from a ring buffer
+  //   script-processor  the main thread mixes in ScriptProcessorNode callbacks
+  // Add ?audio=ring or ?audio=script to the page URL to start further down the list.
+
+  // Must match crates/lf2-audio/src/stream.rs (checked by its loader_constants_match test).
+  var AUDIO_ABI = 1;
+  var COMMAND_WORDS = 8;
+  var OP_RESET = 0;
+  var OP_LOAD_SAMPLE = 2;
+  var OP_CLEAR_ITEM_SOUNDS = 3;
+  var OP_PLAY = 4;
+  var FIRST_FIXED_SOUND = 600;
+
+  var MIX_RATE = 44100;
+  var MIX_MAX_FRAMES = 2048;
+
+  // Runs inside AudioWorkletGlobalScope: it must not reference anything outside its argument.
+  function workletMain(K) {
+    const LOW_MIN = 640;
+    const LOW_MAX = 6144;
+    const RING_FRAMES = 8192;
+    const CALM_SECONDS = 10;
+    const UPLOADS_PER_QUANTUM = 2;
+
+    class Lf2PcmProcessor extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.ring = new Float32Array(RING_FRAMES * 2);
+        this.r = 0; this.w = 0; this.avail = 0; this.inflight = 0;
+        this.low = LOW_MIN; this.calm = 0; this.primed = false; this.starved = false;
+        this.underruns = 0;
+        this.spare = [];
+
+        this.engine = null; this.live = false;
+        this.batches = []; this.uploads = [];
+        this.port.onmessage = (ev) => this.onMessage(ev.data);
+      }
+
+      onMessage(msg) {
+        if (msg.type === 'pcm') this.pushRing(msg);
+        else if (msg.type === 'batch') { if (this.engine) this.batches.push(msg); }
+        else if (msg.type === 'init') this.initEngine(msg);
+        else if (msg.type === 'ring') this.dropEngine();
+        else if (msg.type === 'stats') this.postStats();
+      }
+
+      postStats() {
+        const ex = this.engine;
+        this.port.postMessage({
+          type: 'stats', live: this.live, underruns: this.underruns,
+          lowWaterFrames: this.low, bufferedFrames: this.avail,
+          activeVoices: ex ? ex.lf2_audio_rt_active() : 0,
+          lateDropped: ex ? ex.lf2_audio_rt_late_dropped() : 0,
+          engineBytes: ex ? ex.memory.buffer.byteLength : 0
+        });
+      }
+
+      // --- worklet-wasm ---
+      initEngine(msg) {
+        if (this.engine) return;
+        try {
+          const module = msg.module || new WebAssembly.Module(msg.bytes);
+          const imports = {};
+          for (const im of WebAssembly.Module.imports(module)) {
+            if (!imports[im.module]) imports[im.module] = {};
+            if (im.kind === 'function') imports[im.module][im.name] = () => 0;
+          }
+          const ex = new WebAssembly.Instance(module, imports).exports;
+          if (ex.lf2_audio_stream_abi() !== K.AUDIO_ABI) throw new Error('audio ABI mismatch');
+          this.scratchLen = ex.lf2_audio_rt_scratch_len();
+          this.scratchPtr = ex.lf2_audio_rt_scratch_ptr();
+          ex.lf2_audio_rt_render(128);
+          this.f32 = new Float32Array(ex.memory.buffer);
+          this.engine = ex;
+          this.port.postMessage({ type: 'ready' });
+        } catch (err) {
+          this.port.postMessage({ type: 'fail', stage: 'init', error: String(err) });
+        }
+      }
+
+      dropEngine() {
+        this.engine = null; this.live = false; this.f32 = null;
+        this.batches.length = 0; this.uploads.length = 0;
+        this.inflight = 0; this.primed = false; this.starved = false;
+      }
+
+      copyChunk(up) {
+        const ex = this.engine;
+        const n = Math.min(this.scratchLen, up.pcm.length - up.off);
+        new Int16Array(ex.memory.buffer, this.scratchPtr, n).set(up.pcm.subarray(up.off, up.off + n));
+        ex.lf2_audio_rt_sample_append(up.id, n);
+        up.off += n;
+        if (up.off >= up.pcm.length) this.uploads.splice(this.uploads.indexOf(up), 1);
+      }
+
+      beginUpload(id, pcm) {
+        this.uploads = this.uploads.filter((u) => u.id !== id);
+        const playing = this.engine.lf2_audio_rt_sample_begin(id, pcm.length >> 1);
+        const up = { id, pcm, off: 0 };
+        this.uploads.push(up);
+        while (playing && up.off < pcm.length) this.copyChunk(up);
+      }
+
+      // Large samples keep loading while they play: a chunk holds 0.7 s and each quantum copies two.
+      prepareVoice(id, cursor) {
+        const up = this.uploads.find((u) => u.id === id);
+        if (!up) return;
+        do { this.copyChunk(up); } while (up.off < up.pcm.length && (up.off >> 1) <= cursor + K.MIX_RATE / 2);
+        const at = this.uploads.indexOf(up);
+        if (at > 0) { this.uploads.splice(at, 1); this.uploads.unshift(up); }
+      }
+
+      applyBatch(batch) {
+        const ex = this.engine, w = batch.words;
+        const late = Math.max(0, Date.now() - batch.time);
+        let nextPcm = 0;
+        for (let i = 0; i < w.length; i += K.COMMAND_WORDS) {
+          const op = w[i];
+          if (op === K.OP_LOAD_SAMPLE) {
+            const pcm = batch.pcm[nextPcm++];
+            if (pcm) this.beginUpload(w[i + 1], pcm);
+            continue;
+          }
+          if (op === K.OP_PLAY) this.prepareVoice(w[i + 1], w[i + 7]);
+          else if (op === K.OP_CLEAR_ITEM_SOUNDS) this.uploads = this.uploads.filter((u) => u.id >= K.FIRST_FIXED_SOUND);
+          else if (op === K.OP_RESET) this.uploads = [];
+          ex.lf2_audio_rt_command(op, w[i + 1], w[i + 2], w[i + 3], w[i + 4], w[i + 5], w[i + 6], w[i + 7], late);
+        }
+      }
+
+      renderEngine(L, R, n) {
+        while (this.batches.length) this.applyBatch(this.batches.shift());
+        for (let i = 0; i < UPLOADS_PER_QUANTUM && this.uploads.length; i++) this.copyChunk(this.uploads[0]);
+        const ex = this.engine;
+        let o = ex.lf2_audio_rt_render(n) >> 2;
+        if (this.f32.buffer !== ex.memory.buffer) this.f32 = new Float32Array(ex.memory.buffer);
+        const f32 = this.f32;
+        for (let i = 0; i < n; i++) { L[i] = f32[o++]; R[i] = f32[o++]; }
+      }
+
+      // --- worklet-ring ---
+      pushRing(msg) {
+        const chunk = msg.data;
+        this.inflight = Math.max(0, this.inflight - msg.asked);
+        for (let i = 0; i < msg.frames; i++) {
+          if (this.avail >= RING_FRAMES) { this.r = (this.r + 1) % RING_FRAMES; this.avail--; }
+          const o = this.w * 2;
+          this.ring[o] = chunk[i * 2];
+          this.ring[o + 1] = chunk[i * 2 + 1];
+          this.w = (this.w + 1) % RING_FRAMES;
+          this.avail++;
+        }
+        this.spare.push(chunk.buffer);
+      }
+
+      pullRing(L, R, n) {
+        const got = Math.min(n, this.avail);
+        for (let i = 0; i < got; i++) {
+          const o = this.r * 2;
+          L[i] = this.ring[o]; R[i] = this.ring[o + 1];
+          this.r = (this.r + 1) % RING_FRAMES;
+        }
+        this.avail -= got;
+        for (let i = got; i < n; i++) { L[i] = 0; R[i] = 0; }
+        return got;
+      }
+
+      // Every stall doubles the target depth; ten calm seconds give a quarter of it back.
+      adaptRing(got, n) {
+        if (got === n) {
+          this.primed = true; this.starved = false;
+          this.calm += n;
+          if (this.calm >= CALM_SECONDS * sampleRate) {
+            this.calm = 0;
+            this.low = Math.max(LOW_MIN, (this.low * 3) >> 2);
+          }
+        } else if (this.primed && !this.starved) {
+          this.starved = true; this.calm = 0; this.underruns++;
+          this.low = Math.min(LOW_MAX, this.low * 2);
+        }
+      }
+
+      requestRing() {
+        const want = this.low - this.avail - this.inflight;
+        if (want <= 0) return;
+        const frames = Math.min(K.MIX_MAX_FRAMES, Math.max(256, Math.ceil(want / 128) * 128));
+        this.inflight += frames;
+        const buf = this.spare.pop();
+        this.port.postMessage({ type: 'need', frames, buf }, buf ? [buf] : []);
+      }
+
+      process(_inputs, outputs) {
+        const out = outputs[0];
+        if (!out || !out.length) return true;
+        const L = out[0], R = out[1] || out[0], n = L.length;
+        const handover = this.batches.length > 0;
+        // The first batch is a snapshot taken right after the last chunk that was mixed for the ring.
+        if (!this.live && handover && this.avail === 0) this.live = true;
+        if (this.live) {
+          try {
+            this.renderEngine(L, R, n);
+            return true;
+          } catch (err) {
+            this.dropEngine();
+            this.port.postMessage({ type: 'fail', stage: 'render', error: String(err) });
+          }
+        }
+        const got = this.pullRing(L, R, n);
+        if (!handover) {
+          this.adaptRing(got, n);
+          this.requestRing();
+        }
+        return true;
+      }
+    }
+    registerProcessor('lf2-pcm-worklet', Lf2PcmProcessor);
+  }
+
   var audioCtx = null;
   var audioInitStarted = false;
   var audioNode = null;
+  var wasmModule = null;
+  var streamNode = null;     // The worklet node that mixes by itself, if any.
+  var streamClock = 0;       // audioCtx.currentTime up to which the page instance has followed it.
+  var audioLiveAt = 0;       // Last time an AudioContext was seen running, in performance.now() ms.
+  var audioStatus = { path: 'none', reason: '', stats: null };
 
-  var WORKLET_SOURCE = [
-    'class Lf2PcmProcessor extends AudioWorkletProcessor {',
-    '  constructor() {',
-    '    super();',
-    '    this.cap = 2048;',
-    '    this.ring = new Float32Array(this.cap * 2);',
-    '    this.r = 0; this.w = 0; this.avail = 0; this.inflight = 0;',
-    '    this.port.onmessage = (ev) => {',
-    '      const chunk = ev.data;',
-    '      this.inflight = Math.max(0, this.inflight - 1);',
-    '      if (!(chunk instanceof Float32Array)) return;',
-    '      const frames = chunk.length >> 1;',
-    '      for (let i = 0; i < frames; i++) {',
-    '        if (this.avail >= this.cap) { this.r = (this.r + 1) % this.cap; this.avail--; }',
-    '        const o = this.w * 2;',
-    '        this.ring[o] = chunk[i * 2];',
-    '        this.ring[o + 1] = chunk[i * 2 + 1];',
-    '        this.w = (this.w + 1) % this.cap;',
-    '        this.avail++;',
-    '      }',
-    '    };',
-    '  }',
-    '  process(_inputs, outputs) {',
-    '    const out = outputs[0];',
-    '    if (!out || !out.length) return true;',
-    '    const L = out[0], R = out[1] || out[0];',
-    '    const n = L.length;',
-    '    for (let i = 0; i < n; i++) {',
-    '      if (this.avail > 0) {',
-    '        const o = this.r * 2;',
-    '        L[i] = this.ring[o]; R[i] = this.ring[o + 1];',
-    '        this.r = (this.r + 1) % this.cap; this.avail--;',
-    '      } else {',
-    '        L[i] = 0; R[i] = 0;',
-    '      }',
-    '    }',
-    '    if (this.avail < 384 && this.inflight < 2) {',
-    '      this.inflight++;',
-    '      this.port.postMessage(256);',
-    '    }',
-    '    return true;',
-    '  }',
-    '}',
-    'registerProcessor("lf2-pcm-worklet", Lf2PcmProcessor);'
-  ].join('\n');
+  function audioPathLimit() {
+    var m = /[?&]audio=(ring|script)\b/.exec((global.location && global.location.search) || '');
+    return m ? m[1] : '';
+  }
 
-  function mixFramesFromWasm(frames) {
+  function setAudioPath(path, reason) {
+    audioStatus.path = path;
+    audioStatus.reason = reason || '';
+    audioStatus.stats = null;
+    if (global.console && typeof global.console.info === 'function') {
+      global.console.info('[LF2 audio] ' + path + (reason ? ' (' + reason + ')' : ''));
+    }
+  }
+
+  // Returns the path in use. Worklet counters are those of the previous call.
+  Module.audioStatus = function () {
+    if (audioNode && audioNode.port) audioNode.port.postMessage({ type: 'stats' });
+    return { path: audioStatus.path, reason: audioStatus.reason, stats: audioStatus.stats };
+  };
+
+  // Main-thread mixing, shared by both fallbacks. The view is only valid until the next Wasm call.
+  var mixView = null;
+
+  function mixFromWasm(frames) {
     if (!wasmExports || typeof wasmExports.lf2_audio_mix_f32 !== 'function' ||
         typeof wasmExports.lf2_audio_buf_ptr !== 'function') {
-      return null;
+      return 0;
     }
     var mixed = wasmExports.lf2_audio_mix_f32(frames);
     var count = (typeof mixed === 'number' && mixed > 0) ? mixed : frames;
     var ptr = wasmExports.lf2_audio_buf_ptr();
-    if (!ptr || count <= 0) return null;
-    return new Float32Array(wasmExports.memory.buffer, ptr, count * 2).slice();
+    if (!ptr) return 0;
+    var buffer = wasmExports.memory.buffer;
+    if (!mixView || mixView.buffer !== buffer || mixView.byteOffset !== ptr || mixView.length < count * 2) {
+      mixView = new Float32Array(buffer, ptr, count * 2);
+    }
+    return count;
   }
 
-  function installScriptProcessorFallback(ctx) {
+  function answerRing(node, msg) {
+    var bytes = MIX_MAX_FRAMES * 8;
+    var data = msg.buf && msg.buf.byteLength === bytes ? new Float32Array(msg.buf) : new Float32Array(bytes / 4);
+    var count = mixFromWasm(msg.frames);
+    if (count > 0) {
+      data.set(mixView.subarray(0, count * 2));
+    } else {
+      count = msg.frames;
+      data.fill(0, 0, count * 2);
+    }
+    node.port.postMessage({ type: 'pcm', asked: msg.frames, frames: count, data: data }, [data.buffer]);
+  }
+
+  function installScriptProcessorFallback(ctx, reason, frames) {
     if (typeof ctx.createScriptProcessor !== 'function') return;
-    var sp = ctx.createScriptProcessor(256, 0, 2);
+    var size = frames || 256;
+    var sp = ctx.createScriptProcessor(size, 0, 2);
+    var due = 0;
+    var calm = 0;
     sp.onaudioprocess = function (ev) {
+      if (audioNode !== sp) return;
       var outL = ev.outputBuffer.getChannelData(0);
       var outR = ev.outputBuffer.numberOfChannels > 1 ? ev.outputBuffer.getChannelData(1) : outL;
       var n = outL.length;
-      var interleaved = mixFramesFromWasm(n);
-      if (!interleaved) {
-        outL.fill(0);
-        if (outR !== outL) outR.fill(0);
-        return;
-      }
-      var lim = Math.min(n, interleaved.length >> 1);
+      var lim = Math.min(n, mixFromWasm(n));
       for (var i = 0; i < lim; i++) {
-        outL[i] = interleaved[i * 2];
-        outR[i] = interleaved[i * 2 + 1];
+        outL[i] = mixView[i * 2];
+        outR[i] = mixView[i * 2 + 1];
       }
       for (var k = lim; k < n; k++) {
         outL[k] = 0;
         outR[k] = 0;
       }
+      // Skipped callbacks show up as a jump in playbackTime: trade latency for a larger buffer.
+      if (typeof ev.playbackTime !== 'number') return;
+      var span = n / ctx.sampleRate;
+      var skipped = due > 0 && ev.playbackTime - due > span / 2;
+      due = ev.playbackTime + span;
+      calm = skipped ? 0 : calm + span;
+      var next = skipped ? Math.min(MIX_MAX_FRAMES, size * 2) : calm > 10 ? Math.max(256, size / 2) : size;
+      if (next !== size) {
+        sp.disconnect();
+        installScriptProcessorFallback(ctx, 'buffer ' + next, next);
+      }
     };
-    sp.connect(ctx.destination);
     audioNode = sp;
+    sp.connect(ctx.destination);
+    setAudioPath('script-processor', reason);
+  }
+
+  // Hands the voice commands (and any new PCM) recorded since the last call to the audio thread.
+  function pumpAudioStream() {
+    if (!streamNode) return;
+    var ex = wasmExports;
+    try {
+      var played = Math.floor((audioCtx.currentTime - streamClock) * audioCtx.sampleRate);
+      if (played > 0) {
+        streamClock += played / audioCtx.sampleRate;
+        ex.lf2_audio_stream_advance(played);
+      }
+      var len = ex.lf2_audio_stream_drain();
+      if (len <= 0) return;
+      var words = new Int32Array(ex.memory.buffer, ex.lf2_audio_stream_ptr(), len).slice();
+      var pcm = [];
+      var transfer = [words.buffer];
+      for (var i = 0; i < len; i += COMMAND_WORDS) {
+        if (words[i] !== OP_LOAD_SAMPLE) continue;
+        var id = words[i + 1];
+        var count = ex.lf2_audio_stream_sample_len(id);
+        if (count <= 0) { pcm.push(null); continue; }
+        var copy = new Int16Array(ex.memory.buffer, ex.lf2_audio_stream_sample_ptr(id), count).slice();
+        ex.lf2_audio_stream_sample_release(id);
+        pcm.push(copy);
+        transfer.push(copy.buffer);
+      }
+      streamNode.port.postMessage({ type: 'batch', time: Date.now(), words: words, pcm: pcm }, transfer);
+    } catch (err) {
+      stopStream(String(err));
+    }
+  }
+
+  function startStream(node, reason) {
+    wasmExports.lf2_audio_stream_begin();
+    streamNode = node;
+    streamClock = audioCtx.currentTime;
+    setAudioPath('worklet-wasm', reason);
+    pumpAudioStream();
+  }
+
+  function stopStream(reason) {
+    if (!streamNode) return;
+    var node = streamNode;
+    streamNode = null;
+    try { node.port.postMessage({ type: 'ring' }); } catch (_) {}
+    wasmExports.lf2_audio_stream_end();
+    setAudioPath('worklet-ring', reason);
+  }
+
+  // Offers the audio thread its own Wasm instance. Some browsers silently drop a compiled module
+  // sent to a worklet, so an unanswered offer is repeated with the raw bytes.
+  function offerEngine(node) {
+    var ex = wasmExports;
+    if (audioPathLimit()) {
+      setAudioPath('worklet-ring', 'requested by URL');
+      return;
+    }
+    if (!ex || typeof ex.lf2_audio_stream_abi !== 'function' || ex.lf2_audio_stream_abi() !== AUDIO_ABI) {
+      setAudioPath('worklet-ring', 'this Wasm has no matching audio-thread mixer');
+      return;
+    }
+    var offers = [
+      wasmModule && function () { node.port.postMessage({ type: 'init', module: wasmModule }); },
+      function () {
+        return fetchWasmBytes().then(function (bytes) {
+          node.port.postMessage({ type: 'init', bytes: bytes }, [bytes]);
+        });
+      }
+    ].filter(Boolean);
+    var timer = 0;
+
+    function wait(ms) {
+      if (typeof global.setTimeout !== 'function') return;
+      global.clearTimeout(timer);
+      timer = global.setTimeout(function () {
+        if (audioNode !== node || streamNode === node) return;
+        if (node.context && node.context.state !== 'running') wait(ms);
+        else next('no answer from the worklet');
+      }, ms);
+    }
+
+    function next(reason) {
+      if (typeof global.clearTimeout === 'function') global.clearTimeout(timer);
+      if (audioNode !== node) return;
+      if (reason) audioStatus.reason = reason;
+      var offer = offers.shift();
+      if (!offer) {
+        setAudioPath('worklet-ring', reason);
+        return;
+      }
+      wait(2000);
+      try {
+        var pending = offer();
+        if (pending) pending.catch(function (err) { next(String(err)); });
+      } catch (err) {
+        next(String(err));
+      }
+    }
+
+    node.lf2OfferFailed = next;
+    next('');
+  }
+
+  function attachWorklet(ctx) {
+    var node = new global.AudioWorkletNode(ctx, 'lf2-pcm-worklet', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2]
+    });
+    node.port.onmessage = function (ev) {
+      var msg = ev.data || {};
+      if (audioNode !== node) return;
+      if (msg.type === 'need') {
+        if (streamNode !== node) answerRing(node, msg);
+      } else if (msg.type === 'ready') {
+        if (streamNode !== node) startStream(node);
+      } else if (msg.type === 'fail') {
+        if (msg.stage === 'init') node.lf2OfferFailed(msg.error);
+        else stopStream(msg.error);
+      } else if (msg.type === 'stats') {
+        audioStatus.stats = msg;
+      }
+    };
+    node.onprocessorerror = function () {
+      if (audioNode !== node) return;
+      stopStream('worklet processor failed');
+      node.disconnect();
+      installScriptProcessorFallback(ctx, 'worklet processor failed');
+    };
+    audioNode = node;
+    node.connect(ctx.destination);
+    audioStatus.path = 'worklet-ring';
+    offerEngine(node);
   }
 
   function ensureAudioStarted() {
     var AC = global.AudioContext || global.webkitAudioContext;
     if (!AC) return null;
     if (!audioCtx || audioCtx.state === 'closed') {
+      stopStream('audio context closed');
       try {
-        audioCtx = new AC({ sampleRate: 44100, latencyHint: 'interactive' });
+        audioCtx = new AC({ sampleRate: MIX_RATE, latencyHint: 'interactive' });
       } catch (_) {
         audioCtx = new AC();
       }
@@ -651,6 +1018,7 @@
       audioInitStarted = false;
       audioNode = null;
     }
+    if (audioCtx.state !== 'running') skipUnheardSounds();
     if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
       try { audioCtx.resume().catch(function () {}); } catch (_) {}
     }
@@ -662,42 +1030,45 @@
       typeof global.AudioWorkletNode === 'function' && typeof global.Blob === 'function' &&
       global.URL && typeof global.URL.createObjectURL === 'function');
 
-    if (canWorklet) {
+    if (canWorklet && audioPathLimit() !== 'script') {
+      var constants = {
+        AUDIO_ABI: AUDIO_ABI, COMMAND_WORDS: COMMAND_WORDS, OP_RESET: OP_RESET,
+        OP_LOAD_SAMPLE: OP_LOAD_SAMPLE, OP_CLEAR_ITEM_SOUNDS: OP_CLEAR_ITEM_SOUNDS, OP_PLAY: OP_PLAY,
+        FIRST_FIXED_SOUND: FIRST_FIXED_SOUND, MIX_RATE: MIX_RATE, MIX_MAX_FRAMES: MIX_MAX_FRAMES
+      };
+      var source = '(' + workletMain + ')(' + JSON.stringify(constants) + ');';
       var blobUrl = '';
       try {
-        blobUrl = global.URL.createObjectURL(new global.Blob([WORKLET_SOURCE], { type: 'application/javascript' }));
-      } catch (_) {
-        installScriptProcessorFallback(ctx);
+        blobUrl = global.URL.createObjectURL(new global.Blob([source], { type: 'application/javascript' }));
+      } catch (err) {
+        installScriptProcessorFallback(ctx, String(err));
         return ctx;
       }
       ctx.audioWorklet.addModule(blobUrl).then(function () {
         try { global.URL.revokeObjectURL(blobUrl); } catch (_) {}
-        if (ctx.state === 'closed') return;
-        var node = new global.AudioWorkletNode(ctx, 'lf2-pcm-worklet', {
-          numberOfInputs: 0,
-          numberOfOutputs: 1,
-          outputChannelCount: [2]
-        });
-        node.port.onmessage = function (ev) {
-          var req = typeof ev.data === 'number' && ev.data > 0 ? ev.data : 128;
-          var chunk = mixFramesFromWasm(req);
-          if (chunk) {
-            node.port.postMessage(chunk, [chunk.buffer]);
-          } else {
-            var z = new Float32Array(req * 2);
-            node.port.postMessage(z, [z.buffer]);
-          }
-        };
-        node.connect(ctx.destination);
-        audioNode = node;
-      }).catch(function () {
+        if (ctx.state !== 'closed') attachWorklet(ctx);
+      }).catch(function (err) {
         try { global.URL.revokeObjectURL(blobUrl); } catch (_) {}
-        if (ctx.state !== 'closed' && !audioNode) installScriptProcessorFallback(ctx);
+        if (ctx.state !== 'closed' && !audioNode) installScriptProcessorFallback(ctx, String(err));
       });
     } else {
-      installScriptProcessorFallback(ctx);
+      installScriptProcessorFallback(ctx, canWorklet ? 'requested by URL' : 'AudioWorklet unavailable');
     }
     return ctx;
+  }
+
+  // Sounds triggered while no audio device was running must not all start with the first gesture.
+  // The audio thread expires late commands by itself, so this only concerns main-thread mixing.
+  function skipUnheardSounds() {
+    var now = global.performance.now();
+    var idle = now - audioLiveAt;
+    if (streamNode || idle < 1000 || !wasmExports || typeof wasmExports.lf2_audio_skip !== 'function') return;
+    audioLiveAt = now;
+    wasmExports.lf2_audio_skip(Math.min(idle * MIX_RATE / 1000, 1e9));
+  }
+
+  function noteAudioRunning() {
+    if (audioCtx && audioCtx.state === 'running') audioLiveAt = global.performance.now();
   }
 
   // --- Dual Canvas Presentation (WebGL2 Texture2DArray Instanced Quads + Canvas2D 794x550) ---
@@ -866,6 +1237,8 @@
     }
     var ctx = canvas.getContext('2d', { alpha: false, desynchronized: false }) || canvas.getContext('2d');
     if (!ctx) return null;
+    // A GPU reset blanks the canvas; draw the current picture again even if it is not new.
+    canvas.addEventListener('contextrestored', function () { presentedSerial = null; }, false);
     var imgData = typeof ctx.createImageData === 'function'
       ? ctx.createImageData(FB_W, FB_H)
       : { width: FB_W, height: FB_H, data: new Uint8ClampedArray(FB_BYTES) };
@@ -940,6 +1313,7 @@
     if (global.document && global.document.addEventListener) {
       global.document.addEventListener('visibilitychange', function () {
         if (global.document.hidden) releaseAllKeys();
+        else presentedSerial = null;
       }, false);
     }
 
@@ -978,6 +1352,20 @@
   // --- Frame Loop ---
   var rafRunning = false;
   var rafId = 0;
+  // Serial of the picture on the canvas. null means unknown, so the next frame is presented.
+  var presentedSerial = null;
+
+  function presentIfNew() {
+    var p = ensurePresenter();
+    if (!p) return;
+    // Wasm built before lf2_frame_serial existed redraws every frame: always present.
+    var serial = typeof wasmExports.lf2_frame_serial === 'function'
+      ? wasmExports.lf2_frame_serial()
+      : null;
+    if (serial !== null && serial === presentedSerial) return;
+    p.present();
+    presentedSerial = serial;
+  }
 
   function frameStep(nowMs) {
     if (!rafRunning) return;
@@ -986,9 +1374,10 @@
     if (typeof wasmExports.lf2_frame_tick === 'function') {
       wasmExports.lf2_frame_tick(typeof nowMs === 'number' ? nowMs : global.performance.now());
     }
+    noteAudioRunning();
+    pumpAudioStream();
     flushRollbackOutbound();
-    var p = ensurePresenter();
-    if (p) p.present();
+    presentIfNew();
   }
 
   function startFrameLoop() {
@@ -1075,6 +1464,20 @@
     }
   };
 
+  // Exports that can start or stop sounds outside the frame loop (e.g. online steps in a hidden tab).
+  var AUDIO_EMITTERS = [
+    'lf2_web_reload_edition', 'lf2_web_set_master_volume', 'lf2_web_quick_vs', 'lf2_web_quick_stage',
+    'lf2_web_online_step', 'lf2_web_online_catchup', 'lf2_web_online_end'
+  ];
+
+  function thenPumpAudio(fn) {
+    return function () {
+      var ret = fn.apply(null, arguments);
+      pumpAudioStream();
+      return ret;
+    };
+  }
+
   function bindExports(exports) {
     wasmExports = exports;
     Module.asm = exports;
@@ -1088,7 +1491,9 @@
           Module._lf2_web_test_sound = (function (fn) {
             return function () {
               ensureAudioStarted();
-              return fn();
+              var ret = fn();
+              pumpAudioStream();
+              return ret;
             };
           })(exports[name]);
         } else if (name === 'lf2_web_online_begin') {
@@ -1101,6 +1506,8 @@
               );
             };
           })(exports[name]);
+        } else if (AUDIO_EMITTERS.indexOf(name) >= 0) {
+          Module['_' + name] = thenPumpAudio(exports[name]);
         } else {
           Module['_' + name] = exports[name];
         }
@@ -1126,14 +1533,29 @@
     flushStagedVfs();
   }
 
+  var wasmUrl = '';
+
+  function keepModule(res) {
+    wasmModule = res.module || null;
+    return res.instance;
+  }
+
+  function fetchWasmBytes() {
+    if (!wasmUrl) return Promise.resolve(new Uint8Array(Module.wasmBinary).slice().buffer);
+    return global.fetch(wasmUrl).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading ' + wasmUrl);
+      return resp.arrayBuffer();
+    });
+  }
+
   function instantiateWasm() {
     if (Module.wasmBinary) {
       return WebAssembly.instantiate(Module.wasmBinary, importObject).then(function (res) {
-        return res.instance || res;
+        return res.instance ? keepModule(res) : res;
       });
     }
     var prefix = getScriptPrefix();
-    var wasmUrl = typeof Module.locateFile === 'function'
+    wasmUrl = typeof Module.locateFile === 'function'
       ? Module.locateFile('lf2_kate.wasm', prefix)
       : (prefix + 'lf2_kate.wasm');
     var fetchPromise = global.fetch(wasmUrl).then(function (resp) {
@@ -1141,22 +1563,20 @@
       return resp;
     });
     if (typeof WebAssembly.instantiateStreaming === 'function') {
-      return WebAssembly.instantiateStreaming(fetchPromise, importObject).then(function (res) {
-        return res.instance;
-      }).catch(function () {
+      return WebAssembly.instantiateStreaming(fetchPromise, importObject).then(keepModule).catch(function () {
         return global.fetch(wasmUrl)
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status + ' loading ' + wasmUrl);
             return r.arrayBuffer();
           })
           .then(function (buf) { return WebAssembly.instantiate(buf, importObject); })
-          .then(function (res) { return res.instance; });
+          .then(keepModule);
       });
     }
     return fetchPromise
       .then(function (r) { return r.arrayBuffer(); })
       .then(function (buf) { return WebAssembly.instantiate(buf, importObject); })
-      .then(function (res) { return res.instance; });
+      .then(keepModule);
   }
 
   Module.ready = instantiateWasm().then(function (instance) {

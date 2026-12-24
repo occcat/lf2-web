@@ -1330,6 +1330,7 @@ dependencies = [
  "bytemuck",
  "cpal",
  "lf2-app",
+ "lf2-audio",
  "lf2-core",
  "lf2-data",
  "lf2-net",

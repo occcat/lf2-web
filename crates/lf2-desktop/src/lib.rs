@@ -14,6 +14,7 @@ pub mod app_host;
 pub mod bgm;
 pub mod cli;
 pub mod host;
+pub mod sfx;
 
 pub use app_host::{mount_assets_into_vfs, AppDesktopHost};
 
@@ -24,6 +25,7 @@ pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pacing;
 pub mod runner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watcher;

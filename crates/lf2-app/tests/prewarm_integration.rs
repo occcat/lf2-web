@@ -195,6 +195,23 @@ fn pictures_are_the_same_as_when_decoding_on_first_use() {
 }
 
 #[test]
+fn hosts_keep_calling_while_loading_but_draw_only_when_the_picture_moves() {
+    let mut app = app();
+    let large = bmp(800, 5600, 1);
+    app.vfs.write_file("sprite/davis.bmp", large);
+    app.quick_vs(11, 10, 0);
+    app.tick_with_dt_ms(1.0);
+    assert_eq!(app.ms_until_next_step(), 0.0);
+    let serial = app.frame_serial();
+    app.tick_with_dt_ms(1.0);
+    assert!(app.is_prewarming());
+    assert_eq!(app.frame_serial(), serial, "nothing new yet");
+    load(&mut app);
+    assert_ne!(app.frame_serial(), serial);
+    assert!(app.ms_until_next_step() > 0.0);
+}
+
+#[test]
 fn a_rematch_starts_at_once() {
     let mut app = app();
     app.quick_vs(11, 10, 0);
@@ -265,7 +282,7 @@ fn stage_music_is_decoded_one_phase_ahead() {
         let is_ready = |track: &u32| {
             let path = format!("data/m_{track}.wav");
             let id = (0..100).find(|&id| app.audio.sound_path(id) == Some(&path));
-            id.is_some_and(|id| app.audio.has_sound(id))
+            id.is_some_and(|id| app.audio.has_sample(id))
         };
         (1..=4).filter(is_ready).collect()
     };
@@ -296,6 +313,17 @@ fn online_ticks_do_not_wait_for_the_local_page() {
     assert_eq!(loading.online_hash(), ready.online_hash());
     load(&mut loading);
     assert!(loading.in_battle());
+    // Sheets are rebuilt once per tick, however often the display refreshes in between.
+    loading.set_sprite_smoothing(false);
+    loading.tick_with_dt_ms(4.0);
+    let start = decoded(&loading).0;
+    loading.tick_with_dt_ms(4.0);
+    assert_eq!(decoded(&loading).0, start, "no tick, no work");
+    for frame in 21..=60 {
+        assert_eq!(loading.online_step(frame, [0; 4]), 1);
+        loading.tick_with_dt_ms(4.0);
+    }
+    assert!(decoded(&loading).0 >= start + 5, "every sheet of the match");
     loading.online_end();
     assert!(!loading.is_prewarming());
 }

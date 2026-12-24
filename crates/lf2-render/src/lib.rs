@@ -659,18 +659,25 @@ mod tests {
         assert_eq!(y, 0x1fe);
         assert_eq!(x, (label.len() as i32) * -8 + 0x316);
 
-        // Background animation pause/resume & 24bpp framebuffer encode roundtrip
+        // Background animation moves only with logic ticks & 24bpp framebuffer encode roundtrip
         let bg = BackgroundDef::parse_content(
             "name: Test\nwidth: 1200\nlayer:\n rect32: 16711680\n width: 794 height: 550 x: 0 y: 0 cc: 4 c1: 0 c2: 1\nlayer_end\n",
             None,
         );
-        renderer.set_bg_anim_paused(true);
-        renderer.begin_frame();
-        renderer.draw_background(&vfs, &bg, 0, 0);
+        let layer_visible = |renderer: &mut Lf2Renderer| {
+            renderer.begin_frame();
+            renderer.draw_background(&vfs, &bg, 0, 0);
+            !renderer.commands().is_empty()
+        };
+        assert!(layer_visible(&mut renderer) && layer_visible(&mut renderer));
         assert_eq!(renderer.bg_anim_counter(), 0);
-        renderer.set_bg_anim_paused(false);
-        renderer.draw_background(&vfs, &bg, 0, 0);
-        assert_eq!(renderer.bg_anim_counter(), 1);
+        let phases: Vec<bool> = (0..5)
+            .map(|_| {
+                renderer.advance_bg_anim();
+                layer_visible(&mut renderer)
+            })
+            .collect();
+        assert_eq!(phases, [true, false, false, true, true]);
 
         let bmp = sw.encode_bmp_24bpp().unwrap();
         let dec = decode_bmp(&bmp, false).unwrap();

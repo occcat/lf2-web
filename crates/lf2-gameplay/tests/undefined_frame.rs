@@ -10,6 +10,9 @@ const STONE: u32 = 150;
 const BALL: u32 = 200;
 /// A projectile without the rebound frames 20 and 30.
 const WISP: u32 = 201;
+/// Projectiles in state 3005 and 3006.
+const WIND: u32 = 202;
+const SKULL: u32 = 203;
 /// Defined by none of the objects below.
 const UNDEFINED: u32 = 100;
 /// Fighter frames that throw a stone / a ball onto `UNDEFINED`.
@@ -19,6 +22,9 @@ const BURNING: u32 = 203;
 const PUNCH: u32 = 65;
 /// Fighter frame whose `next` is `UNDEFINED`.
 const DEAD_END: u32 = 70;
+/// What earlier hits must have left on a projectile for `PUNCH` to knock it down: unlike a
+/// fighter's, its fall is never rounded up, so the sum has to be exactly 80.
+const KNOCKDOWN_FALL: i32 = 10;
 
 fn synthetic_db() -> AssetDb {
     let mut vfs = MemoryVfs::new();
@@ -30,6 +36,8 @@ id: 1   type: 0 file: data\fighter.dat
 id: 150 type: 1 file: data\stone.dat
 id: 200 type: 3 file: data\ball.dat
 id: 201 type: 3 file: data\wisp.dat
+id: 202 type: 3 file: data\wind.dat
+id: 203 type: 3 file: data\skull.dat
 id: 999 type: 5 file: data\broken_weapon.dat
 <object_end>
 <background>
@@ -102,6 +110,22 @@ id: 0 file: bg\arena.dat
               bdy: kind: 0 x: 0 y: 0 w: 40 h: 40 bdy_end: <frame_end>\n",
         ),
     );
+    // Like vanilla's henry_wind.dat and julian_ball2.dat, which nothing deflects while they fly.
+    for (file, state) in [("data/wind.dat", 3005), ("data/skull.dat", 3006)] {
+        vfs.write_file(
+            file,
+            encrypt_dat(
+                format!(
+                    "<bmp_begin>\nname: Blast\n<bmp_end>\n\
+                     <frame> 0 fly pic: 0 state: {state} wait: 3 next: 0 centerx: 20 centery: 20 \
+                     bdy: kind: 0 x: 0 y: 0 w: 40 h: 40 bdy_end: <frame_end>\n\
+                     <frame> 20 hit pic: 1 state: 3002 wait: 3 next: 1000 centerx: 20 centery: 20 <frame_end>\n\
+                     <frame> 30 rebound pic: 2 state: 3003 wait: 3 next: 1000 centerx: 20 centery: 20 <frame_end>\n"
+                )
+                .as_bytes(),
+            ),
+        );
+    }
     // The boss is born on a frame the fighter does not define.
     vfs.write_file(
         "data/stage.dat",
@@ -259,11 +283,35 @@ fn projectile_without_knockdown_frames_is_still_deflected() {
     let ball = place(&mut world, &db, BALL, 0, 460, -40);
     world.pool.slots[ball].team = 2;
     enter_frame(&mut world, 0, PUNCH);
-    // Two weak hits add up to the knockdown that asks for frame 180 / 186.
-    world.pool.slots[ball].fall = 60;
+    world.pool.slots[ball].fall = KNOCKDOWN_FALL;
     world.step_frame(&db, &FrameInput::default());
     assert_eq!(world.pool.slots[ball].team, 1);
     assert_eq!(world.pool.slots[ball].frame_id1, 30);
+}
+
+/// States 3005 and 3006 shrug off ordinary hits. A knockdown first picks frame 180 / 186, and the
+/// original then reads the state of that undefined frame, so it deflects them after all.
+#[test]
+fn a_knockdown_deflects_projectiles_that_ignore_ordinary_hits() {
+    let db = synthetic_db();
+    for id in [WIND, SKULL] {
+        for (fall, expected) in [(0, 0), (KNOCKDOWN_FALL, 30)] {
+            let mut world = world_with_fighter(&db);
+            let blast = place(&mut world, &db, id, 0, 460, -40);
+            world.pool.slots[blast].team = 2;
+            world.pool.slots[blast].fall = fall;
+            enter_frame(&mut world, 0, PUNCH);
+            world.step_frame(&db, &FrameInput::default());
+            let struck = &world.pool.slots[blast];
+            assert_eq!(struck.frame_id1, expected, "object {id}, fall {fall}");
+            assert_eq!(struck.team, if expected == 30 { 1 } else { 2 });
+
+            for _ in 0..10 {
+                world.step_frame(&db, &FrameInput::default());
+            }
+            assert_eq!(world.pool.exists[blast], expected == 0, "object {id}");
+        }
+    }
 }
 
 #[test]

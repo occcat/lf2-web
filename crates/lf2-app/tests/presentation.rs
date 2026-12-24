@@ -1,0 +1,417 @@
+//! Rendering is decoupled from logic: drawing a tick zero, one or many times changes neither the
+//! simulation nor any animation, and hosts are told exactly when there is a new picture.
+
+use lf2_app::{Lf2App, VisualInterpState};
+use lf2_core::{Edition, VirtualKey};
+use lf2_data::encrypt_dat;
+use lf2_gameplay::HitSpark;
+use lf2_render::{encode_bmp_24bpp_dims, get_spark_subrect};
+
+const STEP_MS: f64 = 33.0;
+
+const FIGHTER: &[u8] = br#"
+<bmp_begin>
+name: Fighter
+walking_frame_rate 3
+walking_speed 4.0
+walking_speedz 2.0
+running_frame_rate 3
+running_speed 8.0
+running_speedz 2.0
+<bmp_end>
+<frame> 0 standing
+  pic: 0 state: 0 wait: 5 next: 0 centerx: 40 centery: 79
+  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
+<frame_end>
+<frame> 5 walking
+  pic: 1 state: 1 wait: 4 next: 5 centerx: 40 centery: 79
+  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
+<frame_end>
+"#;
+
+/// Layer 1 is visible during phases 0..=2 of a 7-tick cycle.
+const ARENA: &[u8] = br"name: Arena
+width: 2400
+zboundary: 350 500
+layer: rect32: 4210752 transparency: 0 width: 2400 x: 0 y: 0 height: 550 layer_end
+layer: rect32: 12632064 transparency: 0 width: 300 x: 100 y: 150 height: 80 cc: 7 c1: 0 c2: 2 layer_end
+";
+
+fn app() -> Lf2App {
+    let mut app = Lf2App::new(Edition::Vanilla, true);
+    let data_txt = r"
+<object>
+id: 11 type: 0 file: data\davis.dat
+id: 10 type: 0 file: data\woody.dat
+<object_end>
+<background>
+id: 5 file: bg\arena.dat
+<background_end>
+";
+    app.vfs.write_file("data/data.txt", data_txt);
+    app.vfs.write_file("data/davis.dat", encrypt_dat(FIGHTER));
+    app.vfs.write_file("data/woody.dat", encrypt_dat(FIGHTER));
+    app.vfs.write_file("bg/arena.dat", encrypt_dat(ARENA));
+    let yellow = [240u8, 200, 40, 255].repeat(512 * 336);
+    let spark = encode_bmp_24bpp_dims(512, 336, &yellow).unwrap();
+    app.vfs.write_file("SPARK.bmp", spark);
+    assert!(app.load_edition_internal(Edition::Vanilla, false) >= 2);
+    app
+}
+
+fn battle() -> Lf2App {
+    let mut app = app();
+    app.quick_vs(11, 10, 5);
+    assert!(app.in_battle());
+    app
+}
+
+fn script(app: &mut Lf2App, tick: usize) {
+    let mut hold = |vk: u8, down: bool| {
+        if down {
+            app.send_vk_down(vk);
+        } else {
+            app.send_vk_up(vk);
+        }
+    };
+    let t = tick % 160;
+    hold(b'D', t < 70 || (100..104).contains(&t));
+    hold(b'A', (74..96).contains(&t));
+    hold(b'J', t > 30 && t % 9 < 2);
+    hold(b'K', t % 37 == 5);
+}
+
+fn tap(app: &mut Lf2App, key: VirtualKey) {
+    app.send_vk_down(key as u8);
+    app.send_vk_up(key as u8);
+}
+
+fn plant_sparks(app: &mut Lf2App, kinds: &[i32]) {
+    let obj = &mut app.world.pool.slots[0];
+    for (spark, &kind) in obj.sparks.iter_mut().zip(kinds) {
+        *spark = HitSpark {
+            x: obj.x,
+            y: 300,
+            kind,
+        };
+    }
+    obj.spark_count = kinds.len();
+}
+
+fn sparks(app: &Lf2App) -> Vec<i32> {
+    let obj = &app.world.pool.slots[0];
+    obj.sparks[..obj.spark_count]
+        .iter()
+        .map(|spark| spark.kind)
+        .collect()
+}
+
+/// Runs `action`, then one display frame that is too short for a logic tick, and tells whether
+/// that frame drew a new picture.
+fn draws_after(app: &mut Lf2App, action: impl FnOnce(&mut Lf2App)) -> bool {
+    let serial = app.frame_serial();
+    action(app);
+    app.tick_with_dt_ms(0.0);
+    app.frame_serial() != serial
+}
+
+/// Plays both apps with the same input. `once` draws once per logic tick; `often` splits every
+/// tick into four display frames and draws a few extra times on top.
+fn assert_same_match(once: &mut Lf2App, often: &mut Lf2App, ticks: usize, label: &str) {
+    for tick in 0..ticks {
+        script(once, tick);
+        script(often, tick);
+        once.tick_with_dt_ms(STEP_MS);
+        for _ in 0..4 {
+            often.tick_with_dt_ms(STEP_MS / 4.0);
+        }
+        for _ in 0..tick % 3 {
+            often.render();
+        }
+        assert_eq!(once.world.tick_count, often.world.tick_count);
+        assert_eq!(
+            once.world.state_hash64(),
+            often.world.state_hash64(),
+            "{label}: logic at tick {tick}"
+        );
+        assert!(
+            once.sw.as_rgba_bytes() == often.sw.as_rgba_bytes(),
+            "{label}: picture at tick {tick}"
+        );
+    }
+}
+
+#[test]
+fn extra_renders_change_neither_logic_nor_picture() {
+    let (mut once, mut often) = (battle(), battle());
+    for app in [&mut once, &mut often] {
+        plant_sparks(app, &[0, 10, 20, 30]);
+    }
+    assert_same_match(&mut once, &mut often, 21, "fixture");
+}
+
+#[test]
+fn background_and_sparks_advance_once_per_logic_tick_at_any_refresh_rate() {
+    let run = |frames_per_tick: u32| {
+        let mut app = battle();
+        plant_sparks(&mut app, &[0]);
+        (0..12)
+            .map(|_| {
+                for _ in 0..frames_per_tick {
+                    app.tick_with_dt_ms(STEP_MS / f64::from(frames_per_tick));
+                }
+                (app.renderer.bg_anim_counter(), sparks(&app))
+            })
+            .collect::<Vec<_>>()
+    };
+    let at_30_hz = run(1);
+    let counters: Vec<i32> = at_30_hz.iter().map(|(counter, _)| *counter).collect();
+    assert_eq!(counters, (0..12).collect::<Vec<i32>>());
+    let kinds: Vec<_> = at_30_hz.iter().take(6).map(|(_, s)| s.clone()).collect();
+    assert_eq!(
+        kinds,
+        [vec![1], vec![2], vec![3], vec![4], vec![5], vec![]] as [Vec<i32>; 6]
+    );
+    for frames_per_tick in [2, 4, 8] {
+        assert_eq!(run(frames_per_tick), at_30_hz, "x{frames_per_tick}");
+    }
+}
+
+#[test]
+fn pause_freezes_animation_and_single_step_moves_it_with_the_simulation() {
+    let mut app = battle();
+    for _ in 0..4 {
+        app.tick_with_dt_ms(STEP_MS);
+    }
+    tap(&mut app, VirtualKey::F1);
+    for _ in 0..4 {
+        app.tick_with_dt_ms(STEP_MS);
+    }
+    plant_sparks(&mut app, &[20]);
+    let frozen = (
+        app.world.tick_count,
+        app.renderer.bg_anim_counter(),
+        sparks(&app),
+    );
+    for _ in 0..20 {
+        app.tick_with_dt_ms(STEP_MS / 2.0);
+        app.render();
+        assert_eq!(
+            frozen,
+            (
+                app.world.tick_count,
+                app.renderer.bg_anim_counter(),
+                sparks(&app)
+            )
+        );
+    }
+
+    tap(&mut app, VirtualKey::F2);
+    for _ in 0..6 {
+        app.tick_with_dt_ms(STEP_MS);
+    }
+    let stepped = i32::try_from(app.world.tick_count - frozen.0).unwrap();
+    assert!(stepped > 0, "F2 simulates");
+    assert_eq!(app.renderer.bg_anim_counter() - frozen.1, stepped);
+    assert_eq!(sparks(&app), [20 + stepped]);
+}
+
+#[test]
+fn a_battle_is_redrawn_only_for_ticks_and_visible_changes() {
+    let mut app = battle();
+    app.tick_with_dt_ms(STEP_MS);
+    assert!(!draws_after(&mut app, |_| {}), "idle display frame");
+    assert!(!draws_after(&mut app, |a| a.set_mouse(40, 50, 1)));
+    assert!(!draws_after(&mut app, |a| a.send_vk_down(b'D')));
+    assert!(!draws_after(&mut app, |a| a.send_vk_up(b'D')));
+
+    assert!(draws_after(&mut app, |a| a.set_sprite_smoothing(false)));
+    assert!(draws_after(&mut app, |a| a.set_ground_blend(false)));
+    assert!(draws_after(&mut app, |a| {
+        a.toggle_hitbox_debug();
+    }));
+    app.router.input.cheat_dev_mode = true;
+    assert!(draws_after(&mut app, |a| tap(a, VirtualKey::F10)));
+    assert!(draws_after(&mut app, |a| tap(a, VirtualKey::F11)));
+    assert!(draws_after(&mut app, |a| a.set_subtick_interpolation(true)));
+    assert!(draws_after(&mut app, |_| {}), "interpolated display frame");
+    assert!(draws_after(&mut app, |a| a.set_subtick_interpolation(false)));
+    assert!(draws_after(&mut app, |a| a.return_to_menu()));
+}
+
+#[test]
+fn menus_answer_input_before_the_next_tick() {
+    let mut app = app();
+    app.tick_with_dt_ms(STEP_MS);
+    assert!(!app.in_battle());
+    assert!(!draws_after(&mut app, |_| {}));
+    assert!(draws_after(&mut app, |a| a.set_mouse(40, 50, 0)));
+    assert!(!draws_after(&mut app, |a| a.set_mouse(40, 50, 0)));
+    assert!(draws_after(&mut app, |a| a.send_vk_down(b'S')));
+}
+
+#[test]
+fn render_count_follows_ticks_not_the_display() {
+    for hz in [60u32, 120] {
+        let mut app = battle();
+        app.frame_tick(0.0);
+        let (serial, tick) = (app.frame_serial(), app.world.tick_count);
+        for frame in 1..=hz {
+            app.frame_tick(f64::from(frame) * 1000.0 / f64::from(hz));
+        }
+        let ticks = u32::try_from(app.world.tick_count - tick).unwrap();
+        assert!((30..=31).contains(&ticks), "{ticks}");
+        assert_eq!(app.frame_serial() - serial, ticks, "{hz} Hz");
+
+        app.set_subtick_interpolation(true);
+        let serial = app.frame_serial();
+        for frame in 1..=hz / 10 {
+            app.frame_tick(1_000.0 + f64::from(frame) * 1000.0 / f64::from(hz));
+        }
+        assert_eq!(app.frame_serial() - serial, hz / 10, "interpolated {hz} Hz");
+    }
+}
+
+#[test]
+fn hosts_can_sleep_until_the_next_tick() {
+    let mut app = battle();
+    app.tick_with_dt_ms(STEP_MS);
+    assert_eq!(app.ms_until_next_step(), 33.0);
+    app.tick_with_dt_ms(20.0);
+    assert_eq!(app.ms_until_next_step(), 13.0);
+
+    // Fast-forward bundles several 3 ms ticks into one wake-up.
+    app.world.fast_forward = true;
+    app.tick_with_dt_ms(0.0);
+    let (serial, tick) = (app.frame_serial(), app.world.tick_count);
+    let sleep = app.ms_until_next_step();
+    assert!((13.0..=16.0).contains(&sleep), "{sleep}");
+    app.tick_with_dt_ms(sleep);
+    assert!(app.world.tick_count >= tick + 4);
+    assert_eq!(app.frame_serial(), serial + 1);
+}
+
+#[test]
+fn spark_lifetime_matches_the_sprite_sheet() {
+    for kind in -5..60 {
+        let spark = HitSpark { x: 0, y: 0, kind };
+        assert_eq!(spark.is_visible(), get_spark_subrect(kind).is_some());
+    }
+}
+
+#[test]
+fn camera_scrolls_in_step_with_interpolated_fighters() {
+    let mut app = battle();
+    app.set_subtick_interpolation(true);
+    app.visual_interp.capture_prev(&app.world);
+    app.world.camera_x += 12;
+    let hash = app.world.state_hash64();
+    let dx = |app: &Lf2App, alpha| app.visual_interp.camera_dx(&app.world, alpha);
+    assert_eq!(
+        [dx(&app, 0.0), dx(&app, 0.5), dx(&app, 1.0)],
+        [-12, -6, 0],
+        "from the previous camera to the current one"
+    );
+    assert_eq!(app.world.state_hash64(), hash);
+    app.world.camera_x += 500;
+    assert_eq!(dx(&app, 0.5), 0, "cuts are not scrolled through");
+    assert_eq!(
+        VisualInterpState::default().camera_dx(&app.world, 0.5),
+        0,
+        "off by default"
+    );
+}
+
+#[test]
+fn lockstep_ticks_are_drawn_when_they_arrive() {
+    let mut app = app();
+    let slots = [11 | 1 << 16, 10 | 2 << 16, 0, 0, 0, 0, 0, 0];
+    assert!(app.online_begin(0, 5, 1, 7, 0, slots));
+    app.tick_with_dt_ms(0.0);
+    assert!(!draws_after(&mut app, |a| {
+        a.tick_with_dt_ms(100.0);
+    }));
+    assert!(app.ms_until_next_step() > 0.0, "never a busy loop");
+    assert!(draws_after(&mut app, |a| {
+        assert_eq!(a.online_step(1, [0x10, 0, 0, 0]), 1);
+    }));
+
+    app.set_subtick_interpolation(true);
+    assert_eq!(app.online_step(2, [0x10, 0, 0, 0]), 1);
+    let mut alphas = Vec::new();
+    for _ in 0..4 {
+        app.tick_with_dt_ms(11.0);
+        alphas.push((app.render_subtick_alpha * 3.0).round());
+    }
+    assert_eq!(
+        alphas,
+        [1.0, 2.0, 3.0, 3.0],
+        "waits at the newest tick if the next one is late"
+    );
+}
+
+#[test]
+fn rollback_sparks_advance_with_simulated_ticks() {
+    let mut app = app();
+    assert!(app.rollback_begin(0, 5, 1, 0xCAFE, 0, 0b11));
+    app.step_one_tick();
+    let sim = &mut app.rollback.as_mut().unwrap().session.sim;
+    sim.world.pool.slots[0].sparks[0] = HitSpark {
+        x: 0,
+        y: 0,
+        kind: 10,
+    };
+    sim.world.pool.slots[0].spark_count = 1;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        app.step_one_tick();
+        app.render();
+        app.render();
+        seen.push(sparks(&app));
+    }
+    assert_eq!(seen, [[11], [12], [13]]);
+}
+
+#[test]
+#[ignore = "needs local dist/ with all five editions (or LF2_DIST_DIR)"]
+fn real_matches_look_the_same_however_often_they_are_drawn() {
+    let dist = std::env::var_os("LF2_DIST_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .map(|dir| dir.join("dist"))
+                .find(|dir| dir.join("manifests").is_dir())
+        })
+        .expect("dist/ with manifests");
+    let editions = [
+        ("vanilla", Edition::Vanilla),
+        ("ver1", Edition::Kate1),
+        ("ver2", Edition::Kate2),
+        ("ver3", Edition::Kate3),
+        ("ntsd", Edition::Ntsd),
+    ];
+    std::thread::scope(|scope| {
+        for (name, edition) in editions {
+            let dist = &dist;
+            scope.spawn(move || {
+                let load = || {
+                    let mut app = Lf2App::new(edition, true);
+                    let manifest = dist.join("manifests").join(format!("{name}.json"));
+                    let json: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+                    for (path, entry) in json["files"].as_object().unwrap() {
+                        let blob = dist.join(entry["url"].as_str().unwrap());
+                        app.vfs.write_file(path, std::fs::read(blob).unwrap());
+                    }
+                    app.startup();
+                    let ids: Vec<i32> = app.roster().iter().skip(1).map(|e| e.id as i32).collect();
+                    let bg = app.backgrounds()[0].id;
+                    app.quick_vs(ids[0], ids[1], bg);
+                    app
+                };
+                assert_same_match(&mut load(), &mut load(), 300, name);
+            });
+        }
+    });
+}

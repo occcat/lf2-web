@@ -96,6 +96,8 @@ pub struct BattlePrewarm {
     pub(crate) chapter_changed: bool,
     /// Stage and phase the music was last looked up for.
     music_phase: (u32, u32),
+    /// A tick has run since background work was last done.
+    pub(crate) ticked: bool,
 }
 
 impl BattlePrewarm {
@@ -112,6 +114,7 @@ impl BattlePrewarm {
             pulse_ms: 0.0,
             chapter_changed: false,
             music_phase: (0, 0),
+            ticked: false,
         }
     }
 
@@ -153,6 +156,7 @@ impl Lf2App {
         self.prewarm.waiting = true;
         self.router.scene = SceneId::Loading;
         self.update_loading_text();
+        self.request_redraw();
     }
 
     /// Forgets pending work, e.g. because the match is over.
@@ -168,6 +172,7 @@ impl Lf2App {
     pub(crate) fn finish_loading(&mut self) {
         if std::mem::take(&mut self.prewarm.waiting) {
             self.router.scene = SceneId::Battle;
+            self.request_redraw();
             self.router.input.clear_fkey_latches();
         }
     }
@@ -184,8 +189,9 @@ impl Lf2App {
         if self.prewarm.pulse_ms >= f64::from(lf2_core::TICK_STEP_BATTLE_MS) {
             self.prewarm.pulse_ms = 0.0;
             self.loading_state.step_pulse();
+            self.update_loading_text();
+            self.request_redraw();
         }
-        self.update_loading_text();
         true
     }
 
@@ -195,7 +201,8 @@ impl Lf2App {
         if std::mem::take(&mut self.prewarm.chapter_changed) && self.in_battle() {
             self.begin_battle_prewarm();
         }
-        if self.prewarm.waiting {
+        // Displays may refresh many times per tick, but the work is meant for one.
+        if self.prewarm.waiting || !std::mem::take(&mut self.prewarm.ticked) {
             return;
         }
         if self.prewarm.enabled && self.in_battle() && self.prewarm.music_phase != self.phase() {
@@ -243,7 +250,7 @@ impl Lf2App {
 
     fn queue_sound(&mut self, sound_id: u32) {
         let queued = self.prewarm.sounds.iter().any(|&(id, _)| id == sound_id);
-        if !queued && !self.audio.has_sound(sound_id) {
+        if !queued && !self.audio.has_sample(sound_id) {
             let bytes = self.audio.item_sound_bytes(&self.vfs, sound_id);
             let cost = bytes.map_or(0, <[u8]>::len) as u64 * PIXELS_PER_WAV_BYTE;
             self.prewarm.sounds.push_back((sound_id, cost));
@@ -257,7 +264,7 @@ impl Lf2App {
                 break;
             };
             let started = self.prewarm.sound_build.take();
-            let started = started.filter(|_| !self.audio.has_sound(sound_id));
+            let started = started.filter(|_| !self.audio.has_sample(sound_id));
             let build = started.or_else(|| self.audio.begin_item_sound(&self.vfs, sound_id));
             // `None` is a sound that was played meanwhile or has no usable file.
             if let Some(mut build) = build {

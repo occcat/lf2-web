@@ -27,7 +27,7 @@ function section(id, body) {
   return [id, ...uleb(body.length), ...body];
 }
 
-function buildTestWasm() {
+function buildTestWasm({ frameSerial = false } = {}) {
   // Types:
   // 0: () -> ()
   // 1: (i32) -> ()
@@ -183,6 +183,8 @@ function buildTestWasm() {
   addFn('main', 6, [], [...i32Const(0)]);
   // lf2_frame_tick(now_ms)
   addFn('lf2_frame_tick', 9, [], [...globalGet(10), ...i32Const(1), 0x6a, ...globalSet(10)]);
+  // lf2_frame_serial() -> ticks >> 1: every second display frame brings a new picture
+  if (frameSerial) addFn('lf2_frame_serial', 8, [], [...globalGet(10), ...i32Const(1), 0x76]);
   // lf2_frame_rgba_ptr() -> 65536 (safe after growing memory to cover 794*550*4 = 1,746,800 bytes)
   addFn('lf2_frame_rgba_ptr', 8, [], [
     // Ensure memory has at least 30 pages (~1.96 MiB)
@@ -207,6 +209,7 @@ function buildTestWasm() {
   addFn('lf2_web_toggle_hitbox_debug', 0, [], []);
   addFn('lf2_web_set_sprite_smoothing', 1, [], []);
   addFn('lf2_web_set_ground_blend', 1, [], []);
+  addFn('lf2_web_set_subtick_interpolation', 1, [], []);
   addFn('lf2_web_set_clean_bgm', 1, [], []);
   addFn('lf2_web_set_edition_index', 1, [], []);
   addFn('lf2_web_reload_edition', 8, [], [...i32Const(1)]);
@@ -433,7 +436,7 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
   const expectedExports = [
     '_main', '_lf2_web_set_mouse',
     '_lf2_web_unlock_lf2net', '_lf2_web_toggle_hitbox_debug', '_lf2_web_set_sprite_smoothing',
-    '_lf2_web_set_ground_blend',
+    '_lf2_web_set_ground_blend', '_lf2_web_set_subtick_interpolation',
     '_lf2_web_set_clean_bgm', '_lf2_web_set_edition_index', '_lf2_web_reload_edition',
     '_lf2_web_set_p1_preset', '_lf2_web_set_master_volume', '_lf2_web_test_sound',
     '_lf2_web_refill_mp', '_lf2_web_trigger_p1_frame', '_lf2_web_send_vk',
@@ -561,4 +564,70 @@ test('tools/build_engine.py QA CommonJS shim (qa.cjs / qa_skills.cjs) executes c
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+async function startFrameLoop(wasmOptions) {
+  const listeners = new Map();
+  const canvasListeners = new Map();
+  let rafCallback = null;
+  let presents = 0;
+  const canvas = {
+    focus() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 794, height: 550 }),
+    addEventListener: (evt, fn) => canvasListeners.set(evt, fn),
+    getContext: kind => (kind === '2d' ? {
+      createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData() { presents++; },
+    } : null),
+  };
+  const document = {
+    hidden: false,
+    currentScript: { src: 'http://127.0.0.1/lf2_kate.js' },
+    getElementById: id => (id === 'canvas' ? canvas : null),
+    addEventListener: (evt, fn) => listeners.set(evt, fn),
+  };
+  const sandbox = {
+    console, TextEncoder, TextDecoder, WebAssembly,
+    performance: { now: () => 0 },
+    requestAnimationFrame(cb) { rafCallback = cb; return 1; },
+    addEventListener() {},
+    document,
+    Module: { canvas, noInitialRun: true, wasmBinary: buildTestWasm(wasmOptions) },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(LOADER_SRC, sandbox, { filename: 'web/lf2_loader.js' });
+  const Module = await sandbox.Module.ready;
+  Module.callMain([]);
+  return {
+    // Runs one display frame and returns how many pictures it put on the canvas.
+    frame() {
+      const before = presents;
+      rafCallback(16);
+      return presents - before;
+    },
+    setHidden(hidden) {
+      document.hidden = hidden;
+      listeners.get('visibilitychange')();
+    },
+    restoreContext: () => canvasListeners.get('contextrestored')(),
+  };
+}
+
+test('presents only new pictures, and repaints after the canvas may have been lost', async () => {
+  const page = await startFrameLoop({ frameSerial: true });
+  assert.deepEqual(Array.from({ length: 7 }, page.frame), [1, 1, 0, 1, 0, 1, 0]);
+
+  // Serial changes on even frames; the odd ones below repaint for another reason.
+  assert.equal(page.frame(), 1);
+  page.setHidden(true);
+  page.setHidden(false);
+  assert.equal(page.frame(), 1);
+  assert.equal(page.frame(), 1);
+  page.restoreContext();
+  assert.equal(page.frame(), 1);
+});
+
+test('wasm without lf2_frame_serial is presented every frame', async () => {
+  const page = await startFrameLoop({ frameSerial: false });
+  assert.deepEqual(Array.from({ length: 4 }, page.frame), [1, 1, 1, 1]);
 });

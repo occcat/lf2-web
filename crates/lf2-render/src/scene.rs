@@ -406,7 +406,6 @@ pub struct Lf2Renderer {
     pub cache: TextureCache,
     commands: Vec<RenderCommand>,
     bg_anim_counter: i32,
-    bg_anim_paused: bool,
     hitbox_debug: bool,
     ground_blend: bool,
     ground_fills: GroundFills,
@@ -425,7 +424,6 @@ impl Lf2Renderer {
             cache: TextureCache::new(),
             commands: Vec::with_capacity(256),
             bg_anim_counter: 0,
-            bg_anim_paused: false,
             hitbox_debug: false,
             ground_blend: true,
             ground_fills: GroundFills::default(),
@@ -459,16 +457,14 @@ impl Lf2Renderer {
         self.ground_blend
     }
 
-    pub fn set_bg_anim_paused(&mut self, paused: bool) {
-        self.bg_anim_paused = paused;
-    }
-
-    pub fn is_bg_anim_paused(&self) -> bool {
-        self.bg_anim_paused
-    }
-
     pub fn reset_bg_anim(&mut self) {
         self.bg_anim_counter = 0;
+    }
+
+    /// Moves animated background layers (`c1..=c2` out of `cc`) forward by one logic tick.
+    /// Drawing never advances the counter, so the speed is independent of the render rate.
+    pub fn advance_bg_anim(&mut self) {
+        self.bg_anim_counter = (self.bg_anim_counter + 1) & 0x3FFF_FFFF;
     }
 
     pub fn bg_anim_counter(&self) -> i32 {
@@ -965,7 +961,7 @@ impl Lf2Renderer {
     // ---------------------------------------------------------------------
 
     /// Multi-layer parallax background with `loop`, `rect`/`rect32`, and `cc`/`c1`..`c2`
-    /// animation counter (pausable via `set_bg_anim_paused`).
+    /// animation counter (moved by [`Self::advance_bg_anim`], never by drawing).
     pub fn draw_background(
         &mut self,
         vfs: &MemoryVfs,
@@ -1028,10 +1024,6 @@ impl Lf2Renderer {
             } else {
                 self.draw_sprite(tex, src, draw_x, draw_y, false, 255);
             }
-        }
-
-        if !self.bg_anim_paused {
-            self.bg_anim_counter = (self.bg_anim_counter + 1) & 0x3FFF_FFFF;
         }
     }
 

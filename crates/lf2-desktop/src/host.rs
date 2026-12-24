@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use bytemuck::{Pod, Zeroable};
-use lf2_core::constants::{Edition, WINDOW_HEIGHT, WINDOW_WIDTH};
+use lf2_core::constants::{Edition, TICK_STEP_BATTLE_MS, WINDOW_HEIGHT, WINDOW_WIDTH};
+
+use crate::sfx::SfxSender;
 
 /// Logical framebuffer width (`794 px`).
 pub const FB_WIDTH: u32 = WINDOW_WIDTH as u32;
@@ -71,8 +73,22 @@ pub trait DesktopEngineHost: 'static {
     /// (`1 = left`, `2 = right`, `4 = middle`).
     fn on_mouse(&mut self, x: i32, y: i32, buttons: u32);
 
-    /// Advance simulation by `dt_ms` milliseconds. Return `false` to request a clean exit.
+    /// Advance the clock by `dt_ms` milliseconds: run the logic ticks that became due (possibly
+    /// none) and redraw if the picture changed. Return `false` to request a clean exit.
     fn tick(&mut self, dt_ms: f64) -> bool;
+
+    /// Milliseconds the event loop may sleep before the next logic tick is due.
+    fn ms_until_next_step(&self) -> f64;
+
+    /// Identifies the current picture. Changes whenever [`Self::tick`] draws a new one, so equal
+    /// values mean there is nothing to upload. Compare for equality only.
+    fn frame_serial(&self) -> u32;
+
+    /// Whether [`Self::tick`] would draw a new picture before the next logic tick, because of
+    /// input or because movement is interpolated between ticks.
+    fn wants_frame(&self) -> bool {
+        false
+    }
 
     /// Return the current `794 x 550` RGBA8888 software framebuffer (`1,746,800` bytes).
     fn rgba_framebuffer(&self) -> &[u8];
@@ -86,6 +102,12 @@ pub trait DesktopEngineHost: 'static {
     /// Mix `out_stereo_f32.len() / 2` stereo frames into `out_stereo_f32` (interleaved L, R).
     fn mix_audio(&mut self, out_stereo_f32: &mut [f32]);
 
+    /// Sends pending sound-effect commands to the mixer in the audio callback. Hosts that return
+    /// false are mixed on the event loop through [`Self::mix_audio`] instead.
+    fn stream_sfx(&mut self, _sfx: &mut SfxSender) -> bool {
+        false
+    }
+
     /// Drain the next pending BGM command, if any.
     fn take_bgm_command(&mut self) -> Option<BgmCommand>;
 
@@ -98,13 +120,15 @@ pub trait DesktopEngineHost: 'static {
     }
 }
 
+const DEMO_STEP_MS: f64 = TICK_STEP_BATTLE_MS as f64;
+
 /// Built-in standalone test/demo host allowing `lf2-desktop --headless --frames 30` and windowed
 /// smoke runs immediately before Wave-3 `lf2-app` integration.
 pub struct DemoHost {
     edition: Edition,
     title: String,
     frame_count: u64,
-    elapsed_ms: f64,
+    accumulator_ms: f64,
     framebuffer: Vec<u8>,
     last_vk: u8,
     keys_down: [bool; 256],
@@ -122,7 +146,7 @@ impl DemoHost {
             edition,
             title: format!("LF2 · Pure Rust 64-Bit ({})", edition.as_str()),
             frame_count: 0,
-            elapsed_ms: 0.0,
+            accumulator_ms: 0.0,
             framebuffer: vec![0u8; FB_BYTE_LEN],
             last_vk: 0,
             keys_down: [false; 256],
@@ -203,10 +227,22 @@ impl DesktopEngineHost for DemoHost {
     }
 
     fn tick(&mut self, dt_ms: f64) -> bool {
-        self.elapsed_ms += dt_ms;
-        self.frame_count += 1;
-        self.render_pattern();
+        self.accumulator_ms += dt_ms.max(0.0);
+        let steps = (self.accumulator_ms / DEMO_STEP_MS).floor();
+        if steps >= 1.0 {
+            self.accumulator_ms -= steps * DEMO_STEP_MS;
+            self.frame_count += steps as u64;
+            self.render_pattern();
+        }
         true
+    }
+
+    fn ms_until_next_step(&self) -> f64 {
+        (DEMO_STEP_MS - self.accumulator_ms).max(0.0)
+    }
+
+    fn frame_serial(&self) -> u32 {
+        self.frame_count as u32
     }
 
     fn rgba_framebuffer(&self) -> &[u8] {
@@ -267,6 +303,9 @@ mod tests {
         assert_eq!(host.rgba_framebuffer().len(), FB_BYTE_LEN);
         assert!(host.tick(33.0));
         assert_eq!(host.frame_count(), 1);
+        assert!(host.tick(10.0), "less than one step draws nothing new");
+        assert_eq!((host.frame_count(), host.frame_serial()), (1, 1));
+        assert!((host.ms_until_next_step() - 23.0).abs() < 1e-9);
         let mut buf = [1.0f32; 256];
         host.mix_audio(&mut buf);
         assert!(buf.iter().all(|&s| s == 0.0));

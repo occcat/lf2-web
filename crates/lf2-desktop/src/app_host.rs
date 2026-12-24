@@ -16,6 +16,7 @@ use lf2_core::vfs::MemoryVfs;
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::sfx::SfxSender;
 
 /// Production 64-bit native host wrapping [`Lf2App`].
 pub struct AppDesktopHost {
@@ -151,6 +152,18 @@ impl DesktopEngineHost for AppDesktopHost {
         keep
     }
 
+    fn ms_until_next_step(&self) -> f64 {
+        self.app.ms_until_next_step()
+    }
+
+    fn frame_serial(&self) -> u32 {
+        self.app.frame_serial()
+    }
+
+    fn wants_frame(&self) -> bool {
+        self.app.needs_render()
+    }
+
     fn rgba_framebuffer(&self) -> &[u8] {
         self.app.sw.as_rgba_bytes()
     }
@@ -161,6 +174,19 @@ impl DesktopEngineHost for AppDesktopHost {
         } else {
             self.app.audio.mix_f32(out_stereo_f32);
         }
+    }
+
+    fn stream_sfx(&mut self, sfx: &mut SfxSender) -> bool {
+        if !self.app.audio.is_streaming() {
+            self.app.audio_stream_begin();
+        }
+        self.app.audio.advance_stream(sfx.take_played_frames());
+        let commands = self.app.audio_stream_commands();
+        sfx.send(commands, &mut self.app.audio);
+        if !sfx.is_open() {
+            self.app.audio_stream_end();
+        }
+        sfx.is_open()
     }
 
     fn take_bgm_command(&mut self) -> Option<BgmCommand> {
@@ -190,6 +216,7 @@ impl DesktopEngineHost for AppDesktopHost {
                     self.app.vfs.write_file(&rel_str, bytes);
                     if lower.ends_with(".bmp") {
                         let _ = self.app.renderer.release_texture(&self.app.vfs, &rel_str);
+                        self.app.request_redraw();
                     } else if lower.ends_with(".dat") || lower.ends_with(".txt") {
                         need_data_reload = true;
                     }

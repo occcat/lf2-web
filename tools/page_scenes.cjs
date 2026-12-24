@@ -69,8 +69,6 @@ async function options({page, album, edition, url}) {
   for (let player = 0; player < 4; player++) {
     await page.hover(column(player), 122);
     await album.game(page, `player ${player + 1} name hovered`);
-    await page.hover(column(player), 157);
-    await album.game(page, `player ${player + 1} device hovered`);
   }
   for (let row = 0; row < 7; row++) {
     await page.hover(...key(0, row));
@@ -79,16 +77,14 @@ async function options({page, album, edition, url}) {
   await click('waiting for a key', ...key(0, 0));
   await page.key('KeyT');
   await album.game(page, 'key changed to T');
-  await click('player 2 device clicked', column(1), 157);
   await click('editing a name', column(0), 122);
   for (const letter of 'WWWWWWWWWWWW') await page.key('Key' + letter, {hold: 40, after: 45});
   await album.game(page, 'longest name typed');
   await page.key('Enter');
-  for (const [name, x] of [['defaults', 125], ['fullscreen', 280], ['record', 455], ['save', 597], ['cancel', 707]]) {
+  for (const [name, x] of [['defaults', 125], ['fullscreen', 280], ['save', 597], ['cancel', 707]]) {
     await page.hover(x, 456);
     await album.game(page, `${name} hovered`);
   }
-  await click('record clicked', 455, 456);
   await click('defaults restored', 125, 456);
   const left = async (name, up) => {
     await sleep(200);

@@ -3,8 +3,8 @@
 //! of the scene directly would not notice that nobody calls them in the game.
 
 use lf2_app::scenes::options::{
-    device_box, key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
-    FULLSCREEN_BUTTON, KEY_ROWS, RECORD_BUTTON, SAVE_BUTTON,
+    key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
+    FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
 };
 use lf2_app::scenes::title::TitleScene;
 use lf2_app::{HostCallbackEvent, Lf2App, SceneId};
@@ -188,11 +188,6 @@ fn every_button_works() {
     let before = app.router.control_cfg.clone();
 
     click(&mut app, key_box(1, 5));
-    click(&mut app, device_box(1));
-    assert!(!app.router.options.is_rebinding());
-    assert_eq!(app.router.options.cfg.players[1].device, 1);
-    click(&mut app, RECORD_BUTTON);
-    assert!(app.router.options.is_auto_record_enabled());
     click(&mut app, FULLSCREEN_BUTTON);
     let events = app.drain_host_events();
     let toggles = events

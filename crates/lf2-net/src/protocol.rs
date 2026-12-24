@@ -41,15 +41,16 @@ pub struct InputDatagram {
 impl InputDatagram {
     /// Protocol magic & version byte. Raise it whenever this layout changes or the same inputs no
     /// longer lead to the same match, so that different versions refuse each other instead of
-    /// drifting apart. `0x52` is not available: relay control datagrams start with it.
+    /// drifting apart. `0x52` and `0x53` are not available: relay control and lobby datagrams
+    /// start with them.
     ///
     /// - `0x51`: until the original's three timing rules were restored.
-    pub const MAGIC_VER: u8 = 0x53;
+    pub const MAGIC_VER: u8 = 0x54;
 
     /// Version byte of an input datagram, whichever version of the game sent it.
     #[inline]
     pub fn version(buf: &[u8]) -> Option<u8> {
-        (buf.len() >= DATAGRAM_BYTES && matches!(buf[0], 0x51 | 0x53..=0x5F)).then(|| buf[0])
+        (buf.len() >= DATAGRAM_BYTES && matches!(buf[0], 0x51 | 0x54..=0x5F)).then(|| buf[0])
     }
 
     /// Builds a flags byte combining `sender_id` (`0..=15`) with capability bits.

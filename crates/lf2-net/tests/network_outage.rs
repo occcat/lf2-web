@@ -460,7 +460,7 @@ fn a_real_desync_is_still_noticed_after_an_outage() {
 /// The version byte is all that differs, as if only the rules of the game had changed.
 #[test]
 fn peers_with_another_version_refuse_each_other() {
-    let old = InputDatagram::MAGIC_VER - 2;
+    let old = 0x51;
     let newer = InputDatagram::MAGIC_VER + 1;
     for version in [old, newer] {
         let mut fight = Match::new(TWO);
@@ -496,8 +496,8 @@ fn stray_datagrams_do_not_pass_for_another_version() {
         transport.push_incoming(PeerId(1), vec![first; len]);
         fight.peers[0].advance_tick(&[(0, 0)]).desync
     };
-    // Relay control, something else altogether, and one that is cut short.
-    for (first, len) in [(0x52, 48), (0x00, 48), (0x51, 47)] {
+    // Relay control, the lobby, something else altogether, and one that is cut short.
+    for (first, len) in [(0x52, 48), (0x53, 48), (0x00, 48), (0x51, 47)] {
         assert_eq!(stray(&mut fight, first, len), None);
     }
     // The match is under way, so the peer has our version.

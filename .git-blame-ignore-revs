@@ -1,0 +1,4 @@
+# 只含机械格式化的提交，git blame 应跳过。启用方式见 docs/workflow.md。
+
+# style: 使用 rustfmt 默认配置统一全部 Rust 源码
+17b165655fe6dda7e097b9c878dece0d3a948212

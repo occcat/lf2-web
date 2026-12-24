@@ -46,6 +46,8 @@ fix(assets): 在写入清单前检查全部版本目录
 缺少任何一组输入时提前退出，避免覆盖上一次可用的资源映射。
 ```
 
+纯格式化改动单独提交，并把完整哈希写入 [.git-blame-ignore-revs](../.git-blame-ignore-revs)。每个本地仓库执行一次 `git config blame.ignoreRevsFile .git-blame-ignore-revs`，`git blame` 就会跳过这些提交。该设置由所有 worktree 共用，检出没有这个文件的旧提交时 `git blame` 会报错，先合入最新 `main`，或执行 `git config --unset blame.ignoreRevsFile` 关闭。
+
 ## 3. 验证、推送与直接合并
 
 1. 在 worktree 对照 `git diff origin/main...HEAD` 列出受影响路径，按[分级计划](testing.md)测试。记录环境、命令、实际输出、耗时和未覆盖项。修复失败后重测。

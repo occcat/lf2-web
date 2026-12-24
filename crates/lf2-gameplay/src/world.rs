@@ -51,9 +51,9 @@ pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 /// Kate's editions have moves that do either, and NTSD's paper bombs leave a helper without HP behind
 /// that plays an endless frame. Whether the executables they shipped with differ could not be checked.
 ///
-/// The limit leaves ordinary fights alone. In 560 runs through the stages of all editions 27652
-/// bodies lay down by themselves, all but 15 of them within 600 ticks. The limit ended 245 others, in
-/// Kate's second and third edition only, where Katian holds on to bodies.
+/// The limit leaves ordinary fights alone. In 560 runs through the stages of all editions 25526
+/// bodies lay down by themselves, all but 14 of them within 600 ticks. The limit ended 188 others, 187
+/// of them in Kate's second and third edition, where Katian holds on to bodies.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].

@@ -2,7 +2,7 @@
 
 use crate::Case;
 use lf2_app::Lf2App;
-use lf2_audio::{AudioMixer, ResampledStereo};
+use lf2_audio::{build_pcm_wav, AudioMixer};
 use lf2_gameplay::WorldRollbackSim;
 use lf2_lua::{LuaSandbox, SandboxConfig};
 use lf2_net::{
@@ -12,32 +12,44 @@ use lf2_net::{
 use std::hint::black_box;
 use std::sync::Arc;
 
-/// Frames per block of the WebAudio path.
-const MIX_FRAMES: usize = 512;
+/// Frames an AudioWorklet asks for at a time. At 44.1 kHz it has 2,902 us to produce them.
+const QUANTUM_FRAMES: usize = 128;
 
 pub fn cases() -> Vec<Case> {
-    vec![mix_case(), lua_case(), datagram_case()]
+    let mut cases: Vec<Case> = [(8_000, 1, 8), (22_050, 1, 16), (44_100, 2, 16)]
+        .into_iter()
+        .map(|(rate, channels, bits)| full_mixer_case(rate, channels, bits))
+        .collect();
+    cases.extend([lua_case(), datagram_case()]);
+    cases
 }
 
-fn mix_case() -> Case {
+/// One quantum with a sound on every channel. The formats are the commonest of the real files:
+/// Kate music and speech, most effects, and the sounds that need no conversion.
+fn full_mixer_case(rate: u32, channels: u16, bits: u16) -> Case {
     let mut mixer = AudioMixer::new();
-    for id in 0..8u32 {
-        let stereo_i16 = (0..8_192i32)
-            .map(|i| ((i * (31 + id as i32)) % 9_000 - 4_500) as i16)
+    let count = rate * u32::from(channels) / 2;
+    for id in 0..lf2_audio::MAX_CHANNELS as u32 {
+        let pcm: Vec<u8> = (0..count)
+            .map(|i| i * (31 + id) % 9_000)
+            .flat_map(|v| {
+                let value = v as i32 - 4_500;
+                match bits {
+                    8 => vec![(value / 256 + 128) as u8],
+                    _ => (value as i16).to_le_bytes().to_vec(),
+                }
+            })
             .collect();
-        let sample = ResampledStereo {
-            src_sample_rate: 44_100,
-            src_channels: 2,
-            src_bits: 16,
-            stereo_i16,
-        };
-        mixer.insert_sample(id, sample);
+        let wav = build_pcm_wav(channels, rate, bits, 16, &pcm, &[]);
+        mixer.load_sound_from_memory(id, &wav).expect("wav");
         mixer.play_sound(id, true, 100, 80, 60);
     }
-    let mut out = vec![0.0f32; MIX_FRAMES * 2];
-    Case::new("audio/mix-8-voices", move || {
-        mixer.mix_f32(black_box(&mut out));
-    })
+    assert_eq!(mixer.active_channel_count(), lf2_audio::MAX_CHANNELS as u32);
+    let mut out = [0.0f32; QUANTUM_FRAMES * 2];
+    Case::new(
+        format!("audio/mix-64-voices/{rate}x{channels}/{bits}bit"),
+        move || mixer.mix_f32(black_box(&mut out)),
+    )
 }
 
 fn lua_case() -> Case {

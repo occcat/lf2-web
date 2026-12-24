@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pure-Rust cross-platform build orchestrator for LF2 Web (Wasm, Headless QA, and 64-bit Desktop)."""
 import argparse
-import os
+import gzip
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +12,10 @@ from console import use_utf8_output
 
 ROOT = Path(__file__).resolve().parents[1]
 WASM_TARGET = "wasm32-unknown-unknown"
+WASM_LIB = "lf2_wasm.wasm"
+# QA 版另用一个继承 release 的 profile。两版输出目录不同，交替构建时不会互相触发全量 LTO。
+WASM_QA_PROFILE = "wasm-qa"
+DESKTOP_PROFILE = "desktop"
 WASM_OPT_FLAGS = [
     "-Oz",
     "--enable-bulk-memory",
@@ -233,16 +237,35 @@ def ensure_cargo():
     return cargo
 
 
-def maybe_wasm_opt(wasm_path: Path, enable_opt: bool):
-    if not enable_opt:
-        return
+def profile_args(release_profile: str, release: bool) -> list[str]:
+    return ["--profile", release_profile] if release else []
+
+
+def profile_dir(release_profile: str, release: bool) -> str:
+    return release_profile if release else "debug"
+
+
+def optimize_wasm(wasm_path: Path) -> str:
+    """Run wasm-opt in place when it is installed and describe what happened."""
     wasm_opt = shutil.which("wasm-opt")
     if not wasm_opt:
-        print("[INFO] wasm-opt not found in PATH; skipping binaryen size pass.", flush=True)
-        return
+        print(
+            f"[WARN] PATH 中找不到 wasm-opt，{wasm_path.name} 未经优化，体积和速度都不是发布水平。"
+            "请安装 Binaryen 后重新构建。",
+            flush=True,
+        )
+        return "未经 wasm-opt 优化（找不到 wasm-opt）"
+    before = wasm_path.stat().st_size
     tmp_out = wasm_path.with_suffix(".opt.wasm")
     run_cmd([wasm_opt, *WASM_OPT_FLAGS, str(wasm_path), "-o", str(tmp_out)])
     tmp_out.replace(wasm_path)
+    return f"已执行 wasm-opt {WASM_OPT_FLAGS[0]}，优化前 {before / 1024:.1f} KB"
+
+
+def describe_wasm(wasm_path: Path, optimization: str) -> str:
+    data = wasm_path.read_bytes()
+    packed = len(gzip.compress(data, compresslevel=9))
+    return f"{len(data) / 1024:.1f} KB，gzip 后 {packed / 1024:.1f} KB，{optimization}"
 
 
 def generate_qa_shims(qa_dir: Path):
@@ -251,60 +274,51 @@ def generate_qa_shims(qa_dir: Path):
     (qa_dir / "qa_skills.cjs").write_text(QA_SKILLS_CJS_TEMPLATE, encoding="utf-8")
 
 
-def build_web(cargo: str, release: bool, use_wasm_opt: bool, dist_dir: Path):
-    cmd = [cargo, "build", "-p", "lf2-wasm", "--target", WASM_TARGET]
-    if release:
-        cmd.append("--release")
+def build_wasm(
+    cargo: str, wasm_dst: Path, release_profile: str, release: bool, use_wasm_opt: bool, features: tuple[str, ...] = ()
+) -> str:
+    """Compile lf2-wasm into wasm_dst and return its size report."""
+    cmd = [cargo, "build", "-p", "lf2-wasm", "--target", WASM_TARGET, *profile_args(release_profile, release)]
+    if features:
+        cmd += ["--features", ",".join(features)]
     run_cmd(cmd)
 
-    profile = "release" if release else "debug"
-    wasm_src = ROOT / "target" / WASM_TARGET / profile / "lf2_wasm.wasm"
+    wasm_src = ROOT / "target" / WASM_TARGET / profile_dir(release_profile, release) / WASM_LIB
     if not wasm_src.is_file():
         sys.exit(f"未找到编译产物 {wasm_src}")
-
-    dist_dir.mkdir(parents=True, exist_ok=True)
-    wasm_dst = dist_dir / "lf2_kate.wasm"
+    wasm_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(wasm_src, wasm_dst)
-    maybe_wasm_opt(wasm_dst, release and use_wasm_opt)
+    if not release:
+        optimization = "调试构建，未经优化"
+    elif not use_wasm_opt:
+        optimization = "未经 wasm-opt 优化（--no-wasm-opt）"
+    else:
+        optimization = optimize_wasm(wasm_dst)
+    return describe_wasm(wasm_dst, optimization)
+
+
+def build_web(cargo: str, release: bool, use_wasm_opt: bool, dist_dir: Path):
+    report = build_wasm(cargo, dist_dir / "lf2_kate.wasm", "release", release, use_wasm_opt)
 
     shutil.copyfile(ROOT / "web" / "lf2_loader.js", dist_dir / "lf2_kate.js")
     shutil.copyfile(ROOT / "web" / "index.html", dist_dir / "index.html")
     shutil.copyfile(ROOT / "web" / "online.js", dist_dir / "online.js")
 
-    print(
-        f"[WEB] lf2_kate.wasm ({wasm_dst.stat().st_size / 1024:.1f} KB) + "
-        f"lf2_kate.js ({(dist_dir / 'lf2_kate.js').stat().st_size / 1024:.1f} KB)",
-        flush=True,
-    )
+    print(f"[WEB] lf2_kate.wasm：{report}", flush=True)
+    print(f"[WEB] lf2_kate.js：{(dist_dir / 'lf2_kate.js').stat().st_size / 1024:.1f} KB", flush=True)
 
 
 def build_qa(cargo: str, release: bool, use_wasm_opt: bool, qa_dir: Path):
-    cmd = [cargo, "build", "-p", "lf2-wasm", "--target", WASM_TARGET, "--features", "qa"]
-    if release:
-        cmd.append("--release")
-    run_cmd(cmd)
-
-    profile = "release" if release else "debug"
-    wasm_src = ROOT / "target" / WASM_TARGET / profile / "lf2_wasm.wasm"
-    if not wasm_src.is_file():
-        sys.exit(f"未找到 QA 编译产物 {wasm_src}")
-
-    qa_dir.mkdir(parents=True, exist_ok=True)
-    qa_wasm = qa_dir / "qa.wasm"
-    shutil.copyfile(wasm_src, qa_wasm)
-    maybe_wasm_opt(qa_wasm, release and use_wasm_opt)
+    report = build_wasm(cargo, qa_dir / "qa.wasm", WASM_QA_PROFILE, release, use_wasm_opt, features=("qa",))
     generate_qa_shims(qa_dir)
-    print(f"[QA] {qa_wasm} ({qa_wasm.stat().st_size / 1024:.1f} KB) + qa.cjs + qa_skills.cjs", flush=True)
+    print(f"[QA] qa.wasm：{report}", flush=True)
 
 
 def build_desktop(cargo: str, release: bool, check_only: bool):
     subcmd = "check" if check_only else "build"
-    cmd = [cargo, subcmd, "-p", "lf2-desktop"]
-    if release:
-        cmd.append("--release")
-    run_cmd(cmd)
+    run_cmd([cargo, subcmd, "-p", "lf2-desktop", *profile_args(DESKTOP_PROFILE, release)])
     label = "DESKTOP-CHECK" if check_only else "DESKTOP"
-    print(f"[{label}] lf2-desktop ({'release' if release else 'debug'}) OK", flush=True)
+    print(f"[{label}] lf2-desktop ({profile_dir(DESKTOP_PROFILE, release)}) OK", flush=True)
 
 
 def main(argv=None):
@@ -313,7 +327,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true", help="Build optimized release binaries (default unless --debug).")
     parser.add_argument("--debug", action="store_true", help="Build fast unoptimized debug binaries.")
-    parser.add_argument("--no-wasm-opt", action="store_true", help="Skip wasm-opt -Oz optimization pass.")
+    parser.add_argument("--no-wasm-opt", action="store_true", help="Skip the wasm-opt pass.")
     parser.add_argument("--no-web", action="store_true", help="Skip building Web dist/lf2_kate.* artifacts.")
     parser.add_argument("--qa", action="store_true", help="Build headless & visual QA Wasm + CommonJS shims into target/qa/.")
     parser.add_argument("--desktop", action="store_true", help="Build 64-bit native lf2-desktop binary.")

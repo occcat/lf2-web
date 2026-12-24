@@ -1,0 +1,20 @@
+[package]
+name = "lf2-stress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Per-frame smoothness stress runner: skills against a dummy, stages, survival and 8-fighter brawls"
+
+[dependencies]
+lf2-app.workspace = true
+lf2-audio.workspace = true
+lf2-core.workspace = true
+lf2-data.workspace = true
+lf2-render.workspace = true
+lf2-testkit.workspace = true
+lf2-wasm = { path = "../lf2-wasm" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

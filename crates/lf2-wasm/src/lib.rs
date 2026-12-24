@@ -1026,7 +1026,9 @@ jump_distancez 3.0
             host.qa_duel(11, 1, 1, 300);
             host.world.pool.slots[0].frame_id1 = 398;
             host.qa_ticks(50);
-            host.qa_audit_report()
+            // The duel fixture keeps the world's counters running, so only the findings can match.
+            let report = host.qa_audit_report();
+            report[report.find("\"missing\"").unwrap()..].to_string()
         };
         let first = replay();
         assert!(

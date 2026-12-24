@@ -21,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Callable, Union
@@ -97,8 +98,12 @@ def check_toolchain(run: "Runner") -> None:
 def check_ignore_rules(run: "Runner") -> None:
     if tracked := run.output("git", "ls-files", "--cached", "--ignored", "--exclude-standard"):
         raise StepFailed(f"以下文件应被忽略却已跟踪：\n{tracked}")
-    for path in (".worktree/probe", "resources/", "dist/", "target/", ".env"):
-        run.command("git", "check-ignore", path)
+    # 本机的 target 可能是符号链接，git 会拒绝检查链接后面的路径，因此在空仓库里核对规则本身。
+    with tempfile.TemporaryDirectory() as scratch:
+        run.command("git", "init", "-q", scratch)
+        shutil.copy(ROOT / ".gitignore", scratch)
+        for path in (".worktree/probe", "resources/", "dist/", "target/", ".env"):
+            run.command("git", "-C", scratch, "-c", "core.excludesFile=", "check-ignore", path)
 
 
 def test_node(run: "Runner") -> None:
@@ -402,6 +407,8 @@ def main(argv: Union[list[str], None] = None) -> int:
         runner.progress("\n" + runner.report(results, len(steps)))
     except KeyboardInterrupt:
         runner.progress("已中断，没有结论")
+        if args.summary:
+            args.summary.write_text("结论：未完成，检查被中断\n", encoding="utf-8")
         return 130
     finally:
         runner.close()

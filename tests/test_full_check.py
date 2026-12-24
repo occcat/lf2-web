@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -99,6 +100,26 @@ class RunTests(unittest.TestCase):
         self.assertEqual(lines[0], "::group::[1/1] bad 标题 bad")
         self.assertIn("::endgroup::", lines)
         self.assertTrue(any(line.startswith("::error title=标题 bad::") for line in lines))
+
+
+class IgnoreRuleTests(unittest.TestCase):
+    def check(self, rules, target_is_link=False):
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(full_check, "ROOT", Path(scratch)):
+            (Path(scratch) / ".gitignore").write_text(rules, encoding="utf-8")
+            subprocess.run(["git", "init", "-q", scratch], check=True)
+            if target_is_link:
+                (Path(scratch) / "target").symlink_to(tempfile.gettempdir(), target_is_directory=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return Runner().run_step(Step("ignore", "", "checks", (full_check.check_ignore_rules,)))
+
+    def test_a_missing_rule_is_noticed(self):
+        rules = "/.worktree/\n/resources/\n/dist/\n/target/\n.env\n"
+        self.assertEqual(self.check(rules).status, "通过")
+        self.assertEqual(self.check(rules.replace("/dist/\n", "")).status, "失败")
+
+    @unittest.skipIf(os.name == "nt", "创建符号链接需要额外权限")
+    def test_a_linked_target_directory_is_accepted(self):
+        self.assertEqual(self.check((full_check.ROOT / ".gitignore").read_text(encoding="utf-8"), True).status, "通过")
 
 
 class ReportTests(unittest.TestCase):

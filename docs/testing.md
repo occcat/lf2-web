@@ -37,7 +37,7 @@ cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --features qa --locked 
 cargo test --workspace --locked
 ```
 
-第二条命令应无输出，第三条应列出所有探测路径，`cargo fmt` 应零差异，三遍 `cargo clippy` 应零告警。两遍 wasm32 检查覆盖原生目标编译不到的 FFI 代码。规则集见根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.lints]`，测试代码的例外见 [clippy.toml](../clippy.toml)。只改光栅代码时，可先用 `cargo test -p lf2-render --test raster_reference --locked` 对照逐像素参考实现，再跑全部测试。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
+第二条命令应无输出，第三条应列出所有探测路径（`target` 或 `dist` 是符号链接时 git 会报错，改用检查脚本的 `ignore` 步骤），`cargo fmt` 应零差异，三遍 `cargo clippy` 应零告警。两遍 wasm32 检查覆盖原生目标编译不到的 FFI 代码。规则集见根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.lints]`，测试代码的例外见 [clippy.toml](../clippy.toml)。只改光栅代码时，可先用 `cargo test -p lf2-render --test raster_reference --locked` 对照逐像素参考实现，再跑全部测试。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
 
 在 Linux 上编译 `lf2-desktop` 需先安装 ALSA 开发库，Ubuntu 的包名是 `libasound2-dev`。
 

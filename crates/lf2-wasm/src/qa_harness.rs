@@ -1083,7 +1083,7 @@ impl QaHost {
         1
     }
 
-    /// Position of the nearest hostage or enemy, and whether only a jump attack reaches it. A
+    /// Position of the nearest hostage or enemy, and whether it is up in the air. A
     /// character that stands with 0 HP counts as well: it came on like that, or blocked its last
     /// hit. Kate's third edition hides one in the air, and knocking it down ends a break. In a
     /// stalled fight enemies go first, because some hostages only talk however often they are hit.
@@ -1207,6 +1207,18 @@ impl QaHost {
                     // Nobody jumps with a stone in their hands.
                     let carries = matches!(p.frame_id1, 12..=18);
                     attack = (p.y < -60 || carries || clears) && self.stage_run.ticks % 4 < 2;
+                    // Not everybody jumps high enough. Every other time, try the moves that rise.
+                    let rises = self.stage_run.ticks % 480 >= 240;
+                    if rises && there && close_z && !carries {
+                        jump = false;
+                        match self.stage_run.ticks % 120 {
+                            0 | 60 => defend = true,
+                            1 | 61 => up = true,
+                            2 => attack = true,
+                            62 => jump = true,
+                            _ => {}
+                        }
+                    }
                 }
                 let step = self.stage_run.ticks % 240;
                 let runs_in = self.stage_run.ticks % 480 >= 240;

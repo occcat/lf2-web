@@ -14,7 +14,7 @@
 //! little-endian). The magic keeps them apart from [`InputDatagram`]s and relay control datagrams,
 //! so ones that arrive late do no harm to a running match.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use crate::protocol::InputDatagram;
 use crate::transport::{NetError, PeerId, UdpTransport};
@@ -107,14 +107,9 @@ impl MatchLobby {
 
     /// Asks the host at `host` to play.
     pub fn join(host: SocketAddr, edition: u8) -> Result<Self, NetError> {
-        let any_port = match host {
-            // Needs no permission of a firewall.
-            _ if host.ip().is_loopback() => SocketAddr::new(host.ip(), 0).to_string(),
-            SocketAddr::V4(_) => "0.0.0.0:0".into(),
-            SocketAddr::V6(_) => "[::]:0".into(),
-        };
+        let own_ip = own_ip_for(host.ip(), local_ip());
         Ok(Self {
-            transport: UdpTransport::bind(&any_port)?,
+            transport: UdpTransport::bind(&SocketAddr::new(own_ip, 0).to_string())?,
             edition,
             seed: 0,
             role: Role::Guest {
@@ -268,6 +263,21 @@ fn decode(data: &[u8]) -> Option<LobbyMessage> {
         edition,
         seed: u32::from_le_bytes([s0, s1, s2, s3]),
     })
+}
+
+/// The address a guest sends from to reach `host`, if `local` is its address at home.
+fn own_ip_for(host: IpAddr, local: Option<IpAddr>) -> IpAddr {
+    match (host, local) {
+        // Needs no permission of a firewall.
+        _ if host.is_loopback() => host,
+        // The direct way to a neighbour. Left to itself, the system may prefer a VPN that leads
+        // there as well. The answer then comes from another address, and a firewall drops it.
+        (IpAddr::V4(to), Some(IpAddr::V4(own))) if to.octets()[..3] == own.octets()[..3] => {
+            own.into()
+        }
+        (IpAddr::V4(_), _) => Ipv4Addr::UNSPECIFIED.into(),
+        (IpAddr::V6(_), _) => Ipv6Addr::UNSPECIFIED.into(),
+    }
 }
 
 /// The address of this computer in its network, which is what a guest there has to enter.
@@ -431,6 +441,20 @@ mod tests {
             guest.transport.recv_datagram(&mut buf)
         });
         assert_eq!(received, (PeerId(0), inputs.len()));
+    }
+
+    #[test]
+    fn a_guest_goes_straight_to_a_neighbour() {
+        let from = |host: &str| {
+            let own = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 51, 166)));
+            own_ip_for(host.parse().unwrap(), own).to_string()
+        };
+        assert_eq!(from("192.168.51.145"), "192.168.51.166");
+        assert_eq!(from("192.168.50.145"), "0.0.0.0");
+        assert_eq!(from("100.64.199.76"), "0.0.0.0");
+        assert_eq!(from("127.0.0.1"), "127.0.0.1");
+        assert_eq!(from("::1"), "::1");
+        assert_eq!(from("fe80::1"), "::");
     }
 
     #[test]

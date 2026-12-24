@@ -1,4 +1,4 @@
-//! Where the fighters go when a match starts.
+//! Where the fighters go when a match starts, and what follows from it.
 //!
 //! The matches begin where players begin them: in the menu, or in an online room. Tests that set up
 //! a world by hand choose the object slots themselves and cannot notice a change of these rules.
@@ -13,13 +13,20 @@
 //! The assertions describe the port as it is. Wherever the original does something else, a comment
 //! that starts with "Original:" says what to expect instead.
 
-use lf2_app::{CharSelectPhase, Lf2App, SceneId, VISIBLE_MODES};
+use lf2_app::{CharSelectPhase, CharSlotUi, Lf2App, SceneId, VISIBLE_MODES};
 use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey, TYPE_CHARACTER};
 use lf2_data::encrypt_dat;
 use lf2_render::RenderCommand;
 use lf2_testkit::synthetic::synthetic_vfs;
 
 const DAVIS: u32 = 11;
+const FIREN: u32 = 7;
+const FREEZE: u32 = 8;
+const FIRZEN: u32 = 51;
+
+const STANDING: u32 = 0;
+const RUNNING: u32 = 9;
+const PUNCH: u32 = 60;
 
 fn app() -> Lf2App {
     let mut app = Lf2App::new(Edition::Vanilla, true);
@@ -174,6 +181,14 @@ fn lineup(app: &mut Lf2App) -> Vec<String> {
     lines
 }
 
+/// Where the fighter of a seat is, by the rules of the port and of the original alike.
+fn slot_of_seat(app: &Lf2App, seat: i32) -> usize {
+    let pool = &app.world.pool;
+    (0..18)
+        .find(|&slot| pool.exists[slot] && pool.slots[slot].owner % 10 == seat)
+        .unwrap()
+}
+
 #[test]
 fn versus_mode() {
     assert_eq!(
@@ -320,4 +335,145 @@ fn modes_that_choose_the_fighters_themselves() {
             "slot 1 owner 1 team 2: 2P, P2",
         ]
     );
+}
+
+/// The human is Firen, the computer in the third seat Freeze. Both are weak enough to fuse.
+fn firen_and_computer_freeze() -> (Lf2App, usize, usize) {
+    let mut app = versus(&[0], 2);
+    let (firen, freeze) = (slot_of_seat(&app, 0), slot_of_seat(&app, 2));
+    let db = app.db.as_ref().unwrap();
+    let pool = &mut app.world.pool;
+    for (slot, id) in [(firen, FIREN), (freeze, FREEZE)] {
+        pool.slots[slot].file_idx = db.file_idx_by_id(id).unwrap();
+        pool.slots[slot].hp = 100;
+    }
+    assert_eq!(pool.slots[firen].team, pool.slots[freeze].team);
+    // The enemy is ahead of both, so that the computer has no reason to turn around.
+    let enemy = slot_of_seat(&app, 1);
+    app.world.pool.slots[enemy].x_position = 1500.0;
+    (app, firen, freeze)
+}
+
+/// Runs one tick with the two next to each other and returns the slot of Firzen, if they fused.
+fn fuse(app: &mut Lf2App, fighters: [(usize, u32, i32); 2]) -> Option<usize> {
+    for (slot, frame, x) in fighters {
+        let fighter = &mut app.world.pool.slots[slot];
+        fighter.frame_id1 = frame;
+        fighter.facing = 0;
+        fighter.x = x;
+        fighter.x_position = f64::from(x);
+        fighter.z = 400;
+        fighter.z_position = 400.0;
+    }
+    app.step_one_tick();
+    let firzen = app.db.as_ref().unwrap().file_idx_by_id(FIRZEN).unwrap();
+    let pool = &app.world.pool;
+    (0..20).find(|&slot| pool.exists[slot] && pool.slots[slot].file_idx == firzen)
+}
+
+/// Fusion (`0x004064d0`) is meant to be started by a human, and to be easy with a computer ally.
+#[test]
+fn a_computer_ally_has_to_run_to_fuse_and_can_take_over_firzen() {
+    let (mut app, firen, freeze) = firen_and_computer_freeze();
+    let fused = fuse(&mut app, [(firen, RUNNING, 600), (freeze, STANDING, 590)]);
+    // Original: `Some(firen)`. It is enough that the human runs.
+    assert_eq!(fused, None);
+
+    // With both of them running, the one on the right starts the fusion and controls Firzen.
+    let (mut app, firen, freeze) = firen_and_computer_freeze();
+    let fused = fuse(&mut app, [(firen, RUNNING, 600), (freeze, RUNNING, 590)]);
+    assert_eq!(fused, Some(firen));
+    let (mut app, firen, freeze) = firen_and_computer_freeze();
+    let fused = fuse(&mut app, [(firen, RUNNING, 590), (freeze, RUNNING, 600)]);
+    // Original: `Some(firen)`. A computer never starts a fusion, so the human always has control.
+    assert_eq!(fused, Some(freeze));
+}
+
+/// F7 in stage mode (`0x0041bc90`) heals the slots below 8 in team 1.
+///
+/// Players cannot get here at present: only online rooms have computer allies in stage mode, and they
+/// have no function keys. It takes effect as soon as the menu asks for computers as the original does.
+#[test]
+fn f7_in_stage_mode_heals_computer_allies_too() {
+    let mut app = app();
+    let char_select = &mut app.router.char_select;
+    char_select.selected_mode = GameMode::Stage;
+    for seat in 0..2 {
+        char_select.slots[seat] = CharSlotUi {
+            joined: true,
+            is_human: seat == 0,
+            roster_idx: 1,
+            team: 1,
+            ..CharSlotUi::default()
+        };
+    }
+    app.unlock_lf2net();
+    app.enter_battle_from_loading(false);
+    let (human, computer) = (slot_of_seat(&app, 0), slot_of_seat(&app, 1));
+    for slot in [human, computer] {
+        app.world.pool.slots[slot].hp = 100;
+    }
+    app.send_vk_down(VirtualKey::F7.as_u8());
+    app.send_vk_up(VirtualKey::F7.as_u8());
+    for _ in 0..2 {
+        app.step_one_tick();
+    }
+    assert_eq!(app.world.f7_uses, 1);
+    assert_eq!(app.world.pool.slots[human].hp, 500);
+    // Original: 100.
+    assert_eq!(app.world.pool.slots[computer].hp, 500);
+}
+
+/// In stage mode, computer allies wait for the leading human (`0x004094b0`, the slots below 10).
+#[test]
+fn a_computer_ally_mistakes_another_computer_for_the_human_to_follow() {
+    /// Whether a computer runs on towards the enemy, far ahead of the human.
+    fn runs_on(with_company: bool) -> bool {
+        let mut app = online_stage(0, 1, 2);
+        let [human, computer, other] = [0, 1, 2].map(|seat| slot_of_seat(&app, seat));
+        app.world.pool.exists[other] = with_company;
+        let mut advanced = 0;
+        for tick in 0..60 {
+            for (slot, x) in [(human, 100), (computer, 900), (other, 950)] {
+                let fighter = &mut app.world.pool.slots[slot];
+                fighter.frame_id1 = STANDING;
+                fighter.facing = 0;
+                fighter.x = x;
+                fighter.x_position = f64::from(x);
+            }
+            assert_eq!(app.online_step(tick + 1, [0; 4]), 1);
+            advanced += i32::from(app.world.pool.slots[computer].click_right);
+        }
+        advanced > 0
+    }
+    assert!(!runs_on(false));
+    // Original: false. The other computer is not a human, however far ahead it is.
+    assert!(runs_on(true));
+}
+
+/// Damage and kills are counted in the slot that `owner` names. In the port that is the seat, which
+/// is another slot if there are empty seats before it.
+#[test]
+fn the_score_goes_to_the_wrong_fighter_after_an_empty_seat() {
+    let mut app = versus(&[0, 2, 3], 0);
+    let [victim, attacker, bystander] = [0, 2, 3].map(|seat| slot_of_seat(&app, seat));
+    app.world.pool.slots[victim].team = 2;
+    for (slot, x) in [(victim, 600), (attacker, 550), (bystander, 1500)] {
+        let fighter = &mut app.world.pool.slots[slot];
+        fighter.blink_time = 0;
+        fighter.facing = 0;
+        fighter.x = x;
+        fighter.x_position = f64::from(x);
+        fighter.z = 400;
+        fighter.z_position = 400.0;
+    }
+    app.world.pool.slots[attacker].frame_id1 = PUNCH;
+    for _ in 0..3 {
+        app.step_one_tick();
+    }
+    let slots = &app.world.pool.slots;
+    assert_eq!(slots[victim].hp_lost, 30);
+    // Original: 30 for the attacker, 0 for the bystander.
+    assert_eq!(slots[attacker].total_attack, 0);
+    assert_eq!(slots[bystander].total_attack, 30);
 }

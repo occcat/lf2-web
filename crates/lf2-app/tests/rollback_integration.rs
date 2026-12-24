@@ -669,6 +669,16 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
     let mut labels = player_labels(&mut local);
     labels[..2].sort();
     assert_eq!(labels, ["1P", "Com", "P1", "Com"]);
+
+    // The first and the third player against a computer, with the second seat empty.
+    let seats = &mut local.router.char_select.slots;
+    seats[2] = seats[0];
+    seats[4] = seats[1];
+    seats[1].joined = false;
+    local.enter_battle_from_loading(false);
+    let mut labels = player_labels(&mut local);
+    labels[..3].sort();
+    assert_eq!(labels, ["1P", "3P", "Com", "P1", "P3", "Com"]);
 }
 
 /// Whatever a player did before joining must not show up in the shared match.

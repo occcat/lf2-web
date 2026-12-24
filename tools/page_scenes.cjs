@@ -105,6 +105,15 @@ async function options({page, album, edition, url}) {
   await album.game(page, 'recording info');
   await page.click(395, 456);
   await left('after going back', 84);
+
+  // The next visit starts with the saved keys, unless they were damaged or a preset was chosen since.
+  await page.start(url);
+  await left('visited again', 84);
+  await page.run(name => localStorage.setItem(name, '0 104 98'), 'lf2_controls_' + edition);
+  await page.start(url);
+  await left('visited again with damaged keys', 87);
+  await page.start(url);
+  await left('visited again after that', 87);
 }
 
 // Goes all the way through the character selection with real keys.

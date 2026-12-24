@@ -126,9 +126,13 @@ impl TitleScene {
         }
     }
 
-    /// Re-rolls `menu_bg_idx` (`1..=13`) when entering the title screen.
     pub fn on_enter(&mut self, visual_rng: &mut VisualRng) {
         self.about_open = false;
+        self.roll_background(visual_rng);
+    }
+
+    /// Re-rolls `menu_bg_idx` (`1..=13`).
+    pub fn roll_background(&mut self, visual_rng: &mut VisualRng) {
         self.menu_bg_idx = 1 + visual_rng.next_range(13) as i32;
     }
 

@@ -217,6 +217,9 @@ impl Lf2App {
         self.rand_state = Some(seed);
         self.router.visual_rng =
             VisualRng::new(u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let router = &mut self.router;
+        router.title.roll_background(&mut router.visual_rng);
+        self.request_redraw();
         self.refill_random_table();
     }
 

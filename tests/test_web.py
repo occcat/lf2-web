@@ -231,8 +231,7 @@ class WebTests(unittest.TestCase):
         assert.ok(new Set(Array.from({length: 8}, () => seed('?ed=ver1'))).size > 1);
         """
         subprocess.run(["node"], input=rule + checks, encoding="utf-8", check=True, timeout=10)
-        # Before the engine starts, because its first picture is a random one.
-        self.assertRegex(html, r"set_random_seed\(randomSeed\(params\)\);\s+mountEdition\(")
+        self.assertIn("Module._lf2_web_set_random_seed(randomSeed(params));", html)
 
     def test_function_keys(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")

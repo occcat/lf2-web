@@ -126,4 +126,12 @@ fn the_picture_behind_the_menus_changes_from_run_to_run() {
     assert_eq!(picture(3), picture(3));
     let first = picture(0);
     assert!((1..8).any(|seed| picture(seed) != first));
+
+    // The desktop program has shown the title screen before it brings the seed.
+    let mut late = app(None);
+    let shown = late.router.title.menu_bg_idx;
+    assert!((0..8).any(|seed| {
+        late.set_random_seed(seed);
+        late.router.title.menu_bg_idx != shown
+    }));
 }

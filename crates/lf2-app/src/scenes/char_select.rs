@@ -8,7 +8,7 @@ use crate::input::InputState;
 use crate::scenes::{
     cycle_difficulty_value, difficulty_name, step_roster_index, CharSlotUi, HostAction, SceneId,
 };
-use lf2_core::{ControlConfig, CtrlAction, GameMode, Lf2Prng, UiSoundId, VirtualKey};
+use lf2_core::{ControlConfig, CtrlAction, GameMode, UiSoundId, VirtualKey};
 use lf2_data::{BackgroundDef, RosterEntry};
 
 /// Sub-phase of `SceneId::CharSelect` (serialized as `charPhase` in `state_json`).
@@ -109,50 +109,10 @@ impl CharSelectScene {
         self.slots = [CharSlotUi::default(); 8];
     }
 
-    /// Configures 4 distinct AI standard heroes (`1..=29`) on alternating teams for Demo mode.
-    pub fn setup_demo_slots(&mut self, roster: &[RosterEntry], prng: &mut Lf2Prng) {
-        self.selected_mode = GameMode::Demo;
-        self.selected_bg_id = -1;
-
-        let mut std_heroes: Vec<usize> = roster
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, e)| e.id > 0 && e.id < 30)
-            .map(|(i, _)| i)
-            .collect();
-        if std_heroes.is_empty() && roster.len() > 1 {
-            std_heroes.push(1);
-        }
-
-        for slot in &mut self.slots {
-            slot.joined = false;
-            slot.is_ready = false;
-            slot.is_human = false;
-            slot.countdown = 0;
-            slot.countdown_timer = 0;
-        }
-
-        if std_heroes.is_empty() {
-            return;
-        }
-
-        let mut used = vec![false; std_heroes.len()];
-        for i in 0..4 {
-            let mut pick = prng.next(0xe1 + i as u32, std_heroes.len() as i32) as usize;
-            for _ in 0..std_heroes.len() {
-                if !used[pick] {
-                    break;
-                }
-                pick = (pick + 1) % std_heroes.len();
-            }
-            used[pick] = true;
-            self.slots[i].joined = true;
-            self.slots[i].is_ready = true;
-            self.slots[i].is_human = false;
-            self.slots[i].roster_idx = std_heroes[pick];
-            self.slots[i].team = if i % 2 == 0 { 1 } else { 2 };
-        }
+    /// Clears all seats for a demo, whose fighters are drawn when the match begins.
+    pub fn enter_demo(&mut self) {
+        self.enter(GameMode::Demo);
+        self.slots = [CharSlotUi::default(); 8];
     }
 
     /// Returns selectable background IDs: `[-1 (Random), manifest IDs != 99..., 99 (Lee On Road)]`.

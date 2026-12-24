@@ -16,7 +16,11 @@ use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
-    default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
+    default_fallback_roster,
+    demo::{DemoMatch, DEMO_MP},
+    standard_heroes,
+    tournament::ReplayTimestamp,
+    CharSlotUi, HostAction, SceneId,
 };
 use crate::state_json::{
     build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
@@ -24,7 +28,7 @@ use crate::state_json::{
 };
 use crate::stream_mount::PackStagingSession;
 use crate::MenuRouter;
-use lf2_audio::{AudioMixer, BgmCommand};
+use lf2_audio::{bgm_track_filepath, AudioMixer, BgmCommand};
 use lf2_core::{
     ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ReplayFrame10, UiSoundId, VirtualKey,
     FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
@@ -1049,11 +1053,19 @@ impl Lf2App {
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
         self.world.slots = [PlayerSlotConfig::default(); 8];
 
+        let demo = (selected_mode == GameMode::Demo).then(|| {
+            let slots = &mut self.router.char_select.slots;
+            let last_fighters = slots.map(|slot| slot.roster_idx);
+            let demo = DemoMatch::draw(&mut self.world.rng, &db, last_fighters);
+            *slots = demo.slots;
+            demo
+        });
+
         // Choose arena background (rematch preserves prior rolled bg; Random -1 -> id lookup -> Arena 99)
         let mut chosen_bg_id = if rematch {
             self.round_bg_id
         } else {
-            selected_bg_id
+            demo.as_ref().map_or(selected_bg_id, |demo| demo.bg_id)
         };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
             let pool_count = (db.backgrounds.len() + 1) as i32;
@@ -1121,13 +1133,7 @@ impl Lf2App {
 
         let z_mid = (self.world.bg_zmin + self.world.bg_zmax) / 2;
         let roster = db.roster.as_slice();
-        let std_heroes: Vec<usize> = roster
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, e)| e.id > 0 && e.id < 30)
-            .map(|(i, _)| i)
-            .collect();
+        let std_heroes = standard_heroes(roster);
 
         let mut num_fighters = 0usize;
         for i in 0..8usize {
@@ -1178,6 +1184,15 @@ impl Lf2App {
             } else {
                 FACING_LEFT
             };
+            let (x, z, facing, mp) = match &demo {
+                Some(demo) => (
+                    demo.positions[i].0,
+                    demo.positions[i].1,
+                    FACING_RIGHT,
+                    DEMO_MP,
+                ),
+                None => (x, z, facing, 500),
+            };
 
             let slot = starting_slot(i, ui_slot.is_human);
             let obj = &mut self.world.pool.slots[slot];
@@ -1189,7 +1204,7 @@ impl Lf2App {
             obj.hp = 500;
             obj.dark_hp = 500;
             obj.max_hp = 500;
-            obj.mp = 500;
+            obj.mp = mp;
             obj.blink_time = 75;
             obj.x = x;
             obj.y = 0;
@@ -1272,7 +1287,8 @@ impl Lf2App {
                 self.world.world_events.clear();
             }
         } else {
-            self.audio.bgm.play("bgm/stage1.wma");
+            let track = demo.map_or("bgm/stage1.wma", |demo| bgm_track_filepath(demo.music));
+            self.audio.bgm.play(track);
         }
 
         self.router.scene = SceneId::Battle;
@@ -1288,9 +1304,22 @@ impl Lf2App {
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        // The key that closed the score board must not choose something here as well. The original
+        // forgets all keys at this point (`0x00431c70`).
+        self.router.input.ignore_held_menu_keys();
         self.request_redraw();
         self.audio.bgm.play("bgm/main.wma");
         self.flush_bgm_commands();
+    }
+
+    /// Follows one demo with another, as the original does until a player leaves (`0x00429730`).
+    fn start_next_demo(&mut self) {
+        // The speed that F5 chose stays.
+        let fast_forward = self.world.fast_forward;
+        self.audio.stop_all();
+        self.reset_bg_anim();
+        self.enter_battle_from_loading(false);
+        self.world.fast_forward = fast_forward;
     }
 
     // =========================================================================
@@ -1996,7 +2025,9 @@ impl Lf2App {
         };
         let mut slot_inputs = [None; 8];
         for (p, slot) in slot_inputs.iter_mut().enumerate().take(4) {
-            if self.world.slots[p].joined && self.world.slots[p].is_human {
+            // Nobody plays in a demo, but any of the players can leave it.
+            let demo = self.world.mode == GameMode::Demo;
+            if demo || (self.world.slots[p].joined && self.world.slots[p].is_human) {
                 *slot = Some(self.sample_player_input(p));
             }
         }
@@ -2056,8 +2087,11 @@ impl Lf2App {
         }
 
         let events = std::mem::take(&mut self.world.world_events);
+        let next_demo = events.contains(&WorldEvent::NextDemo);
         if self.apply_world_events(events, suppress_audio) {
             self.return_to_menu();
+        } else if next_demo {
+            self.start_next_demo();
         }
         Some(rec)
     }
@@ -2116,7 +2150,8 @@ impl Lf2App {
                         should_return = true;
                     }
                 }
-                WorldEvent::TournamentMatchFinished { .. } => {}
+                // The caller starts the next demo.
+                WorldEvent::NextDemo | WorldEvent::TournamentMatchFinished { .. } => {}
             }
         }
         if extra_sfx && !suppress_audio {

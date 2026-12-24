@@ -318,6 +318,7 @@ impl Digest for WorldEvent {
                 field(sink, "bg_index", bg_index);
             }
             Self::ReturnToMenu => sink.word(6),
+            Self::NextDemo => sink.word(8),
             Self::TournamentMatchFinished {
                 winner_team,
                 survivor_hps,

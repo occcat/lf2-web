@@ -2,6 +2,7 @@
 
 pub mod battle_setup;
 pub mod char_select;
+pub mod demo;
 pub mod mode_select;
 pub mod net_lobby;
 pub mod options;
@@ -147,6 +148,15 @@ pub enum HostAction {
 #[inline]
 pub const fn is_roster_entry_selectable(char_id: u32, lf2net_unlocked: bool) -> bool {
     char_id == RANDOM_ROSTER_ID || lf2net_unlocked || (char_id >= 1 && char_id <= 29)
+}
+
+/// Roster indices of the heroes that "Random" and demo matches choose from.
+pub fn standard_heroes(roster: &[RosterEntry]) -> Vec<usize> {
+    let heroes = roster.iter().enumerate().skip(1);
+    heroes
+        .filter(|(_, entry)| entry.id > 0 && entry.id < 30)
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 /// Authentic LF2 difficulty display strings (`2=Easy, 1=Normal, 0=Difficult, -1=CRAZY!`).

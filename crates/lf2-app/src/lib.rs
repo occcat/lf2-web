@@ -148,7 +148,7 @@ impl MenuRouter {
                 self.options
                     .handle_key_down(vk, shift_down, caps_lock, &self.control_cfg);
             if consumed {
-                self.apply_internal_actions(&acts, &[], None, None);
+                self.apply_internal_actions(&acts, &[], None);
                 return acts;
             }
         }
@@ -234,7 +234,7 @@ impl MenuRouter {
             SceneId::Loading | SceneId::Battle => Vec::new(),
         };
 
-        self.apply_internal_actions(&actions, roster, Some(prng), vfs);
+        self.apply_internal_actions(&actions, roster, vfs);
         self.input.end_tick();
         actions
     }
@@ -243,7 +243,6 @@ impl MenuRouter {
         &mut self,
         actions: &[HostAction],
         roster: &[RosterEntry],
-        mut prng: Option<&mut Lf2Prng>,
         vfs: Option<&MemoryVfs>,
     ) {
         for act in actions {
@@ -269,9 +268,7 @@ impl MenuRouter {
                     self.input.clear_fkey_latches();
                 }
                 HostAction::StartDemoBattle => {
-                    if let Some(p) = prng.as_deref_mut() {
-                        self.char_select.setup_demo_slots(roster, p);
-                    }
+                    self.char_select.enter_demo();
                     self.change_scene(SceneId::Loading, vfs);
                 }
                 HostAction::SaveControlConfig(cfg) => {

@@ -294,13 +294,13 @@ fn battle_mode() {
 
 #[test]
 fn modes_that_choose_the_fighters_themselves() {
-    // Original: up to eight computers, in teams drawn at random.
+    // Two to eight computers, in teams drawn at random. Alone, a fighter's team is their slot.
     assert_eq!(
         lineup(&mut choose_mode(GameMode::Demo)),
         [
             "slot 10 owner 10 team 1: Com, Com",
-            "slot 11 owner 11 team 2: Com, Com",
-            "slot 12 owner 12 team 1: Com, Com",
+            "slot 11 owner 11 team 1: Com, Com",
+            "slot 12 owner 12 team 2: Com, Com",
             "slot 13 owner 13 team 2: Com, Com",
         ]
     );
@@ -547,4 +547,149 @@ fn scripts_work_around_the_slots_of_the_fighters() {
         .starters()
         .map(|slot| app.world.pool.slots[slot].spark_count);
     assert_eq!(sparks.sum::<usize>(), 1);
+}
+
+/// Leaves only the fighters of one team alive.
+fn decide(app: &mut Lf2App) {
+    let fighters: Vec<usize> = app.world.starters().collect();
+    let pool = &mut app.world.pool;
+    let winner = pool.slots[fighters[0]].team;
+    for slot in fighters {
+        if pool.slots[slot].team != winner {
+            pool.slots[slot].hp = 0;
+        }
+    }
+}
+
+/// Runs until the score board accepts a key.
+fn wait_for_the_score_board(app: &mut Lf2App) {
+    decide(app);
+    for _ in 0..144 {
+        app.step_one_tick();
+    }
+    assert_eq!(app.world.round_counter, 144);
+    assert_eq!(app.router.scene, SceneId::Battle);
+}
+
+/// The main loop (`0x0041bc90`) lets the counter of a demo run on to 350, and the character menu
+/// (`0x00429730`) then draws another one.
+#[test]
+fn demos_follow_each_other() {
+    let mut app = choose_mode(GameMode::Demo);
+    let mut lineups = Vec::new();
+    for _ in 0..12 {
+        let world = &app.world;
+        assert_eq!(app.router.scene, SceneId::Battle);
+        assert_eq!((world.mode, world.tick_count), (GameMode::Demo, 0));
+        let fighters: Vec<usize> = world.starters().collect();
+        assert!((2..=8).contains(&fighters.len()));
+        for &slot in &fighters {
+            let fighter = &world.pool.slots[slot];
+            assert!(slot >= 10, "a computer in the slot of a human");
+            assert_eq!((fighter.hp, fighter.mp, fighter.blink_time), (500, 200, 75));
+        }
+        let start = |slot: usize| {
+            let fighter = &world.pool.slots[slot];
+            (slot, fighter.file_idx, fighter.team, fighter.x, fighter.z)
+        };
+        lineups.push(fighters.into_iter().map(start).collect::<Vec<_>>());
+
+        // Whatever the winners do meanwhile, they do not press the keys of a player.
+        decide(&mut app);
+        for tick in 1..350 {
+            app.step_one_tick();
+            assert_eq!(app.world.round_counter, tick);
+        }
+        app.world.fast_forward = true;
+        app.step_one_tick();
+        assert!(app.world.fast_forward, "F5 applies to all demos");
+    }
+    let count = lineups.len();
+    lineups.sort();
+    lineups.dedup();
+    assert_eq!(lineups.len(), count);
+}
+
+/// The match is over, and the key that ended it does nothing else, however long it is held.
+fn assert_back_at_the_title(app: &mut Lf2App) {
+    assert_eq!(app.router.scene, SceneId::Title);
+    for _ in 0..10 {
+        app.step_one_tick();
+    }
+    assert_eq!(app.router.scene, SceneId::Title);
+}
+
+#[test]
+fn any_player_can_leave_a_demo() {
+    for seat in 0..4 {
+        for action in [CtrlAction::Attack, CtrlAction::Jump] {
+            let mut app = choose_mode(GameMode::Demo);
+            let vk = app.router.control_cfg.players[seat].keys[action as usize] as u8;
+            // As in the original, only F4 works during the fight.
+            press(&mut app, vk);
+            wait_for_the_score_board(&mut app);
+            app.send_vk_down(vk);
+            app.step_one_tick();
+            assert_back_at_the_title(&mut app);
+            // Pressed again, the keys of the first player work as usual.
+            if seat == 0 && action == CtrlAction::Attack {
+                app.send_vk_up(vk);
+                press(&mut app, vk);
+                assert_eq!(app.router.scene, SceneId::ModeSelect);
+            }
+        }
+    }
+    // The other keys do nothing.
+    let mut app = choose_mode(GameMode::Demo);
+    wait_for_the_score_board(&mut app);
+    press_action(&mut app, 0, CtrlAction::Defend);
+    assert_eq!(app.router.scene, SceneId::Battle);
+
+    for (pause, decided) in [(false, false), (true, false), (false, true)] {
+        let mut app = choose_mode(GameMode::Demo);
+        if decided {
+            wait_for_the_score_board(&mut app);
+        }
+        if pause {
+            press(&mut app, VirtualKey::F1.as_u8());
+            for _ in 0..3 {
+                app.step_one_tick();
+            }
+            assert!(app.world.battle_paused);
+        }
+        press(&mut app, VirtualKey::F4.as_u8());
+        app.step_one_tick();
+        assert_back_at_the_title(&mut app);
+    }
+}
+
+/// The original reads the keys of the first eight slots there, and no computer is in one of them.
+#[test]
+fn the_score_board_waits_for_a_player_and_not_for_a_computer() {
+    let mut app = versus(&[0], 1);
+    let [human, computer] = [0, 1].map(|seat| slot_of_seat(&app, seat));
+    app.world.pool.slots[human].hp = 0;
+    for _ in 0..1000 {
+        app.step_one_tick();
+        app.world.pool.slots[computer].click_attack = true;
+    }
+    assert_eq!(app.router.scene, SceneId::Battle);
+    app.send_vk_down(app.router.control_cfg.players[0].keys[CtrlAction::Attack as usize] as u8);
+    app.step_one_tick();
+    app.step_one_tick();
+    assert_back_at_the_title(&mut app);
+
+    // A player whose fighter is gone, for instance in a fusion, can close it too. The keys they held
+    // at that moment do not.
+    let mut app = versus(&[0, 1], 0);
+    let gone = slot_of_seat(&app, 1);
+    app.world.pool.slots[gone].click_attack = true;
+    app.world.pool.exists[gone] = false;
+    for _ in 0..300 {
+        app.step_one_tick();
+    }
+    assert_eq!(app.router.scene, SceneId::Battle);
+    press_action(&mut app, 1, CtrlAction::Jump);
+    app.step_one_tick();
+    assert_eq!(app.router.scene, SceneId::Title);
 }

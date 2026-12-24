@@ -138,6 +138,8 @@ pub enum WorldEvent {
         bg_index: usize,
     },
     ReturnToMenu,
+    /// A demo is over and nobody left it, so another one follows.
+    NextDemo,
     TournamentMatchFinished {
         winner_team: i32,
         survivor_hps: Vec<i32>,
@@ -605,7 +607,10 @@ impl WorldState {
                 self.pause_next = 0;
                 self.battle_paused = false;
                 self.fast_forward = false;
-                if self.mode != GameMode::OneOnOne && self.mode != GameMode::TwoOnTwo {
+                if !matches!(
+                    self.mode,
+                    GameMode::OneOnOne | GameMode::TwoOnTwo | GameMode::Demo
+                ) {
                     self.round_counter = 350;
                 } else {
                     self.round_counter = 0;
@@ -739,6 +744,15 @@ impl WorldState {
         if !input.is_replay_playback {
             for (i, tick_done) in input_tick_done.iter_mut().enumerate().take(8) {
                 if !self.pool.exists[i] {
+                    // As in the original (`0x004198f0`), the keys reach the slot even if no fighter
+                    // is there. The players of a demo and those whose fighter is gone close the
+                    // score board with them.
+                    if clear_mode == 0 {
+                        let keys = input.slot_inputs[i].unwrap_or_default();
+                        let vacant = &mut self.pool.slots[i];
+                        vacant.click_attack = keys.attack;
+                        vacant.click_jump = keys.jump;
+                    }
                     continue;
                 }
                 if self.is_played(i, input) && (input.net_active || self.mode != GameMode::Demo) {
@@ -962,19 +976,23 @@ impl WorldState {
 
         self.step_mode_progression(db);
 
-        if self.round_counter == 145 {
+        // The score board waits for a player, except in a demo, where another one follows.
+        if self.round_counter == 145 && self.mode != GameMode::Demo {
             self.round_counter = 144;
         } else if self.round_counter > 349 {
             self.handle_round_end_reverts(db);
             return local_rec;
         }
 
-        if self.round_counter >= 144 {
-            for i in 0..8usize {
-                if self.pool.slots[i].click_attack || self.pool.slots[i].click_jump {
-                    self.round_counter = 350;
-                    break;
-                }
+        if self.round_counter >= 144
+            && self.pool.slots[..SEATS]
+                .iter()
+                .any(|player| player.click_attack || player.click_jump)
+        {
+            if self.mode == GameMode::Demo {
+                self.world_events.push(WorldEvent::ReturnToMenu);
+            } else {
+                self.round_counter = 350;
             }
         }
 
@@ -1453,7 +1471,11 @@ impl WorldState {
                 return;
             }
         }
-        self.world_events.push(WorldEvent::ReturnToMenu);
+        self.world_events.push(if self.mode == GameMode::Demo {
+            WorldEvent::NextDemo
+        } else {
+            WorldEvent::ReturnToMenu
+        });
     }
 
     fn step_loop_1<O: SimObserver>(

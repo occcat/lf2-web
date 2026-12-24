@@ -10,7 +10,7 @@
 
 ## 简介
 
-LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Emscripten/SDL2 依赖的 WebAssembly（`wasm32-unknown-unknown`）与 64 位原生桌面端（macOS / Windows / Linux）。网页端通过零依赖经典加载器 [web/lf2_loader.js](web/lf2_loader.js) 加载本地资源、传递键盘鼠标输入、驱动 WebGL2/Canvas2D 渲染与低延迟 WebAudio 混音，并把当前角色、地图和招式显示在画布旁边。
+LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Emscripten/SDL2 依赖的 WebAssembly（`wasm32-unknown-unknown`）与 64 位原生桌面端（macOS / Windows / Linux）。网页端通过零依赖经典加载器 [web/lf2_loader.js](web/lf2_loader.js) 加载本地资源、传递键盘鼠标输入、用 WebGL2 或 Canvas2D 呈现画面、在音频线程播放音效，并把当前角色、地图和招式显示在画布旁边。
 
 如果你只想试一局，可以从原版第一关开始。要对照不同版本的出招方式，用左侧菜单切换版本，再在右侧招式表中搜索同一名角色。切换时会回到标题画面，当前对局不会保留。
 
@@ -22,17 +22,18 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 - **100% 纯 Rust 双端同源**。无需 Emscripten、SDL2 或 C/C++ 工具链，标准 `cargo` 即可构建 WebAssembly 与 64 位桌面端。
 - **沙箱化 Lua 5.4 脚本与热重载**。内置纯 Rust `piccolo` Lua 沙箱（只读 `_ENV`、10k fuel / 512 KiB 堆上限、72B `EntityVars` / 64B `StageVars` 回滚安全 POD 黑板），支持零 `.dat` 角色/道具/飞行物/闯关定义、五版本 `stage.dat` 无损转译及帧边界秒级热重载（`mods/**/*.lua`、桌面 `notify`、`Module.evalLuaMod` / `Module.hotReloadVfs`）。
 - **内容寻址流式角色包与四重安全防线**。通过 `tools/build_pack.py` 生成 `pack.json` 与 `blobs/<sha256>`，桌面端支持 `--mount-pack <URL|DIR>`，网页端支持 `Module.mountRemotePack(manifestUrl)` + IndexedDB `lf2-cas-v1`，挂载前强制执行 POSIX 路径净化、解压前 SHA-256 校验、`Read::take` 防压缩炸弹与非信任 Lua 沙箱预检。
-- **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。
+- **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。回滚对战最多 8 人，对方的输入晚到超过 8 帧时停下等待，恢复后接着打。各端必须使用同一版本的引擎。
 - **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
 - **按差异加载与可选无损压缩**。打包时按内容摘要去重，支持可选 `--compress zstd`（Zstd-19 与一阶差分 Delta-PCM）并自动跳过 `Thumbs.db` 等垃圾文件。切换版本时只卸载或挂载增量差异。
 - **随选随查的招式表**。按中文角色名、技能名、英文原名或角色编号搜索。展开角色即可按起手、派生和特定状态查看招式，悬停可核对原始动作名和目标帧。
 - **敌方血量**。对战和闯关时，可见敌人头顶显示剩余 HP 与血条。网页状态栏显示横向最近的对手，闯关右上角保留敌方总血量。
 - **平滑轮廓**。默认柔化角色和特效的斜向边缘。想看原始像素，可在左侧练习工具中关闭。开关不会改写贴图文件。
 - **消除地面色块**。原版地图按 16 位色绘制，换成 24 位显示后，地面贴图会比纯色底暗几级，露出一块块矩形。默认让纯色底改用贴图边缘的颜色。想看原版画面，可在左侧练习工具中关闭，桌面端用 `--no-ground-blend`。
-- **高刷补帧**。游戏逻辑固定每秒 30 帧，默认只在有新画面时重绘。在左侧练习工具中打开后，会按屏幕刷新率补出两个逻辑帧之间的移动，高刷新率屏幕上更流畅，CPU 占用也更高。桌面端用 `--interpolate`。判定和操作不受影响。
+- **按需重绘与高刷补帧**。游戏逻辑固定每秒 30 帧，默认只在有新画面时重绘，屏幕刷新率更高也不会重复绘制同一帧。在左侧练习工具中打开“高刷补帧”后，会按屏幕刷新率补出两个逻辑帧之间的移动，高刷新率屏幕上更流畅，CPU 占用也更高。桌面端用 `--interpolate`。判定和操作不受影响。
 - **GPU 渲染**。默认由显卡绘制并放大画面，全屏和高分屏上像素边缘清晰，画面内容与 CPU 绘制逐像素相同。显卡不可用或出错时自动改用 CPU，对局不中断。可在左侧练习工具中关闭，桌面端用 `--render cpu`。降级规则与排查方法见[渲染路径](docs/rendering.md)。
 - **本地练习与调试**。提供第一关和预设对战入口，可恢复体力与魔力，或打开碰撞框观察攻击范围。
 - **键盘与低延迟音频**。P1 有三套键位预设。音效在 `AudioWorklet` 的音频线程内混音，主线程只发送播放命令，页面卡顿时声音不会中断。浏览器不支持时自动退回主线程混音，再退回 `ScriptProcessorNode`。支持主音量调节、试音与音频输出设备切换。
+- **黄金哈希护栏**。固定的合成对局与画面留有摘要，运行 Rust 测试时逐项比对，用来发现意外的规则或画面变化。手动 CI 还可核对原生与 Wasm 的结果是否一致。用法见[战斗回归](docs/gameplay-tests.md#黄金哈希)。
 
 ## 安装
 
@@ -177,7 +178,7 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 ## 手动检查
 
-在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查忽略规则、Python/Node 脚本、合成资源清单、联机中继、本地 HTTP 服务、Rust 排版与 clippy，并运行包括桌面端在内的全部 Rust 测试。勾选 `build_wasm` 会额外构建纯 Rust 生产/QA Wasm，并核对原生与 Wasm 的模拟和画面是否一致，勾选 `os_matrix` 会在 macOS 和 Windows 上重复快速检查。各输入项的耗时见[手动 CI](docs/testing.md#手动-ci)。推送、PR 和定时任务都不会触发 CI。
+在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查忽略规则、Python/Node 脚本、合成资源清单、联机中继、本地 HTTP 服务、Rust 排版与 clippy，并运行包括桌面端在内的全部 Rust 测试。勾选 `build_wasm` 会额外构建纯 Rust 生产/QA Wasm，并核对原生与 Wasm 的模拟和画面是否一致，勾选 `os_matrix` 会在 macOS 和 Windows 上重复快速检查与桌面端检查。各输入项的耗时见[手动 CI](docs/testing.md#手动-ci)。推送、PR 和定时任务都不会触发 CI。
 
 ```bash
 python -m compileall -q tools tests

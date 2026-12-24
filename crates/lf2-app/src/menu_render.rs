@@ -574,7 +574,8 @@ pub fn render_mode_select(
 
 /// Renders `SceneId::CharSelect` (`app.cpp::render_char_select`, `0x00429730`):
 /// `CHARMENU.bmp` 4×2 grid, fighter `head_f` portraits, player/team/ready/random labels,
-/// `CM5..1.bmp` countdown digits, `CMC.bmp` CPU count modal, and `MATCH_OPTIONS` panel.
+/// `CM5..1.bmp` countdown digits on the empty places, `CMC.bmp` CPU count modal, and the
+/// `MATCH_OPTIONS` panel.
 pub fn render_char_select(
     renderer: &mut Lf2Renderer,
     vfs: &MemoryVfs,
@@ -584,7 +585,7 @@ pub fn render_char_select(
     backgrounds: &[BackgroundDef],
     frame_counter: u32,
 ) {
-    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 16, 255, true);
+    renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
 
     if let Some(charmenu_tex) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
         renderer.draw_sprite(charmenu_tex, None, 40, 33, false, 255);
@@ -597,14 +598,24 @@ pub fn render_char_select(
     };
     let cma_tex = renderer.load_texture(vfs, cma_file, true);
     let rface_tex = renderer.load_texture(vfs, "data/ui/RFACE.bmp", true);
+    // Counts down on the empty places while others can still join (`0x00429730`).
+    let countdown = char_select.seconds_left();
 
     for i in 0..8usize {
         let (card_x, card_y) = CharSelectScene::card_pos(i);
         let slot = &char_select.slots[i];
 
-        if !slot.joined {
-            if let Some(tex) = cma_tex {
-                renderer.draw_sprite(tex, None, card_x, card_y + 27, false, 255);
+        if !slot.joined && char_select.phase != CharSelectPhase::Players {
+            // Nobody can join any more.
+            renderer.draw_text("----", card_x + 44, card_y + 125, 255, 255, 255, 1, true);
+        } else if !slot.joined {
+            if let Some(digit) = countdown {
+                let digit = renderer.load_texture(vfs, &format!("data/ui/CM{digit}.bmp"), true);
+                if let Some(tex) = digit {
+                    renderer.draw_sprite(tex, None, card_x + 34, card_y + 31, false, 255);
+                }
+            } else if let Some(tex) = cma_tex {
+                renderer.draw_sprite(tex, None, card_x, card_y + 26, false, 255);
             }
             renderer.draw_text("Join?", card_x + 35, card_y + 125, 90, 150, 255, 1, true);
         } else {
@@ -616,7 +627,7 @@ pub fn render_char_select(
                 renderer.draw_text("Random", card_x + 28, card_y + 147, 100, 180, 255, 1, true);
             } else if let Some(entry) = roster.get(r_idx) {
                 if !entry.head_f.is_empty() && entry.head_f != "none" {
-                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
+                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, false) {
                         renderer.draw_sprite(head_tex, None, card_x, card_y, false, 255);
                     }
                 }
@@ -658,24 +669,6 @@ pub fn render_char_select(
             if slot.is_ready {
                 // Golden locked-in border
                 renderer.draw_rect(card_x - 1, card_y - 1, 122, 122, 255, 215, 0, 255, false);
-
-                // Countdown digit CM5..CM1.bmp centered over portrait card
-                let cd = slot.countdown.clamp(1, 5);
-                let cm_file = format!("data/ui/CM{cd}.bmp");
-                if let Some(cm_tex) = renderer.load_texture(vfs, &cm_file, true) {
-                    renderer.draw_sprite(cm_tex, None, card_x + 34, card_y + 31, false, 255);
-                } else {
-                    renderer.draw_text(
-                        &cd.to_string(),
-                        card_x + 52,
-                        card_y + 50,
-                        255,
-                        235,
-                        80,
-                        2,
-                        true,
-                    );
-                }
             }
         }
     }
@@ -705,8 +698,12 @@ pub fn render_char_select(
             let num_x = 286 + n * 30;
             let num_y = 286;
             let selected = n == char_select.cpu_count;
-            let c = if selected { 255 } else { 170 };
-            renderer.draw_text(&n.to_string(), num_x, num_y, c, c, 255, 1, true);
+            let (r, g, b) = if n <= char_select.max_cpu_count() {
+                (0xff, 0xff, 0xff)
+            } else {
+                (0x50, 0x68, 0xc0)
+            };
+            renderer.draw_text(&n.to_string(), num_x, num_y, r, g, b, 1, false);
             if selected {
                 renderer.draw_rect(280 + n * 30, 283, 21, 21, 255, 255, 255, 255, false);
             }
@@ -1783,6 +1780,76 @@ mod tests {
             let lines = about_lines(edition).iter().filter(|line| !line.is_empty());
             assert_eq!(texts, lines.count() + 1);
         }
+    }
+
+    /// Everything a page draws, with the pictures all being 200x200 pixels.
+    fn drawn(draw: impl FnOnce(&mut Lf2Renderer, &MemoryVfs)) -> (Lf2Renderer, MemoryVfs) {
+        let mut vfs = MemoryVfs::new();
+        for name in ["CM3", "CMA", "CMA2", "head", "small"] {
+            let path = format!("data/ui/{name}.bmp");
+            vfs.write_file(&path, make_solid_bmp(200, 200, 90, 90, 90));
+        }
+        let mut renderer = Lf2Renderer::new();
+        renderer.begin_frame();
+        draw(&mut renderer, &vfs);
+        (renderer, vfs)
+    }
+
+    /// Where a picture is drawn.
+    fn places((renderer, vfs): &(Lf2Renderer, MemoryVfs), picture: &str) -> Vec<(i32, i32)> {
+        let path = format!("data/ui/{picture}.bmp");
+        let wanted = renderer.get_texture(vfs, &path);
+        let place = |command: &RenderCommand| match *command {
+            RenderCommand::BlitSprite {
+                texture,
+                dst_x,
+                dst_y,
+                ..
+            } if Some(texture) == wanted => Some((dst_x, dst_y)),
+            _ => None,
+        };
+        renderer.commands().iter().filter_map(place).collect()
+    }
+
+    fn roster_with_faces() -> Vec<RosterEntry> {
+        let mut roster = default_fallback_roster();
+        for entry in &mut roster {
+            entry.head_f = "data/ui/head.bmp".into();
+            entry.head_s = "data/ui/small.bmp".into();
+        }
+        roster
+    }
+
+    #[test]
+    fn the_countdown_is_on_the_empty_places_only() {
+        let mut scene = CharSelectScene::new();
+        for slot in &mut scene.slots[..3] {
+            slot.joined = true;
+            slot.is_human = true;
+            slot.is_ready = true;
+            slot.countdown = 3;
+            slot.roster_idx = 1;
+        }
+        let draw = |scene: &CharSelectScene| {
+            let (config, roster) = (ControlConfig::default(), roster_with_faces());
+            drawn(|r, vfs| render_char_select(r, vfs, scene, &config, &roster, &[], 0))
+        };
+        let cards = |slots: std::ops::Range<usize>, dx, dy| {
+            let place = |slot| {
+                let (x, y) = CharSelectScene::card_pos(slot);
+                (x + dx, y + dy)
+            };
+            slots.map(place).collect::<Vec<_>>()
+        };
+        let counting = draw(&scene);
+        assert_eq!(places(&counting, "head"), cards(0..3, 0, 0));
+        assert_eq!(places(&counting, "CM3"), cards(3..8, 34, 31));
+        assert_eq!(places(&counting, "CMA"), []);
+
+        scene.slots[2].is_ready = false;
+        let choosing = draw(&scene);
+        assert_eq!(places(&choosing, "CM3"), []);
+        assert_eq!(places(&choosing, "CMA"), cards(3..8, 0, 26));
     }
 
     #[test]

@@ -10,6 +10,40 @@
 
 桌面端始终用 GPU 放大，只有前两条。没有可用显卡时改用系统的软件实现，由 CPU 绘制。
 
+## 画面异常时怎么办
+
+花屏、缺图、颜色不对、画面发糊或停住时，按下面几步排查。模拟不受渲染方式影响，这些操作都不会中断对局。
+
+1. **看当前走的是哪一级**。把鼠标停在左侧练习工具的“GPU 渲染”上，提示末尾写着当前路径，退回过 CPU 时还会写明原因。
+2. **改用 CPU**。点一下“GPU 渲染”关掉它，立即生效，选择会记住。页面已经看不清时，在地址后面加 `?render=cpu` 重新打开，已有其他参数时加 `&render=cpu`。桌面端用 `--render cpu` 启动。
+3. **对比结果**。改用 CPU 后恢复正常，说明问题出在显卡绘制或放大。仍然异常，说明与显卡无关，多半是资源或游戏逻辑的问题。
+4. **把信息发回来**。先切回出问题的渲染方式，让异常画面留在屏幕上，按 F12 打开控制台（Safari 需先在设置中启用开发者功能），执行下面这行，内容会复制到剪贴板。连同截图、所用版本和当时的招式一起发到[反馈页面](https://github.com/occcat/lf2-web/issues)。
+
+```js
+copy(JSON.stringify(__lf2KateWeb.getRenderDiagnostics(), null, 2))
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `path`、`reason` | 当前路径与降级原因 |
+| `wrongPixels` | GPU 比软件光栅画错了多少像素。0 表示画面内容正确，问题在放大或显示环节。`null` 表示当前画面不是 GPU 画的 |
+| `history` | 打开页面以来最近 20 次切换的时间、路径和原因 |
+| `gpu`、`browser`、`size`、`pixelRatio` | 显卡、浏览器、输出分辨率和系统缩放 |
+| `drawing` | 图集用量，以及最近一帧没有交给 GPU 的原因 |
+
+桌面端请附上终端里以 `[lf2-desktop]` 开头的日志。
+
+常见的降级原因：
+
+| `reason` | 说明 |
+| --- | --- |
+| `chosen by the player` | 开关已关闭，或地址里有 `render` 参数 |
+| `WebGL2 unavailable` | 浏览器没有开启硬件加速，或显卡被浏览器列入黑名单 |
+| `WebGL2 without a graphics card` | 浏览器用 CPU 模拟显卡，常见于虚拟机、远程桌面和缺少显卡驱动的系统。直接用 CPU 绘制更快 |
+| `self-check` 开头 | 显卡画错了测试画面，或浏览器改动了读回的像素 |
+| `GPU context lost` | 显卡驱动重置或系统收回了显存，通常会自动恢复。累计三次后需手动重新打开开关 |
+| `engine and page are different versions` | 页面与引擎不是同一次构建，清除缓存后刷新 |
+
 ## 选择与降级
 
 默认从上往下取第一条能用的路径。GPU 绘制启用前要先画一张测试画面并读回，一个像素都不能错。
@@ -36,7 +70,7 @@
 网页控制台以 `[LF2 render]` 开头的日志记录每次切换。另有：
 
 - `__lf2KateWeb.getState()` 的 `renderPath` 与 `renderReason`。
-- `__lf2KateWeb.getRenderDiagnostics()`，还包括显卡名称、输出分辨率和图集用量。
+- `__lf2KateWeb.getRenderDiagnostics()`，字段见[上文](#画面异常时怎么办)。
 - `Module.countWrongPixels()`，用软件光栅重画当前画面，返回 GPU 画错的像素数，正常为 0。它会等待 GPU，只用于排查。
 
 ## GPU 如何做到逐像素一致

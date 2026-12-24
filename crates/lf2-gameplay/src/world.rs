@@ -10,7 +10,7 @@ use crate::battle::{
     step_battle_mode_spawner_and_hud, BattleHudContext, BattleHudResult, BattleSkirmishRuntime,
 };
 use crate::entity::{
-    compute_opoint_spread_vx, object_frame_advance, object_input_tick_observed,
+    compute_opoint_spread_vx, object_frame_advance, object_input_tick_observed, object_is_stranded,
     object_physics_tick, object_process_hit_fa, slot_unpack_network_inputs,
     world_average_velocities, world_step_collisions,
 };
@@ -2572,6 +2572,10 @@ impl WorldState {
                 }
             }
             self.pool.slots[i].frame_id3 = self.pool.slots[i].frame_id1;
+
+            if object_is_stranded(&self.pool.slots[i], file) {
+                self.pool.exists[i] = false;
+            }
         }
     }
 

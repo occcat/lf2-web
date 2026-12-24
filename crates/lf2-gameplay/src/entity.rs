@@ -1783,6 +1783,37 @@ pub fn object_physics_tick(
     }
 }
 
+/// Whether `obj` sits on an undefined frame that the blank-frame rules can never move it off.
+///
+/// The original keeps such an object for the rest of the match: nothing to draw, hit or pick up,
+/// just its shadow. A blank frame has no `next`, so the only ways back to a defined frame are
+/// landing, the airborne jump to frame 212, and characters reacting to input.
+pub(crate) fn object_is_stranded(obj: &Object, file: &FileDef) -> bool {
+    const REST: f64 = 0.0001;
+
+    let undefined =
+        (obj.frame_id1 as usize) < MAX_FRAMES && !file.frames.is_present(obj.frame_id1 as i32);
+    // A holder sets the frame of its weapon, and a pending hit may still launch the object.
+    if !undefined
+        || file.obj_type == TYPE_CHARACTER
+        || obj.weapon_type < 0
+        || obj.shaking != 0
+        || obj.attacks != 0
+        || (obj.y < 0 && file.frames.is_present(212))
+    {
+        return false;
+    }
+
+    match file.obj_type {
+        TYPE_LIGHT_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK => {
+            obj.y_position >= -REST && obj.y_velocity.abs() <= REST
+        }
+        TYPE_HEAVY_WEAPON => obj.y_position.abs() <= REST && obj.y_velocity.abs() <= REST,
+        // Neither projectiles nor effects land, except shards, which come to rest on frame 101.
+        _ => file.id != BROKEN_WEAPON_DAT || !file.frames.is_present(101),
+    }
+}
+
 fn step_grid_walk_cycle(obj: &mut Object, frame_rate: i32, base_frame: u32, peak_offset: u32) {
     let mc = ((obj.move_counter as i32) + 1) % (frame_rate * 6);
     obj.move_counter = mc as u32;

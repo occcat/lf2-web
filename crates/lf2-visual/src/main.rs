@@ -256,3 +256,33 @@ fn draw_sheets(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use check::Kind;
+    use script::Scene;
+
+    /// Battles among computer fighters, in every edition.
+    #[test]
+    #[ignore = "needs the game data in dist/"]
+    fn battles_are_drawn_by_the_rules_of_the_original() {
+        for edition in Edition::ALL {
+            let vfs = DistDir::locate().load_vfs(edition, EXTENSIONS);
+            let crowd = |seed| Job {
+                scene: Scene::crowd(edition, seed),
+                thorough: false,
+            };
+            let jobs: Vec<Job> = (1..=4).map(crowd).collect();
+            let totals = play(edition, &vfs, &jobs, jobs.len(), &Album::default(), None);
+            assert!(totals.failed.is_empty(), "{:?}", totals.failed);
+            let wrong = totals
+                .findings
+                .iter()
+                .find(|(subject, _)| matches!(subject.kind, Kind::Mismatch | Kind::Gpu));
+            assert!(wrong.is_none(), "{} {wrong:#?}", edition.as_str());
+            assert!(totals.seen.len() > 300, "{}", totals.seen.len());
+            assert!(totals.gpu_pictures > 0);
+        }
+    }
+}

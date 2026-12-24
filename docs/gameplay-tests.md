@@ -55,7 +55,7 @@ python tools/build_engine.py --release --qa
 python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3
 ```
 
-- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。
+- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。资源可以共用，[编译目录不行](testing.md#编译目录不能跨检出共用)。
 - 首次运行时 `rustup` 会自动安装仓库固定的工具链。`wasm-opt` 可以不装，结果相同，只是稍慢。矩阵和普查脚本只用 Python 标准库，Node.js 24 或更新版本均可。
 - 进程数留出一两个线程给系统。机器上同时有人测量流畅度时先错开，满载会让对方的计时失真。
 - 看结果先读 `summary.md`，再用其中的命令在任一台机器上重放单局。逐帧结果与平台无关，不同系统上的同一局应当逐字段一致，可用来核对两边的代码和资源是否相同。

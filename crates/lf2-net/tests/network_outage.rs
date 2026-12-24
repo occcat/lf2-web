@@ -457,6 +457,54 @@ fn a_real_desync_is_still_noticed_after_an_outage() {
     }
 }
 
+/// The version byte is all that differs, as if only the rules of the game had changed.
+#[test]
+fn peers_with_another_version_refuse_each_other() {
+    let old = 0x51;
+    let newer = InputDatagram::MAGIC_VER + 1;
+    for version in [old, newer] {
+        let mut fight = Match::new(TWO);
+        for _ in 0..30 {
+            for p in 0..2 {
+                fight.peers[p].advance_tick(&[(p, 0x10)]);
+                while let Some((PeerId(to), mut bytes)) = fight.peers[p].transport.pop_outgoing() {
+                    bytes[0] = version;
+                    let to = &mut fight.peers[to as usize].transport;
+                    to.push_incoming(PeerId(p as u8), bytes);
+                }
+            }
+        }
+        for (p, session) in fight.peers.iter().enumerate() {
+            assert_eq!(session.confirmed_tick(), 0, "no input may be taken over");
+            assert_eq!(
+                session.last_desync,
+                Some(DesyncReport {
+                    tick: 1,
+                    peer_id: PeerId(1 - p as u8),
+                    cause: DesyncCause::OtherVersion { remote: version },
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn stray_datagrams_do_not_pass_for_another_version() {
+    let mut fight = Match::new(TWO);
+    let stray = |fight: &mut Match, first: u8, len: usize| {
+        let transport = &mut fight.peers[0].transport;
+        transport.push_incoming(PeerId(1), vec![first; len]);
+        fight.peers[0].advance_tick(&[(0, 0)]).desync
+    };
+    // Relay control, the lobby, something else altogether, and one that is cut short.
+    for (first, len) in [(0x52, 48), (0x53, 48), (0x00, 48), (0x51, 47)] {
+        assert_eq!(stray(&mut fight, first, len), None);
+    }
+    // The match is under way, so the peer has our version.
+    fight.run(20, &|_, _, _, _| Some(0));
+    assert_eq!(stray(&mut fight, 0x51, 48), None);
+}
+
 #[test]
 fn a_correction_without_a_snapshot_to_start_from_is_reported() {
     let mut fight = Match::new(TWO);

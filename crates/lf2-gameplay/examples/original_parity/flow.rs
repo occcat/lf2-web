@@ -285,13 +285,13 @@ impl Walk {
 
     /// What happens in the tick `tick` before the stage is directed.
     fn act(&self, world: &mut WorldState, db: &AssetDb, tick: i32, age: &mut [i32; MAX_OBJECTS]) {
-        for slot in 20..MAX_OBJECTS {
+        for (slot, age) in age.iter_mut().enumerate().skip(20) {
             if !is_enemy(world, db, slot) {
-                age[slot] = 0;
+                *age = 0;
                 continue;
             }
-            age[slot] += 1;
-            if age[slot] < LIFE + slot as i32 * 7 % 5 {
+            *age += 1;
+            if *age < LIFE + slot as i32 * 7 % 5 {
                 continue;
             }
             let object = &mut world.pool.slots[slot];

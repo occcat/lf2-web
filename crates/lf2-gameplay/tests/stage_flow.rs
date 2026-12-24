@@ -185,11 +185,11 @@ fn the_arrow_blinks_when_the_bound_moves() {
     let mut game = Match::start(0);
     game.ticks(100);
     let mut lit = [0; 3];
-    for phase in 0..3 {
+    for lit in &mut lit {
         game.win();
         for _ in 0..100 {
             game.tick();
-            lit[phase] += usize::from(game.world.stage_overlay.go);
+            *lit += usize::from(game.world.stage_overlay.go);
         }
     }
     assert_eq!(lit, [0, 30, 50], "0 -> 1 keeps the bound");

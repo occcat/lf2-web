@@ -23,6 +23,8 @@ pub struct OnlineRoomState {
     pub held: u8,
     pub pressed: u8,
     pub inputs: [u8; 4],
+    /// Time since the volume display on this computer last counted down.
+    pub osd_ms: f64,
 
     // Saved local state restored cleanly on `online_end()`
     pub saved_slots: [CharSlotUi; 8],
@@ -47,6 +49,7 @@ impl Default for OnlineRoomState {
             held: 0,
             pressed: 0,
             inputs: [0; 4],
+            osd_ms: 0.0,
             saved_slots: [CharSlotUi::default(); 8],
             saved_mode: GameMode::Vs,
             saved_bg_id: 99,

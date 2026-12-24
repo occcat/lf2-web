@@ -1,10 +1,13 @@
 //! Finds the first difference of each scene and sums up what it does to the fight.
 
-use crate::scene::{Entry, Scene, Tick};
+use crate::{
+    reach::Reach,
+    scene::{Entry, Scene, Tick},
+};
 use lf2_core::Edition;
 use lf2_data::AssetDb;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write,
     fs::{self, File},
     io::{BufRead, BufReader},
@@ -187,6 +190,8 @@ pub struct Row {
     inner: String,
     original: Outcome,
     port: Outcome,
+    /// A character that starts on a frame it does not enter that way in play: which, and why.
+    doubt: Option<(String, &'static str)>,
 }
 
 /// Plays every scene next to the original's recording.
@@ -196,9 +201,16 @@ pub struct Row {
 pub fn compare(dir: &Path, name: &str, edition: Edition, db: &AssetDb) -> Vec<Row> {
     let scenes = fs::read_to_string(dir.join(format!("{name}.scenes"))).unwrap();
     let mut trace = open_trace(dir, name);
+    let mut reaches = BTreeMap::new();
     let rows = Scene::parse_all(&scenes).into_iter().map(|scene| {
         let (mut first, mut inner) = (None, String::new());
         let (mut original, mut port) = (Outcome::default(), Outcome::default());
+        let doubt = scene.starts().find_map(|(id, frame)| {
+            let file = db.file(db.file_idx_by_id(id).unwrap()).unwrap();
+            let reach = reaches.entry(id).or_insert_with(|| Reach::of(db, file));
+            let doubt = reach.doubt(frame).filter(|_| file.obj_type == 0)?;
+            Some((format!("{id}:{frame}"), doubt))
+        });
         let mut tick = 0;
         scene.play(db, edition, |state| {
             tick += 1;
@@ -221,6 +233,7 @@ pub fn compare(dir: &Path, name: &str, edition: Edition, db: &AssetDb) -> Vec<Ro
             inner,
             original,
             port,
+            doubt,
         }
     });
     let rows = rows.collect();
@@ -235,7 +248,7 @@ pub fn compare(dir: &Path, name: &str, edition: Edition, db: &AssetDb) -> Vec<Ro
 /// Writes `<edition>.tsv`, a line per scene, and returns a one-line summary.
 pub fn write(dir: &Path, name: &str, rows: &[Row]) -> String {
     let mut table = String::from(
-        "scene\ttick\tkind\tdetail\tinner\thit_o\thit_p\thp_o\thp_p\tidle_o\tidle_p\tx_o\tx_p\tborn_o\tborn_p\tmost_o\tmost_p\n",
+        "scene\ttick\tkind\tdetail\tinner\thit_o\thit_p\thp_o\thp_p\tidle_o\tidle_p\tx_o\tx_p\tborn_o\tborn_p\tmost_o\tmost_p\tstart\n",
     );
     for Row {
         scene,
@@ -243,6 +256,7 @@ pub fn write(dir: &Path, name: &str, rows: &[Row]) -> String {
         inner,
         original: o,
         port: p,
+        doubt,
     } in rows
     {
         let same = (0, "same", String::new());
@@ -253,11 +267,26 @@ pub fn write(dir: &Path, name: &str, rows: &[Row]) -> String {
         write!(table, "\t{}\t{}", o.idle, p.idle).unwrap();
         write!(table, "\t{}\t{}", o.attacker_x, p.attacker_x).unwrap();
         write!(table, "\t{}\t{}", o.births, p.births).unwrap();
-        writeln!(table, "\t{}\t{}", o.most_objects, p.most_objects).unwrap();
+        write!(table, "\t{}\t{}", o.most_objects, p.most_objects).unwrap();
+        writeln!(table, "\t{}", doubt.as_ref().map_or("", |d| d.1)).unwrap();
     }
     fs::write(dir.join(format!("{name}.tsv")), table).unwrap();
     let same = rows.iter().filter(|row| row.first.is_none()).count();
-    format!("{same} of {} scenes identical", rows.len())
+    let mut summary = format!("{same} of {} scenes identical", rows.len());
+    for why in ["never reached", "only by next"] {
+        let posed = rows.iter().filter_map(|r| r.doubt.as_ref());
+        let posed: Vec<&str> = posed.filter(|d| d.1 == why).map(|d| d.0.as_str()).collect();
+        if !posed.is_empty() {
+            let frames: BTreeSet<&str> = posed.iter().copied().collect();
+            let scenes = posed.len();
+            write!(
+                summary,
+                "\n  {scenes} do not start as in play, {why}: {frames:?}"
+            )
+            .unwrap();
+        }
+    }
+    summary
 }
 
 #[cfg(test)]

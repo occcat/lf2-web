@@ -2,7 +2,7 @@
 
 [分级测试计划](testing.md) · [本地资源](resources.md)
 
-手动 CI 运行合成单元测试、黄金哈希比对与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
+[全量检查](testing.md#全量检查)运行合成单元测试、黄金哈希比对与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
 
 ## 准备
 

@@ -5,6 +5,7 @@
 use crate::input::InputState;
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, MemoryVfs, UiSoundId, VirtualKey};
+use lf2_render::Rect;
 
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
@@ -15,7 +16,8 @@ pub enum OptionsSubstate {
     DisplaySettings = 2,
 }
 
-const ALL_CTRL_ACTIONS: [CtrlAction; 7] = [
+/// The seven rows of a player's column, from top to bottom.
+pub const KEY_ROWS: [CtrlAction; 7] = [
     CtrlAction::Up,
     CtrlAction::Down,
     CtrlAction::Left,
@@ -25,6 +27,31 @@ const ALL_CTRL_ACTIONS: [CtrlAction; 7] = [
     CtrlAction::Defend,
 ];
 
+// The boxes of both screens, used for drawing them and for finding out what was clicked.
+pub const DEFAULTS_BUTTON: Rect = Rect::new(70, 440, 110, 32);
+pub const FULLSCREEN_BUTTON: Rect = Rect::new(200, 440, 160, 32);
+pub const RECORD_BUTTON: Rect = Rect::new(380, 440, 150, 32);
+pub const SAVE_BUTTON: Rect = Rect::new(550, 440, 95, 32);
+pub const CANCEL_BUTTON: Rect = Rect::new(660, 440, 95, 32);
+pub const BACK_BUTTON: Rect = Rect::new(340, 440, 110, 32);
+
+pub const fn player_column(player: usize) -> Rect {
+    Rect::new(70 + player as i32 * 175, 95, 155, 330)
+}
+
+pub const fn name_box(player: usize) -> Rect {
+    Rect::new(player_column(player).x + 5, 105, 145, 28)
+}
+
+pub const fn device_box(player: usize) -> Rect {
+    Rect::new(player_column(player).x + 5, 140, 145, 26)
+}
+
+/// The box with the key of `KEY_ROWS[row]`.
+pub const fn key_box(player: usize, row: usize) -> Rect {
+    Rect::new(player_column(player).x + 65, 180 + row as i32 * 32, 85, 26)
+}
+
 #[derive(Clone, Debug)]
 pub struct OptionsUi {
     pub substate: OptionsSubstate,
@@ -33,9 +60,11 @@ pub struct OptionsUi {
     pub rebind_action: Option<CtrlAction>,
     pub editing_player_name: Option<usize>,
     pub editing_profile_field: usize,
-    pub fullscreen: bool,
     pub cursor_blink_ticks: u32,
     pub cursor_visible: bool,
+    /// The key that ended the last edit, until it is released. While it is held down the system
+    /// keeps repeating it, which must not count as a new key press.
+    held_key: Option<u8>,
 }
 
 impl Default for OptionsUi {
@@ -53,9 +82,9 @@ impl OptionsUi {
             rebind_action: None,
             editing_player_name: None,
             editing_profile_field: 0,
-            fullscreen: false,
             cursor_blink_ticks: 0,
             cursor_visible: true,
+            held_key: None,
         }
     }
 
@@ -81,6 +110,7 @@ impl OptionsUi {
         }
 
         self.substate = OptionsSubstate::ControlSettings;
+        self.held_key = None;
         self.reset_edit_state();
     }
 
@@ -139,8 +169,9 @@ impl OptionsUi {
         self.editing_player_name = None;
     }
 
+    /// Resets what this screen shows. The recording profile has a screen of its own.
     pub fn reset_to_defaults(&mut self) {
-        self.cfg = ControlConfig::authentic_defaults();
+        self.cfg.players = ControlConfig::authentic_defaults().players;
         self.reset_edit_state();
     }
 
@@ -166,11 +197,6 @@ impl OptionsUi {
         false
     }
 
-    pub fn save_to_vfs(&self, vfs: &mut MemoryVfs) {
-        let content = self.cfg.to_control_txt();
-        vfs.write_file("data/control.txt", content.into_bytes());
-    }
-
     /// Handles a raw key-down inside Options (key rebinding, player name editing, Escape cancel).
     /// Returns `(consumed, host_actions)`.
     pub fn handle_key_down(
@@ -181,16 +207,21 @@ impl OptionsUi {
         live_cfg: &ControlConfig,
     ) -> (bool, Vec<HostAction>) {
         let mut actions = Vec::new();
+        if self.held_key == Some(vk) {
+            return (true, actions);
+        }
 
         // 1. Active key rebind mode
         if self.is_rebinding() {
             if vk == VirtualKey::Escape.as_u8() {
                 self.cancel_rebind();
+                self.held_key = Some(vk);
                 actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
                 return (true, actions);
             }
             if vk != 0 {
                 self.apply_rebind(vk as i32);
+                self.held_key = Some(vk);
                 actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 return (true, actions);
             }
@@ -199,8 +230,13 @@ impl OptionsUi {
 
         // 2. Active player name edit mode (max length 10, Backspace, vk_to_ascii)
         if let Some(p) = self.editing_player_name {
+            if vk == VirtualKey::Shift.as_u8() {
+                // `InputState` keeps track of it for the following letters.
+                return (false, actions);
+            }
             if vk == VirtualKey::Return.as_u8() || vk == VirtualKey::Escape.as_u8() {
                 self.finish_editing_name();
+                self.held_key = Some(vk);
                 actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 return (true, actions);
             }
@@ -228,6 +264,12 @@ impl OptionsUi {
         (false, actions)
     }
 
+    pub fn handle_key_up(&mut self, vk: u8) {
+        if self.held_key == Some(vk) {
+            self.held_key = None;
+        }
+    }
+
     /// Handles a gamepad button press during key rebinding (`1000 + button_idx`).
     pub fn handle_gamepad_button(&mut self, button_idx: i32) -> (bool, Vec<HostAction>) {
         if self.is_rebinding() && (0..16).contains(&button_idx) {
@@ -237,100 +279,75 @@ impl OptionsUi {
         (false, Vec::new())
     }
 
-    /// Handles a left mouse click at `(mx, my)` matching `0x004246B0` button hitboxes.
+    /// Handles a left mouse click at `(mx, my)`.
     pub fn handle_mouse_click(
         &mut self,
         mx: i32,
         my: i32,
         live_cfg: &ControlConfig,
-        vfs: Option<&mut MemoryVfs>,
-    ) -> (bool, Vec<HostAction>) {
-        let mut actions = Vec::new();
+    ) -> Vec<HostAction> {
+        let hit = |area: Rect| area.contains(mx, my);
+        let ok = HostAction::PlayUiSound(UiSoundId::Ok);
+        let leave = || {
+            vec![
+                HostAction::PlayUiSound(UiSoundId::Cancel),
+                HostAction::ChangeScene(SceneId::Title),
+            ]
+        };
 
         match self.substate {
             OptionsSubstate::ControlSettings => {
-                for p in 0..4 {
-                    let col_x = 70 + p as i32 * 175;
-                    // Name box (y: 110..=136)
-                    if mx >= col_x && mx <= col_x + 155 && (110..=136).contains(&my) {
+                for p in 0..self.cfg.players.len() {
+                    if hit(name_box(p)) {
                         self.start_editing_name(p);
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                        return (true, actions);
+                        return vec![ok];
                     }
-                    // Device toggle (y: 145..=170)
-                    if mx >= col_x && mx <= col_x + 155 && (145..=170).contains(&my) {
-                        let next_dev = (self.cfg.players[p].device + 1) % 3;
-                        self.cfg.players[p].device = next_dev;
-                        self.cfg.players[p].keys[0] = next_dev;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                        return (true, actions);
+                    if hit(device_box(p)) {
+                        self.cancel_rebind();
+                        let player = &mut self.cfg.players[p];
+                        player.device = (player.device + 1) % 3;
+                        player.keys[0] = player.device;
+                        return vec![ok];
                     }
-                    // Action keys 1..=7 (y: 185 + k * 32, h = 26)
-                    for (k, &action) in ALL_CTRL_ACTIONS.iter().enumerate() {
-                        let ky = 185 + k as i32 * 32;
-                        if mx >= col_x + 65 && mx <= col_x + 155 && my >= ky && my <= ky + 26 {
-                            self.start_rebind(p, action);
-                            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                            return (true, actions);
-                        }
+                    if let Some(row) = (0..KEY_ROWS.len()).find(|&row| hit(key_box(p, row))) {
+                        self.start_rebind(p, KEY_ROWS[row]);
+                        return vec![ok];
                     }
                 }
-
-                // Bottom row buttons (y: 440..=472)
-                if (440..=472).contains(&my) {
-                    if (70..=180).contains(&mx) {
-                        // Defaults
-                        self.reset_to_defaults();
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Join));
-                        return (true, actions);
-                    }
-                    if (200..=360).contains(&mx) {
-                        // Fullscreen toggle
-                        self.fullscreen = !self.fullscreen;
-                        actions.push(HostAction::ToggleFullscreen);
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                        return (true, actions);
-                    }
-                    if (380..=530).contains(&mx) {
-                        // Auto-Record toggle
-                        self.set_auto_record(!self.is_auto_record_enabled());
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                        return (true, actions);
-                    }
-                    if (550..=645).contains(&mx) {
-                        // Save
-                        if let Some(fs) = vfs {
-                            self.save_to_vfs(fs);
-                        }
-                        actions.push(HostAction::SaveControlConfig(Box::new(self.cfg.clone())));
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                        actions.push(HostAction::ChangeScene(SceneId::Title));
-                        return (true, actions);
-                    }
-                    if (660..=755).contains(&mx) {
-                        // Cancel
-                        self.cfg = live_cfg.clone();
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-                        actions.push(HostAction::ChangeScene(SceneId::Title));
-                        return (true, actions);
-                    }
+                if hit(DEFAULTS_BUTTON) {
+                    self.reset_to_defaults();
+                    return vec![HostAction::PlayUiSound(UiSoundId::Join)];
+                }
+                if hit(FULLSCREEN_BUTTON) {
+                    return vec![HostAction::ToggleFullscreen, ok];
+                }
+                if hit(RECORD_BUTTON) {
+                    self.set_auto_record(!self.is_auto_record_enabled());
+                    return vec![ok];
+                }
+                if hit(SAVE_BUTTON) {
+                    return vec![
+                        HostAction::SaveControlConfig(Box::new(self.cfg.clone())),
+                        ok,
+                        HostAction::ChangeScene(SceneId::Title),
+                    ];
+                }
+                if hit(CANCEL_BUTTON) {
+                    self.cfg = live_cfg.clone();
+                    return leave();
                 }
             }
             OptionsSubstate::ProfileSettings => {
-                // Back button: (340..=450, 440..=472)
-                if (340..=450).contains(&mx) && (440..=472).contains(&my) {
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-                    actions.push(HostAction::ChangeScene(SceneId::Title));
-                    return (true, actions);
+                if hit(BACK_BUTTON) {
+                    return leave();
                 }
             }
             OptionsSubstate::DisplaySettings => {}
         }
-
-        (false, actions)
+        Vec::new()
     }
 
-    /// Advances cursor blink and checks virtual Escape / Defend exit (`options_virtual_key_exit_p6`)
+    /// Advances cursor blink, handles a click and checks virtual Escape / Defend exit (`options_virtual_key_exit_p6`)
     /// when neither key-rebinding nor player-name editing is active.
     pub fn update(
         &mut self,
@@ -344,7 +361,12 @@ impl OptionsUi {
         }
 
         let mut actions = Vec::new();
-        if !self.is_rebinding() && !self.is_editing_name() {
+        if input.is_mouse_lbutton_just_pressed() {
+            let (mx, my) = (i32::from(input.mouse_x), i32::from(input.mouse_y));
+            actions = self.handle_mouse_click(mx, my, live_cfg);
+        }
+        let leaving = actions.contains(&HostAction::ChangeScene(SceneId::Title));
+        if !leaving && !self.is_rebinding() && !self.is_editing_name() {
             let trig = input.poll_menu_input_for_slots(live_cfg, slots);
             if trig.defend
                 || input.is_vk_just_pressed(VirtualKey::Escape)
@@ -398,14 +420,13 @@ mod tests {
         assert_eq!(ui.cfg.action_key(1, CtrlAction::Jump), 1003);
         assert_eq!(ag, vec![HostAction::PlayUiSound(UiSoundId::Ok)]);
 
-        // Click Save button -> writes VFS & emits SaveControlConfig + ChangeScene(Title)
-        let (cs, acts_save) = ui.handle_mouse_click(580, 455, &live, Some(&mut vfs));
-        assert!(cs);
+        // Click Save button -> emits SaveControlConfig + ChangeScene(Title)
+        let acts_save = ui.handle_mouse_click(580, 455, &live);
         assert!(acts_save.contains(&HostAction::ChangeScene(SceneId::Title)));
-        let saved_bytes = vfs
-            .read_file("data/control.txt")
-            .expect("saved control.txt");
-        let reparsed = ControlConfig::parse(&String::from_utf8_lossy(saved_bytes)).unwrap();
+        let HostAction::SaveControlConfig(saved) = &acts_save[0] else {
+            panic!("nothing was saved: {acts_save:?}");
+        };
+        let reparsed = ControlConfig::parse(&saved.to_control_txt()).unwrap();
         assert_eq!(reparsed.action_key(0, CtrlAction::Attack), b'U' as i32);
         assert_eq!(reparsed.action_key(1, CtrlAction::Jump), 1003);
     }

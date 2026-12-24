@@ -71,6 +71,8 @@ pub enum DesyncCause {
     /// The peer's input for this tick differs from the prediction, but the state before it is no
     /// longer available to re-simulate from. Cannot happen while only the session steps `sim`.
     RollbackOutOfReach,
+    /// The peer runs a version of the game with another [`InputDatagram::MAGIC_VER`].
+    OtherVersion { remote: u8 },
 }
 
 /// [`GgpoSession::advance_tick`] did not run a tick because a peer's inputs are missing.
@@ -159,6 +161,8 @@ pub struct TickReport {
 
 struct RemotePeerState {
     peer_id: PeerId,
+    /// Whether a datagram of this match has arrived from this peer.
+    heard: bool,
     player_slots: Vec<usize>,
     /// Bit per entry of `player_slots`.
     slot_mask: u8,
@@ -179,6 +183,7 @@ impl RemotePeerState {
         player_slots.retain(|&slot| slot < MAX_PLAYERS);
         Self {
             peer_id: cfg.peer_id,
+            heard: false,
             slot_mask: player_slots.iter().fold(0, |mask, slot| mask | 1 << slot),
             player_slots,
             contiguous_tick: first_tick,
@@ -230,6 +235,15 @@ struct HashCheckpoint {
     tick: u32,
     valid: bool,
     hash32: u32,
+}
+
+/// What arrived since the last call.
+struct Received {
+    /// Datagrams of our own version.
+    packets: usize,
+    /// Earliest tick that already ran with a wrong prediction, and the peer whose input it was.
+    earliest_mispredict: Option<(u32, PeerId)>,
+    other_version: Option<DesyncReport>,
 }
 
 /// What arrived since the last call and what it changed about ticks that already ran.
@@ -324,15 +338,27 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             .unwrap_or_else(|| self.sim.tick())
     }
 
-    /// Takes in everything that has arrived. Returns the earliest tick that already ran with a
-    /// wrong prediction, together with the peer whose input it was.
-    fn poll_network(&mut self) -> (usize, Option<(u32, PeerId)>) {
+    /// Takes in everything that has arrived.
+    fn poll_network(&mut self) -> Received {
         let mut packets_received = 0usize;
         let mut earliest_mispredict: Option<(u32, PeerId)> = None;
+        let mut other_version = None;
         let current_tick = self.sim.tick();
 
         while let Some((from_peer, len)) = self.transport.recv_datagram(&mut self.rx_buf) {
-            let Some(pkt) = InputDatagram::decode(&self.rx_buf[..len]) else {
+            let data = &self.rx_buf[..len];
+            let Some(pkt) = InputDatagram::decode(data) else {
+                // Once the match is under way this can only be a stray.
+                let silent = |peer: &&RemotePeerState| peer.peer_id == from_peer && !peer.heard;
+                if let (Some(remote), Some(peer)) =
+                    (InputDatagram::version(data), self.peers.iter().find(silent))
+                {
+                    other_version = Some(DesyncReport {
+                        tick: peer.contiguous_tick + 1,
+                        peer_id: from_peer,
+                        cause: DesyncCause::OtherVersion { remote },
+                    });
+                }
                 continue;
             };
             packets_received += 1;
@@ -350,6 +376,7 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             {
                 continue;
             }
+            peer.heard = true;
             peer.latest_remote_tick = peer.latest_remote_tick.max(pkt.current_tick);
             peer.remote_ack_of_us = peer.remote_ack_of_us.max(pkt.ack_tick);
 
@@ -394,7 +421,11 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             }
         }
 
-        (packets_received, earliest_mispredict)
+        Received {
+            packets: packets_received,
+            earliest_mispredict,
+            other_version,
+        }
     }
 
     /// Compares the hashes the peers sent for ticks that are confirmed by now.
@@ -424,13 +455,13 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
     /// Takes in everything that has arrived and re-simulates the ticks that ran with a wrong
     /// prediction, up to the tick the simulation was at.
     fn reconcile(&mut self) -> Reconciled {
-        let (packets_received, earliest_mispredict) = self.poll_network();
+        let received = self.poll_network();
         let mut out_of_reach = None;
         let mut rollback_depth = 0u32;
         let mut audio_cancellations = Vec::new();
         let live_tick = self.sim.tick();
 
-        if let Some((mis_tick, peer_id)) = earliest_mispredict {
+        if let Some((mis_tick, peer_id)) = received.earliest_mispredict {
             let base_tick = mis_tick - 1;
             if self.snapshots.restore(base_tick, &mut self.sim) {
                 rollback_depth = live_tick - base_tick;
@@ -454,13 +485,15 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             }
         }
         self.update_confirmed_and_spectator(live_tick);
-        let desync = out_of_reach.or(self.check_remote_hashes());
+        let desync = out_of_reach
+            .or(self.check_remote_hashes())
+            .or(received.other_version);
         if desync.is_some() {
             self.last_desync = desync;
         }
 
         Reconciled {
-            packets_received,
+            packets_received: received.packets,
             rollback_depth,
             audio_cancellations,
             desync,

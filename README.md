@@ -132,6 +132,8 @@ npm start --prefix relay
 
 F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或点击面板外可取消。局中暂停时，回血、空投和清除操作要等到单步推进或继续游戏才生效。
 
+联机时只有 F10、F11 和 F12 可用。它们只改变自己这一端的画面和音量，不影响队友和战局。
+
 更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
 
 ### 直接进入某个版本

@@ -321,6 +321,38 @@ fn an_outage_pauses_the_match_and_keeps_taps_for_when_it_goes_on() {
 }
 
 #[test]
+fn volume_keys_change_this_computer_only() {
+    let mut duel = Duel::new();
+    duel.rounds(30);
+    let cheat = duel.apps[0].world.cheat_lf2net;
+    let keys = [VirtualKey::F11, VirtualKey::F11, VirtualKey::F12].map(VirtualKey::as_u8);
+    let forbidden = VirtualKey::F1.as_u8()..=VirtualKey::F9.as_u8();
+    let typed = [
+        b'L',
+        b'F',
+        b'2',
+        VirtualKey::OemPeriod.as_u8(),
+        b'N',
+        b'E',
+        b'T',
+    ];
+    for key in keys.into_iter().chain(forbidden).chain(typed) {
+        duel.apps[0].send_vk_down(key);
+        duel.round();
+        duel.apps[0].send_vk_up(key);
+    }
+    assert_eq!(duel.apps[0].master_volume_pct(), 95);
+    assert_eq!(duel.apps[0].audio.bgm.volume(), 95);
+    assert_eq!(duel.apps[1].master_volume_pct(), 100);
+    assert!(duel.apps[0].router.input.volume_display_timer > 0);
+    assert!(!duel.apps[0].world.battle_paused);
+    assert_eq!(duel.apps[0].world.cheat_lf2net, cheat);
+    duel.rounds(100);
+    assert_eq!(duel.apps[0].router.input.volume_display_timer, 0);
+    duel.assert_same_fight();
+}
+
+#[test]
 fn a_desync_is_shown_and_stays_on_screen() {
     let mut duel = Duel::new();
     duel.rounds(10);
@@ -339,6 +371,20 @@ fn a_desync_is_shown_and_stays_on_screen() {
     app.rollback.as_mut().unwrap().session.last_desync = None;
     app.render();
     assert_ne!(app.sw.as_rgba_bytes(), with_notice);
+}
+
+#[test]
+fn a_peer_with_another_version_is_named() {
+    let mut duel = Duel::new();
+    let mut datagram = [0; 48];
+    datagram[..2].copy_from_slice(&[0x51, 1]);
+    let session = duel.apps[0].rollback.as_mut().unwrap();
+    assert!(session.push_datagram(&datagram));
+    duel.connected = false;
+    duel.rounds(1);
+    let (text, _) = duel.session(0).notice().unwrap();
+    assert_eq!(text, "Player 2 runs another version of the game!");
+    assert_eq!(duel.stats(0)["desync"], true);
 }
 
 /// Changes both simulations alike.

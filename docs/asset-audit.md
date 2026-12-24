@@ -24,7 +24,7 @@ cargo run --release -p lf2-render --example asset_audit -- <目录>
 | `issue` | 问题类别，中文说明见 [report.rs](../crates/lf2-render/examples/asset_audit/report.rs) 的 `ISSUES` |
 | `cause` | `port`：移植版与原版读到或画出的不同。`data`：数据就是这样，原版也一样。`unsure`：数据和代码都不足以判断 |
 | `severity` | `high`：少了东西或明显画错。`medium`：值得看一眼画面。`low`：到不了的帧、几乎看不出，或多半是有意为之 |
-| `known` | 已经报告或决定过的，写着出处 |
+| `known` | 已经报告或决定过的，写着出处。其中 `docs/original-parity.md` 指[有意保留的例外](original-parity.md#有意保留的例外) |
 | `detail` | 位置与判断依据。`route` 是到达这一帧的一条路径，每一步写成「物件编号:帧 触发它的字段」，省略中间顺着 `next` 走的帧 |
 
 `route` 为空有两种情况：引擎自己会选中这一帧，或者没有找到任何路径。后者的严重程度一定是 `low`。
@@ -48,6 +48,8 @@ cargo run --release -p lf2-render --example asset_audit -- <目录>
 cargo test -p lf2-render --release --locked --example asset_audit -- --ignored
 ```
 
-归因为移植版的高、中档问题，以及任何缺失的文件，数量超过 [tests.rs](../crates/lf2-render/examples/asset_audit/tests.rs) 的 `KNOWN` 时失败。修好其中一部分后把那里的数字调低。有意与原版不同的改动会让数字变大，在表里调高并说明原因。
+归因为移植版的高、中档问题，以及任何缺失的文件，数量超过 [tests.rs](../crates/lf2-render/examples/asset_audit/tests.rs) 的 `KNOWN` 时失败。修好其中一部分后把那里的数字调低。
+
+有意与原版不同的地方不计入这些数字，逐处登记在 [kept.rs](../crates/lf2-render/examples/asset_audit/kept.rs) 与[有意保留的例外](original-parity.md#有意保留的例外)，两边一起改。登记过的地方如果不再有差别，用例也会失败，提醒删掉过时的条目。
 
 新增一类检查时，在 `ISSUES` 里写上说明，并补一个会触发它的合成用例。

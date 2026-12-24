@@ -7,7 +7,8 @@ use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
 use lf2_net::{
-    GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport, WasmDatagramQueue,
+    DesyncCause, GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport,
+    WasmDatagramQueue,
 };
 
 use crate::scenes::CharSlotUi;
@@ -309,14 +310,37 @@ impl RollbackMatchSession {
         *waited > CLOSING_TICKS || self.session.acknowledged_tick() >= self.last_report.tick
     }
 
+    /// Whether Escape leaves the match: if it does not go on, and no page outside the game is in
+    /// charge of the connection.
+    pub(crate) fn can_leave(&self) -> bool {
+        match self.session.transport {
+            RollbackTransport::Wasm(_) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            RollbackTransport::Udp(_) => self.connection_notice().is_some(),
+        }
+    }
+
     /// What the player has to be told about the connection, with its text color (red, green, blue).
     pub fn notice(&self) -> Option<(String, [u8; 3])> {
+        let (mut text, color) = self.connection_notice()?;
+        if self.can_leave() {
+            text.push_str(" (Esc: leave)");
+        }
+        Some((text, color))
+    }
+
+    fn connection_notice(&self) -> Option<(String, [u8; 3])> {
         if let Some(desync) = self.session.last_desync {
             let player = desync.peer_id.0 + 1;
-            return Some((
-                format!("Out of sync with player {player}! Please start a new match."),
-                [255, 80, 80],
-            ));
+            let text = match desync.cause {
+                DesyncCause::OtherVersion { .. } => {
+                    format!("Player {player} runs another version of the game!")
+                }
+                DesyncCause::StateHash { .. } | DesyncCause::RollbackOutOfReach => {
+                    format!("Out of sync with player {player}! Please start a new match.")
+                }
+            };
+            return Some((text, [255, 80, 80]));
         }
         let stall = self.last_report.stall?;
         (stall.waited_ticks >= STALL_NOTICE_TICKS).then(|| {

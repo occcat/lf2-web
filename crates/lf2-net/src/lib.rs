@@ -7,6 +7,8 @@
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod audio;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lobby;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay;
@@ -15,6 +17,8 @@ pub mod sim;
 pub mod transport;
 
 pub use audio::{AudioAction, AudioCancelEvent, AudioRollbackTracker, AUDIO_CANCEL_FADE_MS};
+#[cfg(not(target_arch = "wasm32"))]
+pub use lobby::{local_ip, LobbyFailure, LobbyState, MatchLobby, MatchStart, JOIN_TIMEOUT_MS};
 pub use protocol::{
     pack_4p_inputs, unpack_player_input, InputDatagram, DATAGRAM_BYTES, FLAG_BANK_HI,
     FLAG_HAS_CHECKSUM, FLAG_PING,
@@ -484,6 +488,16 @@ mod tests {
         assert_eq!(from, PeerId(0));
         assert_eq!(InputDatagram::decode(&recv_buf[..len]), Some(pkt));
         assert_eq!(relay.packets_forwarded, 1);
+
+        // One from another version gets through too, for peer B to notice
+        pkt.magic_ver = 0x51;
+        peer_a.send_datagram(PeerId(1), &pkt.to_bytes()).unwrap();
+        let (_, len) = poll_until("the relay to forward another version", || {
+            relay.poll_once();
+            peer_b.recv_datagram(&mut recv_buf)
+        });
+        assert_eq!(recv_buf[..len], pkt.to_bytes());
+        assert_eq!(InputDatagram::decode(&recv_buf[..len]), None);
     }
 
     #[test]

@@ -100,7 +100,6 @@ impl Finding {
         })
     }
 
-    #[cfg(test)]
     pub fn number(&self, key: &str) -> Option<i64> {
         self.detail.get(key)?.as_i64()
     }

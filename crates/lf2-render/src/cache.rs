@@ -36,6 +36,7 @@ pub struct TextureCache {
     sprites: HashMap<String, Vec<SpriteVariant>>,
     path_cache: HashMap<String, String>,
     sprite_smoothing: bool,
+    ordinary_revision: u64,
 }
 
 impl Default for TextureCache {
@@ -52,6 +53,7 @@ impl TextureCache {
             sprites: HashMap::new(),
             path_cache: HashMap::new(),
             sprite_smoothing: true,
+            ordinary_revision: 0,
         }
     }
 
@@ -80,8 +82,16 @@ impl TextureCache {
         self.sprite_smoothing
     }
 
+    /// Changes whenever an ordinary (UI/BG) texture is added, replaced, or released, so values
+    /// derived from their pixels know when to be recomputed.
+    #[inline]
+    pub fn ordinary_revision(&self) -> u64 {
+        self.ordinary_revision
+    }
+
     /// Clears all cached ordinary textures, sprite variants, and path aliases.
     pub fn clear_textures(&mut self) {
+        self.ordinary_revision += 1;
         self.entries.clear();
         self.ordinary.clear();
         self.sprites.clear();
@@ -164,6 +174,7 @@ impl TextureCache {
         }
         let entry = self.create_entry(vfs, &norm, color_key, 0, 0)?;
         let id = self.alloc_entry(entry);
+        self.ordinary_revision += 1;
         self.ordinary.insert(norm.clone(), id);
         self.path_cache.insert(path.to_string(), norm);
         Some(id)
@@ -220,6 +231,7 @@ impl TextureCache {
             row_span,
         };
         let id = self.alloc_entry(entry);
+        self.ordinary_revision += 1;
         self.ordinary.insert(norm.clone(), id);
         self.path_cache.insert(path.to_string(), norm);
         id
@@ -247,6 +259,7 @@ impl TextureCache {
         let norm = self.resolve_path(vfs, path);
         let mut released = false;
         if let Some(id) = self.ordinary.remove(&norm) {
+            self.ordinary_revision += 1;
             if let Some(slot) = self.entries.get_mut(id.0 as usize) {
                 *slot = None;
             }

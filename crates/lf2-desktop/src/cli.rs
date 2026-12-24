@@ -20,6 +20,8 @@ pub struct CliConfig {
     pub scale: u32,
     /// Use linear filtering instead of crisp pixel-art nearest sampling.
     pub linear_filter: bool,
+    /// Keep the original 16-bit ground fill colour instead of matching it to the ground tiles.
+    pub no_ground_blend: bool,
     /// Start in borderless fullscreen mode.
     pub fullscreen: bool,
     /// Disable OS audio stream initialization (force silent mixer).
@@ -53,6 +55,7 @@ impl Default for CliConfig {
             edition: Edition::Kate1,
             scale: 1,
             linear_filter: false,
+            no_ground_blend: false,
             fullscreen: false,
             no_audio: false,
             mount_packs: Vec::new(),
@@ -118,6 +121,7 @@ impl CliConfig {
                     cfg.scale = parsed.clamp(1, 4);
                 }
                 "--linear" => cfg.linear_filter = true,
+                "--no-ground-blend" => cfg.no_ground_blend = true,
                 "--fullscreen" => cfg.fullscreen = true,
                 "--no-audio" => cfg.no_audio = true,
                 "--mount-pack" => {
@@ -181,6 +185,7 @@ impl CliConfig {
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
            --scale <1..4>         Initial window integer scale (default: 1)\n\
            --linear               Enable linear filtering on framebuffer upscaling\n\
+           --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\
            --fullscreen           Start in borderless fullscreen\n\
            --no-audio             Disable OS audio device output\n\
            --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack\n\
@@ -220,6 +225,13 @@ mod tests {
         let legacy = CliConfig::parse_args(["--test"]).expect("legacy --test");
         assert!(legacy.headless && legacy.test_mode);
         assert_eq!(legacy.max_frames, Some(30));
+    }
+
+    #[test]
+    fn ground_blend_is_on_unless_disabled() {
+        let parse = |args: &[&str]| CliConfig::parse_args(args.iter().copied()).expect("valid cli");
+        assert!(!parse(&[]).no_ground_blend);
+        assert!(parse(&["--no-ground-blend"]).no_ground_blend);
     }
 
     #[test]

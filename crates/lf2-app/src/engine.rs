@@ -640,7 +640,7 @@ impl Lf2App {
     }
 
     // =========================================================================
-    // Input & Web Control Bridge (24 lf2_web_* methods)
+    // Input & Web Control Bridge (25 lf2_web_* methods)
     // =========================================================================
 
     pub fn set_edition_index(&mut self, idx: i32) {
@@ -672,6 +672,11 @@ impl Lf2App {
 
     pub fn set_sprite_smoothing(&mut self, enabled: bool) {
         self.renderer.set_sprite_smoothing(enabled);
+    }
+
+    /// Toggles matching the 16-bit ground fill to the tiles over it (render only).
+    pub fn set_ground_blend(&mut self, enabled: bool) {
+        self.renderer.set_ground_blend(enabled);
     }
 
     pub fn set_clean_bgm(&mut self, enabled: bool) {
@@ -2255,6 +2260,7 @@ impl Lf2App {
         ];
         snap.hitbox_debug = self.router.input.frame_debugger_active;
         snap.sprite_smoothing = self.renderer.is_sprite_smoothing_enabled();
+        snap.ground_blend = self.renderer.is_ground_blend_enabled();
         snap.lf2net = self.world.cheat_lf2net;
 
         snap.stage_id = self.world.stage_runtime.current_stage_id;
@@ -2365,5 +2371,18 @@ impl Lf2App {
         }
 
         serialize_state_json(&snap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ground_blend_defaults_on_and_is_reported_in_state_json() {
+        let mut app = Lf2App::new(Edition::Vanilla, true);
+        assert!(app.build_state_json().contains("\"groundBlend\":true"));
+        app.set_ground_blend(false);
+        assert!(app.build_state_json().contains("\"groundBlend\":false"));
     }
 }

@@ -59,6 +59,7 @@ fn main() -> std::process::ExitCode {
 
     match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition) {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
+            host.app_mut().set_ground_blend(!cfg.no_ground_blend);
             for pack_src in &cfg.mount_packs {
                 host.mount_pack_async(pack_src);
             }

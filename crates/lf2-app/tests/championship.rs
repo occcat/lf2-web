@@ -323,6 +323,24 @@ fn a_partner_who_fell_goes_on_with_half_of_their_health() {
     assert_eq!((hp(0), hp(partner)), (260, 60));
 }
 
+#[test]
+fn a_human_goes_on_after_another_has_lost() {
+    for draw in 1..=6 {
+        let mut app = championship(GameMode::OneOnOne, &[0, 3], draw);
+        let (mut lost, mut won) = (0, 0);
+        while next_match(&mut app) {
+            let playing = teams(&app).concat();
+            lost += i32::from(playing.contains(&0));
+            won += i32::from(playing.contains(&3));
+            check_keys(&mut app, &[0, 3], |human| usize::from(human == 3));
+            let wins = |c| c == 3 || c != 0 && !playing.contains(&3);
+            finish(&mut app, |c| if wins(c) { (300, 300) } else { (0, 0) });
+        }
+        assert_eq!((lost, won), (1, 3));
+        assert_eq!(leave_the_champions(&mut app), [3]);
+    }
+}
+
 /// Original: `0x0044d0a0`.
 #[test]
 fn whoever_can_turn_into_somebody_still_can_in_the_next_match() {

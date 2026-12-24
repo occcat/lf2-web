@@ -258,7 +258,6 @@ impl Default for BattleTeamSetup {
 #[derive(Clone, Debug)]
 pub struct BattleSetupScene {
     pub teams: [BattleTeamSetup; 2],
-    pub initialized: bool,
     /// Row cursor `0..=5`: Team, Formation, Ratio, Defense, Arena, Fight!
     pub cursor: i32,
     /// Currently edited team (`0` or `1`).
@@ -280,7 +279,6 @@ impl BattleSetupScene {
     pub fn new() -> Self {
         Self {
             teams: [BattleTeamSetup::default(), BattleTeamSetup::default()],
-            initialized: false,
             cursor: 0,
             editing_team: 0,
             unit_cursor: 0,
@@ -293,12 +291,15 @@ impl BattleSetupScene {
         *self = Self::new();
     }
 
-    /// Gives both teams the original's first choice, Balanced (S) without extra defense, unless
-    /// they have an army already.
+    /// Fills the chosen formations with the units of `edition`. The original's first choice is
+    /// Balanced (S) without extra defense. A custom army stays as it is.
     pub fn prepare(&mut self, edition: Edition) {
-        if !self.initialized {
-            self.apply_preset(0, 1, 0, 100, edition);
-            self.apply_preset(1, 1, 0, 100, edition);
+        for team in 0..2 {
+            let chosen = &self.teams[team];
+            let (formation, ratio, defense) = (chosen.formation, chosen.ratio_mode, chosen.defense);
+            if formation >= 0 {
+                self.apply_preset(team, formation, ratio, defense, edition);
+            }
         }
     }
 
@@ -326,7 +327,6 @@ impl BattleSetupScene {
         let d = defense.clamp(BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_MAX);
         let scale = r + 1;
 
-        self.initialized = true;
         let team = &mut self.teams[t];
         team.formation = f;
         team.ratio_mode = r;
@@ -370,10 +370,6 @@ impl BattleSetupScene {
         }
         if edition.is_ntsd() && is_ntsd_forbidden_unit_id(BATTLE_UNIT_IDS[unit_slot]) {
             return;
-        }
-        if !self.initialized {
-            self.apply_preset(0, 0, 0, 100, edition);
-            self.apply_preset(1, 0, 0, 100, edition);
         }
         let team = &mut self.teams[team_idx];
         let slot = &mut team.units[unit_slot];
@@ -760,6 +756,13 @@ mod tests {
                 assert_eq!(ntsd.total(), expected, "{formation}: {}", ntsd.unit_id);
             }
         }
+
+        // They do not come along from another edition.
+        let army = bs.teams[1].clone();
+        bs.apply_preset(1, 6, 2, 150, Edition::Vanilla);
+        assert_ne!(bs.teams[1], army);
+        bs.enter(Edition::Ntsd);
+        assert_eq!(bs.teams[1], army);
 
         // Nor can they be added one by one.
         for unit in [2, 4, 9, 10] {

@@ -1,10 +1,11 @@
 //! Runs every synthetic suite and compares it with `golden/<suite>.txt`.
 //!
-//! `LF2_BLESS=1` rewrites the files instead.
+//! `LF2_BLESS=1` rewrites the files instead. `LF2_GOLDEN_DUMP=<dir>` additionally saves the frames
+//! of the rendering scenes as bitmaps, for looking at what changed.
 
 mod common;
 
-use lf2_golden::run_suite;
+use lf2_golden::{frames, run_suite};
 
 fn check(suite: &str) {
     let actual = run_suite(suite).expect("known suite");
@@ -34,4 +35,18 @@ fn ver3_matches_golden() {
 #[test]
 fn ntsd_matches_golden() {
     check("ntsd");
+}
+
+#[test]
+fn frames_match_golden() {
+    if let Some(dir) = std::env::var_os("LF2_GOLDEN_DUMP") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create the dump directory");
+        frames::render_all(|scene, frame, framebuffer| {
+            let bmp = framebuffer.encode_bmp_24bpp().expect("encode the frame");
+            let path = dir.join(format!("{}-{frame}.bmp", scene.name));
+            std::fs::write(path, bmp).expect("write the frame");
+        });
+    }
+    check("frames");
 }

@@ -6,9 +6,10 @@ use crate::bgm::BgmController;
 use crate::rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES,
 };
+use crate::stream::{AudioCommand, StreamRecorder, VoiceStart};
 use crate::wav::{decode_and_resample_44k, ResampledStereo, WavError, TARGET_SAMPLE_RATE};
 use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub const MAX_CHANNELS: usize = 64;
 pub const MAX_ITEM_SOUNDS: usize = 512;
@@ -118,18 +119,18 @@ pub fn get_ui_sound_path(id: UiSoundId) -> &'static str {
 }
 
 #[derive(Copy, Clone, Debug, Default)]
-struct ActiveChannel {
-    sound_id: u32,
-    frame_cursor: usize,
-    active: bool,
-    looping: bool,
-    volume: i32,
-    left_gain: i32,
-    right_gain: i32,
-    voice_id: u32,
+pub(crate) struct ActiveChannel {
+    pub(crate) sound_id: u32,
+    pub(crate) frame_cursor: usize,
+    pub(crate) active: bool,
+    pub(crate) looping: bool,
+    pub(crate) volume: i32,
+    pub(crate) left_gain: i32,
+    pub(crate) right_gain: i32,
+    pub(crate) voice_id: u32,
     /// When `fade_total > 0`, channel is executing an 8ms cosine micro-fade cancellation.
-    fade_step: usize,
-    fade_total: usize,
+    pub(crate) fade_step: usize,
+    pub(crate) fade_total: usize,
 }
 
 /// Pure-Rust 64-channel spatial audio mixer, Kate WAV-as-BGM controller, BGM state machine,
@@ -138,17 +139,21 @@ pub struct AudioMixer {
     pub bgm: BgmController,
     pub rollback: AudioRollbackTracker,
 
-    muted: bool,
+    pub(crate) muted: bool,
     clean_kate_bgm: bool,
-    kate_bgm_paused: bool,
-    master_volume: i32,
+    pub(crate) kate_bgm_paused: bool,
+    pub(crate) master_volume: i32,
     camera_x: i32,
 
     /// Loaded `44,100 Hz` stereo samples keyed by sound ID (`0..512` items, `600..617` fixed, `700..704` UI).
-    samples: HashMap<u32, ResampledStereo>,
+    pub(crate) samples: HashMap<u32, ResampledStereo>,
     /// Sound path lookup table for item sounds (`0..512`), typically populated from `AssetDb::sound_paths`.
     sound_paths: Vec<String>,
-    channels: [ActiveChannel; MAX_CHANNELS],
+    /// Item sound IDs whose path is a Kate WAV-as-BGM track, so the audio thread never compares paths.
+    pub(crate) kate_tracks: BTreeSet<u32>,
+    pub(crate) channels: [ActiveChannel; MAX_CHANNELS],
+    /// Present while a [`crate::stream::RealtimeMixer`] on the audio thread produces the output.
+    pub(crate) stream: Option<Box<StreamRecorder>>,
 
     // Per-tick deduplication queues (0x00457588 / 0x00453E10)
     item_queued: [bool; MAX_ITEM_SOUNDS],
@@ -184,7 +189,9 @@ impl AudioMixer {
             camera_x: 0,
             samples: HashMap::new(),
             sound_paths: Vec::new(),
+            kate_tracks: BTreeSet::new(),
             channels: [ActiveChannel::default(); MAX_CHANNELS],
+            stream: None,
             item_queued: [false; MAX_ITEM_SOUNDS],
             item_left: [0; MAX_ITEM_SOUNDS],
             item_right: [0; MAX_ITEM_SOUNDS],
@@ -206,6 +213,12 @@ impl AudioMixer {
 
     pub fn set_sound_paths(&mut self, paths: Vec<String>) {
         self.sound_paths = paths.into_iter().map(|p| to_lower_posix_path(&p)).collect();
+        let kate: BTreeSet<u32> = (0..FIXED_SOUND_BASE)
+            .filter(|&id| self.sound_path(id).is_some_and(is_kate_music_track_path))
+            .collect();
+        for &id in self.kate_tracks.clone().symmetric_difference(&kate) {
+            self.set_kate_track(id, kate.contains(&id));
+        }
     }
 
     pub fn register_sound_path(&mut self, sound_id: u32, path: &str) {
@@ -217,6 +230,10 @@ impl AudioMixer {
             self.sound_paths.resize(idx + 1, String::new());
         }
         self.sound_paths[idx] = to_lower_posix_path(path);
+        let kate = is_kate_music_track_path(&self.sound_paths[idx]);
+        if kate != self.kate_tracks.contains(&sound_id) {
+            self.set_kate_track(sound_id, kate);
+        }
     }
 
     pub fn sound_path(&self, sound_id: u32) -> Option<&str> {
@@ -227,11 +244,7 @@ impl AudioMixer {
     }
 
     pub fn is_kate_music_track_id(&self, sound_id: u32) -> bool {
-        if sound_id >= FIXED_SOUND_BASE {
-            return false;
-        }
-        self.sound_path(sound_id)
-            .is_some_and(is_kate_music_track_path)
+        self.kate_tracks.contains(&sound_id)
     }
 
     pub fn set_clean_kate_bgm_mode(&mut self, enabled: bool) {
@@ -243,6 +256,9 @@ impl AudioMixer {
     }
 
     pub fn set_kate_bgm_paused(&mut self, paused: bool) {
+        if self.kate_bgm_paused != paused {
+            self.record(AudioCommand::KateBgmPaused(paused));
+        }
         self.kate_bgm_paused = paused;
     }
 
@@ -260,7 +276,11 @@ impl AudioMixer {
 
     /// Sets raw mixer master volume (`0..=128`, parity `0x00402810`).
     pub fn set_master_volume(&mut self, volume: i32) {
-        self.master_volume = volume.clamp(0, MIX_MAX_VOLUME);
+        let volume = volume.clamp(0, MIX_MAX_VOLUME);
+        if self.master_volume != volume {
+            self.record(AudioCommand::MasterVolume(volume));
+        }
+        self.master_volume = volume;
     }
 
     pub fn master_volume(&self) -> i32 {
@@ -271,11 +291,14 @@ impl AudioMixer {
     /// updating both the SFX mixer `(pct * 128) / 100` and `self.bgm.set_volume(pct)`.
     pub fn set_master_volume_pct(&mut self, pct: i32) {
         let clamped = pct.clamp(0, 100);
-        self.master_volume = (clamped * MIX_MAX_VOLUME) / 100;
+        self.set_master_volume((clamped * MIX_MAX_VOLUME) / 100);
         self.bgm.set_volume(clamped);
     }
 
     pub fn set_mute(&mut self, mute: bool) {
+        if self.muted != mute {
+            self.record(AudioCommand::Mute(mute));
+        }
         self.muted = mute;
     }
 
@@ -284,7 +307,7 @@ impl AudioMixer {
     }
 
     pub fn loaded_count(&self) -> usize {
-        self.samples.len()
+        self.samples.len() + self.stream.as_ref().map_or(0, |s| s.remote_len())
     }
 
     pub fn active_channel_count(&self) -> u32 {
@@ -307,12 +330,13 @@ impl AudioMixer {
     /// Decodes a WAV blob from memory (raw, Zstd, zlib, or `DP1\0`) and stores it at `sound_id`.
     pub fn load_sound_from_memory(&mut self, sound_id: u32, data: &[u8]) -> Result<(), WavError> {
         let resampled = decode_and_resample_44k(data)?;
-        self.samples.insert(sound_id, resampled);
+        self.insert_sample(sound_id, resampled);
         Ok(())
     }
 
     /// Inserts a pre-decoded `44.1 kHz` stereo sample directly (useful for streaming & tests).
     pub fn insert_sample(&mut self, sound_id: u32, sample: ResampledStereo) {
+        self.record_sample(sound_id, sample.frame_count());
         self.samples.insert(sound_id, sample);
     }
 
@@ -376,7 +400,7 @@ impl AudioMixer {
         voice_id: u32,
         catchup_ticks: u32,
     ) -> Option<usize> {
-        let frame_count = self.samples.get(&sound_id)?.frame_count();
+        let frame_count = self.sample_frames(sound_id)?;
         if frame_count == 0 {
             return None;
         }
@@ -390,25 +414,8 @@ impl AudioMixer {
         }
 
         if is_kate_track && self.clean_kate_bgm {
-            for i in 0..MAX_CHANNELS {
-                if self.channels[i].active && self.is_kate_music_track_id(self.channels[i].sound_id)
-                {
-                    self.channels[i].active = false;
-                }
-            }
+            self.stop_kate_voices();
         }
-
-        let mut chosen: Option<usize> = self.channels.iter().position(|c| !c.active);
-        if chosen.is_none() {
-            // Kate WAV-as-BGM channels are immune to SFX preemption!
-            for i in 0..MAX_CHANNELS {
-                if !self.is_kate_music_track_id(self.channels[i].sound_id) {
-                    chosen = Some(i);
-                    break;
-                }
-            }
-        }
-        let ch_idx = chosen.unwrap_or(0);
 
         let frames_per_tick = (TARGET_SAMPLE_RATE as usize) / 30;
         let start_cursor = (catchup_ticks as usize).saturating_mul(frames_per_tick);
@@ -421,19 +428,47 @@ impl AudioMixer {
             start_cursor
         };
 
-        self.channels[ch_idx] = ActiveChannel {
+        Some(self.start_voice(VoiceStart {
             sound_id,
-            frame_cursor,
-            active: true,
             looping,
             volume: volume.clamp(0, MIX_MAX_VOLUME),
             left_gain: left_gain.clamp(0, 100),
             right_gain: right_gain.clamp(0, 100),
             voice_id,
+            frame_cursor,
+        }))
+    }
+
+    /// Assigns a validated voice to a free channel, or preempts one when all 64 are busy.
+    ///
+    /// The game-thread mixer and the audio-thread mixer both go through this function, so
+    /// channel allocation cannot differ between the two paths.
+    pub(crate) fn start_voice(&mut self, start: VoiceStart) -> usize {
+        self.record(AudioCommand::Play(start));
+        let mut chosen: Option<usize> = self.channels.iter().position(|c| !c.active);
+        if chosen.is_none() {
+            // Kate WAV-as-BGM channels are immune to SFX preemption!
+            for i in 0..MAX_CHANNELS {
+                if !self.is_kate_music_track_id(self.channels[i].sound_id) {
+                    chosen = Some(i);
+                    break;
+                }
+            }
+        }
+        let ch_idx = chosen.unwrap_or(0);
+        self.channels[ch_idx] = ActiveChannel {
+            sound_id: start.sound_id,
+            frame_cursor: start.frame_cursor,
+            active: true,
+            looping: start.looping,
+            volume: start.volume,
+            left_gain: start.left_gain,
+            right_gain: start.right_gain,
+            voice_id: start.voice_id,
             fade_step: 0,
             fade_total: 0,
         };
-        Some(ch_idx)
+        ch_idx
     }
 
     pub fn play_ui_sound(&mut self, id: UiSoundId) -> Option<usize> {
@@ -441,6 +476,7 @@ impl AudioMixer {
     }
 
     pub fn stop_sound(&mut self, sound_id: u32) {
+        self.record(AudioCommand::StopSound { sound_id });
         for ch in &mut self.channels {
             if ch.active && ch.sound_id == sound_id {
                 ch.active = false;
@@ -449,13 +485,19 @@ impl AudioMixer {
     }
 
     pub fn stop_all(&mut self) {
+        self.record(AudioCommand::StopAll);
         for ch in &mut self.channels {
             ch.active = false;
         }
     }
 
     pub fn stop_kate_bgm(&mut self) {
-        self.kate_bgm_paused = false;
+        self.set_kate_bgm_paused(false);
+        self.stop_kate_voices();
+    }
+
+    pub(crate) fn stop_kate_voices(&mut self) {
+        self.record(AudioCommand::StopKateVoices);
         for i in 0..MAX_CHANNELS {
             if self.channels[i].active && self.is_kate_music_track_id(self.channels[i].sound_id) {
                 self.channels[i].active = false;
@@ -466,6 +508,10 @@ impl AudioMixer {
     /// Stops and removes all item sounds (`sound_id < 600`), including Kate WAV-as-BGM,
     /// while preserving fixed battle sounds (`600..617`) and UI sounds (`700..704`).
     pub fn clear_item_sounds(&mut self) {
+        self.record(AudioCommand::ClearItemSounds);
+        if let Some(stream) = &mut self.stream {
+            stream.forget_item_sounds();
+        }
         for ch in &mut self.channels {
             if ch.active && ch.sound_id < FIXED_SOUND_BASE {
                 ch.active = false;
@@ -486,6 +532,7 @@ impl AudioMixer {
         if voice_id == 0 {
             return false;
         }
+        self.record(AudioCommand::CancelVoice { voice_id });
         let mut matched = false;
         for ch in &mut self.channels {
             if ch.active && ch.voice_id == voice_id && ch.fade_total == 0 {
@@ -612,7 +659,7 @@ impl AudioMixer {
 
             if master_pct > 0 {
                 let sid = i as u32;
-                if !self.samples.contains_key(&sid) {
+                if !self.has_sample(sid) {
                     if let Some(vfs_ref) = vfs {
                         if let Some(cached) = self.sound_path(sid).map(str::to_string) {
                             self.load_sound_from_vfs(vfs_ref, sid, &cached);
@@ -646,7 +693,7 @@ impl AudioMixer {
 
             if master_pct > 0 {
                 let sid = FIXED_SOUND_BASE + i as u32;
-                if i < NUM_FIXED_SOUNDS && !self.samples.contains_key(&sid) {
+                if i < NUM_FIXED_SOUNDS && !self.has_sample(sid) {
                     if let Some(vfs_ref) = vfs {
                         if let Some(fp) = get_fixed_sound_path(i) {
                             self.load_sound_from_vfs(vfs_ref, sid, fp);
@@ -713,10 +760,10 @@ impl AudioMixer {
     // ---------------------------------------------------------------------
 
     /// Mixes all active voices into an interleaved stereo `f32` buffer (`[L0, R0, L1, R1, ...]`)
-    /// at `44,100 Hz`, clamped to `[-1.0, 1.0]`.
+    /// at `44,100 Hz`, clamped to `[-1.0, 1.0]`. Silent while the audio thread owns the output.
     pub fn mix_f32(&mut self, out_interleaved_stereo: &mut [f32]) {
         out_interleaved_stereo.fill(0.0);
-        if self.muted {
+        if self.muted || self.stream.is_some() {
             return;
         }
         let out_frames = out_interleaved_stereo.len() / 2;

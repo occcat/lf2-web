@@ -59,6 +59,11 @@ impl Scene {
             .collect()
     }
 
+    /// The object and frame each spawn starts on.
+    pub fn starts(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        self.spawns.iter().map(|s| (s[1] as u32, s[5] as usize))
+    }
+
     /// Plays the scene in the port and hands each tick to `each`.
     pub fn play(&self, db: &AssetDb, edition: Edition, mut each: impl FnMut(Tick)) {
         let mut world = WorldState::new(edition);
@@ -86,6 +91,10 @@ impl Scene {
             (object.pic_x_gain, object.y_accl, object.z_accl) = (0.0, 0.0, 0.0);
         }
         for (slot, field, value) in &self.pokes {
+            if field == "seed" {
+                world.rng.reseed(*value as u32);
+                continue;
+            }
             let object = &mut world.pool.slots[*slot];
             *match field.as_str() {
                 "catching" => &mut object.cpoint_catcher,

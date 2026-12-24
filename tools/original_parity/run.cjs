@@ -43,6 +43,14 @@ function load(wasm, imagePath) {
   return { x, bytes, view, files, fresh, buffer: heap, bounds: [width, z0, z1] };
 }
 
+// Fills the random table as the game does before a battle (0x00422ac0), from a given seed.
+function reseed(bytes, table, seed) {
+  for (let n = 0; n < 3000; n++) {
+    seed = (Math.imul(seed, 214013) + 2531011) >>> 0;
+    bytes[table + n] = (seed >>> 16 & 0x7fff) % 0xff + 1;
+  }
+}
+
 function play(game, line, write) {
   const { x, bytes, view, files, fresh, buffer, bounds } = game;
   const [name, ticks, spawns, pokes, keys] = line.split('\t');
@@ -53,7 +61,10 @@ function play(game, line, write) {
     if (!files.has(id)) throw new Error(`${name}: no object ${id}`);
     x.spawn(slot, files.get(id), ...rest);
   }
-  for (const [slot, field, value] of list(pokes)) view.setInt32(x.object(+slot) + FIELDS[field], +value, true);
+  for (const [slot, field, value] of list(pokes)) {
+    if (field === 'seed') reseed(bytes, x.random_table(), +value);
+    else view.setInt32(x.object(+slot) + FIELDS[field], +value, true);
+  }
   const held = new Map(), presses = list(keys).map(k => k.map(Number));
   for (let t = 1; t <= +ticks; t++) {
     for (const [tick, slot, mask] of presses) if (tick === t) held.set(slot, mask);

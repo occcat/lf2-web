@@ -307,11 +307,14 @@ impl AudioMixer {
     /// Decodes a WAV blob from memory (raw, Zstd, zlib, or `DP1\0`) and stores it at `sound_id`.
     pub fn load_sound_from_memory(&mut self, sound_id: u32, data: &[u8]) -> Result<(), WavError> {
         let resampled = decode_and_resample_44k(data)?;
-        self.samples.insert(sound_id, resampled);
+        self.insert_sample(sound_id, resampled);
         Ok(())
     }
 
     /// Inserts a pre-decoded `44.1 kHz` stereo sample directly (useful for streaming & tests).
+    ///
+    /// Every decoded sound passes through here exactly when it becomes playable, which makes this
+    /// the place to hand samples on to another consumer such as an audio thread.
     pub fn insert_sample(&mut self, sound_id: u32, sample: ResampledStereo) {
         self.samples.insert(sound_id, sample);
     }
@@ -322,6 +325,26 @@ impl AudioMixer {
             return false;
         };
         self.load_sound_from_memory(sound_id, bytes).is_ok()
+    }
+
+    /// Whether `sound_id` is decoded and ready to play.
+    #[inline]
+    pub fn has_sound(&self, sound_id: u32) -> bool {
+        self.samples.contains_key(&sound_id)
+    }
+
+    /// Decodes an item sound unless that has happened already. Returns whether it can be played.
+    pub fn ensure_item_sound(&mut self, vfs: &MemoryVfs, sound_id: u32) -> bool {
+        if self.has_sound(sound_id) {
+            return true;
+        }
+        match self.sound_path(sound_id).map(str::to_string) {
+            Some(path) => self.load_sound_from_vfs(vfs, sound_id, &path),
+            None if sound_id > 0 => {
+                self.load_sound_from_vfs(vfs, sound_id, &format!("data/{sound_id:03}.wav"))
+            }
+            None => false,
+        }
     }
 
     /// Preloads all 18 fixed battle sound WAVs (`600..617`) from `MemoryVfs`.
@@ -612,15 +635,8 @@ impl AudioMixer {
 
             if master_pct > 0 {
                 let sid = i as u32;
-                if !self.samples.contains_key(&sid) {
-                    if let Some(vfs_ref) = vfs {
-                        if let Some(cached) = self.sound_path(sid).map(str::to_string) {
-                            self.load_sound_from_vfs(vfs_ref, sid, &cached);
-                        } else if sid > 0 {
-                            let fallback = format!("data/{sid:03}.wav");
-                            self.load_sound_from_vfs(vfs_ref, sid, &fallback);
-                        }
-                    }
+                if let Some(vfs_ref) = vfs {
+                    self.ensure_item_sound(vfs_ref, sid);
                 }
                 self.item_play_count[i] += 1;
                 let ch_vol = (strength * MIX_MAX_VOLUME) / 100;

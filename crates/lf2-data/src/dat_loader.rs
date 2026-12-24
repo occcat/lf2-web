@@ -53,7 +53,8 @@ pub struct Opoint {
     pub dvx: i32,
     pub dvy: i32,
     pub oid: u32,
-    pub facing: u32,
+    /// Signed: Jan's chasing ball has `facing: -2`, a single object that faces right.
+    pub facing: i32,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -595,7 +596,7 @@ impl FileDef {
             h.write_i32(fr.opoint.dvx);
             h.write_i32(fr.opoint.dvy);
             h.write_u32(fr.opoint.oid);
-            h.write_u32(fr.opoint.facing);
+            h.write_i32(fr.opoint.facing);
             h.write_i32(fr.bpoint.x);
             h.write_i32(fr.bpoint.y);
             h.write_i32(fr.cpoint.kind);
@@ -1432,7 +1433,7 @@ pub fn parse_dat_content_with_sounds(
                                         scan.read_u32(&mut frame.opoint.oid);
                                     }
                                     b"facing:" => {
-                                        scan.read_u32(&mut frame.opoint.facing);
+                                        scan.read_i32(&mut frame.opoint.facing, false);
                                     }
                                     _ => {}
                                 }

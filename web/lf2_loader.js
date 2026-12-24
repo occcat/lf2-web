@@ -1316,6 +1316,10 @@
     };
   }
 
+  // WebGL implementations that run on the CPU, which is slower than not using them. Chrome hands them
+  // out in spite of `failIfMajorPerformanceCaveat`.
+  var SOFTWARE_GPU = /swiftshader|llvmpipe|softpipe|basic render|software/i;
+
   // Lays a canvas with the resolution of the screen exactly over `host`, which keeps the layout, the
   // focus and the input. A canvas never changes its kind of context, so `host` stays free for 2D.
   // `events` receives `lost()`, `restored(error)` and, when `path` or `reason` changed, `changed()`.
@@ -1328,17 +1332,16 @@
     }
     var layer = doc.createElement('canvas');
     var gl = layer.getContext('webgl2', {
-      alpha: false, antialias: false, depth: false, stencil: false,
-      // A software implementation of WebGL is slower than not using it.
-      failIfMajorPerformanceCaveat: true
+      alpha: false, antialias: false, depth: false, stencil: false, failIfMajorPerformanceCaveat: true
     });
     if (!gl) throw new Error('WebGL2 unavailable');
+    var info = gl.getExtension('WEBGL_debug_renderer_info');
+    gpuName = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
 
     // Pictures of the software rasterizer and of the composer, and which one is on the screen.
     var uploaded = null, composed = null, shown = null;
     var composer = null;
     var visible = false;
-    var info = gl.getExtension('WEBGL_debug_renderer_info');
     var limit = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
     var self = { path: 'gpu-scale', reason: '' };
 
@@ -1399,6 +1402,7 @@
     }
 
     try {
+      if (SOFTWARE_GPU.test(gpuName)) throw new Error('WebGL2 without a graphics card');
       build();
     } catch (err) {
       var lose = gl.getExtension('WEBGL_lose_context');
@@ -1442,7 +1446,6 @@
       events.restored(error);
     }, false);
 
-    self.detail = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
     self.ready = function () { return uploaded !== null; };
     self.size = function () { return [layer.width, layer.height]; };
     self.show = function (compose) {
@@ -1512,9 +1515,13 @@
   var contextLosses = 0;
   // Why the GPU is not used any more, until the player asks for it again.
   var gpuFailure = '';
+  // The graphics card, once WebGL2 has worked. Stays known after moving away from it.
+  var gpuName = '';
   // Why the canvas is drawn without the GPU.
   var fallbackReason = '';
   var renderMode = initialRenderMode();
+  // The latest changes of path, oldest first.
+  var renderHistory = [];
 
   function initialRenderMode() {
     var m = /[?&]render=(\w+)/.exec((global.location && global.location.search) || '');
@@ -1524,6 +1531,10 @@
 
   function announceRenderPath() {
     var status = Module.renderStatus();
+    renderHistory.push({
+      seconds: Math.round(global.performance.now() / 100) / 10, path: status.path, reason: status.reason
+    });
+    if (renderHistory.length > 20) renderHistory.shift();
     if (global.console && typeof global.console.info === 'function') {
       global.console.info('[LF2 render] ' + status.path + (status.reason ? ' (' + status.reason + ')' : ''));
     }
@@ -1611,12 +1622,22 @@
       mode: renderMode,
       path: presenter ? presenter.path : 'none',
       reason: gpu ? gpu.reason : fallbackReason,
-      gpu: gpu ? gpu.detail : '',
+      gpu: gpuName,
       size: gpu ? gpu.size() : [FB_W, FB_H]
     };
     // Atlas usage, and why the last picture was too much for the GPU if it was.
     if (status.path === 'gpu-compose') status.drawing = JSON.parse(utf8ToString(wasmExports.lf2_gpu_status_json()));
     return status;
+  };
+
+  // Everything worth knowing when the picture looks wrong. Slow, see `countWrongPixels`.
+  Module.renderDiagnostics = function () {
+    var report = Module.renderStatus();
+    report.wrongPixels = Module.countWrongPixels();
+    report.history = renderHistory.slice();
+    report.pixelRatio = global.devicePixelRatio || 1;
+    report.browser = (global.navigator && global.navigator.userAgent) || '';
+    return report;
   };
 
   // --- Bubble-Phase Keyboard & Canvas Mouse Bridge ---

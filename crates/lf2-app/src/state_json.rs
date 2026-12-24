@@ -209,7 +209,7 @@ pub fn build_human_players_json(
     }
 
     let mut out = Vec::new();
-    for (p, sl) in slots.iter().take(4).enumerate() {
+    for (p, sl) in slots.iter().enumerate() {
         if !sl.joined || !sl.is_human {
             continue;
         }

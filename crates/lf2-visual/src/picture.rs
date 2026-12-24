@@ -3,7 +3,7 @@
 use flate2::write::{DeflateDecoder, DeflateEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
-use lf2_render::{glyph_8x8, Software794x550Renderer};
+use lf2_render::{glyph_8x10, Software794x550Renderer};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -71,7 +71,7 @@ impl Picture {
 
     pub fn text(&mut self, text: &str, x: usize, y: usize, colour: [u8; 3]) {
         for (i, letter) in text.bytes().enumerate() {
-            let glyph = glyph_8x8(letter);
+            let glyph = glyph_8x10(letter);
             for (row, bits) in glyph.iter().enumerate() {
                 for column in 0..8 {
                     let (x, y) = (x + i * 8 + column, y + row);

@@ -15,7 +15,7 @@ pub mod bmp;
 pub mod cache;
 pub mod command;
 pub mod compose;
-pub mod font8x8;
+pub mod font8x10;
 mod ground;
 pub mod reference_gpu;
 pub mod scene;
@@ -30,7 +30,7 @@ pub use bmp::{
 pub use cache::{TextureCache, TextureEntry, TextureMemory, DEFAULT_TEXTURE_MEMORY_CAP};
 pub use command::{BlendMode, RenderCommand, TextureId};
 pub use compose::{ComposeStats, FrameComposer, PageUpload};
-pub use font8x8::{glyph_8x8, FONT_8X8};
+pub use font8x10::{glyph_8x10, FONT_8X10, GLYPH_ROWS};
 pub use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
 pub use reference_gpu::ReferenceGpu;
 pub use scene::{

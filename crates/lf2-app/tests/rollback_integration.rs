@@ -341,6 +341,20 @@ fn a_desync_is_shown_and_stays_on_screen() {
     assert_ne!(app.sw.as_rgba_bytes(), with_notice);
 }
 
+#[test]
+fn a_peer_with_another_version_is_named() {
+    let mut duel = Duel::new();
+    let mut datagram = [0; 48];
+    datagram[..2].copy_from_slice(&[0x51, 1]);
+    let session = duel.apps[0].rollback.as_mut().unwrap();
+    assert!(session.push_datagram(&datagram));
+    duel.connected = false;
+    duel.rounds(1);
+    let (text, _) = duel.session(0).notice().unwrap();
+    assert_eq!(text, "Player 2 runs another version of the game!");
+    assert_eq!(duel.stats(0)["desync"], true);
+}
+
 /// Changes both simulations alike.
 fn edit_worlds(duel: &mut Duel, edit: impl Fn(&mut WorldState)) {
     for app in &mut duel.apps {

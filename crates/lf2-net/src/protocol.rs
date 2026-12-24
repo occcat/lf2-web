@@ -19,7 +19,7 @@ pub const FLAG_BANK_HI: u8 = 1 << 5;
 pub const FLAG_PING: u8 = 1 << 6;
 
 /// Wire layout (`48 B` little-endian, zero fragmentation inside 1200 B MTU):
-/// - `[0]`     `magic_ver`    : `u8` (`0x51`)
+/// - `[0]`     `magic_ver`    : `u8` ([`InputDatagram::MAGIC_VER`])
 /// - `[1]`     `flags`        : `u8` (`bit0..3` sender_id, `bit4` has_checksum, `bit5` bank_hi, `bit6` ping)
 /// - `[2..4]`  `seq`          : `u16` monotonic datagram sequence counter
 /// - `[4..8]`  `current_tick` : `u32` tick of `inputs[0]` (`inputs[i]` is `current_tick - i`)
@@ -39,8 +39,18 @@ pub struct InputDatagram {
 }
 
 impl InputDatagram {
-    /// Protocol magic & version byte (`0x51`).
-    pub const MAGIC_VER: u8 = 0x51;
+    /// Protocol magic & version byte. Raise it whenever this layout changes or the same inputs no
+    /// longer lead to the same match, so that different versions refuse each other instead of
+    /// drifting apart. `0x52` is not available: relay control datagrams start with it.
+    ///
+    /// - `0x51`: until the original's three timing rules were restored.
+    pub const MAGIC_VER: u8 = 0x53;
+
+    /// Version byte of an input datagram, whichever version of the game sent it.
+    #[inline]
+    pub fn version(buf: &[u8]) -> Option<u8> {
+        (buf.len() >= DATAGRAM_BYTES && matches!(buf[0], 0x51 | 0x53..=0x5F)).then(|| buf[0])
+    }
 
     /// Builds a flags byte combining `sender_id` (`0..=15`) with capability bits.
     #[inline]

@@ -206,7 +206,7 @@ impl CliConfig {
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
            --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\
            --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\
-           --fullscreen           Start in borderless fullscreen\n\
+           --fullscreen           Start in borderless fullscreen (Alt+Enter switches)\n\
            --no-audio             Disable OS audio device output\n\
            --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack\n\
            --net-host <ADDR>      Wait for an opponent on UDP ADDR, e.g. 0.0.0.0:12345\n\

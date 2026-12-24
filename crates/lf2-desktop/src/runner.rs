@@ -378,20 +378,14 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 ) {
                     self.alt_down = down;
                 }
-                if down && !event.repeat {
-                    let is_f11 =
-                        event.physical_key == winit::keyboard::PhysicalKey::Code(KeyCode::F11);
-                    let is_alt_enter = self.alt_down
-                        && matches!(
-                            event.physical_key,
-                            winit::keyboard::PhysicalKey::Code(
-                                KeyCode::Enter | KeyCode::NumpadEnter
-                            )
-                        );
-                    if is_f11 || is_alt_enter {
-                        self.toggle_fullscreen();
-                        return;
-                    }
+                // F11 belongs to the game, where it lowers the volume.
+                let is_enter = matches!(
+                    event.physical_key,
+                    winit::keyboard::PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
+                );
+                if down && !event.repeat && self.alt_down && is_enter {
+                    self.toggle_fullscreen();
+                    return;
                 }
                 if let Some(vk) = physical_key_to_vk(event.physical_key) {
                     let raw = vk.as_u8();
@@ -483,7 +477,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
 mod tests {
     use super::*;
     use crate::host::DemoHost;
-    use lf2_core::constants::{Edition, VirtualKey};
+    use lf2_core::constants::Edition;
 
     #[test]
     fn headless_runner_completes_30_frames_deterministically() {
@@ -501,6 +495,5 @@ mod tests {
             a.fb_hash_hex, b.fb_hash_hex,
             "deterministic framebuffer hash"
         );
-        assert_eq!(VirtualKey::F11.as_u8(), 0x7A);
     }
 }

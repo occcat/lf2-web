@@ -31,8 +31,9 @@ pub use input::{
 pub use menu_render::{
     render_battle_setup, render_char_select, render_loading, render_menu_cursor,
     render_mode_select, render_net_lobby, render_non_battle_scene, render_options,
-    render_replay_browser, render_title, render_tournament, render_volume_and_notify_osd,
-    LoadingRenderState, MenuRenderContext, RecordingNotifyKind, RecordingNotifyState,
+    render_replay_browser, render_text_panel, render_title, render_tournament,
+    render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext, RecordingNotifyKind,
+    RecordingNotifyState,
 };
 pub use scenes::battle_setup::{
     calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,

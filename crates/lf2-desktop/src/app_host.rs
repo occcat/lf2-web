@@ -137,10 +137,9 @@ impl AppDesktopHost {
                 HostCallbackEvent::NetHost { port } => self.host_from_menu(port),
                 HostCallbackEvent::NetConnect { ip, port } => self.join_from_menu(&ip, port),
                 HostCallbackEvent::NetCancel => self.lobby = None,
-                HostCallbackEvent::ShowKateModal
-                | HostCallbackEvent::OpenOnline
-                | HostCallbackEvent::ToggleFullscreen
-                | HostCallbackEvent::QuitRequested => {}
+                // Only in the browser: outside it the game shows its own screens for these.
+                HostCallbackEvent::ShowKateModal | HostCallbackEvent::OpenOnline => {}
+                HostCallbackEvent::ToggleFullscreen | HostCallbackEvent::QuitRequested => {}
             }
         }
     }

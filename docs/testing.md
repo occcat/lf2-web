@@ -85,10 +85,8 @@ cargo build -p lf2-golden -p lf2-testkit --target wasm32-unknown-unknown --locke
 需要游戏数据的 Rust 测试都标为 `#[ignore]`，CI 不会执行。改动数据解析、音画解码、脚本转译或模拟规则时，在备齐 `dist/` 的本机运行：
 
 ```bash
-cargo test --workspace --release --locked -- --ignored --skip snapshot_restores
+cargo test --workspace --release --locked -- --ignored
 ```
-
-`--skip` 排除 `lf2-golden` 中两个记录[已知缺口](gameplay-tests.md#黄金哈希)的用例。它们目前必然失败，会让 `cargo test` 停在那里，不再运行后面的 crate。补上缺口后应一并去掉这个参数。
 
 外部对照目录存放由游戏数据导出的关卡 JSON，不能入库。本机有这份目录时，再逐字段核对五版 `stage.dat`：
 

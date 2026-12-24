@@ -28,10 +28,7 @@ pub use session::{
     DesyncReport, GgpoSession, RemotePeerConfig, SessionConfig, SpectatorFeed, SpectatorFrame,
     TickReport,
 };
-pub use sim::{
-    CompactSlotSnapshot, RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES,
-    SNAPSHOT_RING_LEN,
-};
+pub use sim::{RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES, SNAPSHOT_RING_LEN};
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::UdpTransport;
 pub use transport::{NetError, NetTransport, PeerId, WasmDatagramQueue};
@@ -53,6 +50,7 @@ mod tests {
         frame: u32,
     }
 
+    #[derive(Clone)]
     struct MiniLf2Sim {
         tick: u32,
         rng_state: u32,
@@ -88,17 +86,11 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct MiniAux {
-        tick: u32,
-        rng_state: u32,
-    }
-
     impl RollbackSim for MiniLf2Sim {
-        type Snapshot = CompactSlotSnapshot<Fighter, MiniAux>;
+        type Snapshot = Self;
 
         fn alloc_snapshot(&self) -> Self::Snapshot {
-            CompactSlotSnapshot::with_capacity(self.player_count)
+            self.clone()
         }
 
         fn tick(&self) -> u32 {
@@ -161,23 +153,11 @@ mod tests {
         }
 
         fn capture_snapshot(&self, dst: &mut Self::Snapshot) {
-            dst.clear_preserving_capacity();
-            dst.aux = MiniAux {
-                tick: self.tick,
-                rng_state: self.rng_state,
-            };
-            for i in 0..self.player_count {
-                dst.active_slots.push(i as u16);
-                dst.dense_objects.push(self.fighters[i]);
-            }
+            dst.clone_from(self);
         }
 
         fn restore_snapshot(&mut self, src: &Self::Snapshot) {
-            self.tick = src.aux.tick;
-            self.rng_state = src.aux.rng_state;
-            for (idx, &slot) in src.active_slots.iter().enumerate() {
-                self.fighters[slot as usize] = src.dense_objects[idx];
-            }
+            self.clone_from(src);
         }
 
         fn state_hash64(&self) -> u64 {

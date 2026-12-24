@@ -223,7 +223,11 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 
 画面不一致时，用 `LF2_GOLDEN_DUMP=<目录> cargo test -p lf2-golden --test golden frames` 导出 BMP，在改动前后各导出一次再对照。
 
-同一批场景还用来核对联机回滚的紧凑快照：恢复后重放相同输入，战局、音效和事件必须与没有回滚过的一致。快照漏存的字段和空槽位残留是已知缺口，相应用例标为 `#[ignore]`，用 `cargo test -p lf2-golden --test compact_snapshot -- --ignored` 可列出具体差异。
+同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑：
+
+- 每 8 帧做一次最深的回滚，每一帧都会被重放。恢复后的状态必须与整体克隆逐字段相同，空槽位里的残留也算在内，因为引擎会读其中一部分。
+
+`WorldState` 新增字段后，`WorldState::copy_from`（快照）和 `crates/lf2-gameplay/src/digest.rs`（上表各项摘要）在补上它之前都无法编译。它内部的结构新增字段时只有后者需要补。
 
 ### 何时可以重新生成
 

@@ -256,6 +256,84 @@ impl WorldState {
         }
     }
 
+    /// Makes this world identical to `source`, what is left in unoccupied object slots included.
+    ///
+    /// Same result as `clone`, but it reuses the memory of the object pool. A rollback match copies
+    /// its world several times per frame.
+    pub fn copy_from(&mut self, source: &Self) {
+        macro_rules! copy {
+            ($($field:ident),+ $(,)?) => {
+                // No `..`, so that a new field does not compile until it is listed below.
+                let Self { $($field),+ } = source;
+                $(self.$field.clone_from($field);)+
+            };
+        }
+        copy!(
+            pool,
+            rng,
+            visual_rng,
+            edition,
+            mode,
+            difficulty,
+            slots,
+            bg_width,
+            bg_zmin,
+            bg_zmax,
+            bg_index,
+            camera_x,
+            camera_vx,
+            replay_panning,
+            replay_cam_x,
+            replay_cam_vx,
+            input_phase,
+            pause_req,
+            pause_next,
+            pause_state,
+            battle_paused,
+            fast_forward,
+            fkey_state,
+            unlimited_mp,
+            sky_weapon_cmd,
+            recover_cmd,
+            f6_uses,
+            f7_uses,
+            f8_uses,
+            f9_uses,
+            cheat_lf2net,
+            cheat_herofighter,
+            shake,
+            counter_12,
+            counter_3,
+            round_counter,
+            winning_team,
+            battle_elapsed,
+            tick_count,
+            hud_visible,
+            stage_camera_bound,
+            stage_player_x_bound,
+            stage_go_indicator,
+            stage_go_blink,
+            stage_banner_timer,
+            stage_clear_timer,
+            is_survival_stage,
+            curtain_active,
+            stage_runtime,
+            survival_runtime,
+            lua_camera_lock,
+            lua_shake_amp,
+            lua_shake_timer,
+            active_dialogue,
+            battle_runtime,
+            battle_hud_ctx,
+            last_battle_hud,
+            battle_troop_death_counted,
+            tournament_mgr,
+            tournament_active_match,
+            audio_events,
+            world_events,
+        );
+    }
+
     /// Resets battle simulation state for a fresh match (preserving edition & cheats).
     pub fn reset_match(&mut self) {
         self.pool.clear();

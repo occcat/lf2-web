@@ -198,7 +198,9 @@ pub struct WorldState {
     pub battle_runtime: BattleSkirmishRuntime,
     pub battle_hud_ctx: BattleHudContext,
     pub last_battle_hud: BattleHudResult,
-    pub battle_troop_death_counted: [bool; MAX_OBJECTS],
+    /// Slots with members of the two armies in battle mode who are dead, so that nobody is counted
+    /// twice.
+    pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub tournament_mgr: TournamentManager,
     pub tournament_active_match: Option<TournamentMatch>,
@@ -274,7 +276,7 @@ impl WorldState {
             battle_runtime: BattleSkirmishRuntime::new(),
             battle_hud_ctx: BattleHudContext::default(),
             last_battle_hud: BattleHudResult::default(),
-            battle_troop_death_counted: [false; MAX_OBJECTS],
+            army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
@@ -353,7 +355,7 @@ impl WorldState {
             battle_runtime,
             battle_hud_ctx,
             last_battle_hud,
-            battle_troop_death_counted,
+            army_fallen,
             corpse_timers,
             tournament_mgr,
             tournament_active_match,
@@ -406,7 +408,9 @@ impl WorldState {
         self.active_dialogue = None;
         self.stage_runtime.vars.clear();
         self.stage_runtime.input_locked = false;
-        self.battle_troop_death_counted = [false; MAX_OBJECTS];
+        self.battle_hud_ctx = BattleHudContext::default();
+        self.last_battle_hud = BattleHudResult::default();
+        self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
         self.audio_events.clear();
         self.world_events.clear();
@@ -959,7 +963,11 @@ impl WorldState {
         self.step_loop_2(db);
 
         // 8. Mid-frame combat & sky weapon drop
-        self.step_mid_frame_combat(db, unlock_chars, observer);
+        if self.mode == GameMode::Battle {
+            self.step_battle_combat(db, unlock_chars, observer);
+        } else {
+            self.step_mid_frame_combat(db, unlock_chars, observer);
+        }
 
         // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
         self.step_loop_3(db, input, observer);
@@ -1270,7 +1278,9 @@ impl WorldState {
                     alive_teams += 1;
                 }
             }
-            if alive_teams < 2 && self.mode != GameMode::Battle {
+            // An army that has nobody left on the field may still have a reserve.
+            let decided = self.mode != GameMode::Battle || self.battle_hud_ctx.battle_over != 0;
+            if alive_teams < 2 && decided {
                 if alive_teams == 0 {
                     self.winning_team = -1;
                 }
@@ -1278,30 +1288,17 @@ impl WorldState {
                 if self.round_counter == 80 {
                     if !matches!(
                         self.mode,
-                        GameMode::Vs | GameMode::OneOnOne | GameMode::TwoOnTwo | GameMode::Demo
+                        GameMode::Vs
+                            | GameMode::OneOnOne
+                            | GameMode::TwoOnTwo
+                            | GameMode::Battle
+                            | GameMode::Demo
                     ) {
                         self.world_events.push(WorldEvent::BgmPause(true));
                     }
                     if self.mode != GameMode::Demo {
                         self.fast_forward = false;
                     }
-                    self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
-                }
-            } else if self.mode == GameMode::Battle && self.battle_hud_ctx.battle_over != 0 {
-                let t1_tot =
-                    self.last_battle_hud.team1_men + self.last_battle_hud.team1_reserve_total;
-                let t2_tot =
-                    self.last_battle_hud.team2_men + self.last_battle_hud.team2_reserve_total;
-                self.winning_team = if t1_tot > 0 && t2_tot == 0 {
-                    1
-                } else if t2_tot > 0 && t1_tot == 0 {
-                    2
-                } else {
-                    -1
-                };
-                self.round_counter += 1;
-                if self.round_counter == 80 {
-                    self.fast_forward = false;
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
                 }
             } else if !matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
@@ -1544,21 +1541,7 @@ impl WorldState {
             let state = file.frames.get(fid1).map(|f| f.state).unwrap_or(0);
             if state == STATE_SELF_DESPAWN {
                 self.pool.exists[i] = false;
-                self.battle_troop_death_counted[i] = false;
                 continue;
-            }
-
-            if self.mode == GameMode::Battle && i >= 20 && file.obj_type == TYPE_CHARACTER {
-                if self.pool.slots[i].hp > 0 {
-                    self.battle_troop_death_counted[i] = false;
-                } else if !self.battle_troop_death_counted[i] {
-                    self.battle_troop_death_counted[i] = true;
-                    if self.pool.slots[i].player_index == 1 {
-                        self.battle_hud_ctx.team1_kills_or_deaths += 1;
-                    } else if self.pool.slots[i].player_index == 2 {
-                        self.battle_hud_ctx.team2_kills_or_deaths += 1;
-                    }
-                }
             }
 
             let lying_dead = state == STATE_LYING
@@ -1697,6 +1680,49 @@ impl WorldState {
         (obj.x_velocity, obj.y_velocity, obj.z_velocity) = (0.0, 0.0, 0.0);
         (obj.pic_x_gain, obj.y_accl, obj.z_accl) = (0.0, 0.0, 0.0);
         true
+    }
+
+    /// Which of the two armies in battle mode the object in `slot` belongs to.
+    fn army_of(&self, slot: usize) -> Option<usize> {
+        let army = usize::try_from(self.pool.slots[slot].player_index).ok()?;
+        (self.pool.exists[slot] && matches!(army, 1 | 2)).then(|| army - 1)
+    }
+
+    /// Runs the attacks of a battle and counts what they do to the armies (`0x0042e100`,
+    /// `0x004187b0`). Leaders count like everybody else. Those who die of a fall or of the flute do
+    /// not count, and neither do the doubles of Rudolf.
+    fn step_battle_combat<O: SimObserver>(
+        &mut self,
+        db: &AssetDb,
+        unlock_chars: i32,
+        observer: &mut O,
+    ) {
+        for slot in 0..MAX_OBJECTS {
+            self.army_fallen[slot] = self.army_of(slot).is_some() && self.pool.slots[slot].hp <= 0;
+        }
+        let lost_before: Vec<u32> = self.pool.slots.iter().map(|o| o.hp_lost).collect();
+
+        self.step_mid_frame_combat(db, unlock_chars, observer);
+
+        for (slot, before) in lost_before.into_iter().enumerate() {
+            let Some(army) = self.army_of(slot) else {
+                continue;
+            };
+            let o = &self.pool.slots[slot];
+            let hud = &mut self.battle_hud_ctx;
+            hud.damage_taken.0[army] += o.hp_lost.wrapping_sub(before) as i32;
+            let is_character = db
+                .file(o.file_idx)
+                .is_some_and(|f| f.obj_type == TYPE_CHARACTER);
+            if o.hp <= 0 && !self.army_fallen[slot] && is_character && o.clone == -1 {
+                self.army_fallen[slot] = true;
+                if army == 0 {
+                    hud.team1_kills_or_deaths += 1;
+                } else {
+                    hud.team2_kills_or_deaths += 1;
+                }
+            }
+        }
     }
 
     fn step_mid_frame_combat<O: SimObserver>(

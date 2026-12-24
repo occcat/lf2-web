@@ -7,12 +7,11 @@ use crate::bmp::{pack_rgb24, pack_rgba};
 use crate::cache::TextureCache;
 use crate::command::{BlendMode, RenderCommand, TextureId};
 use crate::compose::FrameComposer;
-use crate::ground::GroundFills;
+use crate::ground::{original_fill, GroundFills};
 use crate::software::Software794x550Renderer;
 use crate::sprite::{get_frame_width, get_sprite_rect, resolve_sprite_pic, Rect};
 use lf2_core::{
-    Edition, MemoryVfs, CRIMINAL_DAT, FACING_LEFT, FACING_RIGHT, MAX_FRAMES, TYPE_CHARACTER,
-    WINDOW_WIDTH,
+    MemoryVfs, CRIMINAL_DAT, FACING_LEFT, FACING_RIGHT, MAX_FRAMES, TYPE_CHARACTER, WINDOW_WIDTH,
 };
 use lf2_data::{convert_rect16_to_rgb24, BackgroundDef, FileDef};
 
@@ -421,7 +420,6 @@ pub struct Lf2Renderer {
     hitbox_debug: bool,
     ground_blend: bool,
     ground_fills: GroundFills,
-    edition: Option<Edition>,
 }
 
 impl Default for Lf2Renderer {
@@ -439,16 +437,7 @@ impl Lf2Renderer {
             hitbox_debug: false,
             ground_blend: true,
             ground_fills: GroundFills::default(),
-            edition: None,
         }
-    }
-
-    pub fn set_edition(&mut self, edition: Edition) {
-        self.edition = Some(edition);
-    }
-
-    pub fn edition(&self) -> Option<Edition> {
-        self.edition
     }
 
     pub fn set_sprite_smoothing(&mut self, enabled: bool) {
@@ -460,7 +449,7 @@ impl Lf2Renderer {
     }
 
     /// Toggles repainting 16-bit `rect:` ground fills in the colour of the tiles laid over them.
-    /// Off reproduces the original `0x0040C710` conversion exactly.
+    /// Off paints exactly what the original paints.
     pub fn set_ground_blend(&mut self, enabled: bool) {
         self.ground_blend = enabled;
     }
@@ -892,7 +881,7 @@ impl Lf2Renderer {
         );
     }
 
-    /// Parity: `0x0040de30` (`draw_character` with Kate `+140 -> +130` bank remap, OOB fallback,
+    /// Parity: `0x0040de30` (`draw_character` with OOB fallback,
     /// `pic == 999`, `state == 9997` clamp, and `< 1/3 HP` blood drop).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_character(
@@ -917,13 +906,11 @@ impl Lf2Renderer {
 
         if frame.pic != 999 {
             let mut loaded_sheet: Option<(usize, TextureId)> = None;
-            let edition = self.edition;
-            let resolved =
-                resolve_sprite_pic(file, frame.pic, layout.pic_offset, edition, |sheet_idx| {
-                    let tex = self.cache.load_sprite_texture(vfs, file, sheet_idx)?;
-                    loaded_sheet = Some((sheet_idx, tex));
-                    self.cache.texture_dims(tex)
-                });
+            let resolved = resolve_sprite_pic(file, frame.pic, layout.pic_offset, |sheet_idx| {
+                let tex = self.cache.load_sprite_texture(vfs, file, sheet_idx)?;
+                loaded_sheet = Some((sheet_idx, tex));
+                self.cache.texture_dims(tex)
+            });
             if let Some((sheet_idx, src_rect)) = resolved {
                 let tex = match loaded_sheet {
                     Some((idx, id)) if idx == sheet_idx => Some(id),
@@ -999,13 +986,13 @@ impl Lf2Renderer {
 
             if layer.is_rect {
                 let blended = self.ground_blend.then(|| self.ground_fills.get(i));
-                let rgb = if let Some(rgb) = blended.flatten() {
-                    rgb
-                } else if layer.has_rgb24 {
-                    layer.rect_rgb
-                } else {
-                    convert_rect16_to_rgb24(layer.rect_color as u32)
-                };
+                let rgb = blended.flatten().unwrap_or_else(|| {
+                    original_fill(if layer.has_rgb24 {
+                        layer.rect_rgb
+                    } else {
+                        convert_rect16_to_rgb24(layer.rect_color as u32)
+                    })
+                });
                 self.fill_color_rect(draw_x, draw_y, layer.width, layer.height, rgb);
                 continue;
             }

@@ -193,7 +193,6 @@ pub fn render_battle_world(
     cfg: &BattleRenderConfig,
 ) -> Vec<VisibleOpponent> {
     renderer.begin_frame();
-    renderer.set_edition(db.edition);
     renderer.fill_surface(0);
 
     // 1. Arena background pass (custom bg.dat layers or Arena 99 BACK99_1..3 fallback)

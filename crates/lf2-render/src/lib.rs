@@ -5,7 +5,7 @@
 //! - Zero-dependency tolerant BMP decoder (1/4/8/16/24/32bpp `BI_RGB`, `BI_RLE8`/`BI_RLE4`,
 //!   `BI_BITFIELDS`, transparent Zstd/zlib unwrap) & 24bpp BMP encoder
 //! - Sprite sheet slicing (`0x0040be70`), `lf2_clip_rect` (`0x0043ef70`), bit-31 single-pass
-//!   `smooth_sprite_edges`, Kate `+140 -> +130` bank remap, OOB fallback, and `RowSpanSprite`
+//!   `smooth_sprite_edges`, OOB fallback, and `RowSpanSprite`
 //! - Unified `RenderCommand` stream shared by `Software794x550Renderer` (`1,746,800` B RGBA8888)
 //!   and `FrameComposer`, which prepares the same picture for WebGL2 and `wgpu`
 //! - Authentic scene rendering, 8-panel HUD, floating enemy HP bars, `ENDING.bmp` pages behind a
@@ -48,9 +48,7 @@ pub use sprite::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lf2_core::{
-        Edition, MemoryVfs, FACING_LEFT, FACING_RIGHT, TYPE_CHARACTER, TYPE_HEAVY_WEAPON,
-    };
+    use lf2_core::{MemoryVfs, FACING_LEFT, FACING_RIGHT, TYPE_CHARACTER, TYPE_HEAVY_WEAPON};
     use lf2_data::{BackgroundDef, Bdy, Bpoint, FileDef, FrameDef, Itr, SpriteSheetDesc};
 
     const RED: u32 = 0x00FF_0000;
@@ -110,6 +108,55 @@ mod tests {
                 rgba[i * 4 + 3] = 255;
             }
             encode_bmp_24bpp_dims(w as u32, h as u32, &rgba).unwrap()
+        }
+    }
+
+    /// Parity: `0x0040be70` adds the palette offset to `pic` and looks the sum up in sheets that
+    /// are numbered by the cells before them, whatever range the file declares.
+    #[test]
+    fn pictures_are_found_by_the_cells_before_them() {
+        // Two sheets of 10 cells and a recolored copy of both, as in the real data.
+        let find = |ranges: [&str; 4], pic: u32, offset: i32| {
+            let names = ["a", "b", "a2", "b2"];
+            let sheets = ranges.iter().zip(names);
+            let sheets = sheets.map(|(r, n)| format!("file({r}): {n}.bmp w: 7 h: 7 row: 5 col: 2"));
+            let text = sheets.collect::<Vec<_>>().join("\n");
+            let text = format!("<bmp_begin>\n{text}\n<bmp_end>");
+            let file = lf2_data::parse_dat_content(text.as_bytes(), 1, TYPE_CHARACTER);
+            let (sheet, rect) = resolve_sprite_pic(&file, pic, offset, |_| Some((39, 15)))?;
+            Some((names[sheet], rect.x / 8 + rect.y / 8 * 5))
+        };
+        let correct = ["0-9", "10-19", "20-29", "30-39"];
+        let shifted = ["0-9", "13-22", "23-32", "36-45"];
+        let repeated = ["0-9", "10-19", "0-9", "10-19"];
+        for ranges in [correct, shifted, repeated] {
+            assert_eq!(find(ranges, 3, 0), Some(("a", 3)), "{ranges:?}");
+            assert_eq!(find(ranges, 10, 0), Some(("b", 0)), "{ranges:?}");
+            assert_eq!(find(ranges, 39, 0), Some(("b2", 9)), "{ranges:?}");
+            assert_eq!(find(ranges, 40, 0), None, "{ranges:?}");
+            assert_eq!(find(ranges, 3, 20), Some(("a2", 3)), "{ranges:?}");
+            assert_eq!(find(ranges, 17, 20), Some(("b2", 7)), "{ranges:?}");
+        }
+    }
+
+    /// Kate declares ten cells too few for her skill sheet, so the copies that follow it seem to
+    /// be 130 cells apart instead of 140.
+    #[test]
+    fn a_recolored_copy_after_a_misdeclared_sheet_keeps_its_row() {
+        let text = "<bmp_begin>
+            file(0-69): k0.bmp w: 7 h: 7 row: 10 col: 7 file(70-139): k1.bmp w: 7 h: 7 row: 10 col: 7
+            file(140-209): k0.bmp w: 7 h: 7 row: 10 col: 7 file(210-279): k1.bmp w: 7 h: 7 row: 10 col: 7
+            file(280-309): k2.bmp w: 7 h: 7 row: 10 col: 3 file(310-409): skill.bmp w: 7 h: 7 row: 10 col: 11
+            file(410-439): k2.bmp w: 7 h: 7 row: 10 col: 3 file(440-539): skill.bmp w: 7 h: 7 row: 10 col: 11
+            <bmp_end>";
+        let kate = lf2_data::parse_dat_content(text.as_bytes(), 7, TYPE_CHARACTER);
+        let find = |pic, offset| {
+            let (sheet, rect) = resolve_sprite_pic(&kate, pic, offset, |_| Some((79, 87)))?;
+            Some((kate.sheets[sheet].path.as_str(), rect))
+        };
+        for pic in (0..140).chain(280..420) {
+            assert!(find(pic, 0).is_some());
+            assert_eq!(find(pic, 140), find(pic, 0), "pic {pic}");
         }
     }
 
@@ -412,77 +459,9 @@ mod tests {
             assert!(vfs.unlink(name));
         }
 
-        // --- Part 4: Kate repeated 130-cell bank +140 -> +130 remap vs unique alternate ---
-        renderer.clear_textures();
-        let mut bank_rgba = vec![0u8; 79 * 15 * 4];
-        for y in 0..15 {
-            for x in 0..79 {
-                let o = (y * 79 + x) * 4;
-                if y < 8 {
-                    bank_rgba[o] = 255; // top row red
-                } else {
-                    bank_rgba[o + 2] = 255; // bottom row blue
-                }
-                bank_rgba[o + 3] = 255;
-            }
-        }
-        vfs.write_file(
-            "bank.bmp",
-            encode_bmp_24bpp_dims(79, 15, &bank_rgba).unwrap(),
-        );
-        for i in 0..2 {
-            file.sheets[i].start_idx = 280 + (i as i32) * 130;
-            file.sheets[i].row = 10;
-            file.sheets[i].col = 2;
-            file.sheets[i].path = "bank.bmp".into();
-        }
-        renderer.set_edition(Edition::Kate1);
-        check(
-            &mut renderer,
-            &mut screen,
-            &vfs,
-            &mut file,
-            &mut obj,
-            280,
-            0,
-            RED,
-        );
-        check(
-            &mut renderer,
-            &mut screen,
-            &vfs,
-            &mut file,
-            &mut obj,
-            280,
-            140,
-            RED,
-        );
-        check(
-            &mut renderer,
-            &mut screen,
-            &vfs,
-            &mut file,
-            &mut obj,
-            290,
-            140,
-            BLUE,
-        );
-
-        vfs.write_file("unique.bmp", make_solid_sheet_bmp(79, 15, GREEN));
-        file.sheets[1].path = "unique.bmp".into();
-        check(
-            &mut renderer,
-            &mut screen,
-            &vfs,
-            &mut file,
-            &mut obj,
-            280,
-            140,
-            GREEN,
-        );
         renderer.clear_textures();
 
-        // --- Part 5: Floating opponent HP bars (slot 20 outside HUD slots, #fa5458 fill) ---
+        // --- Part 4: Floating opponent HP bars (slot 20 outside HUD slots, #fa5458 fill) ---
         let mut enemy = EntityRenderView {
             slot: 20,
             team: 5,

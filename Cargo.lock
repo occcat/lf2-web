@@ -1391,6 +1391,7 @@ dependencies = [
  "lf2-core",
  "lf2-data",
  "lf2-testkit",
+ "serde_json",
 ]
 
 [[package]]
@@ -1430,6 +1431,20 @@ version = "0.1.0"
 dependencies = [
  "lf2-core",
  "lf2-data",
+]
+
+[[package]]
+name = "lf2-visual"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "lf2-app",
+ "lf2-core",
+ "lf2-data",
+ "lf2-gameplay",
+ "lf2-render",
+ "lf2-testkit",
+ "serde_json",
 ]
 
 [[package]]

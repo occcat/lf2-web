@@ -258,6 +258,48 @@ class WebTests(unittest.TestCase):
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
+    def test_key_texts_follow_the_engine(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        names = "keyName|keyGroup|movementKeys|renderKeys|syncKeys|getPlayerKeySummary|commandKeys|escapeText"
+        rules = re.findall(rf"^  function (?:{names})\(.*?^  }}$", html, re.S | re.M)
+        self.assertEqual(len(rules), 8)
+        rules.append(re.search(r"^  const KEY_NAMES = .*?^  };$", html, re.S | re.M)[0])
+        rules.append(re.search(r"^  let playerKeys = .*?;$", html, re.M)[0])
+        checks = """
+        const assert = require('node:assert/strict');
+        const elements = {keyGuide: {}, keyPresetSelect: {value: '0'}};
+        const document = {getElementById: id => elements[id]};
+        const EDITION_FAMILY = {}, activeEdition = 'ntsd', activeManifest = {characters: []}, search = {value: ''};
+        const network = {localSlot: () => null};
+        let redrawn = 0;
+        function renderCombos() { redrawn++; }
+        function renderCharacterMoves() { redrawn++; }
+        const guide = () => elements.keyGuide.innerHTML.replace(/<kbd>(.*?)<\\/kbd>/g, '[$1]').replace(/<.*?>/g, '|');
+        const wasd = [87, 83, 65, 68, 74, 75, 76];
+
+        // The same preset loads different keys in each edition.
+        const vanilla = [[104, 98, 100, 102, 101, 96, 107], [87, 88, 65, 68, 83, 9, 192],
+          [38, 40, 37, 39, 13, 16, 17], [73, 188, 74, 76, 75, 32, 190]];
+        syncKeys({p1Preset: 2, playerKeys: vanilla});
+        assert.equal(elements.keyPresetSelect.value, 2);
+        assert.equal(guide(), '|移动 小键盘 [8][4][2][6]||攻击 小键盘 [5]||跳跃 小键盘 [0]||防御 小键盘 [+]|');
+        assert.deepEqual([0, 1, 2, 3, 4].map(getPlayerKeySummary), [
+          '小键盘 8426 移动 ｜ 小键盘 5 攻 / 小键盘 0 跳 / 小键盘 + 防', 'WAXD 移动 ｜ S 攻 / Tab 跳 / ` 防',
+          '↑←↓→ 移动 ｜ 回车 攻 / Shift 跳 / Ctrl 防', 'IJ,L 移动 ｜ K 攻 / 空格 跳 / . 防', '']);
+        assert.equal(commandKeys('防 → 前 攻').replace(/<.*?>/g, ''), '小键盘 + → 小键盘 6 小键盘 5');
+        assert.equal(redrawn, 2);
+
+        // Nothing is redrawn until the keys change, for example on the controls screen.
+        syncKeys({p1Preset: 2, playerKeys: vanilla.map(keys => [...keys])});
+        assert.equal(redrawn, 2);
+        syncKeys({p1Preset: 2, playerKeys: [wasd, ...vanilla.slice(1)]});
+        assert.equal(redrawn, 4);
+        assert.equal(guide(), '|移动 [W][A][S][D]||攻击 [J]||跳跃 [K]||防御 [L]|');
+        syncKeys({p1Preset: 2, playerKeys: [[0, 1003, ...wasd.slice(2)], ...vanilla.slice(1)]});
+        assert.equal(getPlayerKeySummary(0), '未设置 A 手柄 4 D 移动 ｜ J 攻 / K 跳 / L 防');
+        """
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
+
     def build_assets(self, *extra_args, env_override=None):
         env = {
             **os.environ,
@@ -294,7 +336,8 @@ class WebTests(unittest.TestCase):
             (data / "broken.wav").write_bytes(b"invalid")
             (data / "Thumbs.db").write_bytes(b"windows-thumb-cache")
             (self.resources / name / "sprite/sys").mkdir(parents=True, exist_ok=True)
-            (self.resources / name / "sprite/sys/jack_b.bmp").write_bytes(bmp)
+            for sheet in ("jack_b", "Jack_0_mirror", "mirror", "mirror2"):
+                (self.resources / name / f"sprite/sys/{sheet}.bmp").write_bytes(bmp)
 
     def test_missing_inputs_preserve_previous_build(self):
         old = self.dist / "cas/previous.bin"
@@ -317,6 +360,7 @@ class WebTests(unittest.TestCase):
         report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["stockUiSource"], "vanilla-ui")
         self.assertEqual(report["skippedGarbageCount"], 5)
+        self.assertEqual(report["skippedMirrorsCount"], 5)
         manifests = self.dist / "manifests"
         self.assertEqual({p.stem for p in manifests.glob("*.json")}, set(EDITIONS))
         urls = set()
@@ -325,7 +369,9 @@ class WebTests(unittest.TestCase):
             self.assertEqual(manifest["edition"], key)
             self.assertNotIn("data/broken.wav", manifest["files"])
             self.assertNotIn("data/thumbs.db", manifest["files"])
-            self.assertIn("sprite/sys/jack_b.bmp", manifest["files"])
+            # Only copies of a sheet facing left are left out, not every name with "mirror" in it.
+            sheets = {p for p in manifest["files"] if p.startswith("sprite/sys/")}
+            self.assertEqual(sheets, {f"sprite/sys/{n}.bmp" for n in ("jack_b", "mirror", "mirror2")})
             url = manifest["files"]["data/ui/test.bmp"]["url"]
             self.assertEqual((self.dist / url).read_bytes(), bmp)
             hero = manifest["characters"][0]

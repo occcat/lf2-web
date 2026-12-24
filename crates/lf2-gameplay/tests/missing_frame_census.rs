@@ -191,11 +191,6 @@ fn no_object_stays_on_an_undefined_frame() {
 
 /// Longest wait for a frame to hand over to its undefined `next`.
 const MAX_ENTRY_TICKS: u32 = 400;
-/// Frames the engine itself assigns on hits, throws, landings and pick-ups.
-const ENGINE_FRAMES: [u32; 34] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 30, 40, 55, 60, 70, 90, 102,
-    115, 116, 180, 186, 200, 212, 245, 290,
-];
 
 /// What became of the object a replayed reference put on an undefined frame.
 #[derive(Debug, PartialEq)]
@@ -324,13 +319,13 @@ fn follow(
     Fate::Unused
 }
 
-/// Replays every reference to an undefined frame in one edition's data, plus every frame the
-/// engine assigns by number. Returns the references that leave an object parked.
+/// Replays every reference to an undefined frame in one edition's data, then puts each kind of
+/// object on every frame number it leaves out. Returns the cases that leave an object parked.
 fn replay_references(edition: Edition, db: &AssetDb) -> Vec<String> {
     let name = edition.as_str();
     let mut stuck = Vec::new();
-    let mut engine_longest = 0;
-    let mut engine_cases = 0;
+    let mut placed_longest = 0;
+    let mut placed_cases = 0;
     let mut record = |what: String, fate: &Fate, verbose: bool| {
         if verbose {
             println!("[{name}] {what}: {fate:?}");
@@ -372,17 +367,18 @@ fn replay_references(edition: Edition, db: &AssetDb) -> Vec<String> {
             }
         }
 
-        let missing = ENGINE_FRAMES.iter().filter(|&&f| is_undefined(file, f));
-        for &frame in missing {
+        // Hits, throws and landings assign frame numbers of their own, some of them at random, so
+        // every number the file leaves out has to work.
+        for frame in (0..MAX_FRAMES as u32).filter(|&f| is_undefined(file, f)) {
             for y in [0, -80] {
                 let (mut world, slot) = stage_object(edition, db, file.id, frame, y);
                 let fate = follow(&mut world, db, file.id, frame, Some(slot));
-                engine_cases += 1;
+                placed_cases += 1;
                 if let Fate::Removed { ticks } | Fate::Recovered { ticks, .. } = fate {
-                    engine_longest = engine_longest.max(ticks);
+                    placed_longest = placed_longest.max(ticks);
                 }
                 record(
-                    format!("engine {path} {frame} at y {y}"),
+                    format!("placed {path} {frame} at y {y}"),
                     &fate,
                     fate == Fate::Stuck,
                 );
@@ -390,7 +386,7 @@ fn replay_references(edition: Edition, db: &AssetDb) -> Vec<String> {
         }
     }
 
-    println!("[{name}] engine-assigned frames: {engine_cases} cases, longest {engine_longest}");
+    println!("[{name}] placed on undefined frames: {placed_cases} cases, longest {placed_longest}");
 
     // `act` in stage.dat. A phase cannot be cleared while one of its fighters is frozen.
     for stage in db.stages.stages.values() {

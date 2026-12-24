@@ -47,8 +47,8 @@ pub fn show(args: &Args) -> Result<()> {
         let camera = world.camera_x;
         if follow {
             let x = world.pool.slots[slot.min(MAX_OBJECTS - 1)].x;
-            let end = (world.bg_width - WINDOW_WIDTH as i32).max(0);
-            world.camera_x = (x - WINDOW_WIDTH as i32 / 2).clamp(0, end);
+            let end = (world.bg_width - WINDOW_WIDTH).max(0);
+            world.camera_x = (x - WINDOW_WIDTH / 2).clamp(0, end);
         }
         checker.look(&mut session.app, &bg, &site);
         let view = std::mem::replace(&mut session.app.world.camera_x, camera);

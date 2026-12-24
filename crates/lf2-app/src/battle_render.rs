@@ -37,6 +37,17 @@ pub struct BattleRenderConfig {
     /// Optional presentation-only `(slot, x, y, z)` overrides for 120/240Hz sub-tick
     /// interpolation & 2-frame rollback smoothing (simulation hitboxes remain untouched).
     pub visual_overrides: Vec<(usize, i32, i32, i32)>,
+    /// Presentation-only camera shift matching `visual_overrides` (`0` when not interpolating).
+    pub visual_camera_dx: i32,
+}
+
+impl BattleRenderConfig {
+    fn visual_override(&self, slot: usize) -> Option<(i32, i32, i32)> {
+        self.visual_overrides
+            .iter()
+            .find(|&&(s, _, _, _)| s == slot)
+            .map(|&(_, vx, vy, vz)| (vx, vy, vz))
+    }
 }
 
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
@@ -100,13 +111,37 @@ pub fn battle_view_x(world: &WorldState, db: &AssetDb, bg_width: i32) -> i32 {
     view_x
 }
 
+/// Whether `bg` is drawn from `bg.dat` layers (and so runs the background animation counter)
+/// rather than by the hard-coded Default Arena 99 painter.
+#[inline]
+pub(crate) fn has_layered_background(bg: &BackgroundDef) -> bool {
+    bg.id != 99 && !bg.layers.is_empty()
+}
+
 /// Computes floating enemy HP bars (`VisibleOpponent`) for the active battle world.
 pub fn compute_world_visible_opponents(
     world: &WorldState,
     db: &AssetDb,
     local_slot: Option<usize>,
 ) -> Vec<VisibleOpponent> {
-    let ally_team = local_slot
+    collect_visible_opponents(
+        world,
+        db,
+        &BattleRenderConfig {
+            local_slot,
+            ..Default::default()
+        },
+    )
+}
+
+/// Same, at the interpolated positions in `cfg`, so bars stay attached to the drawn fighters.
+fn collect_visible_opponents(
+    world: &WorldState,
+    db: &AssetDb,
+    cfg: &BattleRenderConfig,
+) -> Vec<VisibleOpponent> {
+    let ally_team = cfg
+        .local_slot
         .and_then(|s| (s < MAX_OBJECTS && world.pool.exists[s]).then_some(world.pool.slots[s].team))
         .or_else(|| {
             (0..8usize)
@@ -125,10 +160,14 @@ pub fn compute_world_visible_opponents(
         if db.file(obj.file_idx).is_none() {
             continue;
         }
-        pairs.push((object_to_render_view(i, obj), obj.file_idx.as_usize()));
+        let mut view = object_to_render_view(i, obj);
+        if let Some((vx, vy, vz)) = cfg.visual_override(i) {
+            (view.x, view.y, view.z) = (vx, vy, vz);
+        }
+        pairs.push((view, obj.file_idx.as_usize()));
     }
 
-    let view_x = battle_view_x(world, db, world.bg_width);
+    let view_x = battle_view_x(world, db, world.bg_width) + cfg.visual_camera_dx;
     compute_opponent_hp(
         pairs.iter().map(|(view, fidx)| (view, &db.files[*fidx])),
         ally_team,
@@ -142,9 +181,11 @@ pub fn compute_world_visible_opponents(
 /// Renders one complete battle frame into `renderer` and executes it onto `sw` (`794×550` RGBA8888),
 /// returning the computed floating `VisibleOpponent` list.
 ///
-/// Matches `patched_src/app/app.cpp::render_battle` Z-order 1:1.
+/// Matches `patched_src/app/app.cpp::render_battle` Z-order 1:1. Only reads `world`: hit sparks
+/// and the background counter advance with logic ticks (`WorldState::advance_hit_sparks`,
+/// `Lf2Renderer::advance_bg_anim`), so any number of renders per tick gives the same picture.
 pub fn render_battle_world(
-    world: &mut WorldState,
+    world: &WorldState,
     db: &AssetDb,
     vfs: &MemoryVfs,
     bg: Option<&BackgroundDef>,
@@ -154,13 +195,12 @@ pub fn render_battle_world(
 ) -> Vec<VisibleOpponent> {
     renderer.begin_frame();
     renderer.set_edition(db.edition);
-    renderer.set_bg_anim_paused(world.battle_paused);
     renderer.fill_surface(0);
 
     // 1. Arena background pass (custom bg.dat layers or Arena 99 BACK99_1..3 fallback)
     let active_bg = bg.unwrap_or(&db.default_arena);
-    let view_x = battle_view_x(world, db, active_bg.width);
-    if active_bg.id != 99 && !active_bg.layers.is_empty() {
+    let view_x = battle_view_x(world, db, active_bg.width) + cfg.visual_camera_dx;
+    if has_layered_background(active_bg) {
         renderer.draw_background(vfs, active_bg, view_x, 0);
     } else {
         let sky_tex = renderer.load_texture(vfs, "BACK99_1.bmp", true);
@@ -224,11 +264,7 @@ pub fn render_battle_world(
             continue;
         };
 
-        let vis_override = cfg
-            .visual_overrides
-            .iter()
-            .find(|&&(s, _, _, _)| s == idx)
-            .map(|&(_, vx, vy, vz)| (vx, vy, vz));
+        let vis_override = cfg.visual_override(idx);
 
         if let Some(sh_tex) = shadow_tex {
             if world.is_shadow_visible(db, ObjSlot(idx as u16)) {
@@ -306,27 +342,21 @@ pub fn render_battle_world(
             renderer.draw_text(&tag, tx, ty, tr, tg, tb, 1, true);
         }
 
-        // SPARK.bmp hit flashes (advancing spark_kind matching app.cpp:4196-4208)
-        let gain_x = view.gain_x;
-        let obj = &mut world.pool.slots[idx];
-        let mut j = 0usize;
-        while j < obj.spark_count.min(10) {
-            if let Some((srect, ox, oy)) = get_spark_subrect(obj.sparks[j].kind) {
-                if let Some(stex) = spark_tex {
-                    let sx = obj.sparks[j].x + gain_x - view_x + ox;
-                    let sy = obj.sparks[j].y + oy;
+        // SPARK.bmp hit flashes
+        let obj = &world.pool.slots[idx];
+        if let Some(stex) = spark_tex {
+            for spark in &obj.sparks[..obj.spark_count.min(obj.sparks.len())] {
+                if let Some((srect, ox, oy)) = get_spark_subrect(spark.kind) {
+                    let sx = spark.x + view.gain_x - view_x + ox;
+                    let sy = spark.y + oy;
                     renderer.draw_sprite(stex, Some(srect), sx, sy, false, 255);
                 }
-                obj.sparks[j].kind += 1;
-            } else if j + 1 == obj.spark_count {
-                obj.spark_count -= 1;
             }
-            j += 1;
         }
     }
 
     // 4. Floating opponent HP bars + 8-panel top HUD bar (0x0041ae60)
-    let opponents = compute_world_visible_opponents(world, db, cfg.local_slot);
+    let opponents = collect_visible_opponents(world, db, cfg);
     if world.hud_visible {
         renderer.draw_opponent_hp(&opponents);
 

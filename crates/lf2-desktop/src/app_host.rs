@@ -152,6 +152,18 @@ impl DesktopEngineHost for AppDesktopHost {
         keep
     }
 
+    fn ms_until_next_step(&self) -> f64 {
+        self.app.ms_until_next_step()
+    }
+
+    fn frame_serial(&self) -> u32 {
+        self.app.frame_serial()
+    }
+
+    fn wants_frame(&self) -> bool {
+        self.app.needs_render()
+    }
+
     fn rgba_framebuffer(&self) -> &[u8] {
         self.app.sw.as_rgba_bytes()
     }
@@ -204,6 +216,7 @@ impl DesktopEngineHost for AppDesktopHost {
                     self.app.vfs.write_file(&rel_str, bytes);
                     if lower.ends_with(".bmp") {
                         let _ = self.app.renderer.release_texture(&self.app.vfs, &rel_str);
+                        self.app.request_redraw();
                     } else if lower.ends_with(".dat") || lower.ends_with(".txt") {
                         need_data_reload = true;
                     }

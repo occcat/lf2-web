@@ -16,6 +16,7 @@ pub mod events;
 pub mod grapple;
 pub mod lua_host;
 pub mod object;
+pub mod presentation;
 pub mod rollback_sim;
 pub mod stage;
 pub mod survival;

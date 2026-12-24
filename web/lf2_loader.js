@@ -12,6 +12,7 @@
     'lf2_web_toggle_hitbox_debug',
     'lf2_web_set_sprite_smoothing',
     'lf2_web_set_ground_blend',
+    'lf2_web_set_subtick_interpolation',
     'lf2_web_set_clean_bgm',
     'lf2_web_set_edition_index',
     'lf2_web_reload_edition',
@@ -1236,6 +1237,8 @@
     }
     var ctx = canvas.getContext('2d', { alpha: false, desynchronized: false }) || canvas.getContext('2d');
     if (!ctx) return null;
+    // A GPU reset blanks the canvas; draw the current picture again even if it is not new.
+    canvas.addEventListener('contextrestored', function () { presentedSerial = null; }, false);
     var imgData = typeof ctx.createImageData === 'function'
       ? ctx.createImageData(FB_W, FB_H)
       : { width: FB_W, height: FB_H, data: new Uint8ClampedArray(FB_BYTES) };
@@ -1310,6 +1313,7 @@
     if (global.document && global.document.addEventListener) {
       global.document.addEventListener('visibilitychange', function () {
         if (global.document.hidden) releaseAllKeys();
+        else presentedSerial = null;
       }, false);
     }
 
@@ -1348,6 +1352,20 @@
   // --- Frame Loop ---
   var rafRunning = false;
   var rafId = 0;
+  // Serial of the picture on the canvas. null means unknown, so the next frame is presented.
+  var presentedSerial = null;
+
+  function presentIfNew() {
+    var p = ensurePresenter();
+    if (!p) return;
+    // Wasm built before lf2_frame_serial existed redraws every frame: always present.
+    var serial = typeof wasmExports.lf2_frame_serial === 'function'
+      ? wasmExports.lf2_frame_serial()
+      : null;
+    if (serial !== null && serial === presentedSerial) return;
+    p.present();
+    presentedSerial = serial;
+  }
 
   function frameStep(nowMs) {
     if (!rafRunning) return;
@@ -1359,8 +1377,7 @@
     noteAudioRunning();
     pumpAudioStream();
     flushRollbackOutbound();
-    var p = ensurePresenter();
-    if (p) p.present();
+    presentIfNew();
   }
 
   function startFrameLoop() {

@@ -11,6 +11,7 @@ use crate::menu_render::{
     RecordingNotifyState,
 };
 use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+use crate::present::{active_background, PresentState};
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
     default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
@@ -29,7 +30,6 @@ use lf2_core::{
 };
 use std::sync::Arc;
 
-const TICK_STEP_FAST_MS: f64 = 3.0;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
@@ -92,6 +92,7 @@ pub struct Lf2App {
     pub rollback: Option<RollbackMatchSession>,
     pub visual_interp: VisualInterpState,
     pub render_subtick_alpha: f32,
+    pub(crate) present: PresentState,
 
     pub last_frame_time_ms: Option<f64>,
     pub accumulator_ms: f64,
@@ -147,6 +148,7 @@ impl Lf2App {
             rollback: None,
             visual_interp: VisualInterpState::new(false),
             render_subtick_alpha: 1.0,
+            present: PresentState::new(),
             last_frame_time_ms: None,
             accumulator_ms: 0.0,
             quit_requested: false,
@@ -190,6 +192,7 @@ impl Lf2App {
     #[inline]
     pub fn set_subtick_interpolation(&mut self, enabled: bool) {
         self.visual_interp.enabled = enabled;
+        self.request_redraw();
         if !enabled {
             self.visual_interp.reset();
             self.render_subtick_alpha = 1.0;
@@ -267,6 +270,7 @@ impl Lf2App {
     /// Used by both `reload_edition_assets` (with title BGM & initial render) and headless `qa_init`.
     pub fn load_edition_internal(&mut self, edition: Edition, enter_title_with_bgm: bool) -> i32 {
         self.edition = edition;
+        self.request_redraw();
         // Step 1: Tear down previous audio/textures cleanly
         self.audio.stop_all();
         self.audio.bgm.stop();
@@ -457,6 +461,7 @@ impl Lf2App {
             ));
         }
         self.lua_hot_reload.queue_reload(name, source);
+        self.request_redraw();
         let report = self.apply_pending_lua_hot_reloads();
         if let Some((_, err)) = report.failed.into_iter().next() {
             return Err(err);
@@ -466,6 +471,7 @@ impl Lf2App {
 
     /// Hot-reloads a file already updated inside `self.vfs` (`.lua`, `.bmp`, `.dat`, `.txt`, `.wav`).
     pub fn hot_reload_vfs(&mut self, path: &str) -> Result<usize, String> {
+        self.request_redraw();
         let lower = lf2_core::to_lower_posix_path(path);
         if lower.ends_with(".lua") {
             let raw = self
@@ -583,6 +589,7 @@ impl Lf2App {
         if mounted_ids.is_empty() {
             return mounted_ids;
         }
+        self.request_redraw();
         let packs: Vec<Arc<MountedPack>> = {
             let snap = self.mount_queue.snapshot();
             mounted_ids
@@ -650,6 +657,7 @@ impl Lf2App {
         self.edition = Edition::from_index(idx);
         self.router.edition = self.edition;
         self.renderer.set_edition(self.edition);
+        self.request_redraw();
     }
 
     pub fn apply_p1_preset(&mut self, preset_id: i32) {
@@ -657,6 +665,7 @@ impl Lf2App {
             return;
         }
         self.router.apply_p1_key_preset(preset_id, Some(&self.vfs));
+        self.request_redraw();
     }
 
     pub fn set_master_volume_pct(&mut self, pct: i32) {
@@ -664,6 +673,7 @@ impl Lf2App {
         self.router.input.set_master_volume_pct(clamped);
         self.audio.set_master_volume_pct(clamped);
         self.flush_bgm_commands();
+        self.request_redraw();
     }
 
     pub fn master_volume_pct(&self) -> i32 {
@@ -672,11 +682,13 @@ impl Lf2App {
 
     pub fn set_sprite_smoothing(&mut self, enabled: bool) {
         self.renderer.set_sprite_smoothing(enabled);
+        self.request_redraw();
     }
 
     /// Toggles matching the 16-bit ground fill to the tiles over it (render only).
     pub fn set_ground_blend(&mut self, enabled: bool) {
         self.renderer.set_ground_blend(enabled);
+        self.request_redraw();
     }
 
     pub fn set_clean_bgm(&mut self, enabled: bool) {
@@ -687,6 +699,7 @@ impl Lf2App {
         let next = !self.router.input.frame_debugger_active;
         self.router.input.frame_debugger_active = next;
         self.renderer.set_hitbox_debug(next);
+        self.request_redraw();
         next
     }
 
@@ -698,6 +711,7 @@ impl Lf2App {
         self.router.input.cheat_herofighter = true;
         self.world.cheat_lf2net = true;
         self.world.cheat_herofighter = true;
+        self.request_redraw();
     }
 
     pub fn test_sound(&mut self) -> i32 {
@@ -726,6 +740,7 @@ impl Lf2App {
             }
         }
         self.play_ui_sound(UiSoundId::Join);
+        self.request_redraw();
     }
 
     /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`).
@@ -826,6 +841,7 @@ impl Lf2App {
         }
         o.frame_id1 = chosen as u32;
         o.wait_counter = 0;
+        self.request_redraw();
         1
     }
 
@@ -841,9 +857,25 @@ impl Lf2App {
             return;
         }
         let shift = self.router.input.is_key_down(VirtualKey::Shift.as_u8());
+        let before = self.battle_key_overlays();
         let acts = self.router.on_key_down(vk, shift, false);
         self.sync_input_side_effects();
         self.handle_host_actions(&acts);
+        // In battle, keys show up with the next logic tick except for F10 and the volume OSD.
+        // Redrawing on every key-repeat event there would only waste work.
+        if !self.in_battle() || before != self.battle_key_overlays() {
+            self.request_redraw();
+        }
+    }
+
+    /// Everything a key press changes on the battle screen without waiting for a logic tick.
+    fn battle_key_overlays(&self) -> (bool, bool, i32) {
+        let input = &self.router.input;
+        (
+            input.frame_debugger_active,
+            input.volume_display_timer > 0,
+            input.master_volume_pct(),
+        )
     }
 
     pub fn send_vk_up(&mut self, vk: u8) {
@@ -864,13 +896,19 @@ impl Lf2App {
         if self.online.active {
             return;
         }
-        self.router.input.on_mouse_move(x as i16, y as i16);
+        let (x, y) = (x as i16, y as i16);
+        // Only the menu scenes draw the cursor.
+        if !self.in_battle() && (x, y) != (self.router.input.mouse_x, self.router.input.mouse_y) {
+            self.request_redraw();
+        }
+        self.router.input.on_mouse_move(x, y);
         self.router.input.on_mouse_left((buttons & 1) != 0);
         self.router.input.on_mouse_right((buttons & 2) != 0);
     }
 
     pub fn reset_input(&mut self) {
         self.router.input.reset();
+        self.request_redraw();
     }
 
     fn sync_input_side_effects(&mut self) {
@@ -977,6 +1015,10 @@ impl Lf2App {
         let Some(db) = self.db.clone() else {
             return;
         };
+
+        self.request_redraw();
+        // Positions remembered from the previous match must not pull the new one around.
+        self.visual_interp.reset();
 
         let selected_mode = self.router.char_select.selected_mode;
         let selected_bg_id = self.router.char_select.selected_bg_id;
@@ -1225,8 +1267,8 @@ impl Lf2App {
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.renderer.set_bg_anim_paused(false);
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.request_redraw();
         self.audio.bgm.play("bgm/main.wma");
         self.flush_bgm_commands();
     }
@@ -1385,8 +1427,8 @@ impl Lf2App {
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.renderer.set_bg_anim_paused(false);
-        self.renderer.reset_bg_anim();
+        self.reset_bg_anim();
+        self.accumulator_ms = 0.0;
 
         self.enter_battle_from_loading(false);
         true
@@ -1420,8 +1462,14 @@ impl Lf2App {
             slot_inputs,
             ..Default::default()
         };
+        if self.visual_interp.enabled {
+            self.visual_interp.capture_prev(&self.world);
+        }
         let mut obs = NoopObserver;
         self.step_world_tick_inner(&frame_in, &mut obs, self.online.catching_up);
+        self.finish_logic_tick();
+        // Lockstep ticks arrive from the network; `tick_with_dt_ms` measures the time since.
+        self.accumulator_ms = 0.0;
         self.online.frame = frame;
 
         if self.world.mode == GameMode::Stage && self.world.round_counter >= 80 {
@@ -1488,6 +1536,7 @@ impl Lf2App {
         self.online_catchup(false);
         let saved = self.online.clone();
         self.online = OnlineRoomState::default();
+        self.accumulator_ms = 0.0;
 
         self.return_to_menu();
         self.router.char_select.slots = saved.saved_slots;
@@ -1720,7 +1769,7 @@ impl Lf2App {
         }
         self.visual_interp.capture_prev(&self.world);
 
-        let (report, emitted_audio, world_events) = {
+        let (report, emitted_audio, world_events, simulated) = {
             let rb = self.rollback.as_mut().expect("checked");
             let slot = rb.local_slot;
             let bits = rb.consume_local_input();
@@ -1728,9 +1777,16 @@ impl Lf2App {
             rb.last_report = report.clone();
             let audio_triggers = rb.session.sim.drain_emitted_audio();
             let w_events = rb.session.sim.drain_world_events();
+            let tick_before = self.world.tick_count;
             self.world = rb.session.sim.world.clone();
-            (report, audio_triggers, w_events)
+            let simulated = self.world.tick_count != tick_before;
+            (report, audio_triggers, w_events, simulated)
         };
+        // Re-simulated ticks were already shown once; only the newly reached one counts.
+        if simulated {
+            self.advance_bg_anim();
+        }
+        self.finish_logic_tick();
 
         if report.rollback_depth > 0 {
             self.visual_interp
@@ -1899,15 +1955,20 @@ impl Lf2App {
         observer: &mut O,
         suppress_audio: bool,
     ) -> Option<ReplayFrame10> {
+        let tick_before = self.world.tick_count;
         let rec = {
             let db = self.db.as_ref()?;
             let lua_before = LuaTickSnapshot::capture(&self.world, db, &self.lua);
+            self.world.advance_hit_sparks();
             let rec = self.world.step_battle_frame(db, frame_in, observer);
             if !self.world.battle_paused {
                 step_lua_hooks_after_tick(&mut self.world, db, &mut self.lua, &lua_before);
             }
             rec
         };
+        if self.world.tick_count != tick_before {
+            self.advance_bg_anim();
+        }
 
         self.audio.set_camera_x(self.world.camera_x);
         if !suppress_audio {
@@ -2001,6 +2062,12 @@ impl Lf2App {
         if self.online.active {
             return None;
         }
+        let rec = self.step_local_tick(observer);
+        self.finish_logic_tick();
+        rec
+    }
+
+    fn step_local_tick<O: SimObserver>(&mut self, observer: &mut O) -> Option<ReplayFrame10> {
         if self.rollback.is_some() {
             self.frame_counter = self.frame_counter.wrapping_add(1);
             let _ = self.rollback_step_local_tick();
@@ -2032,8 +2099,7 @@ impl Lf2App {
                     self.audio.stop_all();
                     self.audio.set_kate_bgm_paused(false);
                     self.audio.bgm.set_paused(false);
-                    self.renderer.set_bg_anim_paused(false);
-                    self.renderer.reset_bg_anim();
+                    self.reset_bg_anim();
                     self.enter_battle_from_loading(true);
                     return None;
                 }
@@ -2099,24 +2165,17 @@ impl Lf2App {
     }
 
     /// Advances the fixed-timestep accumulator (`33ms` normal / `3ms` fast-forward), renders
-    /// the current frame to `self.sw`, and returns `false` if a clean exit was requested.
+    /// to `self.sw` if [`Self::needs_render`], and returns `false` if a clean exit was requested.
     pub fn tick_with_dt_ms(&mut self, dt_ms: f64) -> bool {
         if self.quit_requested {
             return false;
         }
-        if !self.online.active {
-            let clamped = dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
-            self.accumulator_ms += clamped;
-            let pacing_ms = self
-                .rollback
-                .as_ref()
-                .map(|rb| f64::from(rb.last_report.recommended_pacing_us) / 1000.0)
-                .unwrap_or(0.0);
-            let step = if self.in_battle() && self.world.fast_forward && self.rollback.is_none() {
-                TICK_STEP_FAST_MS
-            } else {
-                (TICK_STEP_BATTLE_MS as f64 + pacing_ms).max(16.0)
-            };
+        let step = self.logic_step_ms();
+        self.accumulator_ms += dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
+        if self.online.active {
+            // `online_step` runs the ticks and restarts this clock; it only drives interpolation.
+            self.accumulator_ms = self.accumulator_ms.min(step);
+        } else {
             let mut steps = 0u32;
             while self.accumulator_ms >= step && steps < 12 {
                 self.accumulator_ms -= step;
@@ -2126,13 +2185,15 @@ impl Lf2App {
                     return false;
                 }
             }
-            self.render_subtick_alpha = if self.visual_interp.enabled {
-                (self.accumulator_ms / step).clamp(0.0, 1.0) as f32
-            } else {
-                1.0
-            };
         }
-        self.render();
+        self.render_subtick_alpha = if self.visual_interp.enabled {
+            (self.accumulator_ms / step).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        if self.needs_render() {
+            self.render();
+        }
         !self.quit_requested
     }
 
@@ -2147,18 +2208,20 @@ impl Lf2App {
     }
 
     /// Renders the current scene (either Battle compositor or one of the 9 non-battle scenes)
-    /// into `self.sw` (`794×550` RGBA8888).
+    /// into `self.sw` (`794×550` RGBA8888), unconditionally.
     pub fn render(&mut self) {
+        self.compose_frame();
+        self.mark_presented();
+    }
+
+    fn compose_frame(&mut self) {
         if self.in_battle() {
             if let Some(db) = self.db.as_ref() {
-                let bg = db
-                    .background_by_id(self.active_bg_id)
-                    .or_else(|| db.backgrounds.get(self.world.bg_index))
-                    .unwrap_or(&db.default_arena);
+                let bg = active_background(db, self.active_bg_id, self.world.bg_index);
+                let alpha = self.render_subtick_alpha;
+                let visual_camera_dx = self.visual_interp.camera_dx(&self.world, alpha);
                 let visual_overrides = if self.visual_interp.enabled {
-                    let ov = self
-                        .visual_interp
-                        .build_overrides(&self.world, self.render_subtick_alpha);
+                    let ov = self.visual_interp.build_overrides(&self.world, alpha);
                     self.visual_interp.step_render_smoothing();
                     ov
                 } else {
@@ -2172,10 +2235,11 @@ impl Lf2App {
                         .then_some(self.online.local as usize)
                         .or_else(|| self.rollback.as_ref().map(|r| r.local_slot)),
                     visual_overrides,
+                    visual_camera_dx,
                     ..Default::default()
                 };
                 render_battle_world(
-                    &mut self.world,
+                    &self.world,
                     db,
                     &self.vfs,
                     Some(bg),
@@ -2283,10 +2347,7 @@ impl Lf2App {
         snap.battle_elapsed = self.world.battle_elapsed;
 
         if let Some(db) = self.db.as_ref() {
-            let abg = db
-                .background_by_id(self.active_bg_id)
-                .or_else(|| db.backgrounds.get(self.world.bg_index))
-                .unwrap_or(&db.default_arena);
+            let abg = active_background(db, self.active_bg_id, self.world.bg_index);
             snap.active_bg_id = abg.id;
             snap.active_bg_name = abg.name.clone();
             snap.active_bg_width = abg.width;

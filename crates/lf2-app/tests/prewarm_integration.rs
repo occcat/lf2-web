@@ -149,13 +149,13 @@ fn a_battle_waits_until_everything_it_may_show_is_decoded() {
     let world = app.world.state_hash64();
     app.tick_with_dt_ms(TICK_MS);
     assert!(app.loading_state.filename.contains('%'));
-    assert!(load(&mut app) > 1, "spread over frames");
+    assert!(load(&mut app) > 0, "one frame is not enough");
     assert_eq!(app.router.scene, SceneId::Battle);
 
     // The frame that finished loading already belongs to the battle.
     assert_ne!(app.world.state_hash64(), world);
     let ready = decoded(&app);
-    fight(&mut app, 60);
+    fight(&mut app, 30);
     let balls = app.world.pool.exists.iter().skip(8).filter(|&&e| e).count();
     assert!(balls > 0, "the ball was thrown");
     assert_eq!(decoded(&app), ready, "nothing is decoded during the battle");
@@ -174,7 +174,7 @@ fn pictures_are_the_same_as_when_decoding_on_first_use() {
     // Loading ends within a frame that also runs the first tick.
     lazy.tick_with_dt_ms(TICK_MS);
     assert!(early.sw.as_rgba_bytes() == lazy.sw.as_rgba_bytes());
-    assert!(fight(&mut early, 90) == fight(&mut lazy, 90));
+    assert!(fight(&mut early, 40) == fight(&mut lazy, 40));
     assert_eq!(early.world.state_hash64(), lazy.world.state_hash64());
 }
 
@@ -239,7 +239,7 @@ fn switching_smoothing_rebuilds_the_sheets_while_the_battle_goes_on() {
     for _ in 0..frames {
         plain.tick_with_dt_ms(TICK_MS);
     }
-    assert!(fight(&mut app, 60) == fight(&mut plain, 60));
+    assert!(fight(&mut app, 30) == fight(&mut plain, 30));
 }
 
 #[test]

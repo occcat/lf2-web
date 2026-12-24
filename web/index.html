@@ -631,12 +631,22 @@
   <div id="netNotice" role="status"></div>
   <div id="netMain"></div>
 </dialog>
-<dialog id="kateModal">
-  <div class="row"><h2>凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+<dialog id="kateModal" aria-labelledby="aboutTitle">
+  <div class="row"><h2 id="aboutTitle">凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div data-about="kate">
   <p>这里沿用 Keaton 制作的凯特 V0.91 标题与漫画界面，搭配 V1.00 的角色和三种模式。过去需要解压隐藏在 .mp3 文件里的内容才能切换模式，现在可直接从顶部选择。</p>
   <h3>原版模式</h3><p>从狮子山森林开始闯关，体验经典阵容。</p>
   <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色凯特邪鬼 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
   <h3>隐藏模式 II · 2xPlus</h3><p>包含独立漫画标题、闯关小游戏和音乐盒。</p>
+  </div>
+  <div data-about="vanilla" hidden>
+  <p>原版游戏，作者 Marti Wong 与 Starsky Wong。</p>
+  <p>官方网站：littlefighter.com 与 lf2.net。</p>
+  </div>
+  <div data-about="ntsd" hidden>
+  <p>Naruto: The Setting Dawn 2.4，由 NTSD 制作组以 Little Fighter 2 ver 2.0a 为基础制作的火影忍者改版。</p>
+  <p>Little Fighter 2 的作者是 Marti Wong 与 Starsky Wong。</p>
+  </div>
 </dialog>
 
 <script src="online.js?v=20261223p"></script>
@@ -1537,6 +1547,8 @@ function icon(name) {
     document.querySelector('#btnUnlock span').textContent = '解锁隐藏角色';
     document.querySelector('#btnCastUltimate span').textContent = family === 'ntsd' ? '释放奥义' : '释放大招';
     document.getElementById('kateMovesheetBlock').hidden = family !== 'kate';
+    document.getElementById('aboutTitle').textContent = guides[family][0];
+    document.querySelectorAll('[data-about]').forEach(part => { part.hidden = part.dataset.about !== family; });
     document.getElementById('editionGuideContainer').innerHTML =
       `<h3>${guides[family][0]}</h3><p>${guides[family][1]}</p>`;
     document.getElementById('quickActionGroup').innerHTML = editionActions[family]

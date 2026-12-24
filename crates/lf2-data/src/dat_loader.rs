@@ -1612,18 +1612,6 @@ pub fn parse_dat_content_with_sounds(
     f
 }
 
-/// Clears what a frame keeps from a definition that was replaced, where it only does harm. Listed in
-/// `docs/original-parity.md` among the exceptions kept on purpose.
-pub fn drop_harmful_leftovers(edition: Edition, file_def: &mut FileDef) {
-    // The caption that opens stages 0, 10 and 20. The replaced definition sends a row of lightning
-    // pillars across the screen, 85 damage each, before the stage has even begun.
-    if edition == Edition::Kate3 && file_def.id == 998 {
-        if let Some(caption) = file_def.frames.get_mut(70) {
-            caption.opoint = Opoint::default();
-        }
-    }
-}
-
 /// Applies the known in-memory broken skill-link repairs for Kate & NTSD editions
 /// (1:1 parity with `app.cpp:530-578`).
 pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
@@ -1932,27 +1920,6 @@ weapon_hit_sound: data\001.wav
             assert_eq!((frame.opoint.kind, frame.opoint.oid), (1, 503));
             assert_eq!((frame.opoint.x, frame.opoint.y), (24, 27));
             assert_eq!(file.frames.get(49).unwrap().next, 50);
-        }
-    }
-
-    #[test]
-    fn a_leftover_spawn_is_dropped_from_the_caption_only() {
-        let twice =
-            b"<frame> 70 a\n opoint: kind: 1 action: 298 oid: 322 opoint_end:\n<frame_end>\n\
-            <frame> 70 b\n pic: 102 wait: 30 next: 73\n<frame_end>\n";
-        for (edition, id, oid) in [
-            (Edition::Kate3, 998, 0),
-            (Edition::Kate3, 1, 322),
-            (Edition::Kate2, 998, 322),
-        ] {
-            let mut file = parse_dat_content(twice, id, 5);
-            drop_harmful_leftovers(edition, &mut file);
-            let frame = file.frames.get(70).unwrap();
-            assert_eq!(
-                (frame.opoint.oid, frame.next),
-                (oid, 73),
-                "{edition:?} {id}"
-            );
         }
     }
 

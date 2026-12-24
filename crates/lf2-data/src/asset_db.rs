@@ -3,8 +3,7 @@
 use crate::background::{default_arena_99, BackgroundDef};
 use crate::cipher::{decode_dat_blob, decode_plaintext_or_compressed};
 use crate::dat_loader::{
-    drop_harmful_leftovers, parse_dat_content_with_sounds, repair_missing_skill_links, FileDef,
-    SoundPathCache,
+    parse_dat_content_with_sounds, repair_missing_skill_links, FileDef, SoundPathCache,
 };
 use crate::data_txt::DataTxt;
 use crate::lua_bridge::{
@@ -93,7 +92,6 @@ impl AssetDb {
                 Some(&mut total_crc),
             );
             file_def.source_path = entry.file.clone();
-            drop_harmful_leftovers(edition, &mut file_def);
             repair_missing_skill_links(edition, &mut file_def);
             let file_traits = ruleset.derive_traits(&file_def);
 

@@ -1,7 +1,7 @@
-//! Made-up editions with one thing wrong each.
+//! Made-up editions with one thing wrong each, and the state of the real ones.
 
 use super::*;
-use finding::Severity;
+use finding::{Cause, Severity};
 use lf2_render::bmp::encode_bmp_24bpp_dims;
 use serde_json::json;
 
@@ -561,4 +561,63 @@ fn stages_with_strangers_and_silence_are_found() {
             .collect();
         assert_eq!(phases, [Some(0)], "{issue}: {findings:?}");
     }
+}
+
+/// How many differences from the original are known. All of them come from typos in the files: some
+/// the port repairs, like a frame without a name. In others it loses something, like the first of
+/// two definitions of the same frame. The missing sheets are left out by the packing script.
+const KNOWN: [(Edition, &[(&str, usize)]); 5] = [
+    (Edition::Vanilla, &[]),
+    (
+        Edition::Kate1,
+        &[("read-differently", 6), ("frame-only-in-port", 2)],
+    ),
+    (
+        Edition::Kate2,
+        &[("read-differently", 7), ("frame-only-in-port", 2)],
+    ),
+    (
+        Edition::Kate3,
+        &[("read-differently", 7), ("frame-only-in-port", 2)],
+    ),
+    (
+        Edition::Ntsd,
+        &[
+            ("read-differently", 19),
+            ("frame-only-in-port", 7),
+            ("missing-sheet", 2),
+        ],
+    ),
+];
+
+#[test]
+#[ignore = "requires dist/"]
+fn the_real_files_have_no_new_flaws() {
+    let results = audit_editions(
+        &DistDir::locate(),
+        KNOWN.iter().map(|(edition, _)| *edition),
+    );
+    let mut wrong = Vec::new();
+    for (edition, known) in KNOWN {
+        let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+        let ours = |f: &&Finding| {
+            f.cause == Cause::Port && f.severity != Severity::Low || f.issue.starts_with("missing-")
+        };
+        for finding in results[&edition].1.iter().filter(ours) {
+            *counts.entry(finding.issue).or_default() += 1;
+        }
+        for (issue, count) in counts {
+            let limit = known
+                .iter()
+                .find(|(name, _)| *name == issue)
+                .map_or(0, |(_, n)| *n);
+            if count > limit {
+                wrong.push(format!(
+                    "{}: {count} {issue}, not {limit}",
+                    edition.as_str()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

@@ -9,7 +9,7 @@ fn main() -> std::process::ExitCode {
 
     use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
-    use lf2_desktop::host::DemoHost;
+    use lf2_desktop::notice::NoticeHost;
     use lf2_net::UdpRoomRelay;
 
     let cfg = match CliConfig::parse_env() {
@@ -83,11 +83,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Ok(_) => {
-            eprintln!(
-                "[lf2-desktop] no LF2 data/manifest found under '{}'; starting fallback demo host",
-                cfg.assets_dir.display()
-            );
-            let host = DemoHost::new(cfg.edition);
+            let host = NoticeHost::missing_assets(&cfg.assets_dir, cfg.edition);
             if let Err(err) = lf2_desktop::run_with_host(cfg, host) {
                 eprintln!("[lf2-desktop] fatal: {err}");
                 return std::process::ExitCode::FAILURE;
@@ -96,6 +92,11 @@ fn main() -> std::process::ExitCode {
         }
         Err(err) => {
             eprintln!("[lf2-desktop] asset load error: {err}");
+            if !cfg.headless {
+                let lines = ["GAME FILES CANNOT BE READ".into(), String::new(), err];
+                let title = "LF2 · game files cannot be read".into();
+                let _ = lf2_desktop::run_with_host(cfg, NoticeHost::new(title, &lines));
+            }
             std::process::ExitCode::FAILURE
         }
     }

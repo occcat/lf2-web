@@ -267,17 +267,9 @@ pub fn mount_assets_into_vfs(
     edition: Edition,
     vfs: &mut MemoryVfs,
 ) -> Result<usize, String> {
-    // 1. Check CAS + Manifest layout (`<assets_dir>/manifests/<ed>.json` or `<assets_dir>/dist/manifests/<ed>.json`)
-    let manifest_name = format!("{}.json", edition.as_str());
-    let direct_manifest = assets_dir.join("manifests").join(&manifest_name);
-    let nested_dist = assets_dir.join("dist");
-    let nested_manifest = nested_dist.join("manifests").join(&manifest_name);
-
-    if direct_manifest.is_file() {
-        return mount_cas_manifest(assets_dir, &direct_manifest, vfs);
-    }
-    if nested_manifest.is_file() {
-        return mount_cas_manifest(&nested_dist, &nested_manifest, vfs);
+    // 1. Check CAS + Manifest layout
+    if let Some((dist, manifest)) = find_manifest(assets_dir, edition) {
+        return mount_cas_manifest(&dist, &manifest, vfs);
     }
 
     // 2. Check raw LF2 directory layout (`<assets_dir>/data/data.txt`)
@@ -286,6 +278,19 @@ pub fn mount_assets_into_vfs(
     }
 
     Ok(0)
+}
+
+/// Finds the manifest of `edition` in `assets_dir` or in `dist/` below it. Returns the folder with
+/// `manifests/` and `cas/`, and the manifest itself.
+pub(crate) fn find_manifest(assets_dir: &Path, edition: Edition) -> Option<(PathBuf, PathBuf)> {
+    [assets_dir.to_path_buf(), assets_dir.join("dist")]
+        .into_iter()
+        .map(|dist| {
+            let name = format!("{}.json", edition.as_str());
+            let manifest = dist.join("manifests").join(name);
+            (dist, manifest)
+        })
+        .find(|(_, manifest)| manifest.is_file())
 }
 
 fn mount_cas_manifest(

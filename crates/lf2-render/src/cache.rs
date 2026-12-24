@@ -16,6 +16,8 @@ pub struct TextureEntry {
     pub width: u32,
     pub height: u32,
     pub color_key: bool,
+    /// Every pixel of `image` has full alpha, so the software rasterizer may copy whole rows.
+    pub opaque: bool,
     pub image: RgbaImage,
     /// Compiled non-transparent row-span buffer for fast software sprite blitting.
     pub row_span: Option<RowSpanSprite>,
@@ -152,6 +154,7 @@ impl TextureCache {
             width: image.width,
             height: image.height,
             color_key,
+            opaque: image.is_opaque(),
             image,
             row_span,
         })
@@ -227,6 +230,7 @@ impl TextureCache {
             width: image.width,
             height: image.height,
             color_key,
+            opaque: image.is_opaque(),
             image,
             row_span,
         };

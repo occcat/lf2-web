@@ -9,6 +9,10 @@ use crate::scenes::{cycle_difficulty_value, step_roster_index, CharSlotUi, HostA
 use lf2_core::{ControlConfig, CtrlAction, GameMode, Lf2Prng, UiSoundId, VirtualKey};
 use lf2_data::RosterEntry;
 
+const SEATS: usize = 8;
+/// The first seats have keys on this computer, one set for each local player.
+const SEATS_WITH_KEYS: usize = 4;
+
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub enum TournamentMatchType {
@@ -225,6 +229,42 @@ impl TournamentManager {
                 c.name = name.to_string();
             }
         }
+    }
+
+    /// The number of a human among all humans of the championship, from 1, or `None` for a computer
+    /// (`0x00451364`). The bracket does not change it.
+    pub fn human_number(&self, contestant: usize) -> Option<usize> {
+        let is_human = |c: &TournamentContestant| c.controller == TournamentController::Human;
+        let upto = self.contestants.get(..=contestant)?;
+        is_human(upto.last()?).then(|| upto.iter().filter(|c| is_human(c)).count())
+    }
+
+    /// Who sits where in a match, by seat.
+    ///
+    /// The seat decides about the keys, so it must not depend on the place in the bracket. In the
+    /// original a human takes the seat whose attack key they press before the match, and
+    /// `0x004512d0` remembers the place of whoever sits there. The port does not ask: human N of
+    /// the championship has the seat and the keys of player N. Those beyond the fourth have no keys
+    /// of their own and get the first ones that nobody else in the match uses. Computers then take
+    /// the seats that are left, as in the original.
+    pub fn assign_seats(&self, m: &TournamentMatch) -> [Option<usize>; SEATS] {
+        let mut seats = [None; SEATS];
+        let mut others = Vec::new();
+        let mut computers = Vec::new();
+        for &slot in m.team1_slots.iter().chain(&m.team2_slots) {
+            let contestant = slot as usize;
+            match self.human_number(contestant) {
+                Some(number @ 1..=SEATS_WITH_KEYS) => seats[number - 1] = Some(contestant),
+                Some(_) => others.push(contestant),
+                None => computers.push(contestant),
+            }
+        }
+        for contestant in others.into_iter().chain(computers) {
+            if let Some(seat) = seats.iter_mut().find(|seat| seat.is_none()) {
+                *seat = Some(contestant);
+            }
+        }
+        seats
     }
 
     /// Authentic 50-swap PRNG bracket shuffle (`0x00432AB0` State 0x17: `lf2_random(0xf7/0xf8)`).
@@ -526,8 +566,10 @@ pub struct TournamentScene {
     pub selected_mode: GameMode,
     pub cursor: i32,
     pub active_match: Option<TournamentMatch>,
-    /// Carried survivor HP for battle slots `0..8` (`1..=500`).
-    pub slot_hp: [i32; 8],
+    /// The contestant in each seat of `active_match`.
+    pub seats: [Option<usize>; SEATS],
+    /// The health that each seat starts `active_match` with (`1..=500`).
+    pub slot_hp: [i32; SEATS],
     pub difficulty: i32,
 }
 
@@ -544,7 +586,8 @@ impl TournamentScene {
             selected_mode: GameMode::OneOnOne,
             cursor: 0,
             active_match: None,
-            slot_hp: [500; 8],
+            seats: [None; SEATS],
+            slot_hp: [500; SEATS],
             difficulty: 1,
         }
     }
@@ -577,7 +620,8 @@ impl TournamentScene {
         self.mgr.state = TournamentState::Select;
         self.cursor = 0;
         self.active_match = None;
-        self.slot_hp = [500; 8];
+        self.seats = [None; SEATS];
+        self.slot_hp = [500; SEATS];
     }
 
     /// Advances to the next tournament match: simulates CPU vs CPU immediately, or prepares
@@ -610,14 +654,6 @@ impl TournamentScene {
             return (true, Vec::new());
         }
 
-        // Human match handoff -> configure slots preserving survivor HP
-        for (slot, hp_out) in slots.iter_mut().zip(self.slot_hp.iter_mut()) {
-            slot.joined = false;
-            slot.is_ready = false;
-            slot.is_human = false;
-            *hp_out = 500;
-        }
-
         let find_roster_idx = |char_id: i32| -> usize {
             roster
                 .iter()
@@ -628,37 +664,59 @@ impl TournamentScene {
                 .unwrap_or(1.min(roster.len().saturating_sub(1)))
         };
 
-        let mut slot_out = 0usize;
-        for &tid in &m.team1_slots {
-            if slot_out >= 8 {
-                break;
+        // Human match handoff -> configure slots preserving survivor HP
+        self.seats = self.mgr.assign_seats(&m);
+        for (seat, slot) in slots.iter_mut().enumerate() {
+            let contestant = self.seats[seat].map(|idx| &self.mgr.contestants[idx]);
+            slot.joined = contestant.is_some();
+            slot.is_ready = contestant.is_some();
+            slot.is_human = contestant.is_some_and(|c| c.controller == TournamentController::Human);
+            self.slot_hp[seat] = contestant.map_or(500, |c| c.hp.clamp(1, 500));
+            if let Some(c) = contestant {
+                slot.roster_idx = find_roster_idx(c.char_id);
+                slot.team = if m.team1_slots.contains(&c.slot_id) {
+                    1
+                } else {
+                    2
+                };
             }
-            let c = &self.mgr.contestants[tid as usize];
-            slots[slot_out].joined = true;
-            slots[slot_out].is_ready = true;
-            slots[slot_out].is_human = c.controller == TournamentController::Human;
-            slots[slot_out].roster_idx = find_roster_idx(c.char_id);
-            slots[slot_out].team = 1;
-            self.slot_hp[slot_out] = c.hp.clamp(1, 500);
-            slot_out += 1;
-        }
-        for &tid in &m.team2_slots {
-            if slot_out >= 8 {
-                break;
-            }
-            let c = &self.mgr.contestants[tid as usize];
-            slots[slot_out].joined = true;
-            slots[slot_out].is_ready = true;
-            slots[slot_out].is_human = c.controller == TournamentController::Human;
-            slots[slot_out].roster_idx = find_roster_idx(c.char_id);
-            slots[slot_out].team = 2;
-            self.slot_hp[slot_out] = c.hp.clamp(1, 500);
-            slot_out += 1;
         }
 
         self.active_match = Some(m);
         self.difficulty = self.mgr.difficulty as i32;
         (true, vec![HostAction::ChangeScene(SceneId::Loading)])
+    }
+
+    /// `active_match` for the simulation, which only reports the winner and their health. It knows
+    /// fighters by their seats, so these replace the contestants.
+    pub fn match_by_seats(&self) -> Option<lf2_gameplay::TournamentMatch> {
+        let m = self.active_match.as_ref()?;
+        let seats_of = |team: &[i32]| -> Vec<i32> {
+            team.iter()
+                .filter_map(|&slot| self.seats.iter().position(|&c| c == Some(slot as usize)))
+                .map(|seat| seat as i32)
+                .collect()
+        };
+        Some(lf2_gameplay::TournamentMatch {
+            team1_slots: seats_of(&m.team1_slots),
+            team2_slots: seats_of(&m.team2_slots),
+            is_cpu_vs_cpu: false,
+            ..Default::default()
+        })
+    }
+
+    /// Enters the result of `active_match` into the bracket.
+    pub fn finish_match(&mut self, winner_team: i32, survivor_hps: &[i32]) {
+        let Some(mut m) = self.active_match.take() else {
+            return;
+        };
+        self.mgr
+            .complete_human_match(&mut m, winner_team, survivor_hps);
+        self.mgr.state = if self.mgr.is_finished() {
+            TournamentState::Victory
+        } else {
+            TournamentState::Ladder
+        };
     }
 
     /// Steps the Tournament scene UI by one tick.

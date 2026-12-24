@@ -329,10 +329,10 @@ fn modes_that_choose_the_fighters_themselves() {
     assert_eq!(
         lineup(&mut championship),
         [
-            // Original: the human takes the seat whose attack key accepts the match, so slot 0 owner 0
-            // here, and the computer slot 11 owner 11. The team is 10 + the place in the bracket.
-            "slot 0 owner 0 team 1: Com, Com",
-            "slot 1 owner 1 team 2: 2P, P2",
+            // The human keeps the first seat on either side of the bracket, see `championship.rs`.
+            // Original: the computer has slot 11 owner 11. The team is 10 + the place in the bracket.
+            "slot 0 owner 0 team 2: 1P, P1",
+            "slot 1 owner 1 team 1: Com, Com",
         ]
     );
 }

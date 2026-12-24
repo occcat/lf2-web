@@ -1176,6 +1176,12 @@ impl Lf2App {
             .map(|(i, _)| i)
             .collect();
 
+        // Everyone comes to a championship match with the health the last one left them.
+        let championship = matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo);
+        self.world.tournament_active_match = championship
+            .then(|| self.router.tournament.match_by_seats())
+            .flatten();
+
         let mut num_fighters = 0usize;
         for i in 0..8usize {
             let ui_slot = self.router.char_select.slots[i];
@@ -1226,15 +1232,21 @@ impl Lf2App {
                 FACING_LEFT
             };
 
+            let hp = if championship {
+                self.router.tournament.slot_hp[i]
+            } else {
+                500
+            };
+
             let obj = &mut self.world.pool.slots[num_fighters];
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
             obj.team = ui_slot.team.max(0) as u32;
             obj.owner = i as i32;
-            obj.hp = 500;
-            obj.dark_hp = 500;
-            obj.max_hp = 500;
+            obj.hp = hp;
+            obj.dark_hp = hp;
+            obj.max_hp = hp;
             obj.mp = 500;
             obj.blink_time = 75;
             obj.x = x;
@@ -1328,12 +1340,19 @@ impl Lf2App {
     }
 
     pub fn return_to_menu(&mut self) {
+        self.leave_battle(SceneId::Title);
+    }
+
+    fn leave_battle(&mut self, next: SceneId) {
         self.cancel_prewarm();
         self.world.reset_match();
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.router.change_scene(next, Some(&self.vfs));
+        // The key that closed the score board must not choose something here as well. The original
+        // forgets all keys at this point (`0x00431c70`).
+        self.router.input.ignore_held_menu_keys();
         self.request_redraw();
         self.audio.bgm.play("bgm/main.wma");
         self.flush_bgm_commands();
@@ -1919,7 +1938,7 @@ impl Lf2App {
             );
         }
 
-        if self.apply_world_events(world_events, false) {
+        if self.apply_world_events(world_events, false).is_some() {
             if let Some(rb) = self.rollback.as_mut() {
                 rb.finish();
             }
@@ -2103,15 +2122,19 @@ impl Lf2App {
         }
 
         let events = std::mem::take(&mut self.world.world_events);
-        if self.apply_world_events(events, suppress_audio) {
-            self.return_to_menu();
+        if let Some(next) = self.apply_world_events(events, suppress_audio) {
+            self.leave_battle(next);
         }
         Some(rec)
     }
 
-    /// Does what the simulation asked of its host. Returns whether to go back to the menu.
-    fn apply_world_events(&mut self, events: Vec<WorldEvent>, suppress_audio: bool) -> bool {
-        let mut should_return = false;
+    /// Does what the simulation asked of its host. Returns the scene to go to if the match is over.
+    fn apply_world_events(
+        &mut self,
+        events: Vec<WorldEvent>,
+        suppress_audio: bool,
+    ) -> Option<SceneId> {
+        let mut next_scene = None;
         let mut extra_sfx = false;
         for ev in events {
             match ev {
@@ -2160,17 +2183,25 @@ impl Lf2App {
                 }
                 WorldEvent::ReturnToMenu => {
                     if !self.online.active {
-                        should_return = true;
+                        next_scene = Some(SceneId::Title);
                     }
                 }
-                WorldEvent::TournamentMatchFinished { .. } => {}
+                WorldEvent::TournamentMatchFinished {
+                    winner_team,
+                    survivor_hps,
+                } => {
+                    self.router
+                        .tournament
+                        .finish_match(winner_team, &survivor_hps);
+                    next_scene = Some(SceneId::Tournament);
+                }
             }
         }
         if extra_sfx && !suppress_audio {
             self.audio.flush_queued_sounds(Some(&self.vfs));
         }
         self.flush_bgm_commands();
-        should_return
+        next_scene
     }
 
     /// Steps one local simulation tick with a custom [`SimObserver`].

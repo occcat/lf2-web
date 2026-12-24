@@ -222,14 +222,21 @@ impl MenuRouter {
                 self.options
                     .update(&mut self.input, &self.control_cfg, &self.char_select.slots)
             }
-            SceneId::Tournament => self.tournament.update(
-                &mut self.input,
-                &self.control_cfg,
-                roster,
-                &mut self.char_select.slots,
-                prng,
-                ts,
-            ),
+            SceneId::Tournament => {
+                let actions = self.tournament.update(
+                    &mut self.input,
+                    &self.control_cfg,
+                    roster,
+                    &mut self.char_select.slots,
+                    prng,
+                    ts,
+                );
+                if actions.contains(&HostAction::ChangeScene(SceneId::Loading)) {
+                    self.char_select.selected_mode = self.tournament.selected_mode;
+                    self.char_select.difficulty = self.tournament.difficulty;
+                }
+                actions
+            }
             SceneId::BattleSetup => {
                 let slots_copy = self.char_select.slots;
                 let cs = &mut self.char_select;

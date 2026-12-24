@@ -18,9 +18,7 @@ use crate::scenes::options::{
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
-use crate::scenes::tournament::{
-    TournamentController, TournamentRound, TournamentScene, TournamentState,
-};
+use crate::scenes::tournament::{TournamentRound, TournamentScene, TournamentState};
 use crate::scenes::{difficulty_name, SceneId};
 use crate::MenuRouter;
 use lf2_core::{
@@ -1128,10 +1126,9 @@ pub fn render_tournament(
         } else {
             roster_entry.map(|e| e.name.as_str()).unwrap_or(&c.name)
         };
-        let ctrl = if c.controller == TournamentController::Human {
-            "HUMAN"
-        } else {
-            "CPU"
+        let ctrl = match tournament.mgr.human_number(i) {
+            Some(number) => format!("HUMAN {number}"),
+            None => "CPU".into(),
         };
         renderer.draw_text(
             &format!("Slot {}  {}  {}", i + 1, ctrl, cname),

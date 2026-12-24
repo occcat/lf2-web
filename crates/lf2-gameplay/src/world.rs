@@ -201,6 +201,7 @@ pub struct WorldState {
     pub battle_troop_death_counted: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub tournament_mgr: TournamentManager,
+    /// The championship match that is being played. Its contestants are the seats of the fighters.
     pub tournament_active_match: Option<TournamentMatch>,
 
     // Per-tick deterministic output event buffers (drained/cleared each tick)
@@ -1395,25 +1396,20 @@ impl WorldState {
 
         if matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
             if let Some(mut active_match) = self.tournament_active_match.take() {
-                let winner_team = if self.winning_team == 2 { 2 } else { 1 };
-                let win_len = if winner_team == 1 {
-                    active_match.team1_slots.len()
-                } else {
-                    active_match.team2_slots.len()
+                let winner_team = match self.winning_team {
+                    team @ 1..=2 => team,
+                    // Nobody is left standing.
+                    _ => self.rng.next(0x100, 2) + 1,
                 };
-                let t1_len = active_match.team1_slots.len();
-                let mut survivor_hps = Vec::with_capacity(win_len);
-                for k in 0..win_len {
-                    let expected_owner = if winner_team == 1 { k } else { t1_len + k } as i32;
-                    let mut hp_val = 100i32;
-                    for o in 0..8usize {
-                        if self.pool.exists[o] && self.pool.slots[o].owner == expected_owner {
-                            hp_val = self.pool.slots[o].hp.max(1);
-                            break;
-                        }
-                    }
-                    survivor_hps.push(hp_val);
-                }
+                let winners = if winner_team == 1 {
+                    &active_match.team1_slots
+                } else {
+                    &active_match.team2_slots
+                };
+                let survivor_hps: Vec<i32> = winners
+                    .iter()
+                    .map(|&seat| self.carried_hp(seat as usize).unwrap_or(100))
+                    .collect();
                 self.tournament_mgr.complete_human_match(
                     &mut active_match,
                     winner_team,
@@ -1432,6 +1428,21 @@ impl WorldState {
             }
         }
         self.world_events.push(WorldEvent::ReturnToMenu);
+    }
+
+    /// The health that the fighter in `seat` takes to the next match of a championship: what they
+    /// can recover. A partner who fell takes half of it (`0x00432ab0`, `0x00434ab0`).
+    fn carried_hp(&self, seat: usize) -> Option<i32> {
+        let slot = (0..MAX_OBJECTS)
+            .find(|&slot| self.pool.exists[slot] && self.seat_in_slot(slot) == Some(seat))?;
+        let fighter = &self.pool.slots[slot];
+        let fell = self.mode == GameMode::TwoOnTwo && fighter.hp < 1;
+        let hp = if fell {
+            fighter.dark_hp / 2
+        } else {
+            fighter.dark_hp
+        };
+        Some(hp.max(1))
     }
 
     fn step_loop_1<O: SimObserver>(

@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod dsl;
 pub mod hot_reload;
 pub mod sandbox;
+mod stable;
 pub mod vars;
 
 pub use bridge::{

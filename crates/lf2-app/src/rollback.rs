@@ -3,7 +3,7 @@
 //! (`VisualInterpState`), keeping integer simulation hitboxes 100% untouched.
 
 use lf2_core::{CtrlAction, MAX_OBJECTS};
-use lf2_gameplay::{WorldRollbackSim, WorldState};
+use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
 use lf2_net::{
@@ -183,6 +183,12 @@ impl NetTransport for RollbackTransport {
     }
 }
 
+/// How long a finished match stays open for a peer that has not said that it got our last inputs.
+const CLOSING_TICKS: u32 = 30;
+
+/// Shorter waits (a third of a second) pass without a notice.
+const STALL_NOTICE_TICKS: u32 = 10;
+
 /// Active GGPO rollback match state embedded inside [`crate::Lf2App`].
 pub struct RollbackMatchSession {
     pub session: GgpoSession<WorldRollbackSim, RollbackTransport>,
@@ -195,6 +201,10 @@ pub struct RollbackMatchSession {
     pub held: u8,
     pub pressed: u8,
     pub last_report: TickReport,
+    /// Sounds serving as music whose tick is not confirmed yet.
+    pub(crate) held_tracks: Vec<RollbackAudioTrigger>,
+    /// Ticks since the end of the match was confirmed.
+    closing: Option<u32>,
     pub saved_slots: [CharSlotUi; 8],
     pub saved_mode: GameMode,
     pub saved_bg_id: i32,
@@ -233,6 +243,8 @@ impl RollbackMatchSession {
             held: 0,
             pressed: 0,
             last_report: TickReport::default(),
+            held_tracks: Vec::new(),
+            closing: None,
             saved_slots,
             saved_mode,
             saved_bg_id,
@@ -267,12 +279,50 @@ impl RollbackMatchSession {
         }
     }
 
-    /// Consumes current local input byte (union of held + sub-tick tapped presses).
-    #[inline]
-    pub fn consume_local_input(&mut self) -> u8 {
-        let out = self.held | self.pressed;
-        self.pressed = 0;
-        out
+    /// Tries to run one tick with the keys held now or tapped since the last tick that ran.
+    ///
+    /// While the session waits for a peer, taps are kept for the tick that ends the wait.
+    pub fn advance_tick(&mut self) -> TickReport {
+        let bits = self.held | self.pressed;
+        let report = self.session.advance_tick(&[(self.local_slot, bits)]);
+        if report.stall.is_none() {
+            self.pressed = 0;
+        }
+        self.last_report = report.clone();
+        report
+    }
+
+    /// Notes that the end of the match is confirmed.
+    pub(crate) fn finish(&mut self) {
+        self.closing.get_or_insert(0);
+    }
+
+    /// Whether the match has ended and the peers no longer need this session. Call once per tick.
+    ///
+    /// They need it until they have all our inputs: leaving earlier would have them wait forever
+    /// for the tick that ends the match on their side.
+    pub(crate) fn may_close(&mut self) -> bool {
+        let Some(waited) = self.closing.as_mut() else {
+            return false;
+        };
+        *waited += 1;
+        *waited > CLOSING_TICKS || self.session.acknowledged_tick() >= self.last_report.tick
+    }
+
+    /// What the player has to be told about the connection, with its text color (red, green, blue).
+    pub fn notice(&self) -> Option<(String, [u8; 3])> {
+        if let Some(desync) = self.session.last_desync {
+            let player = desync.peer_id.0 + 1;
+            return Some((
+                format!("Out of sync with player {player}! Please start a new match."),
+                [255, 80, 80],
+            ));
+        }
+        let stall = self.last_report.stall?;
+        (stall.waited_ticks >= STALL_NOTICE_TICKS).then(|| {
+            let player = stall.peer_id.0 + 1;
+            (format!("Waiting for player {player}..."), [255, 255, 0])
+        })
     }
 
     /// Enqueues an incoming `48 B` datagram from WebRTC DataChannel / WebTransport.
@@ -315,7 +365,7 @@ impl RollbackMatchSession {
         let h32 = self.session.sim.world.state_hash32();
         let desync = self.session.last_desync.is_some();
         format!(
-            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"stateHash32\":{},\"subtickInterp\":{}}}",
+            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"stalledTicks\":{},\"stateHash32\":{},\"subtickInterp\":{}}}",
             self.local_slot,
             self.player_mask,
             self.session.sim.world.tick_count,
@@ -329,6 +379,7 @@ impl RollbackMatchSession {
             self.session.audio.suppressed_count,
             self.session.audio.cancelled_count,
             desync,
+            r.stall.map_or(0, |stall| stall.waited_ticks),
             h32,
             subtick_interp
         )

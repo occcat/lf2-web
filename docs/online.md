@@ -81,4 +81,26 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
   - 房主开局：`lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:19991 --net-connect <peer_ip>:19992`（或追加 `--net-relay <relay_ip>:19999 --net-room 1`）
   - 客机加入：`lf2-desktop --assets dist --edition vanilla --net-connect <host_ip>:19991`
 - **网页端（WebRTC `RTCDataChannel` / `WebTransport`）**：
-  - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧与不同步状态。
+  - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧、已等待帧数（`stalledTicks`）与不同步状态。
+
+### 断线与延迟尖峰
+
+- 本机最多比已收到的对端输入领先 8 帧（约 264 毫秒）。再往前就停下等待，战局和画面不动，数据报照常收发。等待超过约三分之一秒，画面左下角显示 `Waiting for player N...`。等待期间点按的键留到恢复后的第一帧生效。
+- 重发从对方确认过的位置开始，断多久都能补齐，恢复后接着打。先开的一方在第 8 帧等另一方进来。单向延迟长期超过 8 帧时，对局变慢，但不会分叉。
+- 双方对同一确认帧的状态摘要不一致，或收到的输入已无法回滚重算时，画面显示 `Out of sync with player N!`，`stats()` 的 `desync` 变为 `true`。这种情况无法自动恢复，需要重新开局。
+- 对端退出后本机会一直等待，没有超时结束。
+
+### 预测与事件
+
+对端输入到达之前，本机按预测先走，之后可能重算。能收回的内容跟着预测走，收不回的等到该帧确认后只执行一次：
+
+| 内容 | 处理 |
+| --- | --- |
+| 画面、战场背景 | 由当前战局决定，重算后一起改回 |
+| 音效 | 立即播放。重算后仍在则不重播，不再发生则 8 毫秒淡出，新出现则补播 |
+| 背景音乐的切换与暂停、结算提示音、充当配乐的音效 | 等该帧确认，最多晚 8 帧 |
+| 返回菜单 | 等该帧确认，双方都不再往后模拟。对端收齐本机输入后（最多再等 30 帧）会话自动结束，此后 `stats()` 的 `active` 为 `false` |
+
+### 用例
+
+断网用例在 `crates/lf2-net/tests/network_outage.rs`，用轮次代替时钟，丢包、延迟和乱序都由用例指定，结果与机器快慢无关。事件用例在 `crates/lf2-golden/tests/rollback_events.rs`，让两端在有丢包的网络上打完，各自收到的事件和音效必须与没有回滚过的同一局完全相同。

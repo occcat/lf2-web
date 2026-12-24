@@ -2,6 +2,20 @@
 //! 2–8 players, remote last-input prediction, up-to-8-frame rollback & re-sim,
 //! `ack_tick` clock-drift pacing, desync hash detection, and a zero-rollback
 //! confirmed-frame spectator feed.
+//!
+//! # Outages
+//!
+//! No session ever runs more than [`MAX_ROLLBACK_FRAMES`] ticks past the inputs it has received
+//! from every peer. When the next tick would, [`GgpoSession::advance_tick`] waits instead: it
+//! keeps receiving and sending, but leaves the simulation alone and says so in
+//! [`TickReport::stall`]. A late input therefore always hits a tick that can still be re-simulated,
+//! however long the network was down.
+//!
+//! A peer may be that far behind our inputs while we are that far behind theirs, so up to twice
+//! the window can be on its way unacknowledged. That is more than one datagram carries, hence
+//! every send starts at the first tick the peer has not acknowledged and uses as many datagrams as
+//! it takes. The wire format has no part in this: a datagram holds the 8 ticks up to its
+//! `current_tick`, whichever ticks those are.
 
 use std::collections::VecDeque;
 
@@ -10,6 +24,10 @@ use crate::protocol::{pack_4p_inputs, unpack_player_input, InputDatagram, DATAGR
 use crate::sim::{RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
 use crate::transport::{NetTransport, PeerId};
 
+/// [`MAX_ROLLBACK_FRAMES`] as a tick count.
+const WINDOW: u32 = MAX_ROLLBACK_FRAMES as u32;
+/// Has to hold every tick from the oldest one some peer has not acknowledged (two windows back) to
+/// the newest one a peer may already have sent (one window ahead).
 const INPUT_HISTORY_LEN: usize = 64;
 const HASH_HISTORY_LEN: usize = 64;
 
@@ -36,14 +54,34 @@ pub struct SessionConfig {
     pub spectator_delay_frames: u32,
 }
 
-/// Desync detection alert raised when local and remote folded 32-bit state hashes
-/// diverge at a confirmed tick.
+/// The peers no longer play the same match, and nothing in this protocol can bring them back
+/// together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DesyncReport {
     pub tick: u32,
     pub peer_id: PeerId,
-    pub local_hash32: u32,
-    pub remote_hash32: u32,
+    pub cause: DesyncCause,
+}
+
+/// How a [`DesyncReport`] was noticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesyncCause {
+    /// Folded 32-bit state hashes differ at a tick for which both sides have all inputs.
+    StateHash { local: u32, remote: u32 },
+    /// The peer's input for this tick differs from the prediction, but the state before it is no
+    /// longer available to re-simulate from. Cannot happen while only the session steps `sim`.
+    RollbackOutOfReach,
+}
+
+/// [`GgpoSession::advance_tick`] did not run a tick because a peer's inputs are missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StallReport {
+    /// The peer that is furthest behind.
+    pub peer_id: PeerId,
+    /// First tick for which its inputs have not arrived.
+    pub missing_tick: u32,
+    /// Number of consecutive calls that have waited, including this one.
+    pub waited_ticks: u32,
 }
 
 /// Confirmed, rollback-free frame emitted to spectators.
@@ -64,9 +102,13 @@ pub struct SpectatorFeed {
 
 impl SpectatorFeed {
     pub fn new(delay_frames: u32) -> Self {
+        Self::starting_after(0, delay_frames)
+    }
+
+    fn starting_after(tick: u32, delay_frames: u32) -> Self {
         Self {
             delay_frames,
-            next_emit_tick: 1,
+            next_emit_tick: tick + 1,
             queue: VecDeque::new(),
         }
     }
@@ -97,6 +139,8 @@ impl SpectatorFeed {
 /// Summary of one [`GgpoSession::advance_tick`] call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
+    /// Tick the simulation is at now. The same as before the call if `stall` is set or the match
+    /// is over.
     pub tick: u32,
     pub confirmed_tick: u32,
     pub rollback_depth: u32,
@@ -108,49 +152,39 @@ pub struct TickReport {
     pub recommended_pacing_us: i32,
     pub audio_cancellations: Vec<AudioCancelEvent>,
     pub desync: Option<DesyncReport>,
+    /// Set if no tick was run because of a peer. The local inputs passed in were not used either, so the caller has
+    /// to pass them again (a key tapped during the wait would otherwise be lost).
+    pub stall: Option<StallReport>,
 }
 
 struct RemotePeerState {
     peer_id: PeerId,
     player_slots: Vec<usize>,
-    /// Highest contiguous tick received for all player slots owned by this peer.
+    /// Bit per entry of `player_slots`.
+    slot_mask: u8,
+    /// Highest tick up to which the inputs of all player slots owned by this peer have arrived.
     contiguous_tick: u32,
     /// Latest `current_tick` advertised by this peer.
     latest_remote_tick: u32,
     /// Latest `ack_tick` this peer has acknowledged from us.
     remote_ack_of_us: u32,
-    /// Per-tick bitmask of received ticks modulo `INPUT_HISTORY_LEN`.
-    received_tick_slot: [u32; INPUT_HISTORY_LEN],
-    received_valid: [bool; INPUT_HISTORY_LEN],
-    /// Last confirmed input byte per player slot for last-input prediction.
-    last_confirmed_input: [u8; MAX_PLAYERS],
+    /// Tick and folded hash from this peer that still have to be compared with ours. Stays until
+    /// all inputs up to that tick are here; hashes arriving meanwhile are skipped.
+    unchecked_hash: Option<(u32, u32)>,
 }
 
 impl RemotePeerState {
-    fn new(cfg: RemotePeerConfig) -> Self {
+    fn new(cfg: RemotePeerConfig, first_tick: u32) -> Self {
+        let mut player_slots = cfg.player_slots;
+        player_slots.retain(|&slot| slot < MAX_PLAYERS);
         Self {
             peer_id: cfg.peer_id,
-            player_slots: cfg.player_slots,
-            contiguous_tick: 0,
-            latest_remote_tick: 0,
-            remote_ack_of_us: 0,
-            received_tick_slot: [0; INPUT_HISTORY_LEN],
-            received_valid: [false; INPUT_HISTORY_LEN],
-            last_confirmed_input: [0; MAX_PLAYERS],
-        }
-    }
-
-    fn has_tick(&self, tick: u32) -> bool {
-        let idx = (tick as usize) & (INPUT_HISTORY_LEN - 1);
-        self.received_valid[idx] && self.received_tick_slot[idx] == tick
-    }
-
-    fn mark_tick_received(&mut self, tick: u32) {
-        let idx = (tick as usize) & (INPUT_HISTORY_LEN - 1);
-        self.received_tick_slot[idx] = tick;
-        self.received_valid[idx] = true;
-        while self.has_tick(self.contiguous_tick + 1) {
-            self.contiguous_tick += 1;
+            slot_mask: player_slots.iter().fold(0, |mask, slot| mask | 1 << slot),
+            player_slots,
+            contiguous_tick: first_tick,
+            latest_remote_tick: first_tick,
+            remote_ack_of_us: first_tick,
+            unchecked_hash: None,
         }
     }
 }
@@ -164,6 +198,33 @@ struct TickInputSlot {
     confirmed_mask: u8,
 }
 
+/// Inputs of the last [`INPUT_HISTORY_LEN`] ticks, received, local or predicted.
+struct InputHistory([TickInputSlot; INPUT_HISTORY_LEN]);
+
+impl InputHistory {
+    fn new() -> Self {
+        Self([TickInputSlot::default(); INPUT_HISTORY_LEN])
+    }
+
+    fn get(&self, tick: u32) -> Option<&TickInputSlot> {
+        let entry = &self.0[(tick as usize) & (INPUT_HISTORY_LEN - 1)];
+        (entry.valid && entry.tick == tick).then_some(entry)
+    }
+
+    /// Entry for `tick`, replacing the one from [`INPUT_HISTORY_LEN`] ticks earlier.
+    fn entry(&mut self, tick: u32) -> &mut TickInputSlot {
+        let entry = &mut self.0[(tick as usize) & (INPUT_HISTORY_LEN - 1)];
+        if !entry.valid || entry.tick != tick {
+            *entry = TickInputSlot {
+                tick,
+                valid: true,
+                ..TickInputSlot::default()
+            };
+        }
+        entry
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct HashCheckpoint {
     tick: u32,
@@ -171,8 +232,18 @@ struct HashCheckpoint {
     hash32: u32,
 }
 
+/// What arrived since the last call and what it changed about ticks that already ran.
+struct Reconciled {
+    packets_received: usize,
+    rollback_depth: u32,
+    audio_cancellations: Vec<AudioCancelEvent>,
+    desync: Option<DesyncReport>,
+}
+
 /// Deterministic GGPO rollback netcode session controller (`0`-frame local input
 /// delay, up to `8`-frame rollback & re-sim, `48 B` 8-frame redundant datagrams).
+///
+/// Nothing else may step `sim` while the session is running.
 pub struct GgpoSession<S: RollbackSim, T: NetTransport> {
     pub sim: S,
     pub transport: T,
@@ -181,9 +252,10 @@ pub struct GgpoSession<S: RollbackSim, T: NetTransport> {
     snapshots: SnapshotRing<S::Snapshot>,
     config: SessionConfig,
     peers: Vec<RemotePeerState>,
-    input_history: [TickInputSlot; INPUT_HISTORY_LEN],
+    input_history: InputHistory,
     confirmed_hashes: [HashCheckpoint; HASH_HISTORY_LEN],
     confirmed_tick: u32,
+    waited_ticks: u32,
     tx_seq: u16,
     rx_buf: [u8; 128],
     tx_buf: [u8; DATAGRAM_BYTES],
@@ -211,9 +283,9 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             .remote_peers
             .iter()
             .cloned()
-            .map(RemotePeerState::new)
+            .map(|peer| RemotePeerState::new(peer, init_tick))
             .collect();
-        let spectator = SpectatorFeed::new(config.spectator_delay_frames);
+        let spectator = SpectatorFeed::starting_after(init_tick, config.spectator_delay_frames);
 
         Self {
             sim,
@@ -223,9 +295,10 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             snapshots,
             config,
             peers,
-            input_history: [TickInputSlot::default(); INPUT_HISTORY_LEN],
+            input_history: InputHistory::new(),
             confirmed_hashes,
             confirmed_tick: init_tick,
+            waited_ticks: 0,
             tx_seq: 0,
             rx_buf: [0u8; 128],
             tx_buf: [0u8; DATAGRAM_BYTES],
@@ -241,12 +314,21 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         self.confirmed_tick
     }
 
-    /// Polls all incoming datagrams from [`NetTransport`], integrates 8-frame
-    /// redundant inputs, detects desyncs, and returns `(packets_received, earliest_mispredicted_tick, desync)`.
-    pub fn poll_network(&mut self) -> (usize, Option<u32>, Option<DesyncReport>) {
+    /// Highest tick for which every peer is known to have our inputs. A peer that has them can
+    /// finish that tick without us.
+    pub fn acknowledged_tick(&self) -> u32 {
+        self.peers
+            .iter()
+            .map(|peer| peer.remote_ack_of_us)
+            .min()
+            .unwrap_or_else(|| self.sim.tick())
+    }
+
+    /// Takes in everything that has arrived. Returns the earliest tick that already ran with a
+    /// wrong prediction, together with the peer whose input it was.
+    fn poll_network(&mut self) -> (usize, Option<(u32, PeerId)>) {
         let mut packets_received = 0usize;
-        let mut earliest_mispredict: Option<u32> = None;
-        let mut desync_alert: Option<DesyncReport> = None;
+        let mut earliest_mispredict: Option<(u32, PeerId)> = None;
         let current_tick = self.sim.tick();
 
         while let Some((from_peer, len)) = self.transport.recv_datagram(&mut self.rx_buf) {
@@ -255,231 +337,234 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             };
             packets_received += 1;
 
-            let Some(peer_idx) = self
+            let Some(peer) = self
                 .peers
-                .iter()
-                .position(|p| p.peer_id == from_peer || p.peer_id.0 == pkt.sender_id())
+                .iter_mut()
+                .find(|p| p.peer_id == from_peer || p.peer_id.0 == pkt.sender_id())
             else {
                 continue;
             };
-
-            let bank_offset = if pkt.is_bank_hi() { 4 } else { 0 };
-            let peer_id = self.peers[peer_idx].peer_id;
-            if pkt.current_tick > self.peers[peer_idx].latest_remote_tick {
-                self.peers[peer_idx].latest_remote_tick = pkt.current_tick;
+            // A peer cannot have received ticks we have not run, nor can it be more than the
+            // window ahead of us. Whatever this is, it does not belong to the match.
+            if pkt.ack_tick > current_tick || pkt.current_tick > current_tick.saturating_add(WINDOW)
+            {
+                continue;
             }
-            if pkt.ack_tick > self.peers[peer_idx].remote_ack_of_us {
-                self.peers[peer_idx].remote_ack_of_us = pkt.ack_tick;
-            }
+            peer.latest_remote_tick = peer.latest_remote_tick.max(pkt.current_tick);
+            peer.remote_ack_of_us = peer.remote_ack_of_us.max(pkt.ack_tick);
 
-            // Unpack up to 8 redundant historical frames (oldest-to-newest so prediction stays fresh).
-            let count = (pkt.current_tick as usize).min(MAX_ROLLBACK_FRAMES);
-            for rev in (0..count).rev() {
-                let tick = pkt.current_tick - (rev as u32);
-                if tick == 0 {
+            // Unpack the redundant frames, oldest first.
+            let bank = if pkt.is_bank_hi() { 4..8 } else { 0..4usize };
+            for (rev, &packed) in pkt.inputs.iter().enumerate().rev() {
+                let Some(tick) = pkt.current_tick.checked_sub(rev as u32) else {
+                    continue;
+                };
+                // Older ticks have arrived before, and their history entries may be reused by now.
+                if tick <= peer.contiguous_tick {
                     continue;
                 }
-                // Ignore inputs older than our rollback horizon.
-                if tick + (MAX_ROLLBACK_FRAMES as u32) <= current_tick {
-                    continue;
-                }
-                let packed = pkt.inputs[rev];
-                let slot_idx = (tick as usize) & (INPUT_HISTORY_LEN - 1);
-                if !self.input_history[slot_idx].valid || self.input_history[slot_idx].tick != tick
-                {
-                    self.input_history[slot_idx] = TickInputSlot {
-                        tick,
-                        valid: true,
-                        inputs: [0; MAX_PLAYERS],
-                        confirmed_mask: 0,
-                    };
-                }
-
-                let mut mispredicted_here = false;
-                let slots_snapshot: Vec<usize> = self.peers[peer_idx].player_slots.clone();
-                for pslot in slots_snapshot {
-                    if pslot < bank_offset || pslot >= bank_offset + 4 {
+                let entry = self.input_history.entry(tick);
+                for &pslot in peer.player_slots.iter().filter(|&slot| bank.contains(slot)) {
+                    if entry.confirmed_mask & (1u8 << pslot) != 0 {
                         continue;
                     }
-                    let actual = unpack_player_input(packed, pslot - bank_offset);
-                    let entry = &mut self.input_history[slot_idx];
-                    let was_confirmed = (entry.confirmed_mask & (1u8 << pslot)) != 0;
-                    if !was_confirmed && tick <= current_tick && entry.inputs[pslot] != actual {
-                        mispredicted_here = true;
+                    let actual = unpack_player_input(packed, pslot - bank.start);
+                    if tick <= current_tick
+                        && entry.inputs[pslot] != actual
+                        && earliest_mispredict.is_none_or(|(earliest, _)| tick < earliest)
+                    {
+                        earliest_mispredict = Some((tick, peer.peer_id));
                     }
                     entry.inputs[pslot] = actual;
                     entry.confirmed_mask |= 1u8 << pslot;
-                    if tick >= self.peers[peer_idx].contiguous_tick {
-                        self.peers[peer_idx].last_confirmed_input[pslot] = actual;
-                    }
-                }
-                self.peers[peer_idx].mark_tick_received(tick);
-
-                if mispredicted_here {
-                    earliest_mispredict = Some(match earliest_mispredict {
-                        Some(prev) => prev.min(tick),
-                        None => tick,
-                    });
                 }
             }
+            // A peer with players in both banks needs two datagrams per tick, so a tick only
+            // counts once the inputs of all its players are here.
+            while self
+                .input_history
+                .get(peer.contiguous_tick + 1)
+                .is_some_and(|entry| entry.confirmed_mask & peer.slot_mask == peer.slot_mask)
+            {
+                peer.contiguous_tick += 1;
+            }
 
-            // Desync hash verification at remote's reported `ack_tick` when confirmed locally.
-            if pkt.has_checksum() && pkt.ack_tick > 0 && pkt.ack_tick <= self.confirmed_tick {
-                if let Some(local_h32) = self.confirmed_hash32_at(pkt.ack_tick) {
-                    if local_h32 != pkt.state_hash32 {
-                        let report = DesyncReport {
-                            tick: pkt.ack_tick,
-                            peer_id,
-                            local_hash32: local_h32,
-                            remote_hash32: pkt.state_hash32,
-                        };
-                        self.last_desync = Some(report);
-                        desync_alert = Some(report);
-                    }
-                }
+            if pkt.has_checksum() && pkt.ack_tick > 0 && peer.unchecked_hash.is_none() {
+                peer.unchecked_hash = Some((pkt.ack_tick, pkt.state_hash32));
             }
         }
 
-        (packets_received, earliest_mispredict, desync_alert)
+        (packets_received, earliest_mispredict)
+    }
+
+    /// Compares the hashes the peers sent for ticks that are confirmed by now.
+    fn check_remote_hashes(&mut self) -> Option<DesyncReport> {
+        let mut desync = None;
+        for i in 0..self.peers.len() {
+            let peer = &mut self.peers[i];
+            let peer_id = peer.peer_id;
+            let confirmed_tick = self.confirmed_tick;
+            let Some((tick, remote)) = peer
+                .unchecked_hash
+                .take_if(|(tick, _)| *tick <= confirmed_tick)
+            else {
+                continue;
+            };
+            if let Some(local) = self.confirmed_hash32_at(tick).filter(|&h| h != remote) {
+                desync = Some(DesyncReport {
+                    tick,
+                    peer_id,
+                    cause: DesyncCause::StateHash { local, remote },
+                });
+            }
+        }
+        desync
+    }
+
+    /// Takes in everything that has arrived and re-simulates the ticks that ran with a wrong
+    /// prediction, up to the tick the simulation was at.
+    fn reconcile(&mut self) -> Reconciled {
+        let (packets_received, earliest_mispredict) = self.poll_network();
+        let mut out_of_reach = None;
+        let mut rollback_depth = 0u32;
+        let mut audio_cancellations = Vec::new();
+        let live_tick = self.sim.tick();
+
+        if let Some((mis_tick, peer_id)) = earliest_mispredict {
+            let base_tick = mis_tick - 1;
+            if self.snapshots.restore(base_tick, &mut self.sim) {
+                rollback_depth = live_tick - base_tick;
+                self.total_rollbacks += 1;
+                self.total_resim_frames += u64::from(rollback_depth);
+                self.audio.begin_rollback(mis_tick);
+
+                for t in mis_tick..=live_tick {
+                    let inputs = self.resolve_inputs_for_tick(t);
+                    self.sim.step(&inputs, live_tick, &mut self.audio);
+                    let h64 = self.snapshots.save(&self.sim);
+                    self.record_hash32(t, (h64 as u32) ^ ((h64 >> 32) as u32));
+                }
+                audio_cancellations.extend_from_slice(self.audio.finish_rollback(live_tick));
+            } else {
+                out_of_reach = Some(DesyncReport {
+                    tick: mis_tick,
+                    peer_id,
+                    cause: DesyncCause::RollbackOutOfReach,
+                });
+            }
+        }
+        self.update_confirmed_and_spectator(live_tick);
+        let desync = out_of_reach.or(self.check_remote_hashes());
+        if desync.is_some() {
+            self.last_desync = desync;
+        }
+
+        Reconciled {
+            packets_received,
+            rollback_depth,
+            audio_cancellations,
+            desync,
+        }
     }
 
     /// Executes one full local simulation tick with **0-frame local input delay**:
     /// 1. Polls remote datagrams and performs rollback + re-sim on misprediction.
-    /// 2. Advances simulation by 1 tick using exact local inputs + predicted remote inputs.
-    /// 3. Broadcasts 48-byte 8-frame redundant [`InputDatagram`]s to all peers.
+    /// 2. Advances simulation by 1 tick using exact local inputs + predicted remote inputs,
+    ///    unless a peer's inputs are a full rollback window behind ([`TickReport::stall`]) or the
+    ///    match is over ([`RollbackSim::is_over`]).
+    /// 3. Sends every peer all inputs it has not acknowledged, at least the latest 8 ticks, as
+    ///    48-byte [`InputDatagram`]s. This goes on during a stall, or two peers waiting for each
+    ///    other's lost datagrams would never get going again.
     /// 4. Updates confirmed tick, desync hash ring, clock advantage, and spectator feed.
     pub fn advance_tick(&mut self, local_inputs: &[(usize, u8)]) -> TickReport {
-        let (packets_received, earliest_mispredict, desync) = self.poll_network();
-        let mut rollback_depth = 0u32;
-        let mut audio_cancellations = Vec::new();
-
         // 1. Rollback and re-simulate if any remote input disagreed with our prediction!
-        let live_before = self.sim.tick();
-        if let Some(mis_tick) = earliest_mispredict {
-            if mis_tick <= live_before {
-                let base_tick = mis_tick - 1;
-                if self.snapshots.restore(base_tick, &mut self.sim) {
-                    rollback_depth = live_before - base_tick;
-                    self.total_rollbacks += 1;
-                    self.total_resim_frames += rollback_depth as u64;
-                    self.audio.begin_rollback(mis_tick);
-
-                    for t in mis_tick..=live_before {
-                        let inputs = self.resolve_inputs_for_tick(t);
-                        self.sim.step(&inputs, live_before, &mut self.audio);
-                        let h64 = self.snapshots.save(&self.sim);
-                        self.record_hash32(t, (h64 as u32) ^ ((h64 >> 32) as u32));
-                    }
-                    audio_cancellations.extend_from_slice(self.audio.finish_rollback(live_before));
-                }
-            }
-        }
+        let reconciled = self.reconcile();
 
         // 2. Advance 1 tick forward with 0-frame local input delay!
         let next_tick = self.sim.tick() + 1;
-        let slot_idx = (next_tick as usize) & (INPUT_HISTORY_LEN - 1);
-        if !self.input_history[slot_idx].valid || self.input_history[slot_idx].tick != next_tick {
-            self.input_history[slot_idx] = TickInputSlot {
-                tick: next_tick,
-                valid: true,
-                inputs: [0; MAX_PLAYERS],
-                confirmed_mask: 0,
-            };
-        }
-        // Record exact local inputs
-        for &(pslot, bits) in local_inputs {
-            if pslot < MAX_PLAYERS {
-                self.input_history[slot_idx].inputs[pslot] = bits;
-                self.input_history[slot_idx].confirmed_mask |= 1u8 << pslot;
+        let over = self.sim.is_over();
+        let stall = self
+            .peers
+            .iter()
+            .min_by_key(|peer| peer.contiguous_tick)
+            .filter(|peer| {
+                if over {
+                    // Only the end itself still has to be confirmed.
+                    next_tick > peer.contiguous_tick + 1
+                } else {
+                    next_tick > peer.contiguous_tick.saturating_add(WINDOW)
+                }
+            })
+            .map(|peer| StallReport {
+                peer_id: peer.peer_id,
+                missing_tick: peer.contiguous_tick + 1,
+                waited_ticks: self.waited_ticks.saturating_add(1),
+            });
+        self.waited_ticks = stall.map_or(0, |stall| stall.waited_ticks);
+        let runs = stall.is_none() && !over;
+        if runs {
+            let entry = self.input_history.entry(next_tick);
+            for &(pslot, bits) in local_inputs {
+                if pslot < MAX_PLAYERS {
+                    entry.inputs[pslot] = bits;
+                    entry.confirmed_mask |= 1u8 << pslot;
+                }
             }
+            let resolved_next = self.resolve_inputs_for_tick(next_tick);
+            self.sim.step(&resolved_next, next_tick, &mut self.audio);
+            let h64 = self.snapshots.save(&self.sim);
+            self.record_hash32(next_tick, (h64 as u32) ^ ((h64 >> 32) as u32));
         }
-        // Predict any unconfirmed remote inputs using last confirmed input
-        let resolved_next = self.resolve_inputs_for_tick(next_tick);
-        self.sim.step(&resolved_next, next_tick, &mut self.audio);
-        let h64 = self.snapshots.save(&self.sim);
-        let h32 = (h64 as u32) ^ ((h64 >> 32) as u32);
-        self.record_hash32(next_tick, h32);
 
         // 3. Advance confirmed tick & emit rollback-free spectator frames
-        self.update_confirmed_and_spectator(next_tick);
+        let live_tick = if runs { next_tick } else { next_tick - 1 };
+        self.update_confirmed_and_spectator(live_tick);
 
-        // 4. Broadcast 48B 8-frame redundant InputDatagrams to every remote peer
-        let packets_sent = self.send_redundant_datagrams(next_tick);
-
-        // 5. Compute GGPO clock-drift advantage & ±0.5 ms pacing recommendation
-        let (clock_advantage_frames, recommended_pacing_us) = self.compute_clock_pacing(next_tick);
+        // 4. Send every remote peer the inputs it still needs
+        let packets_sent = self.send_unacknowledged_inputs(live_tick);
 
         TickReport {
-            tick: next_tick,
-            confirmed_tick: self.confirmed_tick,
-            rollback_depth,
-            packets_received,
             packets_sent,
-            clock_advantage_frames,
-            recommended_pacing_us,
-            audio_cancellations,
-            desync,
+            stall,
+            ..self.report(live_tick, reconciled)
         }
     }
 
     /// Flushes any late remote packets at the end of a sequence without advancing
     /// the local tick (useful when finishing a match or verifying convergence).
     pub fn flush_remote_and_reconcile(&mut self) -> TickReport {
-        let (packets_received, earliest_mispredict, desync) = self.poll_network();
-        let live_tick = self.sim.tick();
-        let mut rollback_depth = 0u32;
-        let mut audio_cancellations = Vec::new();
+        let reconciled = self.reconcile();
+        self.report(self.sim.tick(), reconciled)
+    }
 
-        if let Some(mis_tick) = earliest_mispredict {
-            if mis_tick <= live_tick {
-                let base_tick = mis_tick - 1;
-                if self.snapshots.restore(base_tick, &mut self.sim) {
-                    rollback_depth = live_tick - base_tick;
-                    self.total_rollbacks += 1;
-                    self.total_resim_frames += rollback_depth as u64;
-                    self.audio.begin_rollback(mis_tick);
-
-                    for t in mis_tick..=live_tick {
-                        let inputs = self.resolve_inputs_for_tick(t);
-                        self.sim.step(&inputs, live_tick, &mut self.audio);
-                        let h64 = self.snapshots.save(&self.sim);
-                        self.record_hash32(t, (h64 as u32) ^ ((h64 >> 32) as u32));
-                    }
-                    audio_cancellations.extend_from_slice(self.audio.finish_rollback(live_tick));
-                }
-            }
-        }
-        self.update_confirmed_and_spectator(live_tick);
-        let (clock_advantage_frames, recommended_pacing_us) = self.compute_clock_pacing(live_tick);
-
+    fn report(&self, tick: u32, reconciled: Reconciled) -> TickReport {
+        let (clock_advantage_frames, recommended_pacing_us) = self.compute_clock_pacing(tick);
         TickReport {
-            tick: live_tick,
+            tick,
             confirmed_tick: self.confirmed_tick,
-            rollback_depth,
-            packets_received,
+            rollback_depth: reconciled.rollback_depth,
+            packets_received: reconciled.packets_received,
             packets_sent: 0,
             clock_advantage_frames,
             recommended_pacing_us,
-            audio_cancellations,
-            desync,
+            audio_cancellations: reconciled.audio_cancellations,
+            desync: reconciled.desync,
+            stall: None,
         }
     }
 
+    /// Inputs to run `tick` with. Players whose input has not arrived are assumed to keep holding
+    /// what they held (or were assumed to hold) in the tick before.
     fn resolve_inputs_for_tick(&mut self, tick: u32) -> [u8; MAX_PLAYERS] {
-        let slot_idx = (tick as usize) & (INPUT_HISTORY_LEN - 1);
-        let entry = &mut self.input_history[slot_idx];
-        if !entry.valid || entry.tick != tick {
-            *entry = TickInputSlot {
-                tick,
-                valid: true,
-                inputs: [0; MAX_PLAYERS],
-                confirmed_mask: 0,
-            };
-        }
+        let before = tick
+            .checked_sub(1)
+            .and_then(|before| self.input_history.get(before))
+            .map_or([0; MAX_PLAYERS], |entry| entry.inputs);
+        let entry = self.input_history.entry(tick);
         for peer in &self.peers {
             for &pslot in &peer.player_slots {
-                if pslot < MAX_PLAYERS && (entry.confirmed_mask & (1u8 << pslot)) == 0 {
-                    entry.inputs[pslot] = peer.last_confirmed_input[pslot];
+                if entry.confirmed_mask & (1u8 << pslot) == 0 {
+                    entry.inputs[pslot] = before[pslot];
                 }
             }
         }
@@ -496,12 +581,10 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         let new_confirmed = min_remote.min(current_tick);
         if new_confirmed > self.confirmed_tick {
             for t in (self.confirmed_tick + 1)..=new_confirmed {
-                let idx = (t as usize) & (INPUT_HISTORY_LEN - 1);
-                let inputs = if self.input_history[idx].valid && self.input_history[idx].tick == t {
-                    self.input_history[idx].inputs
-                } else {
-                    [0; MAX_PLAYERS]
-                };
+                let inputs = self
+                    .input_history
+                    .get(t)
+                    .map_or([0; MAX_PLAYERS], |entry| entry.inputs);
                 let hash32 = self.confirmed_hash32_at(t).unwrap_or(0);
                 self.spectator.push_confirmed(SpectatorFrame {
                     tick: t,
@@ -513,7 +596,7 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         }
     }
 
-    fn send_redundant_datagrams(&mut self, current_tick: u32) -> usize {
+    fn send_unacknowledged_inputs(&mut self, current_tick: u32) -> usize {
         let has_lo = self.config.local_players.iter().any(|&p| p < 4);
         let has_hi = self
             .config
@@ -522,60 +605,75 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             .any(|&p| (4..8).contains(&p));
         let mut sent = 0usize;
 
-        let peer_acks: Vec<(PeerId, u32)> = self
-            .peers
-            .iter()
-            .map(|p| (p.peer_id, p.contiguous_tick))
-            .collect();
+        for i in 0..self.peers.len() {
+            let peer = &self.peers[i];
+            let (peer_id, ack_tick) = (peer.peer_id, peer.contiguous_tick);
+            // No peer that is part of the match can be further behind than this (module docs).
+            let acknowledged = peer
+                .remote_ack_of_us
+                .max(current_tick.saturating_sub(2 * WINDOW));
+            let checksum_hash = (ack_tick > 0 && ack_tick <= self.confirmed_tick)
+                .then(|| self.confirmed_hash32_at(ack_tick))
+                .flatten();
 
-        for (peer_id, peer_ack) in peer_acks {
-            let checksum_hash = self.confirmed_hash32_at(peer_ack);
-            let has_checksum =
-                peer_ack > 0 && peer_ack <= self.confirmed_tick && checksum_hash.is_some();
-
-            for &(bank_hi, enabled) in &[(false, has_lo), (true, has_hi)] {
-                if !enabled {
-                    continue;
-                }
-                let bank_off = if bank_hi { 4 } else { 0 };
-                let mut inputs = [0u32; MAX_ROLLBACK_FRAMES];
-                for (i, dst) in inputs.iter_mut().enumerate() {
-                    if current_tick > i as u32 {
-                        let t = current_tick - (i as u32);
-                        let idx = (t as usize) & (INPUT_HISTORY_LEN - 1);
-                        if self.input_history[idx].valid && self.input_history[idx].tick == t {
-                            let arr = self.input_history[idx].inputs;
-                            *dst = pack_4p_inputs([
-                                arr[bank_off],
-                                arr[bank_off + 1],
-                                arr[bank_off + 2],
-                                arr[bank_off + 3],
-                            ]);
-                        }
+            // Oldest ticks first: the peer may be waiting for exactly those.
+            let mut newest = acknowledged.saturating_add(WINDOW).min(current_tick);
+            loop {
+                for &(bank_hi, enabled) in &[(false, has_lo), (true, has_hi)] {
+                    if enabled {
+                        let state = (ack_tick, checksum_hash);
+                        sent += usize::from(self.send_inputs(peer_id, newest, bank_hi, state));
                     }
                 }
-                self.tx_seq = self.tx_seq.wrapping_add(1);
-                let pkt = InputDatagram {
-                    magic_ver: InputDatagram::MAGIC_VER,
-                    flags: InputDatagram::make_flags(
-                        self.config.local_peer_id.0,
-                        has_checksum,
-                        bank_hi,
-                        false,
-                    ),
-                    seq: self.tx_seq,
-                    current_tick,
-                    ack_tick: peer_ack,
-                    inputs,
-                    state_hash32: checksum_hash.unwrap_or(0),
-                };
-                pkt.encode(&mut self.tx_buf);
-                if self.transport.send_datagram(peer_id, &self.tx_buf).is_ok() {
-                    sent += 1;
+                if newest == current_tick {
+                    break;
                 }
+                newest = newest.saturating_add(WINDOW).min(current_tick);
             }
         }
         sent
+    }
+
+    /// Sends the inputs of the 8 ticks up to `newest`.
+    fn send_inputs(
+        &mut self,
+        to: PeerId,
+        newest: u32,
+        bank_hi: bool,
+        (ack_tick, checksum_hash): (u32, Option<u32>),
+    ) -> bool {
+        let bank_off = if bank_hi { 4 } else { 0 };
+        let mut inputs = [0u32; MAX_ROLLBACK_FRAMES];
+        for (rev, dst) in inputs.iter_mut().enumerate() {
+            let entry = newest
+                .checked_sub(rev as u32)
+                .and_then(|tick| self.input_history.get(tick));
+            if let Some(entry) = entry {
+                *dst = pack_4p_inputs([
+                    entry.inputs[bank_off],
+                    entry.inputs[bank_off + 1],
+                    entry.inputs[bank_off + 2],
+                    entry.inputs[bank_off + 3],
+                ]);
+            }
+        }
+        self.tx_seq = self.tx_seq.wrapping_add(1);
+        InputDatagram {
+            magic_ver: InputDatagram::MAGIC_VER,
+            flags: InputDatagram::make_flags(
+                self.config.local_peer_id.0,
+                checksum_hash.is_some(),
+                bank_hi,
+                false,
+            ),
+            seq: self.tx_seq,
+            current_tick: newest,
+            ack_tick,
+            inputs,
+            state_hash32: checksum_hash.unwrap_or(0),
+        }
+        .encode(&mut self.tx_buf);
+        self.transport.send_datagram(to, &self.tx_buf).is_ok()
     }
 
     fn compute_clock_pacing(&self, current_tick: u32) -> (i32, i32) {

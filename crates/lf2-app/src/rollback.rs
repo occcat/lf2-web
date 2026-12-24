@@ -4,11 +4,11 @@
 
 use lf2_core::{CtrlAction, MAX_OBJECTS};
 use lf2_gameplay::{WorldRollbackSim, WorldState};
+#[cfg(not(target_arch = "wasm32"))]
+use lf2_net::UdpTransport;
 use lf2_net::{
     GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport, WasmDatagramQueue,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use lf2_net::UdpTransport;
 
 use crate::scenes::CharSlotUi;
 use lf2_core::GameMode;

@@ -4,9 +4,7 @@
 
 use crate::input::InputState;
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
-use lf2_core::{
-    ControlConfig, CtrlAction, MemoryVfs, ReplayBackupState, UiSoundId, VirtualKey,
-};
+use lf2_core::{ControlConfig, CtrlAction, MemoryVfs, ReplayBackupState, UiSoundId, VirtualKey};
 
 #[derive(Clone, Debug)]
 pub struct ReplayBrowserScene {
@@ -53,7 +51,10 @@ impl ReplayBrowserScene {
 
     /// Populates `files` by scanning `vfs` entries under `self.replay_dir` ending in `.lfr`.
     pub fn refresh_from_vfs(&mut self, vfs: &MemoryVfs) {
-        let prefix = format!("{}/", self.replay_dir.trim_matches('/').to_ascii_lowercase());
+        let prefix = format!(
+            "{}/",
+            self.replay_dir.trim_matches('/').to_ascii_lowercase()
+        );
         let names: Vec<String> = vfs
             .iter()
             .filter_map(|(p, _)| {
@@ -124,7 +125,11 @@ impl ReplayBrowserScene {
         if self.replay_dir.is_empty() {
             Some(name.clone())
         } else {
-            Some(format!("{}/{}", self.replay_dir.trim_end_matches('/'), name))
+            Some(format!(
+                "{}/{}",
+                self.replay_dir.trim_end_matches('/'),
+                name
+            ))
         }
     }
 

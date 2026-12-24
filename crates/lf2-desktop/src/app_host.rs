@@ -37,7 +37,11 @@ impl AppDesktopHost {
         let title = format!(
             "LF2 · Pure Rust 64-Bit ({}{})",
             edition.as_str(),
-            if app.manifest_loaded { "" } else { " · No Assets" }
+            if app.manifest_loaded {
+                ""
+            } else {
+                " · No Assets"
+            }
         );
         let mut host = Self {
             app,
@@ -78,8 +82,8 @@ impl AppDesktopHost {
         let src = url_or_path.to_owned();
         let _ = std::thread::Builder::new()
             .name("lf2-pack-mount".into())
-            .spawn(move || {
-                match loader.spawn_fetch_pack(src.clone(), queue).join() {
+            .spawn(
+                move || match loader.spawn_fetch_pack(src.clone(), queue).join() {
                     Ok(Ok(stats)) => {
                         eprintln!(
                             "[lf2-desktop] queued pack '{}' (cache={}, http={}, decoded={} B)",
@@ -95,8 +99,8 @@ impl AppDesktopHost {
                     Err(_) => {
                         eprintln!("[lf2-desktop] pack '{}' loader thread panicked", src);
                     }
-                }
-            });
+                },
+            );
     }
 
     fn drain_app_events(&mut self) {
@@ -294,8 +298,7 @@ fn mount_cas_manifest(
                     i += 1;
                     if let Some(ref logical) = current_key {
                         let lower = logical.to_ascii_lowercase();
-                        if is_engine_asset_ext(&lower)
-                            && !logical.split('/').any(|seg| seg == "..")
+                        if is_engine_asset_ext(&lower) && !logical.split('/').any(|seg| seg == "..")
                         {
                             let disk = dist_root.join(&url);
                             if let Ok(raw) = fs::read(&disk) {
@@ -325,7 +328,10 @@ fn mount_raw_directory(root: &Path, vfs: &mut MemoryVfs) -> Result<usize, String
             let path = entry.path();
             if path.is_dir() {
                 let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if matches!(name.as_str(), ".git" | "target" | ".worktree" | "node_modules") {
+                if matches!(
+                    name.as_str(),
+                    ".git" | "target" | ".worktree" | "node_modules"
+                ) {
                     continue;
                 }
                 stack.push(path);
@@ -354,8 +360,9 @@ mod tests {
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
-        let mut host = AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Vanilla)
-            .expect("graceful startup without assets");
+        let mut host =
+            AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Vanilla)
+                .expect("graceful startup without assets");
         assert!(!host.manifest_loaded());
         assert_eq!(host.mounted_files(), 0);
         assert!(host.tick(33.0));

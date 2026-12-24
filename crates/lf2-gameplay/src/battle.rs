@@ -125,7 +125,8 @@ pub fn apply_archetype_preset(
 ) {
     army.archetype = archetype;
     army.slots.clear();
-    army.slots.resize(unit_type_count, BattleUnitSlot::default());
+    army.slots
+        .resize(unit_type_count, BattleUnitSlot::default());
 
     if archetype == BattleArchetype::None {
         for (i, slot) in army.slots.iter_mut().enumerate() {
@@ -250,12 +251,36 @@ pub fn apply_authentic_battle_preset(army: &mut BattleArmy, preset_id: i32, scal
     for i in 0..10usize {
         let ii = i as i32;
         let (base_active, base_total) = match preset_id {
-            1 => if i < 2 { (3, 15) } else { (0, 0) },
+            1 => {
+                if i < 2 {
+                    (3, 15)
+                } else {
+                    (0, 0)
+                }
+            }
             2 => (1, 6),
-            3 => if i == 3 { (3, 6) } else { (0, 0) },
+            3 => {
+                if i == 3 {
+                    (3, 6)
+                } else {
+                    (0, 0)
+                }
+            }
             4 => (
-                if i == 1 { 1 } else if i == 3 { 3 } else { 2 },
-                if i == 1 { 16 } else if i == 3 { 6 } else { 32 },
+                if i == 1 {
+                    1
+                } else if i == 3 {
+                    3
+                } else {
+                    2
+                },
+                if i == 1 {
+                    16
+                } else if i == 3 {
+                    6
+                } else {
+                    32
+                },
             ),
             _ => (0, 0),
         };
@@ -320,7 +345,11 @@ pub fn format_battle_formation(formation: i32, ratio_mode: i32, defense: i32) ->
         if formation != -1 {
             out.push_str("    ");
         }
-        out.push_str(&format!("Defense: {}.{}", defense / 100, (defense % 100) / 10));
+        out.push_str(&format!(
+            "Defense: {}.{}",
+            defense / 100,
+            (defense % 100) / 10
+        ));
     }
     out
 }
@@ -476,9 +505,21 @@ pub struct BattleHudResult {
 #[inline]
 pub const fn battle_team1_pic_no_gain(edition: Edition, want_id: i32) -> i32 {
     match edition {
-        Edition::Ntsd => if want_id == 30 { 140 } else { 0 },
+        Edition::Ntsd => {
+            if want_id == 30 {
+                140
+            } else {
+                0
+            }
+        }
         Edition::Kate1 | Edition::Kate2 | Edition::Kate3 if want_id == 30 => 280,
-        _ => if want_id == 0x25 { 0x72 } else { 0x8c },
+        _ => {
+            if want_id == 0x25 {
+                0x72
+            } else {
+                0x8c
+            }
+        }
     }
 }
 
@@ -540,9 +581,7 @@ pub fn step_battle_mode_spawner_and_hud(
                 let want_id = ctx.unit_ids[slot as usize];
 
                 // battle_hud_skip_ntsd_33_39_122_123_p6
-                if db.edition == Edition::Ntsd
-                    && matches!(want_id, 33 | 39 | 122 | 123)
-                {
+                if db.edition == Edition::Ntsd && matches!(want_id, 33 | 39 | 122 | 123) {
                     ctx.reserve_counts[cell as usize] = 0;
                     continue;
                 }
@@ -564,10 +603,18 @@ pub fn step_battle_mode_spawner_and_hud(
                         obj.weapon_hp = tpl.weapon_hp;
 
                         let z_span = ctx.bg_zmax - ctx.bg_zmin;
-                        let rz = if z_span > 0 { rng.next(0x128, z_span) } else { 0 };
+                        let rz = if z_span > 0 {
+                            rng.next(0x128, z_span)
+                        } else {
+                            0
+                        };
                         obj.z = rz + ctx.bg_zmin;
                         obj.x = if team_base == 0 {
-                            if tpl.obj_type != TYPE_CHARACTER { 50 } else { -100 }
+                            if tpl.obj_type != TYPE_CHARACTER {
+                                50
+                            } else {
+                                -100
+                            }
                         } else if tpl.obj_type == TYPE_CHARACTER {
                             ctx.bg_width + 100
                         } else {

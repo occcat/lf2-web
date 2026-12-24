@@ -334,11 +334,14 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                     self.alt_down = down;
                 }
                 if down && !event.repeat {
-                    let is_f11 = event.physical_key == winit::keyboard::PhysicalKey::Code(KeyCode::F11);
+                    let is_f11 =
+                        event.physical_key == winit::keyboard::PhysicalKey::Code(KeyCode::F11);
                     let is_alt_enter = self.alt_down
                         && matches!(
                             event.physical_key,
-                            winit::keyboard::PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
+                            winit::keyboard::PhysicalKey::Code(
+                                KeyCode::Enter | KeyCode::NumpadEnter
+                            )
                         );
                     if is_f11 || is_alt_enter {
                         self.toggle_fullscreen();
@@ -416,8 +419,14 @@ mod tests {
         let b = run_headless(&cfg, DemoHost::new(Edition::Vanilla)).expect("run B");
         assert_eq!(a.frames_run, 30);
         assert_eq!(a.fb_bytes, FB_BYTE_LEN);
-        assert_eq!(a.audio_frames_mixed, 30 * TARGET_AUDIO_BUFFER_FRAMES as usize);
-        assert_eq!(a.fb_hash_hex, b.fb_hash_hex, "deterministic framebuffer hash");
+        assert_eq!(
+            a.audio_frames_mixed,
+            30 * TARGET_AUDIO_BUFFER_FRAMES as usize
+        );
+        assert_eq!(
+            a.fb_hash_hex, b.fb_hash_hex,
+            "deterministic framebuffer hash"
+        );
         assert_eq!(VirtualKey::F11.as_u8(), 0x7A);
     }
 }

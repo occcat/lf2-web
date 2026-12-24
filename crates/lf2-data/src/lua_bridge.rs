@@ -462,12 +462,11 @@ pub fn stage_script_to_stage_ir(
                 .enemies
                 .iter()
                 .map(|e| {
-                    let eid = e
-                        .id
-                        .parse::<u32>()
-                        .ok()
-                        .or_else(|| resolve_entity_id(&e.id))
-                        .unwrap_or(0);
+                    let eid =
+                        e.id.parse::<u32>()
+                            .ok()
+                            .or_else(|| resolve_entity_id(&e.id))
+                            .unwrap_or(0);
                     let role = if e.boss {
                         2
                     } else if e.soldier {
@@ -540,7 +539,8 @@ mod tests {
         let lua_src = stage_ir_to_lua_source(orig);
 
         let mut sb = LuaSandbox::default();
-        sb.load_script("stage_0.lua", &lua_src).expect("compile legacy stage lua");
+        sb.load_script("stage_0.lua", &lua_src)
+            .expect("compile legacy stage lua");
         let script_def = sb.registry().get_stage("0").expect("registered stage 0");
         assert!(script_def.from_legacy_ir);
 
@@ -606,6 +606,9 @@ mod tests {
         assert_eq!(file.frames.get(0).unwrap().hit_fa, 235);
         assert_eq!(file.frames.get(235).unwrap().mp, 30);
         assert_eq!(file.frames.itrs(235)[0].injury, 65);
-        assert_eq!(sounds.get(file.frames.get(235).unwrap().sound_id), Some("data/007.wav"));
+        assert_eq!(
+            sounds.get(file.frames.get(235).unwrap().sound_id),
+            Some("data/007.wav")
+        );
     }
 }

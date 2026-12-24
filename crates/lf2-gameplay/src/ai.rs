@@ -5,15 +5,15 @@ use crate::entity::object_input_tick_observed;
 use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::object::{Object, ObjectPool};
 use lf2_core::{
-    Edition, Lf2Prng, ObjSlot, BASEBALL_DAT, BAT_DAT, BEER_DAT, BOOMERANG_DAT, DAVIS_DAT,
-    DEEP_DAT, DENNIS_DAT, FACING_LEFT, FACING_RIGHT, FIREN_DAT, FIREN_FLAME_DAT, FIRZEN_DAT,
+    Edition, Lf2Prng, ObjSlot, BASEBALL_DAT, BAT_DAT, BEER_DAT, BOOMERANG_DAT, DAVIS_DAT, DEEP_DAT,
+    DENNIS_DAT, FACING_LEFT, FACING_RIGHT, FIREN_DAT, FIREN_FLAME_DAT, FIRZEN_DAT,
     FREEZE_COLUMN_DAT, FREEZE_DAT, HENRY_DAT, HOE_DAT, HUNTER_DAT, ICE_SWORD_DAT, JACK_DAT,
     JAN_DAT, JOHN_BALL_DAT, JOHN_DAT, JULIAN_DAT, JUSTIN_DAT, KNIFE_DAT, LOUISE_EX_DAT, LOUIS_DAT,
     MARK_DAT, MAX_FRAMES, MAX_OBJECTS, MILK_DAT, MONK_DAT, RUDOLF_DAT, SORCERER_DAT,
-    STATE_ATTACKING, STATE_BROKEN_DEFEND, STATE_BURNING, STATE_CATCHING, STATE_DEFEND,
-    STATE_DIZZY, STATE_DRINKING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE, STATE_INJURED_1,
-    STATE_LYING, STATE_RUNNING, STATE_STANDING, STATE_WALKING, STICK_DAT, STONE_DAT,
-    TYPE_CHARACTER, WOODEN_BOX_DAT, WOODY_DAT,
+    STATE_ATTACKING, STATE_BROKEN_DEFEND, STATE_BURNING, STATE_CATCHING, STATE_DEFEND, STATE_DIZZY,
+    STATE_DRINKING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE, STATE_INJURED_1, STATE_LYING,
+    STATE_RUNNING, STATE_STANDING, STATE_WALKING, STICK_DAT, STONE_DAT, TYPE_CHARACTER,
+    WOODEN_BOX_DAT, WOODY_DAT,
 };
 use lf2_data::AssetDb;
 
@@ -84,8 +84,7 @@ fn copy_and_clear_keys(obj: &mut Object) {
 
 #[inline]
 fn is_low_health_self(obj: &Object) -> bool {
-    (obj.hp < obj.dark_hp - 70 && obj.hp < 140)
-        || (obj.hp < (obj.dark_hp * 3) / 5 && obj.hp >= 140)
+    (obj.hp < obj.dark_hp - 70 && obj.hp < 140) || (obj.hp < (obj.dark_hp * 3) / 5 && obj.hp >= 140)
 }
 
 #[inline]
@@ -220,7 +219,11 @@ pub fn clicks_to_input_state(self_obj: &Object) -> InputState {
 }
 
 /// Finds the nearest living hostile character using `100_000` search radius (`ai_unbounded_nearest_dist_p6`).
-pub fn ai_find_nearest_target(pool: &ObjectPool, db: &AssetDb, ai_slot: ObjSlot) -> Option<ObjSlot> {
+pub fn ai_find_nearest_target(
+    pool: &ObjectPool,
+    db: &AssetDb,
+    ai_slot: ObjSlot,
+) -> Option<ObjSlot> {
     let ai_id = ai_slot.as_usize();
     if ai_id >= MAX_OBJECTS || !pool.exists[ai_id] {
         return None;
@@ -283,7 +286,19 @@ pub fn ai_evaluate_character_special(
         return false;
     }
 
-    let (self_fidx, self_fid1, self_x, self_y, self_z, self_vx, self_hp, self_mp, self_facing, self_wtype, self_team) = {
+    let (
+        self_fidx,
+        self_fid1,
+        self_x,
+        self_y,
+        self_z,
+        self_vx,
+        self_hp,
+        self_mp,
+        self_facing,
+        self_wtype,
+        self_team,
+    ) = {
         let s = &pool.slots[ai_id];
         (
             s.file_idx,
@@ -317,8 +332,8 @@ pub fn ai_evaluate_character_special(
     let tid = tgt_file.id;
     let dx = (tgt_x - self_x).abs();
     let dz = (tgt_z - self_z).abs();
-    let facing_toward =
-        (self_facing == FACING_RIGHT && self_x < tgt_x) || (self_facing == FACING_LEFT && tgt_x < self_x);
+    let facing_toward = (self_facing == FACING_RIGHT && self_x < tgt_x)
+        || (self_facing == FACING_LEFT && tgt_x < self_x);
 
     // ai_edition_aware_special_and_ntsd_jutsu_p6
     if edition.is_kate() {
@@ -454,7 +469,11 @@ pub fn ai_evaluate_character_special(
                     return false;
                 };
                 let mp_need = if tf.mp > 0 { tf.mp % 1000 } else { 0 };
-                let hp_need = if tf.mp >= 1000 { (tf.mp / 1000) * 10 } else { 0 };
+                let hp_need = if tf.mp >= 1000 {
+                    (tf.mp / 1000) * 10
+                } else {
+                    0
+                };
                 self_mp >= mp_need && self_hp > hp_need + 40
             };
             if dx <= 420 && dz < 42 {
@@ -1210,7 +1229,18 @@ pub fn ai_evaluate_weapon_decision(
         return 0;
     }
 
-    let (self_fidx, self_wid, self_x, self_z, self_vx, self_team, self_follow, self_blink, self_facing, self_mp) = {
+    let (
+        self_fidx,
+        self_wid,
+        self_x,
+        self_z,
+        self_vx,
+        self_team,
+        self_follow,
+        self_blink,
+        self_facing,
+        self_mp,
+    ) = {
         let s = &pool.slots[ai_id];
         (
             s.file_idx,
@@ -1289,7 +1319,8 @@ pub fn ai_evaluate_weapon_decision(
             pool.slots[ai_id].click_attack = true;
         }
         if rng.next(0x2c, skill3 + 5) == 0
-            && (self_follow == 0 || ((self_z - tgt_z).abs() <= 150 && (self_x - tgt_x).abs() <= 240))
+            && (self_follow == 0
+                || ((self_z - tgt_z).abs() <= 150 && (self_x - tgt_x).abs() <= 240))
         {
             let raw_dx = (tgt_x - self_x).abs();
             if raw_dx < 600 && dz < 20 {
@@ -1425,7 +1456,14 @@ pub fn ai_evaluate_dodge(
     }
     let (self_fidx, self_x, self_z, self_vx, self_facing, self_fid1) = {
         let s = &pool.slots[ai_id];
-        (s.file_idx, s.x, s.z, s.x_velocity, s.facing, s.frame_id1 as i32)
+        (
+            s.file_idx,
+            s.x,
+            s.z,
+            s.x_velocity,
+            s.facing,
+            s.frame_id1 as i32,
+        )
     };
     let (tgt_fidx, tgt_x, tgt_z, tgt_vx) = {
         let t = &pool.slots[target_id];
@@ -1441,8 +1479,8 @@ pub fn ai_evaluate_dodge(
     let dz = (tgt_z - self_z).abs();
 
     // ai_dodge_ranged_conjunction_and_ntsd_p6
-    let dodge_is_ranged = db.edition != Edition::Ntsd
-        && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT | JAN_DAT);
+    let dodge_is_ranged =
+        db.edition != Edition::Ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT | JAN_DAT);
     if !dodge_is_ranged
         && dx_self_lead < 80
         && dz < 5
@@ -1486,7 +1524,11 @@ pub fn ai_evaluate_dodge(
         if dx_target_lead > 90 {
             let facing_ok = (self_facing == FACING_RIGHT && self_x < tgt_x)
                 || (self_facing == FACING_LEFT && tgt_x < self_x);
-            if facing_ok && (self_fid1 == 110 || self_fid1 > 234) && dz < 13 && target_state != STATE_LYING as i32 {
+            if facing_ok
+                && (self_fid1 == 110 || self_fid1 > 234)
+                && dz < 13
+                && target_state != STATE_LYING as i32
+            {
                 let s = &mut pool.slots[ai_id];
                 s.holding_right = false;
                 s.holding_left = false;
@@ -1517,7 +1559,11 @@ pub fn ai_evaluate_dodge(
         if dx_target_lead > 90 {
             let facing_ok = (self_facing == FACING_RIGHT && self_x < tgt_x)
                 || (self_facing == FACING_LEFT && tgt_x < self_x);
-            if facing_ok && (self_fid1 == 110 || self_fid1 > 234) && dz < 7 && target_state != STATE_LYING as i32 {
+            if facing_ok
+                && (self_fid1 == 110 || self_fid1 > 234)
+                && dz < 7
+                && target_state != STATE_LYING as i32
+            {
                 let s = &mut pool.slots[ai_id];
                 s.holding_right = false;
                 s.holding_left = false;
@@ -1643,9 +1689,29 @@ pub fn ai_control_object(
     let mut cautious = false;
     let mut edge_flag = 0i32;
 
-    let (self_team, self_hp, self_max_hp, self_x, self_z, self_clone, self_mp, self_wtype, self_follow) = {
+    let (
+        self_team,
+        self_hp,
+        self_max_hp,
+        self_x,
+        self_z,
+        self_clone,
+        self_mp,
+        self_wtype,
+        self_follow,
+    ) = {
         let s = &pool.slots[ai_id];
-        (s.team, s.hp, s.max_hp, s.x, s.z, s.clone, s.mp, s.weapon_type, s.follow_order)
+        (
+            s.team,
+            s.hp,
+            s.max_hp,
+            s.x,
+            s.z,
+            s.clone,
+            s.mp,
+            s.weapon_type,
+            s.follow_order,
+        )
     };
 
     if (mode == 1 || mode == 4) && self_team != 5 {
@@ -1937,19 +2003,21 @@ pub fn ai_control_object(
         if target_id >= 0 && (target_id as usize) < MAX_OBJECTS {
             let tidx = target_id as usize;
             let tgt_info = db.file(pool.slots[tidx].file_idx).and_then(|tf| {
-                tf.frames.get(pool.slots[tidx].frame_id1 as usize).map(|tfr| {
-                    (
-                        tf.id,
-                        tf.obj_type,
-                        tfr.state as i32,
-                        pool.slots[tidx].x,
-                        pool.slots[tidx].z,
-                        pool.slots[tidx].x_velocity,
-                        pool.slots[tidx].hp,
-                        pool.slots[tidx].blink_time,
-                        pool.slots[tidx].facing,
-                    )
-                })
+                tf.frames
+                    .get(pool.slots[tidx].frame_id1 as usize)
+                    .map(|tfr| {
+                        (
+                            tf.id,
+                            tf.obj_type,
+                            tfr.state as i32,
+                            pool.slots[tidx].x,
+                            pool.slots[tidx].z,
+                            pool.slots[tidx].x_velocity,
+                            pool.slots[tidx].hp,
+                            pool.slots[tidx].blink_time,
+                            pool.slots[tidx].facing,
+                        )
+                    })
             });
 
             if let Some((
@@ -2051,7 +2119,9 @@ pub fn ai_control_object(
                             if edge_flag == 0 {
                                 s.click_right = true;
                             }
-                            if s.x < tgt_x - 250 && rng.next(0x17, skill3 + 3) == 0 && edge_flag == 0
+                            if s.x < tgt_x - 250
+                                && rng.next(0x17, skill3 + 3) == 0
+                                && edge_flag == 0
                             {
                                 s.holding_right = false;
                             }
@@ -2157,10 +2227,7 @@ pub fn ai_control_object(
                     {
                         pool.slots[ai_id].click_left = true;
                     }
-                    if left == 1
-                        && self_state == STATE_RUNNING as i32
-                        && s_facing == FACING_LEFT
-                    {
+                    if left == 1 && self_state == STATE_RUNNING as i32 && s_facing == FACING_LEFT {
                         pool.slots[ai_id].click_right = true;
                     }
 

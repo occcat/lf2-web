@@ -628,16 +628,17 @@ impl InputState {
         }
     }
 
-    pub fn is_any_player_key_just_pressed(
-        &self,
-        ctrl: &ControlConfig,
-        action: CtrlAction,
-    ) -> bool {
+    pub fn is_any_player_key_just_pressed(&self, ctrl: &ControlConfig, action: CtrlAction) -> bool {
         (0..4).any(|p| self.is_player_key_just_pressed(ctrl, p, action))
     }
 
     #[inline]
-    fn is_player_key_rearmed(&self, ctrl: &ControlConfig, player_idx: usize, action: CtrlAction) -> bool {
+    fn is_player_key_rearmed(
+        &self,
+        ctrl: &ControlConfig,
+        player_idx: usize,
+        action: CtrlAction,
+    ) -> bool {
         let vk = ctrl.action_key(player_idx, action);
         if (0..=255).contains(&vk) {
             self.key_states[vk as usize] == KEY_DOWN && self.key_released_since_poll[vk as usize]
@@ -901,7 +902,16 @@ mod tests {
     fn all_three_secret_cheat_fsms_and_f10_dev_debugger() {
         let mut inp = InputState::new();
         // Type "llf2.net" (testing prefix recovery on doubled 'L')
-        for &vk in &[b'L', b'L', b'F', b'2', VirtualKey::OemPeriod.as_u8(), b'N', b'E', b'T'] {
+        for &vk in &[
+            b'L',
+            b'L',
+            b'F',
+            b'2',
+            VirtualKey::OemPeriod.as_u8(),
+            b'N',
+            b'E',
+            b'T',
+        ] {
             inp.on_key_down(vk, false);
         }
         assert!(inp.cheat_lf2net);
@@ -930,7 +940,10 @@ mod tests {
         assert!(inp.cheat_herofighter);
 
         // F10 before "ABC" does nothing
-        assert!(!inp.on_key_down(VirtualKey::F10.as_u8(), false).toggled_frame_debugger);
+        assert!(
+            !inp.on_key_down(VirtualKey::F10.as_u8(), false)
+                .toggled_frame_debugger
+        );
         assert!(!inp.frame_debugger_active);
 
         // Type "ABC"
@@ -941,7 +954,10 @@ mod tests {
         assert!(inp.cheat_dev_mode);
 
         // Now F10 toggles frame debugger
-        assert!(inp.on_key_down(VirtualKey::F10.as_u8(), false).toggled_frame_debugger);
+        assert!(
+            inp.on_key_down(VirtualKey::F10.as_u8(), false)
+                .toggled_frame_debugger
+        );
         assert!(inp.frame_debugger_active);
     }
 

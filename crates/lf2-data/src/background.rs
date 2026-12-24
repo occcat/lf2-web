@@ -67,8 +67,8 @@ pub const fn convert_rect16_to_rgb24(u: u32) -> u32 {
     (((r5.wrapping_mul(0x200).wrapping_add(g6))
         .wrapping_mul(0x80)
         .wrapping_add(b5))
-        .wrapping_mul(8))
-        .wrapping_add(0x0007_0707)
+    .wrapping_mul(8))
+    .wrapping_add(0x0007_0707)
 }
 
 /// Builds the built-in Default Arena 99 ("Lee On Road") background definition.
@@ -311,7 +311,10 @@ impl<'a> BgStream<'a> {
 
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+            && matches!(
+                self.bytes[self.pos],
+                b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C
+            )
         {
             self.pos += 1;
         }
@@ -324,7 +327,10 @@ impl<'a> BgStream<'a> {
         }
         let start = self.pos;
         while self.pos < self.bytes.len()
-            && !matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+            && !matches!(
+                self.bytes[self.pos],
+                b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C
+            )
         {
             self.pos += 1;
         }

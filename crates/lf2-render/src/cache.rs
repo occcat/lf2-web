@@ -195,22 +195,16 @@ impl TextureCache {
 
         let entry = self.create_entry(vfs, &norm, true, cell_w, cell_h)?;
         let id = self.alloc_entry(entry);
-        self.sprites.entry(norm.clone()).or_default().push(SpriteVariant {
-            cell_w,
-            cell_h,
-            id,
-        });
+        self.sprites
+            .entry(norm.clone())
+            .or_default()
+            .push(SpriteVariant { cell_w, cell_h, id });
         self.path_cache.insert(desc.path.clone(), norm);
         Some(id)
     }
 
     /// Inserts a pre-decoded `RgbaImage` directly into the ordinary texture cache.
-    pub fn insert_image(
-        &mut self,
-        path: &str,
-        image: RgbaImage,
-        color_key: bool,
-    ) -> TextureId {
+    pub fn insert_image(&mut self, path: &str, image: RgbaImage, color_key: bool) -> TextureId {
         let norm = to_lower_posix_path(path);
         let row_span = if color_key {
             Some(RowSpanSprite::from_image(&image))

@@ -410,7 +410,9 @@ impl CharSelectScene {
             }
 
             let clicked = hovered.is_some() && input.is_mouse_lbutton_just_pressed();
-            if clicked || trig.attack || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
+            if clicked
+                || trig.attack
+                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
             {
                 match self.match_opt_cursor {
                     0 => {

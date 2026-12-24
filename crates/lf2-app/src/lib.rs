@@ -14,8 +14,7 @@ pub mod state_json;
 pub mod stream_mount;
 
 pub use battle_render::{
-    compute_world_visible_opponents, object_to_render_view, render_battle_world,
-    BattleRenderConfig,
+    compute_world_visible_opponents, object_to_render_view, render_battle_world, BattleRenderConfig,
 };
 pub use engine::{HostCallbackEvent, Lf2App};
 pub use online::{build_online_options_json, compute_online_hash, OnlineRoomState};
@@ -190,12 +189,10 @@ impl MenuRouter {
                 }
                 acts
             }
-            SceneId::CharSelect => self.char_select.update(
-                &mut self.input,
-                &self.control_cfg,
-                roster,
-                backgrounds,
-            ),
+            SceneId::CharSelect => {
+                self.char_select
+                    .update(&mut self.input, &self.control_cfg, roster, backgrounds)
+            }
             SceneId::Options => {
                 self.options
                     .update(&mut self.input, &self.control_cfg, &self.char_select.slots)

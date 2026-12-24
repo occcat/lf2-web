@@ -100,7 +100,13 @@ impl BgmPlayer {
     }
 
     /// Load an already-decoded track directly (used by unit tests and custom providers).
-    pub fn load_track(&mut self, name: impl Into<String>, track: DecodedStereoTrack, volume_pct: u8, looping: bool) {
+    pub fn load_track(
+        &mut self,
+        name: impl Into<String>,
+        track: DecodedStereoTrack,
+        volume_pct: u8,
+        looping: bool,
+    ) {
         self.current_path = Some(name.into());
         self.track = Some(track);
         self.cursor_frames = 0.0;
@@ -180,7 +186,11 @@ impl BgmPlayer {
 }
 
 /// Resolve `bgm/<stem>.wma`, `data/<stem>.wma`, or relative `.mp3` paths across `dist/bgm/{family}/`.
-pub fn resolve_bgm_file(assets_root: &Path, edition: Edition, logical_path: &str) -> Option<PathBuf> {
+pub fn resolve_bgm_file(
+    assets_root: &Path,
+    edition: Edition,
+    logical_path: &str,
+) -> Option<PathBuf> {
     let norm = logical_path.trim().replace('\\', "/");
     let stripped = norm.trim_start_matches('/');
     let direct = assets_root.join(stripped);
@@ -196,18 +206,30 @@ pub fn resolve_bgm_file(assets_root: &Path, edition: Edition, logical_path: &str
         "kate"
     };
 
-    let file_name = Path::new(stripped).file_name()?.to_string_lossy().to_ascii_lowercase();
+    let file_name = Path::new(stripped)
+        .file_name()?
+        .to_string_lossy()
+        .to_ascii_lowercase();
     let stem = file_name
         .strip_suffix(".wma")
         .or_else(|| file_name.strip_suffix(".mp3"))
         .unwrap_or(&file_name);
 
     let candidates = [
-        assets_root.join("bgm").join(family).join(format!("{stem}.mp3")),
-        assets_root.join("dist").join("bgm").join(family).join(format!("{stem}.mp3")),
+        assets_root
+            .join("bgm")
+            .join(family)
+            .join(format!("{stem}.mp3")),
+        assets_root
+            .join("dist")
+            .join("bgm")
+            .join(family)
+            .join(format!("{stem}.mp3")),
         assets_root.join("bgm").join(format!("{stem}.mp3")),
         assets_root.join("bgm/vanilla").join(format!("{stem}.mp3")),
-        assets_root.join("dist/bgm/vanilla").join(format!("{stem}.mp3")),
+        assets_root
+            .join("dist/bgm/vanilla")
+            .join(format!("{stem}.mp3")),
     ];
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -223,7 +245,10 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedStereoTrack, String> {
 }
 
 /// Decode an MP3 or PCM byte slice in memory using pure-Rust `symphonia`.
-pub fn decode_audio_bytes(bytes: Vec<u8>, ext_hint: Option<&str>) -> Result<DecodedStereoTrack, String> {
+pub fn decode_audio_bytes(
+    bytes: Vec<u8>,
+    ext_hint: Option<&str>,
+) -> Result<DecodedStereoTrack, String> {
     let mut hint = Hint::new();
     if let Some(ext) = ext_hint {
         hint.with_extension(ext);
@@ -237,7 +262,12 @@ fn decode_media_source(
 ) -> Result<DecodedStereoTrack, String> {
     let mss = MediaSourceStream::new(source, Default::default());
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| format!("probe failed: {e}"))?;
 
     let mut format = probed.format;

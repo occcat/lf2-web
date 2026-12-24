@@ -6,8 +6,13 @@ use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlParseError {
-    UnexpectedEof { section: &'static str },
-    InvalidInt { section: &'static str, token: String },
+    UnexpectedEof {
+        section: &'static str,
+    },
+    InvalidInt {
+        section: &'static str,
+        token: String,
+    },
 }
 
 impl fmt::Display for ControlParseError {
@@ -113,11 +118,15 @@ impl ControlConfig {
             for k in 0..KEYS_PER_PLAYER {
                 let tok = cursor
                     .next_token()
-                    .ok_or(ControlParseError::UnexpectedEof { section: "player_keys" })?;
-                let val = tok.parse::<i32>().map_err(|_| ControlParseError::InvalidInt {
-                    section: "player_keys",
-                    token: tok.to_string(),
-                })?;
+                    .ok_or(ControlParseError::UnexpectedEof {
+                        section: "player_keys",
+                    })?;
+                let val = tok
+                    .parse::<i32>()
+                    .map_err(|_| ControlParseError::InvalidInt {
+                        section: "player_keys",
+                        token: tok.to_string(),
+                    })?;
                 cfg.players[p].keys[k] = val;
             }
             cfg.players[p].device = cfg.players[p].keys[0];
@@ -126,7 +135,9 @@ impl ControlConfig {
         for p in 0..MAX_CONTROL_PLAYERS {
             let raw_name = cursor
                 .next_token()
-                .ok_or(ControlParseError::UnexpectedEof { section: "player_names" })?;
+                .ok_or(ControlParseError::UnexpectedEof {
+                    section: "player_names",
+                })?;
             cfg.players[p].name = raw_name.replace('`', " ");
         }
 
@@ -203,7 +214,16 @@ impl ControlConfig {
 
         match preset_id {
             0 => {
-                bind(0, b'W' as i32, b'S' as i32, b'A' as i32, b'D' as i32, b'J' as i32, b'K' as i32, b'L' as i32);
+                bind(
+                    0,
+                    b'W' as i32,
+                    b'S' as i32,
+                    b'A' as i32,
+                    b'D' as i32,
+                    b'J' as i32,
+                    b'K' as i32,
+                    b'L' as i32,
+                );
                 bind(
                     1,
                     VirtualKey::Up.as_i32(),
@@ -224,7 +244,16 @@ impl ControlConfig {
                     VirtualKey::Numpad9.as_i32(),
                     VirtualKey::Add.as_i32(),
                 );
-                bind(3, b'T' as i32, b'G' as i32, b'F' as i32, b'H' as i32, b'R' as i32, b'Y' as i32, b'U' as i32);
+                bind(
+                    3,
+                    b'T' as i32,
+                    b'G' as i32,
+                    b'F' as i32,
+                    b'H' as i32,
+                    b'R' as i32,
+                    b'Y' as i32,
+                    b'U' as i32,
+                );
             }
             1 => {
                 bind(
@@ -237,8 +266,26 @@ impl ControlConfig {
                     b'X' as i32,
                     b'C' as i32,
                 );
-                bind(1, b'W' as i32, b'S' as i32, b'A' as i32, b'D' as i32, b'F' as i32, b'G' as i32, b'H' as i32);
-                bind(2, b'I' as i32, b'K' as i32, b'J' as i32, b'L' as i32, b'U' as i32, b'O' as i32, b'P' as i32);
+                bind(
+                    1,
+                    b'W' as i32,
+                    b'S' as i32,
+                    b'A' as i32,
+                    b'D' as i32,
+                    b'F' as i32,
+                    b'G' as i32,
+                    b'H' as i32,
+                );
+                bind(
+                    2,
+                    b'I' as i32,
+                    b'K' as i32,
+                    b'J' as i32,
+                    b'L' as i32,
+                    b'U' as i32,
+                    b'O' as i32,
+                    b'P' as i32,
+                );
                 bind(
                     3,
                     VirtualKey::Numpad8.as_i32(),
@@ -383,6 +430,9 @@ mod tests {
         assert_eq!(cfg.action_key(0, CtrlAction::Up), b'W' as i32);
         cfg.apply_web_preset(2, Some(&vfs));
         assert_eq!(cfg.players[0].name, "Custom P1");
-        assert_eq!(cfg.action_key(0, CtrlAction::Up), VirtualKey::Numpad8.as_i32());
+        assert_eq!(
+            cfg.action_key(0, CtrlAction::Up),
+            VirtualKey::Numpad8.as_i32()
+        );
     }
 }

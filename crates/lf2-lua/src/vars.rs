@@ -108,7 +108,10 @@ impl fmt::Display for VarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CapacityExceeded { capacity, key } => {
-                write!(f, "POD blackboard capacity ({capacity}) exceeded for key '{key}'")
+                write!(
+                    f,
+                    "POD blackboard capacity ({capacity}) exceeded for key '{key}'"
+                )
             }
             Self::InvalidType { key, detail } => {
                 write!(f, "invalid POD variable type for key '{key}': {detail}")

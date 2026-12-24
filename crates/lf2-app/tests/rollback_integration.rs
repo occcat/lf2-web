@@ -53,9 +53,12 @@ jump_distancez 3.0
   bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
 <frame_end>
 "#;
-    app.vfs.write_file("data/data.txt", data_txt.as_bytes().to_vec());
-    app.vfs.write_file("data/davis.dat", encrypt_dat(fighter_dat));
-    app.vfs.write_file("data/woody.dat", encrypt_dat(fighter_dat));
+    app.vfs
+        .write_file("data/data.txt", data_txt.as_bytes().to_vec());
+    app.vfs
+        .write_file("data/davis.dat", encrypt_dat(fighter_dat));
+    app.vfs
+        .write_file("data/woody.dat", encrypt_dat(fighter_dat));
     app.vfs.write_file(
         "bg/arena.dat",
         encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"),
@@ -137,8 +140,18 @@ fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
     while let Some((_, pkt)) = pipe_1_to_0.pop_front() {
         p0.rollback_push_datagram(&pkt);
     }
-    let _ = p0.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
-    let _ = p1.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
+    let _ = p0
+        .rollback
+        .as_mut()
+        .unwrap()
+        .session
+        .flush_remote_and_reconcile();
+    let _ = p1
+        .rollback
+        .as_mut()
+        .unwrap()
+        .session
+        .flush_remote_and_reconcile();
     p0.world = p0.rollback.as_ref().unwrap().session.sim.world.clone();
     p1.world = p1.rollback.as_ref().unwrap().session.sim.world.clone();
 
@@ -153,7 +166,8 @@ fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
     assert_eq!(stats0["desync"], false);
     assert_eq!(stats1["desync"], false);
     assert!(
-        stats0["totalRollbacks"].as_u64().unwrap() > 0 || stats1["totalRollbacks"].as_u64().unwrap() > 0,
+        stats0["totalRollbacks"].as_u64().unwrap() > 0
+            || stats1["totalRollbacks"].as_u64().unwrap() > 0,
         "latency + changing inputs should exercise real GGPO rollbacks"
     );
 
@@ -172,8 +186,14 @@ fn two_lf2_apps_converge_over_live_udp_room_relay() {
     let mut t1 = UdpTransport::bind("127.0.0.1:0").unwrap();
     t0.set_relay(relay_addr);
     t1.set_relay(relay_addr);
-    let _ = t0.send_raw_to(relay_addr, &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(0)));
-    let _ = t1.send_raw_to(relay_addr, &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(1)));
+    let _ = t0.send_raw_to(
+        relay_addr,
+        &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(0)),
+    );
+    let _ = t1.send_raw_to(
+        relay_addr,
+        &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(1)),
+    );
     thread::sleep(Duration::from_millis(15));
 
     let mut p0 = build_app_with_fighters();
@@ -194,11 +214,33 @@ fn two_lf2_apps_converge_over_live_udp_room_relay() {
     }
 
     thread::sleep(Duration::from_millis(20));
-    let _ = p0.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
-    let _ = p1.rollback.as_mut().unwrap().session.flush_remote_and_reconcile();
+    let _ = p0
+        .rollback
+        .as_mut()
+        .unwrap()
+        .session
+        .flush_remote_and_reconcile();
+    let _ = p1
+        .rollback
+        .as_mut()
+        .unwrap()
+        .session
+        .flush_remote_and_reconcile();
     assert_eq!(
-        p0.rollback.as_ref().unwrap().session.sim.world.state_hash64(),
-        p1.rollback.as_ref().unwrap().session.sim.world.state_hash64(),
+        p0.rollback
+            .as_ref()
+            .unwrap()
+            .session
+            .sim
+            .world
+            .state_hash64(),
+        p1.rollback
+            .as_ref()
+            .unwrap()
+            .session
+            .sim
+            .world
+            .state_hash64(),
         "Live UDP room relay rollback peers must converge bit-for-bit"
     );
     drop(relay_handle);

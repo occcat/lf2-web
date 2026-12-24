@@ -293,10 +293,9 @@ pub fn parse_stage_dat_bytes(bytes: &[u8]) -> StageCatalog {
                     }
                 } else if t == "<stage>" {
                     // Quirk 2: unclosed previous stage (Vanilla Stage 50 -> 44)
-                    catalog.quirks_handled.push(format!(
-                        "unclosed_stage_before_next: {:?}",
-                        active_stage_id
-                    ));
+                    catalog
+                        .quirks_handled
+                        .push(format!("unclosed_stage_before_next: {:?}", active_stage_id));
                 } else if t == "<phase_end>" {
                     // Quirk 6: orphan `<phase_end>`
                     catalog
@@ -384,7 +383,10 @@ impl<'a> CppByteStream<'a> {
             self.pos += 1;
         }
         // Latin-1 lossless decode (each byte maps 1:1 to a char in U+0000..=U+00FF)
-        let s: String = self.bytes[start..self.pos].iter().map(|&b| b as char).collect();
+        let s: String = self.bytes[start..self.pos]
+            .iter()
+            .map(|&b| b as char)
+            .collect();
         Some(s)
     }
 
@@ -485,7 +487,9 @@ fn parse_int_prefix(bytes: &[u8]) -> Option<i32> {
     let dstart = i;
     let mut acc = 0u32;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        acc = acc.wrapping_mul(10).wrapping_add(u32::from(bytes[i] - b'0'));
+        acc = acc
+            .wrapping_mul(10)
+            .wrapping_add(u32::from(bytes[i] - b'0'));
         i += 1;
     }
     if i == dstart {

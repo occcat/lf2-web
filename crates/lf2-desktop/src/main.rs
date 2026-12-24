@@ -74,7 +74,9 @@ fn main() -> std::process::ExitCode {
                             match peer_str.parse::<SocketAddr>() {
                                 Ok(addr) => transport.register_peer(PeerId(remote_slot), addr),
                                 Err(e) => {
-                                    eprintln!("[lf2-desktop] invalid --net-connect '{peer_str}': {e}");
+                                    eprintln!(
+                                        "[lf2-desktop] invalid --net-connect '{peer_str}': {e}"
+                                    );
                                     return std::process::ExitCode::FAILURE;
                                 }
                             }
@@ -91,7 +93,9 @@ fn main() -> std::process::ExitCode {
                                     let _ = transport.send_raw_to(raddr, &join);
                                 }
                                 Err(e) => {
-                                    eprintln!("[lf2-desktop] invalid --net-relay '{relay_str}': {e}");
+                                    eprintln!(
+                                        "[lf2-desktop] invalid --net-relay '{relay_str}': {e}"
+                                    );
                                     return std::process::ExitCode::FAILURE;
                                 }
                             }

@@ -37,9 +37,9 @@ use lf2_gameplay::{
     WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
-use lf2_net::{PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
+use lf2_net::{PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 use lf2_stream::{MountedPack, PendingMountQueue, StreamError};
 
@@ -473,7 +473,8 @@ impl Lf2App {
                 .read_file(path)
                 .ok_or_else(|| format!("VFS file not found: {path}"))?
                 .to_vec();
-            let src = String::from_utf8(raw).map_err(|e| format!("invalid UTF-8 in {path}: {e}"))?;
+            let src =
+                String::from_utf8(raw).map_err(|e| format!("invalid UTF-8 in {path}: {e}"))?;
             let ids = self.eval_lua_mod(path, &src).map_err(|e| e.to_string())?;
             return Ok(ids.len());
         }
@@ -530,9 +531,14 @@ impl Lf2App {
 
     /// Pushes one content-addressed wire blob into the active staging session
     /// (`lf2_web_pack_push_blob`), running all 4 security guards before acceptance.
-    pub fn pack_push_blob(&mut self, sha256_hex: &str, wire_bytes: &[u8]) -> Result<usize, StreamError> {
+    pub fn pack_push_blob(
+        &mut self,
+        sha256_hex: &str,
+        wire_bytes: &[u8],
+    ) -> Result<usize, StreamError> {
         let Some(session) = self.pack_staging.as_mut() else {
-            let err = StreamError::Codec("no active pack staging session; call pack_begin first".into());
+            let err =
+                StreamError::Codec("no active pack staging session; call pack_begin first".into());
             self.last_pack_error = Some(err.to_string());
             return Err(err);
         };
@@ -1097,7 +1103,12 @@ impl Lf2App {
             } else {
                 450 + ((num_fighters as i32) - 1) * 130
             };
-            let z = z_mid + if num_fighters.is_multiple_of(2) { -20 } else { 20 };
+            let z = z_mid
+                + if num_fighters.is_multiple_of(2) {
+                    -20
+                } else {
+                    20
+                };
             let facing = if selected_mode == GameMode::Stage || num_fighters == 0 {
                 FACING_RIGHT
             } else {
@@ -1550,11 +1561,7 @@ impl Lf2App {
                 continue;
             }
             let r_idx = 1 + (slot % playable_count);
-            let team = if mode == 0 {
-                (slot % 2) as i32 + 1
-            } else {
-                1
-            };
+            let team = if mode == 0 { (slot % 2) as i32 + 1 } else { 1 };
             *ui = CharSlotUi {
                 joined: true,
                 is_human: true,
@@ -1818,7 +1825,8 @@ impl Lf2App {
 
     fn sample_player_input(&self, player_idx: usize) -> InputState {
         let ctrl = &self.router.control_cfg.players[player_idx];
-        let down = |k: i32| -> bool { (0..256).contains(&k) && self.router.input.is_key_down(k as u8) };
+        let down =
+            |k: i32| -> bool { (0..256).contains(&k) && self.router.input.is_key_down(k as u8) };
         InputState {
             up: down(ctrl.keys[CtrlAction::Up as usize]),
             down: down(ctrl.keys[CtrlAction::Down as usize]),
@@ -1899,7 +1907,8 @@ impl Lf2App {
             for ev in &self.world.audio_events {
                 match *ev {
                     AudioEvent::ItemSound { world_x, sound_id } => {
-                        self.audio.queue_item_sound_at(world_x, self.world.camera_x, sound_id);
+                        self.audio
+                            .queue_item_sound_at(world_x, self.world.camera_x, sound_id);
                     }
                     AudioEvent::FixedSound { world_x, fixed_id } => {
                         self.audio.queue_fixed_sound_at(
@@ -2168,8 +2177,7 @@ impl Lf2App {
                     &cfg,
                 );
                 if self.router.input.volume_display_timer > 0
-                    || self.recording_notify.kind
-                        != crate::menu_render::RecordingNotifyKind::Idle
+                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle
                 {
                     render_volume_and_notify_osd(
                         &mut self.renderer,
@@ -2260,11 +2268,7 @@ impl Lf2App {
         snap.master_vol = self.master_volume_pct();
         snap.active_audio_ch = self.audio.active_channel_count() as usize;
         snap.loaded_sounds = self.audio.loaded_count();
-        snap.kate_bgm = self
-            .audio
-            .active_kate_bgm_path()
-            .unwrap_or("")
-            .to_string();
+        snap.kate_bgm = self.audio.active_kate_bgm_path().unwrap_or("").to_string();
         snap.wma_bgm = self.audio.bgm.wma_path().to_string();
         snap.wma_playing = self.audio.bgm.is_playing();
         snap.camera_x = self.world.camera_x;

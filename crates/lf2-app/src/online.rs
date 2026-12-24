@@ -118,11 +118,7 @@ pub fn build_online_options_json(db: &AssetDb) -> String {
     out.push_str("{\"id\":99,\"name\":\"Arena 99\"}],\"stages\":[");
     let mut first = true;
     for id in 0..50u32 {
-        if db
-            .stages
-            .get(id)
-            .is_some_and(|st| !st.phases.is_empty())
-        {
+        if db.stages.get(id).is_some_and(|st| !st.phases.is_empty()) {
             if !first {
                 out.push(',');
             }
@@ -266,7 +262,10 @@ pub fn compute_online_hash(
         add(&mut h, o.can_hit_flag as u32);
         add(&mut h, o.follow_order as u32);
         add(&mut h, o.fusion_state as u32);
-        add(&mut h, o.fusion_partner.map(|s| s.0 as u32).unwrap_or(u32::MAX));
+        add(
+            &mut h,
+            o.fusion_partner.map(|s| s.0 as u32).unwrap_or(u32::MAX),
+        );
         add(&mut h, o.firen_counter);
         add(&mut h, o.ai_target_x as u32);
         add(&mut h, o.ai_target_z as u32);

@@ -198,7 +198,10 @@ impl AssetDb {
         if let Some(&nid) = self.lua_name_to_id.get(id_str) {
             return Some(nid);
         }
-        id_str.parse::<u32>().ok().filter(|id| self.file_id_map.contains_key(id))
+        id_str
+            .parse::<u32>()
+            .ok()
+            .filter(|id| self.file_id_map.contains_key(id))
     }
 
     /// Returns the registered Lua entity string ID for `file_idx`, if any.
@@ -237,10 +240,11 @@ impl AssetDb {
         let lookup = self.lua_name_to_id.clone();
         let file_id_map = self.file_id_map.clone();
         let file_def = entity_script_to_file_def(def, numeric_id, &mut sound_cache, &|oid| {
-            lookup
-                .get(oid)
-                .copied()
-                .or_else(|| oid.parse::<u32>().ok().filter(|n| file_id_map.contains_key(n)))
+            lookup.get(oid).copied().or_else(|| {
+                oid.parse::<u32>()
+                    .ok()
+                    .filter(|n| file_id_map.contains_key(n))
+            })
         });
         self.sound_paths = sound_cache.paths().to_vec();
 
@@ -298,10 +302,11 @@ impl AssetDb {
         let lookup = self.lua_name_to_id.clone();
         let file_id_map = self.file_id_map.clone();
         let ir = stage_script_to_stage_ir(def, numeric_id, &|s| {
-            lookup
-                .get(s)
-                .copied()
-                .or_else(|| s.parse::<u32>().ok().filter(|n| file_id_map.contains_key(n)))
+            lookup.get(s).copied().or_else(|| {
+                s.parse::<u32>()
+                    .ok()
+                    .filter(|n| file_id_map.contains_key(n))
+            })
         });
         self.stages.stages.insert(numeric_id, ir);
         self.lua_stage_ids.insert(numeric_id, def.id.clone());
@@ -321,7 +326,9 @@ impl AssetDb {
                 EntityKind::Item => 1,
                 EntityKind::Character => 2,
             };
-            rank(a.kind).cmp(&rank(b.kind)).then_with(|| a.id.cmp(&b.id))
+            rank(a.kind)
+                .cmp(&rank(b.kind))
+                .then_with(|| a.id.cmp(&b.id))
         });
 
         let mut synced = 0usize;
@@ -486,30 +493,174 @@ pub fn build_dynamic_roster(
 /// Authentic 24-entry fallback roster from `app/menu.cpp` when no characters were loaded.
 pub fn fallback_classic_roster() -> Vec<RosterEntry> {
     let rows: &[(u32, &str, &str, &str, &str)] = &[
-        (RANDOM_ROSTER_ID, "Random", "data/davis.dat", "RFACE", "sprite/sys/davis_s.bmp"),
-        (11, "Davis", "data/davis.dat", "sprite/sys/davis_f.bmp", "sprite/sys/davis_s.bmp"),
-        (10, "Woody", "data/woody.dat", "sprite/sys/woody_f.bmp", "sprite/sys/woody_s.bmp"),
-        (9, "Dennis", "data/dennis.dat", "sprite/sys/dennis_f.bmp", "sprite/sys/dennis_s.bmp"),
-        (8, "Freeze", "data/freeze.dat", "sprite/sys/freeze_f.bmp", "sprite/sys/freeze_s.bmp"),
-        (7, "Firen", "data/firen.dat", "sprite/sys/firen_f.bmp", "sprite/sys/firen_s.bmp"),
-        (6, "Louis", "data/louis.dat", "sprite/sys/louis_f.bmp", "sprite/sys/louis_s.bmp"),
-        (5, "Rudolf", "data/rudolf.dat", "sprite/sys/rudolf_f.bmp", "sprite/sys/rudolf_s.bmp"),
-        (4, "Henry", "data/henry.dat", "sprite/sys/henry_f.bmp", "sprite/sys/henry_s.bmp"),
-        (2, "John", "data/john.dat", "sprite/sys/john_f.bmp", "sprite/sys/john_s.bmp"),
-        (1, "Deep", "data/deep.dat", "sprite/sys/deep_f.bmp", "sprite/sys/deep_s.bmp"),
-        (30, "Bandit", "data/bandit.dat", "sprite/sys/bandit_f.bmp", "sprite/sys/bandit_s.bmp"),
-        (31, "Hunter", "data/hunter.dat", "sprite/sys/hunter_f.bmp", "sprite/sys/hunter_s.bmp"),
-        (32, "Mark", "data/mark.dat", "sprite/sys/mark_f.bmp", "sprite/sys/mark_s.bmp"),
-        (33, "Jack", "data/jack.dat", "sprite/sys/jack_f.bmp", "sprite/sys/jack_s.bmp"),
-        (34, "Sorcerer", "data/sorcerer.dat", "sprite/sys/sorcerer_f.bmp", "sprite/sys/sorcerer_s.bmp"),
-        (35, "Monk", "data/monk.dat", "sprite/sys/monk_f.bmp", "sprite/sys/monk_s.bmp"),
-        (36, "Jan", "data/jan.dat", "sprite/sys/jan_f.bmp", "sprite/sys/jan_s.bmp"),
-        (37, "Knight", "data/knight.dat", "sprite/sys/knight_f.bmp", "sprite/sys/knight_s.bmp"),
-        (38, "Bat", "data/bat.dat", "sprite/sys/bat_f.bmp", "sprite/sys/bat_s.bmp"),
-        (39, "Justin", "data/justin.dat", "sprite/sys/justin_f.bmp", "sprite/sys/justin_s.bmp"),
-        (50, "LouisEX", "data/louisEX.dat", "sprite/sys/louisEX_f.bmp", "sprite/sys/louisEX_s.bmp"),
-        (51, "Firzen", "data/firzen.dat", "sprite/sys/firzen_f.bmp", "sprite/sys/firzen_s.bmp"),
-        (52, "Julian", "data/julian.dat", "sprite/sys/julian_f.bmp", "sprite/sys/julian_s.bmp"),
+        (
+            RANDOM_ROSTER_ID,
+            "Random",
+            "data/davis.dat",
+            "RFACE",
+            "sprite/sys/davis_s.bmp",
+        ),
+        (
+            11,
+            "Davis",
+            "data/davis.dat",
+            "sprite/sys/davis_f.bmp",
+            "sprite/sys/davis_s.bmp",
+        ),
+        (
+            10,
+            "Woody",
+            "data/woody.dat",
+            "sprite/sys/woody_f.bmp",
+            "sprite/sys/woody_s.bmp",
+        ),
+        (
+            9,
+            "Dennis",
+            "data/dennis.dat",
+            "sprite/sys/dennis_f.bmp",
+            "sprite/sys/dennis_s.bmp",
+        ),
+        (
+            8,
+            "Freeze",
+            "data/freeze.dat",
+            "sprite/sys/freeze_f.bmp",
+            "sprite/sys/freeze_s.bmp",
+        ),
+        (
+            7,
+            "Firen",
+            "data/firen.dat",
+            "sprite/sys/firen_f.bmp",
+            "sprite/sys/firen_s.bmp",
+        ),
+        (
+            6,
+            "Louis",
+            "data/louis.dat",
+            "sprite/sys/louis_f.bmp",
+            "sprite/sys/louis_s.bmp",
+        ),
+        (
+            5,
+            "Rudolf",
+            "data/rudolf.dat",
+            "sprite/sys/rudolf_f.bmp",
+            "sprite/sys/rudolf_s.bmp",
+        ),
+        (
+            4,
+            "Henry",
+            "data/henry.dat",
+            "sprite/sys/henry_f.bmp",
+            "sprite/sys/henry_s.bmp",
+        ),
+        (
+            2,
+            "John",
+            "data/john.dat",
+            "sprite/sys/john_f.bmp",
+            "sprite/sys/john_s.bmp",
+        ),
+        (
+            1,
+            "Deep",
+            "data/deep.dat",
+            "sprite/sys/deep_f.bmp",
+            "sprite/sys/deep_s.bmp",
+        ),
+        (
+            30,
+            "Bandit",
+            "data/bandit.dat",
+            "sprite/sys/bandit_f.bmp",
+            "sprite/sys/bandit_s.bmp",
+        ),
+        (
+            31,
+            "Hunter",
+            "data/hunter.dat",
+            "sprite/sys/hunter_f.bmp",
+            "sprite/sys/hunter_s.bmp",
+        ),
+        (
+            32,
+            "Mark",
+            "data/mark.dat",
+            "sprite/sys/mark_f.bmp",
+            "sprite/sys/mark_s.bmp",
+        ),
+        (
+            33,
+            "Jack",
+            "data/jack.dat",
+            "sprite/sys/jack_f.bmp",
+            "sprite/sys/jack_s.bmp",
+        ),
+        (
+            34,
+            "Sorcerer",
+            "data/sorcerer.dat",
+            "sprite/sys/sorcerer_f.bmp",
+            "sprite/sys/sorcerer_s.bmp",
+        ),
+        (
+            35,
+            "Monk",
+            "data/monk.dat",
+            "sprite/sys/monk_f.bmp",
+            "sprite/sys/monk_s.bmp",
+        ),
+        (
+            36,
+            "Jan",
+            "data/jan.dat",
+            "sprite/sys/jan_f.bmp",
+            "sprite/sys/jan_s.bmp",
+        ),
+        (
+            37,
+            "Knight",
+            "data/knight.dat",
+            "sprite/sys/knight_f.bmp",
+            "sprite/sys/knight_s.bmp",
+        ),
+        (
+            38,
+            "Bat",
+            "data/bat.dat",
+            "sprite/sys/bat_f.bmp",
+            "sprite/sys/bat_s.bmp",
+        ),
+        (
+            39,
+            "Justin",
+            "data/justin.dat",
+            "sprite/sys/justin_f.bmp",
+            "sprite/sys/justin_s.bmp",
+        ),
+        (
+            50,
+            "LouisEX",
+            "data/louisEX.dat",
+            "sprite/sys/louisEX_f.bmp",
+            "sprite/sys/louisEX_s.bmp",
+        ),
+        (
+            51,
+            "Firzen",
+            "data/firzen.dat",
+            "sprite/sys/firzen_f.bmp",
+            "sprite/sys/firzen_s.bmp",
+        ),
+        (
+            52,
+            "Julian",
+            "data/julian.dat",
+            "sprite/sys/julian_f.bmp",
+            "sprite/sys/julian_s.bmp",
+        ),
     ];
     rows.iter()
         .map(|&(id, name, dat, hf, hs)| RosterEntry {
@@ -548,11 +699,15 @@ id: 4 file: bg\hkc.dat
         vfs.write_file("data/data.txt", data_txt.as_bytes().to_vec());
         vfs.write_file(
             "data/davis.dat",
-            encrypt_dat(b"<bmp_begin>\nname: Davis\n<bmp_end>\n<frame> 0 standing next: 0 <frame_end>\n"),
+            encrypt_dat(
+                b"<bmp_begin>\nname: Davis\n<bmp_end>\n<frame> 0 standing next: 0 <frame_end>\n",
+            ),
         );
         vfs.write_file(
             "data/clone.dat",
-            encrypt_dat(b"<bmp_begin>\nname: Clone\n<bmp_end>\n<frame> 0 standing next: 0 <frame_end>\n"),
+            encrypt_dat(
+                b"<bmp_begin>\nname: Clone\n<bmp_end>\n<frame> 0 standing next: 0 <frame_end>\n",
+            ),
         );
         vfs.write_file(
             "data/dummy.dat",
@@ -560,7 +715,9 @@ id: 4 file: bg\hkc.dat
         );
         vfs.write_file(
             "data/special99.dat",
-            encrypt_dat(b"<bmp_begin>\nname: Boss99\n<bmp_end>\n<frame> 0 standing next: 0 <frame_end>\n"),
+            encrypt_dat(
+                b"<bmp_begin>\nname: Boss99\n<bmp_end>\n<frame> 0 standing next: 0 <frame_end>\n",
+            ),
         );
         vfs.write_file(
             "bg/hkc.dat",
@@ -568,11 +725,14 @@ id: 4 file: bg\hkc.dat
         );
         vfs.write_file(
             "data/stage.dat",
-            encrypt_dat(b"<stage> id: 0 <phase> bound: 900 id: 30 hp: 100 <phase_end> <stage_end>\n"),
+            encrypt_dat(
+                b"<stage> id: 0 <phase> bound: 900 id: 30 hp: 100 <phase_end> <stage_end>\n",
+            ),
         );
 
-        let db = AssetDb::load_from_vfs(Edition::Ntsd, &vfs, "data/data.txt", Some("data/stage.dat"))
-            .expect("load AssetDb");
+        let db =
+            AssetDb::load_from_vfs(Edition::Ntsd, &vfs, "data/data.txt", Some("data/stage.dat"))
+                .expect("load AssetDb");
 
         assert_eq!(db.files.len(), 4);
         assert_eq!(db.backgrounds.len(), 1);

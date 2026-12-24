@@ -369,8 +369,26 @@ pub fn render_title(
             1,
             true,
         );
-        renderer.draw_text("by Marti Wong, Starsky Wong", 540, 494, 120, 160, 220, 1, true);
-        renderer.draw_text("http://www.LittleFighter.com", 540, 511, 120, 160, 220, 1, true);
+        renderer.draw_text(
+            "by Marti Wong, Starsky Wong",
+            540,
+            494,
+            120,
+            160,
+            220,
+            1,
+            true,
+        );
+        renderer.draw_text(
+            "http://www.LittleFighter.com",
+            540,
+            511,
+            120,
+            160,
+            220,
+            1,
+            true,
+        );
     } else if is_ntsd {
         renderer.draw_text(
             "Naruto: The Setting Dawn 2.4 (NTSD Team)",
@@ -392,12 +410,48 @@ pub fn render_title(
             1,
             true,
         );
-        renderer.draw_text("by Marti Wong, Starsky Wong", 540, 494, 180, 190, 210, 1, true);
+        renderer.draw_text(
+            "by Marti Wong, Starsky Wong",
+            540,
+            494,
+            180,
+            190,
+            210,
+            1,
+            true,
+        );
         renderer.draw_text("www.ntsd.open-board.com", 540, 511, 180, 190, 210, 1, true);
     } else {
-        renderer.draw_text("by Marti Wong, Starsky Wong", 540, 477, 140, 180, 235, 1, true);
-        renderer.draw_text("1999-2008, all rights reserved", 540, 494, 120, 160, 220, 1, true);
-        renderer.draw_text("http://www.LittleFighter.com", 540, 511, 120, 160, 220, 1, true);
+        renderer.draw_text(
+            "by Marti Wong, Starsky Wong",
+            540,
+            477,
+            140,
+            180,
+            235,
+            1,
+            true,
+        );
+        renderer.draw_text(
+            "1999-2008, all rights reserved",
+            540,
+            494,
+            120,
+            160,
+            220,
+            1,
+            true,
+        );
+        renderer.draw_text(
+            "http://www.LittleFighter.com",
+            540,
+            511,
+            120,
+            160,
+            220,
+            1,
+            true,
+        );
     }
 }
 
@@ -482,9 +536,36 @@ pub fn render_mode_select(
         }
     }
 
-    renderer.draw_text("by Marti Wong, Starsky Wong", 540, 475, 120, 160, 220, 1, true);
-    renderer.draw_text("1999-2008, all rights reserved", 540, 492, 120, 160, 220, 1, true);
-    renderer.draw_text("http://www.LittleFighter.com", 540, 509, 120, 160, 220, 1, true);
+    renderer.draw_text(
+        "by Marti Wong, Starsky Wong",
+        540,
+        475,
+        120,
+        160,
+        220,
+        1,
+        true,
+    );
+    renderer.draw_text(
+        "1999-2008, all rights reserved",
+        540,
+        492,
+        120,
+        160,
+        220,
+        1,
+        true,
+    );
+    renderer.draw_text(
+        "http://www.LittleFighter.com",
+        540,
+        509,
+        120,
+        160,
+        220,
+        1,
+        true,
+    );
 }
 
 /// Renders `SceneId::CharSelect` (`app.cpp::render_char_select`, `0x00429730`):
@@ -535,7 +616,16 @@ pub fn render_char_select(
                         renderer.draw_sprite(head_tex, None, card_x, card_y, false, 255);
                     }
                 }
-                renderer.draw_text(&entry.name, card_x + 28, card_y + 147, 255, 255, 255, 1, true);
+                renderer.draw_text(
+                    &entry.name,
+                    card_x + 28,
+                    card_y + 147,
+                    255,
+                    255,
+                    255,
+                    1,
+                    true,
+                );
             }
 
             let player_str: String = if slot.is_human && i < 4 {
@@ -547,7 +637,16 @@ pub fn render_char_select(
             } else {
                 "CPU".into()
             };
-            renderer.draw_text(&player_str, card_x + 28, card_y + 125, 255, 255, 255, 1, true);
+            renderer.draw_text(
+                &player_str,
+                card_x + 28,
+                card_y + 125,
+                255,
+                255,
+                255,
+                1,
+                true,
+            );
 
             let team_str = format!("Team {}", slot.team);
             renderer.draw_text(&team_str, card_x + 28, card_y + 169, 100, 200, 255, 1, true);
@@ -586,7 +685,16 @@ pub fn render_char_select(
         } else {
             renderer.draw_rect(214, 219, 366, 110, 18, 37, 101, 240, true);
             renderer.draw_rect(214, 219, 366, 110, 150, 190, 255, 255, false);
-            renderer.draw_text("How many Computer Players?", 293, 244, 255, 255, 255, 1, true);
+            renderer.draw_text(
+                "How many Computer Players?",
+                293,
+                244,
+                255,
+                255,
+                255,
+                1,
+                true,
+            );
         }
 
         for n in 0..=7i32 {
@@ -902,7 +1010,16 @@ fn render_options_display_screen(renderer: &mut Lf2Renderer, options: &OptionsUi
         "Mode: WINDOWED 794x550"
     };
     renderer.draw_text(mode_str, 220, 160, 210, 230, 255, 1, true);
-    renderer.draw_text("Press ESC / Defend to return", 260, 420, 180, 210, 240, 1, true);
+    renderer.draw_text(
+        "Press ESC / Defend to return",
+        260,
+        420,
+        180,
+        210,
+        240,
+        1,
+        true,
+    );
 }
 
 /// Renders `SceneId::Tournament` (`app.cpp::render_tournament` + `tournament.cpp`):
@@ -1489,9 +1606,7 @@ pub fn render_non_battle_scene(
             i32::from(router.input.mouse_y),
         ),
         SceneId::Options => render_options(renderer, ctx.vfs, &router.options),
-        SceneId::Tournament => {
-            render_tournament(renderer, ctx.vfs, &router.tournament, ctx.roster)
-        }
+        SceneId::Tournament => render_tournament(renderer, ctx.vfs, &router.tournament, ctx.roster),
         SceneId::BattleSetup => render_battle_setup(
             renderer,
             ctx.vfs,
@@ -1539,7 +1654,10 @@ mod tests {
     fn renders_kate_slogan_vs_vanilla_menuback_title_accurately() {
         let mut vfs = MemoryVfs::new();
         vfs.write_file("data/ui/SLOGAN.bmp", make_solid_bmp(597, 132, 240, 200, 40));
-        vfs.write_file("data/ui/MENU_BACK1.bmp", make_solid_bmp(794, 550, 30, 80, 140));
+        vfs.write_file(
+            "data/ui/MENU_BACK1.bmp",
+            make_solid_bmp(794, 550, 30, 80, 140),
+        );
 
         let roster = default_fallback_roster();
         let loading = LoadingRenderState::new();
@@ -1564,7 +1682,11 @@ mod tests {
 
         // Vanilla title: MENU_BACK1.bmp fills screen instead of SLOGAN.bmp
         let router_vanilla = MenuRouter::new(Edition::Vanilla, true);
-        assert!(render_non_battle_scene(&router_vanilla, &mut renderer, &ctx));
+        assert!(render_non_battle_scene(
+            &router_vanilla,
+            &mut renderer,
+            &ctx
+        ));
         renderer.render_to_software(&mut sw);
         assert_eq!(sw.sample_rgb24(5, 5), 0x1E_508C); // MENU_BACK1 RGB(30,80,140)
     }
@@ -1572,9 +1694,18 @@ mod tests {
     #[test]
     fn renders_all_nine_non_battle_scenes_and_osd_without_panics() {
         let mut vfs = MemoryVfs::new();
-        vfs.write_file("data/ui/MENU_WAIT.bmp", make_solid_bmp(794, 550, 12, 34, 96));
-        vfs.write_file("data/ui/LF2_CURSOR.bmp", make_solid_bmp(16, 16, 255, 255, 255));
-        vfs.write_file("data/ui/LF2_CURSOR2.bmp", make_solid_bmp(16, 16, 255, 200, 0));
+        vfs.write_file(
+            "data/ui/MENU_WAIT.bmp",
+            make_solid_bmp(794, 550, 12, 34, 96),
+        );
+        vfs.write_file(
+            "data/ui/LF2_CURSOR.bmp",
+            make_solid_bmp(16, 16, 255, 255, 255),
+        );
+        vfs.write_file(
+            "data/ui/LF2_CURSOR2.bmp",
+            make_solid_bmp(16, 16, 255, 200, 0),
+        );
 
         let roster = default_fallback_roster();
         let mut loading = LoadingRenderState::new();
@@ -1617,7 +1748,10 @@ mod tests {
                 recording: &recording,
             };
             assert!(render_non_battle_scene(&router, &mut renderer, &ctx));
-            assert!(!renderer.commands().is_empty(), "empty commands for {scene:?}");
+            assert!(
+                !renderer.commands().is_empty(),
+                "empty commands for {scene:?}"
+            );
             renderer.render_to_software(&mut sw);
         }
 
@@ -1631,7 +1765,11 @@ mod tests {
             loading: &loading,
             recording: &recording,
         };
-        assert!(!render_non_battle_scene(&router, &mut renderer, &ctx_battle));
+        assert!(!render_non_battle_scene(
+            &router,
+            &mut renderer,
+            &ctx_battle
+        ));
 
         // Verify F11 volume OSD & recording notification precedence
         router.scene = SceneId::Title;
@@ -1650,10 +1788,16 @@ mod tests {
 
         // Verify ModeSelect skips Playback(6)
         renderer.begin_frame();
-        render_mode_select(&mut renderer, &vfs, Edition::Vanilla, 1, &router.mode_select);
-        let has_playback_label = renderer.commands().iter().any(|c| {
-            matches!(c, RenderCommand::DrawText { text, .. } if text.contains("Playback"))
-        });
+        render_mode_select(
+            &mut renderer,
+            &vfs,
+            Edition::Vanilla,
+            1,
+            &router.mode_select,
+        );
+        let has_playback_label = renderer.commands().iter().any(
+            |c| matches!(c, RenderCommand::DrawText { text, .. } if text.contains("Playback")),
+        );
         assert!(!has_playback_label);
 
         // Verify CharSelect MatchOptions & CpuCount render cleanly
@@ -1685,16 +1829,21 @@ mod tests {
             &[],
             0,
         );
-        let has_direct_stage = renderer.commands().iter().any(|c| {
-            matches!(c, RenderCommand::DrawText { text, .. } if text == "Stage: 3-4")
-        });
+        let has_direct_stage = renderer
+            .commands()
+            .iter()
+            .any(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Stage: 3-4"));
         assert!(has_direct_stage);
 
         // Verify Options Profile & Display tabs + Tournament Victory banner
-        router.options.set_substate(OptionsSubstate::ProfileSettings);
+        router
+            .options
+            .set_substate(OptionsSubstate::ProfileSettings);
         renderer.begin_frame();
         render_options(&mut renderer, &vfs, &router.options);
-        router.options.set_substate(OptionsSubstate::DisplaySettings);
+        router
+            .options
+            .set_substate(OptionsSubstate::DisplaySettings);
         renderer.begin_frame();
         render_options(&mut renderer, &vfs, &router.options);
         router.tournament.mgr.state = TournamentState::Victory;

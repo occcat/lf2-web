@@ -3,7 +3,9 @@
 //! 8ms cosine micro-fade integration.
 
 use crate::bgm::BgmController;
-use crate::rollback::{cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES};
+use crate::rollback::{
+    cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES,
+};
 use crate::wav::{decode_and_resample_44k, ResampledStereo, WavError, TARGET_SAMPLE_RATE};
 use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
 use std::collections::HashMap;

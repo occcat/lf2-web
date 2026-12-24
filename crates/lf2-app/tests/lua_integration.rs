@@ -127,7 +127,10 @@ fn pure_lua_character_projectile_item_and_mid_battle_hot_reload_preserve_state()
     let hero_fidx = db.file_idx_by_id(hero_id).unwrap();
     assert!(db.file_by_id(orb_id).is_some());
     assert!(db.file_by_id(item_id).is_some());
-    assert!(db.roster.iter().any(|r| r.id == hero_id && r.name == "Shadow Blade"));
+    assert!(db
+        .roster
+        .iter()
+        .any(|r| r.id == hero_id && r.name == "Shadow Blade"));
 
     // Start a live battle with two pure-Lua Shadow Blades
     app.router.scene = SceneId::Battle;
@@ -158,7 +161,10 @@ fn pure_lua_character_projectile_item_and_mid_battle_hot_reload_preserve_state()
                 .file(app.world.pool.slots[s].file_idx)
                 .is_some_and(|f| f.id == orb_id)
     });
-    assert!(orb_spawned, "Lua on_frame_enter must spawn custom void_orb projectile");
+    assert!(
+        orb_spawned,
+        "Lua on_frame_enter must spawn custom void_orb projectile"
+    );
 
     // Set distinct live combat state + move fighter into frame 240 (which V2 removes!)
     app.world.pool.slots[0].hp = 377;
@@ -188,7 +194,10 @@ fn pure_lua_character_projectile_item_and_mid_battle_hot_reload_preserve_state()
 
     // 1. Live HP, MP, position, EntityVars, StageVars, and FileIdx are 100% preserved!
     let p1 = &app.world.pool.slots[0];
-    assert_eq!(p1.file_idx, hero_fidx, "FileIdx must stay stable across hot-reload");
+    assert_eq!(
+        p1.file_idx, hero_fidx,
+        "FileIdx must stay stable across hot-reload"
+    );
     assert_eq!(p1.hp, 377);
     assert_eq!(p1.mp, 245);
     assert_eq!(p1.x, 312);
@@ -249,7 +258,12 @@ fn lua_stage_cutscene_sequence_is_rollback_deterministic() {
     let mut app = Lf2App::new(Edition::Vanilla, true);
     app.eval_lua_mod("mods/stage60.lua", stage_mod)
         .expect("load lua cutscene stage");
-    let hero_id = app.db.as_ref().unwrap().resolve_entity_numeric_id("hero_a").unwrap();
+    let hero_id = app
+        .db
+        .as_ref()
+        .unwrap()
+        .resolve_entity_numeric_id("hero_a")
+        .unwrap();
 
     app.router.scene = SceneId::Battle;
     app.world.mode = GameMode::Stage;
@@ -323,7 +337,11 @@ fn five_edition_real_stage_dat_transpiles_through_lua_with_100pct_parity() {
             assert!(script_def.from_legacy_ir);
             let round = stage_script_to_stage_ir(script_def, sid, &|_| None);
 
-            assert_eq!(round.phases.len(), orig.phases.len(), "{ed} stage {sid} phase count");
+            assert_eq!(
+                round.phases.len(),
+                orig.phases.len(),
+                "{ed} stage {sid} phase count"
+            );
             for (pi, (rp, op)) in round.phases.iter().zip(orig.phases.iter()).enumerate() {
                 assert_eq!(rp.bound, op.bound, "{ed} s{sid} p{pi} bound");
                 assert_eq!(rp.music, op.music, "{ed} s{sid} p{pi} music");
@@ -331,7 +349,11 @@ fn five_edition_real_stage_dat_transpiles_through_lua_with_100pct_parity() {
                     rp.when_clear_goto_phase, op.when_clear_goto_phase,
                     "{ed} s{sid} p{pi} goto"
                 );
-                assert_eq!(rp.enemies.len(), op.enemies.len(), "{ed} s{sid} p{pi} enemies");
+                assert_eq!(
+                    rp.enemies.len(),
+                    op.enemies.len(),
+                    "{ed} s{sid} p{pi} enemies"
+                );
                 for (ei, (re, oe)) in rp.enemies.iter().zip(op.enemies.iter()).enumerate() {
                     assert_eq!(re.id, oe.id, "{ed} s{sid} p{pi} e{ei} id");
                     assert_eq!(re.hp, oe.hp, "{ed} s{sid} p{pi} e{ei} hp");
@@ -339,9 +361,15 @@ fn five_edition_real_stage_dat_transpiles_through_lua_with_100pct_parity() {
                     assert_eq!(re.spawn_y, oe.spawn_y, "{ed} s{sid} p{pi} e{ei} y");
                     assert_eq!(re.act, oe.act, "{ed} s{sid} p{pi} e{ei} act");
                     assert_eq!(re.times, oe.times, "{ed} s{sid} p{pi} e{ei} times");
-                    assert!((re.ratio - oe.ratio).abs() < 1e-5, "{ed} s{sid} p{pi} e{ei} ratio");
+                    assert!(
+                        (re.ratio - oe.ratio).abs() < 1e-5,
+                        "{ed} s{sid} p{pi} e{ei} ratio"
+                    );
                     assert_eq!(re.is_boss, oe.is_boss, "{ed} s{sid} p{pi} e{ei} boss");
-                    assert_eq!(re.is_soldier, oe.is_soldier, "{ed} s{sid} p{pi} e{ei} soldier");
+                    assert_eq!(
+                        re.is_soldier, oe.is_soldier,
+                        "{ed} s{sid} p{pi} e{ei} soldier"
+                    );
                     assert_eq!(re.reserve, oe.reserve, "{ed} s{sid} p{pi} e{ei} reserve");
                     assert_eq!(re.join, oe.join, "{ed} s{sid} p{pi} e{ei} join");
                     assert_eq!(
@@ -358,5 +386,8 @@ fn five_edition_real_stage_dat_transpiles_through_lua_with_100pct_parity() {
 
     assert_eq!(total_stages, 132, "expected 132 stages across 5 editions");
     assert_eq!(total_phases, 756, "expected 756 phases across 5 editions");
-    assert_eq!(total_entries, 4920, "expected 4,920 entries across 5 editions");
+    assert_eq!(
+        total_entries, 4920,
+        "expected 4,920 entries across 5 editions"
+    );
 }

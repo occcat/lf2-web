@@ -208,10 +208,7 @@ fn live_http_pack_mounts_into_lf2_app_at_tick_boundary_and_joins_roster() {
     let server = EphemeralHttpServer::start(routes);
     let base_url = format!("http://{}", server.addr);
 
-    let cas_dir = std::env::temp_dir().join(format!(
-        "lf2_app_stream_cas_{}",
-        std::process::id()
-    ));
+    let cas_dir = std::env::temp_dir().join(format!("lf2_app_stream_cas_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cas_dir);
 
     let mut app = Lf2App::new(Edition::Vanilla, false);
@@ -224,24 +221,47 @@ fn live_http_pack_mounts_into_lf2_app_at_tick_boundary_and_joins_roster() {
     // Tick boundary drains PendingMountQueue -> VFS + AssetDb + Audio + LuaSandbox + Roster!
     app.step_one_tick();
     assert_eq!(app.mount_queue.pending_len(), 0);
-    assert_eq!(app.vfs.read_file("data/sfx/ronin_slash.wav"), Some(wav_raw.as_slice()));
-    assert_eq!(app.vfs.read_file("sprite/mods/ronin_0.bmp"), Some(bmp_raw.as_slice()));
+    assert_eq!(
+        app.vfs.read_file("data/sfx/ronin_slash.wav"),
+        Some(wav_raw.as_slice())
+    );
+    assert_eq!(
+        app.vfs.read_file("sprite/mods/ronin_0.bmp"),
+        Some(bmp_raw.as_slice())
+    );
 
     let db = app.db.as_ref().expect("AssetDb populated by remote pack");
     let ronin_id = db
         .resolve_entity_numeric_id("mod:crimson_ronin")
         .expect("Crimson Ronin registered in AssetDb");
     assert!(
-        db.roster.iter().any(|r| r.id == ronin_id && r.name == "Crimson Ronin"),
+        db.roster
+            .iter()
+            .any(|r| r.id == ronin_id && r.name == "Crimson Ronin"),
         "Crimson Ronin must appear in live selectable roster"
     );
 
     // Also verify 3-step Wasm staging API (pack_begin -> pack_push_blob -> pack_commit)
     let mut wasm_app = Lf2App::new(Edition::Vanilla, true);
     assert_eq!(wasm_app.pack_begin(&manifest_json).unwrap(), 3);
-    assert_eq!(wasm_app.pack_push_blob(&sha256_hex(&lua_wire), &lua_wire).unwrap(), 1);
-    assert_eq!(wasm_app.pack_push_blob(&sha256_hex(&wav_wire), &wav_wire).unwrap(), 1);
-    assert_eq!(wasm_app.pack_push_blob(&sha256_hex(&bmp_wire), &bmp_wire).unwrap(), 1);
+    assert_eq!(
+        wasm_app
+            .pack_push_blob(&sha256_hex(&lua_wire), &lua_wire)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        wasm_app
+            .pack_push_blob(&sha256_hex(&wav_wire), &wav_wire)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        wasm_app
+            .pack_push_blob(&sha256_hex(&bmp_wire), &bmp_wire)
+            .unwrap(),
+        1
+    );
     assert_eq!(wasm_app.pack_commit().unwrap(), "mod.crimson_ronin.v1");
     assert!(wasm_app
         .db
@@ -298,7 +318,10 @@ fn lf2_app_rejects_all_four_adversarial_pack_attacks_without_contamination() {
     app.pack_begin(&m2.to_json_pretty().unwrap()).unwrap();
     assert!(matches!(
         app.pack_push_blob(&bomb_sha, &bomb),
-        Err(StreamError::DecompressCapExceeded { cap: 65536, read_bytes: 65537 })
+        Err(StreamError::DecompressCapExceeded {
+            cap: 65536,
+            read_bytes: 65537
+        })
     ));
     assert!(app.pack_commit().is_err());
     assert!(!app.vfs.exists("data/bomb.dat"));
@@ -324,7 +347,10 @@ fn lf2_app_rejects_all_four_adversarial_pack_attacks_without_contamination() {
     for (id, bad_lua) in [
         ("attack.lua_loop", "while true do end"),
         ("attack.lua_global", "pwned = 42"),
-        ("attack.lua_proxy", "lf2.register_character = function() end"),
+        (
+            "attack.lua_proxy",
+            "lf2.register_character = function() end",
+        ),
     ] {
         let bad_wire = compress_zstd_pure(bad_lua.as_bytes());
         let bad_sha = sha256_hex(&bad_wire);
@@ -347,6 +373,10 @@ fn lf2_app_rejects_all_four_adversarial_pack_attacks_without_contamination() {
         assert!(app.pack_commit().is_err());
     }
 
-    assert_eq!(app.vfs.file_count(), 0, "live VFS must remain 100% clean after all 4 attacks");
+    assert_eq!(
+        app.vfs.file_count(),
+        0,
+        "live VFS must remain 100% clean after all 4 attacks"
+    );
     assert_eq!(app.lua.registry().entity_count(), 0);
 }

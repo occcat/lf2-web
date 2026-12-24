@@ -238,7 +238,8 @@ return lf2.register_character({
                 raw_bytes_cap: lua_raw.len() + 1024,
             },
         ];
-        let manifest = PackManifest::new("mod.stream_shadow.v1", vec!["core.base.v1".into()], entries);
+        let manifest =
+            PackManifest::new("mod.stream_shadow.v1", vec!["core.base.v1".into()], entries);
         let manifest_json = manifest.to_json_pretty().unwrap();
 
         let mut routes = HashMap::new();
@@ -251,10 +252,8 @@ return lf2.register_character({
         let server = EphemeralHttpServer::start(routes);
         let base_url = format!("http://{}", server.addr);
 
-        let cas_dir = std::env::temp_dir().join(format!(
-            "lf2_stream_cas_test_{}",
-            std::process::id()
-        ));
+        let cas_dir =
+            std::env::temp_dir().join(format!("lf2_stream_cas_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cas_dir);
         let cache = CasDiskCache::new(&cas_dir).unwrap();
         let loader = NativePackLoader::new(Some(cache));
@@ -363,7 +362,10 @@ return lf2.register_character({
         // Guard 4: Untrusted remote Lua validation rejects proxy overwrite, infinite loop,
         // memory bomb, AND malicious `on_tick` hook!
         let bad_lua_scripts = [
-            ("proxy_overwrite.lua", "lf2.register_character = function() end"),
+            (
+                "proxy_overwrite.lua",
+                "lf2.register_character = function() end",
+            ),
             ("global_escape.lua", "pwned_global = 1337"),
             ("load_infinite_loop.lua", "while true do end"),
             (

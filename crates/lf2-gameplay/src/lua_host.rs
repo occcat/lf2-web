@@ -111,7 +111,11 @@ impl SimWorldBridge for WorldLuaBridge<'_> {
 
     fn entity_set_facing(&mut self, slot: u16, facing: u8) {
         if let Some(obj) = self.world.pool.get_mut(ObjSlot(slot)) {
-            obj.facing = if facing == 0 { FACING_RIGHT } else { FACING_LEFT };
+            obj.facing = if facing == 0 {
+                FACING_RIGHT
+            } else {
+                FACING_LEFT
+            };
         }
     }
 
@@ -609,7 +613,8 @@ pub fn step_lua_hooks_after_tick(
         // 6. on_tick
         if sandbox.has_entity_hook(&eid, HookKind::OnTick) {
             let mut bridge = WorldLuaBridge::new(world, db);
-            let _ = sandbox.call_entity_hook(&eid, HookKind::OnTick, slot, HookArgs::Tick, &mut bridge);
+            let _ =
+                sandbox.call_entity_hook(&eid, HookKind::OnTick, slot, HookArgs::Tick, &mut bridge);
         }
 
         // 7. on_ai_decide (for CPU-controlled Lua characters)
@@ -636,7 +641,9 @@ pub fn step_lua_hooks_after_tick(
                 }
                 if let Some(seq) = combo {
                     if let Some(def) = sandbox.registry().get_entity(&eid) {
-                        if let Some(c) = def.combos.iter().find(|c| c.seq.eq_ignore_ascii_case(&seq)) {
+                        if let Some(c) =
+                            def.combos.iter().find(|c| c.seq.eq_ignore_ascii_case(&seq))
+                        {
                             if let Some(obj) = world.pool.get_mut(ObjSlot(slot)) {
                                 if obj.mp >= c.mp {
                                     obj.mp -= c.mp;
@@ -652,7 +659,8 @@ pub fn step_lua_hooks_after_tick(
     }
 
     // 8. Stage cutscene & custom phase hooks (if active stage is registered in LuaSandbox)
-    if world.mode == GameMode::Stage && !world.stage_runtime.cleared && !world.stage_runtime.failed {
+    if world.mode == GameMode::Stage && !world.stage_runtime.cleared && !world.stage_runtime.failed
+    {
         let stage_id_str = db
             .lua_stage_id_for_stage(world.stage_runtime.current_stage_id)
             .map(str::to_owned)

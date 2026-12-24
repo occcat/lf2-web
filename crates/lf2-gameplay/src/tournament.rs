@@ -236,10 +236,7 @@ impl TournamentManager {
         let filtered: Vec<i32> = available_character_ids
             .iter()
             .copied()
-            .filter(|&id| {
-                id != 99
-                    && !(edition == Edition::Ntsd && matches!(id, 33 | 39 | 55))
-            })
+            .filter(|&id| id != 99 && !(edition == Edition::Ntsd && matches!(id, 33 | 39 | 55)))
             .collect();
         if filtered.is_empty() {
             return;
@@ -304,10 +301,9 @@ impl TournamentManager {
                     vec![found_slots[2], found_slots[3]],
                 ),
             };
-            let is_cpu_vs_cpu = team1_slots
-                .iter()
-                .chain(team2_slots.iter())
-                .all(|&s| self.contestants[s as usize].controller == TournamentController::Computer);
+            let is_cpu_vs_cpu = team1_slots.iter().chain(team2_slots.iter()).all(|&s| {
+                self.contestants[s as usize].controller == TournamentController::Computer
+            });
             self.state = if is_cpu_vs_cpu {
                 TournamentState::MatchSelect
             } else {
@@ -341,7 +337,11 @@ impl TournamentManager {
     }
 
     /// 1:1 State `0x1A` CPU vs CPU boss advantage & HP degradation simulation.
-    pub fn simulate_cpu_match(&mut self, match_info: &mut TournamentMatch, rng: &mut Lf2Prng) -> bool {
+    pub fn simulate_cpu_match(
+        &mut self,
+        match_info: &mut TournamentMatch,
+        rng: &mut Lf2Prng,
+    ) -> bool {
         if match_info.team1_slots.is_empty() || match_info.team2_slots.is_empty() {
             return false;
         }
@@ -355,7 +355,11 @@ impl TournamentManager {
                 } else if !b1 && b2 {
                     2
                 } else if b1 && b2 {
-                    if rng.next(0xfb, 2) == 0 { 1 } else { 2 }
+                    if rng.next(0xfb, 2) == 0 {
+                        1
+                    } else {
+                        2
+                    }
                 } else if rng.next(0xfa, 2) == 0 {
                     1
                 } else {

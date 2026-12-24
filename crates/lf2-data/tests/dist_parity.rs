@@ -6,9 +6,7 @@ use lf2_core::{
     decode_lfr_v2, encode_lfr_v2, fnv1a64, Edition, MemoryVfs, ReplayFormat, ReplayPlayer,
     AUTHENTIC_LFR_BLOCK_SIZE,
 };
-use lf2_data::{
-    decrypt_dat, parse_dat_content, parse_stage_dat_bytes, AssetDb,
-};
+use lf2_data::{decrypt_dat, parse_dat_content, parse_stage_dat_bytes, AssetDb};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -245,32 +243,92 @@ fn parity_five_edition_stage_dat_zero_field_diffs() {
                 let c_phases = cs["phases"].as_array().unwrap();
                 assert_eq!(rs.phases.len(), c_phases.len(), "[{ed_name}] s{sid} phases");
                 for (pi, (rp, cp)) in rs.phases.iter().zip(c_phases.iter()).enumerate() {
-                    assert_eq!(rp.bound, cp["bound"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.bound");
+                    assert_eq!(
+                        rp.bound,
+                        cp["bound"].as_i64().unwrap() as i32,
+                        "[{ed_name}] s{sid}.p{pi}.bound"
+                    );
                     assert_eq!(
                         rp.when_clear_goto_phase,
                         cp["when_clear_goto_phase"].as_i64().unwrap() as i32,
                         "[{ed_name}] s{sid}.p{pi}.goto"
                     );
-                    assert_eq!(rp.music, cp["music"].as_str().unwrap(), "[{ed_name}] s{sid}.p{pi}.music");
+                    assert_eq!(
+                        rp.music,
+                        cp["music"].as_str().unwrap(),
+                        "[{ed_name}] s{sid}.p{pi}.music"
+                    );
                     let c_enemies = cp["enemies"].as_array().unwrap();
-                    assert_eq!(rp.enemies.len(), c_enemies.len(), "[{ed_name}] s{sid}.p{pi} enemies");
+                    assert_eq!(
+                        rp.enemies.len(),
+                        c_enemies.len(),
+                        "[{ed_name}] s{sid}.p{pi} enemies"
+                    );
                     for (ei, (re, ce)) in rp.enemies.iter().zip(c_enemies.iter()).enumerate() {
-                        assert_eq!(re.id, ce["id"].as_u64().unwrap() as u32, "[{ed_name}] s{sid}.p{pi}.e{ei}.id");
-                        assert_eq!(re.hp, ce["hp"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.hp");
-                        assert_eq!(re.times, ce["times"].as_u64().unwrap() as u32, "[{ed_name}] s{sid}.p{pi}.e{ei}.times");
+                        assert_eq!(
+                            re.id,
+                            ce["id"].as_u64().unwrap() as u32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.id"
+                        );
+                        assert_eq!(
+                            re.hp,
+                            ce["hp"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.hp"
+                        );
+                        assert_eq!(
+                            re.times,
+                            ce["times"].as_u64().unwrap() as u32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.times"
+                        );
                         assert!(
                             (re.ratio - ce["ratio"].as_f64().unwrap()).abs() <= 1e-12,
                             "[{ed_name}] s{sid}.p{pi}.e{ei}.ratio"
                         );
-                        assert_eq!(re.is_boss, ce["is_boss"].as_bool().unwrap(), "[{ed_name}] s{sid}.p{pi}.e{ei}.is_boss");
-                        assert_eq!(re.is_soldier, ce["is_soldier"].as_bool().unwrap(), "[{ed_name}] s{sid}.p{pi}.e{ei}.is_soldier");
-                        assert_eq!(re.role, ce["role"].as_u64().unwrap() as u8, "[{ed_name}] s{sid}.p{pi}.e{ei}.role");
-                        assert_eq!(re.spawn_x, ce["spawn_x"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.spawn_x");
-                        assert_eq!(re.spawn_y, ce["spawn_y"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.spawn_y");
-                        assert_eq!(re.act, ce["act"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.act");
-                        assert_eq!(re.reserve, ce["reserve"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.reserve");
-                        assert_eq!(re.join, ce["join"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.join");
-                        assert_eq!(re.join_reserve, ce["join_reserve"].as_i64().unwrap() as i32, "[{ed_name}] s{sid}.p{pi}.e{ei}.join_reserve");
+                        assert_eq!(
+                            re.is_boss,
+                            ce["is_boss"].as_bool().unwrap(),
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.is_boss"
+                        );
+                        assert_eq!(
+                            re.is_soldier,
+                            ce["is_soldier"].as_bool().unwrap(),
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.is_soldier"
+                        );
+                        assert_eq!(
+                            re.role,
+                            ce["role"].as_u64().unwrap() as u8,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.role"
+                        );
+                        assert_eq!(
+                            re.spawn_x,
+                            ce["spawn_x"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.spawn_x"
+                        );
+                        assert_eq!(
+                            re.spawn_y,
+                            ce["spawn_y"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.spawn_y"
+                        );
+                        assert_eq!(
+                            re.act,
+                            ce["act"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.act"
+                        );
+                        assert_eq!(
+                            re.reserve,
+                            ce["reserve"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.reserve"
+                        );
+                        assert_eq!(
+                            re.join,
+                            ce["join"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.join"
+                        );
+                        assert_eq!(
+                            re.join_reserve,
+                            ce["join_reserve"].as_i64().unwrap() as i32,
+                            "[{ed_name}] s{sid}.p{pi}.e{ei}.join_reserve"
+                        );
                     }
                 }
             }
@@ -308,8 +366,14 @@ fn full_five_edition_asset_db_load_and_repairs() {
             .unwrap_or_else(|e| panic!("[{ed_name}] AssetDb::load_from_vfs failed: {e}"));
 
         assert!(!db.files.is_empty(), "[{ed_name}] loaded files non-empty");
-        assert!(!db.backgrounds.is_empty(), "[{ed_name}] loaded backgrounds non-empty");
-        assert!(db.stages.stage_count() > 0, "[{ed_name}] loaded stages non-empty");
+        assert!(
+            !db.backgrounds.is_empty(),
+            "[{ed_name}] loaded backgrounds non-empty"
+        );
+        assert!(
+            db.stages.stage_count() > 0,
+            "[{ed_name}] loaded stages non-empty"
+        );
         assert!(db.roster.len() > 1, "[{ed_name}] dynamic roster built");
         assert_eq!(db.background_by_id(99).unwrap().name, "Lee On Road");
 

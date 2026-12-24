@@ -5,9 +5,7 @@
 //! and `YYYYMMDD_HHMMSS_<1on1|2on2>_<Prelminar|SemiFinal|Final>.lfr` replay naming.
 
 use crate::input::InputState;
-use crate::scenes::{
-    cycle_difficulty_value, step_roster_index, CharSlotUi, HostAction, SceneId,
-};
+use crate::scenes::{cycle_difficulty_value, step_roster_index, CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, GameMode, Lf2Prng, UiSoundId, VirtualKey};
 use lf2_data::RosterEntry;
 
@@ -310,10 +308,9 @@ impl TournamentManager {
                     vec![found_slots[2], found_slots[3]],
                 ),
             };
-            let is_cpu_vs_cpu = team1_slots
-                .iter()
-                .chain(team2_slots.iter())
-                .all(|&s| self.contestants[s as usize].controller == TournamentController::Computer);
+            let is_cpu_vs_cpu = team1_slots.iter().chain(team2_slots.iter()).all(|&s| {
+                self.contestants[s as usize].controller == TournamentController::Computer
+            });
 
             let m = TournamentMatch {
                 match_id: (self.match_history.len() + 1) as i32,
@@ -725,8 +722,7 @@ impl TournamentScene {
                     }
                 }
             }
-            let clicked_start =
-                lclick && (260..=534).contains(&mx) && (460..=494).contains(&my);
+            let clicked_start = lclick && (260..=534).contains(&mx) && (460..=494).contains(&my);
             if clicked_start {
                 self.cursor = c_count;
             }
@@ -867,13 +863,17 @@ mod tests {
         assert_eq!(scene.mgr.current_round, TournamentRound::SemiFinal);
         let ts = ReplayTimestamp::default();
         assert_eq!(
-            scene.mgr.generate_replay_filename(TournamentRound::SemiFinal, ts),
+            scene
+                .mgr
+                .generate_replay_filename(TournamentRound::SemiFinal, ts),
             "20260101_000000_2on2_SemiFinal.lfr"
         );
 
         // Set custom HP on slot 0 (human) and autofill
         scene.mgr.contestants[0].hp = 312;
-        scene.mgr.autofill_randoms(&[1, 2, 4, 5, 6, 7, 8, 11], &mut prng);
+        scene
+            .mgr
+            .autofill_randoms(&[1, 2, 4, 5, 6, 7, 8, 11], &mut prng);
         scene.mgr.state = TournamentState::Ladder;
 
         let mut slots = CharSlotUi::default_char_select_slots();

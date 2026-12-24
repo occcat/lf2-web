@@ -180,6 +180,9 @@ mod tests {
         assert!((center.0 - 397).abs() <= 1);
         assert!((center.1 - 275).abs() <= 1);
         assert_eq!(map_cursor_to_logical(0.0, 0.0, 1920, 1080), (0, 0));
-        assert_eq!(map_cursor_to_logical(1920.0, 1080.0, 1920, 1080), (793, 549));
+        assert_eq!(
+            map_cursor_to_logical(1920.0, 1080.0, 1920, 1080),
+            (793, 549)
+        );
     }
 }

@@ -102,20 +102,216 @@ pub fn object_process_hit_fa(
     };
 
     if hit_fa == 11 {
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 109, team, ox, oy, oz, ovx, ovy, ovz, facing);
-        object_spawn_opoint(pool, db, FIRZEN_CHASEF_DAT, owner, 81, team, ox, oy - 100, oz, ovx, ovy, ovz, facing);
-        object_spawn_opoint(pool, db, FREEZE_COLUMN_DAT, owner, 100, team, ox + 80, oy - 3, oz, ovx, ovy, ovz - 7.0, FACING_RIGHT);
-        object_spawn_opoint(pool, db, FREEZE_COLUMN_DAT, owner, 100, team, ox + 100, oy - 3, oz, ovx, ovy, ovz, FACING_RIGHT);
-        object_spawn_opoint(pool, db, FREEZE_COLUMN_DAT, owner, 100, team, ox + 80, oy - 3, oz, ovx, ovy, ovz + 7.0, FACING_RIGHT);
-        object_spawn_opoint(pool, db, FREEZE_COLUMN_DAT, owner, 100, team, ox - 80, oy - 3, oz, ovx, ovy, ovz - 7.0, FACING_LEFT);
-        object_spawn_opoint(pool, db, FREEZE_COLUMN_DAT, owner, 100, team, ox - 100, oy - 3, oz, ovx, ovy, ovz, FACING_LEFT);
-        object_spawn_opoint(pool, db, FREEZE_COLUMN_DAT, owner, 100, team, ox - 80, oy - 3, oz, ovx, ovy, ovz + 7.0, FACING_LEFT);
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 50, team, ox - 30, oy - 1, oz - 5, ovx, ovy, ovz, FACING_LEFT);
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 50, team, ox + 30, oy - 1, oz - 5, ovx, ovy, ovz, FACING_LEFT);
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 50, team, ox - 30, oy - 1, oz + 2, ovx, ovy, ovz, FACING_RIGHT);
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 50, team, ox + 30, oy - 1, oz + 2, ovx, ovy, ovz, FACING_RIGHT);
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 50, team, ox, oy - 1, oz - 9, ovx, ovy, ovz, FACING_LEFT);
-        object_spawn_opoint(pool, db, FIREN_FLAME_DAT, owner, 50, team, ox, oy - 1, oz + 6, ovx, ovy, ovz, FACING_RIGHT);
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            109,
+            team,
+            ox,
+            oy,
+            oz,
+            ovx,
+            ovy,
+            ovz,
+            facing,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIRZEN_CHASEF_DAT,
+            owner,
+            81,
+            team,
+            ox,
+            oy - 100,
+            oz,
+            ovx,
+            ovy,
+            ovz,
+            facing,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FREEZE_COLUMN_DAT,
+            owner,
+            100,
+            team,
+            ox + 80,
+            oy - 3,
+            oz,
+            ovx,
+            ovy,
+            ovz - 7.0,
+            FACING_RIGHT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FREEZE_COLUMN_DAT,
+            owner,
+            100,
+            team,
+            ox + 100,
+            oy - 3,
+            oz,
+            ovx,
+            ovy,
+            ovz,
+            FACING_RIGHT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FREEZE_COLUMN_DAT,
+            owner,
+            100,
+            team,
+            ox + 80,
+            oy - 3,
+            oz,
+            ovx,
+            ovy,
+            ovz + 7.0,
+            FACING_RIGHT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FREEZE_COLUMN_DAT,
+            owner,
+            100,
+            team,
+            ox - 80,
+            oy - 3,
+            oz,
+            ovx,
+            ovy,
+            ovz - 7.0,
+            FACING_LEFT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FREEZE_COLUMN_DAT,
+            owner,
+            100,
+            team,
+            ox - 100,
+            oy - 3,
+            oz,
+            ovx,
+            ovy,
+            ovz,
+            FACING_LEFT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FREEZE_COLUMN_DAT,
+            owner,
+            100,
+            team,
+            ox - 80,
+            oy - 3,
+            oz,
+            ovx,
+            ovy,
+            ovz + 7.0,
+            FACING_LEFT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            50,
+            team,
+            ox - 30,
+            oy - 1,
+            oz - 5,
+            ovx,
+            ovy,
+            ovz,
+            FACING_LEFT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            50,
+            team,
+            ox + 30,
+            oy - 1,
+            oz - 5,
+            ovx,
+            ovy,
+            ovz,
+            FACING_LEFT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            50,
+            team,
+            ox - 30,
+            oy - 1,
+            oz + 2,
+            ovx,
+            ovy,
+            ovz,
+            FACING_RIGHT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            50,
+            team,
+            ox + 30,
+            oy - 1,
+            oz + 2,
+            ovx,
+            ovy,
+            ovz,
+            FACING_RIGHT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            50,
+            team,
+            ox,
+            oy - 1,
+            oz - 9,
+            ovx,
+            ovy,
+            ovz,
+            FACING_LEFT,
+        );
+        object_spawn_opoint(
+            pool,
+            db,
+            FIREN_FLAME_DAT,
+            owner,
+            50,
+            team,
+            ox,
+            oy - 1,
+            oz + 6,
+            ovx,
+            ovy,
+            ovz,
+            FACING_RIGHT,
+        );
         pool.exists[oid] = false;
         return;
     }
@@ -375,7 +571,8 @@ pub fn object_process_hit_fa(
 
     if !matches!(hit_fa, 4..=7) {
         let tid = pool.slots[oid].chase_target;
-        let valid_target = if tid >= 0 && (tid as usize) < MAX_OBJECTS && pool.exists[tid as usize] {
+        let valid_target = if tid >= 0 && (tid as usize) < MAX_OBJECTS && pool.exists[tid as usize]
+        {
             let t = &pool.slots[tid as usize];
             db.file(t.file_idx)
                 .and_then(|tf| tf.frames.get(t.frame_id1 as usize))
@@ -1146,9 +1343,7 @@ pub fn object_frame_advance(
                 .get(obj.frame_id1 as usize)
                 .map(|f| f.state)
                 .unwrap_or(0);
-            let wakeup_invuln = traits
-                .map(|t| t.roster_meta.wakeup_invuln)
-                .unwrap_or(true);
+            let wakeup_invuln = traits.map(|t| t.roster_meta.wakeup_invuln).unwrap_or(true);
 
             if prev_state == STATE_LYING
                 && new_state != STATE_ICE
@@ -1189,10 +1384,18 @@ pub fn object_frame_advance(
                     if let Some(cur_after) = file.frames.get(obj.frame_id1 as usize) {
                         let hd = cur_after.hit_d as i32;
                         if hd > 0 {
-                            if obj.click_left && !obj.click_right && obj.y == 0 && obj.facing == FACING_RIGHT {
+                            if obj.click_left
+                                && !obj.click_right
+                                && obj.y == 0
+                                && obj.facing == FACING_RIGHT
+                            {
                                 obj.frame_id1 = hd as u32;
                             }
-                            if !obj.click_left && obj.click_right && obj.y == 0 && obj.facing == FACING_LEFT {
+                            if !obj.click_left
+                                && obj.click_right
+                                && obj.y == 0
+                                && obj.facing == FACING_LEFT
+                            {
                                 obj.frame_id1 = hd as u32;
                             }
                         }
@@ -1251,8 +1454,7 @@ pub fn object_physics_tick(
         return;
     }
 
-    if (obj.x_velocity <= 0.0 || !obj.blocked_right)
-        && (0.0 <= obj.x_velocity || !obj.blocked_left)
+    if (obj.x_velocity <= 0.0 || !obj.blocked_right) && (0.0 <= obj.x_velocity || !obj.blocked_left)
     {
         obj.x_position += obj.x_velocity;
     }
@@ -1328,7 +1530,11 @@ pub fn object_physics_tick(
                 if fid < 185 {
                     obj.frame_id1 = if obj.y_velocity >= -8.0 {
                         if obj.y_velocity >= 1.0 {
-                            if obj.y_velocity >= 8.0 { 183 } else { 182 }
+                            if obj.y_velocity >= 8.0 {
+                                183
+                            } else {
+                                182
+                            }
                         } else {
                             181
                         }
@@ -1345,7 +1551,11 @@ pub fn object_physics_tick(
                 } else if fid > 185 && fid < 191 {
                     obj.frame_id1 = if obj.y_velocity >= -8.0 {
                         if obj.y_velocity >= 1.0 {
-                            if obj.y_velocity >= 8.0 { 189 } else { 188 }
+                            if obj.y_velocity >= 8.0 {
+                                189
+                            } else {
+                                188
+                            }
                         } else {
                             187
                         }
@@ -1498,9 +1708,7 @@ pub fn object_physics_tick(
                         obj.weapon_hp = -1;
                     }
                     obj.y_position = 0.0;
-                    if (obj.y_velocity <= 8.5
-                        && -10.0 <= obj.x_velocity
-                        && obj.x_velocity <= 10.0)
+                    if (obj.y_velocity <= 8.5 && -10.0 <= obj.x_velocity && obj.x_velocity <= 10.0)
                         || (cur_fr.state != 1002 && cur_fr.state != 1000)
                     {
                         obj.y_velocity = 0.0;
@@ -1631,14 +1839,30 @@ pub fn object_input_tick_observed<O: SimObserver>(
         return;
     }
 
-    if obj.right_press > 0 { obj.right_press -= 1; }
-    if obj.left_press > 0 { obj.left_press -= 1; }
-    if obj.up_press > 0 { obj.up_press -= 1; }
-    if obj.down_press > 0 { obj.down_press -= 1; }
-    if obj.jump_press > 0 { obj.jump_press -= 1; }
-    if obj.attack_press > 0 { obj.attack_press -= 1; }
-    if obj.defend_press > 0 { obj.defend_press -= 1; }
-    if obj.defend_lock > 0 { obj.defend_lock -= 1; }
+    if obj.right_press > 0 {
+        obj.right_press -= 1;
+    }
+    if obj.left_press > 0 {
+        obj.left_press -= 1;
+    }
+    if obj.up_press > 0 {
+        obj.up_press -= 1;
+    }
+    if obj.down_press > 0 {
+        obj.down_press -= 1;
+    }
+    if obj.jump_press > 0 {
+        obj.jump_press -= 1;
+    }
+    if obj.attack_press > 0 {
+        obj.attack_press -= 1;
+    }
+    if obj.defend_press > 0 {
+        obj.defend_press -= 1;
+    }
+    if obj.defend_lock > 0 {
+        obj.defend_lock -= 1;
+    }
 
     if !obj.holding_right && obj.click_right {
         obj.right_press = 5;
@@ -1672,22 +1896,150 @@ pub fn object_input_tick_observed<O: SimObserver>(
     // 9 special-move combos (0x00412800..0x00412f40)
     let paired = traits.is_some_and(|t| t.paired_combo_inputs);
     let (rp, ap) = (obj.right_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dra, |o, v| o.click_dra = v, rp, 'R', ap, 'a', |f| f.hit_fa, Some(FACING_RIGHT), match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_dra,
+        |o, v| o.click_dra = v,
+        rp,
+        'R',
+        ap,
+        'a',
+        |f| f.hit_fa,
+        Some(FACING_RIGHT),
+        match_running,
+        paired,
+        observer,
+    );
     let (lp, ap) = (obj.left_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dla, |o, v| o.click_dla = v, lp, 'L', ap, 'a', |f| f.hit_fa, Some(FACING_LEFT), match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_dla,
+        |o, v| o.click_dla = v,
+        lp,
+        'L',
+        ap,
+        'a',
+        |f| f.hit_fa,
+        Some(FACING_LEFT),
+        match_running,
+        paired,
+        observer,
+    );
     let (up, ap) = (obj.up_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dua, |o, v| o.click_dua = v, up, 'U', ap, 'a', |f| f.hit_ua, None, match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_dua,
+        |o, v| o.click_dua = v,
+        up,
+        'U',
+        ap,
+        'a',
+        |f| f.hit_ua,
+        None,
+        match_running,
+        paired,
+        observer,
+    );
     let (dp, ap) = (obj.down_press, obj.attack_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dda, |o, v| o.click_dda = v, dp, 'D', ap, 'a', |f| f.hit_da, None, match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_dda,
+        |o, v| o.click_dda = v,
+        dp,
+        'D',
+        ap,
+        'a',
+        |f| f.hit_da,
+        None,
+        match_running,
+        paired,
+        observer,
+    );
     let (rp, jp) = (obj.right_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_drj, |o, v| o.click_drj = v, rp, 'R', jp, 'j', |f| f.hit_fj, Some(FACING_RIGHT), match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_drj,
+        |o, v| o.click_drj = v,
+        rp,
+        'R',
+        jp,
+        'j',
+        |f| f.hit_fj,
+        Some(FACING_RIGHT),
+        match_running,
+        paired,
+        observer,
+    );
     let (lp, jp) = (obj.left_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_dlj, |o, v| o.click_dlj = v, lp, 'L', jp, 'j', |f| f.hit_fj, Some(FACING_LEFT), match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_dlj,
+        |o, v| o.click_dlj = v,
+        lp,
+        'L',
+        jp,
+        'j',
+        |f| f.hit_fj,
+        Some(FACING_LEFT),
+        match_running,
+        paired,
+        observer,
+    );
     let (up, jp) = (obj.up_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_duj, |o, v| o.click_duj = v, up, 'U', jp, 'j', |f| f.hit_uj, None, match_running, paired, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_duj,
+        |o, v| o.click_duj = v,
+        up,
+        'U',
+        jp,
+        'j',
+        |f| f.hit_uj,
+        None,
+        match_running,
+        paired,
+        observer,
+    );
     let (dp, jp) = (obj.down_press, obj.jump_press);
-    run_standard_combo(obj, slot, file, |o| o.click_ddj, |o, v| o.click_ddj = v, dp, 'D', jp, 'j', |f| f.hit_dj, None, match_running, paired, observer);
-    object_combo_dja_observed(obj, slot, file, traits, match_running, unlock_chars, observer);
+    run_standard_combo(
+        obj,
+        slot,
+        file,
+        |o| o.click_ddj,
+        |o, v| o.click_ddj = v,
+        dp,
+        'D',
+        jp,
+        'j',
+        |f| f.hit_dj,
+        None,
+        match_running,
+        paired,
+        observer,
+    );
+    object_combo_dja_observed(
+        obj,
+        slot,
+        file,
+        traits,
+        match_running,
+        unlock_chars,
+        observer,
+    );
 
     if let Some(cur) = file.frames.get(obj.frame_id1 as usize) {
         if cur.hit_a == 0
@@ -1702,15 +2054,36 @@ pub fn object_input_tick_observed<O: SimObserver>(
                     && obj.attack_press < obj.jump_press
                     && obj.defend_press < obj.jump_press
                 {
-                    object_frame_transition_observed(obj, slot, file, cur.hit_j as i32, match_running, observer);
+                    object_frame_transition_observed(
+                        obj,
+                        slot,
+                        file,
+                        cur.hit_j as i32,
+                        match_running,
+                        observer,
+                    );
                     obj.jump_press = 0;
                 }
             } else {
-                object_frame_transition_observed(obj, slot, file, cur.hit_d as i32, match_running, observer);
+                object_frame_transition_observed(
+                    obj,
+                    slot,
+                    file,
+                    cur.hit_d as i32,
+                    match_running,
+                    observer,
+                );
                 obj.defend_press = 0;
             }
         } else {
-            object_frame_transition_observed(obj, slot, file, cur.hit_a as i32, match_running, observer);
+            object_frame_transition_observed(
+                obj,
+                slot,
+                file,
+                cur.hit_a as i32,
+                match_running,
+                observer,
+            );
             obj.attack_press = 0;
         }
     }
@@ -1743,8 +2116,12 @@ pub fn object_input_tick_observed<O: SimObserver>(
         .unwrap_or(u32::MAX);
 
     if wtype != HEAVY_WEAPON_TYPE && (state_now == STATE_STANDING || state_now == STATE_WALKING) {
-        if obj.dash_counter > 0 { obj.dash_counter -= 1; }
-        if obj.dash_counter < 0 { obj.dash_counter += 1; }
+        if obj.dash_counter > 0 {
+            obj.dash_counter -= 1;
+        }
+        if obj.dash_counter < 0 {
+            obj.dash_counter += 1;
+        }
         let wfr = if file.walking_frame_rate > 0 {
             file.walking_frame_rate as i32
         } else {
@@ -1846,8 +2223,12 @@ pub fn object_input_tick_observed<O: SimObserver>(
     if obj.weapon_type == HEAVY_WEAPON_TYPE
         && (state_now == STATE_STANDING || state_now == STATE_WALKING)
     {
-        if obj.dash_counter > 0 { obj.dash_counter -= 1; }
-        if obj.dash_counter < 0 { obj.dash_counter += 1; }
+        if obj.dash_counter > 0 {
+            obj.dash_counter -= 1;
+        }
+        if obj.dash_counter < 0 {
+            obj.dash_counter += 1;
+        }
         if obj.frame_id1 < 12 {
             obj.frame_id1 = 12;
         }
@@ -1929,11 +2310,12 @@ pub fn object_input_tick_observed<O: SimObserver>(
                 deduct_frame_mp(obj, file, 80, match_running);
             } else if wtype % 100 == 1 {
                 obj.wait_counter = 0;
-                obj.frame_id1 = if !obj.click_left && !obj.click_right && !obj.click_up && !obj.click_down {
-                    30
-                } else {
-                    52
-                };
+                obj.frame_id1 =
+                    if !obj.click_left && !obj.click_right && !obj.click_up && !obj.click_down {
+                        30
+                    } else {
+                        52
+                    };
             } else if wtype == TYPE_THROW_WEAPON as i32 || wtype == TYPE_DRINK as i32 {
                 obj.frame_id1 = 52;
             }
@@ -1989,19 +2371,21 @@ pub fn object_input_tick_observed<O: SimObserver>(
                     }
                 }
             } else if wtype % 100 == 1 {
-                obj.frame_id1 = if !obj.click_left && !obj.click_right && !obj.click_up && !obj.click_down {
-                    35
-                } else {
-                    45
-                };
+                obj.frame_id1 =
+                    if !obj.click_left && !obj.click_right && !obj.click_up && !obj.click_down {
+                        35
+                    } else {
+                        45
+                    };
             } else if obj.weapon_type == TYPE_THROW_WEAPON as i32 {
                 obj.frame_id1 = 45;
             } else if obj.weapon_type == TYPE_DRINK as i32 {
-                obj.frame_id1 = if !obj.click_left && !obj.click_right && !obj.click_up && !obj.click_down {
-                    55
-                } else {
-                    45
-                };
+                obj.frame_id1 =
+                    if !obj.click_left && !obj.click_right && !obj.click_up && !obj.click_down {
+                        55
+                    } else {
+                        45
+                    };
             }
         }
         if obj.click_defend && obj.defend_press > 0 {
@@ -2293,12 +2677,7 @@ pub fn object_handle_input_observed<O: SimObserver>(
 
 /// 1:1 Lift of `0x00419380`: Per-frame `frame_id4`/`arest` reset, pairwise `vrest` decrement,
 /// active-slot X-sweep broadphase -> `does_attack_success`, and internal `world_process_firzen_fusion`.
-pub fn world_step_collisions(
-    pool: &mut ObjectPool,
-    db: &AssetDb,
-    rng: &mut Lf2Prng,
-    mode: u32,
-) {
+pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng, mode: u32) {
     let mut live_indices = Vec::with_capacity(64);
     for i in 0..MAX_OBJECTS {
         if !pool.exists[i] {

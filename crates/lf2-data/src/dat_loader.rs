@@ -128,6 +128,7 @@ impl Cpoint {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpriteSheetDesc {
+    /// Number of the first cell: the cells of all sheets before this one.
     pub start_idx: i32,
     pub end_idx: i32,
     pub w: i32,
@@ -870,28 +871,6 @@ impl DatScanner {
     }
 }
 
-fn parse_file_range_header(tok: &[u8]) -> (i32, i32) {
-    let s = String::from_utf8_lossy(tok);
-    let Some(p1) = s.find('(') else {
-        return (0, 0);
-    };
-    // single_picture_sheet_start: file(36) and file(36-40) both start at 36.
-    let Some(p2) = s[p1 + 1..].find(['-', ')']).map(|o| p1 + 1 + o) else {
-        return (0, 0);
-    };
-    let start = s[p1 + 1..p2].trim().parse::<i32>().unwrap_or(0);
-    let end = if s.as_bytes()[p2] == b'-' {
-        if let Some(p3) = s[p2 + 1..].find(')').map(|o| p2 + 1 + o) {
-            s[p2 + 1..p3].trim().parse::<i32>().unwrap_or(start)
-        } else {
-            start
-        }
-    } else {
-        start
-    };
-    (start, end)
-}
-
 /// Parses decrypted `.dat` content into a sparse `FileDef` without populating a sound path cache.
 pub fn parse_dat_content(content: &[u8], id: u32, obj_type: u32) -> FileDef {
     parse_dat_content_with_sounds(content, id, obj_type, None, None)
@@ -965,8 +944,9 @@ pub fn parse_dat_content_with_sounds(
                             }
                         }
                     }
-                    s if s.starts_with(b"file(") => {
-                        let (start_idx, end_idx) = parse_file_range_header(s);
+                    // The original compares four characters and never reads the range in
+                    // `file(0-69):`, which the real data gets wrong in places.
+                    s if s.starts_with(b"file") => {
                         let path_val = scan.read_path_token();
                         let mut w = 79i32;
                         let mut h = 79i32;
@@ -995,9 +975,14 @@ pub fn parse_dat_content_with_sounds(
                         }
                         if f.sheets.len() < MAX_BMP_SHEETS {
                             if let Some(pv) = path_val {
+                                let start_idx = f
+                                    .sheets
+                                    .last()
+                                    .map_or(0, |last| last.end_idx.saturating_add(1));
+                                let cells = row.saturating_mul(col);
                                 f.sheets.push(SpriteSheetDesc {
                                     start_idx,
-                                    end_idx,
+                                    end_idx: start_idx.saturating_add(cells).saturating_sub(1),
                                     w,
                                     h,
                                     row,
@@ -1738,6 +1723,32 @@ pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sheets_are_numbered_by_the_cells_before_them() {
+        let starts = |ranges: [&str; 4]| {
+            let sheets = ranges.map(|range| format!("file{range}: a.bmp w: 9 h: 9 row: 5 col: 2"));
+            let text = format!("<bmp_begin>\n{}\n<bmp_end>", sheets.join("\n"));
+            let file = parse_dat_content(text.as_bytes(), 1, TYPE_CHARACTER);
+            file.sheets
+                .iter()
+                .map(|s| (s.start_idx, s.end_idx))
+                .collect::<Vec<_>>()
+        };
+        let counted = [(0, 9), (10, 19), (20, 29), (30, 39)];
+        assert_eq!(starts(["(0-9)", "(10-19)", "(20-29)", "(30-39)"]), counted);
+        assert_eq!(
+            starts(["(0-9)", "(12-21)", "(21)", "(35-40)"]),
+            counted,
+            "off by some"
+        );
+        assert_eq!(
+            starts(["(0-9)", "(10-19)", "(0-9)", "(10-19)"]),
+            counted,
+            "repeated"
+        );
+        assert_eq!(starts(["(0)", "", "(x)", "(9-0)"]), counted, "never read");
+    }
 
     #[test]
     fn all_ten_malformed_dat_quirks_parsed_cleanly() {

@@ -48,30 +48,39 @@ async function menus({page, album, edition, url}) {
 }
 
 async function options({page, album, edition, url}) {
+  const open = async () => {
+    await page.click(...titleRow(edition, 2));
+    await inScene(page, 'options');
+  };
+  // A click has to change something besides the pointer, which is already there.
+  const click = async (name, x, y) => {
+    await page.hover(x, y);
+    const before = (await page.picture()).image;
+    await page.click(x, y);
+    const {count} = checks.compare(before, (await page.picture()).image);
+    await album.game(page, name, [!count && 'the click changes nothing']);
+  };
+  const column = player => 70 + 175 * player + 60;
+  const key = (player, row) => [column(player) + 47, 193 + 32 * row];
   await page.start(url);
-  await page.click(...titleRow(edition, 2));
-  await inScene(page, 'options');
+  await open();
   await page.hover(20, 540);
   await album.game(page, 'as opened');
-  const column = player => 70 + 175 * player + 60;
   for (let player = 0; player < 4; player++) {
     await page.hover(column(player), 122);
     await album.game(page, `player ${player + 1} name hovered`);
     await page.hover(column(player), 157);
     await album.game(page, `player ${player + 1} device hovered`);
   }
-  for (let key = 0; key < 7; key++) {
-    await page.hover(column(0), 185 + 32 * key + 13);
-    await album.game(page, `key ${key} hovered`);
+  for (let row = 0; row < 7; row++) {
+    await page.hover(...key(0, row));
+    await album.game(page, `key ${row} hovered`);
   }
-  await page.click(column(0), 185 + 13);
-  await album.game(page, 'waiting for a key');
+  await click('waiting for a key', ...key(0, 0));
   await page.key('KeyT');
   await album.game(page, 'key changed to T');
-  await page.click(column(1), 157);
-  await album.game(page, 'player 2 device clicked');
-  await page.click(column(0), 122);
-  await album.game(page, 'editing a name');
+  await click('player 2 device clicked', column(1), 157);
+  await click('editing a name', column(0), 122);
   for (const letter of 'WWWWWWWWWWWW') await page.key('Key' + letter, {hold: 40, after: 45});
   await album.game(page, 'longest name typed');
   await page.key('Enter');
@@ -79,11 +88,27 @@ async function options({page, album, edition, url}) {
     await page.hover(x, 456);
     await album.game(page, `${name} hovered`);
   }
-  await page.click(125, 456);
-  await album.game(page, 'defaults restored');
+  await click('record clicked', 455, 456);
+  await click('defaults restored', 125, 456);
+  const left = async (name, up) => {
+    await sleep(200);
+    const {scene, playerKeys} = await page.state();
+    await album.game(page, name, [scene !== SCENE.title && 'this does not return to the title',
+      playerKeys[0][0] !== up && `up is ${playerKeys[0][0]} instead of ${up}`]);
+  };
+  const [[up]] = (await page.state()).playerKeys;
   await page.click(707, 456);
-  await sleep(200);
-  await album.game(page, 'after cancel', [(await page.state()).scene !== SCENE.title && 'cancel does not return to the title']);
+  await left('after cancel', up);
+  await open();
+  await page.click(...key(0, 0));
+  await page.key('KeyT');
+  await page.click(597, 456);
+  await left('after save', 84);
+  await page.click(...titleRow(edition, 3));
+  await inScene(page, 'options');
+  await album.game(page, 'recording info');
+  await page.click(395, 456);
+  await left('after going back', 84);
 }
 
 // Goes all the way through the character selection with real keys.

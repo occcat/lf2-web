@@ -36,7 +36,7 @@ use std::time::Instant;
 
 const USAGE: &str = "usage:
   lf2-visual run --out DIR [--editions LIST] [--fighters IDS] [--opponents N] [--crowds N]
-                 [--threads N] [--cases yes] [--known FILES]
+                 [--duels no] [--threads N] [--cases yes] [--known FILES]
   lf2-visual show --scene TEXT --out FILE [--script TEXT] [--from TICK] [--to TICK] [--every N]
                   [--slot N] [--size N] [--columns N]";
 
@@ -112,6 +112,7 @@ fn run(args: &Args) -> Result<()> {
     let scope = Scope {
         crowds: args.number("crowds", 40)?,
         opponents: args.number("opponents", 0)?,
+        duels: args.0.get("duels").is_none_or(|duels| duels != "no"),
     };
     let cores = std::thread::available_parallelism()?.get();
     let threads = args.number("threads", cores)?.max(1);
@@ -263,19 +264,22 @@ mod tests {
     use check::Kind;
     use script::Scene;
 
-    /// Battles among computer fighters, in every edition.
+    /// Battles among computer fighters and a stage, in every edition.
     #[test]
     #[ignore = "needs the game data in dist/"]
     fn battles_are_drawn_by_the_rules_of_the_original() {
         for edition in Edition::ALL {
             let vfs = DistDir::locate().load_vfs(edition, EXTENSIONS);
-            let crowd = |seed| Job {
-                scene: Scene::crowd(edition, seed),
+            let mut scenes: Vec<_> = (1..=4).map(|seed| Scene::crowd(edition, seed)).collect();
+            scenes.push(Scene::stage(edition, 10, 1));
+            let job = |scene| Job {
+                scene,
                 thorough: false,
             };
-            let jobs: Vec<Job> = (1..=4).map(crowd).collect();
+            let jobs: Vec<Job> = scenes.into_iter().map(job).collect();
             let totals = play(edition, &vfs, &jobs, jobs.len(), &Album::default(), None);
             assert!(totals.failed.is_empty(), "{:?}", totals.failed);
+            assert!(totals.unfinished.is_empty(), "{:?}", totals.unfinished);
             let wrong = totals
                 .findings
                 .iter()

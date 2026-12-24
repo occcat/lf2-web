@@ -116,6 +116,8 @@ pub struct Scene {
     pub item: Option<u32>,
     /// Eight fighters picked by this number play by themselves instead.
     pub crowd: Option<u32>,
+    /// Player 1, played by the computer, goes through this stage instead.
+    pub stage: Option<u32>,
 }
 
 impl Scene {
@@ -130,6 +132,7 @@ impl Scene {
             hp: 500,
             item: None,
             crowd: None,
+            stage: None,
         }
     }
 
@@ -137,6 +140,13 @@ impl Scene {
         Self {
             crowd: Some(seed),
             ..Self::duel(edition, 0, 0)
+        }
+    }
+
+    pub fn stage(edition: Edition, stage: u32, p1: u32) -> Self {
+        Self {
+            stage: Some(stage),
+            ..Self::duel(edition, p1, 0)
         }
     }
 
@@ -155,6 +165,7 @@ impl Scene {
                 "hp" => scene.hp = value.parse().ok()?,
                 "item" => scene.item = Some(value.parse().ok()?),
                 "crowd" => scene.crowd = Some(value.parse().ok()?),
+                "stage" => scene.stage = Some(value.parse().ok()?),
                 "face" => {
                     scene.facing = match value {
                         "R" => FACING_RIGHT,
@@ -174,6 +185,9 @@ impl Display for Scene {
         f.write_str(self.edition.as_str())?;
         if let Some(seed) = self.crowd {
             return write!(f, " crowd={seed}");
+        }
+        if let Some(stage) = self.stage {
+            return write!(f, " p1={} stage={stage}", self.p1);
         }
         write!(f, " p1={} p2={}", self.p1, self.p2)?;
         if let Some(ally) = self.ally {
@@ -218,6 +232,7 @@ mod tests {
             "vanilla p1=1 p2=2",
             "ntsd p1=7 p2=8 ally=9 gap=-40 face=L hp=100 item=150",
             "ver1 crowd=3",
+            "ver2 p1=1 stage=12",
         ] {
             assert_eq!(Scene::parse(text).unwrap().to_string(), text);
         }

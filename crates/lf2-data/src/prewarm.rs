@@ -4,24 +4,33 @@
 //! `opoint` children, homing opcodes, transform states, fusion results, stage enemies. The rules
 //! mirror the spawn and transform sites in `lf2-gameplay`. A file missing here is not an error, it
 //! only means its first use decodes lazily.
+//!
+//! Fighters and weapons count as a whole, because hits and key presses can put them in almost any
+//! frame. Projectiles and effects run from the frame they are spawned in, so only the frames that
+//! can follow it count. That matters: one object often holds the voices, the music or the effects
+//! of the whole roster and a battle uses a few of them.
 
 use crate::asset_db::AssetDb;
-use crate::dat_loader::FileDef;
+use crate::dat_loader::{FileDef, FrameDef};
 use crate::stage_dat::StageCatalog;
 use lf2_core::{
     FileIdx, BANDIT_DAT, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, ETC_DAT, FIREN_FLAME_DAT,
-    FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT, FREEZE_COLUMN_DAT, HUNTER_DAT, JAN_CHASEH_DAT,
-    JAN_CHASE_DAT, JULIAN_BALL_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT,
-    MARK_DAT, STAGE_HERO_IDS, STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID,
-    STAGE_META_MARK_BANDIT_HUNTER_ID, TYPE_CHARACTER,
+    FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT, FREEZE_COLUMN_DAT, HUNTER_DAT, ITR_CATCH,
+    ITR_CATCH_INJURED, ITR_HEAL, JAN_CHASEH_DAT, JAN_CHASE_DAT, JULIAN_BALL_DAT, LOUISE_EX_DAT,
+    LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MARK_DAT, STAGE_HERO_IDS,
+    STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID, TYPE_ATTACK,
+    TYPE_CHARACTER, TYPE_CRIMINAL,
 };
 use std::collections::{BTreeSet, VecDeque};
+
+/// `opoint` kind that puts the new object into the hand of the one spawning it.
+const OPOINT_HELD: u32 = 2;
 
 /// What is known about a battle when it is about to start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrewarmSeeds {
-    /// Files of the objects already placed in the world.
-    pub files: Vec<FileIdx>,
+    /// The objects already placed in the world, with the frame each of them is in.
+    pub objects: Vec<(FileIdx, u32)>,
     /// Object ids that may join later (battle-mode troops, survival waves).
     pub ids: Vec<u32>,
     /// Stages the battle may run through, in play order.
@@ -32,6 +41,8 @@ pub struct PrewarmSeeds {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrewarmSet {
     pub files: Vec<FileIdx>,
+    /// Sprite sheets by file and position in [`FileDef::sheets`].
+    pub sheets: Vec<(FileIdx, usize)>,
     /// Item sound ids (indices into [`AssetDb::sound_paths`]).
     pub sounds: Vec<u32>,
     /// Ids the data refers to but the edition does not ship.
@@ -41,18 +52,18 @@ pub struct PrewarmSet {
 impl PrewarmSet {
     pub fn compute(db: &AssetDb, seeds: &PrewarmSeeds) -> Self {
         let mut walk = Walk::new(db);
-        for &idx in &seeds.files {
-            walk.add_file(idx);
+        for &(idx, frame) in &seeds.objects {
+            walk.enter(idx, frame);
         }
         for &id in &seeds.ids {
-            walk.add_spawn_id(id);
+            walk.add_spawn_id(id, 0);
         }
         let mut scripted = false;
         for &sid in &seeds.stages {
             scripted |= db.lua_stage_ids.contains_key(&sid);
             for phase in db.stages.get(sid).iter().flat_map(|st| &st.phases) {
                 for enemy in &phase.enemies {
-                    walk.add_spawn_id(enemy.id);
+                    walk.add_spawn_id(enemy.id, enemy.act.max(0) as u32);
                 }
             }
         }
@@ -91,10 +102,21 @@ pub fn stage_chain(catalog: &StageCatalog, first: u32) -> Vec<u32> {
     chain
 }
 
+/// How much of one file the battle can reach.
+#[derive(Clone, Default)]
+struct Reach {
+    file: bool,
+    /// All frames. They may be shown with a picture offset, so every sheet counts as well.
+    whole: bool,
+    /// By position in [`crate::SparseFrameTable::frames`].
+    frames: Vec<bool>,
+}
+
 struct Walk<'a> {
     db: &'a AssetDb,
-    seen: Vec<bool>,
-    queue: VecDeque<FileIdx>,
+    reach: Vec<Reach>,
+    /// Frames still to look at, by position in the frame table of their file.
+    queue: VecDeque<(FileIdx, usize)>,
     files: Vec<FileIdx>,
     missing: BTreeSet<u32>,
 }
@@ -103,18 +125,62 @@ impl<'a> Walk<'a> {
     fn new(db: &'a AssetDb) -> Self {
         Self {
             db,
-            seen: vec![false; db.files.len()],
+            reach: vec![Reach::default(); db.files.len()],
             queue: VecDeque::new(),
             files: Vec::new(),
             missing: BTreeSet::new(),
         }
     }
 
+    /// Marks a file as used without saying which of its frames are.
+    fn touch(&mut self, idx: FileIdx) -> Option<&'a FileDef> {
+        let file = self.db.file(idx)?;
+        let reach = self.reach.get_mut(idx.as_usize())?;
+        if !std::mem::replace(&mut reach.file, true) {
+            reach.frames = vec![false; file.frames.frames.len()];
+            self.files.push(idx);
+            self.visit_file(idx, file);
+        }
+        Some(file)
+    }
+
     fn add_file(&mut self, idx: FileIdx) {
-        if let Some(seen) = self.seen.get_mut(idx.as_usize()) {
+        let Some(file) = self.touch(idx) else {
+            return;
+        };
+        if !std::mem::replace(&mut self.reach[idx.as_usize()].whole, true) {
+            (0..file.frames.frames.len()).for_each(|dense| self.add_frame(idx, dense));
+        }
+    }
+
+    /// Adds an object that starts in `frame`, or the whole file if it cannot be told where it goes
+    /// from there.
+    fn enter(&mut self, idx: FileIdx, frame: u32) {
+        let Some(file) = self.touch(idx) else {
+            return;
+        };
+        let runs_by_itself = matches!(file.obj_type, TYPE_ATTACK | TYPE_CRIMINAL);
+        if !runs_by_itself || self.db.lua_entity_ids.contains_key(&file.id) {
+            self.add_file(idx);
+        } else if let Some(&dense) = file.frames.lut.get(frame as usize) {
+            self.add_frame(idx, usize::from(dense));
+        }
+    }
+
+    /// Frames the file does not have are out of range here and add nothing.
+    fn add_frame(&mut self, idx: FileIdx, dense: usize) {
+        if let Some(seen) = self.reach[idx.as_usize()].frames.get_mut(dense) {
             if !std::mem::replace(seen, true) {
-                self.queue.push_back(idx);
-                self.files.push(idx);
+                self.queue.push_back((idx, dense));
+            }
+        }
+    }
+
+    fn enter_id(&mut self, id: u32, frame: u32) {
+        match self.db.file_idx_by_id(id) {
+            Some(idx) => self.enter(idx, frame),
+            None => {
+                self.missing.insert(id);
             }
         }
     }
@@ -129,7 +195,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Adds a stage spawn id, expanding the meta ids that pick a unit at random.
-    fn add_spawn_id(&mut self, id: u32) {
+    fn add_spawn_id(&mut self, id: u32, frame: u32) {
         match id {
             STAGE_META_HERO_ID => STAGE_HERO_IDS.iter().for_each(|&hero| self.add_id(hero)),
             STAGE_META_BANDIT_HUNTER_ID | STAGE_META_MARK_BANDIT_HUNTER_ID => {
@@ -139,24 +205,30 @@ impl<'a> Walk<'a> {
                     self.add_id(MARK_DAT);
                 }
             }
-            _ => self.add_id(id),
+            _ => {
+                // `act` only applies to fighters and hostages, see `StageRuntime::spawn_unit`.
+                let file = self.db.file_by_id(id);
+                let projectile = file.is_some_and(|(_, file)| file.obj_type == TYPE_ATTACK);
+                self.enter_id(id, if projectile { 0 } else { frame });
+            }
         }
     }
 
     fn close(&mut self, mut scripted: bool) {
         let mut scripts_added = false;
         loop {
-            while let Some(idx) = self.queue.pop_front() {
+            while let Some((idx, dense)) = self.queue.pop_front() {
                 if let Some(file) = self.db.file(idx) {
-                    scripted |= self.db.lua_entity_ids.contains_key(&file.id);
-                    self.visit(idx, file);
+                    self.visit_frame(idx, file, &file.frames.frames[dense]);
                 }
             }
             self.add_fusions();
             // Scripts spawn by name at run time, so any of them may bring in any other.
+            let lua = &self.db.lua_entity_ids;
+            scripted |= !lua.is_empty() && lua.keys().any(|&id| self.has_id(id));
             if scripted && !scripts_added {
                 scripts_added = true;
-                let ids: BTreeSet<u32> = self.db.lua_entity_ids.keys().copied().collect();
+                let ids: BTreeSet<u32> = lua.keys().copied().collect();
                 ids.into_iter().for_each(|id| self.add_id(id));
             }
             if self.queue.is_empty() {
@@ -165,36 +237,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn visit(&mut self, idx: FileIdx, file: &FileDef) {
-        let is_char = file.obj_type == TYPE_CHARACTER;
-        for frame in &file.frames.frames {
-            if frame.opoint.kind > 0 && frame.opoint.oid > 0 {
-                self.add_id(frame.opoint.oid);
-            }
-            // `hit_Fa` is an input combo on characters and a homing opcode on everything else.
-            if !is_char {
-                let spawned: &[u32] = match frame.hit_fa {
-                    5 => &[JAN_CHASEH_DAT],
-                    6 => &[JAN_CHASE_DAT],
-                    8 => &[BAT_CHASE_DAT],
-                    9 => &[FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT],
-                    11 => &[FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT],
-                    13 => &[JULIAN_BALL_DAT],
-                    _ => &[],
-                };
-                spawned.iter().for_each(|&id| self.add_id(id));
-            }
-            match frame.state {
-                4000..=4999 => self.add_id(frame.state - 4000),
-                8000..=8999 => self.add_id(frame.state - 8000),
-                9995 if is_char => self.add_id(LOUISE_EX_DAT),
-                9996 if is_char => {
-                    self.add_id(LOUIS_ARMOUR_DAT);
-                    self.add_id(LOUIS_WRISTER_DAT);
-                }
-                _ => {}
-            }
-        }
+    /// Objects that come with the file, whatever frame it is in.
+    fn visit_file(&mut self, idx: FileIdx, file: &FileDef) {
         if file.id == LOUISE_EX_DAT && self.db.ruleset.revert_louis_ex_round_end {
             self.add_id(LOUIS_DAT);
         }
@@ -211,6 +255,45 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn visit_frame(&mut self, idx: FileIdx, file: &FileDef, frame: &FrameDef) {
+        let is_char = file.obj_type == TYPE_CHARACTER;
+        let spawn = &frame.opoint;
+        if spawn.kind > 0 && spawn.oid > 0 {
+            if spawn.kind == OPOINT_HELD {
+                // Its frames are picked by whoever holds it, see `weaponact`.
+                self.add_id(spawn.oid);
+            } else {
+                self.enter_id(spawn.oid, spawn.action);
+            }
+        }
+        // `hit_Fa` is an input combo on characters and a homing opcode on everything else.
+        if !is_char {
+            let spawned: &[u32] = match frame.hit_fa {
+                5 => &[JAN_CHASEH_DAT],
+                6 => &[JAN_CHASE_DAT],
+                8 => &[BAT_CHASE_DAT],
+                9 => &[FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT],
+                11 => &[FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT],
+                13 => &[JULIAN_BALL_DAT],
+                _ => &[],
+            };
+            spawned.iter().for_each(|&id| self.add_id(id));
+        }
+        match frame.state {
+            4000..=4999 => self.add_id(frame.state - 4000),
+            8000..=8999 => self.add_id(frame.state - 8000),
+            9995 if is_char => self.add_id(LOUISE_EX_DAT),
+            9996 if is_char => {
+                self.add_id(LOUIS_ARMOUR_DAT);
+                self.add_id(LOUIS_WRISTER_DAT);
+            }
+            _ => {}
+        }
+        if !self.reach[idx.as_usize()].whole {
+            following_frames(file, frame, |next| self.enter(idx, next));
+        }
+    }
+
     /// A fusion result can only appear once both partners are around.
     fn add_fusions(&mut self) {
         if let Some((a, b, result)) = self.db.ruleset.firzen_fusion {
@@ -223,32 +306,107 @@ impl<'a> Walk<'a> {
     fn has_id(&self, id: u32) -> bool {
         self.db
             .file_idx_by_id(id)
-            .and_then(|idx| self.seen.get(idx.as_usize()))
-            .is_some_and(|&seen| seen)
+            .and_then(|idx| self.reach.get(idx.as_usize()))
+            .is_some_and(|reach| reach.file)
     }
 
     fn finish(self) -> PrewarmSet {
+        let mut sheets = Vec::new();
         let mut sounds = Vec::new();
         let mut heard = BTreeSet::new();
-        let mut add = |id: i32| {
+        let mut hear = |id: i32| {
             if let Ok(sid) = u32::try_from(id) {
                 if (sid as usize) < self.db.sound_paths.len() && heard.insert(sid) {
                     sounds.push(sid);
                 }
             }
         };
-        for file in self.files.iter().filter_map(|&idx| self.db.file(idx)) {
-            add(file.weapon_hit_sound_id);
-            add(file.weapon_drop_sound_id);
-            add(file.weapon_broken_sound_id);
-            file.frames.frames.iter().for_each(|f| add(f.sound_id));
+        for &idx in &self.files {
+            let Some(file) = self.db.file(idx) else {
+                continue;
+            };
+            let reach = &self.reach[idx.as_usize()];
+            let frames = || {
+                let all = file.frames.frames.iter().zip(&reach.frames);
+                all.filter(|(_, &seen)| seen).map(|(frame, _)| frame)
+            };
+            hear(file.weapon_hit_sound_id);
+            hear(file.weapon_drop_sound_id);
+            hear(file.weapon_broken_sound_id);
+            frames().for_each(|frame| hear(frame.sound_id));
+            let shown: BTreeSet<usize> = if reach.whole {
+                (0..file.sheets.len()).collect()
+            } else {
+                frames().filter_map(|f| sheet_of(file, f.pic)).collect()
+            };
+            sheets.extend(shown.into_iter().map(|sheet| (idx, sheet)));
         }
         PrewarmSet {
             files: self.files,
+            sheets,
             sounds,
             missing_ids: self.missing.into_iter().collect(),
         }
     }
+}
+
+/// Reports the frames a projectile or an effect in `frame` can get to by itself or by touching
+/// something. Mirrors the frame changes in `lf2-gameplay` for these object types.
+fn following_frames(file: &FileDef, frame: &FrameDef, mut enter: impl FnMut(u32)) {
+    match frame.next.unsigned_abs() {
+        0 => {}
+        999 => enter(0),
+        next => enter(next),
+    }
+    // Taken when its life runs out or it cannot pay for the frame.
+    if frame.hit_d > 0 {
+        enter(frame.hit_d);
+    }
+    for body in frame.bdys(&file.frames) {
+        [20, 30, 40].into_iter().for_each(&mut enter);
+        // A hostage continues where its body says once it is freed.
+        if file.obj_type == TYPE_CRIMINAL && body.kind > 1000 {
+            enter(0);
+            enter(body.kind - 1000);
+        }
+    }
+    for attack in frame.itrs(&file.frames) {
+        match frame.state {
+            1002 => (0..16).for_each(&mut enter),
+            3000 => enter(10),
+            3005 | 3006 => enter(20),
+            _ => {}
+        }
+        match attack.kind {
+            ITR_HEAL if attack.dvx >= 0 => enter(attack.dvx as u32),
+            ITR_CATCH | ITR_CATCH_INJURED => enter(attack.catching_act_1),
+            _ => {}
+        }
+    }
+    // Whoever it holds may break free.
+    if frame.cpoint.kind == 1 {
+        enter(0);
+    }
+    match frame.hit_fa {
+        2 => [1, 3, 5].into_iter().for_each(enter),
+        4 | 7 => enter(60),
+        14 => {
+            let at = u32::from(frame.frame_id);
+            enter(at + 50);
+            enter(at.wrapping_sub(50));
+        }
+        _ => {}
+    }
+}
+
+/// The sheet that holds picture `pic`, the first one as in the renderer.
+fn sheet_of(file: &FileDef, pic: u32) -> Option<usize> {
+    let pic = i64::from(pic);
+    file.sheets.iter().position(|sheet| {
+        let cells = i64::from(sheet.row) * i64::from(sheet.col);
+        let start = i64::from(sheet.start_idx);
+        (start..start + cells).contains(&pic)
+    })
 }
 
 #[cfg(test)]
@@ -302,7 +460,7 @@ mod tests {
 
     fn from_file(db: &AssetDb, idx: FileIdx) -> PrewarmSet {
         let seeds = PrewarmSeeds {
-            files: vec![idx],
+            objects: vec![(idx, 0)],
             ..Default::default()
         };
         PrewarmSet::compute(db, &seeds)
@@ -385,7 +543,7 @@ mod tests {
         add(&mut db, FREEZE_BALL_DAT, OBJECT, vec![]);
         assert!(!ids(&db, &from_file(&db, firen)).contains(&FIRZEN_DAT));
         let seeds = PrewarmSeeds {
-            files: vec![firen, freeze],
+            objects: vec![(firen, 0), (freeze, 0)],
             ..Default::default()
         };
         let both = ids(&db, &PrewarmSet::compute(&db, &seeds));
@@ -440,6 +598,126 @@ mod tests {
         assert_eq!(got(1), BTreeSet::from([30, 31, 32]));
         assert_eq!(got(2), BTreeSet::from(STAGE_HERO_IDS));
         assert_eq!(got(9), BTreeSet::new(), "an unknown stage adds nothing");
+    }
+
+    /// A file whose frames each have a sound of their own, equal to the frame number.
+    fn voices(db: &mut AssetDb, id: u32, obj_type: u32, edit: &[(usize, fn(&mut FrameDef))]) {
+        db.sound_paths = (0..100).map(|n| format!("data/{n}.wav")).collect();
+        let sound = |n| FrameDef {
+            sound_id: n,
+            next: 999,
+            ..Default::default()
+        };
+        let idx = add(db, id, obj_type, (0..100).map(sound).collect());
+        for &(n, change) in edit {
+            change(&mut db.files[idx.as_usize()].frames.frames[n]);
+        }
+    }
+
+    fn fires(oid: u32, action: u32) -> FrameDef {
+        let mut frame = spawns(oid);
+        frame.opoint.action = action;
+        frame
+    }
+
+    fn sounds(set: &PrewarmSet) -> BTreeSet<u32> {
+        set.sounds.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_projectile_counts_from_the_frame_it_is_spawned_in() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        let hero = add(&mut db, 1, TYPE_CHARACTER, vec![fires(300, 50)]);
+        let edit: [(usize, fn(&mut FrameDef)); 5] = [
+            (50, |f| f.next = -51),
+            (51, |f| (f.next, f.hit_d) = (1000, 70)),
+            (70, |f| f.hit_fa = 7),
+            (60, |f| f.next = 61),
+            (99, |f| f.opoint = spawns(301).opoint),
+        ];
+        voices(&mut db, 300, TYPE_ATTACK, &edit);
+        add(&mut db, 301, TYPE_ATTACK, vec![]);
+        let set = from_file(&db, hero);
+        assert_eq!(sounds(&set), BTreeSet::from([0, 50, 51, 60, 61, 70]));
+        assert_eq!(ids(&db, &set), BTreeSet::from([1, 300]), "99 is not used");
+        // A held object and a weapon may end up in any frame.
+        db.files[0].frames.frames[0].opoint.kind = OPOINT_HELD;
+        assert_eq!(from_file(&db, hero).sounds.len(), 100);
+        db.files[0].frames.frames[0].opoint.kind = 1;
+        db.files[1].obj_type = lf2_core::TYPE_LIGHT_WEAPON;
+        assert_eq!(from_file(&db, hero).sounds.len(), 100);
+    }
+
+    #[test]
+    fn hits_send_a_projectile_to_their_fixed_frames() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        let hero = add(&mut db, 1, TYPE_CHARACTER, vec![fires(300, 50)]);
+        voices(&mut db, 300, TYPE_ATTACK, &[(50, |f| f.state = 3000)]);
+        assert_eq!(sounds(&from_file(&db, hero)), BTreeSet::from([0, 50]));
+        let frames = &mut db.files[1].frames;
+        frames.itrs.push(Default::default());
+        frames.bdys.push(Default::default());
+        frames.frames[50].itr_range = 0..1;
+        assert_eq!(sounds(&from_file(&db, hero)), BTreeSet::from([0, 10, 50]));
+        db.files[1].frames.frames[50].bdy_range = 0..1;
+        let want = BTreeSet::from([0, 10, 20, 30, 40, 50]);
+        assert_eq!(sounds(&from_file(&db, hero)), want);
+        let frames = &mut db.files[1].frames;
+        (frames.itrs[0].kind, frames.itrs[0].dvx) = (ITR_HEAL, 90);
+        assert!(sounds(&from_file(&db, hero)).contains(&90));
+        let frames = &mut db.files[1].frames;
+        (frames.itrs[0].kind, frames.itrs[0].catching_act_1) = (ITR_CATCH, 80);
+        assert!(sounds(&from_file(&db, hero)).contains(&80));
+    }
+
+    #[test]
+    fn a_hostage_counts_from_its_stage_frame_and_can_be_freed() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        let edit: [(usize, fn(&mut FrameDef)); 1] = [(30, |f| (f.next, f.bdy_range) = (31, 0..1))];
+        voices(&mut db, 300, TYPE_CRIMINAL, &edit);
+        let mut body = crate::Bdy::default();
+        body.kind = 1080;
+        db.files[0].frames.bdys.push(body);
+        let mut st = stage(0, &[&[300]]);
+        st.phases[0].enemies[0].act = 30;
+        db.stages.stages.insert(0, st);
+        let seeds = PrewarmSeeds {
+            stages: vec![0],
+            ..Default::default()
+        };
+        let set = PrewarmSet::compute(&db, &seeds);
+        assert_eq!(sounds(&set), BTreeSet::from([0, 20, 30, 31, 40, 80]));
+        // Projectiles placed by a stage start in frame 0 instead.
+        db.files[0].obj_type = TYPE_ATTACK;
+        let set = PrewarmSet::compute(&db, &seeds);
+        assert_eq!(sounds(&set), BTreeSet::from([0]));
+    }
+
+    #[test]
+    fn only_the_sheets_of_used_frames_count_for_projectiles() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        let hero = add(&mut db, 1, TYPE_CHARACTER, vec![fires(300, 1)]);
+        voices(
+            &mut db,
+            300,
+            TYPE_ATTACK,
+            &[(1, |f| (f.pic, f.next) = (12, 1))],
+        );
+        let sheet = |start_idx| crate::SpriteSheetDesc {
+            start_idx,
+            end_idx: start_idx + 9,
+            w: 8,
+            h: 8,
+            row: 5,
+            col: 2,
+            path: format!("sprite/{start_idx}.bmp"),
+        };
+        for file in &mut db.files {
+            file.sheets = vec![sheet(0), sheet(10), sheet(20)];
+        }
+        let ball = FileIdx(1);
+        let sheets = from_file(&db, hero).sheets;
+        assert_eq!(sheets, [(hero, 0), (hero, 1), (hero, 2), (ball, 1)]);
     }
 
     #[test]

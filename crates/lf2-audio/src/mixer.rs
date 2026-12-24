@@ -6,7 +6,9 @@ use crate::bgm::BgmController;
 use crate::rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES,
 };
-use crate::wav::{decode_and_resample_44k, ResampledStereo, WavError, TARGET_SAMPLE_RATE};
+use crate::wav::{
+    decode_and_resample_44k, ResampledStereo, WavBuild, WavError, TARGET_SAMPLE_RATE,
+};
 use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
 use std::collections::HashMap;
 
@@ -335,15 +337,27 @@ impl AudioMixer {
 
     /// Decodes an item sound unless that has happened already. Returns whether it can be played.
     pub fn ensure_item_sound(&mut self, vfs: &MemoryVfs, sound_id: u32) -> bool {
-        if self.has_sound(sound_id) {
-            return true;
+        if let Some(build) = self.begin_item_sound(vfs, sound_id) {
+            self.insert_sample(sound_id, build.finish());
         }
-        match self.sound_path(sound_id).map(str::to_string) {
-            Some(path) => self.load_sound_from_vfs(vfs, sound_id, &path),
-            None if sound_id > 0 => {
-                self.load_sound_from_vfs(vfs, sound_id, &format!("data/{sound_id:03}.wav"))
-            }
-            None => false,
+        self.has_sound(sound_id)
+    }
+
+    /// Starts decoding an item sound in steps. The caller hands the finished sample to
+    /// [`Self::insert_sample`]. `None` if it is decoded already or cannot be.
+    pub fn begin_item_sound(&self, vfs: &MemoryVfs, sound_id: u32) -> Option<WavBuild> {
+        if self.has_sound(sound_id) {
+            return None;
+        }
+        WavBuild::new(self.item_sound_bytes(vfs, sound_id)?).ok()
+    }
+
+    /// The WAV file of an item sound.
+    pub fn item_sound_bytes<'v>(&self, vfs: &'v MemoryVfs, sound_id: u32) -> Option<&'v [u8]> {
+        match self.sound_path(sound_id) {
+            Some(path) => vfs.read_file(path),
+            None if sound_id > 0 => vfs.read_file(&format!("data/{sound_id:03}.wav")),
+            None => None,
         }
     }
 

@@ -67,13 +67,14 @@ fn check(edition: Edition, battles: &[(&str, i32, i32, i32)]) {
     let mut app = Lf2App::new(edition, true);
     DistDir::locate().load_into(edition, &["bmp", "dat", "txt", "wav"], &mut app.vfs);
     assert!(app.load_edition_internal(edition, true) > 0);
-    for &(mode, p1, p2, map) in battles {
+    for (battle, &(mode, p1, p2, map)) in battles.iter().enumerate() {
         match mode {
             "stage" => app.quick_stage(p1, map),
             _ => app.quick_vs(p1, p2, map),
         }
         let name = format!("{edition:?} {mode} {p1} {p2} {map}");
-        assert!(app.is_prewarming(), "{name}");
+        // Later battles may find everything decoded by the earlier ones.
+        assert!(battle > 0 || app.is_prewarming(), "{name}");
         let mut late = Vec::new();
         let mut tick = 0;
         while tick < TICKS {

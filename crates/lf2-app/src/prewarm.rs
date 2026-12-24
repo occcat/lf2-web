@@ -9,6 +9,7 @@
 
 use crate::engine::Lf2App;
 use crate::scenes::SceneId;
+use lf2_audio::WavBuild;
 use lf2_core::{GameMode, MAX_BMP_SHEETS, MAX_OBJECTS};
 use lf2_data::{stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use std::collections::VecDeque;
@@ -40,8 +41,12 @@ const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
 /// Pixels rebuilt per frame while a battle is running, after switching edge smoothing.
 const BACKGROUND_PIXELS_PER_FRAME: i64 = 128 * 1024;
 
-/// How much a byte of WAV data costs to decode and resample, in decoded pixels.
+/// What a byte of WAV data costs to decode, in decoded pixels. Only an estimate for the progress
+/// shown, since it depends on the sample rate.
 const PIXELS_PER_WAV_BYTE: u64 = 4;
+
+/// What a frame of finished sound costs, in decoded pixels.
+const PIXELS_PER_SOUND_FRAME: i64 = 2;
 
 /// Work allowed per Loading frame. The engine has no clock of its own, so the amount follows the
 /// time between frames: more as long as frames come quickly, less once they are late.
@@ -76,6 +81,8 @@ pub struct BattlePrewarm {
     waiting: bool,
     /// Item sounds still to decode, with their cost in pixels.
     sounds: VecDeque<(u32, u64)>,
+    /// The first of `sounds`, once it has been started.
+    sound_build: Option<WavBuild>,
     total: u64,
     budget: FrameBudget,
     pulse_ms: f64,
@@ -89,6 +96,7 @@ impl BattlePrewarm {
             enabled: false,
             waiting: false,
             sounds: VecDeque::new(),
+            sound_build: None,
             total: 0,
             budget: FrameBudget {
                 pixels: 1024 * 1024,
@@ -143,6 +151,7 @@ impl Lf2App {
         self.prewarm.waiting = false;
         self.prewarm.chapter_changed = false;
         self.prewarm.sounds.clear();
+        self.prewarm.sound_build = None;
         self.renderer.cache.cancel_requests();
     }
 
@@ -186,11 +195,23 @@ impl Lf2App {
     fn prewarm_slice(&mut self, mut budget: i64) {
         self.renderer.cache.build_requested(&self.vfs, &mut budget);
         while budget > 0 {
-            let Some((sound_id, cost)) = self.prewarm.sounds.pop_front() else {
+            let Some(&(sound_id, _)) = self.prewarm.sounds.front() else {
                 break;
             };
-            self.audio.ensure_item_sound(&self.vfs, sound_id);
-            budget -= cost as i64;
+            let started = self.prewarm.sound_build.take();
+            let build = started.or_else(|| self.audio.begin_item_sound(&self.vfs, sound_id));
+            // `None` is a sound that was played meanwhile or has no usable file.
+            if let Some(mut build) = build {
+                let frames = (budget / PIXELS_PER_SOUND_FRAME).max(1) as usize;
+                budget -= build.frames_left().min(frames) as i64 * PIXELS_PER_SOUND_FRAME;
+                build.step(frames);
+                if build.frames_left() > 0 {
+                    self.prewarm.sound_build = Some(build);
+                    break;
+                }
+                self.audio.insert_sample(sound_id, build.finish());
+            }
+            self.prewarm.sounds.pop_front();
         }
     }
 
@@ -246,15 +267,16 @@ impl Lf2App {
             if file.small != "none" {
                 cache.request_texture(vfs, &file.small, false);
             }
-            for sheet in 0..file.sheets.len().min(MAX_BMP_SHEETS) {
+        }
+        for &(idx, sheet) in set.sheets.iter().filter(|s| s.1 < MAX_BMP_SHEETS) {
+            if let Some(file) = db.file(idx) {
                 cache.request_sheet(vfs, file, sheet);
             }
         }
         for sound_id in set.sounds {
             if !self.audio.has_sound(sound_id) {
-                let path = self.audio.sound_path(sound_id);
-                let bytes = path.and_then(|p| vfs.read_file(p)).map_or(0, <[u8]>::len);
-                let cost = bytes as u64 * PIXELS_PER_WAV_BYTE;
+                let bytes = self.audio.item_sound_bytes(vfs, sound_id);
+                let cost = bytes.map_or(0, <[u8]>::len) as u64 * PIXELS_PER_WAV_BYTE;
                 self.prewarm.sounds.push_back((sound_id, cost));
             }
         }
@@ -293,7 +315,9 @@ impl Lf2App {
             }
         }
         PrewarmSeeds {
-            files: present.map(|i| world.pool.slots[i].file_idx).collect(),
+            objects: present
+                .map(|i| (world.pool.slots[i].file_idx, world.pool.slots[i].frame_id1))
+                .collect(),
             ids,
             stages: stages.to_vec(),
         }

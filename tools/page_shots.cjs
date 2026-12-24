@@ -78,6 +78,9 @@ class Album {
     this.shots.push({suite: this.suite, edition: this.edition, name, file: null, findings: [message]});
   }
 
+  // Something to know that is no mistake of the game.
+  note(name, note) { this.shots.push({suite: this.suite, edition: this.edition, name, file: null, findings: [], note}); }
+
   // The game's own picture, together with the checks that every one of them has to pass.
   async game(page, name, findings = [], notes = {}) {
     const {wrong, image} = await page.picture();

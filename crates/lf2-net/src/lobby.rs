@@ -25,8 +25,10 @@ pub const LOBBY_MAGIC: u8 = 0x53;
 /// Size of these datagrams.
 pub const LOBBY_BYTES: usize = 8;
 
-/// Raise this when two builds can no longer play with each other.
-const PROTOCOL_VERSION: u8 = 1;
+/// Builds that cannot play with each other already find out here.
+const PROTOCOL_VERSION: u8 = InputDatagram::MAGIC_VER;
+
+const _: () = assert!(InputDatagram::MAGIC_VER != LOBBY_MAGIC);
 
 const KIND_JOIN: u8 = 1;
 const KIND_OFFER: u8 = 2;

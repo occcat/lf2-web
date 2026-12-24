@@ -236,8 +236,8 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
         .unwrap_or_default();
 
     if cp.kind == 1 && pool.slots[oid].shaking >= 0 {
-        // A throw frame throws the victim it is linked to even when the hold itself is over, as when
-        // `taction` leads straight to one and `vaction` is a falling frame (NTSD 6: 121 -> 232).
+        // A throw frame throws the victim it is linked to even when the hold itself is over, as when a
+        // third fighter knocks the victim away on that very tick.
         let throws = !is_unset_cpoint_throw(cp.throwvx);
         let vid_i32 = pool.slots[oid].cpoint_catcher;
         let valid_pair = if vid_i32 >= 0

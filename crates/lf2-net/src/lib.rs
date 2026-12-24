@@ -39,7 +39,8 @@ pub use transport::{NetError, NetTransport, PeerId, WasmDatagramQueue};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    #[cfg(not(target_arch = "wasm32"))]
+    use lf2_testkit::wait::poll_until;
 
     #[derive(Clone, Copy, Default)]
     struct Fighter {
@@ -433,10 +434,11 @@ mod tests {
         assert_eq!(tracker.played_count, 4);
     }
 
+    /// How long these transports take is a benchmark question, not checked here.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn real_udp_loopback_and_room_relay_latency_under_1ms() {
-        // 1. Direct 127.0.0.1:0 UDP loopback RTT / one-way latency check (< 1 ms)
+    fn real_udp_loopback_and_room_relay_deliver_datagrams() {
+        // 1. Direct 127.0.0.1:0 UDP loopback: 200 datagrams, each received before the next is sent
         let mut tx = UdpTransport::bind("127.0.0.1:0").unwrap();
         let mut rx = UdpTransport::bind("127.0.0.1:0").unwrap();
         let addr_tx = tx.local_addr().unwrap();
@@ -444,7 +446,7 @@ mod tests {
         tx.register_peer(PeerId(1), addr_rx);
         rx.register_peer(PeerId(0), addr_tx);
 
-        let pkt = InputDatagram {
+        let mut pkt = InputDatagram {
             magic_ver: InputDatagram::MAGIC_VER,
             flags: InputDatagram::make_flags(0, true, false, false),
             seq: 1,
@@ -453,28 +455,18 @@ mod tests {
             inputs: [0x1828_0000; MAX_ROLLBACK_FRAMES],
             state_hash32: 0x1234_5678,
         };
-        let wire = pkt.to_bytes();
         let mut recv_buf = [0u8; 64];
 
-        // Warmup + measure 200 direct UDP transfers
-        let iters = 200u32;
-        let t0 = Instant::now();
-        for _ in 0..iters {
-            tx.send_datagram(PeerId(1), &wire).unwrap();
-            loop {
-                if let Some((from, len)) = rx.recv_datagram(&mut recv_buf) {
-                    assert_eq!(from, PeerId(0));
-                    assert_eq!(len, DATAGRAM_BYTES);
-                    break;
-                }
-                std::hint::spin_loop();
-            }
+        for seq in 1..=200 {
+            pkt.seq = seq;
+            tx.send_datagram(PeerId(1), &pkt.to_bytes()).unwrap();
+            let (from, len) = poll_until("the direct UDP datagram", || {
+                rx.recv_datagram(&mut recv_buf)
+            });
+            assert_eq!(from, PeerId(0));
+            assert_eq!(len, DATAGRAM_BYTES);
+            assert_eq!(InputDatagram::decode(&recv_buf[..len]), Some(pkt));
         }
-        let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / (iters as f64);
-        assert!(
-            avg_ms < 1.0,
-            "expected localhost UDP latency < 1.0 ms, measured {avg_ms:.4} ms"
-        );
 
         // 2. Pure-Rust UdpRoomRelay forwarding between 2 peers in room #42
         let mut relay = UdpRoomRelay::bind("127.0.0.1:0").unwrap();
@@ -482,44 +474,26 @@ mod tests {
 
         let mut peer_a = UdpTransport::bind("127.0.0.1:0").unwrap();
         let mut peer_b = UdpTransport::bind("127.0.0.1:0").unwrap();
-        peer_a.set_relay(relay_addr);
-        peer_b.set_relay(relay_addr);
-
-        let join_a = encode_relay_control(RELAY_CMD_JOIN, 42, PeerId(0));
-        let join_b = encode_relay_control(RELAY_CMD_JOIN, 42, PeerId(1));
-        peer_a.send_raw_to(relay_addr, &join_a).unwrap();
-        peer_b.send_raw_to(relay_addr, &join_b).unwrap();
-        for _ in 0..20 {
-            relay.poll_once();
-            if relay.room_peer_count(42) == 2 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(200));
+        for (peer, id) in [(&mut peer_a, PeerId(0)), (&mut peer_b, PeerId(1))] {
+            peer.set_relay(relay_addr);
+            let join = encode_relay_control(RELAY_CMD_JOIN, 42, id);
+            peer.send_raw_to(relay_addr, &join).unwrap();
+            let (_, len) = poll_until("the relay's JOIN acknowledgement", || {
+                relay.poll_once();
+                peer.recv_datagram(&mut recv_buf)
+            });
+            assert_eq!(recv_buf[..len], encode_relay_control(RELAY_CMD_ACK, 42, id));
         }
         assert_eq!(relay.room_peer_count(42), 2);
-        // Drain JOIN ACKs
-        let _ = peer_a.recv_datagram(&mut recv_buf);
-        let _ = peer_b.recv_datagram(&mut recv_buf);
 
-        // Forward a 48B InputDatagram A -> Relay -> B (ignoring any 12B JOIN ACK control frames)
-        peer_a.send_datagram(PeerId(1), &wire).unwrap();
-        let mut received = None;
-        for _ in 0..50 {
+        // Forward a 48B InputDatagram A -> Relay -> B
+        peer_a.send_datagram(PeerId(1), &pkt.to_bytes()).unwrap();
+        let (from, len) = poll_until("the relay to forward the datagram to peer B", || {
             relay.poll_once();
-            while let Some((from, len)) = peer_b.recv_datagram(&mut recv_buf) {
-                if let Some(decoded) = InputDatagram::decode(&recv_buf[..len]) {
-                    received = Some((from, decoded));
-                    break;
-                }
-            }
-            if received.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(100));
-        }
-        let (from, forwarded) = received.expect("relay must forward 48B datagram to peer B");
+            peer_b.recv_datagram(&mut recv_buf)
+        });
         assert_eq!(from, PeerId(0));
-        assert_eq!(forwarded, pkt);
+        assert_eq!(InputDatagram::decode(&recv_buf[..len]), Some(pkt));
         assert_eq!(relay.packets_forwarded, 1);
     }
 

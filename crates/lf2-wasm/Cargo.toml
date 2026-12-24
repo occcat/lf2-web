@@ -22,5 +22,8 @@ lf2-render.workspace = true
 lf2-audio.workspace = true
 lf2-app.workspace = true
 
+[dev-dependencies]
+lf2-testkit.workspace = true
+
 [lints]
 workspace = true

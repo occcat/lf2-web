@@ -92,7 +92,7 @@ jobs:
           node --test tests/*.test.cjs
           node --check web/lf2_loader.js
           node --check web/online.js
-          for script in relay/*.mjs tests/qa_*.cjs tools/qa_*.cjs; do node --check "$script"; done
+          for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
           npm ci --prefix relay --ignore-scripts --no-audit --no-fund
           npm test --prefix relay
       - name: 检查 Rust 排版

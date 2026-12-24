@@ -6,7 +6,11 @@ use crate::record::Record;
 use lf2_lua::{LuaSandbox, SandboxConfig, SandboxError};
 
 /// A scene and its answers by name. Every answer is a Lua expression that yields a string.
-type Scene = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+type Scene = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
 
 const SCENES: &[Scene] = &[
     (
@@ -91,7 +95,8 @@ pub fn answers() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             max_memory_bytes: 16 << 20,
             ..SandboxConfig::default()
         });
-        let script = format!("{setup}\nlf2.register_item({{ id = 'answer', name = {expression} }})");
+        let script =
+            format!("{setup}\nlf2.register_item({{ id = 'answer', name = {expression} }})");
         match sandbox.load_script("probe.lua", &script) {
             Ok(_) => {
                 let answer = sandbox.registry().get_entity("answer");

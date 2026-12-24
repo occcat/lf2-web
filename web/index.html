@@ -1122,7 +1122,10 @@
     } else if (n === 10) {
       document.getElementById('btnHitbox').click();
     } else {
-      volSlider.value = masterVolPct + (n === 11 ? -5 : 5);
+      // 由引擎调整，画面左下角会像原版那样显示音量，全屏时也看得到。
+      game.sendVk(0x6f + n, true);
+      game.sendVk(0x6f + n, false);
+      volSlider.value = game.getState().masterVol;
       volSlider.dispatchEvent(new Event('input'));
     }
     syncFunctions(game.getState());

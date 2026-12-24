@@ -77,7 +77,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 除上述兼容房间中继外，纯 Rust 引擎已内置 `lf2-net` 零本地输入延迟 GGPO 确定性回滚联机（`<= 5 ms` 非链路开销、48 字节 8 帧冗余数据报可容忍连续 7 包丢包、8 帧回滚重算、完整保存世界状态的 16 帧快照环、`AudioRollbackTracker` 去重与 8 ms 余弦微淡出、以及 120/240Hz 子帧视觉插值与 >8 px 纠偏 2 帧平滑）：
 
 - **64 位桌面端直连**，两人对战：
-  - 从菜单进入：主菜单选 `network game`。房主选 `Host Game`，把画面上的 `Your IP` 告诉对方。开着代理或 VPN 时，这里优先显示 `192.168` 开头的局域网地址。对方选 `Connect to Opponent`，输入这个地址后按回车。端口固定为 UDP 12345。等待时按 `Esc` 取消，连不上时原因显示在选项下方。
+  - 从菜单进入：主菜单选 `network game`。房主选 `Host Game`，把画面上的 `Your IP` 告诉对方。开着代理或 VPN 时，这里优先显示局域网地址。对方选 `Connect to Opponent`，输入这个地址后按回车。端口固定为 UDP 12345。等待时按 `Esc` 取消，连不上时原因显示在选项下方。
   - 从命令行进入：房主 `lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:12345`，客机 `lf2-desktop --assets dist --edition vanilla --net-connect <房主地址>:12345`。
   - 双方要选同一个版本。种子由房主决定，客机加入时得到。人物固定为名单里的前两名，地图随机。
   - 只支持能直接访问到的地址，通常是同一个局域网。房主的防火墙要允许这个端口的 UDP 入站。

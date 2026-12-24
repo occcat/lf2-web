@@ -274,19 +274,20 @@ pub fn local_ip() -> Option<IpAddr> {
 /// `towards(target)` is the address of this computer from which it would reach `target`.
 fn pick_local_ip(towards: impl Fn(Ipv4Addr) -> Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     // Reserved for documentation, so it is not a neighbour.
-    let default = towards(Ipv4Addr::new(192, 0, 2, 1))?;
-    if matches!(default.octets(), [192, 168, ..]) {
-        return Some(default);
-    }
-    // A proxy or VPN may take everything that leaves the home network, with an address of its own
-    // that is of no use to a neighbour. What stays in the home network does not go through it.
-    let at_home = |net| {
-        let router = Ipv4Addr::new(192, 168, net, 1);
-        let ip = towards(router)?;
-        // This computer is the router of the networks of its virtual machines.
-        (ip != router && ip.octets()[..3] == router.octets()[..3]).then_some(ip)
-    };
-    (0..=255).find_map(at_home).or(Some(default))
+    let elsewhere = Ipv4Addr::new(192, 0, 2, 1);
+    // A proxy or VPN may take what leaves the home network, or even what goes to some home
+    // networks, with an address of its own that is of no use to a neighbour. So ask for several
+    // targets, and only take the address of a home network of the same kind.
+    let homes = (0..=255).map(|net| Ipv4Addr::new(192, 168, net, 1));
+    let offices = [Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(172, 16, 0, 1)];
+    let mut targets = [elsewhere].into_iter().chain(homes).chain(offices);
+    let at_home = targets.find_map(|target| {
+        let ip = towards(target)?;
+        // This computer itself is the target in the networks of its virtual machines.
+        let home = ip.is_private() && ip.octets()[0] == target.octets()[0] && ip != target;
+        home.then_some(ip)
+    });
+    at_home.or_else(|| towards(elsewhere))
 }
 
 /// Asks the system from which address it would reach `target`. This sends nothing.
@@ -430,19 +431,29 @@ mod tests {
     #[test]
     fn the_shown_address_is_the_one_neighbours_can_reach() {
         let ip = |a, b, c, d| Ipv4Addr::new(a, b, c, d);
-        // Which address the system would use: of the network the target is in, else the default.
-        let pick = |default: Ipv4Addr, networks: &[Ipv4Addr]| {
+        // The first of `routes` whose target begins like this decides, as in a routing table.
+        let pick = |routes: &[(&[u8], Ipv4Addr)]| {
             pick_local_ip(|target| {
-                let same = |own: &&Ipv4Addr| own.octets()[..3] == target.octets()[..3];
-                Some(networks.iter().find(same).copied().unwrap_or(default))
+                let mut routes = routes.iter();
+                let route = routes.find(|(prefix, _)| target.octets().starts_with(prefix));
+                route.map(|(_, own)| *own)
             })
         };
-        let home = ip(192, 168, 51, 166);
-        assert_eq!(pick(home, &[home]), Some(home));
-        let (proxy, virtual_machines) = (ip(198, 18, 0, 1), ip(192, 168, 40, 1));
-        assert_eq!(pick(proxy, &[virtual_machines, home]), Some(home));
-        let office = ip(10, 1, 2, 3);
-        assert_eq!(pick(office, &[virtual_machines]), Some(office));
+        let (home, office) = (ip(192, 168, 51, 166), ip(10, 1, 2, 3));
+        assert_eq!(pick(&[(&[], home)]), Some(home));
+        assert_eq!(pick(&[(&[], office)]), Some(office));
+
+        let proxy = ip(198, 18, 0, 1);
+        let machines: (&[u8], _) = (&[192, 168, 40], ip(192, 168, 40, 1));
+        let neighbours: (&[u8], _) = (&[192, 168, 51], home);
+        assert_eq!(pick(&[machines, neighbours, (&[], proxy)]), Some(home));
+        assert_eq!(pick(&[machines, (&[], office)]), Some(office));
+        assert_eq!(pick(&[machines, (&[], proxy)]), Some(proxy));
+
+        // Seen on a computer with a proxy, and a VPN that leads to the network it is in as well.
+        let vpn: (&[u8], _) = (&[192, 168, 51], ip(100, 91, 200, 74));
+        let private: (&[u8], _) = (&[192, 168], home);
+        assert_eq!(pick(&[vpn, private, (&[], proxy)]), Some(home));
         assert_eq!(pick_local_ip(|_| None), None);
     }
 }

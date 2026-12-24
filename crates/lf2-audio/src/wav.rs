@@ -329,6 +329,10 @@ pub fn decode_wav(raw: &[u8]) -> Result<DecodedWav, WavError> {
 
 /// Arbitrary-ratio linear resampler from a decoded mono/stereo WAV to stereo, one output frame at
 /// a time.
+///
+/// Minutes of music go through [`Self::frame`] and [`to_i16`] sample by sample, and the web build
+/// optimizes this crate for size. Without `inline(always)` they stay calls that pass both channels
+/// through memory, which takes twice as long.
 struct Resampler<'a> {
     samples: &'a [f32],
     channels: usize,
@@ -357,7 +361,7 @@ impl<'a> Resampler<'a> {
     }
 
     /// Left and right of output frame `i`, which must be below `out_frames`.
-    #[inline]
+    #[inline(always)]
     fn frame(&self, i: usize) -> [f32; 2] {
         let src_pos = (i as f64) * self.ratio;
         let idx = (src_pos as usize).min(self.in_frames - 1);
@@ -374,12 +378,19 @@ impl<'a> Resampler<'a> {
             ]
         }
     }
+}
 
-    #[inline]
-    fn frame_i16(&self, i: usize) -> [i16; 2] {
-        self.frame(i)
-            .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i32 as i16)
-    }
+/// `f32::round` to `i16`, written so that it is not a call into the math library on `wasm32`.
+#[inline(always)]
+fn to_i16(sample: f32) -> i16 {
+    let scaled = sample * 32768.0;
+    let whole = scaled.trunc();
+    let rounded = if (scaled - whole).abs() >= 0.5 {
+        whole + 1.0f32.copysign(scaled)
+    } else {
+        whole
+    };
+    rounded.clamp(-32768.0, 32767.0) as i32 as i16
 }
 
 /// Resamples a decoded WAV to interleaved stereo `f32` at `target_sr` (e.g. `44,100 Hz`).
@@ -392,7 +403,7 @@ pub fn resample_to_stereo_f32(w: &DecodedWav, target_sr: u32) -> Vec<f32> {
 pub fn resample_to_stereo_i16(w: &DecodedWav, target_sr: u32) -> Vec<i16> {
     let from = Resampler::new(w, target_sr);
     (0..from.out_frames)
-        .flat_map(|i| from.frame_i16(i))
+        .flat_map(|i| from.frame(i).map(to_i16))
         .collect()
 }
 
@@ -432,8 +443,13 @@ impl WavBuild {
     pub fn step(&mut self, max_frames: usize) {
         let from = Resampler::new(&self.decoded, TARGET_SAMPLE_RATE);
         let at = self.out.len() / 2;
-        for i in at..at + max_frames.min(self.frames - at) {
-            self.out.extend_from_slice(&from.frame_i16(i));
+        let todo = max_frames.min(self.frames - at);
+        self.out.resize((at + todo) * 2, 0);
+        let out = &mut self.out[at * 2..];
+        for k in 0..todo {
+            let [left, right] = from.frame(at + k);
+            out[k * 2] = to_i16(left);
+            out[k * 2 + 1] = to_i16(right);
         }
     }
 
@@ -506,6 +522,16 @@ pub fn build_pcm_wav(
 mod tests {
     use super::*;
     use lf2_data::ZSTD_MAGIC;
+
+    #[test]
+    fn samples_are_rounded_like_f32_round() {
+        let halves = (-70_000..70_000).map(|i| i as f32 / 2.0);
+        let near = halves.flat_map(|h| [h.next_down(), h, h.next_up()]);
+        for scaled in near.chain([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]) {
+            let expected = scaled.round().clamp(-32768.0, 32767.0) as i32 as i16;
+            assert_eq!(to_i16(scaled / 32768.0), expected, "{scaled}");
+        }
+    }
 
     #[test]
     fn decoding_in_steps_gives_the_same_sample() {

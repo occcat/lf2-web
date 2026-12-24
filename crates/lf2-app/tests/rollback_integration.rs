@@ -8,9 +8,11 @@
 
 use std::collections::VecDeque;
 
-use lf2_app::{Lf2App, RollbackMatchSession};
+use lf2_app::{HostCallbackEvent, Lf2App, RollbackMatchSession};
+use lf2_audio::ResampledStereo;
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
+use lf2_gameplay::{AudioEvent, RollbackAudioTrigger, WorldState};
 use lf2_net::{
     encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, DATAGRAM_BYTES,
     MAX_ROLLBACK_FRAMES, RELAY_CMD_ACK, RELAY_CMD_JOIN,
@@ -26,6 +28,7 @@ id: 10 type: 0 file: data\woody.dat
 <object_end>
 <background>
 id: 0 file: bg\arena.dat
+id: 7 file: bg\arena.dat
 <background_end>
 "#;
     let fighter_dat = br#"
@@ -178,10 +181,15 @@ fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
     let _ = VirtualKey::Return;
 }
 
-/// Two apps in one match, connected by wires that deliver in the next round or not at all.
+/// Two apps in one match, connected by a wire that delivers `latency` rounds after the next one
+/// or not at all.
 struct Duel {
     apps: [Lf2App; 2],
     connected: bool,
+    latency: u32,
+    round: u32,
+    /// When it arrives, where, and what.
+    wire: Vec<(u32, usize, Vec<u8>)>,
 }
 
 impl Duel {
@@ -194,10 +202,15 @@ impl Duel {
         Self {
             apps,
             connected: true,
+            latency: 0,
+            round: 0,
+            wire: Vec::new(),
         }
     }
 
     fn round(&mut self) {
+        self.round += 1;
+        self.deliver(self.round);
         for app in &mut self.apps {
             app.step_one_tick();
         }
@@ -205,10 +218,21 @@ impl Duel {
         for from in 0..2 {
             while self.apps[from].rollback_pop_datagram(&mut buf) > 0 {
                 if self.connected {
-                    let sent = self.apps[1 - from].rollback_push_datagram(&buf[..DATAGRAM_BYTES]);
-                    assert_eq!(sent, 1);
+                    let due = self.round + 1 + self.latency;
+                    let bytes = buf[..DATAGRAM_BYTES].to_vec();
+                    self.wire.push((due, 1 - from, bytes));
                 }
             }
+        }
+    }
+
+    fn deliver(&mut self, due: u32) {
+        let (arrived, waiting) = self.wire.drain(..).partition(|(at, ..)| *at <= due);
+        self.wire = waiting;
+        for (_, to, bytes) in arrived {
+            let app = &mut self.apps[to];
+            let active = app.is_rollback_active();
+            assert_eq!(app.rollback_push_datagram(&bytes) == 1, active);
         }
     }
 
@@ -228,6 +252,7 @@ impl Duel {
 
     /// Takes in what is still on the wire and compares the fights at the same tick.
     fn assert_same_fight(&mut self) {
+        self.deliver(u32::MAX);
         let worlds = [0, 1].map(|slot| {
             let session = &mut self.apps[slot].rollback.as_mut().unwrap().session;
             session.flush_remote_and_reconcile();
@@ -308,6 +333,124 @@ fn a_desync_is_shown_and_stays_on_screen() {
     app.rollback.as_mut().unwrap().session.last_desync = None;
     app.render();
     assert_ne!(app.sw.as_rgba_bytes(), with_notice);
+}
+
+/// Changes both simulations alike.
+fn edit_worlds(duel: &mut Duel, edit: impl Fn(&mut WorldState)) {
+    for app in &mut duel.apps {
+        edit(&mut app.rollback.as_mut().unwrap().session.sim.world);
+    }
+}
+
+#[test]
+fn leaving_the_results_ends_the_match_for_both_players() {
+    for (leaver, last_words_lost) in [(0, false), (1, false), (0, true), (1, true)] {
+        let mut duel = Duel::new();
+        duel.latency = 4;
+        // The second player has lost. Nobody touches a key until the results are up.
+        edit_worlds(&mut duel, |world| {
+            world.pool.slots[1].hp = 0;
+            world.round_counter = 130;
+        });
+        duel.rounds(40);
+        for app in &mut duel.apps {
+            assert!(app.is_rollback_active());
+            app.host_events.clear();
+        }
+
+        // The other side learns about this only after it has run past that tick.
+        duel.apps[leaver].send_vk_down(b'J');
+        duel.apps[leaver].send_vk_up(b'J');
+        let mut closed_after = [None; 2];
+        for round in 0..60 {
+            duel.round();
+            for (app, closed) in duel.apps.iter().zip(&mut closed_after) {
+                if closed.is_none() && !app.is_rollback_active() {
+                    *closed = Some(round);
+                    // The first to go cannot say goodbye.
+                    duel.connected &= !last_words_lost;
+                    if last_words_lost {
+                        duel.wire.clear();
+                    }
+                }
+            }
+        }
+        for (slot, app) in duel.apps.iter().enumerate() {
+            let closed = closed_after[slot].expect("both sides return to the menu");
+            assert!(closed < 50, "player {slot} waited {closed} rounds");
+            assert!(!app.in_battle());
+            let menu_music = app.host_events.iter().filter(|event| {
+                matches!(event, HostCallbackEvent::BgmPlay { wma_path, .. } if wma_path.contains("main"))
+            });
+            assert_eq!(menu_music.count(), 1);
+        }
+    }
+}
+
+#[test]
+fn the_arena_on_screen_is_the_one_the_fight_is_in() {
+    let mut duel = Duel::new();
+    duel.rounds(5);
+    let before = duel.apps[0].active_bg_id;
+    for (index, id) in [(1, 7), (0, 0), (1, 7)] {
+        edit_worlds(&mut duel, |world| world.bg_index = index);
+        duel.round();
+        for app in &duel.apps {
+            assert_ne!(app.active_bg_id, before);
+            assert_eq!(app.active_bg_id, id);
+        }
+    }
+}
+
+#[test]
+fn sounds_that_serve_as_music_wait_until_their_tick_is_confirmed() {
+    const TRACK: u32 = 40;
+    const PUNCH: u32 = 41;
+    let mut duel = Duel::new();
+    duel.rounds(10);
+    duel.connected = false;
+    duel.rounds(2);
+    let app = &mut duel.apps[0];
+    for (id, path) in [(TRACK, "data/m_theme.wav"), (PUNCH, "data/001.wav")] {
+        app.audio.register_sound_path(id, path);
+        app.audio.insert_sample(
+            id,
+            ResampledStereo {
+                src_sample_rate: 44_100,
+                src_channels: 2,
+                src_bits: 16,
+                stereo_i16: vec![1; 88_200 * 4],
+            },
+        );
+    }
+    assert!(app.audio.is_kate_music_track_id(TRACK) && !app.audio.is_kate_music_track_id(PUNCH));
+    app.host_events.clear();
+    let tick = app.world.tick_count as u32 + 1;
+    let sounds = [(TRACK, 900), (PUNCH, 901)].map(|(sound, voice_id)| RollbackAudioTrigger {
+        tick,
+        voice_id,
+        catchup_ticks: 0,
+        event: AudioEvent::ItemSound {
+            world_x: 300,
+            sound_id: sound as i32,
+        },
+    });
+    let sim = &mut app.rollback.as_mut().unwrap().session.sim;
+    sim.emitted_audio.extend(sounds);
+
+    let music_stops = |duel: &Duel| {
+        let events = duel.apps[0].host_events.iter();
+        events
+            .filter(|event| matches!(event, HostCallbackEvent::BgmStop))
+            .count()
+    };
+    duel.rounds(3);
+    assert_eq!(duel.apps[0].audio.active_channel_count(), 1, "the punch");
+    assert_eq!(music_stops(&duel), 0);
+    duel.connected = true;
+    duel.rounds(4);
+    assert_eq!(duel.apps[0].audio.active_channel_count(), 2);
+    assert_eq!(music_stops(&duel), 1);
 }
 
 /// Processes incoming datagrams until the remote inputs up to `tick` have arrived.

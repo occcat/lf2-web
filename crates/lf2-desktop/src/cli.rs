@@ -18,7 +18,7 @@ pub struct CliConfig {
     pub edition: Edition,
     /// Initial window scale multiplier (`1` = `794x550`, `2` = `1588x1100`).
     pub scale: u32,
-    /// Use linear filtering instead of crisp pixel-art nearest sampling.
+    /// Blur the enlarged picture like a plain linear filter instead of keeping pixels crisp.
     pub linear_filter: bool,
     /// Keep the original 16-bit ground fill colour instead of matching it to the ground tiles.
     pub no_ground_blend: bool,
@@ -188,7 +188,7 @@ impl CliConfig {
            --assets <DIR>         Asset/script root directory (default: ./dist or .)\n\
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
            --scale <1..4>         Initial window integer scale (default: 1)\n\
-           --linear               Enable linear filtering on framebuffer upscaling\n\
+           --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
            --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\
            --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\
            --fullscreen           Start in borderless fullscreen\n\

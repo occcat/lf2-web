@@ -3,7 +3,7 @@
 //! (`VisualInterpState`), keeping integer simulation hitboxes 100% untouched.
 
 use lf2_core::{CtrlAction, MAX_OBJECTS};
-use lf2_gameplay::{WorldRollbackSim, WorldState};
+use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
 use lf2_net::{
@@ -183,6 +183,9 @@ impl NetTransport for RollbackTransport {
     }
 }
 
+/// How long a finished match stays open for a peer that has not said that it got our last inputs.
+const CLOSING_TICKS: u32 = 30;
+
 /// Shorter waits (a third of a second) pass without a notice.
 const STALL_NOTICE_TICKS: u32 = 10;
 
@@ -198,6 +201,10 @@ pub struct RollbackMatchSession {
     pub held: u8,
     pub pressed: u8,
     pub last_report: TickReport,
+    /// Sounds serving as music whose tick is not confirmed yet.
+    pub(crate) held_tracks: Vec<RollbackAudioTrigger>,
+    /// Ticks since the end of the match was confirmed.
+    closing: Option<u32>,
     pub saved_slots: [CharSlotUi; 8],
     pub saved_mode: GameMode,
     pub saved_bg_id: i32,
@@ -236,6 +243,8 @@ impl RollbackMatchSession {
             held: 0,
             pressed: 0,
             last_report: TickReport::default(),
+            held_tracks: Vec::new(),
+            closing: None,
             saved_slots,
             saved_mode,
             saved_bg_id,
@@ -281,6 +290,23 @@ impl RollbackMatchSession {
         }
         self.last_report = report.clone();
         report
+    }
+
+    /// Notes that the end of the match is confirmed.
+    pub(crate) fn finish(&mut self) {
+        self.closing.get_or_insert(0);
+    }
+
+    /// Whether the match has ended and the peers no longer need this session. Call once per tick.
+    ///
+    /// They need it until they have all our inputs: leaving earlier would have them wait forever
+    /// for the tick that ends the match on their side.
+    pub(crate) fn may_close(&mut self) -> bool {
+        let Some(waited) = self.closing.as_mut() else {
+            return false;
+        };
+        *waited += 1;
+        *waited > CLOSING_TICKS || self.session.acknowledged_tick() >= self.last_report.tick
     }
 
     /// What the player has to be told about the connection, with its text color (red, green, blue).

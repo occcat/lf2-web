@@ -3,6 +3,7 @@
 //! A snapshot is a full copy of the world, unoccupied object slots included. The engine reads some
 //! of those, so a peer that rolled back must find the same leftovers there as one that did not.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::events::{AudioEvent, InputState};
@@ -13,6 +14,8 @@ use lf2_net::{AudioAction, AudioRollbackTracker, RollbackSim, MAX_PLAYERS};
 /// Rollback-tracked audio trigger emitted during [`WorldRollbackSim::step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RollbackAudioTrigger {
+    /// Tick the sound belongs to.
+    pub tick: u32,
     pub voice_id: u32,
     pub catchup_ticks: u32,
     pub event: AudioEvent,
@@ -24,8 +27,9 @@ pub struct WorldRollbackSim {
     pub db: Arc<AssetDb>,
     /// Newly deduplicated audio voices to play on the host `AudioMixer` after `advance_tick`.
     pub emitted_audio: Vec<RollbackAudioTrigger>,
-    /// Non-audio world events emitted on the live tick.
-    pub emitted_world_events: Vec<WorldEvent>,
+    /// Non-audio events per tick, oldest first, that [`Self::take_confirmed_events`] has not
+    /// handed out yet.
+    pending_events: VecDeque<(u32, Vec<WorldEvent>)>,
 }
 
 impl WorldRollbackSim {
@@ -34,7 +38,7 @@ impl WorldRollbackSim {
             world,
             db,
             emitted_audio: Vec::with_capacity(32),
-            emitted_world_events: Vec::with_capacity(8),
+            pending_events: VecDeque::new(),
         }
     }
 
@@ -42,8 +46,20 @@ impl WorldRollbackSim {
         std::mem::take(&mut self.emitted_audio)
     }
 
-    pub fn drain_world_events(&mut self) -> Vec<WorldEvent> {
-        std::mem::take(&mut self.emitted_world_events)
+    /// Non-audio events of the ticks up to `confirmed_tick`, each exactly once and in order.
+    ///
+    /// Unlike a sound, which fades out if its tick turns out differently, music that changed or a
+    /// match that was left cannot be taken back. The host must therefore not learn about such an
+    /// event before all inputs up to its tick are known.
+    pub fn take_confirmed_events(&mut self, confirmed_tick: u32) -> Vec<WorldEvent> {
+        let mut events = Vec::new();
+        while let Some((_, of_tick)) = self
+            .pending_events
+            .pop_front_if(|(tick, _)| *tick <= confirmed_tick)
+        {
+            events.extend(of_tick);
+        }
+        events
     }
 }
 
@@ -79,33 +95,44 @@ impl RollbackSim for WorldRollbackSim {
         let _ = self.world.step_frame(&self.db, &frame_in);
 
         let cur_tick = self.world.tick_count as u32;
-        for (idx, &ev) in self.world.audio_events.iter().enumerate() {
-            let (slot_key, sound_key) = match ev {
-                AudioEvent::ItemSound { world_x, sound_id } => (
-                    ((world_x >> 4) as u16).wrapping_add(idx as u16),
-                    (sound_id.max(0) as u16) & 0x7FFF,
-                ),
-                AudioEvent::FixedSound { world_x, fixed_id } => (
-                    ((world_x >> 4) as u16).wrapping_add(idx as u16),
-                    0x8000 | ((fixed_id as u16) & 0x7FFF),
-                ),
-            };
+        let sound_key = |event: AudioEvent| match event {
+            AudioEvent::ItemSound { sound_id, .. } => (sound_id.max(0) as u16) & 0x7FFF,
+            AudioEvent::FixedSound { fixed_id, .. } => 0x8000 | ((fixed_id as u16) & 0x7FFF),
+        };
+        let sounds = &self.world.audio_events;
+        for (idx, &event) in sounds.iter().enumerate() {
+            let key = sound_key(event);
+            // The nth of its kind in this tick. Neither a slightly different position nor another
+            // sound before it makes it a different sound, and equal sounds stay apart.
+            let nth = sounds[..idx].iter().filter(|&&e| sound_key(e) == key);
             if let AudioAction::Play {
                 voice_id,
                 catchup_ticks,
-            } = audio.emit(cur_tick, live_tick, slot_key, sound_key)
+            } = audio.emit(cur_tick, live_tick, nth.count() as u16, key)
             {
                 self.emitted_audio.push(RollbackAudioTrigger {
+                    tick: cur_tick,
                     voice_id,
                     catchup_ticks,
-                    event: ev,
+                    event,
                 });
             }
         }
-        if cur_tick >= live_tick && !self.world.world_events.is_empty() {
-            self.emitted_world_events
-                .extend(self.world.world_events.iter().cloned());
+
+        // A tick that runs again replaces what it and the ticks after it did before.
+        while self
+            .pending_events
+            .pop_back_if(|(tick, _)| *tick >= cur_tick)
+            .is_some()
+        {}
+        if !self.world.world_events.is_empty() {
+            self.pending_events
+                .push_back((cur_tick, self.world.world_events.clone()));
         }
+    }
+
+    fn is_over(&self) -> bool {
+        self.world.world_events.contains(&WorldEvent::ReturnToMenu)
     }
 
     fn capture_snapshot(&self, dst: &mut Self::Snapshot) {

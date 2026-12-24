@@ -153,6 +153,6 @@ fn deepest_rollback_case(name: String, mut sim: WorldRollbackSim) -> Case {
         }
         audio.finish_rollback(live);
         sim.emitted_audio.clear();
-        sim.emitted_world_events.clear();
+        black_box(sim.take_confirmed_events(live));
     })
 }

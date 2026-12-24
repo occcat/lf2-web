@@ -32,6 +32,12 @@ pub trait RollbackSim {
         audio: &mut AudioRollbackTracker,
     );
 
+    /// Whether the match ended with the last tick. The session then runs no further tick, unless a
+    /// late input changes the last ones and the match goes on after all.
+    fn is_over(&self) -> bool {
+        false
+    }
+
     /// Copies into `dst` everything that [`Self::step`] reads, reusing the memory of `dst`.
     fn capture_snapshot(&self, dst: &mut Self::Snapshot);
 

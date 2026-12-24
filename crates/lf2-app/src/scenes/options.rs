@@ -30,7 +30,6 @@ pub const KEY_ROWS: [CtrlAction; 7] = [
 // The boxes of both screens, used for drawing them and for finding out what was clicked.
 pub const DEFAULTS_BUTTON: Rect = Rect::new(70, 440, 110, 32);
 pub const FULLSCREEN_BUTTON: Rect = Rect::new(200, 440, 160, 32);
-pub const RECORD_BUTTON: Rect = Rect::new(380, 440, 150, 32);
 pub const SAVE_BUTTON: Rect = Rect::new(550, 440, 95, 32);
 pub const CANCEL_BUTTON: Rect = Rect::new(660, 440, 95, 32);
 pub const BACK_BUTTON: Rect = Rect::new(340, 440, 110, 32);
@@ -41,10 +40,6 @@ pub const fn player_column(player: usize) -> Rect {
 
 pub const fn name_box(player: usize) -> Rect {
     Rect::new(player_column(player).x + 5, 105, 145, 28)
-}
-
-pub const fn device_box(player: usize) -> Rect {
-    Rect::new(player_column(player).x + 5, 140, 145, 26)
 }
 
 /// The box with the key of `KEY_ROWS[row]`.
@@ -175,16 +170,6 @@ impl OptionsUi {
         self.reset_edit_state();
     }
 
-    #[inline]
-    pub const fn is_auto_record_enabled(&self) -> bool {
-        self.cfg.replay_mode != 0
-    }
-
-    #[inline]
-    pub fn set_auto_record(&mut self, enabled: bool) {
-        self.cfg.replay_mode = if enabled { 1 } else { 0 };
-    }
-
     pub fn reload_from_vfs(&mut self, vfs: &MemoryVfs) -> bool {
         if let Some(bytes) = vfs.read_file("data/control.txt") {
             let text = String::from_utf8_lossy(bytes);
@@ -270,15 +255,6 @@ impl OptionsUi {
         }
     }
 
-    /// Handles a gamepad button press during key rebinding (`1000 + button_idx`).
-    pub fn handle_gamepad_button(&mut self, button_idx: i32) -> (bool, Vec<HostAction>) {
-        if self.is_rebinding() && (0..16).contains(&button_idx) {
-            self.apply_rebind(1000 + button_idx);
-            return (true, vec![HostAction::PlayUiSound(UiSoundId::Ok)]);
-        }
-        (false, Vec::new())
-    }
-
     /// Handles a left mouse click at `(mx, my)`.
     pub fn handle_mouse_click(
         &mut self,
@@ -302,13 +278,6 @@ impl OptionsUi {
                         self.start_editing_name(p);
                         return vec![ok];
                     }
-                    if hit(device_box(p)) {
-                        self.cancel_rebind();
-                        let player = &mut self.cfg.players[p];
-                        player.device = (player.device + 1) % 3;
-                        player.keys[0] = player.device;
-                        return vec![ok];
-                    }
                     if let Some(row) = (0..KEY_ROWS.len()).find(|&row| hit(key_box(p, row))) {
                         self.start_rebind(p, KEY_ROWS[row]);
                         return vec![ok];
@@ -320,10 +289,6 @@ impl OptionsUi {
                 }
                 if hit(FULLSCREEN_BUTTON) {
                     return vec![HostAction::ToggleFullscreen, ok];
-                }
-                if hit(RECORD_BUTTON) {
-                    self.set_auto_record(!self.is_auto_record_enabled());
-                    return vec![ok];
                 }
                 if hit(SAVE_BUTTON) {
                     return vec![
@@ -386,7 +351,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn options_preserves_live_p1_preset_and_rebinds_keyboard_and_gamepad() {
+    fn options_preserves_live_p1_preset_and_rebinds_keys() {
         let mut vfs = MemoryVfs::new();
         let mut disk_cfg = ControlConfig::authentic_defaults();
         disk_cfg.profile_name = "Kate Yang".into();
@@ -413,13 +378,6 @@ mod tests {
         assert_eq!(ui.cfg.action_key(0, CtrlAction::Attack), b'U' as i32);
         assert_eq!(a2, vec![HostAction::PlayUiSound(UiSoundId::Ok)]);
 
-        // Rebind P2 Jump via gamepad button 3 -> 1003
-        ui.start_rebind(1, CtrlAction::Jump);
-        let (cg, ag) = ui.handle_gamepad_button(3);
-        assert!(cg && !ui.is_rebinding());
-        assert_eq!(ui.cfg.action_key(1, CtrlAction::Jump), 1003);
-        assert_eq!(ag, vec![HostAction::PlayUiSound(UiSoundId::Ok)]);
-
         // Click Save button -> emits SaveControlConfig + ChangeScene(Title)
         let acts_save = ui.handle_mouse_click(580, 455, &live);
         assert!(acts_save.contains(&HostAction::ChangeScene(SceneId::Title)));
@@ -428,7 +386,6 @@ mod tests {
         };
         let reparsed = ControlConfig::parse(&saved.to_control_txt()).unwrap();
         assert_eq!(reparsed.action_key(0, CtrlAction::Attack), b'U' as i32);
-        assert_eq!(reparsed.action_key(1, CtrlAction::Jump), 1003);
     }
 
     #[test]

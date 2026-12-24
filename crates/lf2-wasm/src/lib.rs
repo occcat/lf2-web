@@ -43,6 +43,8 @@ extern "C" {
     fn js_show_kate_modal();
     fn js_open_online();
     fn js_toggle_fullscreen();
+    /// Returns 0 if the page cannot keep the text.
+    fn js_controls_saved(edition_idx: i32, ptr: *const u8, len: usize) -> i32;
 }
 
 fn dispatch_host_events(host: &mut QaHost) {
@@ -69,6 +71,13 @@ fn dispatch_host_events(host: &mut QaHost) {
             HostCallbackEvent::ShowKateModal => unsafe { js_show_kate_modal() },
             HostCallbackEvent::OpenOnline => unsafe { js_open_online() },
             HostCallbackEvent::ToggleFullscreen => unsafe { js_toggle_fullscreen() },
+            HostCallbackEvent::ControlsSaved { edition, text } => {
+                let kept =
+                    unsafe { js_controls_saved(edition.as_index(), text.as_ptr(), text.len()) };
+                if kept == 0 {
+                    host.app.controls_not_kept();
+                }
+            }
             // The menu only offers these outside the browser.
             HostCallbackEvent::NetHost { .. }
             | HostCallbackEvent::NetConnect { .. }
@@ -584,6 +593,17 @@ pub extern "C" fn lf2_web_reload_edition() -> i32 {
 #[no_mangle]
 pub extern "C" fn lf2_web_set_p1_preset(preset_id: i32) {
     with_host(|host| host.app.apply_p1_preset(preset_id));
+}
+
+/// Goes back to the control settings that `js_controls_saved` handed to the page for the loaded
+/// edition. Returns 0 if the text is damaged, which changes nothing.
+///
+/// # Safety
+/// `text_ptr` must point to `text_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_restore_controls(text_ptr: *const u8, text_len: usize) -> i32 {
+    let text = unsafe { str_from_raw(text_ptr, text_len) }.unwrap_or_default();
+    with_host(|host| i32::from(host.app.restore_controls(text)))
 }
 
 #[no_mangle]

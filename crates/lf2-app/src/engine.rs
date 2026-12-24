@@ -1261,6 +1261,10 @@ impl Lf2App {
             num_fighters += 1;
         }
 
+        if selected_mode == GameMode::Battle {
+            self.deploy_armies(&db);
+        }
+
         self.world.camera_x = 0;
         self.world.camera_vx = 0;
         self.audio.set_camera_x(0);
@@ -1330,6 +1334,43 @@ impl Lf2App {
         self.router.input.clear_fkey_latches();
         self.flush_bgm_commands();
         self.begin_battle_prewarm();
+    }
+
+    /// Starts a battle with what the setup page says (`0x00438b40`): the leaders wait at both ends
+    /// of the arena, and their men come in behind them.
+    fn deploy_armies(&mut self, db: &AssetDb) {
+        const LEADER_MP: i32 = 200;
+        const EDGE_DISTANCE: i32 = 100;
+
+        self.router.battle_setup.prepare(db.edition);
+        let armies = self.router.battle_setup.deployment();
+        let world = &mut self.world;
+        let depth = world.bg_zmax - world.bg_zmin;
+        for seat in 0..world.slots.len() {
+            let fighter = (0..20)
+                .find(|&slot| world.pool.exists[slot] && world.seat_in_slot(slot) == Some(seat));
+            let Some(slot) = fighter else {
+                continue;
+            };
+            let draw = if world.slots[seat].is_human {
+                0x127
+            } else {
+                0x125
+            };
+            let leader = &mut world.pool.slots[slot];
+            (leader.x, leader.armor_multiplier) = if leader.team == 1 {
+                (EDGE_DISTANCE, armies.team1_defense as u32)
+            } else {
+                (world.bg_width - EDGE_DISTANCE, armies.team2_defense as u32)
+            };
+            leader.z = world.bg_zmin + world.rng.next(draw, depth);
+            leader.x_position = f64::from(leader.x);
+            leader.z_position = f64::from(leader.z);
+            leader.facing = FACING_RIGHT;
+            leader.mp = LEADER_MP;
+            leader.player_index = leader.team as i32;
+        }
+        world.battle_hud_ctx = armies;
     }
 
     pub fn return_to_menu(&mut self) {

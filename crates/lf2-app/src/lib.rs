@@ -36,10 +36,10 @@ pub use menu_render::{
     RecordingNotifyState,
 };
 pub use scenes::battle_setup::{
-    calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,
-    format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot,
-    is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup, BattleUnitSlot,
-    BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP, BATTLE_UNIT_IDS,
+    cycle_battle_multiplier_next, cycle_battle_multiplier_prev, format_battle_formation,
+    format_battle_multiplier, is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup,
+    BattleUnitSlot, BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
+    BATTLE_UNIT_IDS,
 };
 pub use scenes::char_select::{CharSelectPhase, CharSelectScene};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};

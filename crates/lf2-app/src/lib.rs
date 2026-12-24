@@ -163,6 +163,7 @@ impl MenuRouter {
 
     #[inline]
     pub fn on_key_up(&mut self, vk: u8) {
+        self.options.handle_key_up(vk);
         self.input.on_key_up(vk);
     }
 

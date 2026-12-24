@@ -336,7 +336,8 @@ class WebTests(unittest.TestCase):
             (data / "broken.wav").write_bytes(b"invalid")
             (data / "Thumbs.db").write_bytes(b"windows-thumb-cache")
             (self.resources / name / "sprite/sys").mkdir(parents=True, exist_ok=True)
-            (self.resources / name / "sprite/sys/jack_b.bmp").write_bytes(bmp)
+            for sheet in ("jack_b", "Jack_0_mirror", "mirror", "mirror2"):
+                (self.resources / name / f"sprite/sys/{sheet}.bmp").write_bytes(bmp)
 
     def test_missing_inputs_preserve_previous_build(self):
         old = self.dist / "cas/previous.bin"
@@ -359,6 +360,7 @@ class WebTests(unittest.TestCase):
         report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["stockUiSource"], "vanilla-ui")
         self.assertEqual(report["skippedGarbageCount"], 5)
+        self.assertEqual(report["skippedMirrorsCount"], 5)
         manifests = self.dist / "manifests"
         self.assertEqual({p.stem for p in manifests.glob("*.json")}, set(EDITIONS))
         urls = set()
@@ -367,7 +369,9 @@ class WebTests(unittest.TestCase):
             self.assertEqual(manifest["edition"], key)
             self.assertNotIn("data/broken.wav", manifest["files"])
             self.assertNotIn("data/thumbs.db", manifest["files"])
-            self.assertIn("sprite/sys/jack_b.bmp", manifest["files"])
+            # Only copies of a sheet facing left are left out, not every name with "mirror" in it.
+            sheets = {p for p in manifest["files"] if p.startswith("sprite/sys/")}
+            self.assertEqual(sheets, {f"sprite/sys/{n}.bmp" for n in ("jack_b", "mirror", "mirror2")})
             url = manifest["files"]["data/ui/test.bmp"]["url"]
             self.assertEqual((self.dist / url).read_bytes(), bmp)
             hero = manifest["characters"][0]

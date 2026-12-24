@@ -12,7 +12,10 @@ use crate::scenes::battle_setup::{
 use crate::scenes::char_select::{CharSelectPhase, CharSelectScene};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{NetLobbyScene, NetLobbyState};
-use crate::scenes::options::{OptionsSubstate, OptionsUi};
+use crate::scenes::options::{
+    device_box, key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON,
+    CANCEL_BUTTON, DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, RECORD_BUTTON, SAVE_BUTTON,
+};
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
 use crate::scenes::tournament::{
@@ -21,21 +24,10 @@ use crate::scenes::tournament::{
 use crate::scenes::{difficulty_name, SceneId};
 use crate::MenuRouter;
 use lf2_core::{
-    ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, VirtualKey, WINDOW_HEIGHT,
-    WINDOW_WIDTH,
+    ControlConfig, Edition, GameMode, MemoryVfs, VirtualKey, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use lf2_data::{BackgroundDef, RosterEntry};
 use lf2_render::{Lf2Renderer, Rect};
-
-const ALL_CTRL_ACTIONS: [CtrlAction; 7] = [
-    CtrlAction::Up,
-    CtrlAction::Down,
-    CtrlAction::Left,
-    CtrlAction::Right,
-    CtrlAction::Attack,
-    CtrlAction::Jump,
-    CtrlAction::Defend,
-];
 
 const ACTION_LABELS: [&str; 7] = ["UP", "DOWN", "LEFT", "RIGHT", "ATTACK", "JUMP", "DEFEND"];
 
@@ -809,16 +801,28 @@ pub fn render_options(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &Opt
     match options.substate {
         OptionsSubstate::ControlSettings => render_options_control_screen(renderer, vfs, options),
         OptionsSubstate::ProfileSettings => render_options_profile_screen(renderer, vfs, options),
-        OptionsSubstate::DisplaySettings => render_options_display_screen(renderer, options),
+        OptionsSubstate::DisplaySettings => render_options_display_screen(renderer),
+    }
+}
+
+/// `0x004246B0` fills the screen before it draws the wallpaper, whose black parts are transparent
+/// (`0x0043EE50`) and which may be smaller than the screen.
+fn render_options_backdrop(renderer: &mut Lf2Renderer, vfs: &MemoryVfs) {
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    if let Some(wallpaper) = renderer.load_texture(vfs, "data/ui/MENU_BACK1.bmp", true) {
+        renderer.draw_sprite(wallpaper, None, 0, 0, false, 255);
+    }
+}
+
+/// Fills `area` and draws its outline.
+fn draw_box(renderer: &mut Lf2Renderer, area: Rect, fill: [u8; 4], outline: [u8; 4]) {
+    for ([r, g, b, a], filled) in [(fill, true), (outline, false)] {
+        renderer.draw_rect(area.x, area.y, area.w, area.h, r, g, b, a, filled);
     }
 }
 
 fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
-    if let Some(bg_tex) = renderer.load_texture(vfs, "data/ui/MENU_BACK1.bmp", false) {
-        renderer.draw_sprite(bg_tex, None, 0, 0, false, 255);
-    } else {
-        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
-    }
+    render_options_backdrop(renderer, vfs);
 
     // Semi-transparent main panel
     renderer.draw_rect(40, 40, 714, 460, 10, 20, 50, 220, true);
@@ -838,20 +842,17 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
     );
 
     // 4 Player Columns
-    for p in 0..4usize {
-        let col_x = 70 + (p as i32) * 175;
-        let player = &options.cfg.players[p];
-
-        renderer.draw_rect(col_x, 95, 155, 330, 20, 35, 80, 180, true);
-        renderer.draw_rect(col_x, 95, 155, 330, 60, 90, 160, 255, false);
+    for (p, player) in options.cfg.players.iter().enumerate() {
+        let column = player_column(p);
+        draw_box(renderer, column, [20, 35, 80, 180], [60, 90, 160, 255]);
 
         // Player Name Box
         let editing_this_name = options.editing_player_name == Some(p);
+        let area = name_box(p);
         if editing_this_name {
-            renderer.draw_rect(col_x + 5, 105, 145, 28, 50, 80, 160, 255, true);
-            renderer.draw_rect(col_x + 5, 105, 145, 28, 255, 230, 80, 255, false);
+            draw_box(renderer, area, [50, 80, 160, 255], [255, 230, 80, 255]);
         } else {
-            renderer.draw_rect(col_x + 5, 105, 145, 28, 30, 50, 110, 255, true);
+            renderer.draw_rect(area.x, area.y, area.w, area.h, 30, 50, 110, 255, true);
         }
 
         let mut display_name = if player.name.is_empty() {
@@ -862,7 +863,16 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         if editing_this_name && options.cursor_visible {
             display_name.push('_');
         }
-        renderer.draw_text(&display_name, col_x + 12, 112, 255, 255, 255, 1, true);
+        renderer.draw_text(
+            &display_name,
+            area.x + 7,
+            area.y + 7,
+            255,
+            255,
+            255,
+            1,
+            true,
+        );
 
         // Device selector
         let dev_label = if player.device == 0 {
@@ -870,61 +880,63 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         } else {
             format!("GAMEPAD {}", player.device)
         };
-        renderer.draw_rect(col_x + 5, 140, 145, 26, 40, 65, 130, 255, true);
-        renderer.draw_rect(col_x + 5, 140, 145, 26, 90, 130, 210, 255, false);
-        renderer.draw_text(&dev_label, col_x + 25, 146, 200, 230, 255, 1, true);
+        let area = device_box(p);
+        draw_box(renderer, area, [40, 65, 130, 255], [90, 130, 210, 255]);
+        renderer.draw_text(&dev_label, area.x + 20, area.y + 6, 200, 230, 255, 1, true);
 
         // 7 Action rows
-        for (k, &action) in ALL_CTRL_ACTIONS.iter().enumerate() {
-            let ky = 180 + (k as i32) * 32;
-            renderer.draw_text(ACTION_LABELS[k], col_x + 10, ky + 6, 170, 195, 235, 1, true);
+        for (row, &action) in KEY_ROWS.iter().enumerate() {
+            let area = key_box(p, row);
+            let text_y = area.y + 6;
+            renderer.draw_text(
+                ACTION_LABELS[row],
+                column.x + 10,
+                text_y,
+                170,
+                195,
+                235,
+                1,
+                true,
+            );
 
             let is_rebind =
                 options.rebind_player == Some(p) && options.rebind_action == Some(action);
             if is_rebind {
                 let pulse = if options.cursor_visible { 255 } else { 120 };
-                renderer.draw_rect(col_x + 65, ky, 85, 26, 180, 60, 60, 255, true);
-                renderer.draw_rect(col_x + 65, ky, 85, 26, pulse, pulse, 255, 255, false);
-                renderer.draw_text("PRESS KEY", col_x + 70, ky + 6, 255, 255, 255, 1, true);
+                draw_box(renderer, area, [180, 60, 60, 255], [pulse, pulse, 255, 255]);
+                renderer.draw_text("PRESS KEY", area.x + 5, text_y, 255, 255, 255, 1, true);
             } else {
-                renderer.draw_rect(col_x + 65, ky, 85, 26, 25, 45, 95, 255, true);
-                renderer.draw_rect(col_x + 65, ky, 85, 26, 80, 110, 180, 255, false);
+                draw_box(renderer, area, [25, 45, 95, 255], [80, 110, 180, 255]);
                 let kname = VirtualKey::key_name(player.keys[action as usize]);
-                renderer.draw_text(&kname, col_x + 72, ky + 6, 230, 240, 255, 1, true);
+                renderer.draw_text(&kname, area.x + 7, text_y, 230, 240, 255, 1, true);
             }
         }
     }
 
-    // Bottom 5 action buttons (matching options.rs click hitboxes)
-    renderer.draw_rect(70, 440, 110, 32, 35, 60, 120, 255, true);
-    renderer.draw_rect(70, 440, 110, 32, 100, 150, 220, 255, false);
-    renderer.draw_text("DEFAULTS", 88, 448, 220, 240, 255, 1, true);
-
-    let fs_label = if options.fullscreen {
-        "WINDOWED"
-    } else {
-        "FULLSCREEN"
-    };
-    renderer.draw_rect(200, 440, 160, 32, 35, 60, 120, 255, true);
-    renderer.draw_rect(200, 440, 160, 32, 100, 150, 220, 255, false);
-    renderer.draw_text(fs_label, 230, 448, 220, 240, 255, 1, true);
-
+    // Bottom 5 action buttons
     let rec_label = if options.is_auto_record_enabled() {
         "RECORD: ON"
     } else {
         "RECORD: OFF"
     };
-    renderer.draw_rect(380, 440, 150, 32, 35, 60, 120, 255, true);
-    renderer.draw_rect(380, 440, 150, 32, 100, 150, 220, 255, false);
-    renderer.draw_text(rec_label, 400, 448, 220, 240, 255, 1, true);
-
-    renderer.draw_rect(550, 440, 95, 32, 30, 120, 60, 255, true);
-    renderer.draw_rect(550, 440, 95, 32, 80, 220, 120, 255, false);
-    renderer.draw_text("SAVE", 578, 448, 255, 255, 255, 1, true);
-
-    renderer.draw_rect(660, 440, 95, 32, 120, 40, 40, 255, true);
-    renderer.draw_rect(660, 440, 95, 32, 220, 90, 90, 255, false);
-    renderer.draw_text("CANCEL", 680, 448, 255, 255, 255, 1, true);
+    for (area, label, inset) in [
+        (DEFAULTS_BUTTON, "DEFAULTS", 18),
+        (FULLSCREEN_BUTTON, "FULLSCREEN", 30),
+        (RECORD_BUTTON, rec_label, 20),
+    ] {
+        draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
+        let (x, y) = (area.x + inset, area.y + 8);
+        renderer.draw_text(label, x, y, 220, 240, 255, 1, true);
+    }
+    for (area, label, inset, fill, outline) in [
+        (SAVE_BUTTON, "SAVE", 28, [30, 120, 60], [80, 220, 120]),
+        (CANCEL_BUTTON, "CANCEL", 20, [120, 40, 40], [220, 90, 90]),
+    ] {
+        let opaque = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        draw_box(renderer, area, opaque(fill), opaque(outline));
+        let (x, y) = (area.x + inset, area.y + 8);
+        renderer.draw_text(label, x, y, 255, 255, 255, 1, true);
+    }
 
     renderer.draw_text(
         "Click any key cell to rebind. Press ESC to cancel. Backspace edits names.",
@@ -939,11 +951,7 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
 }
 
 fn render_options_profile_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
-    if let Some(bg_tex) = renderer.load_texture(vfs, "data/ui/MENU_BACK1.bmp", false) {
-        renderer.draw_sprite(bg_tex, None, 0, 0, false, 255);
-    } else {
-        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
-    }
+    render_options_backdrop(renderer, vfs);
 
     renderer.draw_rect(100, 50, 594, 440, 10, 20, 50, 220, true);
     renderer.draw_rect(100, 50, 594, 440, 70, 110, 190, 255, false);
@@ -999,22 +1007,17 @@ fn render_options_profile_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
     );
     renderer.draw_text(&rec_label, 150, 320, 180, 220, 255, 1, true);
 
-    renderer.draw_rect(340, 440, 110, 32, 35, 60, 120, 255, true);
-    renderer.draw_rect(340, 440, 110, 32, 100, 150, 220, 255, false);
-    renderer.draw_text("BACK", 375, 448, 255, 255, 255, 1, true);
+    let area = BACK_BUTTON;
+    draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
+    renderer.draw_text("BACK", area.x + 35, area.y + 8, 255, 255, 255, 1, true);
 }
 
-fn render_options_display_screen(renderer: &mut Lf2Renderer, options: &OptionsUi) {
+fn render_options_display_screen(renderer: &mut Lf2Renderer) {
     renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 15, 25, 60, 255, true);
     renderer.draw_rect(140, 45, 514, 420, 10, 20, 50, 220, true);
     renderer.draw_rect(140, 45, 514, 420, 70, 110, 190, 255, false);
     renderer.draw_text("DISPLAY CONFIGURATION", 280, 60, 255, 255, 255, 1, true);
-    let mode_str = if options.fullscreen {
-        "Mode: FULLSCREEN (F11 / Alt+Enter)"
-    } else {
-        "Mode: WINDOWED 794x550"
-    };
-    renderer.draw_text(mode_str, 220, 160, 210, 230, 255, 1, true);
+    renderer.draw_text("Fullscreen: Alt+Enter", 220, 160, 210, 230, 255, 1, true);
     renderer.draw_text(
         "Press ESC / Defend to return",
         260,

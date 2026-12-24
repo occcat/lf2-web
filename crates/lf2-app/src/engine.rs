@@ -15,10 +15,7 @@ use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomSt
 use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
-use crate::scenes::{
-    default_fallback_roster, random_arena, tournament::ReplayTimestamp, CharSlotUi, HostAction,
-    SceneId,
-};
+use crate::scenes::{default_fallback_roster, random_arena, CharSlotUi, HostAction, SceneId};
 use crate::state_json::{
     build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
     StateJsonSnapshot,
@@ -1176,11 +1173,10 @@ impl Lf2App {
             .map(|(i, _)| i)
             .collect();
 
-        // Everyone comes to a championship match with the health the last one left them.
-        let championship = matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo);
-        self.world.tournament_active_match = championship
-            .then(|| self.router.tournament.match_by_seats())
-            .flatten();
+        // Left behind if the player went from a championship straight to another match.
+        if !matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
+            self.world.tournament_active_match = None;
+        }
 
         let mut num_fighters = 0usize;
         for i in 0..8usize {
@@ -1232,11 +1228,12 @@ impl Lf2App {
                 FACING_LEFT
             };
 
-            let hp = if championship {
-                self.router.tournament.slot_hp[i]
-            } else {
-                500
-            };
+            // Everyone comes to a championship match as the last one left them.
+            let contestant = self.world.tournament_active_match.as_ref();
+            let contestant = contestant.and_then(|m| m.seats[i]);
+            let hp = contestant.map_or(500, |seat| {
+                self.world.tournament_mgr.contestants[seat.contestant as usize].hp
+            });
 
             let obj = &mut self.world.pool.slots[num_fighters];
             obj.reset();
@@ -1247,6 +1244,7 @@ impl Lf2App {
             obj.hp = hp;
             obj.dark_hp = hp;
             obj.max_hp = hp;
+            obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
             obj.mp = 500;
             obj.blink_time = 75;
             obj.x = x;
@@ -2186,15 +2184,7 @@ impl Lf2App {
                         next_scene = Some(SceneId::Title);
                     }
                 }
-                WorldEvent::TournamentMatchFinished {
-                    winner_team,
-                    survivor_hps,
-                } => {
-                    self.router
-                        .tournament
-                        .finish_match(winner_team, &survivor_hps);
-                    next_scene = Some(SceneId::Tournament);
-                }
+                WorldEvent::TournamentMatchFinished => next_scene = Some(SceneId::Tournament),
             }
         }
         if extra_sfx && !suppress_audio {
@@ -2274,9 +2264,8 @@ impl Lf2App {
                 let acts = self.router.tick_menu(
                     &roster_owned,
                     &bgs_owned,
-                    &mut self.world.rng,
+                    &mut self.world,
                     Some(&self.vfs),
-                    ReplayTimestamp::default(),
                 );
                 self.handle_host_actions(&acts);
                 None
@@ -2477,6 +2466,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            championship: &self.world.tournament_mgr,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
     }

@@ -66,7 +66,7 @@ pub use survival::{SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
 pub use teleport::teleport_entity;
 pub use tournament::{
     TournamentContestant, TournamentController, TournamentDifficulty, TournamentManager,
-    TournamentMatch, TournamentMatchType, TournamentRound, TournamentState,
+    TournamentMatch, TournamentMatchType, TournamentRound, TournamentSeat, TournamentState,
 };
 pub use weapon::{
     drop_weapon, throw_weapon, try_pickup_weapon, world_process_weapons,
@@ -1164,7 +1164,7 @@ id: 0
     }
 
     #[test]
-    fn survival_battle_and_tournament_directors() {
+    fn survival_and_battle_directors() {
         use lf2_core::JULIAN_DAT;
 
         // 1. Survival: Kate1 wave 50 boss fallback (38) vs Vanilla (52) + vitals + curtain
@@ -1218,32 +1218,6 @@ id: 0
         bsim.step_simulation();
         assert!(bsim.battle_over);
         assert_eq!(bsim.winning_team, 1);
-
-        // 3. Tournament: excludes id 99 & NTSD {33,39,55}, completes 8-player CPU bracket,
-        //    preserves authentic "Prelminar" filename spelling
-        let mut rng = Lf2Prng::new();
-        let mut tm = TournamentManager::new();
-        tm.init(TournamentMatchType::Match1On1, 8);
-        tm.shuffle_bracket(&mut rng);
-        tm.autofill_randoms(&[1, 2, 33, 39, 55, 99], Edition::Ntsd, &mut rng);
-        for c in &tm.contestants {
-            assert!(
-                c.char_id == 1 || c.char_id == 2,
-                "Must exclude 99 and NTSD summons 33/39/55"
-            );
-        }
-        assert!(tm
-            .format_replay_filename(TournamentRound::Preliminar, 2026, 1, 1, 0, 0, 0)
-            .ends_with("_1on1_Prelminar.lfr"));
-
-        let mut matches_played = 0;
-        while let Some(mut m) = tm.find_next_match() {
-            assert!(tm.simulate_cpu_match(&mut m, &mut rng));
-            matches_played += 1;
-        }
-        assert_eq!(matches_played, 7);
-        assert!(tm.is_tournament_finished());
-        assert!(tm.champion_slot().is_some());
     }
 
     #[test]

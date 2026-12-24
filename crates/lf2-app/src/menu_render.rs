@@ -18,13 +18,14 @@ use crate::scenes::options::{
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
-use crate::scenes::tournament::{TournamentRound, TournamentScene, TournamentState};
+use crate::scenes::tournament::TournamentScene;
 use crate::scenes::{difficulty_name, SceneId};
 use crate::MenuRouter;
 use lf2_core::{
     ControlConfig, Edition, GameMode, MemoryVfs, VirtualKey, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use lf2_data::{BackgroundDef, RosterEntry};
+use lf2_gameplay::{TournamentManager, TournamentMatchType, TournamentRound, TournamentState};
 use lf2_render::{Lf2Renderer, Rect};
 
 const ACTION_LABELS: [&str; 7] = ["UP", "DOWN", "LEFT", "RIGHT", "ATTACK", "JUMP", "DEFEND"];
@@ -176,6 +177,7 @@ pub struct MenuRenderContext<'a> {
     pub frame_counter: u32,
     pub loading: &'a LoadingRenderState,
     pub recording: &'a RecordingNotifyState,
+    pub championship: &'a TournamentManager,
 }
 
 #[inline]
@@ -1023,31 +1025,32 @@ pub fn render_tournament(
     renderer: &mut Lf2Renderer,
     vfs: &MemoryVfs,
     tournament: &TournamentScene,
+    mgr: &TournamentManager,
     roster: &[RosterEntry],
 ) {
     renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
-    let title = if tournament.selected_mode == GameMode::TwoOnTwo {
+    let title = if mgr.match_type == TournamentMatchType::TwoOnTwo {
         "2 ON 2 CHAMPIONSHIP"
     } else {
         "1 ON 1 CHAMPIONSHIP"
     };
     renderer.draw_text(title, 260, 26, 255, 225, 120, 1, true);
 
-    let round_tag = match tournament.mgr.current_round {
-        TournamentRound::Prelminar => "Round: Preliminary",
+    let round_tag = match mgr.current_round {
+        TournamentRound::Preliminary => "Round: Preliminary",
         TournamentRound::SemiFinal => "Round: Semi-Final",
         TournamentRound::Final => "Round: Final",
         TournamentRound::Champion => "Round: Champion",
     };
     renderer.draw_text(round_tag, 540, 26, 180, 220, 255, 1, true);
 
-    let st = tournament.mgr.state;
+    let st = mgr.state;
     if st == TournamentState::Victory {
         renderer.draw_rect(210, 140, 374, 240, 20, 42, 105, 240, true);
         renderer.draw_rect(210, 140, 374, 240, 255, 215, 0, 255, false);
         renderer.draw_text("CHAMPION!", 325, 165, 255, 215, 0, 2, true);
-        if let Some(champ) = tournament.mgr.champion_slot() {
-            if let Some(c) = tournament.mgr.contestants.get(champ as usize) {
+        if let Some(champ) = mgr.champion_slot() {
+            if let Some(c) = mgr.contestants.get(champ as usize) {
                 if let Some(entry) = roster.iter().find(|r| r.id as i32 == c.char_id) {
                     if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
                         renderer.draw_sprite(head_tex, None, 226, 206, false, 255);
@@ -1079,9 +1082,9 @@ pub fn render_tournament(
         return;
     }
 
-    let count = tournament.mgr.contestants.len().min(8);
+    let count = mgr.contestants.len().min(8);
     for i in 0..count {
-        let c = &tournament.mgr.contestants[i];
+        let c = &mgr.contestants[i];
         let ry = 76 + (i as i32) * 44;
         let sel = st == TournamentState::Select && tournament.cursor == i as i32;
 
@@ -1126,7 +1129,7 @@ pub fn render_tournament(
         } else {
             roster_entry.map(|e| e.name.as_str()).unwrap_or(&c.name)
         };
-        let ctrl = match tournament.mgr.human_number(i) {
+        let ctrl = match mgr.human_number(i) {
             Some(number) => format!("HUMAN {number}"),
             None => "CPU".into(),
         };
@@ -1213,7 +1216,7 @@ pub fn render_tournament(
     };
     renderer.draw_text(btn_label, 315, 472, 255, 255, 255, 1, true);
     renderer.draw_text(
-        &format!("Difficulty: {}", difficulty_name(tournament.difficulty)),
+        &format!("Difficulty: {}", difficulty_name(mgr.difficulty as i32)),
         300,
         508,
         200,
@@ -1623,7 +1626,13 @@ pub fn render_non_battle_scene(
             i32::from(router.input.mouse_y),
         ),
         SceneId::Options => render_options(renderer, ctx.vfs, &router.options),
-        SceneId::Tournament => render_tournament(renderer, ctx.vfs, &router.tournament, ctx.roster),
+        SceneId::Tournament => render_tournament(
+            renderer,
+            ctx.vfs,
+            &router.tournament,
+            ctx.championship,
+            ctx.roster,
+        ),
         SceneId::BattleSetup => render_battle_setup(
             renderer,
             ctx.vfs,
@@ -1654,6 +1663,7 @@ mod tests {
     use super::*;
     use crate::scenes::default_fallback_roster;
     use lf2_core::VirtualKey;
+    use lf2_gameplay::WorldState;
     use lf2_render::{encode_bmp_24bpp_dims, RenderCommand, Software794x550Renderer};
 
     fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
@@ -1679,6 +1689,7 @@ mod tests {
         let roster = default_fallback_roster();
         let loading = LoadingRenderState::new();
         let recording = RecordingNotifyState::new();
+        let championship = TournamentManager::new();
         let mut renderer = Lf2Renderer::new();
         let mut sw = Software794x550Renderer::new();
 
@@ -1691,6 +1702,7 @@ mod tests {
             frame_counter: 0,
             loading: &loading,
             recording: &recording,
+            championship: &championship,
         };
         assert!(render_non_battle_scene(&router_kate, &mut renderer, &ctx));
         renderer.render_to_software(&mut sw);
@@ -1771,7 +1783,10 @@ mod tests {
         router.char_select.slots[0].is_ready = true;
         router.char_select.slots[0].countdown = 3;
         router.battle_setup.enter(Edition::Kate1);
-        router.tournament.enter(GameMode::OneOnOne, &roster, "P1");
+        let mut world = WorldState::new(Edition::Kate1);
+        router
+            .tournament
+            .enter(GameMode::OneOnOne, &roster, "P1", &mut world);
         router
             .replay_browser
             .refresh_from_names(vec!["20261224_010000_vs.lfr".into()]);
@@ -1800,6 +1815,7 @@ mod tests {
                 frame_counter: 10,
                 loading: &loading,
                 recording: &recording,
+                championship: &world.tournament_mgr,
             };
             assert!(render_non_battle_scene(&router, &mut renderer, &ctx));
             assert!(
@@ -1818,6 +1834,7 @@ mod tests {
             frame_counter: 0,
             loading: &loading,
             recording: &recording,
+            championship: &world.tournament_mgr,
         };
         assert!(!render_non_battle_scene(
             &router,
@@ -1900,10 +1917,11 @@ mod tests {
             .set_substate(OptionsSubstate::DisplaySettings);
         renderer.begin_frame();
         render_options(&mut renderer, &vfs, &router.options);
-        router.tournament.mgr.state = TournamentState::Victory;
-        router.tournament.mgr.contestants[0].progress = 7;
+        let mgr = &mut world.tournament_mgr;
+        mgr.state = TournamentState::Victory;
+        mgr.contestants[0].progress = 7;
         renderer.begin_frame();
-        render_tournament(&mut renderer, &vfs, &router.tournament, &roster);
+        render_tournament(&mut renderer, &vfs, &router.tournament, mgr, &roster);
         assert!(!renderer.commands().is_empty());
     }
 }

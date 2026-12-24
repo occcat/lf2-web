@@ -1,9 +1,9 @@
 //! The championships, played from the title screen with the keys of the players.
 
-use lf2_app::{
-    Lf2App, SceneId, TournamentController, TournamentRound, TournamentState, VISIBLE_MODES,
-};
+use lf2_app::{difficulty_name, Lf2App, SceneId, VISIBLE_MODES};
 use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey};
+use lf2_gameplay::{TournamentController, TournamentRound, TournamentState};
+use lf2_render::RenderCommand;
 use lf2_testkit::synthetic::synthetic_vfs;
 use std::collections::BTreeSet;
 
@@ -40,35 +40,58 @@ fn championship(mode: GameMode, humans: &[usize], draw: u32) -> Lf2App {
     app.vfs = synthetic_vfs();
     assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
     press(&mut app, VirtualKey::Return.as_u8());
-    let row = VISIBLE_MODES.iter().position(|&m| m == mode).unwrap();
-    for _ in 0..row {
-        press(&mut app, VirtualKey::Down.as_u8());
+    start(&mut app, mode, humans, draw);
+    app
+}
+
+/// Same, from the screen with the modes.
+fn start(app: &mut Lf2App, mode: GameMode, humans: &[usize], draw: u32) {
+    assert_eq!(app.router.scene, SceneId::ModeSelect);
+    while VISIBLE_MODES[app.router.mode_select.cursor as usize] != mode {
+        press(app, VirtualKey::Down.as_u8());
     }
-    attack(&mut app);
+    attack(app);
     assert_eq!(app.router.scene, SceneId::Tournament);
 
     for row in 0..8 {
         let is_human = |app: &Lf2App| {
-            app.router.tournament.mgr.contestants[row].controller == TournamentController::Human
+            app.world.tournament_mgr.contestants[row].controller == TournamentController::Human
         };
-        if is_human(&app) != humans.contains(&row) {
-            press(&mut app, VirtualKey::Tab.as_u8());
+        if is_human(app) != humans.contains(&row) {
+            press(app, VirtualKey::Tab.as_u8());
         }
-        assert_eq!(is_human(&app), humans.contains(&row));
-        press(&mut app, VirtualKey::Down.as_u8());
+        assert_eq!(is_human(app), humans.contains(&row));
+        press(app, VirtualKey::Down.as_u8());
     }
     app.world.rng.reseed(draw);
     // The row below the contestants starts the championship.
-    attack(&mut app);
-    assert_eq!(app.router.tournament.mgr.state, TournamentState::Ladder);
-    app
+    attack(app);
+    assert_eq!(app.world.tournament_mgr.state, TournamentState::Ladder);
+}
+
+/// Whether the picture has this text.
+fn shows(app: &mut Lf2App, wanted: &str) -> bool {
+    app.render();
+    let mut commands = app.renderer.commands().iter();
+    commands.any(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == wanted))
+}
+
+/// Closes the picture of the champion, who must have the given row.
+fn leave_the_champion(app: &mut Lf2App, champion: i32) {
+    let mgr = &app.world.tournament_mgr;
+    assert_eq!(mgr.state, TournamentState::Victory);
+    assert_eq!(mgr.champion_slot(), Some(champion));
+    let name = mgr.contestants[champion as usize].name.clone();
+    assert!(shows(app, "CHAMPION!") && shows(app, &name));
+    attack(app);
+    assert_eq!(app.router.scene, SceneId::ModeSelect);
 }
 
 /// Lets the computers play until a human has to. Returns whether one has to.
 fn next_match(app: &mut Lf2App) -> bool {
     for _ in 0..16 {
         assert_eq!(app.router.scene, SceneId::Tournament);
-        if app.router.tournament.mgr.state == TournamentState::Victory {
+        if app.world.tournament_mgr.state == TournamentState::Victory {
             return false;
         }
         attack(app);
@@ -81,8 +104,10 @@ fn next_match(app: &mut Lf2App) -> bool {
 
 /// The object slot of a contestant.
 fn slot_of(app: &Lf2App, contestant: i32) -> usize {
-    let seats = &app.router.tournament.seats;
-    let seat = seats.iter().position(|&c| c == Some(contestant as usize));
+    let seats = &app.world.tournament_active_match.as_ref().unwrap().seats;
+    let seat = seats
+        .iter()
+        .position(|seat| seat.is_some_and(|s| s.contestant == contestant));
     let world = &app.world;
     (0..world.pool.exists.len())
         .find(|&slot| world.pool.exists[slot] && world.seat_in_slot(slot) == seat)
@@ -91,7 +116,7 @@ fn slot_of(app: &Lf2App, contestant: i32) -> usize {
 
 /// The contestants of the match, the first team first.
 fn teams(app: &Lf2App) -> [Vec<i32>; 2] {
-    let m = app.router.tournament.active_match.as_ref().unwrap();
+    let m = app.world.tournament_active_match.as_ref().unwrap();
     [m.team1_slots.clone(), m.team2_slots.clone()]
 }
 
@@ -144,7 +169,7 @@ fn finish(app: &mut Lf2App, health: impl Fn(i32) -> (i32, i32)) {
     assert_eq!(app.router.scene, SceneId::Battle);
     // Whoever keeps the key down does not start the next match with it.
     let progress = |app: &Lf2App| -> Vec<i32> {
-        let contestants = &app.router.tournament.mgr.contestants;
+        let contestants = &app.world.tournament_mgr.contestants;
         contestants.iter().map(|c| c.progress).collect()
     };
     let human = (0..8).find_map(|slot| app.world.human_seat_in_slot(slot));
@@ -175,7 +200,7 @@ fn the_only_human_has_the_keys_of_player_1_up_to_the_final() {
             let mut health = 500;
             let mut rounds = Vec::new();
             while next_match(&mut app) {
-                let mgr = &app.router.tournament.mgr;
+                let mgr = &app.world.tournament_mgr;
                 rounds.push(mgr.current_round);
                 let [first, second] = teams(&app);
                 let place = [&first[..], &second[..]].concat();
@@ -202,14 +227,15 @@ fn the_only_human_has_the_keys_of_player_1_up_to_the_final() {
                 });
             }
             let all = [
-                TournamentRound::Prelminar,
+                TournamentRound::Preliminary,
                 TournamentRound::SemiFinal,
                 TournamentRound::Final,
             ];
             let skipped = usize::from(mode == GameMode::TwoOnTwo);
             assert_eq!(rounds, all[skipped..]);
-            let winner = &app.router.tournament.mgr.contestants[0];
+            let winner = &app.world.tournament_mgr.contestants[0];
             assert_eq!((winner.progress, winner.hp), (7, health));
+            leave_the_champion(&mut app, 0);
         }
         let expected = if mode == GameMode::TwoOnTwo { 4 } else { 2 };
         assert_eq!(places, (0..expected).collect(), "{mode:?}");
@@ -258,9 +284,19 @@ fn whoever_loses_is_out_and_the_computers_go_on() {
             }
         });
         assert!(!next_match(&mut app));
-        let mgr = &app.router.tournament.mgr;
-        assert!(mgr.is_finished());
-        assert!(mgr.contestants[0].progress < 7);
+        let champion = app.world.tournament_mgr.champion_slot().unwrap();
+        assert!(!own_team.contains(&champion));
+        leave_the_champion(&mut app, champion);
+
+        // The next one starts from scratch.
+        start(&mut app, mode, &[0], 2);
+        let contestants = &app.world.tournament_mgr.contestants;
+        let round = app.world.tournament_mgr.current_round as i32;
+        assert!(contestants
+            .iter()
+            .all(|c| (c.hp, c.progress) == (500, round)));
+        assert!(next_match(&mut app));
+        check_keys(&mut app, &[0], |_| 0);
     }
 }
 
@@ -277,8 +313,25 @@ fn a_partner_who_fell_goes_on_with_half_of_their_health() {
         _ if contestant == partner => (0, 120),
         _ => (0, 0),
     });
-    let hp = |c: i32| app.router.tournament.mgr.contestants[c as usize].hp;
+    let hp = |c: i32| app.world.tournament_mgr.contestants[c as usize].hp;
     assert_eq!((hp(0), hp(partner)), (260, 60));
+}
+
+/// Original: `0x0044d0a0`.
+#[test]
+fn whoever_can_turn_into_somebody_still_can_in_the_next_match() {
+    let mut app = championship(GameMode::OneOnOne, &[0], 1);
+    let mut before = -1;
+    for learned in [Some(5), None, None] {
+        assert!(next_match(&mut app));
+        let slot = slot_of(&app, 0);
+        let fighter = &mut app.world.pool.slots[slot];
+        assert_eq!(fighter.transformed_to_id, before);
+        before = learned.unwrap_or(before);
+        fighter.transformed_to_id = before;
+        finish(&mut app, |c| if c == 0 { (300, 300) } else { (0, 0) });
+    }
+    assert!(!next_match(&mut app));
 }
 
 /// Original: a coin decides, `0x00432ab0` in state `0x1c` and `0x00434ab0` in state `0x80`.
@@ -291,7 +344,7 @@ fn somebody_goes_on_when_everybody_falls() {
                 assert!(next_match(&mut app));
                 let [first, second] = teams(&app);
                 finish(&mut app, |_| (0, 0));
-                let mgr = &app.router.tournament.mgr;
+                let mgr = &app.world.tournament_mgr;
                 let went_on = |team: &[i32]| {
                     let progress = |&c: &i32| mgr.contestants[c as usize].progress;
                     team.iter().map(progress).max()
@@ -308,10 +361,12 @@ fn somebody_goes_on_when_everybody_falls() {
 #[test]
 fn a_match_has_the_difficulty_that_the_bracket_shows() {
     let mut app = championship(GameMode::OneOnOne, &[0], 1);
-    let before = app.router.tournament.difficulty;
+    let before = app.world.tournament_mgr.difficulty as i32;
     press(&mut app, VirtualKey::Right.as_u8());
-    let chosen = app.router.tournament.difficulty;
+    let chosen = app.world.tournament_mgr.difficulty as i32;
     assert_ne!(chosen, before);
+    let text = format!("Difficulty: {}", difficulty_name(chosen));
+    assert!(shows(&mut app, &text));
     assert!(next_match(&mut app));
     assert_eq!(app.world.difficulty, chosen);
 }
@@ -322,4 +377,18 @@ fn f4_leaves_the_championship() {
     assert!(next_match(&mut app));
     hold(&mut app, VirtualKey::F4.as_u8(), 3);
     assert_eq!(app.router.scene, SceneId::Title);
+}
+
+/// The web page can start a match at any time.
+#[test]
+fn another_match_does_not_belong_to_the_championship() {
+    let mut app = championship(GameMode::OneOnOne, &[0], 1);
+    assert!(next_match(&mut app));
+    finish(&mut app, |c| if c == 0 { (300, 300) } else { (0, 0) });
+    assert!(next_match(&mut app));
+    app.quick_vs(1, 2, -1);
+    assert_eq!(app.world.mode, GameMode::Vs);
+    let healthy = |slot: usize| app.world.pool.slots[slot].hp == 500;
+    assert!(healthy(0) && healthy(1));
+    assert_eq!(app.world.tournament_active_match, None);
 }

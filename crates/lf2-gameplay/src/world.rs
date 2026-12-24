@@ -22,7 +22,7 @@ use crate::object::ObjectPool;
 use crate::stage::StageRuntime;
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
-use crate::tournament::{TournamentManager, TournamentMatch, TournamentState};
+use crate::tournament::{TournamentManager, TournamentMatch};
 use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
 use lf2_core::{
     Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
@@ -120,10 +120,8 @@ pub enum WorldEvent {
         bg_index: usize,
     },
     ReturnToMenu,
-    TournamentMatchFinished {
-        winner_team: i32,
-        survivor_hps: Vec<i32>,
-    },
+    /// The result is in `WorldState::tournament_mgr`.
+    TournamentMatchFinished,
 }
 
 /// Complete, self-contained deterministic LF2 simulation state (zero mutable statics).
@@ -201,7 +199,7 @@ pub struct WorldState {
     pub battle_troop_death_counted: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub tournament_mgr: TournamentManager,
-    /// The championship match that is being played. Its contestants are the seats of the fighters.
+    /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
 
     // Per-tick deterministic output event buffers (drained/cleared each tick)
@@ -1395,54 +1393,38 @@ impl WorldState {
         self.round_counter = 0;
 
         if matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
-            if let Some(mut active_match) = self.tournament_active_match.take() {
-                let winner_team = match self.winning_team {
-                    team @ 1..=2 => team,
-                    // Nobody is left standing.
-                    _ => self.rng.next(0x100, 2) + 1,
-                };
-                let winners = if winner_team == 1 {
-                    &active_match.team1_slots
-                } else {
-                    &active_match.team2_slots
-                };
-                let survivor_hps: Vec<i32> = winners
-                    .iter()
-                    .map(|&seat| self.carried_hp(seat as usize).unwrap_or(100))
-                    .collect();
-                self.tournament_mgr.complete_human_match(
-                    &mut active_match,
-                    winner_team,
-                    &survivor_hps,
-                );
-                self.tournament_mgr.state = if self.tournament_mgr.is_tournament_finished() {
-                    TournamentState::Victory
-                } else {
-                    TournamentState::Ladder
-                };
-                self.world_events.push(WorldEvent::TournamentMatchFinished {
-                    winner_team,
-                    survivor_hps,
-                });
+            if let Some(active_match) = self.tournament_active_match.take() {
+                self.finish_tournament_match(active_match);
+                self.world_events.push(WorldEvent::TournamentMatchFinished);
                 return;
             }
         }
         self.world_events.push(WorldEvent::ReturnToMenu);
     }
 
-    /// The health that the fighter in `seat` takes to the next match of a championship: what they
-    /// can recover. A partner who fell takes half of it (`0x00432ab0`, `0x00434ab0`).
-    fn carried_hp(&self, seat: usize) -> Option<i32> {
-        let slot = (0..MAX_OBJECTS)
-            .find(|&slot| self.pool.exists[slot] && self.seat_in_slot(slot) == Some(seat))?;
-        let fighter = &self.pool.slots[slot];
-        let fell = self.mode == GameMode::TwoOnTwo && fighter.hp < 1;
-        let hp = if fell {
-            fighter.dark_hp / 2
-        } else {
-            fighter.dark_hp
+    /// Enters the result into the bracket (`0x00432ab0` in state `0x1c`, `0x00434ab0` in state
+    /// `0x80`).
+    ///
+    /// Everybody keeps the health that they could recover. In a match of two against two, whoever
+    /// fell only keeps half of it.
+    fn finish_tournament_match(&mut self, mut m: TournamentMatch) {
+        for slot in 0..MAX_OBJECTS {
+            let sitting = self.seat_in_slot(slot).filter(|_| self.pool.exists[slot]);
+            let Some(seat) = sitting.and_then(|seat| m.seats[seat].as_mut()) else {
+                continue;
+            };
+            let fighter = &self.pool.slots[slot];
+            let fell = self.mode == GameMode::TwoOnTwo && fighter.hp < 1;
+            let hp = fighter.dark_hp / if fell { 2 } else { 1 };
+            self.tournament_mgr.contestants[seat.contestant as usize].hp = hp.max(1);
+            seat.transformed_to_id = fighter.transformed_to_id;
+        }
+        let winner_team = match self.winning_team {
+            team @ 1..=2 => team,
+            // Nobody is left standing.
+            _ => self.rng.next(0x100, 2) + 1,
         };
-        Some(hp.max(1))
+        self.tournament_mgr.complete_match(m, winner_team);
     }
 
     fn step_loop_1<O: SimObserver>(

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -373,6 +374,17 @@ class WebTests(unittest.TestCase):
         fb_report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
         self.assertEqual(fb_report["compressionMode"], "none")
         self.assertEqual(fb_report["compressionFallback"], "zstandard_not_installed")
+
+    def test_server_binds_loopback_without_name_lookup(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import server
+        finally:
+            sys.path.pop(0)
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse lookup")):
+            with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as httpd:
+                self.assertEqual(httpd.server_address, ("127.0.0.1", httpd.server_port))
+                self.assertNotEqual(httpd.server_port, 0)
 
     def test_local_server(self):
         (self.dist / "cas").mkdir(parents=True)

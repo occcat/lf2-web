@@ -1,6 +1,7 @@
 from functools import partial
 import http.server
 from pathlib import Path
+import socketserver
 import sys
 
 from console import use_utf8_output
@@ -33,6 +34,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
     request_queue_size = 256
+
+    def server_bind(self):
+        # HTTPServer also resolves the bound address back to a host name, which can block for
+        # tens of seconds without a reverse DNS entry. Only CGI needs that name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 if __name__ == "__main__":

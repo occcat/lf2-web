@@ -119,6 +119,10 @@ macro_rules! digest_fields {
     (@one $sink:ident, $name:ident, separate) => {
         let _ = $name;
     };
+    // Written before it is read on every tick, so nothing carries over to the next one.
+    (@one $sink:ident, $name:ident, within_tick) => {
+        let _ = $name;
+    };
 }
 
 macro_rules! digest_structs {
@@ -396,6 +400,7 @@ digest_structs! {
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
         input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+        #[within_tick] walk_frame,
     }
 }
 

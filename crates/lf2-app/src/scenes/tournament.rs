@@ -9,6 +9,17 @@ use crate::scenes::{cycle_difficulty_value, step_roster_index, CharSlotUi, HostA
 use lf2_core::{ControlConfig, CtrlAction, GameMode, Lf2Prng, UiSoundId, VirtualKey};
 use lf2_data::RosterEntry;
 
+/// The list of the contestants. A row holds a picture of 45 pixels and its frame.
+pub const ROW_X: i32 = 84;
+pub const ROW_W: i32 = 540;
+pub const ROW_H: i32 = 47;
+
+/// Top of a contestant's row, `0..8`.
+#[inline]
+pub const fn row_y(row: i32) -> i32 {
+    54 + row * 49
+}
+
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub enum TournamentMatchType {
@@ -493,6 +504,11 @@ impl TournamentManager {
             .map(|c| c.slot_id)
     }
 
+    /// Everyone who won the final: two in the 2 on 2 championship.
+    pub fn champions(&self) -> impl Iterator<Item = &TournamentContestant> {
+        self.contestants.iter().filter(|c| c.progress == 7)
+    }
+
     #[inline]
     pub fn is_finished(&self) -> bool {
         self.champion_slot().is_some()
@@ -710,10 +726,10 @@ impl TournamentScene {
             let my = input.mouse_y as i32;
             let lclick = input.is_mouse_lbutton_just_pressed();
             let mut clicked_row: Option<i32> = None;
-            if (120..=674).contains(&mx) && c_count <= 8 {
+            if (ROW_X..ROW_X + ROW_W).contains(&mx) && c_count <= 8 {
                 for i in 0..c_count {
-                    let ry = 76 + i * 44;
-                    if my >= ry && my <= ry + 36 {
+                    let ry = row_y(i);
+                    if (ry..ry + ROW_H).contains(&my) {
                         if lclick {
                             self.cursor = i;
                             clicked_row = Some(i);

@@ -19,7 +19,8 @@ use crate::scenes::options::{
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
 use crate::scenes::tournament::{
-    TournamentController, TournamentRound, TournamentScene, TournamentState,
+    row_y, TournamentController, TournamentRound, TournamentScene, TournamentState, ROW_H, ROW_W,
+    ROW_X,
 };
 use crate::scenes::{difficulty_name, SceneId};
 use crate::MenuRouter;
@@ -1065,31 +1066,39 @@ pub fn render_tournament(
     if st == TournamentState::Victory {
         renderer.draw_rect(210, 140, 374, 240, 20, 42, 105, 240, true);
         renderer.draw_rect(210, 140, 374, 240, 255, 215, 0, 255, false);
-        renderer.draw_text("CHAMPION!", 325, 165, 255, 215, 0, 2, true);
-        if let Some(champ) = tournament.mgr.champion_slot() {
-            if let Some(c) = tournament.mgr.contestants.get(champ as usize) {
-                if let Some(entry) = roster.iter().find(|r| r.id as i32 == c.char_id) {
-                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
-                        renderer.draw_sprite(head_tex, None, 226, 206, false, 255);
-                    }
-                }
-                renderer.draw_text(&c.name, 360, 225, 255, 255, 255, 1, true);
-                renderer.draw_text(
-                    &format!("Remaining HP: {}", c.hp),
-                    360,
-                    260,
-                    180,
-                    230,
-                    255,
-                    1,
-                    true,
-                );
+        let champions: Vec<_> = tournament.mgr.champions().collect();
+        let draw_face = |renderer: &mut Lf2Renderer, char_id: i32, x: i32, y: i32| {
+            // Black belongs to the picture, as in the original.
+            let entry = roster.iter().find(|r| r.id as i32 == char_id);
+            let face = entry.and_then(|entry| renderer.load_texture(vfs, &entry.head_f, false));
+            if let Some(face) = face {
+                renderer.draw_sprite(face, None, x, y, false, 255);
             }
+        };
+        let mut hint_y = 340;
+        if let [champion] = champions[..] {
+            renderer.draw_text("CHAMPION!", 325, 165, 255, 215, 0, 2, true);
+            draw_face(renderer, champion.char_id, 226, 206);
+            renderer.draw_text(&champion.name, 360, 225, 255, 255, 255, 1, true);
+            let hp = format!("Remaining HP: {}", champion.hp);
+            renderer.draw_text(&hp, 360, 260, 180, 230, 255, 1, true);
+        } else {
+            renderer.draw_text("CHAMPIONS!", 317, 160, 255, 215, 0, 2, true);
+            for (i, champion) in champions.iter().enumerate() {
+                let x = 272 + i as i32 * 130;
+                draw_face(renderer, champion.char_id, x, 194);
+                let centered = |text: &str| x + 60 - text.len() as i32 * 4;
+                let hp = format!("HP: {}", champion.hp);
+                let name = &champion.name;
+                renderer.draw_text(name, centered(name), 322, 255, 255, 255, 1, true);
+                renderer.draw_text(&hp, centered(&hp), 338, 180, 230, 255, 1, true);
+            }
+            hint_y = 360;
         }
         renderer.draw_text(
             "Press Attack / Click to continue",
-            255,
-            340,
+            269,
+            hint_y,
             200,
             220,
             255,
@@ -1102,14 +1111,14 @@ pub fn render_tournament(
     let count = tournament.mgr.contestants.len().min(8);
     for i in 0..count {
         let c = &tournament.mgr.contestants[i];
-        let ry = 76 + (i as i32) * 44;
+        let ry = row_y(i as i32);
         let sel = st == TournamentState::Select && tournament.cursor == i as i32;
 
         renderer.draw_rect(
-            84,
+            ROW_X,
             ry,
-            540,
-            36,
+            ROW_W,
+            ROW_H,
             if sel { 45 } else { 24 },
             if sel { 75 } else { 40 },
             if sel { 165 } else { 90 },
@@ -1117,10 +1126,10 @@ pub fn render_tournament(
             true,
         );
         renderer.draw_rect(
-            84,
+            ROW_X,
             ry,
-            540,
-            36,
+            ROW_W,
+            ROW_H,
             if sel { 255 } else { 100 },
             if sel { 215 } else { 140 },
             if sel { 0 } else { 210 },
@@ -1136,7 +1145,7 @@ pub fn render_tournament(
         if let Some(entry) = roster_entry {
             if !entry.head_s.is_empty() && entry.head_s != "none" {
                 if let Some(face) = renderer.load_texture(vfs, &entry.head_s, false) {
-                    renderer.draw_sprite(face, None, 90, ry + 2, false, 255);
+                    renderer.draw_sprite(face, None, 90, ry + 1, false, 255);
                 }
             }
         }
@@ -1153,8 +1162,8 @@ pub fn render_tournament(
         };
         renderer.draw_text(
             &format!("Slot {}  {}  {}", i + 1, ctrl, cname),
-            136,
-            ry + 12,
+            140,
+            ry + 18,
             255,
             255,
             255,
@@ -1165,19 +1174,19 @@ pub fn render_tournament(
         // Visual HP bar + numeric HP / progress
         let max_hp = c.max_hp.max(1);
         let hp_fill = ((c.hp.clamp(0, max_hp) * 76) / max_hp).clamp(0, 76);
-        renderer.draw_rect(430, ry + 13, 78, 10, 45, 15, 25, 255, true);
+        renderer.draw_rect(430, ry + 18, 78, 10, 45, 15, 25, 255, true);
         if hp_fill > 0 {
             let (hr, hg, hb) = if c.hp > max_hp / 3 {
                 (235, 65, 65)
             } else {
                 (255, 140, 40)
             };
-            renderer.draw_rect(431, ry + 14, hp_fill, 8, hr, hg, hb, 255, true);
+            renderer.draw_rect(431, ry + 19, hp_fill, 8, hr, hg, hb, 255, true);
         }
         renderer.draw_text(
             &format!("HP:{:3} P:{}", c.hp, c.progress),
             516,
-            ry + 12,
+            ry + 18,
             180,
             220,
             255,
@@ -1186,32 +1195,26 @@ pub fn render_tournament(
         );
     }
 
-    // Tournament bracket tree connector lines on the right side (x = 626..740)
+    // Lines from each pair to the winner's next match, on the right.
     let line_rgb = 0x008C_B4EB;
-    for pair in 0..(count / 2) {
-        let y0 = 76 + (pair as i32 * 2) * 44 + 18;
-        let y1 = y0 + 44;
-        let ym = (y0 + y1) / 2;
-        renderer.fill_color_rect(626, y0, 26, 2, line_rgb);
-        renderer.fill_color_rect(626, y1, 26, 2, line_rgb);
-        renderer.fill_color_rect(650, y0, 2, y1 - y0 + 2, line_rgb);
-        renderer.fill_color_rect(650, ym, 26, 2, line_rgb);
-    }
-    if count >= 4 {
-        for semi in 0..(count / 4) {
-            let ym0 = 76 + (semi as i32 * 4) * 44 + 40;
-            let ym1 = ym0 + 88;
-            let yf = (ym0 + ym1) / 2;
-            renderer.fill_color_rect(676, ym0, 2, ym1 - ym0 + 2, line_rgb);
-            renderer.fill_color_rect(676, yf, 26, 2, line_rgb);
-        }
-    }
-    if count >= 8 {
-        let yf0 = 76 + 84;
-        let yf1 = yf0 + 176;
-        let yc = (yf0 + yf1) / 2;
-        renderer.fill_color_rect(702, yf0, 2, yf1 - yf0 + 2, line_rgb);
-        renderer.fill_color_rect(702, yc, 26, 2, 0x00FF_D700);
+    let mut ends: Vec<i32> = (0..count as i32).map(|i| row_y(i) + ROW_H / 2).collect();
+    let mut x = ROW_X + ROW_W + 2;
+    while ends.len() >= 2 {
+        let is_final = ends.len() == 2;
+        ends = (ends.chunks_exact(2))
+            .map(|pair| {
+                let middle = (pair[0] + pair[1]) / 2;
+                for &y in pair {
+                    renderer.fill_color_rect(x, y, 26, 2, line_rgb);
+                }
+                renderer.fill_color_rect(x + 24, pair[0], 2, pair[1] - pair[0] + 2, line_rgb);
+                if is_final {
+                    renderer.fill_color_rect(x + 26, middle, 24, 2, 0x00FF_D700);
+                }
+                middle
+            })
+            .collect();
+        x += 26;
     }
 
     let btn_sel = st != TournamentState::Select || tournament.cursor == 8;
@@ -1852,6 +1855,33 @@ mod tests {
         let choosing = draw(&scene);
         assert_eq!(places(&choosing, "CM3"), []);
         assert_eq!(places(&choosing, "CMA"), cards(3..8, 0, 26));
+    }
+
+    #[test]
+    fn a_championship_shows_every_champion_and_whole_faces() {
+        let roster = roster_with_faces();
+        let mut scene = TournamentScene::default();
+        for (mode, winners) in [(GameMode::OneOnOne, 1), (GameMode::TwoOnTwo, 2)] {
+            scene.enter(mode, &roster, "P1");
+            for contestant in &mut scene.mgr.contestants {
+                contestant.char_id = roster[1].id as i32;
+            }
+            scene.mgr.state = TournamentState::Select;
+            let list = drawn(|r, vfs| render_tournament(r, vfs, &scene, &roster));
+            let faces = places(&list, "small");
+            assert_eq!(faces.len(), 8);
+            for (row, &(_, y)) in faces.iter().enumerate() {
+                let top = row_y(row as i32);
+                assert!(y > top && y + 45 < top + ROW_H && top + ROW_H <= row_y(row as i32 + 1));
+            }
+
+            for contestant in &mut scene.mgr.contestants[..winners] {
+                contestant.progress = 7;
+            }
+            scene.mgr.state = TournamentState::Victory;
+            let victory = drawn(|r, vfs| render_tournament(r, vfs, &scene, &roster));
+            assert_eq!(places(&victory, "head").len(), winners);
+        }
     }
 
     #[test]

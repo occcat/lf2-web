@@ -27,7 +27,6 @@ pub fn show(args: &Args) -> Result<()> {
     session.open(&scene)?;
     let mut checker = Checker::new(session.db.clone());
     let mut screen = Software794x550Renderer::new();
-    let bg = session.background().clone();
     let mut tiles = Vec::new();
     for tick in 0..=to {
         if tick > 0 {
@@ -40,6 +39,8 @@ pub fn show(args: &Args) -> Result<()> {
             tick,
             slot,
         };
+        // A stage may lead on to the next chapter.
+        let bg = session.background().clone();
         checker.look(&mut session.app, &bg, &site);
         if tick < from || !(tick - from).is_multiple_of(every.max(1)) {
             continue;

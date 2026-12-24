@@ -39,6 +39,7 @@ pub fn show(args: &Args) -> Result<()> {
             script: String::new(),
             tick,
             slot,
+            command: String::new(),
         };
         checker.look(&mut session.app, &bg, &site);
         if tick < from || !(tick - from).is_multiple_of(every.max(1)) {

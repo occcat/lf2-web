@@ -61,6 +61,7 @@ fn site(site: &Site) -> Value {
         "script": site.script,
         "tick": site.tick,
         "slot": site.slot,
+        "command": site.command,
     })
 }
 
@@ -78,6 +79,9 @@ pub fn findings(db: &AssetDb, totals: &Totals) -> Value {
             "other": subject.other,
             "ticks": finding.ticks,
             "worst": finding.worst,
+            "lasts": finding.lasts,
+            "recurs": finding.recurs,
+            "brief": finding.is_brief(),
             "detail": finding.detail,
             "site": site(&finding.site),
         })
@@ -259,8 +263,13 @@ pub fn first_sites(totals: &Totals, looks: &Looks, covered: &BTreeSet<FrameKey>)
 
 pub fn summary(totals: &Totals, seconds: f32) -> Value {
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-    for subject in totals.findings.keys() {
-        *kinds.entry(format!("{:?}", subject.kind)).or_default() += 1;
+    let mut lasting = kinds.clone();
+    for (subject, finding) in &totals.findings {
+        let kind = format!("{:?}", subject.kind);
+        if !finding.is_brief() {
+            *lasting.entry(kind.clone()).or_default() += 1;
+        }
+        *kinds.entry(kind).or_default() += 1;
     }
     json!({
         "matches": totals.jobs,
@@ -271,6 +280,7 @@ pub fn summary(totals: &Totals, seconds: f32) -> Value {
         "pictures": totals.pictures,
         "gpu_pictures": totals.gpu_pictures,
         "findings": kinds,
+        "lasting": lasting,
         "failed": totals.failed,
         "unfinished": totals.unfinished,
         "seconds": seconds,

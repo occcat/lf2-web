@@ -1085,7 +1085,8 @@ impl QaHost {
 
     /// Position of the nearest hostage or enemy, and whether only a jump attack reaches it. A
     /// character that stands with 0 HP counts as well: it came on like that, or blocked its last
-    /// hit. Kate's third edition hides one in the air, and knocking it down ends a break.
+    /// hit. Kate's third edition hides one in the air, and knocking it down ends a break. In a
+    /// stalled fight enemies go first, because some hostages only talk however often they are hit.
     fn qa_stage_target(&self, rescue_only: bool) -> Option<(i32, i32, bool)> {
         let db = self.db.as_ref()?;
         if !self.world.pool.exists[0] {
@@ -1123,7 +1124,10 @@ impl QaHost {
             if !hostage && (rescue_only || !fighter) {
                 continue;
             }
-            let dist = (player.x - obj.x).abs() + (player.z - obj.z).abs() * 2;
+            let mut dist = (player.x - obj.x).abs() + (player.z - obj.z).abs() * 2;
+            if hostage && self.stage_run.takeover > 0 {
+                dist += 50_000;
+            }
             if dist < closest {
                 closest = dist;
                 let above = bdys.iter().all(|b| b.y + b.h < frame.centery - 90);
@@ -1189,16 +1193,23 @@ impl QaHost {
                     let takes_off = matches!(p.frame_id1, 210 | 211);
                     let walk = p.y == 0 && !there && !takes_off;
                     let wall = p.x <= 5 || p.x + 5 >= self.world.stage_player_x_bound;
-                    let turn = !faces_target && (dx.abs() > 20 || wall);
+                    // Far enough to be in front of it after a step of the fastest fighters.
+                    let turn = !faces_target && (dx.abs() > 35 || wall);
                     right = walk && (turn != (p.facing == FACING_RIGHT));
                     left = walk && !right;
                     let blocked = p.blocked_left || p.blocked_right;
-                    jump = ((there && close_z) || blocked)
-                        && p.y == 0
-                        && self.stage_run.ticks % 30 < 2;
-                    attack = p.y < -60 && self.stage_run.ticks % 4 < 2;
+                    // Stones also stand in the way of walking up and down.
+                    let detour = !close_z && self.stage_run.ticks % 240 < 2;
+                    let strikes = ((there && close_z) || blocked) && self.stage_run.ticks % 4 < 2;
+                    jump = p.y == 0 && (strikes || detour);
+                    // Nobody jumps with a stone in their hands.
+                    let carries = matches!(p.frame_id1, 12..=18);
+                    attack = (p.y < -60 || carries) && self.stage_run.ticks % 4 < 2;
                 }
                 let step = self.stage_run.ticks % 240;
+                let runs_in = self.stage_run.ticks % 480 >= 240;
+                // Fast fighters have to strike earlier, so every round tries another moment.
+                let early = self.stage_run.ticks / 480 % 4;
                 let standoff = !above
                     && self.stage_run.takeover > 0
                     && self.stage_run.idle_combat_ticks >= STANDOFF_TICKS;
@@ -1209,18 +1220,40 @@ impl QaHost {
                     right = !left;
                     attack = false;
                     defend = step == 200;
-                } else if standoff && !close_x && close_z && faces_target {
-                    defend = step == 0 || step == 80;
-                    attack = step == 2 || step == 82 || step == 166;
-                    up = step == 81;
-                    jump = step == 160;
-                    if step < 2 || (80..=82).contains(&step) {
-                        left = false;
-                        right = false;
+                } else if standoff && close_z && step < 170 {
+                    // Punches do not reach everybody. Take turns with a running attack, three
+                    // special moves and an attack at the end of a jump. The pauses let the last
+                    // move end.
+                    let hold = if runs_in {
+                        !matches!(step, 0..=3 | 8..=60)
+                    } else {
+                        matches!(step, 0..=3 | 64..=83 | 104..=169)
+                    };
+                    if hold || runs_in {
+                        (left, right, up, down) = (false, false, false, false);
+                        attack = false;
                     }
-                    if step == 1 {
-                        left = dx < 0;
-                        right = dx >= 0;
+                    if runs_in {
+                        if !hold && dx.abs() > 8 {
+                            left = dx < 0;
+                            right = !left;
+                        }
+                        attack =
+                            matches!(step, 8..=60) && dx.abs() <= 60 + 40 * early && step % 4 < 2;
+                    } else {
+                        match step {
+                            0 | 80 | 120 => defend = true,
+                            1 => (left, right) = (dx < 0, dx >= 0),
+                            81 => up = true,
+                            121 => down = true,
+                            2 | 82 | 122 => attack = true,
+                            124..=143 if !close_x => (left, right) = (dx < 0, dx >= 0),
+                            _ => {}
+                        }
+                    }
+                    jump = step == 140;
+                    if p.y < 0 && p.y_velocity > 0.0 {
+                        attack = p.y > -50 - 15 * early;
                     }
                 }
             }
@@ -1339,9 +1372,7 @@ impl QaHost {
                 self.tap_vk(VirtualKey::F5 as u8);
             }
             if self.stage_run.assisted {
-                if self.stage_run.ticks == 0 {
-                    self.tap_vk(VirtualKey::F6 as u8);
-                }
+                // Without F6: some enemies only stop their beam when they run out of MP.
                 if self.world.pool.exists[0]
                     && self.world.pool.slots[0].hp < 500
                     && self.world.round_counter == 0

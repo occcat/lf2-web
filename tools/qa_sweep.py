@@ -31,7 +31,7 @@ STUCK = ("tick-budget", "stalled")
 CAMPAIGN_FIGHTERS = {
     "vanilla": (52, 51), "ver1": (51, 60), "ver2": (52, 60), "ver3": (52, 60), "ntsd": (50, 9),
 }
-SHEET = re.compile(r"\bfile\((-?\d+)-(-?\d+)\):\s*(\S+)\s+w:\s*(\d+)\s+h:\s*(\d+)\s+row:\s*(\d+)\s+col:\s*(\d+)")
+SHEET = re.compile(r"(?<!\S)file\S*\s+(\S+)\s+w:\s*(\d+)\s+h:\s*(\d+)\s+row:\s*(\d+)\s+col:\s*(\d+)")
 STAGE_ID = re.compile(r"<stage>\s*id:\s*(\d+)")
 STAGE_SPAWN = re.compile(r"\bid:\s*(\d+)[^\n]*?\bact:\s*(\d+)")
 FIGHTER, LIGHT, HEAVY, ATTACK, THROWN, CRIMINAL, DRINK = range(7)
@@ -101,11 +101,13 @@ def bitmap_size(raw):
 
 
 def parse_sheets(text):
-    return [
-        {"start": int(start), "path": path.replace("\\", "/").lower(),
-         "w": int(w), "h": int(h), "row": int(row), "col": int(col)}
-        for start, _, path, w, h, row, col in SHEET.findall(text)
-    ]
+    """Number each sheet by the cells before it. Like the game, ignore the range in `file(0-69):`."""
+    sheets, start = [], 0
+    for path, *numbers in SHEET.findall(text):
+        w, h, row, col = map(int, numbers)
+        sheets.append({"start": start, "path": path.replace("\\", "/").lower(), "w": w, "h": h, "row": row, "col": col})
+        start += row * col
+    return sheets
 
 
 def check_object(oid, obj, objects):
@@ -401,8 +403,14 @@ def stage_outcome(row, goal):
 
 
 def comparable(row):
-    """Drop the wall-clock field so that two runs of the same match can be compared."""
-    return {name: value for name, value in row.items() if name != "ms"}
+    """Drop what depends on the machine or on earlier matches, so that two runs of one match can be compared.
+
+    `hash` covers what earlier matches left in empty object slots, `liveHash` does not.
+    """
+    kept = {name: value for name, value in row.items() if name != "ms"}
+    if audit := row.get("audit"):
+        kept["audit"] = {name: value for name, value in audit.items() if name != "hash"}
+    return kept
 
 
 def describe_enemies(run):

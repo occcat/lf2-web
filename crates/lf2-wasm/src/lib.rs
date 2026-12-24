@@ -69,6 +69,10 @@ fn dispatch_host_events(host: &mut QaHost) {
             HostCallbackEvent::ShowKateModal => unsafe { js_show_kate_modal() },
             HostCallbackEvent::OpenOnline => unsafe { js_open_online() },
             HostCallbackEvent::ToggleFullscreen => unsafe { js_toggle_fullscreen() },
+            // The menu only offers these outside the browser.
+            HostCallbackEvent::NetHost { .. }
+            | HostCallbackEvent::NetConnect { .. }
+            | HostCallbackEvent::NetCancel => {}
             HostCallbackEvent::QuitRequested => {}
         }
     }
@@ -1072,7 +1076,9 @@ pub unsafe extern "C" fn qa_golden(suite: *const c_char) -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lf2_core::ObjSlot;
     use lf2_data::encrypt_dat;
+    use lf2_gameplay::WorldState;
     use lf2_render::{encode_bmp_24bpp_dims, WINDOW_HEIGHT, WINDOW_WIDTH};
 
     fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
@@ -1400,6 +1406,58 @@ jump_distancez 3.0
                 && report.contains("},{\"slot\":1,\"id\":1,\"team\":"),
             "the final scene must list both fighters: {report}"
         );
+    }
+
+    /// Plays the same stage match and returns its audit report. `earlier` plays another one first,
+    /// and `change` edits the final state.
+    fn audited_stage(earlier: bool, change: impl FnOnce(&mut WorldState)) -> String {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        if earlier {
+            assert_eq!(host.qa_stage_start(11, 0, 1, 7, 1, 1, 0), 1);
+            host.world.pool.slots[0].frame_id1 = 240;
+            host.qa_stage_advance(60, 0);
+        }
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 1, 1, 0), 1);
+        host.qa_audit_begin();
+        host.qa_stage_advance(90, 0);
+        change(&mut host.world);
+        host.qa_audit_report()
+    }
+
+    #[test]
+    fn audit_tells_leftovers_of_an_earlier_match_from_a_different_match() {
+        let hash = |report: &str, name: &str| {
+            let (_, rest) = report
+                .split_once(&format!("\"{name}\":\""))
+                .unwrap_or_else(|| panic!("no {name}: {report}"));
+            rest[..16].to_string()
+        };
+        let alone = audited_stage(false, |_| ());
+        let live = hash(&alone, "liveHash");
+        // A new match frees the slots and keeps what is in them, so only `hash` depends on the past.
+        let second = audited_stage(true, |_| ());
+        assert_ne!(hash(&second, "hash"), hash(&alone, "hash"));
+        assert_eq!(hash(&second, "liveHash"), live);
+
+        // Anything that reached the match itself still counts.
+        let hurt = audited_stage(true, |w| w.pool.slots[0].hp -= 1);
+        assert_ne!(hash(&hurt, "liveHash"), live);
+        let drawn = audited_stage(true, |w| {
+            w.rng.next(0, 2);
+        });
+        assert_ne!(hash(&drawn, "liveHash"), live);
+        // So does a fighter who waits in an empty slot for a fusion to end.
+        let fused_with_owner = |owner| {
+            let report = audited_stage(false, |w| {
+                w.pool.slots[0].fusion_state = 1;
+                w.pool.slots[0].fusion_partner = Some(ObjSlot(9));
+                w.pool.slots[9].owner = owner;
+            });
+            hash(&report, "liveHash")
+        };
+        assert_ne!(fused_with_owner(1), fused_with_owner(2));
     }
 
     #[test]

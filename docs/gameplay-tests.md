@@ -31,11 +31,12 @@ python tools/qa_sweep.py dist "$run/sweep" --summary-only
 | `anomaly` | 每招跑一局并多空转 300 帧，审计对象与贴图，按 `--verify` 间隔重放同一局 |
 | `stage` | 每个角色都用全部种子从第一大关打起，其余大关的起点与种子轮流分配，每个起点都有多名角色覆盖 |
 | `campaign`、`survival` | 由高伤害角色连续闯关，并跑生存模式的百波循环 |
-| `repeat` | 在另一个进程里重跑部分闯关局，结果必须逐字段一致 |
+| `repeat` | 在另一个进程里重跑部分闯关局，除 `ms` 和 `hash` 外必须逐字段一致 |
 | `extras` | 2xPlus 音乐盒出口 |
 
 - 汇总写入输出目录的 `summary.md` 与 `summary.json`，招式统计另有 `skills.json` 和 `cases.csv`。每个任务的命令和报错保存在 `tasks/`，可直接复制命令单独复现。
 - 审计记录对象池峰值、停在未定义帧的对象、贴图表外的 `pic`、长期静止的攻击类对象、长时间不换帧的人物、越界的血量与坐标，以及结束时的残留，并注明是哪个父对象的哪一帧生成的。它只列出线索，隐身帧和常驻特效也会出现，需要对照数据或画面判断。`cast` 是结束时的人物清单，主角与关卡敌人排在前面，停住的局先看它。单局可用 `qa_anomaly.cjs` 或 `qa_stage.cjs --audit` 重放。
+- 审计里有两个状态哈希。`hash` 是完整的 `state_hash64`，包含空槽位的内容。单机开新局只释放对象槽位，不清除里面的内容，所以同一局排在不同的对局后面，`hash` 就会不同。`liveHash` 不计空槽位，只保留合体期间留在空槽位里等待分离的人物，因此能跨进程比较。上一局的内容若真的影响了战局，会改变场上对象、随机数或关卡进度，`liveHash` 仍会不同。沙包重放紧接在原局之后，仍然比较两个哈希。
 - `stalled` 表示同一阶段停留超过 `--stall` 帧，`tick-budget` 表示用完了 `--budget`。两者都不等于卡关：电脑控制的主角不会攻击血量为零、等待加入的敌人，2xPlus 第一大关有 28 个阶段，也往往需要更大的预算。先看汇总中停住的位置和剩余敌人，再判断原因。
 - `not-selectable` 表示引擎没有把这个角色放进选人名单，例如模板和只能被召唤的傀儡，玩家无法用它闯关。它们只参与沙包、异常审计和目检。
 - `--jobs` 默认不超过 4。单个进程通常不到 100 MB 内存，主要消耗 CPU，机器繁忙时先调低。无限 MP 下鲁道夫的分身会继续分身，占满对象池，单局比其他角色慢几十倍，属于正常现象。
@@ -143,6 +144,55 @@ node tools/qa_stage.cjs --edition ver1 --fighters 51 --start 22 --seeds 1,2 --bu
 node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 47 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
 node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 31 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
 ```
+
+## 逐帧画面核对
+
+[lf2-visual](../crates/lf2-visual/src/main.rs) 用真实按键打出每个角色的全部动作和招式，把途中出现的每个对象（人物、武器、飞行道具、特效、分身）逐帧核对一遍，并拼成总览图。它不依赖浏览器，发现和总览图与线程数无关。
+
+```bash
+cargo build --profile desktop -p lf2-visual
+target/desktop/lf2-visual run --out target/visual --editions vanilla --fighters 1,8 --opponents 3 --crowds 0
+target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,ver3,ntsd
+```
+
+第一条 `run` 是几秒钟的抽样，第二条是全量，在 8 核 16 线程上约 15 分钟并占满 CPU，适合放到[另一台机器](testing.md#重负载放到另一台机器)。产物来自游戏资源，**不得提交**。
+
+- **怎么走到每一帧**：每局从正常开场开始，只发送按键。人物第一次摆出某个姿势时，就从那里试遍该帧列出的指令和该状态能做的动作，新出现的姿势再接着试。每个角色会遇到全部对手，另有远距离、背对、残血、逐件武器和合体的场景，最后是多局八名电脑混战。
+- **核对什么**：把录下的绘制命令与按原版公式另行算出的清单逐条比较，包括贴图、取图矩形、坐标、翻转和先后顺序。公式写在 [expect.rs](../crates/lf2-visual/src/expect.rs)，不经过被检查的渲染代码。再检查画面本身，并抽样比较软件光栅与 GPU。
+
+| 文件 | 内容 |
+| --- | --- |
+| `summary.json` | 局数、逻辑帧数、见到的帧数，每类发现的数目，中途出错的局 |
+| `findings.json` | 每类发现按对象与帧汇总：次数、最严重的一次，以及复现用的场景、按键、逻辑帧和槽位 |
+| `coverage.json` | 每个对象定义了多少帧、见到多少、哪些没见到。`open` 是数据里有路可走却没走到的帧。基本动作由引擎切换，不在 `open` 里，要看 `missing` 中小于 235 的编号 |
+| `moves.json` | 没能触发的指令。`target_seen` 表示目标帧已从别处走到 |
+| `frames.json` | 每帧第一次出现的位置和画面指纹 `look`。`covered` 表示每次都被别的画面盖住大半，总览图里看不清 |
+| `sheets/` | 每帧一格的总览图，画面取自实战，优先选没有被盖住的。标签是帧号与状态，`/2` 表示缩小一半 |
+
+`run` 的 `--known` 接受以前的 `frames.json`，画面指纹相同的帧不再放进总览图。同一次运行里，后面的版本也会跳过前面版本已有的画面，改动之后只需看有变化的部分。
+
+照抄一条发现里的字段就能重放那一段。`--size 0` 画整个屏幕，输出里还有每个对象的位置：
+
+```bash
+target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,1:1A-' --from 50 --to 70 --every 2 --slot 50 --size 200 --out target/visual/show.png
+```
+
+按键写作 `逻辑帧:玩家 键 +/-`，不带空格，例如 `3:1A+` 是玩家 1 在第 3 帧按下攻击。`U N L R` 是上下左右，`A J D` 是攻击、跳、防御。
+
+### 哪些发现是真问题
+
+| 类别 | 怎么看 |
+| --- | --- |
+| `Mismatch`、`Gpu`、`NoSheet` | 移植版或资源包的错误，应当为零 |
+| `Grip`、`Catch` | 手持物或被抓者离开了该在的位置。应当为零，招式在同一帧里又挪动了持有者时会有零星几条，只差几个像素 |
+| `NoCell`、`Undefined`、`Blank`、`ShadowOnly` | 没有画面。多数是数据如此，用来隐身或结束特效；持续很久的要对照数据和原图 |
+| `Block`、`Spill`、`Outside`、`Feet` | 原图的格子没有抠空、画过了界、比图大或脚离地。取图矩形由 `Mismatch` 保证，这几类说的是素材本身 |
+| `Jump`、`Teleport` | 画面或位置突然移动。瞬移招式和被击飞属于正常 |
+| `Departure(…)` | 移植版有意与原版不同的地方，列出来供查阅 |
+
+[真实资源测试](testing.md#真实资源测试)每版跑四局八名电脑的混战，要求 `Mismatch` 与 `Gpu` 为零，改渲染时能立刻发现画错。
+
+没有核对的内容：文字、血条与背景，声音，以及只在关卡里出现的对象。要确认「原版到底怎么画」，用[绘制对照](original-parity.md#绘制对照)。
 
 ## 闯关
 

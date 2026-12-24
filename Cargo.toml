@@ -17,6 +17,7 @@ members = [
     "crates/lf2-golden",
     "crates/lf2-bench",
     "crates/lf2-stress",
+    "crates/lf2-visual",
 ]
 
 [workspace.package]

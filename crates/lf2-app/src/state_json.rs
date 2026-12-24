@@ -1,8 +1,8 @@
-//! 49-key deterministic state JSON serializer (`_lf2_web_get_state_json`).
+//! Deterministic state JSON serializer (`_lf2_web_get_state_json`).
 //!
 //! Preserves 100% key compatibility with `web/index.html`, `web/online.js`, and QA harnesses
 //! (`rust_engine_refactoring_plan.md` §6.2), while fixing the legacy C++ duplicate `"paused"` key
-//! so every one of the 49 top-level keys appears exactly once.
+//! so every one of the top-level keys appears exactly once.
 
 use crate::scenes::{CharSlotUi, SceneId};
 use lf2_core::RANDOM_ROSTER_ID;
@@ -74,10 +74,10 @@ pub struct SpawnedSampleJson {
     pub frame: u32,
 }
 
-/// Complete 49-key snapshot serialized by [`serialize_state_json`].
+/// Complete snapshot serialized by [`serialize_state_json`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateJsonSnapshot {
-    // Scene, cursor & online (12)
+    // Scene, cursor, keys & online (13)
     pub online: bool,
     pub local_slot: i32,
     pub online_frame: u32,
@@ -90,6 +90,8 @@ pub struct StateJsonSnapshot {
     pub edition_idx: i32,
     pub p1_preset: i32,
     pub p1_up_vk: i32,
+    /// Virtual keys the first four players really use: up, down, left, right, attack, jump, defend.
+    pub player_keys: [[i32; 7]; 4],
 
     // Battle & function keys (16)
     pub in_battle: bool,
@@ -152,6 +154,7 @@ impl Default for StateJsonSnapshot {
             edition_idx: 0,
             p1_preset: 0,
             p1_up_vk: b'W' as i32,
+            player_keys: [[0; 7]; 4],
             in_battle: false,
             paused: false,
             fast_forward: false,
@@ -261,7 +264,7 @@ const fn bool_str(v: bool) -> &'static str {
     }
 }
 
-/// Serializes [`StateJsonSnapshot`] into the exact 49-key JSON string expected by the web UI
+/// Serializes [`StateJsonSnapshot`] into the exact JSON string expected by the web UI
 /// and QA test suites (zero duplicates, zero external serializer dependency in production).
 pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
     let mut out = String::with_capacity(1024);
@@ -280,6 +283,7 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
         "\"scene\":{},\"modeCursor\":{},\"charPhase\":{},\"editionIdx\":{},\"p1Preset\":{},\"p1UpVk\":{},",
         s.scene, s.mode_cursor, s.char_phase, s.edition_idx, s.p1_preset, s.p1_up_vk
     );
+    let _ = write!(out, "\"playerKeys\":{:?},", s.player_keys);
     let _ = write!(
         out,
         "\"inBattle\":{},\"paused\":{},\"titleCursor\":{},\"netLobbyState\":{},\"stageId\":{},\"stagePhase\":{},",
@@ -575,8 +579,8 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_51_KEYS: [&str; 51] = [
-        // Scene, cursor & online (12)
+    const EXPECTED_KEYS: [&str; 52] = [
+        // Scene, cursor, keys & online (13)
         "scene",
         "titleCursor",
         "modeCursor",
@@ -585,6 +589,7 @@ pub(crate) mod tests {
         "editionIdx",
         "p1Preset",
         "p1UpVk",
+        "playerKeys",
         "online",
         "localSlot",
         "onlineFrame",
@@ -634,7 +639,7 @@ pub(crate) mod tests {
     ];
 
     #[test]
-    fn serializes_exact_49_unique_keys_with_no_duplicate_paused() {
+    fn serializes_exact_unique_keys_with_no_duplicate_paused() {
         let mut snap = StateJsonSnapshot {
             online: true,
             local_slot: 0,
@@ -700,9 +705,9 @@ pub(crate) mod tests {
             panic!("expected top-level JSON object");
         };
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
-        let expected_keys: BTreeSet<&str> = EXPECTED_51_KEYS.into_iter().collect();
+        let expected_keys: BTreeSet<&str> = EXPECTED_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 51);
+        assert_eq!(actual_keys.len(), 52);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(

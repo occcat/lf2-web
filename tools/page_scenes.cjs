@@ -1,0 +1,297 @@
+// The scenes tools/page_shots.cjs takes pictures of. Each suite drives one page in one edition.
+const checks = require('./page_checks.cjs');
+const {sleep} = require('./page_browser.cjs');
+const {
+  KATE, SCENE, MODES, inScene, titleRow, modeRow, optionRow, toModes, toPlayers, phase, reachPhase, player, lockstep, step,
+} = require('./page_steps.cjs');
+
+const {WIDTH, HEIGHT} = checks;
+// Bits of a packed input.
+const LEFT = 32, RIGHT = 16, DOWN = 64;
+
+async function menus({page, album, edition, url}) {
+  await page.start(url);
+  for (let row = 0; row < 5; row++) {
+    await page.hover(...titleRow(edition, row));
+    await album.game(page, `title row ${row}`);
+  }
+  await page.hover(20, 540);
+  await page.key('ArrowDown');
+  await album.game(page, 'title by keyboard');
+
+  await page.click(...titleRow(edition, 3));
+  await album.game(page, 'recording info', [], {scene: (await page.state()).scene});
+  await page.key('Escape');
+  await sleep(200);
+  if ((await page.state()).scene !== SCENE.title) await page.key('Escape');
+
+  await page.click(...titleRow(edition, 4));
+  await sleep(300);
+  const website = await page.run('document.getElementById("kateModal").open');
+  album.add('official website', await page.screenshot(), [website !== KATE.has(edition) && `the page's window is ${website ? 'open' : 'closed'}`]);
+  if (website) await page.clickOn('#btnCloseModal');
+
+  await page.click(...titleRow(edition, 1));
+  await sleep(300);
+  const online = await page.run('document.getElementById("onlineModal").open');
+  album.add('network game', await page.screenshot(), [!online && 'the online window did not open']);
+  if (online) await page.clickOn('#netClose');
+
+  await toModes(page, edition);
+  for (let row = 0; row < 7; row++) {
+    await page.hover(...modeRow(row));
+    await album.game(page, `mode row ${row}`);
+  }
+  await page.click(...modeRow(MODES.quit));
+  await sleep(300);
+  await album.game(page, 'after quit', [(await page.state()).scene !== SCENE.title && 'quit does not return to the title']);
+}
+
+async function options({page, album, edition, url}) {
+  await page.start(url);
+  await page.click(...titleRow(edition, 2));
+  await inScene(page, 'options');
+  await page.hover(20, 540);
+  await album.game(page, 'as opened');
+  const column = player => 70 + 175 * player + 60;
+  for (let player = 0; player < 4; player++) {
+    await page.hover(column(player), 122);
+    await album.game(page, `player ${player + 1} name hovered`);
+    await page.hover(column(player), 157);
+    await album.game(page, `player ${player + 1} device hovered`);
+  }
+  for (let key = 0; key < 7; key++) {
+    await page.hover(column(0), 185 + 32 * key + 13);
+    await album.game(page, `key ${key} hovered`);
+  }
+  await page.click(column(0), 185 + 13);
+  await album.game(page, 'waiting for a key');
+  await page.key('KeyT');
+  await album.game(page, 'key changed to T');
+  await page.click(column(1), 157);
+  await album.game(page, 'player 2 device clicked');
+  await page.click(column(0), 122);
+  await album.game(page, 'editing a name');
+  for (const letter of 'WWWWWWWWWWWW') await page.key('Key' + letter, {hold: 40, after: 45});
+  await album.game(page, 'longest name typed');
+  await page.key('Enter');
+  for (const [name, x] of [['defaults', 125], ['fullscreen', 280], ['record', 455], ['save', 597], ['cancel', 707]]) {
+    await page.hover(x, 456);
+    await album.game(page, `${name} hovered`);
+  }
+  await page.click(125, 456);
+  await album.game(page, 'defaults restored');
+  await page.click(707, 456);
+  await sleep(200);
+  await album.game(page, 'after cancel', [(await page.state()).scene !== SCENE.title && 'cancel does not return to the title']);
+}
+
+// Goes all the way through the character selection with real keys.
+async function players({page, album, edition, url}) {
+  await page.start(url);
+  await toPlayers(page, edition, 'vs');
+  await page.hover(20, 540);
+  await album.game(page, 'nobody joined');
+  const attacks = ['KeyJ', 'Numpad1', 'Numpad7', 'KeyR'];
+  for (let player = 0; player < 4; player++) {
+    await page.key(attacks[player]);
+    const joined = (await page.state()).humanPlayers.length;
+    await album.game(page, `${player + 1} joined`, [joined !== player + 1 && `${joined} players are in`]);
+  }
+  for (let team = 2; team <= 5; team++) {
+    await page.key('KeyW');
+    await album.game(page, `team changed ${team - 1} times`);
+  }
+  for (let player = 1; player < 4; player++) await page.key(['', 'Numpad3', 'NumpadAdd', 'KeyU'][player]);
+  await album.game(page, 'only player 1 left', [(await page.state()).humanPlayers.length !== 1 && 'the others did not leave']);
+
+  // Every fighter a player can choose, before and after unlocking the hidden ones.
+  for (const unlocked of [false, true]) {
+    if (unlocked) await page.run('Module._lf2_web_unlock_lf2net()');
+    const seen = new Set();
+    for (let i = 0; i < 80; i++) {
+      const [{charId, name, isRandom}] = (await page.state()).humanPlayers;
+      const key = isRandom ? 'random' : charId;
+      if (seen.has(key)) break;
+      seen.add(key);
+      await album.game(page, `${unlocked ? 'unlocked' : 'locked'} ${key} ${name}`, [], {crop: [140, 80, 290, 300]});
+      await page.key('KeyD', {hold: 45, after: 50});
+    }
+  }
+
+  await page.key('KeyJ');
+  for (let second = 0; second < 5; second++) {
+    await album.game(page, `countdown after ${second} s`);
+    await sleep(900);
+  }
+  await reachPhase(page, 1);
+  for (let count = 0; count <= 7; count++) {
+    await page.hover(280 + 30 * count + 10, 293);
+    await album.game(page, `${count} computer players`);
+  }
+  await page.click(280 + 30 * 7 + 10, 293);
+  await reachPhase(page, 2);
+  for (let row = 0; row < 4; row++) {
+    await page.hover(...optionRow(row));
+    await album.game(page, `match options row ${row}`);
+  }
+  const maps = (await page.state()).bgCount + 2;
+  await page.hover(...optionRow(1));
+  for (let i = 0; i < maps; i++) {
+    await page.click(...optionRow(1));
+    await album.game(page, `background choice ${i}`, [], {crop: [230, 200, 570, 370]});
+  }
+  await page.hover(...optionRow(2));
+  for (let i = 0; i < 4; i++) {
+    await page.click(...optionRow(2));
+    await album.game(page, `difficulty choice ${i}`, [], {crop: [230, 200, 570, 370]});
+  }
+  await page.click(...optionRow(3));
+  await sleep(200);
+  await album.game(page, 'back from match options', [await phase(page) !== 0 && 'back does not return to the players']);
+}
+
+// The other modes up to the moment the match would start.
+async function modes({page, album, edition, url}) {
+  await page.start(url);
+  const lockIn = async () => {
+    await page.key('KeyJ');
+    await page.key('KeyJ');
+    await page.key('KeyK');
+  };
+  const leave = async () => {
+    for (let i = 0; i < 8 && (await page.state()).scene !== SCENE.title; i++) {
+      if ((await page.state()).scene === SCENE.modes) await page.click(...modeRow(MODES.quit));
+      else await page.key('KeyL', {after: 200}); // Defend goes back everywhere.
+    }
+    if ((await page.state()).scene !== SCENE.title) throw new Error('No way back to the title');
+  };
+
+  await toPlayers(page, edition, 'stage');
+  await album.game(page, 'stage: players');
+  await lockIn();
+  await reachPhase(page, 2);
+  await page.hover(...optionRow(1));
+  for (let i = 0; i < 7; i++) {
+    await album.game(page, `stage: choice ${i}`);
+    await page.click(...optionRow(1));
+  }
+  await leave();
+
+  await page.run('Module._lf2_web_unlock_lf2net()');
+  for (const mode of ['one', 'two']) {
+    await toModes(page, edition);
+    await page.click(...modeRow(MODES[mode]));
+    await inScene(page, 'tournament');
+    await album.game(page, `${mode}: contestants`);
+    // Every fighter once, by clicking through the rows, to see whether the faces fit.
+    for (let round = 0; round < (mode === 'one' ? 2 : 1); round++) {
+      for (let row = 0; row < 8; row++) {
+        for (let i = 0; i <= (round ? 4 : row); i++) await page.click(400, 76 + 44 * row + 18);
+      }
+      await album.game(page, `${mode}: faces ${round}`);
+    }
+    await page.click(150, 76 + 18);
+    await album.game(page, `${mode}: controller of slot 1 changed`);
+    // Without a human the matches are decided one by one, up to the champion.
+    await page.click(397, 477);
+    await album.game(page, `${mode}: ladder`);
+    for (let i = 0; i < 9 && (await page.state()).scene === SCENE.tournament; i++) {
+      await page.key('KeyJ', {after: 160});
+      if ((await page.state()).scene === SCENE.tournament) await album.game(page, `${mode}: ladder after ${i + 1}`);
+    }
+    if ([SCENE.loading, SCENE.battle].includes((await page.state()).scene)) {
+      await inScene(page, 'battle');
+      await album.game(page, `${mode}: match`);
+      await page.start(url);
+    } else await leave();
+    await page.run('Module._lf2_web_unlock_lf2net()');
+  }
+
+  await toPlayers(page, edition, 'battle');
+  await album.game(page, 'battle: players');
+  await lockIn();
+  await reachPhase(page, 1);
+  await page.click(280 + 30 * 3 + 10, 293);
+  await inScene(page, 'army');
+  for (let row = 0; row < 6; row++) {
+    await page.hover(397, 128 + 44 * row + 16);
+    await album.game(page, `battle: setup row ${row}`);
+  }
+  for (let column = 0; column < 11; column++) {
+    for (const y of [440, 480]) await page.click(70 + 62 * column, y);
+  }
+  await album.game(page, 'battle: units added');
+}
+
+// Rectangles that show something other than the background: the panels, objects and the label at the bottom.
+function coveredAreas({fighters, spawnedSample, cameraX}) {
+  return [
+    [0, 0, WIDTH, 128], [430, 526, WIDTH, HEIGHT],
+    ...fighters.map(({x, y, z}) => [x - cameraX - 75, z + y - 130, x - cameraX + 75, z + 24]),
+    ...(spawnedSample || []).map(({x}) => [x - cameraX - 60, 0, x - cameraX + 60, HEIGHT]),
+  ];
+}
+
+// Walks through every background and compares it with one composed from the data files.
+async function backgrounds({page, album, data, url, only}) {
+  await page.start(url);
+  const roster = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()))');
+  const missing = data.backgrounds.filter(({id}) => !roster.maps.some(map => map.id === id));
+  for (const {id, name} of missing) album.fail(`map ${id} ${name}`, 'cannot be chosen online');
+  const maps = [...data.backgrounds.filter(background => !missing.includes(background)), {id: 99, name: 'Lee On Road', width: 2400, layers: []}];
+  const [first, second] = roster.fighters;
+  for (const map of maps) {
+    if (only && !only.split(',').includes(String(map.id))) continue;
+    await lockstep(page, map.id, [player(first, 1), player(second, 2)]);
+    const reference = (camera, tick) => (map.id === 99
+      ? checks.composeDefaultArena(['back99_1.bmp', 'back99_2.bmp', 'back99_3.bmp'].map(name => data.image(name, true)), camera)
+      : checks.composeBackground(map, (name, keyed) => data.image(name, keyed), camera, tick));
+    const absent = map.layers.filter(layer => layer.rect === undefined && !data.image(layer.path)).map(layer => layer.path);
+    let offset = null; // Between the ticks of the match and of the animation.
+    const check = async place => {
+      const image = (await page.picture());
+      const state = await page.state();
+      const tick = await page.run('window.__tick');
+      const ignore = coveredAreas(state);
+      const offsets = offset === null ? Array.from({length: 7}, (_, i) => i - 3) : [offset];
+      const results = offsets.filter(by => tick + by >= 0)
+        .map(by => ({by, ...checks.compare(image.image, reference(state.cameraX, tick + by), {ignore})}))
+        .sort((a, b) => a.count - b.count || Math.abs(a.by) - Math.abs(b.by));
+      const [best] = results;
+      if (offset === null && !best.count && results[1]?.count) offset = best.by;
+      album.add(`${map.id} ${map.name} ${place}`, image.image, [
+        image.wrong !== 0 && `GPU and CPU differ: ${image.wrong}`,
+        best.count > 0 && `${best.count} pixels differ from the data files, in ${best.box}`,
+        absent.length > 0 && place === 'left' && 'missing files: ' + absent.join(', '),
+      ], {camera: state.cameraX, tick, shift: best.by, differing: best.count, box: best.box, quiet: place.startsWith('animation')});
+    };
+    const range = Math.max(0, map.width - WIDTH);
+    const walk = async (keys, reached) => {
+      for (let i = 0; i < 60 && !reached((await page.state()).cameraX); i++) await step(page, 40, keys, keys);
+      await step(page, 1);
+    };
+    await walk(LEFT, camera => camera === 0);
+    await check('left');
+    for (const tick of map.layers.length ? checks.animationTicks(map, 12).slice(1) : []) {
+      const now = await page.run('window.__tick');
+      const period = Math.max(1, ...map.layers.map(layer => layer.cc));
+      await step(page, ((tick - now) % period + period) % period || period);
+      await check(`animation ${tick}`);
+    }
+    if (range) {
+      await walk(RIGHT, camera => camera >= range / 2);
+      await check('middle');
+      await walk(RIGHT, camera => camera >= range);
+      const {cameraX} = await page.state();
+      if (cameraX !== range) album.fail(`map ${map.id}`, `the camera stops at ${cameraX} instead of ${range}`);
+      await check('right');
+    }
+    await step(page, 90, DOWN | RIGHT, DOWN | RIGHT);
+    await step(page, 1);
+    await check('front corner');
+    await page.run('Module._lf2_web_online_end()');
+  }
+}
+
+module.exports = {menus, options, players, modes, backgrounds, ...require('./page_web_scenes.cjs')};

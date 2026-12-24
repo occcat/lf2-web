@@ -122,6 +122,11 @@ class DataCheckTests(unittest.TestCase):
         self.assertEqual(
             qa_sweep.parse_sheets("file(0-3): Sprite\\A.bmp  w: 10  h: 10  row: 2  col: 2"), [self.SHEET])
 
+    def test_sheets_are_numbered_by_the_cells_before_them(self):
+        ranges = ("0-3", "9-12", "7", "0-3")
+        text = "\n".join(f"file({r}): a.bmp w: 9 h: 9 row: 2 col: {1 if r == '7' else 2}" for r in ranges)
+        self.assertEqual([sheet["start"] for sheet in qa_sweep.parse_sheets(text)], [0, 4, 8, 10])
+
 
 class PlanTests(unittest.TestCase):
     def test_chapters_ignore_survival_and_count_sections(self):
@@ -269,6 +274,19 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result["determinism"]["stage"], 2)
         self.assertEqual(result["determinism"]["diverged"], [{"character": 1, "start": 0, "seed": 2}])
         self.assertEqual(result["stage_runs"], 2)
+
+    def test_repeated_stage_ignores_leftovers_of_earlier_matches_only(self):
+        def row(seed, state, live, repeated=False):
+            hashes = {"hash": f"{state}-{'repeat' if repeated else 'first'}", "liveHash": live}
+            return stage_row(1, 0, seed, audit=audit(**hashes))
+
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            self.write(out / "vanilla.stage-1-0.stage.jsonl", [row(1, "a", "same"), row(2, "b", "one")])
+            self.write(out / "vanilla.repeat-1.stage.jsonl", [row(1, "a", "same", True), row(2, "b", "two", True)])
+            result = self.summarize(out)
+        self.assertEqual(result["determinism"]["stage"], 2)
+        self.assertEqual(result["determinism"]["diverged"], [{"character": 1, "start": 0, "seed": 2}])
 
     def test_truncated_line_is_skipped(self):
         with tempfile.TemporaryDirectory() as temp:

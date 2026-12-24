@@ -1,0 +1,17 @@
+[package]
+name = "lf2-golden"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Golden state-hash scenarios for the deterministic gameplay kernel, shared by native and wasm32 runs"
+
+[dependencies]
+lf2-testkit.workspace = true
+lf2-core.workspace = true
+lf2-data.workspace = true
+lf2-gameplay.workspace = true
+lf2-net.workspace = true
+
+[lints]
+workspace = true

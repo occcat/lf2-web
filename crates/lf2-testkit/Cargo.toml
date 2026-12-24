@@ -1,0 +1,14 @@
+[package]
+name = "lf2-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Shared test fixtures: dist/ locator and loader, C++ oracle tables, synthetic asset database"
+
+[dependencies]
+lf2-core.workspace = true
+lf2-data.workspace = true
+
+[lints]
+workspace = true

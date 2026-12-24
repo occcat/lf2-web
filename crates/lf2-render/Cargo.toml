@@ -8,5 +8,8 @@ license.workspace = true
 lf2-core.workspace = true
 lf2-data.workspace = true
 
+[dev-dependencies]
+lf2-testkit.workspace = true
+
 [lints]
 workspace = true

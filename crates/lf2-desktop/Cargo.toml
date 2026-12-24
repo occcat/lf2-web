@@ -21,5 +21,8 @@ pollster = "1"
 cpal = "0.18"
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 
+[dev-dependencies]
+lf2-testkit.workspace = true
+
 [lints]
 workspace = true

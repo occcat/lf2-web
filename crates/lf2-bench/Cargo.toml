@@ -1,0 +1,21 @@
+[package]
+name = "lf2-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Zero-dependency benchmarks for the engine hot paths"
+
+[dependencies]
+lf2-testkit.workspace = true
+lf2-core.workspace = true
+lf2-data.workspace = true
+lf2-gameplay.workspace = true
+lf2-net.workspace = true
+lf2-render.workspace = true
+lf2-audio.workspace = true
+lf2-lua.workspace = true
+lf2-app.workspace = true
+
+[lints]
+workspace = true

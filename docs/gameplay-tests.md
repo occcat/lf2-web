@@ -2,7 +2,7 @@
 
 [分级测试计划](testing.md) · [本地资源](resources.md)
 
-手动 CI 运行合成单元测试与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
+手动 CI 运行合成单元测试、黄金哈希比对与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
 
 ## 准备
 
@@ -109,6 +109,29 @@ done
 - 需要全景时将 `[{"index":0,"held":1,"seed":1,"distance":62}]` 这样的选择数组存入 JSON，给 `qa_visual_variants.py` 追加 `--selection 选择.json --timeline` 并指定新输出目录。每行最多展示六个阶段。用 `node tools/qa_visual.cjs . 矩阵.json 版本 输出目录 选择.json` 保留全画幅 BMP。
 - 固定距离没有扣血时按实际高度、纵深和生成位置重试，对称问题用相同种子和站位测双向。图集和复拍记录留在本机，公开仓库不存游戏画面。`ego-browser` 的实机检查还要覆盖屏幕布局、操作、音频和真实帧间衔接。
 
+## 未定义帧普查
+
+对象进入 `.dat` 没有定义的帧后没有画面，只剩一个影子。改动对象生成、切帧、落地或随机掉落时，用这项普查确认没有对象长期停在这种帧上。
+
+```bash
+cargo test -p lf2-gameplay --release --locked --test missing_frame_census -- --ignored --nocapture
+```
+
+五版同时运行，包含两项。第一项让全部可选角色分组进行八人电脑对战，再打前四个大关的开头，编译完成后约需一分钟。第二项逐条重放数据里每个指向未定义帧的 `next`、`opoint` 和关卡 `act`，以及引擎在受击、投掷、落地时写入的固定帧号，数秒完成。资源默认取上级目录中的 `dist/`，也可用 `LF2_DIST_DIR` 指定。
+
+输出列出每种对象停在哪个未定义帧、累计多少帧、其中多少帧有影子，以及单个对象的最长停留。最长停留超过 150 帧即失败。被抛到空中的石头会在未定义帧上停留几十帧，落地后恢复，被拿在手里的武器也会短暂经过未定义帧，这两种都属正常。重放结果中，`Recovered` 表示回到已定义的帧，`Removed` 表示对象被清除，`Unused` 表示这条引用没有触发，`Stuck` 即失败。关卡里的人物只允许 `Recovered`，否则该阶段无法通过。
+
+合成数据用例 `cargo test -p lf2-gameplay --locked --test undefined_frame` 不需要资源，覆盖下落、落地、清除、手持武器、燃烧烟雾、武器与飞行物受击、人物恢复和关卡首领出生。
+
+四个关卡的首领出生在未定义帧上，修改关卡生成或人物切帧后用下面的命令确认仍能过关：
+
+```bash
+node tools/qa_stage.cjs --edition ntsd --fighters 50 --start 1 --seeds 1,2 --budget 14000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver1 --fighters 51 --start 22 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 47 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 31 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+```
+
 ## 闯关
 
 用高伤害、范围攻击或护甲角色试跑。角色编号按版本分别解析，强度取决于关卡与操作策略。下面的命令从原版第一关连续运行，第二条单测生存的百波循环。
@@ -143,12 +166,12 @@ run=target/stress && mkdir -p "$run"
 python tools/build_engine.py --release --qa
 python tools/qa_moves.py dist "$run/matrix.json"
 cargo build --release -p lf2-stress
-CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p lf2-stress --target-dir "$run/o3"
+cargo build --profile desktop -p lf2-stress
 target/release/lf2-stress plan --matrix "$run/matrix.json" --out "$run/plan.json" --stage-ticks 400 --brawl-ticks 600
-target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-z" --label "原生 z" --threads 8
-"$run/o3/release/lf2-stress" run --plan "$run/plan.json" --out "$run/native-o3" --label "原生 O3" --threads 8
-node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm-z" --label "Wasm z" --threads 8
-target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-z" "$run/native-o3" "$run/wasm-z"
+target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-release" --label "原生 release" --threads 8
+target/desktop/lf2-stress run --plan "$run/plan.json" --out "$run/native-desktop" --label "原生 desktop" --threads 8
+node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm" --label "Wasm" --threads 8
+target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-release" "$run/native-desktop" "$run/wasm"
 target/release/lf2-stress census --out "$run/census.jsonl"
 ```
 

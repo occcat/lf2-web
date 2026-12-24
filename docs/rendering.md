@@ -40,7 +40,7 @@ copy(JSON.stringify(__lf2KateWeb.getRenderDiagnostics(), null, 2))
 | `chosen by the player` | 开关已关闭，或地址里有 `render` 参数 |
 | `WebGL2 unavailable` | 浏览器没有开启硬件加速，或显卡被浏览器列入黑名单 |
 | `WebGL2 without a graphics card` | 浏览器用 CPU 模拟显卡，常见于虚拟机、远程桌面和缺少显卡驱动的系统。直接用 CPU 绘制更快 |
-| `self-check` 开头 | 显卡画错了测试画面，或浏览器改动了读回的像素 |
+| `self-check` 开头 | 显卡画错了测试画面，或浏览器改动了读回的像素，例如 Firefox 开启 `privacy.resistFingerprinting` 时 |
 | `GPU context lost` | 显卡驱动重置或系统收回了显存，通常会自动恢复。累计三次后需手动重新打开开关 |
 | `engine and page are different versions` | 页面与引擎不是同一次构建，清除缓存后刷新 |
 
@@ -101,3 +101,14 @@ copy(JSON.stringify(__lf2KateWeb.getRenderDiagnostics(), null, 2))
 | 真实显卡画五版实战 | `cargo test -p lf2-desktop --release -- --ignored real_battles`，需要 `dist/` |
 | 网页的路径选择与降级 | `node --test tests/lf2_render.test.cjs` |
 | 网页实际画面 | 在浏览器中对战，反复调用 `Module.countWrongPixels()` |
+
+已在下列环境确认默认使用 `gpu-compose`，并且与软件光栅逐像素相同：
+
+| 系统与显卡 | 浏览器或后端 | 核对内容 |
+| --- | --- | --- |
+| Windows，RX 9070 XT | Chrome 159、Edge 159，另有 ANGLE 的 OpenGL 与 Vulkan 后端 | 真实对战 |
+| Windows，RX 9070 XT 与 AMD 集成显卡 | 桌面端的 Vulkan 与 DX12 | 真实对战 |
+| macOS，Apple M1 Pro | Chromium 160、Safari 27 | 真实对战 |
+| macOS，Apple M1 | Firefox 162 | 测试画面 |
+
+Firefox 在 Windows 上只用软件模拟的显卡核对过测试画面。手机浏览器和 Linux 的真实显卡尚未测过，遇到不兼容时由启动自检退回 CPU。

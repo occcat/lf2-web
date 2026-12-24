@@ -32,15 +32,16 @@ pub struct CliConfig {
     pub no_audio: bool,
     /// Dynamic content-addressed character/mod packs (`http(s)://...` or local dir) to stream & mount.
     pub mount_packs: Vec<String>,
-    /// Host a 2P GGPO rollback match bound to this UDP address (e.g. `0.0.0.0:19999`).
+    /// Wait on this UDP address for a 2P GGPO rollback match (e.g. `0.0.0.0:19999`).
     pub net_host: Option<String>,
-    /// Connect to a remote GGPO rollback peer UDP address (e.g. `127.0.0.1:19999`).
+    /// Join the match hosted at this UDP address (e.g. `127.0.0.1:19999`).
     pub net_connect: Option<String>,
     /// Run a standalone `UdpRoomRelay` on this bind address, or route rollback UDP through it.
     pub net_relay: Option<String>,
     /// Room ID (`u32`) used when joining a `UdpRoomRelay` (default: `1`).
     pub net_room: u32,
-    /// Deterministic PRNG seed used for GGPO rollback matches (default: `0x1F2026`).
+    /// Deterministic PRNG seed used for GGPO rollback matches (default: `0x1F2026`). A guest that
+    /// joins without a relay gets it from the host.
     pub net_seed: u32,
 }
 
@@ -208,11 +209,11 @@ impl CliConfig {
            --fullscreen           Start in borderless fullscreen\n\
            --no-audio             Disable OS audio device output\n\
            --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack\n\
-           --net-host <ADDR>      Host a deterministic GGPO rollback match on UDP bind ADDR\n\
-           --net-connect <ADDR>   Connect to remote GGPO rollback peer at UDP ADDR\n\
+           --net-host <ADDR>      Wait for an opponent on UDP ADDR, e.g. 0.0.0.0:12345\n\
+           --net-connect <ADDR>   Join the match hosted at UDP ADDR, e.g. 192.168.1.20:12345\n\
            --net-relay <ADDR>     Run standalone UDP room relay (or route peers via ADDR)\n\
            --net-room <ID>        Relay room ID (default: 1)\n\
-           --net-seed <SEED>      Deterministic GGPO rollback match seed"
+           --net-seed <SEED>      Match seed. With a relay, both sides need the same"
     }
 }
 

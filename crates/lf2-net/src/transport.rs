@@ -151,6 +151,20 @@ impl UdpTransport {
             }
         })
     }
+
+    /// Takes one datagram from any address, whether or not it belongs to a registered peer.
+    pub fn recv_raw_from(&self, out: &mut [u8]) -> Option<(SocketAddr, usize)> {
+        // Windows reports here that an earlier datagram found nobody listening. That is no reason
+        // to leave behind what has arrived since.
+        for _ in 0..16 {
+            match self.socket.recv_from(out) {
+                Ok((len, from)) => return Some((from, len)),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

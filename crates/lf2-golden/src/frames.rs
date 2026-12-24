@@ -103,11 +103,9 @@ pub struct Studio<'a> {
 
 impl<'a> Studio<'a> {
     pub fn new(assets: &'a StudioAssets) -> Self {
-        let mut renderer = Lf2Renderer::new();
-        renderer.set_edition(assets.db.edition);
         Self {
             assets,
-            renderer,
+            renderer: Lf2Renderer::new(),
             extra: Vec::new(),
         }
     }

@@ -10,6 +10,12 @@ lf2-data.workspace = true
 
 [dev-dependencies]
 lf2-testkit.workspace = true
+serde_json.workspace = true
+
+# Its tests run the checks on made-up data, and on the real files when they are there.
+[[example]]
+name = "asset_audit"
+test = true
 
 [lints]
 workspace = true

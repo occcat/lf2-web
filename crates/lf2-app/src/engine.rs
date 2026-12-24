@@ -133,8 +133,7 @@ impl Lf2App {
         router.apply_p1_key_preset(0, None);
         let mut audio = AudioMixer::new();
         audio.set_master_volume_pct(85);
-        let mut renderer = Lf2Renderer::new();
-        renderer.set_edition(edition);
+        let renderer = Lf2Renderer::new();
 
         Self {
             vfs: MemoryVfs::new(),
@@ -297,7 +296,6 @@ impl Lf2App {
         self.audio.clear_item_sounds();
         self.ui_sounds_loaded = false;
         self.renderer.clear_textures();
-        self.renderer.set_edition(edition);
         self.router.edition = edition;
 
         // Step 2: Parse data.txt, all object .dat files, backgrounds, stage.dat, and dynamic roster
@@ -676,7 +674,6 @@ impl Lf2App {
         }
         self.edition = Edition::from_index(idx);
         self.router.edition = self.edition;
-        self.renderer.set_edition(self.edition);
         self.request_redraw();
     }
 

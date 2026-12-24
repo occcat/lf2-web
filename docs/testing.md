@@ -121,4 +121,15 @@ gh workflow run ci.yml --ref main -f lint=false -f desktop=false
 
 工具链版本同时写在 `rust-toolchain.toml` 和工作流的 `RUST_TOOLCHAIN`，升级时一起修改，快速检查会核对两处是否一致。所有 action 按完整提交固定。Rust、pip 和 npm 依赖均有缓存，工作区自身的 crate 每次重新编译。GitHub 按分支隔离缓存，工作分支只能复用自己和 `main` 的缓存，合并依赖变更后在 `main` 上运行一次即可供后续分支复用。
 
+### 用 CI 分担验证
+
+- **合并前**：L1 与 L2 的全量验证可以交给工作分支上的手动 CI，本机只跑 L0 和与改动直接相关的用例。CI 验证的提交就是准备合并的提交，之后又改了代码要重新触发，只改文档时补跑 L0。L2.5、L3 与性能专项仍在本机完成。
+- **合并时**：分支落后于 `main` 但没有冲突时直接合并，不必先合入 `main` 重测。出现冲突时才合入最新 `main`，解决后重新测试。
+- **合并后**：在 `main` 上运行一次下面第二条命令，检查合并后的整体结果，同时更新供各分支使用的缓存。失败时先修复 `main`，再合并其他分支。
+
+```bash
+gh workflow run ci.yml --ref "$BRANCH" -f build_wasm=true
+gh workflow run ci.yml --ref main -f build_wasm=true
+```
+
 PR 或 MR 中按级别注明执行环境、步骤、实际结果、失败原因与修复后的复测情况。明确列出跳过的项目和原因，结论只覆盖已经验证的行为。

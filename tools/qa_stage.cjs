@@ -21,6 +21,7 @@ const defaults = {
   cpu: true,
   waveGoal: 100,
   audit: false,
+  stall: 0,
 };
 
 function readOptions(args) {
@@ -67,6 +68,9 @@ function readOptions(args) {
         break;
       case '--wave-goal':
         options.waveGoal = parseInteger(value);
+        break;
+      case '--stall':
+        options.stall = parseInteger(value, 1);
         break;
       case '--stop-after':
         options.stopAfter = parseInteger(value, 1);
@@ -122,6 +126,8 @@ function run(Module, character, seed, options, sections) {
         process.stderr.write(`${options.edition} ${character.name} #${seed} cleared ${event.fromStage} @${event.tick}\n`);
       }
     }
+    // A phase that never ends would only burn the rest of the budget.
+    if (options.stall && snapshot.status === 'running' && snapshot.phaseTicks >= options.stall) snapshot.status = 'stalled';
   }
   delete snapshot.events;
   if (snapshot.status === 'running') snapshot.status = 'tick-budget';
@@ -187,7 +193,5 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+module.exports = {readOptions, run};
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

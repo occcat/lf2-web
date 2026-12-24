@@ -19,7 +19,7 @@ def object_file(kind, text, sheets=()):
 
 def options(output, **changes):
     values = dict(output=Path(output), steps=list(qa_sweep.STEPS), shards=2, seeds=[1, 2], sandbox_seeds=[1],
-                  budget=100, campaign_budget=500, wave_goal=3, repeats=1, verify=5)
+                  budget=100, stall=40, campaign_budget=500, wave_goal=3, repeats=1, verify=5)
     return Namespace(**{**values, **changes})
 
 
@@ -131,9 +131,10 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(qa_sweep.chapters(sections), {0: 2, 10: 1})
 
     def test_everyone_starts_at_the_beginning_and_later_starts_rotate(self):
-        starts = qa_sweep.stage_starts([1, 2, 3], 0, [10, 20])
-        self.assertEqual(starts, {1: [0, 10], 2: [0, 20], 3: [0, 10]})
-        self.assertEqual(qa_sweep.stage_starts([1], 0, []), {1: [0]})
+        starts = list(qa_sweep.stage_starts([1, 2, 3], 0, [10, 20], [7, 8]))
+        self.assertEqual([(cid, start) for cid, start, seeds in starts if seeds == [7, 8]], [(1, 0), (2, 0), (3, 0)])
+        self.assertEqual([row for row in starts if row[1]], [(1, 10, [7]), (2, 20, [7]), (3, 10, [8])])
+        self.assertEqual(list(qa_sweep.stage_starts([1], 0, [], [7])), [(1, 0, [7])])
 
     def test_plan_covers_every_character_in_every_step(self):
         cast = [1, 2, 52]
@@ -224,6 +225,7 @@ class SummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)
             case = {"edition": "vanilla", "character": 1, "index": 0, "case_id": "c", "seed": 1, "held": 1}
+            corpse = {"team": 5, "hp": 0, "join": 0, "reserve": 0, "frame": 240}
             totals = {"runs": 4, "verified": 1, "peak": 9}
             self.write(out / "vanilla.anomaly-0.jsonl", [
                 {**case, "report": audit(missing=[stone])},
@@ -234,7 +236,10 @@ class SummaryTests(unittest.TestCase):
             self.write(out / "vanilla.stage-2-0.stage.jsonl", [
                 {"edition": "vanilla", "sections": {}},
                 stage_row(2, 0, 1, audit=audit(peak=77, missing=[{**stone, "longest": 60}])),
-                stage_row(2, 0, 2, status="tick-budget", events=[], completed=[], enemySample=[{"id": 30}]),
+                stage_row(2, 0, 2, status="stalled", events=[], completed=[],
+                          enemySample=[{"id": 30, "hp": 5, "frame": 7}],
+                          audit=audit(cast=[{**corpse, "id": 33, "join": 100}, {**corpse, "id": 34},
+                                            {**corpse, "id": 35, "join": 100, "team": 1}])),
             ])
             result = self.summarize(out)
             markdown = qa_sweep.render_markdown(
@@ -246,11 +251,13 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result["peak"], {"sandbox": 9, "stage": 77})
         self.assertEqual(len(result["traps"]), 1)
         self.assertEqual(len(result["determinism"]["diverged"]), 1)
-        self.assertEqual([run["seed"] for run in result["stalled"]], [2])
-        self.assertEqual(result["stalled"][0]["enemies"], [{"id": 30}])
+        self.assertEqual([run["seed"] for run in result["motionless"]], [2])
+        self.assertEqual(result["motionless"][0]["enemies"], [{"id": 30, "hp": 5, "frame": 7}])
+        self.assertEqual([enemy["id"] for enemy in result["motionless"][0]["fallen"]], [33])
         self.assertTrue(result["coverage"][1]["sandbox"])
         json.dumps(result)
-        for text in ("Deep (1)", "spawn:313:172×4", "x\\|y", "unmapped-pic 1"):
+        for text in ("Deep (1)", "spawn:313:172×4", "x\\|y", "unmapped-pic 1",
+                     "30@7 hp5，33@240 倒地待加入"):
             self.assertIn(text, markdown)
 
     def test_repeated_stage_ignores_wall_clock_only(self):

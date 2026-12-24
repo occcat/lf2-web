@@ -24,6 +24,9 @@ from qa_report import write_report
 TOOLS = Path(__file__).resolve().parent
 STEPS = ("data", "sandbox", "anomaly", "stage", "campaign", "survival", "repeat", "extras")
 SURVIVAL_START = 50
+ENEMY_TEAM = 5
+# Stage results that ended without reaching a goal or losing the fighter.
+STUCK = ("tick-budget", "stalled")
 # Fighters that usually survive long enough to show the later sections and the ending.
 CAMPAIGN_FIGHTERS = {
     "vanilla": (52, 51), "ver1": (51, 60), "ver2": (52, 60), "ver3": (52, 60), "ntsd": (50, 9),
@@ -199,10 +202,17 @@ def chunks(items, count):
     return [items[i::count] for i in range(count)]
 
 
-def stage_starts(characters, first, others):
-    """Everyone attempts the first big stage. The later ones rotate through the whole roster."""
-    return {cid: [first, others[i % len(others)]] if others else [first]
-            for i, cid in enumerate(characters)}
+def stage_starts(characters, first, others, seeds):
+    """List (character, start, seeds). Everyone attempts the first big stage with every seed.
+
+    The later ones, where full object pools make each tick far slower, rotate through the roster
+    with one seed per character, and the seeds rotate too.
+    """
+    for i, cid in enumerate(characters):
+        yield cid, first, seeds
+        if others:
+            lap, place = divmod(i, len(others))
+            yield cid, others[place], [seeds[lap % len(seeds)]]
 
 
 def numbers(values):
@@ -250,13 +260,13 @@ def plan_tasks(options, edition, characters, sections):
                    "--assisted", "--audit", *map(str, flags)]
         add(step, name, [command], [target], [cid], target)
 
-    for cid, starts in stage_starts(characters, first, others).items():
-        for start in starts:
-            stage_task("stage", f"stage-{cid}-{start}", cid, start, options.seeds, options.budget,
-                       "--stop-after", big[start])
+    stall = ("--stall", options.stall)
+    for cid, start, seeds in stage_starts(characters, first, others, options.seeds):
+        stage_task("stage", f"stage-{cid}-{start}", cid, start, seeds, options.budget,
+                   "--stop-after", big[start], *stall)
     strong = [cid for cid in CAMPAIGN_FIGHTERS.get(edition, ()) if cid in characters]
     for cid in strong:
-        stage_task("campaign", f"campaign-{cid}", cid, first, options.seeds[:1], options.campaign_budget)
+        stage_task("campaign", f"campaign-{cid}", cid, first, options.seeds[:1], options.campaign_budget, *stall)
     if SURVIVAL_START in sections:
         for cid in strong[:1]:
             stage_task("survival", f"survival-{cid}", cid, SURVIVAL_START, options.seeds[:1],
@@ -264,7 +274,7 @@ def plan_tasks(options, edition, characters, sections):
     # The same match in a second process must end in the same state, wherever it is in the batch.
     for cid in characters[::max(1, len(characters) // max(1, options.repeats))][:options.repeats]:
         stage_task("repeat", f"repeat-{cid}", cid, first, options.seeds[-1:], options.budget,
-                   "--stop-after", big[first])
+                   "--stop-after", big[first], *stall)
     if edition == "ver3" and "extras" in options.steps:
         target = out / "ver3.music.jsonl"
         add("extras", "music", [[*node, TOOLS / "qa_stage_music.cjs"]], [target], stdout=target)
@@ -371,6 +381,7 @@ def collect_report(table, report, source):
 def stage_outcome(row, goal):
     """Condense one stage run. `goal` is the number of sections that were asked for."""
     events = row["events"]
+    stuck = row["status"] in STUCK
     longest = 0
     previous = 0
     for tick in [event["tick"] for event in events] + [row["ticks"]]:
@@ -380,15 +391,25 @@ def stage_outcome(row, goal):
         "character": row["character"]["id"], "seed": row["seed"], "start": row["start"],
         "status": row["status"], "ticks": row["ticks"], "stage": row.get("stage"), "phase": row.get("phase"),
         "transitions": len(events), "sections": len(row["completed"]), "goal": goal,
-        "longest_phase": longest, "stalled": not events and row["ticks"] > 0,
+        "longest_phase": longest, "motionless": not events and row["ticks"] > 0,
         "peak": row.get("audit", {}).get("peak"), "live": row.get("audit", {}).get("live"),
-        "enemies": row.get("enemySample", []) if row["status"] == "tick-budget" else [],
+        "enemies": row.get("enemySample", []) if stuck else [],
+        # Enemies without hp keep the phase open while they can still be recruited or refilled.
+        "fallen": [f for f in row.get("audit", {}).get("cast", []) if stuck and f["team"] == ENEMY_TEAM
+                   and f["hp"] <= 0 and (f["join"] > 0 or f["reserve"] >= 2)],
     }
 
 
 def comparable(row):
     """Drop the wall-clock field so that two runs of the same match can be compared."""
     return {name: value for name, value in row.items() if name != "ms"}
+
+
+def describe_enemies(run):
+    """Name what keeps a stuck phase open: living enemies, then fallen ones waiting to be recruited."""
+    living = [f"{e['id']}@{e['frame']} hp{e['hp']}" for e in run["enemies"]]
+    fallen = [f"{e['id']}@{e['frame']} 倒地待加入" for e in run["fallen"]]
+    return "，".join(living + fallen) or "无"
 
 
 def summarize_edition(output, edition, characters, big, tasks):
@@ -448,7 +469,7 @@ def summarize_edition(output, edition, characters, big, tasks):
         "characters": len(characters), "sandbox_runs": sandbox_runs, "stage_runs": len(stages),
         "stage_status": Counter(run["status"] for run in stages), "peak": peak,
         "determinism": {"sandbox": verified, "stage": compared, "diverged": diverged},
-        "stalled": [run for run in stages if run["stalled"]], "traps": traps,
+        "motionless": [run for run in stages if run["motionless"]], "traps": traps, "stages": stages,
         "findings": [{**f, "characters": sorted(f["characters"])} for f in ordered],
         "coverage": coverage,
     }
@@ -485,7 +506,7 @@ def render_markdown(summary, names):
             f"- 对象池峰值：沙包 {result['peak']['sandbox']}，闯关 {result['peak']['stage']}（上限 400）。",
             f"- 重复运行核对：沙包 {determinism['sandbox']} 局，闯关 {determinism['stage']} 局，"
             f"不一致 {len(determinism['diverged'])} 局。",
-            f"- 执行中断 {len(result['traps'])} 局，预算内没有任何阶段迁移 {len(result['stalled'])} 局。", "",
+            f"- 执行中断 {len(result['traps'])} 局，预算内没有任何阶段迁移 {len(result['motionless'])} 局。", "",
         ]
         if result["findings"]:
             lines += [table(
@@ -494,6 +515,10 @@ def render_markdown(summary, names):
                   f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"],
                   " ".join(f"{k}×{v}" for k, v in Counter(f["origins"]).most_common(4)),
                   json.dumps(f["sources"][0], ensure_ascii=False)) for f in result["findings"]]), ""]
+        if stuck := [run for run in result["stages"] if run["status"] in STUCK]:
+            lines += [table(("停住的角色", "起点", "种子", "位置", "该阶段帧数", "剩余敌人"),
+                            [(name(run["character"]), run["start"], run["seed"], f"{run['stage']}:{run['phase']}",
+                              run["longest_phase"], describe_enemies(run)) for run in stuck]), ""]
         rows = []
         for cid, entry in result["coverage"].items():
             runs = entry["stages"]
@@ -551,6 +576,8 @@ def read_options(argv=None):
     parser.add_argument("--seeds", type=integers, default=[1, 2], help="stage seeds")
     parser.add_argument("--sandbox-seeds", type=integers, default=[1])
     parser.add_argument("--budget", type=positive, default=30000, help="ticks per big-stage run")
+    parser.add_argument("--stall", type=positive, default=10000,
+                        help="give up a stage run after this many ticks in one phase")
     parser.add_argument("--campaign-budget", type=positive, default=250000)
     parser.add_argument("--wave-goal", type=positive, default=100)
     parser.add_argument("--repeats", type=int, default=3, help="stage runs per edition repeated for determinism")

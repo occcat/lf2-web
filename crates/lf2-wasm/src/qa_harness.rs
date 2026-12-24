@@ -686,7 +686,7 @@ impl QaHost {
         }
 
         // Restore P1 & P2 cleanly while retaining identity, palette, copy, and fusion metadata
-        let saved = self.world.pool.slots[0].clone();
+        let saved = self.world.pool.slots[0];
         {
             let p = &mut self.world.pool.slots[0];
             p.reset();

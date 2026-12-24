@@ -1,32 +1,121 @@
 //! Fast `RowSpanSprite` software rasterizer targeting a `794 × 550` RGBA8888 framebuffer
 //! (`1,746,800` bytes, zero `unsafe`).
+//!
+//! Framebuffer bytes and packed texels share one layout, so opaque runs are plain copies. Clipping
+//! and the choice of blend equation happen once per blit or run, never per pixel.
+//! `tests/raster_reference.rs` pins the output to a naive per-pixel reference.
 
-use crate::bmp::{encode_bmp_24bpp_dims, pack_rgba, unpack_rgba, BmpError, RgbaImage};
+use crate::bmp::{encode_bmp_24bpp_dims, pack_rgb24, pack_rgba, BmpError};
 use crate::cache::{TextureCache, TextureEntry};
 use crate::command::{BlendMode, RenderCommand};
 use crate::font8x8::glyph_8x8;
-use crate::sprite::{clip_blit_rect, Rect, RowSpanSprite};
+use crate::sprite::{clip_blit_rect, Rect};
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
+use std::ops::Range;
 
-/// Exact `/ 255` rounding channel blend (`(s * a + d * (255 - a) + 127) / 255`).
-#[inline(always)]
-fn blend_channel(dst: u8, src: u8, alpha: u8) -> u8 {
-    let a = u32::from(alpha);
-    let inv = 255 - a;
-    let t = u32::from(src) * a + u32::from(dst) * inv + 128;
-    ((t + (t >> 8)) >> 8) as u8
-}
+/// `[r, g, b, a]`, the little-endian bytes of a packed texel.
+type Pixel = [u8; 4];
+
+const OPAQUE: u32 = 0xFF00_0000;
 
 #[inline(always)]
 fn mul_alpha(a: u8, b: u8) -> u8 {
-    if b == 255 {
-        return a;
-    }
-    if a == 255 {
-        return b;
-    }
     let t = u32::from(a) * u32::from(b) + 128;
     ((t + (t >> 8)) >> 8) as u8
+}
+
+/// Exact `/ 255` rounding source-over blend (`(s * a + d * (255 - a) + 127) / 255`), computing two
+/// channels per multiplication. The result is opaque.
+#[inline(always)]
+fn blend_over(dst: Pixel, src: u32, alpha: u8) -> Pixel {
+    const LANES: u32 = 0x00FF_00FF;
+    let a = u32::from(alpha);
+    let mix = |s: u32, d: u32| {
+        // At most 255 * 255 + 128 + 254 per 16-bit lane, so lanes never carry into each other.
+        let t = (s & LANES) * a + (d & LANES) * (255 - a) + 0x0080_0080;
+        ((t + ((t >> 8) & LANES)) >> 8) & LANES
+    };
+    let dst = u32::from_le_bytes(dst);
+    (mix(src, dst) | mix(src >> 8, dst >> 8) << 8 | OPAQUE).to_le_bytes()
+}
+
+/// Adds `src` scaled by `alpha` to the colour channels of `dst`.
+#[inline(always)]
+fn blend_add(dst: &mut Pixel, src: u32, alpha: u8) {
+    let [r, g, b, _] = src.to_le_bytes();
+    *dst = [
+        dst[0].saturating_add(mul_alpha(r, alpha)),
+        dst[1].saturating_add(mul_alpha(g, alpha)),
+        dst[2].saturating_add(mul_alpha(b, alpha)),
+        255,
+    ];
+}
+
+/// How the texels of one blit combine with the framebuffer.
+#[derive(Copy, Clone)]
+struct RunStyle {
+    flip_x: bool,
+    alpha: u8,
+    blend: BlendMode,
+}
+
+impl RunStyle {
+    /// Draws `src`, mirrored if requested, over the equally long `dst`. `opaque` promises that every
+    /// texel has full alpha.
+    fn draw(self, dst: &mut [Pixel], src: &[u32], opaque: bool) {
+        #[inline(always)]
+        fn each(dst: &mut [Pixel], src: &[u32], flip_x: bool, op: impl Fn(&mut Pixel, u32)) {
+            if flip_x {
+                for (d, &s) in dst.iter_mut().zip(src.iter().rev()) {
+                    op(d, s);
+                }
+            } else {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    op(d, s);
+                }
+            }
+        }
+
+        let alpha = self.alpha;
+        match self.blend {
+            BlendMode::Opaque if !opaque => {
+                each(dst, src, self.flip_x, |d, s| {
+                    *d = (s | OPAQUE).to_le_bytes()
+                });
+            }
+            BlendMode::Alpha if !opaque => each(dst, src, self.flip_x, |d, s| {
+                let alpha = mul_alpha((s >> 24) as u8, alpha);
+                if alpha > 0 {
+                    *d = blend_over(*d, s, alpha);
+                }
+            }),
+            BlendMode::Alpha if alpha < 255 => {
+                each(dst, src, self.flip_x, |d, s| *d = blend_over(*d, s, alpha));
+            }
+            BlendMode::Opaque | BlendMode::Alpha => {
+                each(dst, src, self.flip_x, |d, s| *d = s.to_le_bytes());
+            }
+            BlendMode::Additive => each(dst, src, self.flip_x, |d, s| {
+                let alpha = mul_alpha((s >> 24) as u8, alpha);
+                if alpha > 0 {
+                    blend_add(d, s, alpha);
+                }
+            }),
+        }
+    }
+}
+
+/// A `Clear` that has been requested but not carried out.
+///
+/// Backgrounds and menus repaint nearly the whole screen right after clearing it. Each row
+/// therefore only remembers which columns still need the colour, and opaque drawing cancels them.
+#[derive(Clone, Debug, Default)]
+struct OwedClear {
+    pixel: Pixel,
+    /// Columns owed per framebuffer row, empty when there are none.
+    rows: Vec<Range<usize>>,
+    /// Number of rows that are not empty.
+    count: usize,
 }
 
 /// Deterministic software framebuffer rasterizer (`794 × 550` RGBA8888 by default).
@@ -35,6 +124,7 @@ pub struct Software794x550Renderer {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    owed_clear: OwedClear,
 }
 
 impl Default for Software794x550Renderer {
@@ -60,6 +150,10 @@ impl Software794x550Renderer {
             width,
             height,
             rgba,
+            owed_clear: OwedClear {
+                rows: vec![0..0; height as usize],
+                ..OwedClear::default()
+            },
         }
     }
 
@@ -104,109 +198,95 @@ impl Software794x550Renderer {
 
     /// Clears the entire framebuffer to `0x00RRGGBB` with opaque alpha `255`.
     pub fn clear_rgb24(&mut self, rgb24: u32) {
-        let r = ((rgb24 >> 16) & 0xFF) as u8;
-        let g = ((rgb24 >> 8) & 0xFF) as u8;
-        let b = (rgb24 & 0xFF) as u8;
-        for px in self.rgba.chunks_exact_mut(4) {
-            px[0] = r;
-            px[1] = g;
-            px[2] = b;
-            px[3] = 255;
+        self.owe_clear(rgb24);
+        self.settle_all();
+    }
+
+    /// Requests a clear without touching any pixel yet.
+    fn owe_clear(&mut self, rgb24: u32) {
+        let columns = 0..self.width as usize;
+        if columns.is_empty() {
+            return;
+        }
+        let owed = &mut self.owed_clear;
+        owed.pixel = pack_rgb24(rgb24, 255).to_le_bytes();
+        owed.count = owed.rows.len();
+        owed.rows.fill(columns);
+    }
+
+    /// Carries out what is left of the last clear.
+    fn settle_all(&mut self) {
+        self.settle(0..self.width as usize, 0..self.height as usize, false);
+    }
+
+    /// Prepares the rectangle `x` by `y` for drawing by carrying out the owed clear below it.
+    /// `overwrites` promises that every pixel of the rectangle will be replaced.
+    fn settle(&mut self, x: Range<usize>, y: Range<usize>, overwrites: bool) {
+        if self.owed_clear.count == 0 {
+            return;
+        }
+        for row in y {
+            let owed = &mut self.owed_clear.rows[row];
+            if Range::is_empty(owed) || x.end <= owed.start || owed.end <= x.start {
+                continue;
+            }
+            if overwrites && x.start <= owed.start {
+                owed.start = x.end.min(owed.end);
+            } else if overwrites && x.end >= owed.end {
+                owed.end = x.start;
+            } else {
+                let columns = std::mem::take(owed);
+                let pixel = self.owed_clear.pixel;
+                self.row_mut(row, columns).fill(pixel);
+            }
+            if self.owed_clear.rows[row].is_empty() {
+                self.owed_clear.count -= 1;
+            }
         }
     }
 
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    fn write_pixel(&mut self, x: usize, y: usize, r: u8, g: u8, b: u8, a: u8, blend: BlendMode) {
-        let off = (y * (self.width as usize) + x) * 4;
-        match blend {
-            BlendMode::Opaque => {
-                self.rgba[off] = r;
-                self.rgba[off + 1] = g;
-                self.rgba[off + 2] = b;
-                self.rgba[off + 3] = 255;
-            }
-            BlendMode::Alpha => {
-                if a == 255 {
-                    self.rgba[off] = r;
-                    self.rgba[off + 1] = g;
-                    self.rgba[off + 2] = b;
-                    self.rgba[off + 3] = 255;
-                } else if a > 0 {
-                    self.rgba[off] = blend_channel(self.rgba[off], r, a);
-                    self.rgba[off + 1] = blend_channel(self.rgba[off + 1], g, a);
-                    self.rgba[off + 2] = blend_channel(self.rgba[off + 2], b, a);
-                    self.rgba[off + 3] = 255;
-                }
-            }
-            BlendMode::Additive => {
-                if a > 0 {
-                    let sr = if a == 255 { r } else { mul_alpha(r, a) };
-                    let sg = if a == 255 { g } else { mul_alpha(g, a) };
-                    let sb = if a == 255 { b } else { mul_alpha(b, a) };
-                    self.rgba[off] = self.rgba[off].saturating_add(sr);
-                    self.rgba[off + 1] = self.rgba[off + 1].saturating_add(sg);
-                    self.rgba[off + 2] = self.rgba[off + 2].saturating_add(sb);
-                    self.rgba[off + 3] = 255;
-                }
-            }
-        }
+    /// The pixels of row `y` in the given columns.
+    #[inline]
+    fn row_mut(&mut self, y: usize, columns: Range<usize>) -> &mut [Pixel] {
+        let start = y * self.width as usize;
+        let bytes = &mut self.rgba[(start + columns.start) * 4..(start + columns.end) * 4];
+        bytes.as_chunks_mut().0
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: u32, blend: BlendMode) {
         if w <= 0 || h <= 0 {
             return;
         }
-        let x0 = x.max(0).min(self.width as i32) as usize;
-        let y0 = y.max(0).min(self.height as i32) as usize;
-        let x1 = x.saturating_add(w).max(0).min(self.width as i32) as usize;
-        let y1 = y.saturating_add(h).max(0).min(self.height as i32) as usize;
-        if x0 >= x1 || y0 >= y1 {
+        let alpha = (rgba >> 24) as u8;
+        if alpha == 0 && blend != BlendMode::Opaque {
             return;
         }
-        let (r, g, b, a) = unpack_rgba(rgba);
-        let fb_w = self.width as usize;
-        for py in y0..y1 {
-            let row_start = (py * fb_w + x0) * 4;
-            let row_end = (py * fb_w + x1) * 4;
-            match blend {
-                BlendMode::Opaque => {
-                    for px in self.rgba[row_start..row_end].chunks_exact_mut(4) {
-                        px[0] = r;
-                        px[1] = g;
-                        px[2] = b;
-                        px[3] = 255;
-                    }
+        let visible = |start: i32, len: i32, limit: u32| {
+            let limit = limit as i32;
+            start.clamp(0, limit) as usize..start.saturating_add(len).clamp(0, limit) as usize
+        };
+        let columns = visible(x, w, self.width);
+        let rows = visible(y, h, self.height);
+        if columns.is_empty() || rows.is_empty() {
+            return;
+        }
+        let overwrites = match blend {
+            BlendMode::Opaque => true,
+            BlendMode::Alpha => alpha == 255,
+            BlendMode::Additive => false,
+        };
+        self.settle(columns.clone(), rows.clone(), overwrites);
+        for row in rows {
+            let line = self.row_mut(row, columns.clone());
+            if overwrites {
+                line.fill((rgba | OPAQUE).to_le_bytes());
+            } else if blend == BlendMode::Alpha {
+                for px in line {
+                    *px = blend_over(*px, rgba, alpha);
                 }
-                BlendMode::Alpha => {
-                    if a == 255 {
-                        for px in self.rgba[row_start..row_end].chunks_exact_mut(4) {
-                            px[0] = r;
-                            px[1] = g;
-                            px[2] = b;
-                            px[3] = 255;
-                        }
-                    } else if a > 0 {
-                        for px in self.rgba[row_start..row_end].chunks_exact_mut(4) {
-                            px[0] = blend_channel(px[0], r, a);
-                            px[1] = blend_channel(px[1], g, a);
-                            px[2] = blend_channel(px[2], b, a);
-                            px[3] = 255;
-                        }
-                    }
-                }
-                BlendMode::Additive => {
-                    if a > 0 {
-                        let sr = mul_alpha(r, a);
-                        let sg = mul_alpha(g, a);
-                        let sb = mul_alpha(b, a);
-                        for px in self.rgba[row_start..row_end].chunks_exact_mut(4) {
-                            px[0] = px[0].saturating_add(sr);
-                            px[1] = px[1].saturating_add(sg);
-                            px[2] = px[2].saturating_add(sb);
-                            px[3] = 255;
-                        }
-                    }
+            } else {
+                for px in line {
+                    blend_add(px, rgba, alpha);
                 }
             }
         }
@@ -228,107 +308,6 @@ impl Software794x550Renderer {
         }
     }
 
-    fn blit_row_span(
-        &mut self,
-        sprite: &RowSpanSprite,
-        dst: Rect,
-        src: Rect,
-        flip_x: bool,
-        alpha_mod: u8,
-        blend: BlendMode,
-    ) {
-        let sx1 = src.x.max(0) as usize;
-        let sx2 = (src.x + src.w).min(sprite.width as i32).max(0) as usize;
-        if sx1 >= sx2 {
-            return;
-        }
-        let rows = dst.h.min(src.h).max(0) as usize;
-        let dst_x0 = dst.x as usize;
-        let dst_y0 = dst.y as usize;
-        let src_w = sx2 - sx1;
-
-        for row in 0..rows {
-            let sy = src.y + row as i32;
-            if sy < 0 || sy >= sprite.height as i32 {
-                continue;
-            }
-            let dy = dst_y0 + row;
-            for span in sprite.row_spans(sy as usize) {
-                let sp_start = usize::from(span.x_offset);
-                let sp_end = sp_start + usize::from(span.len);
-                let ov_start = sp_start.max(sx1);
-                let ov_end = sp_end.min(sx2);
-                if ov_start >= ov_end {
-                    continue;
-                }
-                let tex_base = span.texel_start as usize + (ov_start - sp_start);
-                let count = ov_end - ov_start;
-                let tex_slice = &sprite.texels[tex_base..tex_base + count];
-
-                if !flip_x {
-                    let dx_base = dst_x0 + (ov_start - sx1);
-                    for (i, &px) in tex_slice.iter().enumerate() {
-                        let (r, g, b, a) = unpack_rgba(px);
-                        let eff_a = mul_alpha(a, alpha_mod);
-                        self.write_pixel(dx_base + i, dy, r, g, b, eff_a, blend);
-                    }
-                } else {
-                    // Flipped: source pixel at `sx` maps to `dst_x0 + (sx2 - 1 - sx)`
-                    let dx_right = dst_x0 + (src_w - 1) - (ov_start - sx1);
-                    for (i, &px) in tex_slice.iter().enumerate() {
-                        let (r, g, b, a) = unpack_rgba(px);
-                        let eff_a = mul_alpha(a, alpha_mod);
-                        self.write_pixel(dx_right - i, dy, r, g, b, eff_a, blend);
-                    }
-                }
-            }
-        }
-    }
-
-    fn blit_image(
-        &mut self,
-        img: &RgbaImage,
-        dst: Rect,
-        src: Rect,
-        flip_x: bool,
-        alpha_mod: u8,
-        blend: BlendMode,
-    ) {
-        let rows = dst.h.min(src.h).max(0) as usize;
-        let cols = dst.w.min(src.w).max(0) as usize;
-        let iw = img.width as i32;
-        let ih = img.height as i32;
-        let dst_x0 = dst.x as usize;
-        let dst_y0 = dst.y as usize;
-
-        for row in 0..rows {
-            let sy = src.y + row as i32;
-            if sy < 0 || sy >= ih {
-                continue;
-            }
-            let s_row = (sy as usize) * (img.width as usize);
-            let dy = dst_y0 + row;
-            for col in 0..cols {
-                let sx = if flip_x {
-                    src.x + src.w - 1 - col as i32
-                } else {
-                    src.x + col as i32
-                };
-                if sx < 0 || sx >= iw {
-                    continue;
-                }
-                let px = img.pixels[s_row + sx as usize];
-                let (r, g, b, a) = unpack_rgba(px);
-                let eff_a = if blend == BlendMode::Opaque {
-                    255
-                } else {
-                    mul_alpha(a, alpha_mod)
-                };
-                self.write_pixel(dst_x0 + col, dy, r, g, b, eff_a, blend);
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn blit_entry(
         &mut self,
@@ -340,12 +319,14 @@ impl Software794x550Renderer {
         alpha: u8,
         blend: BlendMode,
     ) {
-        let full_src =
-            src.unwrap_or_else(|| Rect::new(0, 0, entry.width as i32, entry.height as i32));
-        let Some((clipped_dst, clipped_src)) = clip_blit_rect(
+        if alpha == 0 && blend != BlendMode::Opaque {
+            return;
+        }
+        let (tex_w, tex_h) = (entry.width as i32, entry.height as i32);
+        let Some((dst, src)) = clip_blit_rect(
             dst_x,
             dst_y,
-            full_src,
+            src.unwrap_or(Rect::new(0, 0, tex_w, tex_h)),
             self.width as i32,
             self.height as i32,
             flip_x,
@@ -353,20 +334,70 @@ impl Software794x550Renderer {
             return;
         };
 
-        if blend != BlendMode::Opaque {
-            if let Some(ref rs) = entry.row_span {
-                self.blit_row_span(rs, clipped_dst, clipped_src, flip_x, alpha, blend);
-                return;
-            }
+        // The source rectangle may still reach past the texture.
+        let (left, right) = (src.x.max(0), (src.x + src.w).min(tex_w));
+        let (top, bottom) = (src.y.max(0), (src.y + src.h).min(tex_h));
+        if left >= right || top >= bottom {
+            return;
         }
-        self.blit_image(
-            &entry.to_image(),
-            clipped_dst,
-            clipped_src,
+        let spans = entry
+            .row_span
+            .as_ref()
+            .filter(|_| blend != BlendMode::Opaque);
+        let image = spans.is_none().then(|| entry.to_image());
+        // Columns missing from the texture leave a gap in images, while keyed sprites close it.
+        let gap = match spans {
+            Some(_) => 0,
+            None if flip_x => src.x + src.w - right,
+            None => left - src.x,
+        };
+        let first_column = (dst.x + gap) as usize;
+        let first_row = (dst.y + top - src.y) as usize;
+        let texels = left as usize..right as usize;
+        let columns = first_column..first_column + texels.len();
+        let rows = first_row..first_row + (bottom - top) as usize;
+
+        let style = RunStyle {
             flip_x,
             alpha,
             blend,
-        );
+        };
+        let overwrites = match blend {
+            BlendMode::Opaque => true,
+            BlendMode::Alpha => alpha == 255 && entry.opaque,
+            BlendMode::Additive => false,
+        };
+        self.settle(columns.clone(), rows.clone(), overwrites);
+
+        for (row, tex_row) in rows.zip(top as usize..) {
+            let line = self.row_mut(row, columns.clone());
+            if let Some(image) = &image {
+                let start = tex_row * entry.width as usize;
+                let run = &image.pixels[start + texels.start..start + texels.end];
+                style.draw(line, run, entry.opaque);
+                continue;
+            }
+            let Some(sprite) = spans else {
+                continue;
+            };
+            for span in sprite.row_spans(tex_row) {
+                let span_start = usize::from(span.x_offset);
+                let start = span_start.max(texels.start);
+                let end = (span_start + usize::from(span.len)).min(texels.end);
+                if start >= end {
+                    continue;
+                }
+                let first = span.texel_start as usize + (start - span_start);
+                let run = &sprite.texels[first..first + (end - start)];
+                let at = if flip_x {
+                    texels.end - end
+                } else {
+                    start - texels.start
+                };
+                let opaque = sprite.is_opaque(span);
+                style.draw(&mut line[at..at + run.len()], run, opaque);
+            }
+        }
     }
 
     fn draw_text_raw(&mut self, text: &str, x: i32, y: i32, rgba: u32, scale: i32) {
@@ -379,43 +410,21 @@ impl Software794x550Renderer {
                 cur_y += 10 * s;
                 continue;
             }
-            let glyph = glyph_8x8(ch);
-            for (row, &bits) in glyph.iter().enumerate() {
-                if bits == 0 {
-                    continue;
-                }
-                for col in 0..8 {
-                    if (bits & (0x80 >> col)) != 0 {
-                        if s == 1 {
-                            let px = cur_x + col;
-                            let py = cur_y + row as i32;
-                            if px >= 0
-                                && py >= 0
-                                && px < self.width as i32
-                                && py < self.height as i32
-                            {
-                                let (r, g, b, a) = unpack_rgba(rgba);
-                                self.write_pixel(
-                                    px as usize,
-                                    py as usize,
-                                    r,
-                                    g,
-                                    b,
-                                    a,
-                                    BlendMode::Alpha,
-                                );
-                            }
-                        } else {
-                            self.fill_rect(
-                                cur_x + col * s,
-                                cur_y + (row as i32) * s,
-                                s,
-                                s,
-                                rgba,
-                                BlendMode::Alpha,
-                            );
-                        }
-                    }
+            for (row, &bits) in (0..).zip(glyph_8x8(ch)) {
+                // Bit 7 is the leftmost column. Fill each run of set bits at once.
+                let mut bits = bits;
+                while bits != 0 {
+                    let start = bits.leading_zeros();
+                    let len = (bits << start).leading_ones();
+                    self.fill_rect(
+                        cur_x + start as i32 * s,
+                        cur_y + row * s,
+                        len as i32 * s,
+                        s,
+                        rgba,
+                        BlendMode::Alpha,
+                    );
+                    bits &= (0xFF_u32 >> (start + len)) as u8;
                 }
             }
             cur_x += 8 * s;
@@ -426,7 +435,7 @@ impl Software794x550Renderer {
     pub fn execute_commands(&mut self, cmds: &[RenderCommand], cache: &TextureCache) {
         for cmd in cmds {
             match cmd {
-                RenderCommand::Clear { rgb24 } => self.clear_rgb24(*rgb24),
+                RenderCommand::Clear { rgb24 } => self.owe_clear(*rgb24),
                 RenderCommand::FillRect {
                     x,
                     y,
@@ -525,5 +534,6 @@ impl Software794x550Renderer {
                 }
             }
         }
+        self.settle_all();
     }
 }

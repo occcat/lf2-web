@@ -28,6 +28,8 @@ pub struct TextureEntry {
     pub width: u32,
     pub height: u32,
     pub color_key: bool,
+    /// Every pixel has full alpha, so the software rasterizer may copy whole rows.
+    pub opaque: bool,
     /// Full picture of a texture without colour key. Colour-keyed ones only keep `row_span`,
     /// which [`Self::to_image`] can expand again.
     pub image: Option<RgbaImage>,
@@ -723,6 +725,10 @@ impl TextureCache {
     }
 
     fn alloc_entry(&mut self, path: &str, color_key: bool, pixels: TexturePixels) -> TextureId {
+        let opaque = match &pixels {
+            TexturePixels::Full(image) => image.is_opaque(),
+            TexturePixels::Spans(spans) => spans.covers_everything(),
+        };
         let (image, row_span) = match pixels {
             TexturePixels::Full(image) => (Some(image), None),
             TexturePixels::Spans(spans) => (None, Some(spans)),
@@ -736,6 +742,7 @@ impl TextureCache {
             width,
             height,
             color_key,
+            opaque,
             image,
             row_span,
             serial: self.last_serial,
@@ -1004,9 +1011,8 @@ mod tests {
         assert!(cache.get_texture(&vfs, "old.bmp").is_some());
         assert_ne!(cache.ordinary_revision(), revision);
 
-        cache.set_memory_cap(0);
-        cache.begin_frame();
         cache.load_texture(&vfs, "shown.bmp", false);
+        cache.set_memory_cap(0);
         cache.begin_frame();
         assert_eq!(cache.get_texture(&vfs, "old.bmp"), None);
         assert_eq!(cache.get_texture(&vfs, "shown.bmp"), shown, "on screen");

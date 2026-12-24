@@ -182,6 +182,12 @@ impl RowSpanSprite {
         self.texels.extend_from_slice(&below.texels);
     }
 
+    /// Whether every pixel is there and has full alpha.
+    pub(crate) fn covers_everything(&self) -> bool {
+        self.texels.len() == self.width as usize * self.height as usize
+            && self.texels.iter().all(|px| px >> 24 == 255)
+    }
+
     /// The pixel at `(x, y)`, `0` where the sprite is transparent.
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
         let spans = self.row_spans(y as usize);

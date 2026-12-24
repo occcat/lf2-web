@@ -1,4 +1,6 @@
 """Run the real build and server in an isolated tree without private game files."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -103,6 +105,15 @@ def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> byt
     return headers + b"\x00" * (rsrc_file_off - len(headers)) + rsrc_padded
 
 
+def import_build_engine():
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import build_engine
+    finally:
+        sys.path.pop(0)
+    return build_engine
+
+
 class WebTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -124,12 +135,74 @@ class WebTests(unittest.TestCase):
             subprocess.run(["node", "--check"], input=script.encode(), check=True)
         subprocess.run(["node", "--check", str(ROOT / "web/lf2_loader.js")], check=True)
 
+    def run_build_engine(self, *args, wasm_opt="/opt/wasm-opt", debug=False):
+        """Run the build script on a fake checkout. cargo and wasm-opt are replaced by stand-ins."""
+        build_engine = import_build_engine()
+        shutil.copytree(ROOT / "web", self.root / "web")
+        (self.root / "Cargo.toml").write_text("", encoding="utf-8")
+        commands = []
+
+        def fake_run(cmd, cwd=None):
+            commands.append(cmd)
+            if cmd[0] == "/bin/cargo" and "--target" in cmd:
+                profile = cmd[cmd.index("--profile") + 1] if "--profile" in cmd else "debug"
+                out = self.root / "target/wasm32-unknown-unknown" / profile
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "lf2_wasm.wasm").write_bytes(b"cargo" * 1024)
+            elif cmd[0] == "/opt/wasm-opt":
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"small" * 512)
+
+        tools = {"cargo": "/bin/cargo", "wasm-opt": wasm_opt}
+        output = io.StringIO()
+        with (
+            patch.object(build_engine, "ROOT", self.root),
+            patch.object(build_engine, "run_cmd", fake_run),
+            patch.object(build_engine, "use_utf8_output"),
+            patch.object(build_engine.shutil, "which", tools.get),
+            redirect_stdout(output),
+        ):
+            build_engine.main(
+                ["--debug" if debug else "--release", *args, "--dist", str(self.dist), "--qa-dir", str(self.root / "qa")]
+            )
+        return commands, output.getvalue()
+
+    def test_build_engine_separates_profiles_and_reports_sizes(self):
+        commands, output = self.run_build_engine("--qa", "--desktop")
+        cargo = [cmd[1:] for cmd in commands if cmd[0] == "/bin/cargo"]
+        wasm = ["build", "-p", "lf2-wasm", "--target", "wasm32-unknown-unknown", "--profile"]
+        self.assertEqual(
+            cargo,
+            [
+                [*wasm, "release"],
+                [*wasm, "wasm-qa", "--features", "qa"],
+                ["build", "-p", "lf2-desktop", "--profile", "desktop"],
+            ],
+        )
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        for profile in ("wasm-qa", "desktop"):
+            self.assertIn(f"[profile.{profile}]", manifest)
+        for wasm_file in (self.dist / "lf2_kate.wasm", self.root / "qa/qa.wasm"):
+            self.assertEqual(wasm_file.read_bytes(), b"small" * 512)
+            self.assertRegex(output, rf"{wasm_file.name}：2\.5 KB，gzip 后 0\.0 KB，已执行 wasm-opt .*优化前 5\.0 KB")
+
+    def test_build_engine_reports_missing_wasm_opt(self):
+        _, output = self.run_build_engine(wasm_opt=None)
+        self.assertIn("[WARN] PATH 中找不到 wasm-opt，lf2_kate.wasm 未经优化", output)
+        self.assertRegex(output, r"lf2_kate\.wasm：5\.0 KB，.*未经 wasm-opt 优化（找不到 wasm-opt）")
+        self.assertEqual((self.dist / "lf2_kate.wasm").read_bytes(), b"cargo" * 1024)
+
+    def test_build_engine_debug_and_skipped_wasm_opt(self):
+        commands, output = self.run_build_engine("--desktop-check", debug=True)
+        self.assertEqual([cmd[1] for cmd in commands], ["build", "check"])
+        self.assertFalse(any("--profile" in cmd for cmd in commands))
+        self.assertIn("调试构建，未经优化", output)
+        shutil.rmtree(self.root / "web")
+        commands, output = self.run_build_engine("--no-wasm-opt")
+        self.assertEqual(len(commands), 1)
+        self.assertIn("未经 wasm-opt 优化（--no-wasm-opt）", output)
+
     def test_build_engine_qa_shims(self):
-        sys.path.insert(0, str(ROOT / "tools"))
-        try:
-            import build_engine
-        finally:
-            sys.path.pop(0)
+        build_engine = import_build_engine()
         qa_dir = self.root / "qa_out"
         build_engine.generate_qa_shims(qa_dir)
         for name in ("qa.cjs", "qa_skills.cjs"):

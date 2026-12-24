@@ -1274,6 +1274,7 @@ dependencies = [
  "lf2-net",
  "lf2-render",
  "lf2-stream",
+ "lf2-testkit",
  "serde_json",
 ]
 
@@ -1331,6 +1332,7 @@ dependencies = [
  "lf2-data",
  "lf2-net",
  "lf2-stream",
+ "lf2-testkit",
  "notify",
  "pollster",
  "symphonia",

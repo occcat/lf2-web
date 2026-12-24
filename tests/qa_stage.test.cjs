@@ -19,6 +19,12 @@ test('a phase that never ends uses the whole budget by default', () => {
   assert.deepEqual([result.status, result.ticks], ['tick-budget', 4500]);
 });
 
+test('a character missing from the menu is reported instead of failing', () => {
+  const Module = {...stuckModule(), _lf2_qa_stage_start: () => -1};
+  const result = run(Module, {id: 99, name: '???'}, 1, {...readOptions([]), start: 0}, {0: 1});
+  assert.deepEqual([result.status, result.ticks, result.completed], ['not-selectable', 0, []]);
+});
+
 test('--stall gives up on a phase early', () => {
   const result = play(['--budget', '4500', '--stall', '2000']);
   assert.deepEqual([result.status, result.ticks], ['stalled', 2000]);

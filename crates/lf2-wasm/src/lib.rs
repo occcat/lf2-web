@@ -1072,6 +1072,8 @@ jump_distancez 3.0
         populate_synthetic_vfs(&mut host);
         assert_eq!(host.qa_init(0), 5);
         assert_eq!(host.qa_stage_phase_count(0), 1);
+        // Not in the character menu, so no player could start with it.
+        assert_eq!(host.qa_stage_start(99, 0, 1, 1, 1, 1, 0), -1);
         assert_eq!(host.qa_stage_start(11, 0, 1, 1, 1, 1, 0), 1);
 
         let snap = host.qa_stage_advance(25, 0);

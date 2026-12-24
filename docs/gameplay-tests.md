@@ -37,7 +37,28 @@ python tools/qa_sweep.py dist "$run/sweep" --summary-only
 - 汇总写入输出目录的 `summary.md` 与 `summary.json`，招式统计另有 `skills.json` 和 `cases.csv`。每个任务的命令和报错保存在 `tasks/`，可直接复制命令单独复现。
 - 审计记录对象池峰值、停在未定义帧的对象、贴图表外的 `pic`、长期静止的攻击类对象、长时间不换帧的人物、越界的血量与坐标，以及结束时的残留，并注明是哪个父对象的哪一帧生成的。它只列出线索，隐身帧和常驻特效也会出现，需要对照数据或画面判断。单局可用 `qa_anomaly.cjs` 或 `qa_stage.cjs --audit` 重放。
 - `stalled` 表示同一阶段停留超过 `--stall` 帧，`tick-budget` 表示用完了 `--budget`。两者都不等于卡关：电脑控制的主角不会攻击血量为零、等待加入的敌人，2xPlus 第一大关有 28 个阶段，也往往需要更大的预算。先看汇总中停住的位置和剩余敌人，再判断原因。
-- `--jobs` 默认不超过 4。单个进程通常不到 100 MB 内存，主要消耗 CPU，机器繁忙时先调低。招式流程是最慢的单项任务，每版需要十几分钟到半小时以上，只查闯关或异常时用 `--steps` 跳过它。
+- `not-selectable` 表示引擎没有把这个角色放进选人名单，例如模板和只能被召唤的傀儡，玩家无法用它闯关。它们只参与沙包、异常审计和目检。
+- `--jobs` 默认不超过 4。单个进程通常不到 100 MB 内存，主要消耗 CPU，机器繁忙时先调低。无限 MP 下鲁道夫的分身会继续分身，占满对象池，单局比其他角色慢几十倍，属于正常现象。
+
+### 放到另一台机器上跑
+
+五版全量首轮约 21 万局招式、6 百多局闯关，在 8 核 16 线程的桌面机上以 14 个进程约需 7 分钟，适合放到空闲的多核机器上。各步可重复执行，换用新提交时从拉取代码开始。以下为 Windows 的 PowerShell 写法，其他系统把目录联接换成 `ln -s`。
+
+```powershell
+git clone 仓库地址 lf2-web-qa
+cd lf2-web-qa
+git switch 待测分支
+mkdir dist
+cmd /c mklink /J dist\cas 资源目录\cas
+cmd /c mklink /J dist\manifests 资源目录\manifests
+python tools/build_engine.py --release --qa
+python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3
+```
+
+- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。
+- 首次运行时 `rustup` 会自动安装仓库固定的工具链。`wasm-opt` 可以不装，结果相同，只是稍慢。矩阵和普查脚本只用 Python 标准库，Node.js 24 或更新版本均可。
+- 进程数留出一两个线程给系统。机器上同时有人测量流畅度时先错开，满载会让对方的计时失真。
+- 看结果先读 `summary.md`，再用其中的命令在任一台机器上重放单局。逐帧结果与平台无关，不同系统上的同一局应当逐字段一致，可用来核对两边的代码和资源是否相同。
 
 ## 分身、幻术、天照与再战
 

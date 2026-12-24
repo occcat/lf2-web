@@ -108,6 +108,7 @@ function run(Module, character, seed, options, sections) {
     character.id, start, options.difficulty, seed, +options.assisted, +options.cpu,
     start === 50 ? options.waveGoal : 0,
   );
+  if (startResult === -1) return unplayable(character, seed, options);
   assert.equal(startResult, 1, `Failed to start section ${start} with ${character.name} (${character.id})`);
 
   if (options.audit) Module._qa_audit_begin();
@@ -143,16 +144,22 @@ function run(Module, character, seed, options, sections) {
   };
 }
 
-// One broken match must not hide the results of the others in the same batch.
-function failure(character, seed, options, error) {
+function unplayed(character, seed, options, status, error) {
   return {
     edition: options.edition,
     character: { id: character.id, name: character.name, nameZh: character.nameZh },
     seed, start: options.start, assisted: options.assisted, difficulty: options.difficulty,
-    status: error instanceof assert.AssertionError ? 'start-failed' : 'trap',
-    error: String(error?.message ?? error), ticks: 0, completed: [], missing: [], events: [],
+    status, error, ticks: 0, completed: [], missing: [], events: [],
   };
 }
+
+// The engine leaves templates and summons out of the character menu.
+const unplayable = (character, seed, options) =>
+  unplayed(character, seed, options, 'not-selectable', 'Not in the character menu');
+
+// One broken match must not hide the results of the others in the same batch.
+const failure = (character, seed, options, error) => unplayed(
+  character, seed, options, error instanceof assert.AssertionError ? 'start-failed' : 'trap', String(error?.message ?? error));
 
 async function main() {
   const options = readOptions(process.argv.slice(2));
@@ -181,6 +188,11 @@ async function main() {
           continue;
         }
         console.log(JSON.stringify(result));
+        if (result.status === 'not-selectable') {
+          if (options.requireClear) process.exitCode = 1;
+          process.stderr.write(`${options.edition} ${character.name} (${character.id}) is not in the character menu\n`);
+          continue;
+        }
         process.stderr.write(
           `${options.edition} ${character.name} #${seed} from ${start}: ${result.status} at ${result.stage}:${result.phase}, ` +
           `HP ${result.hp}, ${result.ticks} ticks, ${result.ms} ms\n`,

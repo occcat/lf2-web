@@ -9,7 +9,10 @@ use lf2_core::{
     decode_lfr_v2, encode_lfr_v2, fnv1a64, Edition, ReplayFormat, ReplayPlayer,
     AUTHENTIC_LFR_BLOCK_SIZE,
 };
-use lf2_data::{decrypt_dat, parse_dat_content, parse_stage_dat_bytes};
+use lf2_data::{
+    decode_dat_blob, decrypt_dat, parse_dat_content, parse_dat_content_with_sounds,
+    parse_stage_dat_bytes, repair_missing_skill_links, SoundPathCache,
+};
 use lf2_testkit::dist::DistDir;
 use lf2_testkit::oracle::{self, CppDat, CppLfr, ExternalOracle};
 use serde_json::Value;
@@ -284,5 +287,66 @@ fn full_five_edition_asset_db_load_and_repairs() {
                 );
             }
         }
+    }
+}
+
+/// Objects and frames whose pictures `docs/original-parity.md` lists as corrected.
+const CORRECTED: [(u32, &[usize]); 8] = [
+    (18, &[2]),
+    (24, &[50, 51]),
+    (25, &[19]),
+    (32, &[20, 23, 51]),
+    (34, &[50, 51]),
+    (50, &[16, 17, 18, 19]),
+    (57, &[35, 52, 53, 54, 200, 201]),
+    (100, &[36]),
+];
+
+#[test]
+#[ignore = "requires local dist/manifests/ real game assets"]
+fn only_the_listed_frames_differ_from_the_data() {
+    let dist = DistDir::locate();
+    for edition in Edition::ALL {
+        let db = dist.load_edition_db(edition);
+        let vfs = dist.load_vfs(edition, &["dat"]);
+        let mut sounds = SoundPathCache::new();
+        let mut differing = Vec::new();
+        for file in &db.files {
+            let raw = vfs.read_file(&file.source_path).expect("loaded file");
+            let is_dat = file.source_path.to_ascii_lowercase().ends_with(".dat");
+            let plain = decode_dat_blob(raw, is_dat).expect("decode");
+            let mut parsed = parse_dat_content_with_sounds(
+                &plain,
+                file.id,
+                file.obj_type,
+                Some(&mut sounds),
+                None,
+            );
+            repair_missing_skill_links(edition, &mut parsed);
+            for id in 0..lf2_core::MAX_FRAMES {
+                let (left, right) = (parsed.frames.get(id), file.frames.get(id));
+                let same = left.is_some() == right.is_some()
+                    && left.zip(right).is_none_or(|(left, right)| {
+                        let ranges = |frame: &lf2_data::FrameDef| lf2_data::FrameDef {
+                            itr_range: 0..0,
+                            bdy_range: 0..0,
+                            ..frame.clone()
+                        };
+                        ranges(left) == ranges(right)
+                    })
+                    && parsed.frames.itrs(id) == file.frames.itrs(id)
+                    && parsed.frames.bdys(id) == file.frames.bdys(id);
+                if !same {
+                    differing.push((file.id, id));
+                }
+            }
+        }
+        differing.sort_unstable();
+        let listed: Vec<_> = CORRECTED
+            .iter()
+            .filter(|_| edition == Edition::Ntsd)
+            .flat_map(|(object, frames)| frames.iter().map(|frame| (*object, *frame)))
+            .collect();
+        assert_eq!(differing, listed, "{}", edition.as_str());
     }
 }

@@ -81,10 +81,10 @@ vanilla/survival 1200 trace=2f52aaafe01bdfb2 hash64=b7ce3e36cc18b945 world=254bf
 vanilla/battle 60 trace=eba940fcfa8a8d26 hash64=be691bafbc91c20f world=34e4bf678063c4b0 live=6d5d8b193c4dd58c residue=9b3cef52149718d9
 vanilla/battle 120 trace=c1d1c1858d26342f hash64=3b3746522d41d3b3 world=6d1c23b00d00d4d9 live=5d753de7cfd5b3ad residue=71cb8f8291d07546
 vanilla/battle 180 trace=5908dc212f11c078 hash64=3137c2cbb0211c01 world=1fc412d867a3695b live=f6513dec0b99c687 residue=ee722b08e341749d
-vanilla/battle 240 trace=fb4c19d7a8d9471e hash64=f5a8912fcab24977 world=d5cf2172f442426b live=4245c047266a783f residue=670f26754c0a1fd8
-vanilla/battle 300 trace=16b4fc31597b10b9 hash64=774930482f777f66 world=40b0a9ddb15c349c live=4aabaec215fdea14 residue=d5ea5176fd99939e
-vanilla/battle 360 trace=5784957c2872522b hash64=a9347e44a90275a3 world=b55591ec5062f3c9 live=14dbefa9e26d5d96 residue=7cc1698607ff6807
-vanilla/battle 420 trace=fddd57ed4f781657 hash64=b23b8a1001099e7b world=311f8c4f7a9cbb36 live=e3da8f2b83321aa2 residue=3a1a4c08d834b9dd
-vanilla/battle 480 trace=e8b21360e947270e hash64=777f6dfc9c196d74 world=5957f9b48bf07a56 live=affff31a65bca476 residue=14d822df7c5678bd
-vanilla/battle 540 trace=c34dd7b4d9a16dc5 hash64=e50efbd3683ca267 world=018ddafba0225a59 live=44ad6754f9d8cc72 residue=a0871b7316164eba
-vanilla/battle 600 trace=d3c84ff89c559f5c hash64=c161baff879e9feb world=abd8144656ab0550 live=95af988c788d3566 residue=1812252f59986a99
+vanilla/battle 240 trace=fb4c19d7a8d9471e hash64=f5a8912fcab24977 world=a04da1b4ee65c821 live=4245c047266a783f residue=670f26754c0a1fd8
+vanilla/battle 300 trace=16b4fc31597b10b9 hash64=774930482f777f66 world=2197bbdcbf25a174 live=4aabaec215fdea14 residue=d5ea5176fd99939e
+vanilla/battle 360 trace=5784957c2872522b hash64=a9347e44a90275a3 world=82d4da5326faa98b live=14dbefa9e26d5d96 residue=7cc1698607ff6807
+vanilla/battle 420 trace=fddd57ed4f781657 hash64=b23b8a1001099e7b world=da750e08773d0075 live=e3da8f2b83321aa2 residue=3a1a4c08d834b9dd
+vanilla/battle 480 trace=e8b21360e947270e hash64=777f6dfc9c196d74 world=f5372b53babe8eb7 live=affff31a65bca476 residue=14d822df7c5678bd
+vanilla/battle 540 trace=c34dd7b4d9a16dc5 hash64=e50efbd3683ca267 world=f4596eabf5c43ab5 live=44ad6754f9d8cc72 residue=a0871b7316164eba
+vanilla/battle 600 trace=906c1ef99219bb2a hash64=c161baff879e9feb world=1a84818b15b6a7df live=95af988c788d3566 residue=1812252f59986a99

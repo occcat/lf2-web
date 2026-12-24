@@ -43,6 +43,11 @@ pub trait DesktopEngineHost: 'static {
     /// none) and redraw if the picture changed. Return `false` to request a clean exit.
     fn tick(&mut self, dt_ms: f64) -> bool;
 
+    /// Whether the game asked to enter or leave fullscreen since the last call.
+    fn take_fullscreen_toggle(&mut self) -> bool {
+        false
+    }
+
     /// Milliseconds the event loop may sleep before the next logic tick is due.
     fn ms_until_next_step(&self) -> f64;
 

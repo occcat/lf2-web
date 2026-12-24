@@ -285,6 +285,9 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         if self.host.frame_serial() != serial {
             self.drawn_frames += 1;
         }
+        if self.host.take_fullscreen_toggle() {
+            self.toggle_fullscreen();
+        }
         while let Some(cmd) = self.host.take_bgm_command() {
             if let Ok(mut sink) = self.audio_sink.lock() {
                 sink.apply_bgm_command(cmd);

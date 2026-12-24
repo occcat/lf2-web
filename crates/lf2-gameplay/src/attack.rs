@@ -287,7 +287,7 @@ pub fn does_attack_success(
                 {
                     break;
                 }
-                if itr.effect == EFFECT_FREEZE && (200..=203).contains(&i_fid1) {
+                if itr.effect == EFFECT_FREEZE && (200..=202).contains(&i_fid1) {
                     break;
                 }
                 if itr.effect == EFFECT_FIRE

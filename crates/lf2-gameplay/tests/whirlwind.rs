@@ -1,4 +1,5 @@
-//! Hits of Freeze's whirlwind (`0x0042E100`, itr kinds 15 and 16).
+//! Hits of Freeze's whirlwind (`0x0042E100`, itr kinds 15 and 16) and the hit filter of the solid
+//! freeze effect (`0x00417400`).
 
 use lf2_core::{Edition, GameMode, MemoryVfs, FACING_RIGHT};
 use lf2_data::{encrypt_dat, AssetDb};
@@ -8,9 +9,11 @@ const FIGHTER: u32 = 1;
 const WIND: u32 = 212;
 const PULL: u32 = 153;
 const PULL_AND_FREEZE: u32 = 160;
+const ICE_BLAST: u32 = 170;
 const DEFENDING: u32 = 110;
 const JUMPING: u32 = 212;
 const ICED: u32 = 200;
+const BURNING: u32 = 203;
 
 fn synthetic_db() -> AssetDb {
     let mut vfs = MemoryVfs::new();
@@ -58,6 +61,8 @@ id: 0 file: bg\arena.dat
                 zwidth: 30 itr_end:";
     let freeze = "itr: kind: 16 x: 0 y: 0 w: 160 h: 170 fall: 70 vrest: 45 injury: 75 \
                   zwidth: 30 itr_end:";
+    let blast = "itr: kind: 0 x: 0 y: 0 w: 160 h: 170 fall: 70 vrest: 45 injury: 20 \
+                 effect: 30 itr_end:";
     let wind = |frame: u32, itrs: &str| {
         format!(
             "<frame> {frame} wind pic: 0 state: 15 wait: 9 next: {frame} centerx: 82 \
@@ -68,9 +73,10 @@ id: 0 file: bg\arena.dat
         "data/wind.dat",
         encrypt_dat(
             format!(
-                "<bmp_begin>\nname: Wind\n<bmp_end>\n{}{}",
+                "<bmp_begin>\nname: Wind\n<bmp_end>\n{}{}{}",
                 wind(PULL, pull),
-                wind(PULL_AND_FREEZE, &format!("{freeze} {pull}"))
+                wind(PULL_AND_FREEZE, &format!("{freeze} {pull}")),
+                wind(ICE_BLAST, blast)
             )
             .as_bytes(),
         ),
@@ -154,4 +160,19 @@ fn a_lift_during_hit_stop_cannot_strand_a_recovery_roll() {
         !matches!(frame, 100 | 101 | 108 | 109),
         "stranded on frame {frame}"
     );
+}
+
+#[test]
+fn solid_ice_spares_the_frozen_but_not_the_burning() {
+    let db = synthetic_db();
+    for (pose, hit) in [
+        (ICED, false),
+        (ICED + 1, false),
+        (ICED + 2, false),
+        (BURNING, true),
+    ] {
+        let mut world = caught_in(&db, ICE_BLAST, pose);
+        step(&mut world, &db);
+        assert_eq!(world.pool.slots[0].hp < 500, hit, "frame {pose}");
+    }
 }

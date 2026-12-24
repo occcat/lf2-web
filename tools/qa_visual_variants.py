@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from console import use_utf8_output
 from qa_visual_catalog import TOOLS, batch, read_json
 from PIL import Image, ImageDraw, ImageFont
 
@@ -87,6 +88,7 @@ def render(worker, output, entries, timeline):
 
 
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("matrix", type=Path)
@@ -99,7 +101,7 @@ def main():
     args.output.mkdir()
     worker = subprocess.Popen(
         ["node", TOOLS / "qa_visual.cjs", "--worker", args.build.resolve(), args.matrix.resolve(), args.edition],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
     )
     try:
         render(worker, args.output.resolve(), entries, args.timeline)

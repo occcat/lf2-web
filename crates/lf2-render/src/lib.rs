@@ -15,6 +15,7 @@ pub mod bmp;
 pub mod cache;
 pub mod command;
 pub mod font8x8;
+mod ground;
 pub mod scene;
 pub mod software;
 pub mod sprite;

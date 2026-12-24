@@ -6,6 +6,7 @@
 use crate::bmp::{pack_rgb24, pack_rgba};
 use crate::cache::TextureCache;
 use crate::command::{BlendMode, GpuAtlasBatcher, GpuAtlasPacker, RenderCommand, TextureId};
+use crate::ground::GroundFills;
 use crate::software::Software794x550Renderer;
 use crate::sprite::{get_frame_width, get_sprite_rect, resolve_sprite_pic, Rect};
 use lf2_core::{
@@ -407,6 +408,8 @@ pub struct Lf2Renderer {
     bg_anim_counter: i32,
     bg_anim_paused: bool,
     hitbox_debug: bool,
+    ground_blend: bool,
+    ground_fills: GroundFills,
     edition: Option<Edition>,
 }
 
@@ -424,6 +427,8 @@ impl Lf2Renderer {
             bg_anim_counter: 0,
             bg_anim_paused: false,
             hitbox_debug: false,
+            ground_blend: true,
+            ground_fills: GroundFills::default(),
             edition: None,
         }
     }
@@ -442,6 +447,16 @@ impl Lf2Renderer {
 
     pub fn is_sprite_smoothing_enabled(&self) -> bool {
         self.cache.is_sprite_smoothing_enabled()
+    }
+
+    /// Toggles repainting 16-bit `rect:` ground fills in the colour of the tiles laid over them.
+    /// Off reproduces the original `0x0040C710` conversion exactly.
+    pub fn set_ground_blend(&mut self, enabled: bool) {
+        self.ground_blend = enabled;
+    }
+
+    pub fn is_ground_blend_enabled(&self) -> bool {
+        self.ground_blend
     }
 
     pub fn set_bg_anim_paused(&mut self, paused: bool) {
@@ -957,6 +972,10 @@ impl Lf2Renderer {
         camera_x: i32,
         camera_y: i32,
     ) {
+        if self.ground_blend {
+            self.ground_fills.refresh(&mut self.cache, vfs, bg);
+        }
+
         for (i, layer) in bg.layers.iter().enumerate() {
             if layer.cc > 0 {
                 let phase = self.bg_anim_counter % layer.cc;
@@ -969,7 +988,10 @@ impl Lf2Renderer {
             let draw_y = layer.y - camera_y;
 
             if layer.is_rect {
-                let rgb = if layer.has_rgb24 {
+                let blended = self.ground_blend.then(|| self.ground_fills.get(i));
+                let rgb = if let Some(rgb) = blended.flatten() {
+                    rgb
+                } else if layer.has_rgb24 {
                     layer.rect_rgb
                 } else {
                     convert_rect16_to_rgb24(layer.rect_color as u32)

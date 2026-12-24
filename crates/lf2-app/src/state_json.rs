@@ -91,7 +91,7 @@ pub struct StateJsonSnapshot {
     pub p1_preset: i32,
     pub p1_up_vk: i32,
 
-    // Battle & function keys (14)
+    // Battle & function keys (16)
     pub in_battle: bool,
     pub paused: bool,
     pub fast_forward: bool,
@@ -106,6 +106,7 @@ pub struct StateJsonSnapshot {
     pub function_uses: [i32; 4],
     pub hitbox_debug: bool,
     pub sprite_smoothing: bool,
+    pub ground_blend: bool,
     pub lf2net: bool,
 
     // Stage, survival, map, audio & stats (19)
@@ -165,6 +166,7 @@ impl Default for StateJsonSnapshot {
             function_uses: [0; 4],
             hitbox_debug: false,
             sprite_smoothing: false,
+            ground_blend: false,
             lf2net: false,
             stage_id: 0,
             stage_phase: 0,
@@ -314,7 +316,7 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
     );
     let _ = write!(
         out,
-        "\"functionUses\":[{},{},{},{}],\"hitboxDebug\":{},\"cleanBgm\":{},\"spriteSmoothing\":{},\"masterVol\":{},\"activeAudioCh\":{},\"loadedSounds\":{},",
+        "\"functionUses\":[{},{},{},{}],\"hitboxDebug\":{},\"cleanBgm\":{},\"spriteSmoothing\":{},\"groundBlend\":{},\"masterVol\":{},\"activeAudioCh\":{},\"loadedSounds\":{},",
         s.function_uses[0],
         s.function_uses[1],
         s.function_uses[2],
@@ -322,6 +324,7 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
         bool_str(s.hitbox_debug),
         bool_str(s.clean_bgm),
         bool_str(s.sprite_smoothing),
+        bool_str(s.ground_blend),
         s.master_vol,
         s.active_audio_ch,
         s.loaded_sounds
@@ -572,7 +575,7 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_50_KEYS: [&str; 50] = [
+    const EXPECTED_51_KEYS: [&str; 51] = [
         // Scene, cursor & online (12)
         "scene",
         "titleCursor",
@@ -586,7 +589,7 @@ pub(crate) mod tests {
         "localSlot",
         "onlineFrame",
         "onlineResult",
-        // Battle & function keys (15)
+        // Battle & function keys (16)
         "inBattle",
         "paused",
         "fastForward",
@@ -601,6 +604,7 @@ pub(crate) mod tests {
         "functionUses",
         "hitboxDebug",
         "spriteSmoothing",
+        "groundBlend",
         "lf2net",
         // Stage, survival, map, audio & stats (19)
         "stageId",
@@ -696,9 +700,9 @@ pub(crate) mod tests {
             panic!("expected top-level JSON object");
         };
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
-        let expected_keys: BTreeSet<&str> = EXPECTED_50_KEYS.into_iter().collect();
+        let expected_keys: BTreeSet<&str> = EXPECTED_51_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 50);
+        assert_eq!(actual_keys.len(), 51);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(

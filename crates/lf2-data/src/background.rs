@@ -18,6 +18,8 @@ pub struct BgLayer {
     pub rect_h: i32,
     pub rect_color: i32,
     pub rect_rgb: u32,
+    /// Raw RGB565 value of a 16-bit `rect:` fill (`None` for `rect32:` and bitmap layers).
+    pub rect_rgb565: Option<u16>,
     pub has_rgb24: bool,
     pub has_rect: bool,
     pub is_rect: bool,
@@ -181,6 +183,7 @@ impl BackgroundDef {
                         if path == "rect:" {
                             let raw16 = stream.read_u32_or_zero();
                             layer.rect_rgb = convert_rect16_to_rgb24(raw16);
+                            layer.rect_rgb565 = Some(raw16 as u16);
                             layer.rect_color = layer.rect_rgb as i32;
                             layer.has_rgb24 = true;
                             layer.is_rect = true;
@@ -188,6 +191,7 @@ impl BackgroundDef {
                         } else if path == "rect32:" {
                             let raw32 = stream.read_u32_or_zero();
                             layer.rect_rgb = raw32;
+                            layer.rect_rgb565 = None;
                             layer.rect_color = raw32 as i32;
                             layer.has_rgb24 = true;
                             layer.is_rect = true;
@@ -251,6 +255,7 @@ impl BackgroundDef {
                                 "rect:" => {
                                     let raw16 = stream.read_u32_or_zero();
                                     layer.rect_rgb = convert_rect16_to_rgb24(raw16);
+                                    layer.rect_rgb565 = Some(raw16 as u16);
                                     layer.rect_color = layer.rect_rgb as i32;
                                     layer.has_rgb24 = true;
                                     layer.is_rect = true;
@@ -259,6 +264,7 @@ impl BackgroundDef {
                                 "rect32:" => {
                                     let raw32 = stream.read_u32_or_zero();
                                     layer.rect_rgb = raw32;
+                                    layer.rect_rgb565 = None;
                                     layer.rect_color = raw32 as i32;
                                     layer.has_rgb24 = true;
                                     layer.is_rect = true;

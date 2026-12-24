@@ -17,6 +17,8 @@ import sys
 import zlib
 from typing import Any
 
+from console import use_utf8_output
+
 PACK_SCHEMA_VERSION = 1
 DAT_CIPHER_KEY = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
 DAT_HEADER_SIZE = 123
@@ -201,9 +203,7 @@ def build_pack(
 
 
 def main(argv: list[str] | None = None) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+    use_utf8_output()
     parser = argparse.ArgumentParser(
         description="Build a content-addressed LF2 streaming character/mod pack (`pack.json` + `blobs/<sha256>`)."
     )

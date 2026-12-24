@@ -9,6 +9,7 @@ use lf2_gameplay::{FrameInput, WorldState};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 const BATTLE_TICKS: u32 = 4500;
 const STAGE_TICKS: u32 = 6000;
@@ -142,62 +143,73 @@ fn new_world(edition: Edition, db: &AssetDb, seed: u32) -> WorldState {
     world
 }
 
+/// Plays every battle and stage of one edition and returns what it saw on undefined frames.
+fn survey(edition: Edition, db: &AssetDb) -> Census {
+    let idle = FrameInput::default();
+    let roster: Vec<u32> = db
+        .roster
+        .iter()
+        .map(|r| r.id)
+        .filter(|&id| id != RANDOM_ROSTER_ID)
+        .collect();
+    let mut census = Census::new();
+    let mut play = |world: &mut WorldState, ticks: u32| {
+        census.start_match();
+        for tick in 1..=ticks {
+            if tick % HEAL_TICKS == 0 {
+                world.recover_cmd = 1;
+            }
+            world.step_frame(db, &idle);
+            census.observe(world, db);
+        }
+    };
+
+    // Consecutive groups of eight, so every playable fighter gets a battle.
+    for (round, start) in (0..roster.len()).step_by(8).enumerate() {
+        let mut world = new_world(edition, db, round as u32 + 1);
+        world.mode = GameMode::Vs;
+        let (width, z) = (world.bg_width, (world.bg_zmin + world.bg_zmax) / 2);
+        for slot in 0..8 {
+            let id = roster[(start + slot) % roster.len()];
+            let x = width * (slot as i32 + 1) / 9;
+            assert!(world.spawn_fighter(db, slot, id, slot as u32 % 2 + 1, x, z, false));
+        }
+        play(&mut world, BATTLE_TICKS);
+    }
+
+    for (n, stage) in STAGES.into_iter().enumerate() {
+        let mut world = new_world(edition, db, n as u32 + 101);
+        let z = (world.bg_zmin + world.bg_zmax) / 2;
+        for slot in 0..2 {
+            let id = roster[(n * 2 + slot) % roster.len()];
+            assert!(world.spawn_fighter(db, slot, id, 1, 200 + 80 * slot as i32, z, false));
+        }
+        world.start_stage(db, stage);
+        play(&mut world, STAGE_TICKS);
+    }
+    census
+}
+
 #[test]
 #[ignore = "requires local dist/manifests/ real game assets"]
 fn no_object_stays_on_an_undefined_frame() {
     let dist = locate_dist_dir();
-    let idle = FrameInput::default();
+    // Editions share nothing, so run them side by side.
+    let surveys: Vec<_> = thread::scope(|scope| {
+        let handles = Edition::ALL.map(|edition| {
+            let dist = &dist;
+            scope.spawn(move || {
+                let db = load_edition_db(dist, edition);
+                let census = survey(edition, &db);
+                (edition, db, census)
+            })
+        });
+        handles.map(|h| h.join().expect("survey thread")).into()
+    });
+
     let mut stuck = Vec::new();
-
-    for edition in Edition::ALL {
-        let db = load_edition_db(&dist, edition);
-        let roster: Vec<u32> = db
-            .roster
-            .iter()
-            .map(|r| r.id)
-            .filter(|&id| id != RANDOM_ROSTER_ID)
-            .collect();
-        let mut census = Census::new();
-
-        // Consecutive groups of eight, so every playable fighter gets a battle.
-        for (round, start) in (0..roster.len()).step_by(8).enumerate() {
-            let mut world = new_world(edition, &db, round as u32 + 1);
-            world.mode = GameMode::Vs;
-            let (width, z) = (world.bg_width, (world.bg_zmin + world.bg_zmax) / 2);
-            for slot in 0..8 {
-                let id = roster[(start + slot) % roster.len()];
-                let x = width * (slot as i32 + 1) / 9;
-                assert!(world.spawn_fighter(&db, slot, id, slot as u32 % 2 + 1, x, z, false));
-            }
-            census.start_match();
-            for tick in 1..=BATTLE_TICKS {
-                if tick % HEAL_TICKS == 0 {
-                    world.recover_cmd = 1;
-                }
-                world.step_frame(&db, &idle);
-                census.observe(&world, &db);
-            }
-        }
-
-        for (n, stage) in STAGES.into_iter().enumerate() {
-            let mut world = new_world(edition, &db, n as u32 + 101);
-            let z = (world.bg_zmin + world.bg_zmax) / 2;
-            for slot in 0..2 {
-                let id = roster[(n * 2 + slot) % roster.len()];
-                assert!(world.spawn_fighter(&db, slot, id, 1, 200 + 80 * slot as i32, z, false));
-            }
-            world.start_stage(&db, stage);
-            census.start_match();
-            for tick in 1..=STAGE_TICKS {
-                if tick % HEAL_TICKS == 0 {
-                    world.recover_cmd = 1;
-                }
-                world.step_frame(&db, &idle);
-                census.observe(&world, &db);
-            }
-        }
-
-        census.report(edition, &db);
+    for (edition, db, census) in &surveys {
+        census.report(*edition, db);
         stuck.extend(
             census
                 .tallies

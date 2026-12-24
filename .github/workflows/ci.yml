@@ -9,7 +9,7 @@ on:
         default: true
         required: false
       desktop:
-        description: 在独立的 Linux 作业中检查并测试桌面端，与快速检查并行，约 1–2 分钟
+        description: 在独立作业中检查并测试桌面端，与快速检查并行，约 1–2 分钟
         type: boolean
         default: true
         required: false
@@ -19,7 +19,7 @@ on:
         default: false
         required: false
       os_matrix:
-        description: 让快速检查在 macOS 和 Windows 上也各跑一遍，多占两台运行器，仅在改动涉及平台差异或升级工具链时开启
+        description: 让快速检查和桌面端检查在 macOS 和 Windows 上也各跑一遍，多占四台运行器，仅在改动涉及平台差异或升级工具链时开启
         type: boolean
         default: false
         required: false
@@ -106,15 +106,23 @@ jobs:
         run: cargo test --workspace --exclude lf2-desktop --locked
 
   desktop:
-    name: 桌面端检查
+    name: 桌面端检查（${{ matrix.os }}）
     if: inputs.desktop
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os_matrix && '["ubuntu-24.04", "macos-15", "windows-2025"]' || '["ubuntu-24.04"]') }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: 安装 ALSA 开发库
+        if: runner.os == 'Linux'
         # cpal 在 Linux 上链接 ALSA，winit 与 wgpu 所需的库在运行时加载。
         run: |
           sudo apt-get update

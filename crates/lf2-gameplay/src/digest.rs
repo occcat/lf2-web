@@ -6,11 +6,11 @@
 
 use crate::{
     AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
-    BattleSkirmishRuntime, BattleUnitSlot, HitSpark, LuaDialogueBanner, Object, ObjectPool,
-    PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState, SurvivalDifficulty,
-    SurvivalRuntime, TournamentContestant, TournamentController, TournamentDifficulty,
-    TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound, TournamentState,
-    WorldEvent, WorldState,
+    BattleSkirmishRuntime, BattleUnitSlot, CorpseTimers, HitSpark, LuaDialogueBanner, Object,
+    ObjectPool, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState,
+    SurvivalDifficulty, SurvivalRuntime, TournamentContestant, TournamentController,
+    TournamentDifficulty, TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound,
+    TournamentState, WorldEvent, WorldState, STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -240,6 +240,21 @@ impl Digest for FileIdx {
     }
 }
 
+/// A timer is written from half of its limit onwards. Below that it only counts how long ordinary
+/// falls last, and leaving it out keeps the hashes of matches without a stuck body as they were. Two
+/// machines that disagree about a timer still find out long before the limit can act on it.
+impl Digest for CorpseTimers {
+    fn digest(&self, sink: &mut impl Sink) {
+        for (slot, &ticks) in self.0.iter().enumerate() {
+            if ticks >= STUCK_CORPSE_TICKS / 2 {
+                sink.enter_index(slot);
+                ticks.digest(sink);
+                sink.leave();
+            }
+        }
+    }
+}
+
 impl Digest for Lf2Prng {
     fn digest(&self, sink: &mut impl Sink) {
         field(sink, "table", self.table());
@@ -451,6 +466,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             battle_hud_ctx,
             last_battle_hud,
             battle_troop_death_counted,
+            corpse_timers,
             tournament_mgr,
             tournament_active_match,
             #[output]
@@ -498,6 +514,10 @@ pub(crate) fn hash_simulation(world: &WorldState) -> u64 {
     for (object, &occupied) in slots.iter().zip(exists) {
         if occupied {
             object.digest(&mut hasher);
+            // Tells who controls the partner after the split.
+            if let Some(partner) = object.hidden_partner().and_then(|slot| slots.get(slot)) {
+                partner.owner.digest(&mut hasher);
+            }
         } else {
             hash_vacant_slot(object, &mut hasher.0);
         }
@@ -530,9 +550,20 @@ mod tests {
         assert!(notices(|w| w.pool.exists[4] = true));
         assert!(notices(|w| w.pool.slots[3].vrest_of_objects[399] = 1));
         assert!(notices(|w| w.pool.slots[3].holding_jump = true));
+        assert!(notices(|w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2));
         // Slots without an object still count where the engine looks at them.
         assert!(notices(|w| w.pool.slots[5].x = 1));
         assert!(notices(|w| w.pool.slots[5].click_jump = true));
+        // So does the player of a fighter who is part of a fusion.
+        let fused_with_owner = |owner| {
+            let mut world = WorldState::new(Edition::Vanilla);
+            world.pool.exists[3] = true;
+            world.pool.slots[3].fusion_state = 1;
+            world.pool.slots[3].fusion_partner = Some(ObjSlot(5));
+            world.pool.slots[5].owner = owner;
+            world.state_hash64()
+        };
+        assert_ne!(fused_with_owner(1), fused_with_owner(2));
     }
 
     #[test]
@@ -542,5 +573,8 @@ mod tests {
         assert!(!notices(|w| w.world_events.push(WorldEvent::ReturnToMenu)));
         assert!(!notices(|w| w.pool.slots[3].spark_count = 1));
         assert!(!notices(|w| w.pool.slots[5].kills = 1));
+        assert!(!notices(
+            |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1
+        ));
     }
 }

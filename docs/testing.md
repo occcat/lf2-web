@@ -5,11 +5,14 @@
 | 级别 | 适用改动 | 验证内容 | 时间、计算、下载与人工成本 |
 | --- | --- | --- | --- |
 | L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、`cargo fmt` 排版、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
-| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`（含[黄金哈希](gameplay-tests.md#黄金哈希)的原生比对）、Python `unittest`、Node `*.test.cjs`、联机中继合成测试。[手动 CI](#手动-ci) 默认覆盖本级除 wasm32 clippy 以外的项目 | 依赖已编译时约 `30 秒`（冷启动约 1 分钟），`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
+| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`（含[黄金哈希](gameplay-tests.md#黄金哈希)的原生比对）、Python `unittest`、Node `*.test.cjs`、联机中继合成测试。[手动 CI](#手动-ci) 默认覆盖本级除 wasm32 clippy 以外的项目 | 依赖已编译时约 `1–2 分钟`，其中[回滚状态用例](#联机回归)占半分钟，`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
 | L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 导入导出、产物同步以及原生与 Wasm 的黄金哈希一致。CI 需开启 `build_wasm`，同时补上 wasm32 clippy | 依赖已编译时约 `20 秒`（冷启动约 1–1.5 分钟），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
-| L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | [真实资源测试](#真实资源测试)、无头招式、闯关、视觉抽样与四协议联机回归。需要覆盖全部角色时用[一条命令普查](gameplay-tests.md#一次跑完全部角色) | 真实资源测试编译后约 40 秒；普查可限定版本与角色，五版全量在 8 核 16 线程上约 7 分钟；高 CPU，需本机 `dist/`，低人工 |
+| L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | [真实资源测试](#真实资源测试)、无头招式、闯关、视觉抽样与四协议联机回归，按改动抽查相关的版本与角色 | 真实资源测试编译后约 1–2 分钟，单局招式或闯关数秒到数分钟；高 CPU，需本机 `dist/`，低人工 |
 | L3 `ego-browser` 与真机联调 | 版本切换、实际资源、输入、音频、渲染、场景 | 启动本地服务并使用 `ego-browser` 实测完整交互路径 | `8–15 分钟`，中内存，仅访问本机回环零外网下载，中人工观察与截图复核 |
+| 全角色普查 | 判定、切帧、生成对象、关卡或角色数据的大范围改动，发布前 | [qa_sweep.py](gameplay-tests.md#一次跑完全部角色) 跑遍五版全部角色的招式与关卡，列出报错、停滞、残留和重放不一致的线索，需要人工对照数据判断。不检查声音和画面观感 | 五版全量在 8 核 16 线程上约 `7 分钟`，占满 CPU，可限定版本与角色。需本机 `dist/`，中人工 |
 | 性能专项 | 渲染、解码、混音、模拟热点，编译配置 | 用[基准](../crates/lf2-bench/README.md)比较单个热点，用[压测工具](gameplay-tests.md#流畅度压测)找出整局里最慢的帧。只测快慢，不判断对错，不能代替上面各级 | 基准每个用例约 `0.2 秒`；压测抽样几十秒，全量计划在 8 个物理核上每种构建 `8–20 分钟`，占满 CPU。真实画面需本机 `dist/`，低人工 |
+
+全角色普查与压测适合放到[可选的远程执行机](#重负载放到另一台机器)。
 
 ## L0 与 L1
 
@@ -101,24 +104,137 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-data --release --loc
 
 空值视为未设置。cargo 在各 crate 目录里运行测试，相对路径会指向错误的位置。黄金哈希的真实资源用例遇到数据文件与录制时不同的版本也会跳过，这条 `SKIPPED` 只在加上 `--nocapture` 时可见。`tools/stress_wasm.cjs` 不会向上查找，在 worktree 中使用时要设置 `LF2_DIST_DIR`。
 
+### 重负载放到另一台机器
+
+全角色普查和流畅度压测会占满 CPU 几分钟到几十分钟。开发机同时在编译或跑其他任务时，压测的耗时不可信，编译也会被拖慢。手边有空闲的多核机器时，可把它当作可选的远程执行机：
+
+- 按[普查的远程步骤](gameplay-tests.md#放到另一台机器上跑)克隆仓库、传送 `cas/` 与 `manifests/`，再运行同样的命令。逐帧结果与平台无关，发现的问题可以拿回本机重放。
+- 同一台机器一次只跑一项。压测期间不要编译，也不要跑普查。
+- 没有这样的机器时，在本机用 `--editions`、`--characters` 和 `--stride` 抽样，并把 `--jobs` 或 `--threads` 调低。
+- 机器地址、口令和含角色名称的完整输出都不提交，PR 中只写脱敏统计。
+
 ## L3
 
 1. 按[资源说明](resources.md)准备本地数据。改动打包脚本时在独立输出目录验证重建，核对五份清单引用的文件大小、摘要和背景音乐路径。
 2. 运行 `python tools/server.py`，用 `ego-browser` 打开 [本地首页](http://127.0.0.1:18765/)。记录浏览器、版本参数和初始状态。
 3. 依次检查 `ver1`、`ver2`、`ver3`、`ntsd`、`vanilla`。每次等待状态栏切换至目标版本并显示角色和地图，检查页面是否停留在资源挂载错误。
-4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入或声音时另测键位、焦点、试音、电平表、`setSinkId` 和切换后的背景音乐。未实测的路径要明确注明。
+4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入时另测键位与焦点。涉及[画面](#画面)或[声音](#声音)时执行对应小节。未实测的路径要明确注明。
 5. 涉及变身渲染时，分别直接选择觉醒凯特和从普通凯特变身，等出场闪烁结束后向左、向右各用一次防、前、攻。检查集气时角色、光圈和进度条，确认释放后仍可正常移动。
 6. 涉及功能键时，按 [功能键表](../README.md#游戏功能键) 逐项对照按钮与组合键，确认 F1 暂停同步配乐，F2 推进后仍暂停，F7 恢复时配乐不断。先验证 F6–F9，再确认 F3 锁定和新一局重置。用全新页面从菜单进入普通闯关，检查解锁前后、清敌确认、搜索框焦点、全屏和窄屏布局。
 7. 关闭测试页和服务，只在 PR 中记录必要的脱敏证据。
+
+下面的命令都在页面控制台执行。改动加载器、渲染或音频接口时，另把新旧加载器与新旧 Wasm 交叉各开一次，页面都应能进入对战并发声，画面或声音的路径可以降低，不能报错。
+
+### 画面
+
+三条路径的画面内容应完全相同，选择规则、降级原因与诊断字段见[渲染路径](rendering.md)。
+
+| 路径 | 网页怎么切换 | 桌面端怎么切换 |
+| --- | --- | --- |
+| `gpu-compose`，GPU 绘制并放大 | 默认，或 `?render=auto` | 默认，或 `--render auto`，启动日志为 `drawing=GPU` |
+| `gpu-scale`，CPU 绘制、GPU 放大 | `?render=scale` | `--render cpu`，启动日志为 `drawing=CPU (--render cpu)` |
+| `canvas2d`，CPU 绘制、浏览器放大 | `?render=cpu`，或关闭“GPU 渲染” | 没有这一级 |
+
+1. 用三种地址各开一局，`Module.renderStatus().path` 应与上表一致。没有真实显卡的机器默认就是 `canvas2d`。
+2. 在 `gpu-compose` 下对战，反复调用 `Module.countWrongPixels()`，每次都应为 `0`。`null` 表示当前画面不是 GPU 画的，不能算通过。
+3. 制造上下文丢失。执行 `loseContext()` 后应立即改用 `canvas2d`，对局不中断。执行 `restoreContext()` 后先回到 `gpu-scale`，随即升回 `gpu-compose`。第三次丢失后停在 `canvas2d`，把“GPU 渲染”关掉再打开才会重新启用。
+
+   ```js
+   lose = document.querySelector('canvas[aria-hidden="true"]').getContext('webgl2').getExtension('WEBGL_lose_context');
+   lose.loseContext();
+   lose.restoreContext(); // 等一秒再执行
+   ```
+
+4. “高刷补帧”默认关闭，此时每秒最多重绘 30 次左右。打开后重绘次数等于屏幕刷新率，对局速度、判定和操作不变。下面这行打印一秒内的重绘次数：
+
+   ```js
+   n = Module._lf2_frame_serial(); setTimeout(() => console.log(Module._lf2_frame_serial() - n), 1000);
+   ```
+
+5. “消除地面色块”默认打开。在 `Lion Forest` 按 F1 暂停后切换开关，关闭时地面露出深浅不一的矩形，打开后消失，角色和其余背景不变。
+6. 刷新页面，三个开关都应保持刷新前的状态。
+
+### 声音
+
+| 路径 | 混音位置 | 怎么切换 |
+| --- | --- | --- |
+| `worklet-wasm` | 音频线程 | 默认 |
+| `worklet-ring` | 主线程，经环形缓冲送出 | `?audio=ring` |
+| `script-processor` | 主线程 | `?audio=script` |
+
+1. 打开页面并点击画布，控制台应显示 `[LF2 audio] worklet-wasm`。出现其他路径时，括号内是退回的原因。
+2. 做[主线程阻塞试验](#主线程阻塞试验)。
+3. 用两个地址参数各开一次，确认有声音，音量归零后电平为 0，调回后恢复。
+4. 在凯特版点击“森林第一关”，配乐响起后按 F1，`__lf2KateWeb.getAudioDiagnostics().sdlLiveRms` 应降为 0，再按一次后从原处续播。
+5. 播放配乐时切换到其他版本。新版本载入后旧声音应立即停止，不与新配乐重叠。
+6. 检查试音、电平表、静音和输出设备切换。
+
+#### 主线程阻塞试验
+
+在音频线程内录音，同时让主线程忙等 500 毫秒。被测声音必须持续且不衰减，会自然减弱的音效分不清是断音还是播完。凯特版的关卡配乐符合要求，试音音效只用来测出声时间。
+
+```js
+async function stallTest(ms = 500, midway = () => {}) {
+  const ctx = Module.audioContext, sleep = t => new Promise(r => setTimeout(r, t));
+  const code = `registerProcessor('tap', class extends AudioWorkletProcessor {
+    constructor() { super(); this.peaks = []; this.port.onmessage = () => this.port.postMessage(this.peaks); }
+    process([input]) { this.peaks.push(Math.max(0, ...(input[0] || []).map(Math.abs))); return true; }
+  })`;
+  if (!ctx.tapReady) await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+  ctx.tapReady = true;
+  const tap = new AudioWorkletNode(ctx, 'tap', { numberOfOutputs: 0 });
+  ctx.__lf2Analyser.connect(tap);
+  await sleep(500);
+  const start = performance.now();
+  while (performance.now() < start + ms / 2);
+  midway();
+  while (performance.now() < start + ms);
+  await sleep(500);
+  const peaks = await new Promise(done => { tap.port.onmessage = e => done(e.data); tap.port.postMessage(0); });
+  ctx.__lf2Analyser.disconnect(tap);
+  const toMs = blocks => Math.round(blocks * 128000 / ctx.sampleRate);
+  let quiet = 0, longest = 0;
+  for (const p of peaks) longest = Math.max(longest, quiet = p < 1e-4 ? quiet + 1 : 0);
+  return { path: Module.audioStatus().path, silentMs: toMs(longest), firstSoundMs: toMs(peaks.findIndex(p => p >= 1e-4)) };
+}
+```
+
+1. 在凯特版点击“森林第一关”，等配乐响起后执行 `await stallTest()`。`silentMs` 是最长的静音，应为 `0`。
+2. 刷新后停在标题画面，执行 `await stallTest(500, Module._lf2_web_test_sound)`，它在阻塞到一半时触发试音。`firstSoundMs` 应约为 `750`，即触发后立刻出声。同时听恢复后有没有积压的声音集中爆发。
+3. 用 `?audio=ring` 重复两步作对照，确认试验本身能发现断音。`silentMs` 应超过 `300`，`firstSoundMs` 应在 `1000` 以上。`script-processor` 阻塞时会重复播放旧缓冲，`silentMs` 没有意义，只看 `firstSoundMs`。
+
+重负载会让主线程和音频线程都变慢。记录系统的 1 分钟平均负载，比较两个构建时在同一台机器上交替各测几次。
 
 ## 本地战斗回归
 
 大批量改动判定、变身、招式表或闯关时，参考[战斗回归步骤](gameplay-tests.md)追加沙包与闯关验证。先按版本抽查，再并行跑完整矩阵，留出数分钟至数十分钟 CPU 时间。无头引擎不检查画面与声音，保留上面的浏览器检查。
 
+改动选人、开战流程，或按槽位区分真人与电脑的代码时，先跑下面的用例，数秒完成，不需要游戏资源：
+
+```bash
+cargo test -p lf2-app --locked --test match_start
+```
+
+它从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。黄金场景直接指定槽位，发现不了这类改动。移植版的槽位规则与原版不同，注释里以 `Original:` 开头的是原版的结果。
+
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
-- 改动回滚联机时，先跑 `cargo test -p lf2-net -p lf2-app --locked` 和 `cargo test -p lf2-golden --test rollback_events --test rollback_state --locked`。前者模拟断网、延迟尖峰、单向延迟、丢包和乱序，后者核对音效与事件不重不漏，以及回滚后的状态与没有回滚过的一致。都不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
+- 改动回滚联机或模拟状态时，先跑下面两条。都不需要游戏资源，也不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
+
+  ```bash
+  cargo test -p lf2-net -p lf2-app --locked
+  cargo test -p lf2-golden --locked --test rollback_events --test rollback_state
+  ```
+
+  | 用例 | 覆盖内容 |
+  | --- | --- |
+  | `lf2-net` 的 `network_outage` | 输入窗口。断网、延迟尖峰、单向延迟、丢包和乱序后不失步，无法恢复时明确报告 |
+  | `lf2-golden` 的 `rollback_events` | 事件去重。音效、配乐切换和返回菜单不重不漏，与没有回滚过的同一局相同 |
+  | `lf2-golden` 的 `rollback_state` | 快照等价。每 8 帧做一次最深回滚后状态逐字段相同，不进状态哈希的内容不影响战局 |
+  | `lf2-app` 的 `rollback_integration` | 八席。八个实例互联，每席只听自己的按键，标签与席位对应，另含等待和失步提示 |
+
+- 新旧版本不能互相回滚联机。`state_hash64` 的算法变了，首次对账就会判为不同步。模拟规则变了，会在两端结果分叉后判为不同步。验证时各端使用同一次构建，改动这两处时在 PR 中写明不兼容。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 
@@ -138,11 +254,11 @@ node relay/qa-wasm.mjs --long
 
 | 输入项 | 默认 | 作用 | 作业耗时（冷缓存 / 热缓存） |
 | --- | --- | --- | --- |
-| 无需开启 | 始终运行 | 快速检查：工具链版本、忽略规则、Python、网页脚本、联机中继和除 `lf2-desktop` 外的 Rust 测试，其中包括黄金哈希 | 约 1.5 分钟 / 45–85 秒 |
+| 无需开启 | 始终运行 | 快速检查：工具链版本、忽略规则、Python、网页脚本、联机中继和除 `lf2-desktop` 外的 Rust 测试，其中包括黄金哈希 | 约 2.5 分钟 / 80–145 秒 |
 | `lint` | 开 | 在快速检查中运行 `cargo fmt` 与 clippy，同时控制桌面端和 Wasm 作业里的 clippy | 已计入各作业 |
 | `desktop` | 开 | 安装 `libasound2-dev`，对 `lf2-desktop` 运行 clippy 与测试，与快速检查并行 | 约 2.5 分钟 / 40–90 秒 |
-| `build_wasm` | 关 | 运行两遍 wasm32 clippy 与 L2 全部步骤，含原生与 Wasm 的黄金哈希对拍，与快速检查并行 | 约 2 分钟 / 55–90 秒 |
-| `os_matrix` | 关 | 快速检查与桌面端检查在 macOS 与 Windows 上也各跑一遍，Wasm 作业仍只用 Linux | 冷缓存时每个作业约 2–4 分钟，三个系统并行，macOS 运行器有时要排队 |
+| `build_wasm` | 关 | 运行两遍 wasm32 clippy 与 L2 全部步骤，含原生与 Wasm 的黄金哈希对拍，与快速检查并行 | 约 2 分钟 / 50–95 秒 |
+| `os_matrix` | 关 | 快速检查与桌面端检查在 macOS 与 Windows 上也各跑一遍，Wasm 作业仍只用 Linux | 快速检查约 3.5 分钟，桌面端冷缓存约 2–4 分钟、热缓存约 1–1.5 分钟，三个系统并行，macOS 运行器有时要排队 |
 
 ```bash
 # 默认：快速检查、lint 与桌面端
@@ -161,11 +277,11 @@ gh workflow run ci.yml --ref main -f lint=false -f desktop=false
 
 工具链版本同时写在 `rust-toolchain.toml` 和工作流的 `RUST_TOOLCHAIN`，升级时一起修改，快速检查会核对两处是否一致。所有 action 按完整提交固定。Rust、pip 和 npm 依赖均有缓存，工作区自身的 crate 每次重新编译。
 
-GitHub 按分支隔离缓存，工作分支能读取 `main` 的缓存。一次运行的 Rust 缓存合计约 1 GB，仓库总额度默认为 10 GB，因此 Rust 缓存只由 `main` 写入，工作分支只读，首次运行就能恢复 `main` 的依赖。改动 `Cargo.lock`、任一 `Cargo.toml` 或工具链的分支会从 `main` 的旧缓存部分恢复，每次重编变化的依赖，合并后在 `main` 上运行一次即可更新。macOS 与 Windows 的缓存需在 `main` 上开启 `os_matrix` 才会写入。
+GitHub 按分支隔离缓存，工作分支能读取 `main` 的缓存。一次运行的 Rust 缓存合计约 1 GB，开启 `os_matrix` 时约 2 GB，仓库总额度默认为 10 GB，因此 Rust 缓存只由 `main` 写入，工作分支只读，首次运行就能恢复 `main` 的依赖。改动 `Cargo.lock`、任一 `Cargo.toml` 或工具链的分支会从 `main` 的旧缓存部分恢复，每次重编变化的依赖，合并后在 `main` 上运行一次即可更新。macOS 与 Windows 的缓存需在 `main` 上开启 `os_matrix` 才会写入。依赖每变化一次，`main` 就多留一份旧缓存，总量接近额度时由 GitHub 从最久未使用的开始淘汰，不必手动清理。
 
 ### 用 CI 分担验证
 
-- **合并前**：L1 与 L2 的全量验证可以交给工作分支上的手动 CI，本机只跑 L0 和与改动直接相关的用例。CI 验证的提交就是准备合并的提交，之后又改了代码要重新触发，只改文档时补跑 L0。L2.5、L3 与性能专项仍在本机完成。
+- **合并前**：L1 与 L2 的全量验证可以交给工作分支上的手动 CI，本机只跑 L0 和与改动直接相关的用例。CI 验证的提交就是准备合并的提交，之后又改了代码要重新触发，只改文档时补跑 L0。L2.5、L3、全角色普查与性能专项仍在本机或[远程执行机](#重负载放到另一台机器)完成。
 - **合并时**：分支落后于 `main` 但没有冲突时直接合并，不必先合入 `main` 重测。出现冲突时才合入最新 `main`，解决后重新测试。
 - **合并后**：在 `main` 上运行一次下面第二条命令，检查合并后的整体结果，同时更新供各分支使用的缓存。失败时先修复 `main`，再合并其他分支。
 

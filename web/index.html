@@ -2183,7 +2183,7 @@ function updateDrawerScopeButtons() {
       }
       return state;
     },
-    getRenderDiagnostics: () => (Module.renderStatus ? Module.renderStatus() : null),
+    getRenderDiagnostics: () => (Module.renderDiagnostics ? Module.renderDiagnostics() : null),
     getAudioDiagnostics() {
       const ctxs = getSdlAudioContexts();
       return {

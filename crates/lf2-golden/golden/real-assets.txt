@@ -235,7 +235,7 @@ ntsd/battle 180 trace=978dc8c5179a0539 hash64=a760cc985ccf0e29 world=892afafa206
 ntsd/battle 240 trace=37caa5da152e38d0 hash64=f1846c036f7e4436 world=c83e567a3f99db30 live=70707e277fd72679 residue=1dd9e0057a0893c6
 ntsd/battle 300 trace=f90fb4bdfc35ba59 hash64=160d2202eacb52ce world=e818ab083be728e5 live=afe210ee6f0b974e residue=894a7113639f0d38
 ntsd/battle 360 trace=b4c24582de8d90b3 hash64=0ff0f404f4b5f413 world=fa1eef18e413117d live=c55615f5fcb3eaec residue=b6f13fe2f7376b9b
-ntsd/battle 420 trace=952e90906d3b0c11 hash64=558f64d57a820223 world=ae9e409e898f736b live=26b390262191077b residue=47f83c0451a96432
-ntsd/battle 480 trace=75937531b5b58ab4 hash64=8550a14a62ed18dd world=f6a8aa17e75a2b48 live=fa3743add4e4a554 residue=0e337546349b32b2
-ntsd/battle 540 trace=4240fe81e1381601 hash64=e77f4ab64aa2dbb0 world=34424fb8d0a37115 live=2811d65324449da2 residue=63edc41021c5b640
-ntsd/battle 600 trace=53828ce975764825 hash64=d1714e25936d670c world=7fae4c62248aee8b live=ab325f362394652b residue=cfc32926f2953c5e
+ntsd/battle 420 trace=d7a42494c3f51a50 hash64=f7d2714b40c371bf world=ae9e409e898f736b live=eafe27e4a2f947bd residue=b825ea79387f2af9
+ntsd/battle 480 trace=fcff9bfd9218b6c8 hash64=410db4bd98163442 world=f6a8aa17e75a2b48 live=998709684ee80ae0 residue=b3c81bf88a7aeeeb
+ntsd/battle 540 trace=470747f6f6941bbc hash64=1da89782d41e088f world=34424fb8d0a37115 live=1f0dbb51f090a3a0 residue=270e8098207aed45
+ntsd/battle 600 trace=0e4f818b1adce53c hash64=f1b621393f8b81d5 world=7fae4c62248aee8b live=8009ecb319b5c570 residue=2a1ee3865139c45e

@@ -5,7 +5,7 @@ use crate::events::{NoopObserver, SimObserver};
 use crate::object::ObjectPool;
 use lf2_core::{
     ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, STATE_CATCHING, STATE_LYING,
-    STATE_PICKED_CAUGHT, STATE_RUNNING, TYPE_ATTACK, TYPE_CHARACTER,
+    STATE_PICKED_CAUGHT, STATE_RUNNING, TYPE_ATTACK,
 };
 use lf2_data::{AssetDb, CPOINT_THROWVX_SENTINEL};
 
@@ -317,7 +317,9 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                     }
                 }
             }
-        } else if obj_file.obj_type == TYPE_CHARACTER {
+        } else {
+            // 0x00418C30 sends every catcher whose pair is gone back to frame 0, whatever its type.
+            // Projectiles rely on it to end a grab: NTSD's Tsukuyomi crow 220 clears its props from there.
             pool.slots[oid].frame_id1 = 0;
             pool.slots[oid].cpoint_catcher = -1;
         }
@@ -588,7 +590,10 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                 let p_idx = ps.as_usize();
                 if p_idx < MAX_OBJECTS && p_idx != i {
                     if let Some((p_fidx, p_file)) = db.file_by_id(partner_id) {
+                        // Its player goes on controlling it, and `owner` tells who that is.
+                        let owner = pool.slots[p_idx].owner;
                         pool.slots[p_idx].reset();
+                        pool.slots[p_idx].owner = owner;
                         pool.slots[p_idx].file_idx = p_fidx;
                         pool.slots[p_idx].weapon_hp = p_file.weapon_hp;
                         pool.exists[p_idx] = true;

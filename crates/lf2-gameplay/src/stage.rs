@@ -7,8 +7,8 @@
 use crate::object::ObjectPool;
 use lf2_core::{
     Lf2Prng, ObjSlot, CRIMINAL_DAT, FACING_LEFT, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, MILK_DAT,
-    STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID, STATE_LYING,
-    STATE_SELF_DESPAWN, TYPE_CHARACTER, TYPE_CRIMINAL,
+    STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID,
+    STATE_INJURED_2, STATE_LYING, STATE_SELF_DESPAWN, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
 use lf2_data::{AssetDb, EnemySpawnIr, PhaseIr, StageCatalog, StageIr};
 use lf2_lua::StageVars;
@@ -327,8 +327,13 @@ impl StageRuntime {
     }
 
     /// Invariant #7 (`qa_stage_patches.py`): spawns a queued unit; if the 380-slot dynamic pool
-    /// (`20..400`) is full and a required character spawn is blocked, evicts an expiring actor or
-    /// the weakest ordinary team-1 recruit (`id in 30..=37`, `max_hp <= 200`, ungrabbed).
+    /// (`20..400`) is full and a required character spawn is blocked, evicts an expiring actor, else
+    /// the weakest clone, else the weakest ordinary team-1 recruit (`id in 30..=37`,
+    /// `max_hp <= 200`, ungrabbed).
+    ///
+    /// The original evicts nobody: its stage waits until a slot becomes free. With unlimited MP,
+    /// fighters who summon clones refill the slots faster than those run out, and the enemy the
+    /// stage waits for never appears.
     pub fn spawn_queued_unit(
         &mut self,
         pool: &mut ObjectPool,
@@ -370,7 +375,8 @@ impl StageRuntime {
 
         const MAX_RECRUIT_HP: i32 = 200;
         let mut replace: i32 = -1;
-        let mut weakest_hp: i32 = MAX_RECRUIT_HP + 1;
+        // Clones sort before recruits, then the lowest `max_hp` wins.
+        let mut weakest = (true, MAX_RECRUIT_HP + 1);
 
         for slot in FIRST_DYNAMIC_SLOT..MAX_OBJECTS {
             if queued_slots[slot] || env.slot_reserved.map(|mask| mask[slot]).unwrap_or(false) {
@@ -401,20 +407,22 @@ impl StageRuntime {
                 break;
             }
 
-            let cpoint_kind = file
+            let (cpoint_kind, state) = file
                 .frames
                 .get(obj.frame_id1 as usize)
-                .map(|f| f.cpoint.kind)
-                .unwrap_or(0);
-            if file.obj_type == TYPE_CHARACTER
-                && obj.team == 1
+                .map_or((0, 0), |f| (f.cpoint.kind, f.state));
+            if file.obj_type != TYPE_CHARACTER || cpoint_kind != 0 {
+                continue;
+            }
+            // Moves run through helpers that count as clones. Their frames have this state.
+            let is_clone = obj.clone >= 0 && state != STATE_INJURED_2;
+            let is_recruit = obj.team == 1
                 && obj.owner == slot as i32
                 && obj.clone < 0
-                && (30..=37).contains(&file.id)
-                && cpoint_kind == 0
-                && obj.max_hp < weakest_hp
-            {
-                weakest_hp = obj.max_hp;
+                && (30..=37).contains(&file.id);
+            let rank = (is_recruit, obj.max_hp);
+            if (is_clone || is_recruit) && rank < weakest {
+                weakest = rank;
                 replace = slot as i32;
             }
         }

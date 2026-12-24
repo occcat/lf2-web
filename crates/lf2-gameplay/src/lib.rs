@@ -73,8 +73,8 @@ pub use weapon::{
     world_validate_weapon_holders, wpoint_sync_single,
 };
 pub use world::{
-    FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent, WorldState,
-    FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET,
+    CorpseTimers, FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent, WorldState,
+    FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, STUCK_CORPSE_TICKS,
 };
 
 #[cfg(test)]
@@ -283,6 +283,7 @@ mod tests {
         pool.slots[3].x = 200;
         pool.slots[3].z = 400;
         pool.slots[3].frame_id1 = 9; // STATE_RUNNING
+        pool.slots[3].owner = 5;
         pool.exists[3] = true;
 
         assert_eq!(
@@ -294,6 +295,37 @@ mod tests {
         assert_eq!(pool.slots[2].fusion_state, 1);
         assert_eq!(pool.slots[2].frame_id1, 290);
         assert!(!pool.exists[3]);
+
+        // Time runs out: Freeze returns to the same slot, still controlled by the same player.
+        pool.slots[2].frame_id1 = 0;
+        pool.slots[2].firen_counter = 0;
+        world_process_firzen_fusion(&mut pool, &db, 0);
+        assert_eq!(pool.slots[2].file_idx, firen_idx);
+        assert!(pool.exists[3]);
+        assert_eq!(pool.slots[3].file_idx, freeze_idx);
+        assert_eq!(pool.slots[3].owner, 5);
+    }
+
+    #[test]
+    fn firzen_split_at_the_end_of_a_round_keeps_both_players() {
+        let db = build_synthetic_db(Edition::Vanilla);
+        let mut world = WorldState::new(Edition::Vanilla);
+        assert!(world.spawn_fighter(&db, 0, FIRZEN_DAT, 1, 400, 400, true));
+        let firzen = &mut world.pool.slots[0];
+        firzen.fusion_state = 1;
+        firzen.fusion_partner = Some(ObjSlot(3));
+        firzen.fusion_self_id = FIREN_DAT as i32;
+        firzen.fusion_partner_id = FREEZE_DAT as i32;
+        world.pool.slots[3].owner = 5;
+        world.round_counter = 350;
+
+        world.step_battle_frame(&db, &FrameInput::default(), &mut NoopObserver);
+        for (slot, id, owner) in [(0, FIREN_DAT, 0), (3, FREEZE_DAT, 5)] {
+            let fighter = &world.pool.slots[slot];
+            assert!(world.pool.exists[slot]);
+            assert_eq!(db.file(fighter.file_idx).unwrap().id, id);
+            assert_eq!(fighter.owner, owner);
+        }
     }
 
     #[test]

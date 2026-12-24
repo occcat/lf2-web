@@ -308,6 +308,14 @@ impl Object {
         }
     }
 
+    /// Slot of the fighter who merged into this one and returns there when the fusion ends.
+    #[inline]
+    pub fn hidden_partner(&self) -> Option<usize> {
+        self.fusion_partner
+            .filter(|_| self.fusion_state >= 0)
+            .map(ObjSlot::as_usize)
+    }
+
     /// Sets the inline POD entity tag (truncated cleanly to 24 UTF-8 bytes).
     pub fn set_tag(&mut self, tag: &str) {
         self.tag = [0; 24];

@@ -566,6 +566,17 @@ pub fn render_battle_world(
             if let Some(t) = sb4 {
                 renderer.draw_sprite(t, None, 0x96, footer_y, false, 255);
             }
+            // Men lost and damage taken, for both armies.
+            let armies = &world.battle_hud_ctx;
+            let [damage1, damage2] = armies.damage_taken.0;
+            for (count, x, color) in [
+                (armies.team1_kills_or_deaths, 0xf3, 0xff_afaf),
+                (damage1, 0x143, 0xff_afaf),
+                (armies.team2_kills_or_deaths, 0x1e3, 0xaf_afff),
+                (damage2, 0x233, 0xaf_afff),
+            ] {
+                renderer.draw_text_opaque(&count.to_string(), x, footer_y + 0x17, 0, color, 1);
+            }
             if let Some(t) = sb3 {
                 renderer.draw_sprite(t, None, 0x96, footer_y + 0x2d, false, 255);
             }

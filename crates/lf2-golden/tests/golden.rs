@@ -39,6 +39,11 @@ fn ntsd_matches_golden() {
 }
 
 #[test]
+fn lua_matches_golden() {
+    check("lua");
+}
+
+#[test]
 fn frames_match_golden() {
     if let Some(dir) = std::env::var_os("LF2_GOLDEN_DUMP") {
         let dir = std::path::PathBuf::from(dir);

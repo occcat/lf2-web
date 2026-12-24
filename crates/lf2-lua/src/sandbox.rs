@@ -19,6 +19,7 @@ use crate::dsl::{
     HookKind, ItrDef, OpointDef, ScriptRegistry, SpriteSheetDef, StageHookKind, StagePhaseDef,
     StageScriptDef, StageSequenceStep, StageSpawnSpec,
 };
+use crate::stable;
 use crate::vars::VarValue;
 
 /// Execution fuel & memory budget parameters for [`LuaSandbox`].
@@ -563,8 +564,7 @@ impl LuaSandbox {
             // 8. Build `_ENV` empty read-only proxy delegating to `env_backing`.
             let env_backing = Table::new(&ctx);
             for &safe_name in &[
-                "assert", "error", "ipairs", "next", "pairs", "pcall", "rawget", "select",
-                "tostring", "type",
+                "assert", "error", "ipairs", "pcall", "rawget", "select", "type",
             ] {
                 let v = ctx.get_global(safe_name);
                 if !v.is_nil() {
@@ -575,6 +575,7 @@ impl LuaSandbox {
                 .set(ctx, "getmetatable", safe_getmetatable)
                 .unwrap();
             env_backing.set(ctx, "tonumber", safe_tonumber).unwrap();
+            stable::install(ctx, env_backing, math_backing, table_backing);
             env_backing.set(ctx, "math", math_proxy).unwrap();
             env_backing.set(ctx, "string", string_proxy).unwrap();
             env_backing.set(ctx, "table", table_proxy).unwrap();
@@ -682,7 +683,7 @@ impl LuaSandbox {
 
         let compile_res = self.lua.try_enter(|ctx| {
             let env = ctx.fetch(&self.frozen_env);
-            let closure = Closure::load_with_env(ctx, Some(name), source.as_bytes(), env)?;
+            let closure = stable::compile(ctx, name, source.as_bytes(), env)?;
             ctx.fetch(&self.exec).restart(ctx, closure.into(), ());
             Ok(())
         });
@@ -736,7 +737,7 @@ impl LuaSandbox {
         self.pending_op.borrow_mut().take();
         let compile_res = self.lua.try_enter(|ctx| {
             let env = ctx.fetch(&self.frozen_env);
-            let closure = Closure::load_with_env(ctx, Some(name), source.as_bytes(), env)?;
+            let closure = stable::compile(ctx, name, source.as_bytes(), env)?;
             ctx.fetch(&self.exec).restart(ctx, closure.into(), ());
             Ok(())
         });
@@ -897,6 +898,9 @@ impl LuaSandbox {
 
             // Enforce memory cap before continuing or returning from long loops.
             if self.lua.total_memory() > max_mem {
+                // A cycle that is already running keeps what it has marked, even if that has become
+                // garbage since. Only a second one frees all of it, whatever came before.
+                self.lua.gc_collect();
                 self.lua.gc_collect();
                 if self.lua.total_memory() > max_mem {
                     self.lua.enter(|ctx| ctx.fetch(&self.exec).stop(&ctx));
@@ -1008,6 +1012,15 @@ impl LuaSandbox {
 // Bridge Operation Execution
 // ============================================================================
 
+/// Lets only finite numbers into the world. Processors disagree about the sign of the NaN that
+/// calculations with the others end in, and peers would no longer compare equal.
+fn finite<const N: usize>(values: [f64; N]) -> Result<[f64; N], String> {
+    match values.iter().find(|value| !value.is_finite()) {
+        Some(value) => Err(format!("cannot use {value} as a position or velocity")),
+        None => Ok(values),
+    }
+}
+
 fn execute_bridge_op(bridge: &mut dyn SimWorldBridge, op: BridgeOp) -> Result<BridgeReply, String> {
     match op {
         BridgeOp::GetTick => Ok(BridgeReply::Int(bridge.tick() as i64)),
@@ -1027,7 +1040,7 @@ fn execute_bridge_op(bridge: &mut dyn SimWorldBridge, op: BridgeOp) -> Result<Br
             let as_f64 = |v: &BridgeValue| -> Result<f64, String> {
                 match *v {
                     BridgeValue::Int(i) => Ok(i as f64),
-                    BridgeValue::Float(f) => Ok(f),
+                    BridgeValue::Float(f) => finite([f]).map(|[f]| f),
                     _ => Err(format!("expected number for entity.{field}")),
                 }
             };
@@ -1058,10 +1071,12 @@ fn execute_bridge_op(bridge: &mut dyn SimWorldBridge, op: BridgeOp) -> Result<Br
             Ok(BridgeReply::Nil)
         }
         BridgeOp::EntitySetPos { slot, x, y, z } => {
+            let [x, y, z] = finite([x, y, z])?;
             bridge.entity_set_pos(slot, x, y, z);
             Ok(BridgeReply::Nil)
         }
         BridgeOp::EntitySetVel { slot, vx, vy, vz } => {
+            let [vx, vy, vz] = finite([vx, vy, vz])?;
             bridge.entity_set_vel(slot, vx, vy, vz);
             Ok(BridgeReply::Nil)
         }
@@ -1119,13 +1134,16 @@ fn execute_bridge_op(bridge: &mut dyn SimWorldBridge, op: BridgeOp) -> Result<Br
             z,
             vx,
             vz,
-        } => Ok(
-            match bridge.spawn_projectile(owner_slot, &id, x, y, z, vx, vz) {
+        } => {
+            let [x, y, z, vx, vz] = finite([x, y, z, vx, vz])?;
+            let spawned = bridge.spawn_projectile(owner_slot, &id, x, y, z, vx, vz);
+            Ok(match spawned {
                 Some(slot) => BridgeReply::Entity(slot),
                 None => BridgeReply::Nil,
-            },
-        ),
+            })
+        }
         BridgeOp::SpawnEffect { name, x, y, z } => {
+            let [x, y, z] = finite([x, y, z])?;
             bridge.spawn_effect(&name, x, y, z);
             Ok(BridgeReply::Nil)
         }
@@ -1895,10 +1913,11 @@ fn opt_i32(v: Value<'_>) -> Option<i32> {
     }
 }
 
+/// A finite number, see [`finite`].
 fn opt_f64(v: Value<'_>) -> Option<f64> {
     match v {
         Value::Integer(i) => Some(i as f64),
-        Value::Number(n) => Some(n),
+        Value::Number(n) if n.is_finite() => Some(n),
         _ => None,
     }
 }
@@ -2000,7 +2019,7 @@ fn parse_entity_table<'gc>(
     // Parse sprite sheets
     let mut sheets = Vec::new();
     if let Value::Table(st) = tbl.get(ctx, "sheets") {
-        let len = st.length();
+        let len = stable::border(st);
         for i in 1..=len {
             if let Value::Table(item) = st.get(ctx, i) {
                 sheets.push(SpriteSheetDef {
@@ -2017,7 +2036,7 @@ fn parse_entity_table<'gc>(
     // Parse combos
     let mut combos = Vec::new();
     if let Value::Table(ct) = tbl.get(ctx, "combos") {
-        let len = ct.length();
+        let len = stable::border(ct);
         for i in 1..=len {
             if let Value::Table(item) = ct.get(ctx, i) {
                 combos.push(ComboDef {
@@ -2034,9 +2053,9 @@ fn parse_entity_table<'gc>(
     // AND array style `{ { id = 0, ... }, { id = 235, ... } }`.
     let mut frames = BTreeMap::new();
     if let Value::Table(ft) = tbl.get(ctx, "frames") {
-        let mut cursor = Value::Nil;
-        while let piccolo::table::NextValue::Found { key, value } = ft.next(cursor) {
-            if let Value::Table(f) = value {
+        // In key order, so that the same one of two entries with equal ids wins everywhere.
+        for key in stable::sorted_keys(ctx, ft)? {
+            if let Value::Table(f) = ft.get_value(key) {
                 let explicit_id = opt_i32(f.get(ctx, "id")).map(|v| v.max(0) as u32);
                 let key_id = match key {
                     Value::Integer(k) if k >= 0 => Some(k as u32),
@@ -2046,7 +2065,6 @@ fn parse_entity_table<'gc>(
                     frames.insert(frame_id, parse_frame_table(ctx, frame_id, f));
                 }
             }
-            cursor = key;
         }
     }
 
@@ -2101,7 +2119,7 @@ fn parse_entity_table<'gc>(
 fn parse_frame_table<'gc>(ctx: Context<'gc>, frame_id: u32, f: Table<'gc>) -> FrameDef {
     let mut itrs = Vec::new();
     if let Value::Table(it) = f.get(ctx, "itr") {
-        let len = it.length();
+        let len = stable::border(it);
         for i in 1..=len {
             if let Value::Table(e) = it.get(ctx, i) {
                 itrs.push(ItrDef {
@@ -2125,7 +2143,7 @@ fn parse_frame_table<'gc>(ctx: Context<'gc>, frame_id: u32, f: Table<'gc>) -> Fr
 
     let mut bdys = Vec::new();
     if let Value::Table(bt) = f.get(ctx, "bdy") {
-        let len = bt.length();
+        let len = stable::border(bt);
         for i in 1..=len {
             if let Value::Table(e) = bt.get(ctx, i) {
                 bdys.push(BdyDef {
@@ -2217,7 +2235,7 @@ fn parse_sequence_steps<'gc>(
     steps_tbl: Table<'gc>,
 ) -> Result<CompiledSequence, PiccoloError<'gc>> {
     let mut steps = Vec::new();
-    let len = steps_tbl.length();
+    let len = stable::border(steps_tbl);
     for i in 1..=len {
         let Value::Table(item) = steps_tbl.get(ctx, i) else {
             return Err(PiccoloError::from_value(
@@ -2300,7 +2318,7 @@ fn parse_single_phase_table<'gc>(
     };
     let mut enemies = Vec::new();
     if let Value::Table(et) = p.get(ctx, "enemies") {
-        let elen = et.length();
+        let elen = stable::border(et);
         for j in 1..=elen {
             if let Value::Table(e) = et.get(ctx, j) {
                 enemies.push(parse_spawn_spec(ctx, e)?);
@@ -2355,7 +2373,7 @@ fn parse_stage_table<'gc>(
     let mut phases = Vec::new();
     let mut phase_hooks = HashMap::new();
     if let Value::Table(pt) = tbl.get(ctx, "phases") {
-        let len = pt.length();
+        let len = stable::border(pt);
         for i in 1..=len {
             let phase_idx = (i - 1) as usize;
             if let Value::Table(p) = pt.get(ctx, i) {

@@ -2053,7 +2053,7 @@ impl WorldState {
                     count = (face_mode / 10) as usize;
                     face_mode %= 10;
                 }
-                let mut spawned_slots = [0usize; 128];
+                let mut spawned_slots = [0usize; MAX_OBJECTS];
                 let mut spawned_count = 0usize;
 
                 let (
@@ -2084,9 +2084,6 @@ impl WorldState {
                 };
 
                 for k in 0..count {
-                    if spawned_count >= 128 {
-                        break;
-                    }
                     let (Some(ns_slot), Some((of_idx, of))) =
                         (self.pool.find_free_slot(50), db.file_by_id(op.oid))
                     else {

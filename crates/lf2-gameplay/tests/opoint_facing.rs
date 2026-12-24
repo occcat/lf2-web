@@ -4,7 +4,7 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, WorldState};
+use lf2_gameplay::{FrameInput, Object, WorldState};
 
 const FIGHTER: u32 = 1;
 const STAR: u32 = 219;
@@ -53,8 +53,8 @@ id: 0 file: bg\arena.dat
     AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", None).expect("synthetic db")
 }
 
-/// Facing of every star released by a caster that faces `caster`.
-fn released(facing: i32, caster: u8) -> Vec<u8> {
+/// Every star released by a caster that faces `caster`.
+fn stars(facing: i32, caster: u8) -> Vec<Object> {
     let db = db_with_facing(facing);
     let mut world = WorldState::new(Edition::Vanilla);
     world.mode = GameMode::Vs;
@@ -69,7 +69,14 @@ fn released(facing: i32, caster: u8) -> Vec<u8> {
     let star = db.file_idx_by_id(STAR).expect("known id");
     (0..MAX_OBJECTS)
         .filter(|&i| world.pool.exists[i] && world.pool.slots[i].file_idx == star)
-        .map(|i| world.pool.slots[i].facing)
+        .map(|i| world.pool.slots[i])
+        .collect()
+}
+
+fn released(facing: i32, caster: u8) -> Vec<u8> {
+    stars(facing, caster)
+        .iter()
+        .map(|star| star.facing)
         .collect()
 }
 
@@ -89,4 +96,15 @@ fn tens_are_a_count_and_units_a_direction() {
         assert_eq!(released(30, caster), [caster; 3]);
         assert_eq!(released(21, caster), [turned; 2]);
     }
+}
+
+/// Hunter's arrow rain in Kate's editions asks for 200 at once. Only free slots limit the count, and
+/// the objects fan out evenly to both sides.
+#[test]
+fn a_large_count_is_released_whole() {
+    let fan = stars(2000, FACING_RIGHT);
+    assert_eq!(fan.len(), 200);
+    assert_eq!(fan[0].z_velocity, -5.0);
+    assert_eq!(fan[199].z_velocity, 5.0);
+    assert_eq!(stars(9990, FACING_RIGHT).len(), MAX_OBJECTS - 50);
 }

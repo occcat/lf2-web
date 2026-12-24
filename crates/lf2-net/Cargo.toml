@@ -7,5 +7,8 @@ description = "100% pure-Rust sub-5ms deterministic GGPO rollback netcode, 48B 8
 
 [dependencies]
 
+[dev-dependencies]
+lf2-testkit.workspace = true
+
 [lints]
 workspace = true

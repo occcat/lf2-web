@@ -592,10 +592,7 @@ const KNOWN: [(Edition, &[(&str, usize)]); 5] = [
     (Edition::Kate3, &[]),
     (
         Edition::Ntsd,
-        &[
-            ("read-differently", 4),
-            ("missing-sheet", 2),
-        ],
+        &[("read-differently", 4), ("missing-sheet", 2)],
     ),
 ];
 

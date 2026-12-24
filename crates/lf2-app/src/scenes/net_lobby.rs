@@ -119,7 +119,17 @@ impl NetLobbyScene {
     }
 
     /// Forwards keystrokes to the IP input widget while in `ClientIpInput`.
+    ///
+    /// The digits and the period of the numeric keypad count as well. The original ignores them.
     pub fn on_key_down(&mut self, vk: u8) {
+        const NUMPAD_0: u8 = VirtualKey::Numpad0.as_u8();
+        const NUMPAD_9: u8 = VirtualKey::Numpad9.as_u8();
+        const DECIMAL: u8 = VirtualKey::Decimal.as_u8();
+        let vk = match vk {
+            NUMPAD_0..=NUMPAD_9 => vk - NUMPAD_0 + b'0',
+            DECIMAL => VirtualKey::OemPeriod.as_u8(),
+            _ => vk,
+        };
         if self.state == NetLobbyState::ClientIpInput && self.ip_input.active {
             self.ip_input.handle_vk(vk);
         }
@@ -188,7 +198,10 @@ impl NetLobbyScene {
             || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
             || input.is_vk_just_pressed(VirtualKey::Escape);
 
-        if self.state == NetLobbyState::HostWaiting {
+        if matches!(
+            self.state,
+            NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting
+        ) {
             if k_defend || input.is_mouse_lbutton_just_pressed() {
                 return self.cancel_and_exit();
             }
@@ -196,12 +209,18 @@ impl NetLobbyScene {
         }
 
         if self.state == NetLobbyState::ClientIpInput {
-            if k_defend || input.is_mouse_lbutton_just_pressed() {
+            // The keys of the players type here, only Escape is free.
+            if input.is_vk_just_pressed(VirtualKey::Escape) || input.is_mouse_lbutton_just_pressed()
+            {
                 self.state = NetLobbyState::Menu;
                 return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
             }
             if !self.ip_input.active || input.is_vk_just_pressed(VirtualKey::Return) {
-                let ip = self.ip_input.text.clone();
+                let ip = self.ip_input.text.trim().to_string();
+                if ip.is_empty() {
+                    self.ip_input.active = true;
+                    return Vec::new();
+                }
                 return self.connect_client(is_web, &ip, self.default_port);
             }
             return Vec::new();
@@ -237,6 +256,7 @@ impl NetLobbyScene {
                     if is_web {
                         actions.extend(self.connect_client(true, "127.0.0.1", self.default_port));
                     } else {
+                        self.status_msg.clear();
                         self.ip_input.clear_and_activate();
                         self.state = NetLobbyState::ClientIpInput;
                     }
@@ -257,6 +277,68 @@ impl NetLobbyScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Presses and releases `vk`, then runs one tick.
+    fn tap(lobby: &mut NetLobbyScene, input: &mut InputState, vk: u8) -> Vec<HostAction> {
+        let ctrl = ControlConfig::authentic_defaults();
+        let slots = CharSlotUi::default_char_select_slots();
+        input.on_key_down(vk, false);
+        lobby.on_key_down(vk);
+        input.on_key_up(vk);
+        let actions = lobby.update(false, input, &ctrl, &slots);
+        input.end_tick();
+        actions
+    }
+
+    #[test]
+    fn an_address_can_be_typed_with_keys_that_are_also_controls() {
+        const DOT: u8 = VirtualKey::OemPeriod.as_u8();
+        const ENTER: u8 = VirtualKey::Return.as_u8();
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.cursor = 1;
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), vec![], "still empty");
+        assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
+
+        // The right half of the address comes from the numeric keypad, where the defaults keep
+        // attack, jump and defend of the second player.
+        let keypad = |digit: u8| VirtualKey::Numpad0.as_u8() + digit;
+        let decimal = VirtualKey::Decimal.as_u8();
+        for vk in [b'1', b'0', DOT, b'7', DOT, keypad(3), decimal, keypad(2)] {
+            assert_eq!(tap(&mut lobby, &mut input, vk), vec![]);
+        }
+        assert_eq!(
+            tap(&mut lobby, &mut input, ENTER),
+            vec![HostAction::NetConnectClient {
+                ip: "10.7.3.2".into(),
+                port: DEFAULT_NET_PORT
+            }]
+        );
+        assert_eq!(lobby.state, NetLobbyState::ClientConnecting);
+    }
+
+    #[test]
+    fn waiting_ignores_everything_but_cancel() {
+        for state in [NetLobbyState::HostWaiting, NetLobbyState::ClientConnecting] {
+            let mut lobby = NetLobbyScene::new();
+            let mut input = InputState::new();
+            lobby.state = state;
+            assert_eq!(
+                tap(&mut lobby, &mut input, VirtualKey::Return.as_u8()),
+                vec![]
+            );
+            assert_eq!(lobby.state, state);
+            assert_eq!(
+                tap(&mut lobby, &mut input, VirtualKey::Escape.as_u8()),
+                vec![
+                    HostAction::NetCancelAndExit,
+                    HostAction::ChangeScene(SceneId::Title)
+                ]
+            );
+        }
+    }
 
     #[test]
     fn ip_input_widget_matches_0x004031d0_filter_and_web_fallback_is_nonblocking() {

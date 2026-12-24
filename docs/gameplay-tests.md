@@ -134,7 +134,7 @@ cargo test -p lf2-gameplay --release --locked --test shockwave_stones -- --inclu
 
 用例固定了三个招式在五个距离上首次命中的帧、受击者的最低血量和冲击波的最远距离。其中的合成数据用例不需要资源。
 
-最远距离依次为 263、43 和 375，原版在相同站位下是 300、90 和 435。差别来自移植版对所有对象生效的两条规则：`opoint` 生成的对象当帧不走帧；从外部切入一帧时，切入的那一帧不计入 `wait`。因此冲击波丢第一块石头的时间比原版早两帧。临时去掉这两条规则后，全部场景与原版逐帧一致。如果以后改动这两条规则，需要同步更新用例里的数值。
+最远距离依次为 300、90 和 435。用例里的数值都取自[原版的战斗循环](original-parity.md)，三个版本完全相同。失败时先查是哪条规则偏离了原版，不要直接改数值。最容易影响这些招式的是[三条时序规则](original-parity.md#三条时序规则)。
 
 四个关卡的首领出生在未定义帧上，修改关卡生成或人物切帧后用下面的命令确认仍能过关：
 
@@ -144,6 +144,57 @@ node tools/qa_stage.cjs --edition ver1 --fighters 51 --start 22 --seeds 1,2 --bu
 node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 47 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
 node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 31 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
 ```
+
+## 逐帧画面核对
+
+[lf2-visual](../crates/lf2-visual/src/main.rs) 用真实按键打出每个角色的全部动作和招式，把途中出现的每个对象（人物、武器、飞行道具、特效、分身）逐帧核对一遍，并拼成总览图。它不依赖浏览器，发现和总览图与线程数无关。
+
+```bash
+cargo build --profile desktop -p lf2-visual
+target/desktop/lf2-visual run --out target/visual --editions vanilla --fighters 1,8 --opponents 3 --crowds 0
+target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,ver3,ntsd
+target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,ver3,ntsd --duels no --crowds 0
+```
+
+第一条 `run` 是几秒钟的抽样，第二条是全量，在 8 核 16 线程上约 15 分钟并占满 CPU，适合放到[另一台机器](testing.md#重负载放到另一台机器)。第三条只打闯关，约 1 分钟。产物来自游戏资源，**不得提交**。
+
+- **怎么走到每一帧**：每局从正常开场开始，只发送按键。人物第一次摆出某个姿势时，就从那里试遍该帧列出的指令和该状态能做的动作，新出现的姿势再接着试。每个角色会遇到全部对手，另有远距离、背对、残血、逐件武器和合体的场景，再加多局八名电脑混战。
+- **闯关**：剧情人物、人质、对白牌和首领出场只在关卡里有，所以每一关也从头打到尾。主角由电脑操作，体力始终补满；清完敌人后工具按方向键走向下一小节，一小节拖过 1500 帧就让剩下的敌人退场，免得一直打不完。
+- **核对什么**：把录下的绘制命令与按原版公式另行算出的清单逐条比较，包括贴图、取图矩形、坐标、翻转和先后顺序。公式写在 [expect.rs](../crates/lf2-visual/src/expect.rs)，不经过被检查的渲染代码。再检查画面本身，并抽样比较软件光栅与 GPU。
+
+| 文件 | 内容 |
+| --- | --- |
+| `summary.json` | 局数、逻辑帧数、见到的帧数，每类发现的数目，中途出错的局，以及 `unfinished`：时限内没有打完的关卡停在第几小节。生存关没有尽头，总在其中 |
+| `findings.json` | 每类发现按对象与帧汇总：次数、最严重的一次，以及复现用的场景、按键、逻辑帧和槽位 |
+| `coverage.json` | 每个对象定义了多少帧、见到多少、哪些没见到。`open` 是数据里有路可走却没走到的帧。基本动作由引擎切换，不在 `open` 里，要看 `missing` 中小于 235 的编号 |
+| `moves.json` | 没能触发的指令。`target_seen` 表示目标帧已从别处走到 |
+| `frames.json` | 每帧第一次出现的位置和画面指纹 `look`。`covered` 表示每次都被别的画面盖住大半，总览图里看不清 |
+| `sheets/` | 每帧一格的总览图，画面取自实战，优先选没有被盖住的。标签是帧号与状态，`/2` 表示缩小一半 |
+
+`run` 的 `--known` 接受以前的 `frames.json`，画面指纹相同的帧不再放进总览图。同一次运行里，后面的版本也会跳过前面版本已有的画面，改动之后只需看有变化的部分。
+
+照抄一条发现里的字段就能重放那一段。`--size 0` 画整个屏幕，输出里还有每个对象的位置：
+
+```bash
+target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,1:1A-' --from 50 --to 70 --every 2 --slot 50 --size 200 --out target/visual/show.png
+```
+
+按键写作 `逻辑帧:玩家 键 +/-`，不带空格，例如 `3:1A+` 是玩家 1 在第 3 帧按下攻击。`U N L R` 是上下左右，`A J D` 是攻击、跳、防御。
+
+### 哪些发现是真问题
+
+| 类别 | 怎么看 |
+| --- | --- |
+| `Mismatch`、`Gpu`、`NoSheet` | 移植版或资源包的错误，应当为零 |
+| `Grip`、`Catch` | 手持物或被抓者离开了该在的位置。应当为零，招式在同一帧里又挪动了持有者时会有零星几条，只差几个像素 |
+| `NoCell`、`Undefined`、`Blank`、`ShadowOnly` | 没有画面。多数是数据如此，用来隐身或结束特效；持续很久的要对照数据和原图 |
+| `Block`、`Spill`、`Outside`、`Feet` | 原图的格子没有抠空、画过了界、比图大或脚离地。取图矩形由 `Mismatch` 保证，这几类说的是素材本身 |
+| `Jump`、`Teleport` | 画面或位置突然移动。瞬移招式和被击飞属于正常 |
+| `Departure(…)` | 移植版有意与原版不同的地方，列出来供查阅 |
+
+[真实资源测试](testing.md#真实资源测试)每版跑四局八名电脑的混战和一个关卡，要求 `Mismatch` 与 `Gpu` 为零，改渲染时能立刻发现画错。
+
+没有核对的内容：文字、血条、背景与声音。要确认「原版到底怎么画」，用[绘制对照](original-parity.md#绘制对照)。
 
 ## 闯关
 

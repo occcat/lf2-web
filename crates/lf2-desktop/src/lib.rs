@@ -15,6 +15,9 @@ pub mod app_host;
 pub mod bgm;
 pub mod cli;
 pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod netplay;
+pub mod notice;
 pub mod sfx;
 
 pub use app_host::{mount_assets_into_vfs, AppDesktopHost};

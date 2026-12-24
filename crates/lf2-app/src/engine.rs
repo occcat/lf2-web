@@ -60,6 +60,17 @@ pub enum HostCallbackEvent {
     ShowKateModal,
     OpenOnline,
     ToggleFullscreen,
+    /// Wait on this UDP port for an opponent. Answered through [`Lf2App::router`]'s `net_lobby`.
+    NetHost {
+        port: u16,
+    },
+    /// Ask the host at this address, as the player typed it, for a match.
+    NetConnect {
+        ip: String,
+        port: u16,
+    },
+    /// Stop waiting for the other player.
+    NetCancel,
     QuitRequested,
 }
 
@@ -856,9 +867,20 @@ impl Lf2App {
     }
 
     pub fn send_vk_down(&mut self, vk: u8) {
+        if self.is_online() {
+            let before = self.battle_key_overlays();
+            self.router.input.on_device_key(vk);
+            self.sync_device_settings();
+            if before != self.battle_key_overlays() {
+                self.request_redraw();
+            }
+        }
         if let Some(rb) = self.rollback.as_mut() {
             let p1_keys = self.router.control_cfg.players[0].keys;
             rb.on_local_key(vk, true, &p1_keys);
+            if vk == VirtualKey::Escape.as_u8() && rb.can_leave() {
+                self.rollback_end();
+            }
             return;
         }
         if self.online.active {
@@ -925,6 +947,11 @@ impl Lf2App {
         // Mirror cheat unlocks & F10 debugger & F11/F12 volume changes from MenuRouter::input
         self.world.cheat_lf2net = self.router.input.cheat_lf2net;
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
+        self.sync_device_settings();
+    }
+
+    /// The part of [`Self::sync_input_side_effects`] that leaves the match alone.
+    fn sync_device_settings(&mut self) {
         self.renderer
             .set_hitbox_debug(self.router.input.frame_debugger_active);
         let pct = self.router.input.master_volume_pct();
@@ -1412,6 +1439,7 @@ impl Lf2App {
             held: 0,
             pressed: 0,
             inputs: [0; 4],
+            osd_ms: 0.0,
             saved_slots: self.router.char_select.slots,
             saved_mode: self.router.char_select.selected_mode,
             saved_bg_id: self.router.char_select.selected_bg_id,
@@ -2136,6 +2164,7 @@ impl Lf2App {
     }
 
     fn step_local_tick<O: SimObserver>(&mut self, observer: &mut O) -> Option<ReplayFrame10> {
+        self.router.input.tick_volume_osd();
         if self.rollback.is_some() {
             self.frame_counter = self.frame_counter.wrapping_add(1);
             let _ = self.rollback_step_local_tick();
@@ -2148,7 +2177,6 @@ impl Lf2App {
             let _ = self.apply_pending_lua_hot_reloads();
         }
         self.frame_counter = self.frame_counter.wrapping_add(1);
-        self.router.input.tick_volume_osd();
         self.recording_notify.tick(self.world.battle_paused);
         self.sync_input_side_effects();
 
@@ -2223,6 +2251,25 @@ impl Lf2App {
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                HostAction::EnterNetLobby => {
+                    if let Some(ip) = lf2_net::local_ip() {
+                        self.router.net_lobby.local_ip = ip.to_string();
+                    }
+                }
+                HostAction::NetStartHost { port } => {
+                    self.host_events
+                        .push(HostCallbackEvent::NetHost { port: *port });
+                }
+                HostAction::NetConnectClient { ip, port } => {
+                    self.host_events.push(HostCallbackEvent::NetConnect {
+                        ip: ip.clone(),
+                        port: *port,
+                    });
+                }
+                HostAction::NetCancelAndExit => {
+                    self.host_events.push(HostCallbackEvent::NetCancel);
+                }
                 HostAction::RequestQuit => {
                     self.quit_requested = true;
                     self.host_events.push(HostCallbackEvent::QuitRequested);
@@ -2249,6 +2296,7 @@ impl Lf2App {
         if self.online.active {
             // `online_step` runs the ticks and restarts this clock; it only drives interpolation.
             self.accumulator_ms = self.accumulator_ms.min(step);
+            self.tick_online_osd(dt_ms);
         } else {
             let mut steps = 0u32;
             // A battle entered in here waits for its assets, the rest of the time goes to it later.
@@ -2271,6 +2319,22 @@ impl Lf2App {
             self.render();
         }
         !self.quit_requested
+    }
+
+    /// Counts the volume display down. It goes away on time even if the room waits for a player.
+    fn tick_online_osd(&mut self, dt_ms: f64) {
+        if self.router.input.volume_display_timer == 0 {
+            self.online.osd_ms = 0.0;
+            return;
+        }
+        self.online.osd_ms += dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
+        while self.online.osd_ms >= TICK_STEP_BATTLE_MS as f64 {
+            self.online.osd_ms -= TICK_STEP_BATTLE_MS as f64;
+            self.router.input.tick_volume_osd();
+        }
+        if self.router.input.volume_display_timer == 0 {
+            self.request_redraw();
+        }
     }
 
     /// Browser `requestAnimationFrame` tick driven by `lf2_frame_tick(now_ms)`.

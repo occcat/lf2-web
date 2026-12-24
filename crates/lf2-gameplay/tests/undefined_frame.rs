@@ -8,6 +8,8 @@ use lf2_gameplay::{FrameInput, InputState, WorldState};
 const FIGHTER: u32 = 1;
 const STONE: u32 = 150;
 const BALL: u32 = 200;
+/// A projectile without the rebound frames 20 and 30.
+const WISP: u32 = 201;
 /// Defined by none of the objects below.
 const UNDEFINED: u32 = 100;
 /// Fighter frames that throw a stone / a ball onto `UNDEFINED`.
@@ -15,6 +17,8 @@ const THROWS_STONE: u32 = 60;
 const THROWS_BALL: u32 = 61;
 const BURNING: u32 = 203;
 const PUNCH: u32 = 65;
+/// Fighter frame whose `next` is `UNDEFINED`.
+const DEAD_END: u32 = 70;
 
 fn synthetic_db() -> AssetDb {
     let mut vfs = MemoryVfs::new();
@@ -25,6 +29,7 @@ fn synthetic_db() -> AssetDb {
 id: 1   type: 0 file: data\fighter.dat
 id: 150 type: 1 file: data\stone.dat
 id: 200 type: 3 file: data\ball.dat
+id: 201 type: 3 file: data\wisp.dat
 id: 999 type: 5 file: data\broken_weapon.dat
 <object_end>
 <background>
@@ -63,6 +68,7 @@ id: 0 file: bg\arena.dat
         999,
         "itr: kind: 0 x: 40 y: 15 w: 60 h: 50 dvx: 6 fall: 70 injury: 30 itr_end:",
     );
+    frame(DEAD_END, 3, UNDEFINED as i32, "");
     frame(BURNING, 18, 203, "");
     frame(212, 4, 0, "");
     frame(215, 6, 999, "");
@@ -73,7 +79,8 @@ id: 0 file: bg\arena.dat
         "data/stone.dat",
         encrypt_dat(
             b"<bmp_begin>\nname: Stone\nweapon_hp: 200\nweapon_drop_hurt: 10\n<bmp_end>\n\
-              <frame> 0 air pic: 0 state: 1000 wait: 3 next: 0 centerx: 20 centery: 20 <frame_end>\n\
+              <frame> 0 air pic: 0 state: 1000 wait: 3 next: 0 centerx: 20 centery: 20 \
+              bdy: kind: 0 x: 0 y: 0 w: 40 h: 40 bdy_end: <frame_end>\n\
               <frame> 60 ground pic: 1 state: 1004 wait: 3 next: 60 centerx: 20 centery: 20 <frame_end>\n",
         ),
     );
@@ -87,6 +94,25 @@ id: 0 file: bg\arena.dat
               <frame> 30 rebound pic: 2 state: 3000 wait: 3 next: 1000 centerx: 20 centery: 20 <frame_end>\n",
         ),
     );
+    vfs.write_file(
+        "data/wisp.dat",
+        encrypt_dat(
+            b"<bmp_begin>\nname: Wisp\n<bmp_end>\n\
+              <frame> 0 fly pic: 0 state: 3000 wait: 3 next: 0 centerx: 20 centery: 20 \
+              bdy: kind: 0 x: 0 y: 0 w: 40 h: 40 bdy_end: <frame_end>\n",
+        ),
+    );
+    // The boss is born on a frame the fighter does not define.
+    vfs.write_file(
+        "data/stage.dat",
+        encrypt_dat(
+            format!(
+                "<stage> id: 0\n<phase> bound: 1500\n\
+                 id: {FIGHTER} hp: 1200 act: {UNDEFINED} x: 700 <boss>\n<phase_end>\n<stage_end>\n"
+            )
+            .as_bytes(),
+        ),
+    );
     // Like NTSD's: puff 140 exists, 141 does not.
     vfs.write_file(
         "data/broken_weapon.dat",
@@ -97,7 +123,13 @@ id: 0 file: bg\arena.dat
         ),
     );
 
-    AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", None).expect("synthetic db")
+    AssetDb::load_from_vfs(
+        Edition::Vanilla,
+        &vfs,
+        "data/data.txt",
+        Some("data/stage.dat"),
+    )
+    .expect("synthetic db")
 }
 
 /// A lone human fighter in slot 0, so no AI interferes.
@@ -232,6 +264,93 @@ fn projectile_without_knockdown_frames_is_still_deflected() {
     world.step_frame(&db, &FrameInput::default());
     assert_eq!(world.pool.slots[ball].team, 1);
     assert_eq!(world.pool.slots[ball].frame_id1, 30);
+}
+
+#[test]
+fn a_projectile_without_rebound_frames_vanishes_when_struck() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    let wisp = place(&mut world, &db, WISP, 0, 460, -40);
+    world.pool.slots[wisp].team = 2;
+    enter_frame(&mut world, 0, PUNCH);
+    world.step_frame(&db, &FrameInput::default());
+    assert_eq!(world.pool.slots[wisp].team, 1);
+    assert_ne!(world.pool.slots[wisp].frame_id1, 0);
+    for _ in 0..10 {
+        world.step_frame(&db, &FrameInput::default());
+    }
+    assert!(!world.pool.exists[wisp]);
+}
+
+/// A struck weapon tumbles on a random frame out of 0..16, and the stone only defines frame 0.
+#[test]
+fn a_struck_weapon_without_tumbling_frames_lands_again() {
+    let db = synthetic_db();
+    let mut undefined_tumbles = 0;
+    for seed in 1..=12 {
+        let mut world = world_with_fighter(&db);
+        world.rng.reseed(seed);
+        let stone = place(&mut world, &db, STONE, 0, 460, -40);
+        enter_frame(&mut world, 0, PUNCH);
+        for _ in 0..90 {
+            world.step_frame(&db, &FrameInput::default());
+            let frame = world.pool.slots[stone].frame_id1;
+            undefined_tumbles += u32::from(frame != 60 && frame != 0);
+        }
+        assert!(world.pool.exists[stone], "seed {seed}");
+        assert_eq!(world.pool.slots[stone].team, 1, "seed {seed}: missed");
+        assert_eq!(world.pool.slots[stone].frame_id1, 60, "seed {seed}");
+    }
+    assert!(undefined_tumbles > 0);
+}
+
+#[test]
+fn a_stage_boss_born_on_an_undefined_frame_joins_the_fight() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    world.start_stage(&db, 0);
+    let boss = (8..MAX_OBJECTS)
+        .find(|&i| world.pool.exists[i])
+        .expect("the phase spawned its boss");
+    assert_eq!(world.pool.slots[boss].frame_id1, UNDEFINED);
+
+    // It blinks through the first ticks, then has to be on its feet and in reach.
+    for _ in 0..60 {
+        world.step_frame(&db, &FrameInput::default());
+    }
+    let fighter = &db.file_by_id(FIGHTER).unwrap().1.frames;
+    assert!(world.pool.exists[boss]);
+    assert_eq!(world.pool.slots[boss].hp, 1200);
+    assert!(fighter.is_present(world.pool.slots[boss].frame_id1 as i32));
+
+    let (x, z) = (world.pool.slots[0].x + 40, world.pool.slots[0].z);
+    let target = &mut world.pool.slots[boss];
+    (target.x, target.z) = (x, z);
+    (target.x_position, target.z_position) = (f64::from(x), f64::from(z));
+    world.pool.slots[0].facing = FACING_RIGHT;
+    enter_frame(&mut world, 0, PUNCH);
+    world.step_frame(&db, &FrameInput::default());
+    world.step_frame(&db, &FrameInput::default());
+    assert!(world.pool.slots[boss].hp < 1200);
+}
+
+#[test]
+fn fighter_recovers_from_a_move_that_ends_on_an_undefined_frame() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    enter_frame(&mut world, 0, DEAD_END);
+    for _ in 0..8 {
+        world.step_frame(&db, &FrameInput::default());
+    }
+    assert_eq!(world.pool.slots[0].frame_id1, UNDEFINED);
+    let mut left = FrameInput::default();
+    left.slot_inputs[0] = Some(InputState {
+        left: true,
+        ..InputState::default()
+    });
+    world.step_frame(&db, &left);
+    world.step_frame(&db, &left);
+    assert!((5..9).contains(&world.pool.slots[0].frame_id1));
 }
 
 #[test]

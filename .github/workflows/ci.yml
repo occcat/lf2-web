@@ -9,12 +9,17 @@ on:
         default: true
         required: false
       desktop:
-        description: 在独立作业中检查并测试桌面端
+        description: 在独立的 Linux 作业中检查并测试桌面端，并行运行，不拖慢快速检查
         type: boolean
         default: true
         required: false
       build_wasm:
-        description: 额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查
+        description: 快速检查通过后，额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查
+        type: boolean
+        default: false
+        required: false
+      os_matrix:
+        description: 让快速检查在 macOS 和 Windows 上也各跑一遍，多占两台运行器，仅在改动涉及平台差异时开启
         type: boolean
         default: false
         required: false
@@ -28,9 +33,17 @@ env:
 
 jobs:
   checks:
-    name: 快速检查
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    name: 快速检查（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os_matrix && '["ubuntu-24.04", "macos-15", "windows-2025"]' || '["ubuntu-24.04"]') }}
+    defaults:
+      run:
+        # Windows 默认使用 PowerShell，统一为 bash 才能共用同一组命令。
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -8,6 +8,7 @@ pub mod engine;
 pub mod input;
 pub mod menu_render;
 pub mod online;
+pub mod prewarm;
 pub mod rollback;
 pub mod scenes;
 pub mod state_json;

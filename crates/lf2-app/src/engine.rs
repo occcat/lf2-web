@@ -11,6 +11,7 @@ use crate::menu_render::{
     RecordingNotifyState,
 };
 use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
     default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
@@ -66,7 +67,7 @@ pub struct Lf2App {
     pub vfs: MemoryVfs,
     pub edition: Edition,
     pub is_web: bool,
-    pub db: Option<AssetDb>,
+    pub db: Option<Arc<AssetDb>>,
     pub manifest_loaded: bool,
     pub fallback_roster: Vec<RosterEntry>,
 
@@ -88,6 +89,7 @@ pub struct Lf2App {
     pub frame_counter: u32,
     pub loading_state: LoadingRenderState,
     pub recording_notify: RecordingNotifyState,
+    pub(crate) prewarm: BattlePrewarm,
     pub online: OnlineRoomState,
     pub rollback: Option<RollbackMatchSession>,
     pub visual_interp: VisualInterpState,
@@ -143,6 +145,7 @@ impl Lf2App {
             frame_counter: 0,
             loading_state: LoadingRenderState::new(),
             recording_notify: RecordingNotifyState::new(),
+            prewarm: BattlePrewarm::new(),
             online: OnlineRoomState::default(),
             rollback: None,
             visual_interp: VisualInterpState::new(false),
@@ -268,6 +271,8 @@ impl Lf2App {
     pub fn load_edition_internal(&mut self, edition: Edition, enter_title_with_bgm: bool) -> i32 {
         self.edition = edition;
         // Step 1: Tear down previous audio/textures cleanly
+        self.cancel_prewarm();
+        self.prewarm.enabled = enter_title_with_bgm;
         self.audio.stop_all();
         self.audio.bgm.stop();
         self.audio.clear_item_sounds();
@@ -317,7 +322,7 @@ impl Lf2App {
         }
 
         let loaded_count = db.files.len() as i32;
-        self.db = Some(db);
+        self.db = Some(Arc::new(db));
         self.manifest_loaded = true;
         self.lua = LuaSandbox::new(SandboxConfig::default());
         self.last_lua_error = None;
@@ -340,10 +345,10 @@ impl Lf2App {
         if self.db.is_none() {
             let db = AssetDb::empty(self.edition);
             self.world.set_background(&db.default_arena, 0);
-            self.db = Some(db);
+            self.db = Some(Arc::new(db));
             self.manifest_loaded = true;
         }
-        self.db.as_mut().expect("db initialized")
+        Arc::make_mut(self.db.as_mut().expect("db initialized"))
     }
 
     /// Synchronizes all Lua entities/stages currently inside `self.lua` into `self.db` and `self.audio`.
@@ -354,11 +359,11 @@ impl Lf2App {
         if self.db.is_none() {
             let db = AssetDb::empty(self.edition);
             self.world.set_background(&db.default_arena, 0);
-            self.db = Some(db);
+            self.db = Some(Arc::new(db));
             self.manifest_loaded = true;
         }
         let synced = {
-            let db = self.db.as_mut().expect("db initialized");
+            let db = Arc::make_mut(self.db.as_mut().expect("db initialized"));
             db.sync_from_lua_sandbox(&self.lua)
         };
         if let Some(db) = self.db.as_ref() {
@@ -671,7 +676,11 @@ impl Lf2App {
     }
 
     pub fn set_sprite_smoothing(&mut self, enabled: bool) {
-        self.renderer.set_sprite_smoothing(enabled);
+        if self.prewarm.enabled && (self.in_battle() || self.is_prewarming()) {
+            self.renderer.cache.switch_sprite_smoothing(enabled);
+        } else {
+            self.renderer.set_sprite_smoothing(enabled);
+        }
     }
 
     /// Toggles matching the 16-bit ground fill to the tiles over it (render only).
@@ -1218,9 +1227,11 @@ impl Lf2App {
         self.router.scene = SceneId::Battle;
         self.router.input.clear_fkey_latches();
         self.flush_bgm_commands();
+        self.begin_battle_prewarm();
     }
 
     pub fn return_to_menu(&mut self) {
+        self.cancel_prewarm();
         self.world.reset_match();
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
@@ -1332,7 +1343,7 @@ impl Lf2App {
         if self.online.active {
             self.online_end();
         }
-        if self.in_battle() {
+        if self.in_battle() || self.is_prewarming() {
             self.return_to_menu();
         }
 
@@ -1393,8 +1404,9 @@ impl Lf2App {
     }
 
     pub fn online_step(&mut self, frame: u32, actions: [u32; 4]) -> i32 {
+        // Ticks do not need the assets that may still be loading.
         if !self.online.active
-            || !self.in_battle()
+            || !(self.in_battle() || self.is_prewarming())
             || self.online.result != 0
             || frame == 0
             || frame != self.online.frame + 1
@@ -1537,10 +1549,10 @@ impl Lf2App {
         if mask.count_ones() < 2 || (mask & (1u8 << (local_slot as u8))) == 0 {
             return false;
         }
-        let Some(db_cloned) = self.db.clone() else {
+        let Some(db) = self.db.clone() else {
             return false;
         };
-        if db_cloned.roster.len() <= 1 {
+        if db.roster.len() <= 1 {
             return false;
         }
 
@@ -1560,7 +1572,7 @@ impl Lf2App {
 
         let mut players = [CharSlotUi::default(); 8];
         let mut remote_peers = Vec::new();
-        let playable_count = db_cloned.roster.len() - 1;
+        let playable_count = db.roster.len() - 1;
         for (slot, ui) in players.iter_mut().enumerate() {
             if (mask & (1u8 << (slot as u8))) == 0 {
                 continue;
@@ -1606,7 +1618,7 @@ impl Lf2App {
         self.enter_battle_from_loading(false);
 
         let sim_world = self.world.clone();
-        let sim = WorldRollbackSim::new(sim_world, Arc::new(db_cloned));
+        let sim = WorldRollbackSim::new(sim_world, db);
         let cfg = SessionConfig {
             local_peer_id: PeerId(local_slot as u8),
             player_count: mask.count_ones() as usize,
@@ -1636,6 +1648,8 @@ impl Lf2App {
             saved_difficulty,
             saved_interp,
         ));
+        // Again, now that the match counts as online and must not stop for a Loading scene later.
+        self.begin_battle_prewarm();
         true
     }
 
@@ -1751,9 +1765,7 @@ impl Lf2App {
                         let (l, r) = lf2_audio::compute_ear_volumes(world_x, self.world.camera_x);
                         if l > 0 || r > 0 {
                             let sid = sound_id as u32;
-                            if let Some(p) = self.audio.sound_path(sid).map(str::to_owned) {
-                                let _ = self.audio.load_sound_from_vfs(&self.vfs, sid, &p);
-                            }
+                            self.audio.ensure_item_sound(&self.vfs, sid);
                             let _ = self.audio.play_sound_with_voice(
                                 sid,
                                 false,
@@ -1954,7 +1966,7 @@ impl Lf2App {
                 WorldEvent::SfxPath { world_x, path } => {
                     if !suppress_audio {
                         if let Some(db) = self.db.as_mut() {
-                            let sid = db.intern_sound_path(&path);
+                            let sid = Arc::make_mut(db).intern_sound_path(&path);
                             if sid >= 0 {
                                 self.audio.register_sound_path(sid as u32, &path);
                                 self.audio
@@ -1969,6 +1981,7 @@ impl Lf2App {
                         if let Some(bg) = db.backgrounds.get(bg_index) {
                             self.active_bg_id = bg.id;
                         }
+                        self.prewarm.chapter_changed = !self.online.active;
                     }
                 }
                 WorldEvent::ReturnToMenu => {
@@ -1999,6 +2012,8 @@ impl Lf2App {
         if self.online.active {
             return None;
         }
+        // Whoever steps ticks directly does not wait for the Loading scene.
+        self.finish_loading();
         if self.rollback.is_some() {
             self.frame_counter = self.frame_counter.wrapping_add(1);
             let _ = self.rollback_step_local_tick();
@@ -2102,6 +2117,10 @@ impl Lf2App {
         if self.quit_requested {
             return false;
         }
+        if self.prewarm.is_waiting() && self.tick_loading(dt_ms) {
+            self.render();
+            return true;
+        }
         if !self.online.active {
             let clamped = dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
             self.accumulator_ms += clamped;
@@ -2116,7 +2135,8 @@ impl Lf2App {
                 (TICK_STEP_BATTLE_MS as f64 + pacing_ms).max(16.0)
             };
             let mut steps = 0u32;
-            while self.accumulator_ms >= step && steps < 12 {
+            // A battle entered in here waits for its assets, the rest of the time goes to it later.
+            while self.accumulator_ms >= step && steps < 12 && !self.is_prewarming() {
                 self.accumulator_ms -= step;
                 self.step_one_tick();
                 steps += 1;
@@ -2130,6 +2150,7 @@ impl Lf2App {
                 1.0
             };
         }
+        self.prewarm_during_battle();
         self.render();
         !self.quit_requested
     }

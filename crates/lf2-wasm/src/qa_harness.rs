@@ -10,7 +10,7 @@ use crate::qa_audit::QaAudit;
 use lf2_app::{Lf2App, KEY_DOWN, KEY_UP};
 use lf2_core::{
     CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
-    TYPE_CHARACTER, TYPE_CRIMINAL,
+    STATE_FALLING, STATE_LYING, STATE_PICKED_CAUGHT, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
 use lf2_gameplay::{initiate_grapple, world_process_firzen_fusion, Object, SimObserver};
 use lf2_render::Camera;
@@ -71,14 +71,6 @@ pub struct QaSkillArgs<'a> {
     pub target_frame: i32,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum QaStageDodge {
-    None,
-    Retreat,
-    QuickAttack,
-    Shelter,
-}
-
 /// How long the keyboard keeps a stalled fight after the last time it hurt someone.
 const TAKEOVER_TICKS: i32 = 600;
 /// Ticks without any damage after which the keyboard tries other moves and distances.
@@ -94,8 +86,6 @@ pub struct QaStageRun {
     pub last_x: i32,
     pub stuck_ticks: i32,
     pub dead_ticks: i32,
-    pub dodge_step: i32,
-    pub dodge_attempts: i32,
     /// Ticks left in which the keyboard replaces the AI because their fight had stalled.
     pub takeover: i32,
     pub last_enemy_hp: i32,
@@ -1093,7 +1083,10 @@ impl QaHost {
         1
     }
 
-    fn qa_stage_target(&self, rescue_only: bool) -> Option<(i32, i32)> {
+    /// Position of the nearest hostage or enemy, and whether only a jump attack reaches it. A
+    /// character that stands with 0 HP counts as well: it came on like that, or blocked its last
+    /// hit. Kate's third edition hides one in the air, and knocking it down ends a break.
+    fn qa_stage_target(&self, rescue_only: bool) -> Option<(i32, i32, bool)> {
         let db = self.db.as_ref()?;
         if !self.world.pool.exists[0] {
             return None;
@@ -1119,67 +1112,39 @@ impl QaHost {
             let bdys = frame.bdys(&file.frames);
             let hostage =
                 file.obj_type == TYPE_CRIMINAL && !bdys.is_empty() && bdys[0].kind >= 1001;
-            let fighter =
-                file.obj_type == TYPE_CHARACTER && obj.clone < 0 && obj.hp > 0 && !bdys.is_empty();
+            let down = matches!(
+                frame.state,
+                STATE_FALLING | STATE_LYING | STATE_PICKED_CAUGHT
+            );
+            let fighter = file.obj_type == TYPE_CHARACTER
+                && obj.clone < 0
+                && (obj.hp > 0 || !down)
+                && !bdys.is_empty();
             if !hostage && (rescue_only || !fighter) {
                 continue;
             }
             let dist = (player.x - obj.x).abs() + (player.z - obj.z).abs() * 2;
             if dist < closest {
                 closest = dist;
-                nearest = Some((obj.x, obj.z));
+                let above = bdys.iter().all(|b| b.y + b.h < frame.centery - 90);
+                nearest = Some((obj.x, obj.z, !hostage && above));
             }
         }
         nearest
     }
 
-    fn qa_stage_dodge(&mut self, crossing: bool) -> QaStageDodge {
-        let Some(db) = self.db.as_ref() else {
-            return QaStageDodge::None;
-        };
-        if !self.world.pool.exists[0] {
-            return QaStageDodge::None;
-        }
-        let p = &self.world.pool.slots[0];
-        let is_katian =
-            self.edition == Edition::Kate3 && db.file(p.file_idx).is_some_and(|f| f.id == 52);
-        if !is_katian || self.world.stage_runtime.current_stage_id != 20 {
-            return QaStageDodge::None;
-        }
-        if self.stage_run.dodge_step > 0 {
-            return QaStageDodge::QuickAttack;
-        }
-        let phase = self.world.stage_runtime.current_phase;
-        if phase == 51 {
-            return QaStageDodge::Shelter;
-        }
-        if phase != 50 {
-            return QaStageDodge::None;
-        }
-        let bound = self
-            .world
-            .stage_runtime
-            .current_phase(&db.stages)
-            .map(|ph| ph.bound)
-            .unwrap_or(0);
-        let threshold = bound - 120;
-        if !crossing && p.x > threshold - 15 {
-            return QaStageDodge::Retreat;
-        }
-        if crossing && p.x >= threshold - 24 && p.facing == FACING_RIGHT && p.frame_id1 <= 11 {
-            self.stage_run.dodge_step = 1;
-            self.stage_run.dodge_attempts += 1;
-            return QaStageDodge::QuickAttack;
-        }
-        QaStageDodge::None
+    /// Three stages of Kate's third edition are games of their own. In their last phase a character
+    /// with 0 HP congratulates the players and strikes them all down, which brings up the scores.
+    fn qa_stage_finale(&self) -> bool {
+        const FINAL_SCORE: i32 = 342;
+        let runtime = &self.world.stage_runtime;
+        self.edition == Edition::Kate3
+            && (self.db.as_ref())
+                .and_then(|db| runtime.current_phase(&db.stages))
+                .is_some_and(|phase| phase.enemies.iter().any(|enemy| enemy.act == FINAL_SCORE))
     }
 
-    fn qa_stage_keyboard(
-        &mut self,
-        target: Option<(i32, i32)>,
-        crossing: bool,
-        dodge: QaStageDodge,
-    ) {
+    fn qa_stage_keyboard(&mut self, target: Option<(i32, i32, bool)>, crossing: bool) {
         let mut right = crossing;
         let mut left = false;
         let mut up = false;
@@ -1188,19 +1153,7 @@ impl QaHost {
         let mut jump = false;
         let mut defend = false;
 
-        if dodge != QaStageDodge::None {
-            right = false;
-            left = dodge == QaStageDodge::Retreat;
-            if dodge == QaStageDodge::QuickAttack {
-                defend = self.stage_run.dodge_step == 1;
-                down = self.stage_run.dodge_step == 2;
-                jump = self.stage_run.dodge_step == 3;
-                self.stage_run.dodge_step += 1;
-                if self.stage_run.dodge_step >= 25 {
-                    self.stage_run.dodge_step = 0;
-                }
-            }
-        } else if crossing && self.stage_run.stuck_ticks > 60 {
+        if crossing && self.stage_run.stuck_ticks > 60 {
             let attempt = (self.stage_run.stuck_ticks - 60) % 360;
             up = attempt < 90;
             down = (180..270).contains(&attempt);
@@ -1208,8 +1161,11 @@ impl QaHost {
             attack = attempt % 12 == 0;
             // With endless MP some moves only stop when the player defends.
             defend = attempt % 30 == 15;
+        } else if self.world.stage_runtime.cleared {
+            // The next chapter waits for a key.
+            attack = self.stage_run.ticks % 4 < 2;
         } else if !crossing && self.world.pool.exists[0] {
-            if let Some((tx, tz)) = target {
+            if let Some((tx, tz, above)) = target {
                 let p = &self.world.pool.slots[0];
                 let dx = tx - p.x;
                 let dz = tz - p.z;
@@ -1227,8 +1183,24 @@ impl QaHost {
                 up = dz < -5;
                 down = dz > 5;
                 attack = close_x && close_z && faces_target && (self.stage_run.ticks % 4) < 2;
+                if above {
+                    // Get past it, turn around and jump straight up in front of it.
+                    let there = (12..=45).contains(&dx.abs()) && faces_target;
+                    let takes_off = matches!(p.frame_id1, 210 | 211);
+                    let walk = p.y == 0 && !there && !takes_off;
+                    let wall = p.x <= 5 || p.x + 5 >= self.world.stage_player_x_bound;
+                    let turn = !faces_target && (dx.abs() > 20 || wall);
+                    right = walk && (turn != (p.facing == FACING_RIGHT));
+                    left = walk && !right;
+                    let blocked = p.blocked_left || p.blocked_right;
+                    jump = ((there && close_z) || blocked)
+                        && p.y == 0
+                        && self.stage_run.ticks % 30 < 2;
+                    attack = p.y < -60 && self.stage_run.ticks % 4 < 2;
+                }
                 let step = self.stage_run.ticks % 240;
-                let standoff = self.stage_run.takeover > 0
+                let standoff = !above
+                    && self.stage_run.takeover > 0
                     && self.stage_run.idle_combat_ticks >= STANDOFF_TICKS;
                 if standoff && step >= 170 {
                     // Archers neither turn nor shoot at this range. Stepping back wakes them up,
@@ -1264,6 +1236,8 @@ impl QaHost {
         self.set_key_state(keys[CtrlAction::Defend as usize] as u8, defend);
     }
 
+    /// Number and HP of the living enemies. `details` lists everybody who keeps the phase from
+    /// ending, which includes the dead until they are gone.
     fn qa_stage_enemies(&self, mut details: Option<&mut String>) -> (i32, i32) {
         let Some(db) = self.db.as_ref() else {
             return (0, 0);
@@ -1277,11 +1251,13 @@ impl QaHost {
             let Some(f) = db.file(e.file_idx) else {
                 continue;
             };
-            if f.obj_type != TYPE_CHARACTER || e.team != 5 || e.clone >= 0 || e.hp <= 0 {
+            if f.obj_type != TYPE_CHARACTER || e.team != 5 {
                 continue;
             }
-            living += 1;
-            hp += e.hp;
+            if e.clone < 0 && e.hp > 0 {
+                living += 1;
+                hp += e.hp;
+            }
             if let Some(ref mut out) = details {
                 if shown < 12 {
                     if shown > 0 {
@@ -1290,8 +1266,8 @@ impl QaHost {
                     shown += 1;
                     let _ = write!(
                         out,
-                        "{{\"id\":{},\"hp\":{},\"x\":{},\"y\":{},\"z\":{},\"frame\":{}}}",
-                        f.id, e.hp, e.x, e.y, e.z, e.frame_id1
+                        "{{\"id\":{},\"hp\":{},\"maxHp\":{},\"clone\":{},\"x\":{},\"y\":{},\"z\":{},\"frame\":{}}}",
+                        f.id, e.hp, e.max_hp, e.clone, e.x, e.y, e.z, e.frame_id1
                     );
                 }
             }
@@ -1312,7 +1288,7 @@ impl QaHost {
             if !self.stage_run.status.is_empty() {
                 break;
             }
-            let crossing = self.world.stage_go_indicator;
+            let crossing = self.world.stage_exit_open;
             if self.world.pool.exists[0] {
                 let px = self.world.pool.slots[0].x;
                 if px == self.stage_run.last_x && crossing {
@@ -1354,15 +1330,11 @@ impl QaHost {
             } else {
                 None
             };
-            let dodge = self.qa_stage_dodge(crossing);
-            let human = crossing
-                || target.is_some()
-                || !self.stage_run.cpu
-                || self.world.curtain_active
-                || dodge != QaStageDodge::None;
+            let human =
+                crossing || target.is_some() || !self.stage_run.cpu || self.world.curtain_active;
             self.world.slots[0].is_human = human;
 
-            self.qa_stage_keyboard(target, crossing, dodge);
+            self.qa_stage_keyboard(target, crossing);
             if self.stage_run.ticks == 0 {
                 self.tap_vk(VirtualKey::F5 as u8);
             }
@@ -1373,6 +1345,7 @@ impl QaHost {
                 if self.world.pool.exists[0]
                     && self.world.pool.slots[0].hp < 500
                     && self.world.round_counter == 0
+                    && !self.qa_stage_finale()
                 {
                     self.tap_vk(VirtualKey::F7 as u8);
                 }
@@ -1445,7 +1418,8 @@ impl QaHost {
                 && self.stage_run.last_hp <= 0
                 && !self.world.stage_runtime.cleared
             {
-                self.stage_run.status = "defeat".to_string();
+                let finale = self.qa_stage_finale();
+                self.stage_run.status = if finale { "finale" } else { "defeat" }.to_string();
             } else if self.stage_run.dead_ticks >= 1800 && crossing {
                 self.stage_run.status = "defeat-at-go".to_string();
             } else if self.stage_run.round_ticks >= 180 {
@@ -1466,7 +1440,7 @@ impl QaHost {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{{\"status\":\"{status}\",\"ticks\":{},\"stage\":{},\"phase\":{},\"wave\":{},\"phaseTicks\":{},\"goStuckTicks\":{},\"fastForward\":{},\"arenaWidth\":{},\"playerBound\":{},\"hp\":{},\"round\":{},\"go\":{},\"dodgeAttempts\":{},\"f6\":{},\"f7\":{},\"enemies\":{living},\"enemyHp\":{ehp}",
+            "{{\"status\":\"{status}\",\"ticks\":{},\"stage\":{},\"phase\":{},\"wave\":{},\"phaseTicks\":{},\"goStuckTicks\":{},\"fastForward\":{},\"arenaWidth\":{},\"playerBound\":{},\"hp\":{},\"round\":{},\"go\":{},\"f6\":{},\"f7\":{},\"enemies\":{living},\"enemyHp\":{ehp}",
             self.stage_run.ticks,
             self.stage_run.last_stage,
             self.stage_run.last_phase,
@@ -1478,8 +1452,7 @@ impl QaHost {
             self.world.stage_player_x_bound,
             self.stage_run.last_hp,
             self.world.round_counter,
-            self.world.stage_go_indicator,
-            self.stage_run.dodge_attempts,
+            self.world.stage_exit_open,
             self.world.f6_uses,
             self.world.f7_uses
         );

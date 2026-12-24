@@ -8,7 +8,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Instant;
 
-use lf2_audio::{AudioCommand, AudioMixer, RealtimeMixer, ResampledStereo, TARGET_SAMPLE_RATE};
+use lf2_audio::{AudioCommand, AudioMixer, PcmSample, RealtimeMixer, TARGET_SAMPLE_RATE};
 
 /// Messages the callback may lag behind before the sender starts keeping them back.
 const QUEUE_MESSAGES: usize = 4096;
@@ -19,7 +19,7 @@ const BLOCK_FRAMES: usize = 64;
 enum SfxMessage {
     Command(AudioCommand, Instant),
     /// The sample moves to the callback thread, so it is never stored twice.
-    Sample(u32, ResampledStereo),
+    Sample(u32, PcmSample),
 }
 
 /// Event-loop side.
@@ -172,22 +172,18 @@ mod tests {
     use super::*;
     use lf2_audio::MIX_MAX_VOLUME;
 
-    fn tone(frames: usize, period: usize) -> ResampledStereo {
-        ResampledStereo {
-            src_sample_rate: TARGET_SAMPLE_RATE,
-            src_channels: 2,
-            src_bits: 16,
-            stereo_i16: (0..frames)
-                .flat_map(|i| {
-                    let s = if i % period < period / 2 {
-                        9_000
-                    } else {
-                        -9_000
-                    };
-                    [s, s / 2]
-                })
-                .collect(),
-        }
+    fn tone(frames: usize, period: usize) -> PcmSample {
+        let pcm = (0..frames)
+            .flat_map(|i| {
+                let s = if i % period < period / 2 {
+                    9_000
+                } else {
+                    -9_000
+                };
+                [s, s / 2]
+            })
+            .collect();
+        PcmSample::new(TARGET_SAMPLE_RATE, 2, pcm)
     }
 
     fn streaming_mixer(frames: usize) -> AudioMixer {

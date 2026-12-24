@@ -1,9 +1,9 @@
 //! The command stream must sound exactly like calling the mixer directly.
 
 use lf2_audio::{
-    AudioCommand, AudioMixer, RealtimeMixer, ResampledStereo, UiSoundId, VoiceStart, COMMAND_WORDS,
-    FIXED_SOUND_BASE, LATE_LIMIT_MS, MAX_CHANNELS, MIX_MAX_VOLUME, STREAM_ABI_VERSION,
-    TARGET_SAMPLE_RATE, UI_LATE_LIMIT_MS,
+    AudioCommand, AudioMixer, PcmSample, RealtimeMixer, SampleFormat, UiSoundId, VoiceStart,
+    COMMAND_WORDS, FIXED_SOUND_BASE, LATE_LIMIT_MS, MAX_CHANNELS, MIX_MAX_VOLUME,
+    STREAM_ABI_VERSION, UI_LATE_LIMIT_MS,
 };
 
 const BLOCK: usize = 128;
@@ -21,17 +21,15 @@ impl Rng {
     }
 }
 
-/// Distinct content per sound so that a wrong channel, cursor or gain changes the output.
-fn sample(seed: u32, frames: usize) -> ResampledStereo {
+/// Distinct content and format per sound so that a wrong channel, cursor or gain changes the
+/// output. It lasts about `frames` frames of 44.1 kHz.
+fn sample(seed: u32, frames: usize) -> PcmSample {
     let mut rng = Rng(seed.wrapping_mul(2_654_435_761) | 1);
-    ResampledStereo {
-        src_sample_rate: TARGET_SAMPLE_RATE,
-        src_channels: 2,
-        src_bits: 16,
-        stereo_i16: (0..frames * 2)
-            .map(|_| rng.below(4000) as i16 - 2000)
-            .collect(),
-    }
+    let rate = [44_100, 22_050, 8_000, 11_025][seed as usize % 4];
+    let channels = 1 + seed as u16 / 4 % 2;
+    let values = frames * rate as usize / 44_100 * usize::from(channels);
+    let pcm = (0..values).map(|_| rng.below(4000) as i16 - 2000).collect();
+    PcmSample::new(rate, channels, pcm)
 }
 
 fn load_items(m: &mut AudioMixer) {
@@ -244,7 +242,11 @@ fn out_of_order_commands_are_harmless() {
     rt.apply(
         AudioCommand::LoadSample {
             sound_id: 3,
-            frames: 500,
+            format: SampleFormat {
+                rate: 44_100,
+                channels: 2,
+                values: 1_000,
+            },
         },
         0,
     );
@@ -307,31 +309,34 @@ fn a_sound_decoded_again_after_a_clear_reaches_the_audio_thread() {
 
 #[test]
 fn sample_delivered_in_parts_plays_like_a_whole_one() {
-    let pcm = sample(5, 20_000);
-    let voice = AudioCommand::Play(VoiceStart {
-        sound_id: 5,
-        volume: 100,
-        left_gain: 80,
-        right_gain: 100,
-        frame_cursor: 300,
-        ..VoiceStart::default()
-    });
-    let mut whole = RealtimeMixer::new();
-    whole.insert_sample(5, pcm.clone());
-    whole.apply(voice, 0);
+    // Between them these have every rate and channel count that `sample` produces.
+    for id in 0..8 {
+        let sound = sample(id, 20_000);
+        let voice = AudioCommand::Play(VoiceStart {
+            sound_id: id,
+            volume: 100,
+            left_gain: 80,
+            right_gain: 100,
+            frame_cursor: 300,
+            ..VoiceStart::default()
+        });
+        let mut whole = RealtimeMixer::new();
+        whole.insert_sample(id, sound.clone());
+        whole.apply(voice, 0);
 
-    let mut parts = RealtimeMixer::new();
-    let mut chunks = pcm.stereo_i16.chunks(4_096);
-    assert!(!parts.begin_sample(5, 20_000));
-    parts.append_sample(5, chunks.next().unwrap());
-    parts.apply(voice, 0);
-    for _ in 0..200 {
-        if let Some(chunk) = chunks.next() {
-            parts.append_sample(5, chunk);
+        let mut parts = RealtimeMixer::new();
+        let mut chunks = sound.pcm().chunks(1_000);
+        assert!(!parts.begin_sample(id, SampleFormat::from(&sound)));
+        parts.append_sample(id, chunks.next().unwrap());
+        parts.apply(voice, 0);
+        for _ in 0..200 {
+            if let Some(chunk) = chunks.next() {
+                parts.append_sample(id, chunk);
+            }
+            assert_eq!(render(&mut parts), render(&mut whole), "sound {id}");
         }
-        assert_eq!(render(&mut parts), render(&mut whole));
+        assert_eq!(parts.active_channel_count(), 0);
     }
-    assert_eq!(parts.active_channel_count(), 0);
 }
 
 #[test]
@@ -375,7 +380,11 @@ fn commands_survive_the_wire_format() {
         },
         AudioCommand::LoadSample {
             sound_id: 704,
-            frames: 12_345,
+            format: SampleFormat {
+                rate: 22_255,
+                channels: 2,
+                values: 12_345_678,
+            },
         },
         AudioCommand::ClearItemSounds,
         AudioCommand::Play(voice),

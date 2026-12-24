@@ -2,7 +2,7 @@
 
 use crate::{raster, Case};
 use flate2::{write::ZlibEncoder, Compression};
-use lf2_audio::{build_pcm_wav, decode_and_resample_44k};
+use lf2_audio::{build_pcm_wav, AudioMixer};
 use lf2_data::{decompress_zlib, decompress_zstd};
 use lf2_render::{
     decode_bmp, encode_bmp_24bpp_dims, encode_bmp_8bpp, smooth_sprite_edges, unpack_rgba,
@@ -27,11 +27,16 @@ pub fn cases() -> Vec<Case> {
         encoder.write_all(&bmp24).expect("deflate into memory");
         encoder.finish().expect("deflate into memory")
     };
-    let wav = {
+    let effect = {
         let pcm: Vec<u8> = (0..22_050i32)
             .flat_map(|i| ((i * 37 % 20_000 - 10_000) as i16).to_le_bytes())
             .collect();
         build_pcm_wav(1, 22_050, 16, 16, &pcm, &[])
+    };
+    // As long as `mn5.wav`, the longest sound of the Kate editions.
+    let speech = {
+        let pcm: Vec<u8> = (0..8_000 * 144u32).map(|i| (i * i / 7) as u8).collect();
+        build_pcm_wav(1, 8_000, 8, 16, &pcm, &[])
     };
 
     let keyed = decode_bmp(&bmp24, true).expect("decode 24bpp sheet");
@@ -63,8 +68,18 @@ pub fn cases() -> Vec<Case> {
         Case::new("assets/sha256", move || {
             black_box(sha256_hex(black_box(&hashed)));
         }),
-        Case::new("assets/decode-wav", move || {
-            black_box(decode_and_resample_44k(black_box(&wav)).expect("wav"));
-        }),
+        load_sound_case("assets/load-wav-1s", effect),
+        load_sound_case("assets/load-wav-144s", speech),
     ]
+}
+
+/// From the bytes of a WAV file to a sound the mixer can play.
+fn load_sound_case(name: &str, wav: Vec<u8>) -> Case {
+    let mut mixer = AudioMixer::new();
+    Case::new(name, move || {
+        mixer
+            .load_sound_from_memory(1, black_box(&wav))
+            .expect("wav");
+        black_box(&mixer);
+    })
 }

@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 
 use lf2_app::rollback::RollbackTransport;
 use lf2_app::{HostCallbackEvent, Lf2App, RollbackMatchSession};
-use lf2_audio::ResampledStereo;
+use lf2_audio::PcmSample;
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_gameplay::{AudioEvent, RollbackAudioTrigger, WorldState};
@@ -419,15 +419,8 @@ fn sounds_that_serve_as_music_wait_until_their_tick_is_confirmed() {
     let app = &mut duel.apps[0];
     for (id, path) in [(TRACK, "data/m_theme.wav"), (PUNCH, "data/001.wav")] {
         app.audio.register_sound_path(id, path);
-        app.audio.insert_sample(
-            id,
-            ResampledStereo {
-                src_sample_rate: 44_100,
-                src_channels: 2,
-                src_bits: 16,
-                stereo_i16: vec![1; 88_200 * 4],
-            },
-        );
+        app.audio
+            .insert_sample(id, PcmSample::new(44_100, 2, vec![1; 88_200 * 4]));
     }
     assert!(app.audio.is_kate_music_track_id(TRACK) && !app.audio.is_kate_music_track_id(PUNCH));
     app.host_events.clear();

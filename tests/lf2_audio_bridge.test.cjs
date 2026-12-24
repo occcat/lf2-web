@@ -28,14 +28,14 @@ function fakeEngine(log, opts = {}) {
   const samples = new Map();
   return {
     memory, samples,
-    lf2_audio_stream_abi: () => opts.abi ?? 1,
+    lf2_audio_stream_abi: () => opts.abi ?? 2,
     lf2_audio_rt_scratch_len: () => 1000,
     lf2_audio_rt_scratch_ptr: () => 1024,
     lf2_audio_rt_active: () => 3,
     lf2_audio_rt_late_dropped: () => 5,
-    lf2_audio_rt_sample_begin(id, frames) {
+    lf2_audio_rt_sample_begin(id, rate, channels, values) {
       samples.set(id, []);
-      log.push(['begin', id, frames]);
+      log.push(['begin', id, rate, channels, values]);
       return opts.playing === id ? 1 : 0;
     },
     lf2_audio_rt_sample_append(id, count) {
@@ -73,7 +73,7 @@ async function start(opts = {}) {
     lf2_audio_skip: frames => calls.push(['skip', Math.round(frames)]),
   };
   if (!opts.oldWasm) Object.assign(exports, {
-    lf2_audio_stream_abi: () => opts.abi ?? 1,
+    lf2_audio_stream_abi: () => opts.abi ?? 2,
     lf2_audio_stream_begin() { calls.push(['begin', mixed]); words = [...command(RESET), ...(opts.snapshot || [])]; },
     lf2_audio_stream_end() { calls.push(['end']); },
     lf2_audio_stream_advance: n => calls.push(['advance', n]),
@@ -178,7 +178,7 @@ test('audio thread takes over after the ring drains, then only receives commands
   const samples = Int16Array.from({ length: 2500 }, (_, i) => i);
   const t = await start({
     pcm: { 7: samples, 9: samples },
-    snapshot: [command(LOAD, 7, 1250), command(PLAY, 7, 0, 128, 100, 100, 0, 0)].flat(),
+    snapshot: [command(LOAD, 7, 44100, 2, 2500), command(PLAY, 7, 0, 128, 100, 100, 0, 0)].flat(),
   });
   assert.equal(t.path(), 'worklet-wasm');
   assert.deepEqual(t.node.inits, ['module']);
@@ -187,12 +187,12 @@ test('audio thread takes over after the ring drains, then only receives commands
   // The snapshot starts where local mixing stopped, and the voice has PCM before it starts.
   assert.deepEqual(t.calls.find(c => c[0] === 'begin'), ['begin', t.mixed()]);
   assert.deepEqual(t.engineLog[0].slice(0, 2), ['cmd', RESET]);
-  assert.deepEqual(t.engineLog[1], ['begin', 7, 1250]);
+  assert.deepEqual(t.engineLog[1], ['begin', 7, 44100, 2, 2500]);
   assert.equal(t.engineLog[2][1], PLAY);
   assert.ok(t.engineLog[2][9] >= 1000, 'PCM is there before the voice starts');
 
   const mixedBefore = t.mixed();
-  t.emit(command(LOAD, 9, 1250), command(LOAD, 55, 10), command(PLAY, 9, 0, 1, 2, 3, 4, 5));
+  t.emit(command(LOAD, 9, 44100, 2, 2500), command(LOAD, 55, 44100, 2, 20), command(PLAY, 9, 0, 1, 2, 3, 4, 5));
   t.frame();
   assert.equal(t.node.render(50), 0.75);
   assert.equal(t.mixed(), mixedBefore, 'the main thread no longer mixes');
@@ -215,13 +215,28 @@ test('queued uploads of a cleared edition are dropped and replaced samples load 
   const big = new Int16Array(9000).fill(3);
   const t = await start({ pcm: { 5: big, 610: big }, playing: 610 });
   t.node.render();
-  t.emit(command(LOAD, 5, 4500), command(CLEAR), command(LOAD, 610, 4500));
+  t.emit(command(LOAD, 5, 44100, 2, 9000), command(CLEAR), command(LOAD, 610, 44100, 2, 9000));
   t.frame();
   t.node.render();
   const { samples } = t.node.processor.engine;
   assert.equal(samples.get(610).length, 9000, 'a sample in use is complete before the next render');
   t.node.render(20);
   assert.equal(samples.get(5).length, 0, 'nothing is copied for a cleared sound');
+});
+
+test('a long sound starts with enough PCM ahead of its position, whatever its rate', async () => {
+  // One second in, a voice needs the values up to there and half a second more before it starts.
+  for (const [rate, channels] of [[8000, 1], [22050, 2], [44100, 1]]) {
+    const pcm = new Int16Array(rate * channels * 3);
+    const t = await start({ pcm: { 7: pcm } });
+    t.node.render();
+    t.emit(command(LOAD, 7, rate, channels, pcm.length), command(PLAY, 7, 0, 128, 100, 100, 0, 44100));
+    t.frame();
+    t.node.render();
+    const loaded = t.engineLog.find(entry => entry[1] === PLAY && entry[2] === 7)[9];
+    const seconds = loaded / rate / channels;
+    assert.ok(seconds >= 1.5 && seconds < 1.7, `${rate} Hz x${channels}: ${seconds} s loaded`);
+  }
 });
 
 test('refused modules are offered again as bytes, then local mixing stays in charge', async () => {
@@ -243,7 +258,7 @@ test('refused modules are offered again as bytes, then local mixing stays in cha
 });
 
 test('mismatched versions and forced paths use local mixing', async () => {
-  for (const opts of [{ oldWasm: true }, { abi: 2 }, { search: '?audio=ring' }]) {
+  for (const opts of [{ oldWasm: true }, { abi: 1 }, { search: '?audio=ring' }]) {
     const t = await start(opts);
     assert.equal(t.path(), 'worklet-ring');
     assert.deepEqual(t.node.inits, []);

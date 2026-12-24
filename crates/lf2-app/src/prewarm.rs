@@ -9,7 +9,6 @@
 
 use crate::engine::Lf2App;
 use crate::scenes::SceneId;
-use lf2_audio::WavBuild;
 use lf2_core::{GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::{phase_spawns, stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use std::collections::VecDeque;
@@ -42,12 +41,9 @@ const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
 /// smoothing, and the music of the next chapter online. About a millisecond in the browser.
 const BACKGROUND_PIXELS_PER_FRAME: i64 = 256 * 1024;
 
-/// What a byte of WAV data costs to decode, in decoded pixels. Only an estimate for the progress
-/// shown, since it depends on the sample rate.
-const PIXELS_PER_WAV_BYTE: u64 = 12;
-
-/// What a frame of finished sound costs, in decoded pixels. Measured with the Wasm build.
-const PIXELS_PER_SOUND_FRAME: i64 = 6;
+/// What a byte of WAV data costs to decode, in decoded pixels, rounded up. With the Wasm build the
+/// longest track takes one to two milliseconds, so no sound is spread over several frames.
+const PIXELS_PER_WAV_BYTE: u64 = 1;
 
 /// Work allowed per Loading frame. The engine has no clock of its own, so the amount follows the
 /// time between frames: more as long as frames come quickly, less once they are late.
@@ -82,8 +78,6 @@ pub struct BattlePrewarm {
     waiting: bool,
     /// Item sounds still to decode, with their cost in pixels.
     sounds: VecDeque<(u32, u64)>,
-    /// The first of `sounds`, once it has been started.
-    sound_build: Option<WavBuild>,
     total: u64,
     budget: FrameBudget,
     pulse_ms: f64,
@@ -101,7 +95,6 @@ impl BattlePrewarm {
             enabled: false,
             waiting: false,
             sounds: VecDeque::new(),
-            sound_build: None,
             total: 0,
             budget: FrameBudget {
                 pixels: 1024 * 1024,
@@ -159,7 +152,6 @@ impl Lf2App {
         self.prewarm.waiting = false;
         self.prewarm.chapter_changed = false;
         self.prewarm.sounds.clear();
-        self.prewarm.sound_build = None;
         self.renderer.cache.cancel_requests();
     }
 
@@ -216,10 +208,11 @@ impl Lf2App {
     }
 
     /// Music that `stages` start by themselves, up to the opening of the next chapter. A chapter
-    /// has up to 42 MB of it, all five together about 140 MB.
+    /// has up to 4 MB of it, all five together about 13 MB.
     ///
     /// Fighters never start music. The one exception brings a jukebox with every track there is,
-    /// about 300 MB, and the player picks one by hitting it. Those tracks decode when picked.
+    /// about 27 MB, and the player picks one by hitting it. Those tracks decode when picked, which
+    /// takes one or two milliseconds.
     fn upcoming_music(&self, db: &AssetDb, stages: &[u32]) -> Vec<u32> {
         let chapter = |sid: &u32| sid / 10;
         let opening = stages
@@ -254,24 +247,12 @@ impl Lf2App {
     fn prewarm_slice(&mut self, mut budget: i64) {
         self.renderer.cache.build_requested(&self.vfs, &mut budget);
         while budget > 0 {
-            let Some(&(sound_id, _)) = self.prewarm.sounds.front() else {
+            let Some((sound_id, cost)) = self.prewarm.sounds.pop_front() else {
                 break;
             };
-            let started = self.prewarm.sound_build.take();
-            let started = started.filter(|_| !self.audio.has_sample(sound_id));
-            let build = started.or_else(|| self.audio.begin_item_sound(&self.vfs, sound_id));
-            // `None` is a sound that was played meanwhile or has no usable file.
-            if let Some(mut build) = build {
-                let frames = (budget / PIXELS_PER_SOUND_FRAME).max(1) as usize;
-                budget -= build.frames_left().min(frames) as i64 * PIXELS_PER_SOUND_FRAME;
-                build.step(frames);
-                if build.frames_left() > 0 {
-                    self.prewarm.sound_build = Some(build);
-                    break;
-                }
-                self.audio.insert_sample(sound_id, build.finish());
-            }
-            self.prewarm.sounds.pop_front();
+            // Does nothing if the sound was played meanwhile or has no usable file.
+            self.audio.ensure_item_sound(&self.vfs, sound_id);
+            budget -= cost as i64;
         }
     }
 

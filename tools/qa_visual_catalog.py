@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from console import use_utf8_output
 from move_guide import COMMANDS, condition
 from qa_visual_sheet import Image, ImageDraw, ImageFont
 
@@ -182,6 +183,7 @@ def capture_all(build, matrix, edition, output, rows):
 
 
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("matrix", type=Path)

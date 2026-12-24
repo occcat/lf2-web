@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from console import use_utf8_output
 from qa_visual_catalog import TOOLS, batch, read_json
 from PIL import Image, ImageDraw, ImageFont
 
@@ -87,6 +88,7 @@ def render(worker, output, entries, timeline):
 
 
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("matrix", type=Path)

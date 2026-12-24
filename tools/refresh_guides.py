@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
+from console import use_utf8_output
 from move_guide import build_characters
 from music import silent_tracks
 
@@ -27,6 +28,7 @@ def refresh(root):
 
 
 if __name__ == "__main__":
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dist", nargs="?", type=Path, default=Path(__file__).resolve().parents[1] / "dist")
     refresh(parser.parse_args().dist)

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from console import use_utf8_output
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -52,6 +53,7 @@ def draw_page(directory, rows, heading, columns, width, height, full):
 
 
 def run():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)

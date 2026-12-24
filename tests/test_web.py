@@ -110,7 +110,7 @@ class WebTests(unittest.TestCase):
         self.dist = self.root / "dist"
         self.resources = self.root / "inputs"
         (self.root / "tools").mkdir()
-        for script in ("build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "refresh_guides.py"):
+        for script in ("console.py", "build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "refresh_guides.py"):
             shutil.copy(ROOT / "tools" / script, self.root / "tools")
 
     def test_web_scripts(self):
@@ -266,7 +266,10 @@ class WebTests(unittest.TestCase):
         # Re-derive from CAS alone. A missing input must not partially update other editions.
         before = {p: p.read_bytes() for p in manifests.glob("*.json")}
         cmd = [sys.executable, self.root / "tools/refresh_guides.py", self.dist]
-        subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+        # A legacy Windows code page cannot represent the Chinese progress messages.
+        legacy = {**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
+        result = subprocess.run(cmd, env=legacy, capture_output=True, encoding="utf-8", check=True, timeout=30)
+        self.assertEqual(result.stdout.count("已更新"), len(before))
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         bad = manifests / "ver3.json"
         changed = json.loads(before[bad])

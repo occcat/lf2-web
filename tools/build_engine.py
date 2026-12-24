@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+from console import use_utf8_output
+
 ROOT = Path(__file__).resolve().parents[1]
 WASM_TARGET = "wasm32-unknown-unknown"
 WASM_OPT_FLAGS = [
@@ -306,9 +308,7 @@ def build_desktop(cargo: str, release: bool, check_only: bool):
 
 
 def main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+    use_utf8_output()
     t0 = time.time()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true", help="Build optimized release binaries (default unless --debug).")

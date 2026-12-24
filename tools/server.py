@@ -3,6 +3,8 @@ import http.server
 from pathlib import Path
 import sys
 
+from console import use_utf8_output
+
 DIST = Path(__file__).resolve().parents[1] / "dist"
 
 
@@ -34,6 +36,7 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    use_utf8_output()
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
     if not (DIST / "index.html").is_file():
         sys.exit("缺少 dist/index.html，请先运行 python tools/build_engine.py。")

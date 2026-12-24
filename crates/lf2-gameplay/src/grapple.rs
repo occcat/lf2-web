@@ -236,6 +236,9 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
         .unwrap_or_default();
 
     if cp.kind == 1 && pool.slots[oid].shaking >= 0 {
+        // A throw frame throws the victim it is linked to even when the hold itself is over, as when
+        // `taction` leads straight to one and `vaction` is a falling frame (NTSD 6: 121 -> 232).
+        let throws = !is_unset_cpoint_throw(cp.throwvx);
         let vid_i32 = pool.slots[oid].cpoint_catcher;
         let valid_pair = if vid_i32 >= 0
             && (vid_i32 as usize) < MAX_OBJECTS
@@ -270,8 +273,10 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                         victim.pic_x_gain = if victim.x < obj.x { -4.0 } else { 4.0 };
                         victim.y_accl = -3.0;
                         victim.frame_id1 = 181;
-                        victim.cpoint_caught = -1;
-                        obj.cpoint_catcher = -1;
+                        if !throws {
+                            victim.cpoint_caught = -1;
+                            obj.cpoint_catcher = -1;
+                        }
                         broke_out = true;
                     }
                 }
@@ -321,12 +326,19 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
             // 0x00418C30 sends every catcher whose pair is gone back to frame 0, whatever its type.
             // Projectiles rely on it to end a grab: NTSD's Tsukuyomi crow 220 clears its props from there.
             pool.slots[oid].frame_id1 = 0;
-            pool.slots[oid].cpoint_catcher = -1;
+            let vid = pool.slots[oid].cpoint_catcher;
+            let linked = vid >= 0
+                && (vid as usize) < MAX_OBJECTS
+                && pool.exists[vid as usize]
+                && pool.slots[vid as usize].cpoint_caught == oid as i32;
+            if !(throws && linked) {
+                pool.slots[oid].cpoint_catcher = -1;
+            }
         }
 
         // Authentic 0x00418C30 guard: ONLY throw when throwvx is explicitly set
         let vid_throw = pool.slots[oid].cpoint_catcher;
-        if !is_unset_cpoint_throw(cp.throwvx)
+        if throws
             && vid_throw >= 0
             && (vid_throw as usize) < MAX_OBJECTS
             && (vid_throw as usize) != oid

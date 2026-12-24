@@ -1,5 +1,7 @@
 name: 手动检查
 
+# 只由用户本人触发。检查步骤都在 tools/full_check.py 里，这里只准备环境，本机可用同一个脚本得到相同的检查。
+
 on:
   workflow_dispatch:
     inputs:
@@ -28,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  # 与 rust-toolchain.toml 保持一致，快速检查会核对。
+  # 与 rust-toolchain.toml 保持一致，检查脚本会核对。
   RUST_TOOLCHAIN: '1.96.1'
 
 jobs:
@@ -69,41 +71,10 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 之后，2026-11-14
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: 核对工具链版本与 rust-toolchain.toml 一致
-        run: grep -F "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
-      - name: 检查忽略规则与已跟踪文件
-        run: |
-          git ls-files --cached --ignored --exclude-standard > "$RUNNER_TEMP/ignored.txt"
-          cat "$RUNNER_TEMP/ignored.txt"
-          test ! -s "$RUNNER_TEMP/ignored.txt"
-          for path in .worktree/probe resources/ dist/ target/ .env; do
-            git check-ignore -q "$path"
-          done
-      # 以下各项互相独立，前一项失败后仍继续，一次触发就能看到全部问题。
-      - name: 检查 Python 工具与资源清单
-        if: ${{ !cancelled() }}
-        run: |
-          python -m pip install -r requirements.txt
-          python -m compileall -q tools tests
-          python -m unittest discover -s tests -v
-      - name: 检查网页脚本与联机中继
-        if: ${{ !cancelled() }}
-        run: |
-          node --test tests/*.test.cjs
-          node --check web/lf2_loader.js
-          node --check web/online.js
-          for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
-          npm ci --prefix relay --ignore-scripts --no-audit --no-fund
-          npm test --prefix relay
-      - name: 检查 Rust 排版
-        if: ${{ !cancelled() && inputs.lint }}
-        run: cargo fmt --all -- --check
-      - name: 检查 Rust 工作区 clippy
-        if: ${{ !cancelled() && inputs.lint }}
-        run: cargo clippy --workspace --exclude lf2-desktop --all-targets --locked -- -D warnings
-      - name: 运行 Rust 工作区单元测试
-        if: ${{ !cancelled() }}
-        run: cargo test --workspace --exclude lf2-desktop --locked
+      - name: 安装 Python 依赖
+        run: python -m pip install -r requirements.txt
+      - name: 运行快速检查
+        run: python tools/full_check.py checks ${{ !inputs.lint && '--no-lint' || '' }}
 
   desktop:
     name: 桌面端检查（${{ matrix.os }}）
@@ -127,6 +98,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -135,12 +109,8 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 之后，2026-11-14
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: 检查桌面端 clippy
-        if: inputs.lint
-        run: cargo clippy -p lf2-desktop --all-targets --locked -- -D warnings
-      - name: 运行桌面端单元测试
-        if: ${{ !cancelled() }}
-        run: cargo test -p lf2-desktop --locked
+      - name: 运行桌面端检查
+        run: python tools/full_check.py desktop ${{ !inputs.lint && '--no-lint' || '' }}
 
   wasm:
     name: 纯 Rust Wasm 与桌面端检查
@@ -170,32 +140,5 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 之后，2026-11-14
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: 核对 Cargo.lock
-        # 构建脚本内部的 cargo 调用不带 --locked，先在这里确认锁文件无需更新。
-        run: cargo fetch --locked --target wasm32-unknown-unknown
-      - name: 检查 wasm32 目标 clippy（生产与 QA）
-        if: inputs.lint
-        run: |
-          cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --features qa --locked -- -D warnings
-      - name: 编译纯 Rust Wasm（生产与 QA）并检查桌面端
-        run: |
-          python tools/build_engine.py --release --qa --desktop-check
-      - name: 验证网页、加载器、QA 垫片与 Wasm 模块
-        run: |
-          cmp web/index.html dist/index.html
-          cmp web/online.js dist/online.js
-          cmp web/lf2_loader.js dist/lf2_kate.js
-          node --check dist/lf2_kate.js
-          node --check target/qa/qa.cjs
-          node --check target/qa/qa_skills.cjs
-          node -e '
-            const fs = require("fs");
-            for (const p of ["dist/lf2_kate.wasm", "target/qa/qa.wasm"]) {
-              const m = new WebAssembly.Module(fs.readFileSync(p));
-              console.log(p, "imports:", WebAssembly.Module.imports(m).length, "exports:", WebAssembly.Module.exports(m).length);
-            }
-          '
-          git diff --exit-code
-      - name: 对拍原生与 Wasm 的黄金哈希
-        run: node tools/qa_golden.cjs
+      - name: 构建并检查 Wasm
+        run: python tools/full_check.py wasm ${{ !inputs.lint && '--no-lint' || '' }}

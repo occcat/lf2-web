@@ -1,0 +1,168 @@
+"""Step orchestration and reporting, with tiny Python commands in place of cargo and node."""
+import contextlib
+import io
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import full_check
+from full_check import Runner, Step, StepFailed, excerpt, select, tally
+
+WORKFLOW = (full_check.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def python(name: str, code: str, **options) -> Step:
+    return Step(name, f"标题 {name}", "checks", ((sys.executable, "-c", code),), **options)
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.log, self.summary = Path(scratch.name) / "full.log", Path(scratch.name) / "summary.txt"
+        self.console = io.StringIO()
+        self.environment = mock.patch.dict(os.environ)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        os.environ.pop("GITHUB_ACTIONS", None)
+
+    def run_steps(self, *steps, log=True, minutes=1.0):
+        runner = Runner(self.log if log else None, self.summary, minutes)
+        with contextlib.redirect_stdout(self.console):
+            results = runner.run(list(steps))
+        runner.close()
+        return results
+
+    def test_a_failure_does_not_stop_the_remaining_steps(self):
+        results = self.run_steps(
+            python("first", "print('hello')"),
+            python("broken", "import sys; print('error: boom'); sys.exit(3)"),
+            python("last", "print('still here')"))
+        self.assertEqual([r.status for r in results], ["通过", "失败", "通过"])
+        self.assertIn("退出码为 3", results[1].reason)
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertTrue(summary.startswith("结论：未通过，1/3 项有问题\n"))
+        self.assertIn("  error: boom", summary)
+        self.assertIn("still here", self.log.read_text(encoding="utf-8"))
+        self.assertNotIn("still here", self.console.getvalue())
+
+    def test_output_goes_to_the_console_without_a_log(self):
+        self.run_steps(python("only", "print('visible')"), log=False)
+        self.assertIn("visible", self.console.getvalue())
+        self.assertTrue(self.summary.read_text(encoding="utf-8").startswith("结论：全部通过，共 1 项\n"))
+
+    def test_steps_that_need_a_failed_step_are_skipped(self):
+        results = self.run_steps(python("build", "raise SystemExit(1)"), python("golden", "print(1)", needs="build"))
+        self.assertEqual([r.status for r in results], ["失败", "跳过"])
+        self.assertTrue(self.summary.read_text(encoding="utf-8").startswith("结论：未通过，2/2 项有问题\n"))
+        # 单独运行时没有前置结果，照常执行。
+        self.assertEqual([r.status for r in self.run_steps(python("golden", "print(1)", needs="build"))], ["通过"])
+
+    def test_summary_shows_progress_until_the_last_step(self):
+        seen = []
+        peek = Step("peek", "查看摘要", "checks", (lambda run: seen.append(self.summary.read_text(encoding="utf-8")),))
+        self.run_steps(python("bad", "raise SystemExit(1)"), peek)
+        self.assertTrue(seen[0].startswith("结论：进行中，已完成 1/2，其中 1 项未通过\n"))
+
+    def test_missing_program_and_failed_check_are_reported(self):
+        def refuse(_run):
+            raise StepFailed("两处不一致")
+        results = self.run_steps(Step("absent", "", "checks", (("no-such-program-lf2",),)),
+                                 Step("refuse", "", "checks", (refuse,)))
+        self.assertEqual([r.reason for r in results], ["找不到 no-such-program-lf2，请先安装并加入 PATH", "两处不一致"])
+
+    def test_a_hanging_step_is_stopped_with_its_children(self):
+        code = ("import subprocess, sys; "
+                "subprocess.run([sys.executable, '-c', 'import time; print(1, flush=True); time.sleep(60)'])")
+        start = time.time()
+        hung, after = self.run_steps(python("hang", code), python("after", "print(1)"), minutes=3 / 60)
+        self.assertLess(time.time() - start, 30)
+        self.assertEqual((hung.status, after.status), ("失败", "通过"))
+        self.assertIn("已终止", hung.reason)
+
+    def test_output_in_another_encoding_is_kept_readable(self):
+        result, = self.run_steps(python("bytes", "import sys; sys.stdout.buffer.write(b'before\\n\\xff\\xfe\\nafter\\n')"))
+        self.assertEqual(result.status, "通过")
+        self.assertEqual((result.lines[1], result.lines[-1]), ("before", "after"))
+        self.log.read_text(encoding="utf-8")
+
+    def test_github_gets_groups_and_an_error_annotation(self):
+        os.environ["GITHUB_ACTIONS"] = "true"
+        self.run_steps(python("bad", "raise SystemExit(1)"), log=False)
+        lines = self.console.getvalue().splitlines()
+        self.assertEqual(lines[0], "::group::[1/1] bad 标题 bad")
+        self.assertIn("::endgroup::", lines)
+        self.assertTrue(any(line.startswith("::error title=标题 bad::") for line in lines))
+
+
+class ReportTests(unittest.TestCase):
+    def test_counts_are_summed_for_every_test_runner(self):
+        self.assertEqual(tally([
+            "test result: ok. 230 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 1.00s",
+            "test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s",
+        ]), "237 通过，1 失败，12 跳过")
+        self.assertEqual(tally(["Ran 52 tests in 3.1s", "", "OK"]), "52 通过，0 失败，0 跳过")
+        self.assertEqual(tally(["Ran 9 tests in 1s", "FAILED (failures=1, errors=2, skipped=1)"]), "5 通过，3 失败，1 跳过")
+        self.assertEqual(tally(["ℹ tests 5", "ℹ pass 4", "ℹ fail 0", "ℹ skipped 1"]), "4 通过，0 失败，1 跳过")
+        self.assertEqual(tally(["# pass 4", "# fail 1"]), "4 通过，1 失败，0 跳过")
+        self.assertEqual(tally(["Compiling lf2-core"]), "")
+
+    def test_excerpt_shows_the_failure_and_the_ending(self):
+        lines = [f"noise {i}" for i in range(200)]
+        lines[50] = "thread 'a::b' panicked at crates/x.rs:1:2:"
+        lines[51] = "left != right"
+        shown = excerpt(lines)
+        self.assertIn("  left != right", shown)
+        self.assertEqual(shown[-1], "  noise 199")
+        self.assertIn("  …", shown)
+        self.assertLess(len(shown), 40)
+        self.assertLess(len(excerpt(["error: x"] * 5000)), 100)
+
+
+class SelectionTests(unittest.TestCase):
+    def test_jobs_and_steps_can_be_combined(self):
+        names = [step.name for step in select(["golden", "desktop"], lint=True)]
+        self.assertEqual(names, ["desktop-clippy", "desktop-test", "golden"])
+        self.assertEqual(select([], lint=True), list(full_check.STEPS))
+        skipped = {step.name for step in full_check.STEPS} - {step.name for step in select([], lint=False)}
+        self.assertEqual(skipped, {"fmt", "clippy", "desktop-clippy", "wasm-clippy"})
+
+    def test_steps_are_well_formed(self):
+        names = [step.name for step in full_check.STEPS]
+        self.assertEqual(len(names), len(set(names)))
+        for position, step in enumerate(full_check.STEPS):
+            self.assertIn(step.group, full_check.GROUPS)
+            self.assertTrue(not step.needs or step.needs in names[:position], step.name)
+
+    def test_unknown_names_are_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as stop:
+            full_check.main(["cheks"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("cheks", stderr.getvalue())
+
+
+class WorkflowTests(unittest.TestCase):
+    """手动 CI 只准备环境，检查步骤全部来自脚本。"""
+
+    def test_every_job_is_run_by_the_workflow_exactly_once(self):
+        called = re.findall(r"python tools/full_check\.py (\S+)", WORKFLOW)
+        self.assertEqual(sorted(called), sorted(full_check.GROUPS))
+
+    def test_the_workflow_has_no_steps_of_its_own(self):
+        commands = re.findall(r"^\s+(?:run: )?((?:cargo|node|npm|git|python) .+)$", WORKFLOW, re.M)
+        allowed = ("python tools/full_check.py ", "python -m pip install -r requirements.txt")
+        self.assertEqual([command for command in commands if not command.startswith(allowed)], [])
+
+    def test_only_a_person_can_start_it(self):
+        triggers = re.search(r"^on:\n((?:  .*\n)+)", WORKFLOW, re.M)[1]
+        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["workflow_dispatch"])
+
+
+if __name__ == "__main__":
+    unittest.main()

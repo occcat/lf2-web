@@ -149,3 +149,45 @@ python tools/stress_host.py fetch 上一条命令打印的地址 上一条命令
 ```
 
 第一条在有资源的机器上运行，第二条在压测机上运行。压测机装有接管局域网流量的虚拟网卡时，用 `--source 压测机地址` 指定真实网卡。压测输出含角色与招式名称，只在本机保留，公开时仅附脱敏统计。
+
+## 黄金哈希
+
+`crates/lf2-golden` 让合成角色在五版规则下跑固定的对战、闯关、生存和军团场景，另渲染一组固定画面，把摘要与 `crates/lf2-golden/golden/*.txt` 比对。全程不需要游戏资源，用来发现引擎改动带来的意外变化，以及原生与 Wasm 之间的差异。
+
+```bash
+cargo test -p lf2-golden --locked
+python tools/build_engine.py --release --qa --no-web && node tools/qa_golden.cjs
+cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
+```
+
+第一条在原生环境比对，第二条让 QA Wasm 跑同一批场景。第三条改用本机 `dist/` 的真实数据，哪一版的数据文件与录制时不同就跳过哪一版，并打印 `SKIPPED`。
+
+每行依次是场景名、帧号和各项摘要。失败信息会指出每个场景第一处不一致的帧号，以及变化的是哪一项：
+
+| 摘要 | 内容 |
+| --- | --- |
+| `trace` | 从开局起逐帧累计的音效、事件、录像输入和 `state_hash64` |
+| `hash64` | 当帧的 `WorldState::state_hash64`，联机对账用的就是它 |
+| `world` | 对象池以外的全部状态，含两个随机数发生器 |
+| `live` | 在场对象的全部字段 |
+| `residue` | 空槽位里的残留数据和对象池的临时列表 |
+| `pixels` | 软件渲染的整张画面 |
+
+画面不一致时，用 `LF2_GOLDEN_DUMP=<目录> cargo test -p lf2-golden --test golden frames` 导出 BMP，在改动前后各导出一次再对照。
+
+同一批场景还用来核对联机回滚的紧凑快照：恢复后重放相同输入，战局、音效和事件必须与没有回滚过的一致。快照漏存的字段和空槽位残留是已知缺口，相应用例标为 `#[ignore]`，用 `cargo test -p lf2-golden --test compact_snapshot -- --ignored` 可列出具体差异。
+
+### 何时可以重新生成
+
+只有改动本来就要改变模拟结果或画面时才能重新生成，例如修复规则错误、调整渲染效果、改动场景自身。重构、性能优化、升级依赖或工具链不应改变任何一行，出现差异先当作缺陷排查。只有 `residue` 变化说明对局结果没变，仍要弄清原因。原生与 Wasm 不一致时一律不得重新生成。
+
+```bash
+LF2_BLESS=1 cargo test -p lf2-golden --locked
+LF2_BLESS=1 cargo test -p lf2-golden --locked --test real_assets -- --ignored
+```
+
+黄金文件与引起变化的代码放在同一个提交。两个分支都改了黄金文件时，由后合并的一方在合入 `main` 后重新生成，不要手工拼接冲突。PR 的实现方案或测试结果中要写清：
+
+- 哪项改动导致变化，为什么这是预期的结果。
+- 哪些场景、哪几项摘要变了，从第几帧开始，没有变化的场景是否也符合预期。
+- 重新生成后原生与 Wasm 是否仍然一致。画面有变化时附上改动前后的对照结论。

@@ -15,10 +15,13 @@ use lf2_testkit::oracle::{self, CppDat, CppLfr, ExternalOracle};
 use serde_json::Value;
 use std::fs;
 
-/// `deep.dat` of ver1 to ver3 and `etc.dat` of ver3. They define a frame twice, and the C++ port lost
-/// what only the first definition says. The original keeps it, and so does this port.
-const FRAMES_CPP_LOST_PARTS_OF: [&str; 2] =
-    ["6b18dc50dc2e2cffef4f.dat", "f3d3562adde2faada7ab.dat"];
+/// Files that define a frame twice. The C++ port lost what only the first definition says, while the
+/// original keeps it, and so does this port.
+const FRAMES_CPP_LOST_PARTS_OF: [&str; 3] = [
+    "6b18dc50dc2e2cffef4f.dat", // deep.dat of ver1 to ver3
+    "d625e9267ca102273fe7.dat", // bacon.dat of NTSD, which is not in its data.txt
+    "f3d3562adde2faada7ab.dat", // etc.dat of ver3
+];
 
 #[test]
 #[ignore = "requires local dist/cas/ real game assets"]
@@ -30,6 +33,7 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
     assert_eq!(oracle.len(), dats.len(), "C++ oracle row count");
 
     let mut total_present_frames = 0usize;
+    let mut read_differently = Vec::new();
 
     for path in &dats {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -49,14 +53,16 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
             data_crc: parsed.data_crc,
             parsed_hash: parsed.hash_parity(),
         };
-        if FRAMES_CPP_LOST_PARTS_OF.contains(&name.as_str()) {
-            assert_ne!(actual.parsed_hash, expected.parsed_hash, "{name}");
+        if actual.parsed_hash != expected.parsed_hash {
             actual.parsed_hash = expected.parsed_hash;
+            read_differently.push(name.clone());
         }
         assert_eq!(&actual, expected, "{name}: mismatch against C++ dat_loader");
     }
 
     assert!(total_present_frames > 39_000);
+    read_differently.sort();
+    assert_eq!(read_differently, FRAMES_CPP_LOST_PARTS_OF);
 }
 
 #[test]

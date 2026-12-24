@@ -999,6 +999,23 @@ jump_distancez 3.0
     }
 
     #[test]
+    fn audit_names_the_former_occupant_of_a_slot() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 300);
+        host.qa_audit_begin();
+        host.world.pool.slots[0].file_idx = host.world.pool.slots[1].file_idx;
+        host.world.pool.slots[0].frame_id1 = 398;
+        host.qa_ticks(1);
+        let report = host.qa_audit_report();
+        assert!(
+            report.contains("\"origins\":{\"replaced:11:"),
+            "a slot that changes its object must not look like a frame jump: {report}"
+        );
+    }
+
+    #[test]
     fn audit_stays_quiet_until_it_is_started() {
         let mut host = QaHost::new();
         populate_synthetic_vfs(&mut host);

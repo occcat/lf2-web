@@ -2,9 +2,7 @@
 //! undefined frames, sprites without a sheet cell, motionless leftovers, frozen fighters,
 //! out-of-range values and pool pressure. Read-only, compiled out of the shipping build.
 
-use lf2_core::{
-    FileIdx, ObjSlot, MAX_FRAMES, MAX_OBJECTS, TYPE_ATTACK, TYPE_CHARACTER, TYPE_CRIMINAL,
-};
+use lf2_core::{FileIdx, ObjSlot, MAX_FRAMES, MAX_OBJECTS, TYPE_ATTACK, TYPE_CHARACTER};
 use lf2_data::{AssetDb, FileDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::get_sprite_rect;
@@ -30,6 +28,9 @@ enum Origin {
     Engine,
     /// Spawned by the `opoint` of this `(file id, frame)`.
     Parent(u32, u32),
+    /// Took over a slot that held this `(file id, frame)` a tick ago: a transformation, or a slot
+    /// reused by engine code within one tick.
+    Replaced(u32, u32),
     /// Walked into the reported frame from this frame of its own file.
     Frame(u32),
 }
@@ -40,6 +41,7 @@ impl Origin {
             Self::Fixture => "fixture".into(),
             Self::Engine => "engine".into(),
             Self::Parent(id, frame) => format!("spawn:{id}:{frame}"),
+            Self::Replaced(id, frame) => format!("replaced:{id}:{frame}"),
             Self::Frame(frame) => format!("frame:{frame}"),
         }
     }
@@ -113,7 +115,7 @@ pub struct QaAudit {
 }
 
 fn is_effect(file: &FileDef) -> bool {
-    file.obj_type == TYPE_ATTACK || file.obj_type == TYPE_CRIMINAL
+    file.obj_type == TYPE_ATTACK
 }
 
 fn position(obj: &Object) -> (i32, i32, i32) {
@@ -172,7 +174,11 @@ impl QaAudit {
                 }
             }
         }
-        Origin::Engine
+        let before = self.tracks[child];
+        match before.file.and_then(|idx| db.file(idx)) {
+            Some(file) if before.live => Origin::Replaced(file.id, before.frame),
+            _ => Origin::Engine,
+        }
     }
 
     fn note(&mut self, id: u32, field: &'static str, value: i64) {
@@ -250,7 +256,11 @@ impl QaAudit {
 
         // Resolve parents before any track is overwritten with this tick's frame.
         let births: Vec<(usize, Origin)> = (0..MAX_OBJECTS)
-            .filter(|&slot| world.pool.exists[slot] && !self.tracks[slot].live)
+            .filter(|&slot| {
+                let track = &self.tracks[slot];
+                world.pool.exists[slot]
+                    && (!track.live || track.file != Some(world.pool.slots[slot].file_idx))
+            })
             .map(|slot| (slot, self.parent_of(world, db, slot)))
             .collect();
         for &(slot, origin) in &births {
@@ -277,9 +287,8 @@ impl QaAudit {
                 continue;
             };
             let track = &mut self.tracks[slot];
-            if track.frame != obj.frame_id1 || track.file != Some(obj.file_idx) {
+            if track.frame != obj.frame_id1 {
                 track.came_from = Some(track.frame);
-                track.file = Some(obj.file_idx);
                 track.frame = obj.frame_id1;
                 track.frame_since = tick;
             }

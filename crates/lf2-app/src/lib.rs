@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! LF2 application layer: non-battle 10-scene menu state machines, sub-tick input latching,
-//! secret cheat FSMs, F11/F12 volume OSD, and 49-key deterministic state JSON serializer.
+//! secret cheat FSMs, F11/F12 volume OSD, and deterministic state JSON serializer.
 
 pub mod audio_stream;
 pub mod battle_render;
@@ -68,7 +68,7 @@ use lf2_core::{ControlConfig, Edition, GameMode, Lf2Prng, MemoryVfs, VisualRng};
 use lf2_data::{BackgroundDef, RosterEntry};
 
 /// Cohesive non-battle scene router tying together all menu scenes, [`InputState`],
-/// [`ControlConfig`], and 49-key [`StateJsonSnapshot`] generation.
+/// [`ControlConfig`], and [`StateJsonSnapshot`] generation.
 #[derive(Clone, Debug)]
 pub struct MenuRouter {
     pub scene: SceneId,
@@ -277,6 +277,8 @@ impl MenuRouter {
                 }
                 HostAction::SaveControlConfig(cfg) => {
                     self.control_cfg = (**cfg).clone();
+                    // The saved file is what preset 2 loads.
+                    self.p1_preset = 2;
                 }
                 _ => {}
             }
@@ -295,6 +297,9 @@ impl MenuRouter {
         snap.edition_idx = self.edition.as_index();
         snap.p1_preset = self.p1_preset;
         snap.p1_up_vk = self.control_cfg.players[0].keys[1];
+        snap.player_keys = std::array::from_fn(|player| {
+            std::array::from_fn(|action| self.control_cfg.players[player].keys[action + 1])
+        });
         snap.in_battle = self.scene == SceneId::Battle;
         snap.stage_mode = self.char_select.selected_mode == GameMode::Stage;
         snap.lf2net = self.input.cheat_lf2net;
@@ -315,7 +320,33 @@ impl MenuRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lf2_core::VirtualKey;
+    use lf2_core::{CtrlAction, VirtualKey};
+
+    #[test]
+    fn state_reports_the_keys_that_are_really_in_use() {
+        let state = |router: &MenuRouter| router.build_base_state_snapshot(&[]);
+        let mut router = MenuRouter::new(Edition::Vanilla, true);
+        router.apply_p1_key_preset(0, None);
+        assert_eq!(state(&router).player_keys[0], b"WSADJKL".map(i32::from));
+
+        let mut vfs = MemoryVfs::new();
+        let mut file = ControlConfig::authentic_defaults();
+        file.players[0].keys[1..8].copy_from_slice(&[104, 98, 100, 102, 101, 96, 107]);
+        vfs.write_file("data/control.txt", file.to_control_txt().into_bytes());
+        router.apply_p1_key_preset(2, Some(&vfs));
+        assert_eq!(
+            state(&router).player_keys[0],
+            [104, 98, 100, 102, 101, 96, 107]
+        );
+
+        // Keys saved on the controls screen are used at once and belong to preset 2.
+        router.apply_p1_key_preset(1, Some(&vfs));
+        file.players[3].keys[CtrlAction::Defend as usize] = b'Q' as i32;
+        let save = HostAction::SaveControlConfig(Box::new(file));
+        router.apply_internal_actions(&[save], &[], None, None);
+        assert_eq!(state(&router).player_keys[3][6], b'Q' as i32);
+        assert_eq!(state(&router).p1_preset, 2);
+    }
 
     #[test]
     fn menu_router_walks_title_mode_select_char_select_to_battle_setup_and_serializes_json() {
@@ -356,11 +387,11 @@ mod tests {
 
         let snap = router.build_base_state_snapshot(&roster);
         let json = serialize_state_json(&snap);
-        let parsed = crate::state_json::tests::parse_strict_json(&json).expect("valid 51-key JSON");
+        let parsed = crate::state_json::tests::parse_strict_json(&json).expect("valid JSON");
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 51);
+        assert_eq!(obj.len(), 52);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

@@ -12,10 +12,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// Environment variable naming the directory with reference dumps that cannot be committed.
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,9 +112,7 @@ impl ExternalOracle {
     pub fn open(check: &str) -> Option<Self> {
         let root = crate::env_dir(ORACLE_DIR_ENV);
         if root.is_none() {
-            // Written to the stream directly because libtest hides `eprintln!` of passing tests.
-            let note = format!("SKIPPED: {check} ({ORACLE_DIR_ENV} is not set)\n");
-            let _ = std::io::stderr().write_all(note.as_bytes());
+            crate::report_skipped("oracle", check, &format!("{ORACLE_DIR_ENV} is not set"));
         }
         root.map(|root| Self { root })
     }

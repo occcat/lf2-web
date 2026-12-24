@@ -7,7 +7,7 @@
 | L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、`cargo fmt` 排版、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
 | L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`（含[黄金哈希](gameplay-tests.md#黄金哈希)的原生比对）、Python `unittest`、Node `*.test.cjs`、联机中继合成测试。[检查脚本](#全量检查)的 `checks` 与 `desktop` 覆盖本级除 wasm32 clippy 以外的项目 | 依赖已编译时约 `1–2 分钟`，其中[回滚状态用例](#联机回归)占半分钟，`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
 | L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 导入导出、产物同步以及原生与 Wasm 的黄金哈希一致。对应[检查脚本](#全量检查)的 `wasm`，同时补上 wasm32 clippy | 依赖已编译时约 `20 秒`（冷启动约 1–1.5 分钟），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
-| L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | [真实资源测试](#真实资源测试)、无头招式、闯关、视觉抽样与四协议联机回归，按改动抽查相关的版本与角色 | 真实资源测试编译后约 1–2 分钟，单局招式或闯关数秒到数分钟；高 CPU，需本机 `dist/`，低人工 |
+| L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | [真实资源测试](#真实资源测试)、无头招式、闯关、视觉抽样与四协议联机回归，按改动抽查相关的版本与角色 | 真实资源测试在空闲的 8 核 16 线程机器上编译约 2 分钟、运行约 20 秒，单局招式或闯关数秒到数分钟；高 CPU，需本机 `dist/`，低人工 |
 | L3 `ego-browser` 与真机联调 | 版本切换、实际资源、输入、音频、渲染、场景 | 启动本地服务并使用 `ego-browser` 实测完整交互路径 | `8–15 分钟`，中内存，仅访问本机回环零外网下载，中人工观察与截图复核 |
 | 全角色普查 | 判定、切帧、生成对象、关卡或角色数据的大范围改动，发布前 | [qa_sweep.py](gameplay-tests.md#一次跑完全部角色) 跑遍五版全部角色的招式与关卡，列出报错、停滞、残留和重放不一致的线索，需要人工对照数据判断。不检查声音和画面观感 | 五版全量在 8 核 16 线程上约 `7 分钟`，占满 CPU，可限定版本与角色。需本机 `dist/`，中人工 |
 | 性能专项 | 渲染、解码、混音、模拟热点，编译配置 | 用[基准](../crates/lf2-bench/README.md)比较单个热点，用[压测工具](gameplay-tests.md#流畅度压测)找出整局里最慢的帧。只测快慢，不判断对错，不能代替上面各级 | 基准每个用例约 `0.2 秒`；压测抽样几十秒，全量计划在 8 个物理核上每种构建 `8–20 分钟`，占满 CPU。真实画面需本机 `dist/`，低人工 |
@@ -89,7 +89,19 @@ cargo build -p lf2-golden -p lf2-testkit --target wasm32-unknown-unknown --locke
 
 ```bash
 cargo test --workspace --release --locked -- --ignored
+# 用检查脚本运行同一条命令，并声明 dist/ 应当存在
+python tools/full_check.py assets --expect dist
 ```
+
+**通过不等于比较过**。缺少某类资源时，用例打印一行 `SKIPPED[资源]: 内容 (原因)`，然后照常通过。检查脚本会把这些内容单独列在摘要里，结论写成「没有失败，但有 N 处因缺少资源而跳过」。`--expect` 用逗号分隔列出应当存在的资源，缺少或不一致时算失败：
+
+| 资源 | 内容 | 缺少时跳过的检查 |
+| --- | --- | --- |
+| `dist` | `dist/` 的 `cas/` 与 `manifests/`，数据文件要与录制黄金哈希时相同 | 目录不存在时跳过整个作业，某一版数据不同时跳过那一版的黄金哈希 |
+| `bgm` | `dist/bgm/` 的背景音乐 | 真实 MP3 解码 |
+| `oracle` | `LF2_ORACLE_DIR` 指向的外部对照 | 下面两项对照 |
+
+直接运行 `cargo test` 时，没有 `dist/` 的用例会失败并说明找不到目录。
 
 外部对照目录存放由游戏数据导出的关卡 JSON，不能入库。本机有这份目录时，再逐字段核对五版 `stage.dat`：
 
@@ -106,9 +118,9 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 | 环境变量 | 含义 | 未设置 | 已设置但无效 |
 | --- | --- | --- | --- |
 | `LF2_DIST_DIR` | `dist/` 的绝对路径，其中要有 `cas/` 与 `manifests/` | 从所在 crate 逐级向上查找，在 `.worktree/` 中也能找到主工作区的 `dist/` | 测试失败，不会改用其他目录 |
-| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED: …` 并跳过这两项对照，其余检查照常 | 缺少所需文件时测试失败 |
+| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED[oracle]: …` 并跳过这两项对照，其余检查照常 | 缺少所需文件时测试失败 |
 
-空值视为未设置。cargo 在各 crate 目录里运行测试，相对路径会指向错误的位置。黄金哈希的真实资源用例遇到数据文件与录制时不同的版本也会跳过，这条 `SKIPPED` 只在加上 `--nocapture` 时可见。`tools/stress_wasm.cjs` 不会向上查找，在 worktree 中使用时要设置 `LF2_DIST_DIR`。
+空值视为未设置。cargo 在各 crate 目录里运行测试，相对路径会指向错误的位置。`tools/stress_wasm.cjs` 不会向上查找，在 worktree 中使用时要设置 `LF2_DIST_DIR`。
 
 ### 重负载放到另一台机器
 
@@ -261,8 +273,10 @@ node relay/qa-wasm.mjs --long
 
 ```bash
 python -m pip install -r requirements.txt
-# 依次运行快速检查、桌面端和 Wasm 三个作业
+# 依次运行快速检查、桌面端和 Wasm 三个作业，与 CI 相同
 python tools/full_check.py
+# 再加上需要本机 dist/ 的真实资源测试
+python tools/full_check.py all --expect dist
 # 只运行一个作业，或者只运行某些步骤，名字用 --list 查看
 python tools/full_check.py checks
 python tools/full_check.py rust-test golden
@@ -271,11 +285,12 @@ python tools/full_check.py --log target/check.log --summary target/check.txt
 ```
 
 - 某一步失败后仍运行其余步骤，最后汇总耗时、用例数和关键输出，有失败时退出码为 1。Wasm 构建失败时跳过产物校验与黄金哈希，避免拿旧产物得出结论。
-- 在 8 核 16 线程的机器上，依赖已编译、切换到另一个分支时约 3.5 分钟，几乎没有改动时约 1 分钟。机器繁忙时可能慢十倍以上，不要与其他编译同时运行。
+- 在 8 核 16 线程的机器上，依赖已编译、切换到另一个分支时约 3.5 分钟，几乎没有改动时约 1 分钟，加上真实资源测试再多约 2 分钟。机器繁忙时可能慢十倍以上，不要与其他编译同时运行。
 - 单个步骤默认最长 30 分钟，超时会连同子进程一起结束，用 `--step-minutes` 调整。
 - 运行期间不要修改文件。脚本检查的是工作区当前内容，有未提交改动时会在摘要里标明。
 - 没有安装 `wasm-opt` 时只打印警告，检查照常进行。
-- 不包括 L0 的暂存差异检查、[真实资源测试](#真实资源测试)、L2.5 与 L3。
+- 默认不运行[真实资源测试](#真实资源测试)，摘要会写明。改动玩法、数据解析、渲染或音频时用 `all`。
+- 不包括 L0 的暂存差异检查、真实资源测试以外的 L2.5，以及 L3。
 
 ### 谁来运行
 

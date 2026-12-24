@@ -389,6 +389,11 @@ mod tests {
     fn decodes_real_local_mp3_bgm_with_symphonia() {
         let dist = lf2_testkit::dist::DistDir::locate();
         let path = dist.root().join("bgm/vanilla/main.mp3");
+        if !path.is_file() {
+            let reason = "dist/bgm/vanilla/main.mp3 does not exist";
+            lf2_testkit::report_skipped("bgm", "decoding a real MP3 soundtrack", reason);
+            return;
+        }
         let track = decode_audio_file(&path).expect("real MP3 decodes cleanly");
         assert_eq!(track.sample_rate, 44_100);
         assert!(track.samples.len() > 44_100 * 2 * 10);

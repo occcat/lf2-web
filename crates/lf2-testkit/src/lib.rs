@@ -24,3 +24,16 @@ fn env_dir(name: &str) -> Option<std::path::PathBuf> {
         .filter(|value| !value.is_empty())
         .map(Into::into)
 }
+
+/// Reports that a test leaves out `check` because `missing` is not available on this machine.
+///
+/// `missing` is `dist`, `bgm` or `oracle`. `tools/full_check.py` lists these notes in its summary,
+/// so that a test which compared nothing is not mistaken for one that passed, and fails when the
+/// missing thing was expected to be there.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn report_skipped(missing: &str, check: &str, reason: &str) {
+    use std::io::Write;
+    // Written to the stream directly because libtest hides `eprintln!` of passing tests.
+    let note = format!("SKIPPED[{missing}]: {check} ({reason})\n");
+    let _ = std::io::stderr().write_all(note.as_bytes());
+}

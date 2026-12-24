@@ -520,12 +520,13 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
 
 test('tools/build_engine.py QA CommonJS shim (qa.cjs / qa_skills.cjs) executes cleanly with multi-instance isolation', async () => {
   const os = require('node:os');
-  const { execFileSync } = require('node:child_process');
+  const { execFileSync, spawnSync } = require('node:child_process');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lf2-qa-shim-'));
   try {
-    // Windows installers provide python.exe, and python3 there only opens the Microsoft Store.
-    const py = ['.venv/bin/python', '.venv/Scripts/python.exe'].map((file) => path.join(ROOT, file))
-      .find((file) => fs.existsSync(file)) ?? (process.platform === 'win32' ? 'python' : 'python3');
+    // Being on PATH proves nothing: python3 on Windows may be a stub that only opens the Microsoft Store.
+    const py = [path.join(ROOT, '.venv/bin/python'), path.join(ROOT, '.venv/Scripts/python.exe'), 'python3', 'python']
+      .find((command) => spawnSync(command, ['--version']).status === 0);
+    assert.ok(py, 'no working Python interpreter');
     execFileSync(py, [
       '-c',
       'import sys, pathlib; sys.path.insert(0, sys.argv[1]); import build_engine; build_engine.generate_qa_shims(pathlib.Path(sys.argv[2]))',

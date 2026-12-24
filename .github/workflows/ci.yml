@@ -8,6 +8,11 @@ on:
         type: boolean
         default: true
         required: false
+      desktop:
+        description: 在独立作业中检查并测试桌面端
+        type: boolean
+        default: true
+        required: false
       build_wasm:
         description: 额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查
         type: boolean
@@ -78,10 +83,37 @@ jobs:
         run: cargo fmt --all -- --check
       - name: 检查 Rust 工作区 clippy
         if: ${{ !cancelled() && inputs.lint }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude lf2-desktop --all-targets --locked -- -D warnings
       - name: 运行 Rust 工作区单元测试
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude lf2-desktop --locked
+
+  desktop:
+    name: 桌面端检查
+    if: inputs.desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 安装 ALSA 开发库
+        # cpal 在 Linux 上链接 ALSA，winit 与 wgpu 所需的库在运行时加载。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: 检查桌面端 clippy
+        if: inputs.lint
+        run: cargo clippy -p lf2-desktop --all-targets --locked -- -D warnings
+      - name: 运行桌面端单元测试
+        if: ${{ !cancelled() }}
+        run: cargo test -p lf2-desktop --locked
 
   wasm:
     name: 纯 Rust Wasm 与桌面端检查
@@ -93,6 +125,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: 安装 ALSA 开发库
+        # 构建脚本的桌面端编译检查同样需要。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'

@@ -2,7 +2,7 @@
 
 [分级测试计划](testing.md) · [本地资源](resources.md)
 
-手动 CI 运行合成单元测试与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
+手动 CI 运行合成单元测试、黄金哈希比对与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
 
 ## 准备
 
@@ -143,12 +143,12 @@ run=target/stress && mkdir -p "$run"
 python tools/build_engine.py --release --qa
 python tools/qa_moves.py dist "$run/matrix.json"
 cargo build --release -p lf2-stress
-CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p lf2-stress --target-dir "$run/o3"
+cargo build --profile desktop -p lf2-stress
 target/release/lf2-stress plan --matrix "$run/matrix.json" --out "$run/plan.json" --stage-ticks 400 --brawl-ticks 600
-target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-z" --label "原生 z" --threads 8
-"$run/o3/release/lf2-stress" run --plan "$run/plan.json" --out "$run/native-o3" --label "原生 O3" --threads 8
-node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm-z" --label "Wasm z" --threads 8
-target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-z" "$run/native-o3" "$run/wasm-z"
+target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-release" --label "原生 release" --threads 8
+target/desktop/lf2-stress run --plan "$run/plan.json" --out "$run/native-desktop" --label "原生 desktop" --threads 8
+node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm" --label "Wasm" --threads 8
+target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-release" "$run/native-desktop" "$run/wasm"
 target/release/lf2-stress census --out "$run/census.jsonl"
 ```
 

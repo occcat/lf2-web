@@ -21,6 +21,7 @@ use crate::cli::CliConfig;
 use crate::gpu::DesktopGpu;
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
+use crate::pacing::{sleep_ms, PresentGate};
 use crate::watcher::HotReloadWatcher;
 
 /// Summary produced by headless / `--test --frames N` execution.
@@ -56,8 +57,6 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
     let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
     let event_loop = EventLoop::new().map_err(|e| format!("winit EventLoop::new failed: {e}"))?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-
     let mut app = DesktopApp {
         cfg,
         host,
@@ -68,9 +67,9 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         window: None,
         gpu: None,
         gpu_error: None,
+        gate: PresentGate::default(),
         last_instant: Instant::now(),
-        accumulator_ms: 0.0,
-        rendered_frames: 0,
+        drawn_frames: 0,
         held_vks: BTreeSet::new(),
         alt_down: false,
         mouse_buttons: 0,
@@ -146,9 +145,11 @@ struct DesktopApp<H: DesktopEngineHost> {
     window: Option<Arc<Window>>,
     gpu: Option<DesktopGpu>,
     gpu_error: Option<String>,
+    gate: PresentGate,
+    /// When the host was last given time.
     last_instant: Instant,
-    accumulator_ms: f64,
-    rendered_frames: u64,
+    /// Pictures the host has drawn, for `--frames N`.
+    drawn_frames: u64,
     held_vks: BTreeSet<u8>,
     alt_down: bool,
     mouse_buttons: u32,
@@ -201,65 +202,59 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
-    fn step_and_render(&mut self, event_loop: &ActiveEventLoop) {
+    fn ms_since_tick(&self) -> f64 {
+        self.last_instant.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Hands the elapsed time to the host, which runs the logic ticks that became due and redraws
+    /// if the picture changed. Returns `false` if the host wants to quit.
+    fn advance_host(&mut self) -> bool {
         let now = Instant::now();
-        let dt_ms = (now - self.last_instant)
-            .as_secs_f64()
-            .mul_add(1000.0, 0.0)
-            .min(MAX_ACCUMULATOR_LAG_MS as f64);
+        let dt_ms = (now - self.last_instant).as_secs_f64() * 1000.0;
         self.last_instant = now;
-        self.accumulator_ms += dt_ms;
 
         let changed = self.watcher.drain_changes();
-        let mut should_exit = false;
-        let step_ms = TICK_STEP_BATTLE_MS as f64;
-
         if !changed.is_empty() {
             self.host.on_files_changed(&changed);
         }
-        while self.accumulator_ms >= step_ms {
-            self.accumulator_ms -= step_ms;
-            if !self.host.tick(step_ms) {
-                should_exit = true;
-                break;
-            }
-            let mut bgm_cmds = Vec::new();
-            while let Some(cmd) = self.host.take_bgm_command() {
-                bgm_cmds.push(cmd);
-            }
-            if !bgm_cmds.is_empty() {
-                if let Ok(mut sink) = self.audio_sink.lock() {
-                    for cmd in bgm_cmds {
-                        sink.apply_bgm_command(cmd);
-                    }
-                }
+        let serial = self.host.frame_serial();
+        let keep_going = self.host.tick(dt_ms.min(MAX_ACCUMULATOR_LAG_MS as f64));
+        if self.host.frame_serial() != serial {
+            self.drawn_frames += 1;
+        }
+        while let Some(cmd) = self.host.take_bgm_command() {
+            if let Ok(mut sink) = self.audio_sink.lock() {
+                sink.apply_bgm_command(cmd);
             }
         }
-        if !should_exit {
-            self.pump_audio_ring();
-            if let Some(gpu) = self.gpu.as_mut() {
-                let atlas = self.host.gpu_atlas_frame();
-                let fb = self.host.rgba_framebuffer();
-                if let Err(err) = gpu.render(fb, atlas) {
-                    self.gpu_error = Some(err);
-                    should_exit = true;
-                } else {
-                    self.rendered_frames += 1;
-                }
-            }
-        }
+        keep_going
+    }
 
-        if let Some(limit) = self.cfg.max_frames {
-            if self.rendered_frames >= limit {
-                should_exit = true;
-            }
-        }
-
-        if should_exit {
+    /// Paints the window. Called only when [`PresentGate`] or the OS asked for it.
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // A picture drawn by a logic tick just now goes out as it is. Otherwise this display
+        // frame is the moment to draw menu input or interpolated movement.
+        if self.gate.is_shown(self.host.frame_serial())
+            && self.host.wants_frame()
+            && !self.advance_host()
+        {
             event_loop.exit();
-        } else {
-            // Brief yield prevents busy-spinning on non-vsynced surfaces while keeping <1ms response.
-            std::thread::sleep(Duration::from_millis(1));
+            return;
+        }
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        let serial = self.host.frame_serial();
+        match gpu.render(
+            self.host.rgba_framebuffer(),
+            self.host.gpu_atlas_frame(),
+            serial,
+        ) {
+            Ok(outcome) => self.gate.finish(serial, outcome),
+            Err(err) => {
+                self.gpu_error = Some(err);
+                event_loop.exit();
+            }
         }
     }
 }
@@ -324,7 +319,9 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(new_size.width, new_size.height);
                 }
+                self.gate.invalidate();
             }
+            WindowEvent::Occluded(occluded) => self.gate.set_occluded(occluded),
             WindowEvent::KeyboardInput { event, .. } => {
                 let down = event.state == ElementState::Pressed;
                 if matches!(
@@ -392,16 +389,45 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.step_and_render(event_loop);
+                self.redraw(event_loop);
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = self.window.as_ref() {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(win) = self.window.clone() else {
+            return;
+        };
+        let reached_limit = |app: &Self| {
+            app.cfg
+                .max_frames
+                .is_some_and(|limit| app.drawn_frames >= limit)
+        };
+        if reached_limit(self) {
+            event_loop.exit();
+            return;
+        }
+        if self.ms_since_tick() >= self.host.ms_until_next_step() {
+            if !self.advance_host() {
+                event_loop.exit();
+                return;
+            }
+            self.gate.on_logic_tick();
+        }
+        self.pump_audio_ring();
+
+        if self
+            .gate
+            .needs_redraw(self.host.frame_serial(), self.host.wants_frame())
+        {
             win.request_redraw();
         }
+        let left_ms = self.host.ms_until_next_step() - self.ms_since_tick();
+        let wait_ms = sleep_ms(left_ms, !self._audio.is_silent());
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_secs_f64(wait_ms / 1000.0),
+        ));
     }
 }
 

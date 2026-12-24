@@ -120,6 +120,15 @@ struct AtlasUniform {
     _pad1: [f32; 2],
 }
 
+/// What happened to one [`DesktopGpu::render`] call.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PresentOutcome {
+    /// The picture is on its way to the screen.
+    Presented,
+    /// The surface had no image to draw into (hidden, outdated, timed out); try again later.
+    Skipped,
+}
+
 /// Active `wgpu` rendering context managing surface presentation and both WGSL pipelines.
 pub struct DesktopGpu {
     surface: wgpu::Surface<'static>,
@@ -130,6 +139,8 @@ pub struct DesktopGpu {
     fb_texture: wgpu::Texture,
     fb_uniform: wgpu::Buffer,
     fb_bind_group: wgpu::BindGroup,
+    /// Host picture (see `DesktopEngineHost::frame_serial`) already copied to GPU memory.
+    uploaded_serial: Option<u32>,
     atlas_pipeline: wgpu::RenderPipeline,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     atlas_sampler: wgpu::Sampler,
@@ -187,22 +198,14 @@ impl DesktopGpu {
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| "surface reported zero supported texture formats".to_string())?;
 
-        // Prefer low-latency Mailbox / Immediate presentation when available, else Fifo.
-        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
-            wgpu::PresentMode::Fifo
-        } else {
-            caps.present_modes[0]
-        };
-
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: win_w,
             height: win_h,
-            present_mode,
+            // Vsync, supported everywhere. With at most one queued frame it adds little latency.
+            present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -469,6 +472,7 @@ impl DesktopGpu {
             fb_texture,
             fb_uniform,
             fb_bind_group,
+            uploaded_serial: None,
             atlas_pipeline,
             atlas_bind_group_layout,
             atlas_sampler,
@@ -634,20 +638,22 @@ impl DesktopGpu {
     }
 
     /// Render either the 1-draw-call GPU atlas quad stream or the `794x550` software framebuffer.
+    /// `serial` identifies the picture; it is uploaded only if it differs from the last one.
     pub fn render(
         &mut self,
         rgba_fb: &[u8],
         atlas: Option<GpuAtlasFrame<'_>>,
-    ) -> Result<(), String> {
+        serial: u32,
+    ) -> Result<PresentOutcome, String> {
         let (frame_tex, reconfigure_after) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
+                return Ok(PresentOutcome::Skipped);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                return Ok(());
+                return Ok(PresentOutcome::Skipped);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err("wgpu surface validation error".to_string());
@@ -658,11 +664,15 @@ impl DesktopGpu {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        let is_new = self.uploaded_serial != Some(serial);
+        self.uploaded_serial = Some(serial);
         let use_atlas = if let Some(ref af) = atlas {
-            self.sync_atlas(af);
+            if is_new {
+                self.sync_atlas(af);
+            }
             self.atlas_bind_group.is_some()
         } else {
-            if rgba_fb.len() >= FB_BYTE_LEN {
+            if is_new && rgba_fb.len() >= FB_BYTE_LEN {
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.fb_texture,
@@ -729,7 +739,7 @@ impl DesktopGpu {
         if reconfigure_after {
             self.surface.configure(&self.device, &self.config);
         }
-        Ok(())
+        Ok(PresentOutcome::Presented)
     }
 }
 

@@ -24,6 +24,7 @@ pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pacing;
 pub mod runner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watcher;

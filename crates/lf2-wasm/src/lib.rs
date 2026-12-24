@@ -6,6 +6,9 @@
 //! to the thin `extern "C"` C-ABI pointer boundary matching `web/lf2_loader.js` and
 //! `tools/build_engine.py` (`#42`).
 
+#[cfg(any(test, feature = "qa"))]
+#[forbid(unsafe_code)]
+pub mod qa_audit;
 #[forbid(unsafe_code)]
 pub mod qa_harness;
 
@@ -752,6 +755,21 @@ pub extern "C" fn qa_sheet_start(id: i32, index: i32) -> i32 {
     with_host(|host| host.qa_sheet_start(id, index))
 }
 
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_audit_begin() {
+    with_host(QaHost::qa_audit_begin);
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_audit_report() -> *const c_char {
+    with_host(|host| {
+        let json = host.qa_audit_report();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,6 +948,71 @@ jump_distancez 3.0
             host.sw.as_rgba_bytes().len(),
             (WINDOW_WIDTH * WINDOW_HEIGHT * 4) as usize
         );
+    }
+
+    /// Casts the fixture fireball, whose `opoint` asks for frame 0 of object 200.
+    fn audited_fireball(ball_dat: &[u8]) -> String {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        host.vfs.write_file("data/ball.dat", encrypt_dat(ball_dat));
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 80);
+        host.world.pool.slots[0].frame_id1 = 240;
+        host.world.pool.slots[0].wait_counter = 0;
+        host.qa_audit_begin();
+        host.qa_ticks(400);
+        host.qa_audit_report()
+    }
+
+    #[test]
+    fn audit_reports_objects_spawned_into_undefined_frames() {
+        let report = audited_fireball(
+            b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 10 hit pic: 0 state: 3000 wait: 3 next: 1000 centerx: 10 centery: 10 <frame_end>\n",
+        );
+        assert!(
+            report.contains("\"missing\":[{\"id\":200,\"frame\":0,\"type\":3,\"objects\":"),
+            "the ball must be followed while it has no frame data: {report}"
+        );
+        assert!(
+            report.contains("\"origins\":{\"spawn:11:240\":"),
+            "the caster's frame must be named as the source: {report}"
+        );
+        assert!(
+            report.contains("\"residue\":[{\"id\":200,\"frame\":0,\"type\":3,\"count\":"),
+            "stuck balls must still be alive at the end: {report}"
+        );
+    }
+
+    #[test]
+    fn audit_reports_sprites_without_a_sheet_cell_and_motionless_effects() {
+        let report = audited_fireball(
+            b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 0 stay pic: 7 state: 3005 wait: 5 next: 0 centerx: 10 centery: 10 <frame_end>\n",
+        );
+        assert!(
+            report.contains("\"missing\":[]"),
+            "frame 0 exists: {report}"
+        );
+        assert!(
+            report.contains("\"unmapped\":[{\"id\":200,\"frame\":0,\"type\":3,\"pic\":7,"),
+            "a file without sheets cannot show pic 7: {report}"
+        );
+    }
+
+    #[test]
+    fn audit_stays_quiet_until_it_is_started() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 0);
+        host.qa_ticks(20);
+        assert!(host
+            .qa_audit_report()
+            .starts_with("{\"ticks\":0,\"peak\":0,"));
+        host.qa_audit_begin();
+        host.qa_ticks(20);
+        assert!(host
+            .qa_audit_report()
+            .starts_with("{\"ticks\":20,\"peak\":"));
     }
 
     #[test]

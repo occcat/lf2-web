@@ -5,6 +5,8 @@
 //! Zero `unsafe`, zero OS/SDL/DOM dependencies. All BMP captures are written directly
 //! into `self.vfs` as `/frame-N.bmp` via `Software794x550Renderer::encode_bmp_24bpp()`.
 
+#[cfg(any(test, feature = "qa"))]
+use crate::qa_audit::QaAudit;
 use lf2_app::{Lf2App, KEY_DOWN, KEY_UP};
 use lf2_core::{
     CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
@@ -114,6 +116,10 @@ pub struct QaHost {
 
     // Stage QA state (tests/qa_stage.inc)
     pub stage_run: QaStageRun,
+
+    /// Per-tick anomaly report, idle until `qa_audit_begin`.
+    #[cfg(any(test, feature = "qa"))]
+    pub audit: QaAudit,
 }
 
 impl Default for QaHost {
@@ -146,6 +152,8 @@ impl QaHost {
             visual_requested: BTreeSet::new(),
             visual_records: Vec::new(),
             stage_run: QaStageRun::default(),
+            #[cfg(any(test, feature = "qa"))]
+            audit: QaAudit::default(),
         }
     }
 
@@ -158,11 +166,38 @@ impl QaHost {
 
     /// Advances one battle tick with a custom `SimObserver`, delegating to `Lf2App`.
     pub fn step_one_tick<O: SimObserver>(&mut self, observer: &mut O) -> Option<ReplayFrame10> {
-        self.app.step_one_tick_observed(observer)
+        let recorded = self.app.step_one_tick_observed(observer);
+        #[cfg(any(test, feature = "qa"))]
+        self.audit_tick();
+        recorded
     }
 
     pub fn step_one_tick_noop(&mut self) {
         self.app.step_one_tick();
+        #[cfg(any(test, feature = "qa"))]
+        self.audit_tick();
+    }
+
+    #[cfg(any(test, feature = "qa"))]
+    fn audit_tick(&mut self) {
+        if let Some(db) = self.app.db.as_ref() {
+            self.audit.observe(&self.app.world, db);
+        }
+    }
+
+    /// Starts recording anomalies from the current world state.
+    #[cfg(any(test, feature = "qa"))]
+    pub fn qa_audit_begin(&mut self) {
+        self.audit = QaAudit::begin(&self.app.world);
+    }
+
+    /// Returns the anomalies seen since `qa_audit_begin` and what is still in the pool.
+    #[cfg(any(test, feature = "qa"))]
+    pub fn qa_audit_report(&self) -> String {
+        match self.app.db.as_ref() {
+            Some(db) => self.audit.report(&self.app.world, db),
+            None => r#"{"error":"no-db"}"#.to_string(),
+        }
     }
 
     /// Renders the current battle frame into `self.sw` (`794×550` RGBA8888).
@@ -185,7 +220,7 @@ impl QaHost {
 
     pub fn qa_ticks(&mut self, count: i32) {
         for _ in 0..count.max(0) {
-            self.app.step_one_tick();
+            self.step_one_tick_noop();
         }
     }
 

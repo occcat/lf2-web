@@ -641,6 +641,22 @@ impl WorldState {
         }
     }
 
+    /// The seat of the fighter in `slot`, for the slots of those who started the match.
+    ///
+    /// The original keeps player N in slot N and computer N in slot N + 10, so there the slot tells
+    /// the seat. Here fighters fill the slots from the front. With empty seats in between the two
+    /// numbers differ, so never look up `slots` or place something on screen by the slot.
+    pub fn seat_in_slot(&self, slot: usize) -> Option<usize> {
+        let seat = usize::try_from(self.pool.slots[slot].owner).ok()?;
+        (slot < 8 && seat < 8).then_some(seat)
+    }
+
+    /// Same, but only if a human plays the seat.
+    pub fn human_seat_in_slot(&self, slot: usize) -> Option<usize> {
+        self.seat_in_slot(slot)
+            .filter(|&seat| self.slots[seat].joined && self.slots[seat].is_human)
+    }
+
     /// Whether a human plays the seat that `Object::owner` names.
     fn is_human_seat(&self, owner: i32, input: &FrameInput) -> bool {
         let seats = if input.eight_humans { 8 } else { 4 };
@@ -1319,7 +1335,9 @@ impl WorldState {
                                 (o.hp, o.dark_hp, o.x, o.z, o.facing, o.team)
                             };
                             let partner = &mut self.pool.slots[pid];
+                            let owner = partner.owner;
                             partner.reset();
+                            partner.owner = owner;
                             if let Some((pf_idx, pf_def)) = pf {
                                 partner.file_idx = pf_idx;
                                 partner.weapon_hp = pf_def.weapon_hp;
@@ -2818,11 +2836,11 @@ impl WorldState {
             obj.x = obj.x_position as i32;
         }
 
-        // Pass 2: Smooth camera focus across active human player slots 0..8 with facing lookahead
+        // Pass 2: Smooth camera focus across the living human players with facing lookahead
         let mut sum_x = 0i32;
         let mut count = 0i32;
         for i in 0..8usize {
-            if self.pool.exists[i] && self.slots[i].joined && self.slots[i].is_human {
+            if self.pool.exists[i] && self.human_seat_in_slot(i).is_some() {
                 let obj = &self.pool.slots[i];
                 if obj.hp > 0 {
                     let is_lying = db

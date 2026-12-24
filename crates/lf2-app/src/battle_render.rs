@@ -50,16 +50,6 @@ impl BattleRenderConfig {
     }
 }
 
-/// The seat of the human who controls the fighter in `slot`.
-///
-/// The original keeps player N in slot N and labels the slots. Here fighters fill the slots from
-/// the front, so with empty seats in between the two numbers differ.
-fn human_seat(world: &WorldState, slot: usize) -> Option<usize> {
-    let seat = usize::try_from(world.pool.slots[slot].owner).ok()?;
-    let player = world.slots.get(seat)?;
-    (slot < 8 && player.joined && player.is_human).then_some(seat)
-}
-
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
 #[inline]
 pub fn object_to_render_view(slot: usize, obj: &Object) -> EntityRenderView {
@@ -332,8 +322,9 @@ pub fn render_battle_world(
         if (idx < 20 || (view.team != 5 && file.obj_type == TYPE_CHARACTER))
             && view.blink_time > -25
         {
-            let tag =
-                human_seat(world, idx).map_or_else(|| "Com".to_string(), |p| format!("{}P", p + 1));
+            let tag = world
+                .human_seat_in_slot(idx)
+                .map_or_else(|| "Com".to_string(), |p| format!("{}P", p + 1));
             let tag_w = (tag.len() as i32) * 9;
             let tx = (view.x + view.gain_x - view_x - (tag_w / 2)).clamp(0, (0x31a - tag_w).max(0));
             let ty = view.z + 3;
@@ -373,11 +364,11 @@ pub fn render_battle_world(
         let mut fallback_small = [""; 8];
 
         for p in 0..8usize {
-            if world.pool.exists[p] {
+            if let Some(seat) = world.seat_in_slot(p).filter(|_| world.pool.exists[p]) {
                 if let Some(f) = db.file(world.pool.slots[p].file_idx) {
-                    primary_views[p] = object_to_render_view(p, &world.pool.slots[p]);
-                    primary_valid[p] = true;
-                    primary_small[p] = f.small.as_str();
+                    primary_views[seat] = object_to_render_view(p, &world.pool.slots[p]);
+                    primary_valid[seat] = true;
+                    primary_small[seat] = f.small.as_str();
                 }
             }
             let fp = p + 10;
@@ -533,8 +524,9 @@ pub fn render_battle_world(
                 }
             }
             let text_y = row_y + 0x0f;
-            let ptag =
-                human_seat(world, oi).map_or_else(|| "Com".to_string(), |p| format!("P{}", p + 1));
+            let ptag = world
+                .human_seat_in_slot(oi)
+                .map_or_else(|| "Com".to_string(), |p| format!("P{}", p + 1));
             renderer.draw_text(&ptag, 0xce, text_y, 255, 255, 255, 1, true);
             renderer.draw_text_opaque(&obj.kills.to_string(), 0x10f, text_y, 0, 0xaa_aaff, 1);
             renderer.draw_text_opaque(

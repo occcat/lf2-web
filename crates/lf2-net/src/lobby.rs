@@ -185,13 +185,17 @@ impl MatchLobby {
                 }
             }
             Role::Guest { host, .. } => {
-                let Some(msg) = lobby.filter(|_| from == *host) else {
+                // A host in several networks, such as a VPN, may answer from another address than
+                // the one it was asked at. So any answer counts, but `host` stays the address to
+                // send to: that way is known to work.
+                let host = *host;
+                let Some(msg) = lobby else {
                     return LobbyState::Waiting;
                 };
                 match msg.kind {
                     KIND_OFFER => {
                         self.seed = msg.seed;
-                        self.send(from, KIND_READY);
+                        self.send(host, KIND_READY);
                         return LobbyState::Ready;
                     }
                     KIND_REFUSE if msg.version != PROTOCOL_VERSION => {
@@ -389,6 +393,44 @@ mod tests {
         guest.send_raw_to(addr, &inputs).unwrap();
         let state = poll_until("the inputs", || settled(&mut host));
         assert_eq!(state, LobbyState::Ready);
+    }
+
+    #[test]
+    fn the_host_may_answer_from_another_address() {
+        let asked = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let answering = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let mut guest = MatchLobby::join(asked.local_addr().unwrap(), EDITION).unwrap();
+        guest.poll(0.0);
+        let mut buf = [0u8; 128];
+        let (from, _) = poll_until("the request", || asked.recv_raw_from(&mut buf));
+        let offer = [
+            LOBBY_MAGIC,
+            KIND_OFFER,
+            PROTOCOL_VERSION,
+            EDITION,
+            7,
+            0,
+            0,
+            0,
+        ];
+        answering.send_raw_to(from, &offer).unwrap();
+        let state = poll_until("the offer", || settled(&mut guest));
+        assert_eq!(state, LobbyState::Ready);
+
+        let mut guest = guest.start();
+        assert_eq!(guest.seed, 7);
+        guest.transport.send_datagram(PeerId(0), b"input").unwrap();
+        let mut next = || poll_until("a datagram", || asked.recv_raw_from(&mut buf)).1;
+        assert_eq!([next(), next()], [LOBBY_BYTES, 5], "READY and the input");
+
+        let mut inputs = [0u8; crate::DATAGRAM_BYTES];
+        inputs[..2].copy_from_slice(&[InputDatagram::MAGIC_VER, 0]);
+        answering.send_raw_to(from, &inputs).unwrap();
+        let mut buf = [0u8; 128];
+        let received = poll_until("the host's inputs", || {
+            guest.transport.recv_datagram(&mut buf)
+        });
+        assert_eq!(received, (PeerId(0), inputs.len()));
     }
 
     #[test]

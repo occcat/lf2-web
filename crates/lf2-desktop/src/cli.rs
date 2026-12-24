@@ -22,6 +22,8 @@ pub struct CliConfig {
     pub linear_filter: bool,
     /// Keep the original 16-bit ground fill colour instead of matching it to the ground tiles.
     pub no_ground_blend: bool,
+    /// Interpolate movement between logic ticks at the display's refresh rate.
+    pub interpolate: bool,
     /// Start in borderless fullscreen mode.
     pub fullscreen: bool,
     /// Disable OS audio stream initialization (force silent mixer).
@@ -56,6 +58,7 @@ impl Default for CliConfig {
             scale: 1,
             linear_filter: false,
             no_ground_blend: false,
+            interpolate: false,
             fullscreen: false,
             no_audio: false,
             mount_packs: Vec::new(),
@@ -122,6 +125,7 @@ impl CliConfig {
                 }
                 "--linear" => cfg.linear_filter = true,
                 "--no-ground-blend" => cfg.no_ground_blend = true,
+                "--interpolate" => cfg.interpolate = true,
                 "--fullscreen" => cfg.fullscreen = true,
                 "--no-audio" => cfg.no_audio = true,
                 "--mount-pack" => {
@@ -186,6 +190,7 @@ impl CliConfig {
            --scale <1..4>         Initial window integer scale (default: 1)\n\
            --linear               Enable linear filtering on framebuffer upscaling\n\
            --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\
+           --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\
            --fullscreen           Start in borderless fullscreen\n\
            --no-audio             Disable OS audio device output\n\
            --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack\n\
@@ -232,6 +237,14 @@ mod tests {
         let parse = |args: &[&str]| CliConfig::parse_args(args.iter().copied()).expect("valid cli");
         assert!(!parse(&[]).no_ground_blend);
         assert!(parse(&["--no-ground-blend"]).no_ground_blend);
+    }
+
+    #[test]
+    fn interpolation_is_off_unless_requested() {
+        let parse = |args: &[&str]| CliConfig::parse_args(args.iter().copied()).expect("valid cli");
+        assert!(!parse(&[]).interpolate);
+        assert!(parse(&["--interpolate"]).interpolate);
+        assert!(CliConfig::usage().contains("--interpolate"));
     }
 
     #[test]

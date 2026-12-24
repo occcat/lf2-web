@@ -316,6 +316,7 @@ fn draw_backgrounds(studio: &mut Studio<'_>, frame: u32) {
     let arena = &studio.assets.db.backgrounds[0];
     let camera = (arena.width - 794) * (frame as i32 / 2) / 3;
     r.draw_background(&studio.assets.vfs, arena, camera, 0);
+    r.advance_bg_anim(); // One logic tick per frame.
 }
 
 fn draw_text(studio: &mut Studio<'_>, _: u32) {
@@ -459,6 +460,7 @@ fn draw_battle(studio: &mut Studio<'_>, frame: u32) {
         camera,
         0,
     );
+    r.advance_bg_anim();
     let mut views: Vec<(EntityRenderView, usize)> = (0..world.pool.slots.len())
         .filter(|&slot| world.pool.exists[slot])
         .map(|slot| (view(slot, &world.pool.slots[slot]), slot))

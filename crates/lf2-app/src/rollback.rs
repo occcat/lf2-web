@@ -22,6 +22,7 @@ pub struct VisualInterpState {
     pub enabled: bool,
     prev_valid: [bool; MAX_OBJECTS],
     prev_pos: [(i32, i32, i32); MAX_OBJECTS],
+    prev_camera_x: Option<i32>,
     smooth_offset: [(f32, f32); MAX_OBJECTS],
     smooth_frames: [u8; MAX_OBJECTS],
 }
@@ -38,6 +39,7 @@ impl VisualInterpState {
             enabled,
             prev_valid: [false; MAX_OBJECTS],
             prev_pos: [(0, 0, 0); MAX_OBJECTS],
+            prev_camera_x: None,
             smooth_offset: [(0.0, 0.0); MAX_OBJECTS],
             smooth_frames: [0; MAX_OBJECTS],
         }
@@ -45,12 +47,14 @@ impl VisualInterpState {
 
     pub fn reset(&mut self) {
         self.prev_valid = [false; MAX_OBJECTS];
+        self.prev_camera_x = None;
         self.smooth_offset = [(0.0, 0.0); MAX_OBJECTS];
         self.smooth_frames = [0; MAX_OBJECTS];
     }
 
     /// Captures current active positions prior to stepping a simulation tick.
     pub fn capture_prev(&mut self, world: &WorldState) {
+        self.prev_camera_x = Some(world.camera_x);
         for i in 0..MAX_OBJECTS {
             if world.pool.exists[i] {
                 let o = &world.pool.slots[i];
@@ -132,6 +136,18 @@ impl VisualInterpState {
             out.push((i, vx.round() as i32, vy.round() as i32, vz.round() as i32));
         }
         out
+    }
+
+    /// Camera shift to add at sub-tick `alpha`, so scrolling moves in step with the entities
+    /// from [`Self::build_overrides`] instead of jumping once per tick underneath them.
+    pub fn camera_dx(&self, world: &WorldState, alpha: f32) -> i32 {
+        match self.prev_camera_x {
+            Some(prev) if self.enabled && (world.camera_x - prev).abs() <= 96 => {
+                let dx = (world.camera_x - prev) as f32;
+                (prev as f32 + dx * alpha.clamp(0.0, 1.0)).round() as i32 - world.camera_x
+            }
+            _ => 0,
+        }
     }
 
     /// Returns remaining rollback smoothing frames for `slot` (diagnostic/test helper).

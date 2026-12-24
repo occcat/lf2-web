@@ -53,6 +53,15 @@ SKIP_EXTENSIONS = frozenset((
 SKIP_BASENAMES = frozenset(("thumbs.db", "desktop.ini", ".ds_store"))
 
 
+def is_flipped_copy(name: str) -> bool:
+    """Whether a lowercase file name is `<sheet>_mirror.bmp`, the sheet facing left.
+
+    The engine flips the sheet itself. Other names may contain "mirror" as well, like the
+    ice mirrors `mirror.bmp` and `mirror2.bmp` of NTSD, and are sheets of their own.
+    """
+    return name.endswith("_mirror.bmp")
+
+
 def dib_to_bmp(dib: bytes) -> bytes:
     """Wrap a Win32 RT_BITMAP DIB payload in a 14-byte BITMAPFILEHEADER."""
     if len(dib) < 12 or dib[:2] == b"BM":
@@ -823,7 +832,7 @@ def main(argv=None):
                     if base in SKIP_BASENAMES or ext == ".db":
                         skipped_garbage += 1
                     continue
-                if "mirror" in base and ext == ".bmp":
+                if is_flipped_copy(base):
                     skipped_mirrors += 1
                     continue
                 raw = open(fp, "rb").read()

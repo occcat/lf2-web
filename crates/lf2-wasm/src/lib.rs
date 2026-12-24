@@ -777,6 +777,18 @@ pub extern "C" fn qa_audit_report() -> *const c_char {
     })
 }
 
+/// Runs one suite of `lf2-golden` and returns the body of its golden file. Empty for unknown names.
+///
+/// # Safety
+/// `suite` must be a valid NUL-terminated UTF-8 C string (or null).
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub unsafe extern "C" fn qa_golden(suite: *const c_char) -> *const c_char {
+    let suite = unsafe { str_from_cstr(suite) };
+    let text = lf2_golden::run_suite(suite).unwrap_or_default();
+    with_host(|host| host.app.store_cstr(&text).as_ptr().cast::<c_char>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

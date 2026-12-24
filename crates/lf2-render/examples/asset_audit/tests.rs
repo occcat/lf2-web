@@ -583,7 +583,8 @@ fn stages_with_strangers_and_silence_are_found() {
 }
 
 /// How many differences from the original nobody has settled yet, next to those in [`kept`]. They
-/// come from typos in the files: a missing `itr_end:`, a `wait:` without a space behind it. The missing sheets are left out by the packing script.
+/// come from typos in the files: a missing `itr_end:`, a `wait:` without a space behind it. The
+/// missing sheets are left out by the packing script.
 const KNOWN: [(Edition, &[(&str, usize)]); 5] = [
     (Edition::Vanilla, &[]),
     (Edition::Kate1, &[]),

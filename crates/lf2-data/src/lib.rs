@@ -43,9 +43,9 @@ pub use cipher::{
     encrypt_dat, is_zlib, is_zstd, DAT_CIPHER_KEY, DAT_HEADER_SIZE, ZSTD_MAGIC,
 };
 pub use dat_loader::{
-    parse_dat_content, parse_dat_content_with_sounds, repair_missing_skill_links, Bdy, Bpoint,
-    Cpoint, FileDef, FrameDef, Itr, Opoint, SoundPathCache, SparseFrameTable, SpriteSheetDesc,
-    Wpoint, CPOINT_THROWVX_SENTINEL,
+    drop_harmful_leftovers, parse_dat_content, parse_dat_content_with_sounds,
+    repair_missing_skill_links, Bdy, Bpoint, Cpoint, FileDef, FrameDef, Itr, Opoint,
+    SoundPathCache, SparseFrameTable, SpriteSheetDesc, Wpoint, CPOINT_THROWVX_SENTINEL,
 };
 pub use data_txt::{BackgroundEntry, DataTxt, DefaultArenaInfo, ObjectEntry};
 pub use lua_bridge::{entity_script_to_file_def, stage_ir_to_lua_source, stage_script_to_stage_ir};

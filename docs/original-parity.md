@@ -93,7 +93,7 @@ cargo run --release -p lf2-gameplay --example original_parity -- stages <目录>
 
 路线由移植版写出，从每一大关的开头走到结尾，各走五遍：四种难度依次配一至四名玩家，另加普通难度配一名。场上还有中途倒下的主角、同伴、分身和拿在手里的东西。两边都不打斗：敌人活满固定的帧数就离场，玩家以固定的速度往右走。每帧比较 11 个进程变量、画面上的横幅与转场、播放的声音和全部对象，每条路线报告第一处分歧。
 
-**已知的分歧有 15 条路线**，写在 [main.rs](../crates/lf2-gameplay/examples/original_parity/main.rs) 的 `DEPARTURES` 里，都是有意保留的，原因见[有意保留的例外](#有意保留的例外)。
+**已知的分歧有 17 条路线**，写在 [main.rs](../crates/lf2-gameplay/examples/original_parity/main.rs) 的 `DEPARTURES` 里，都是有意保留的，原因见[有意保留的例外](#有意保留的例外)。
 
 ### 防止退步的用例
 

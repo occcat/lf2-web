@@ -39,7 +39,7 @@ fn drive(app: &mut Lf2App, tick: usize) {
             app.send_vk_up(key);
         }
     }
-    if tick % 30 == 0 {
+    if tick.is_multiple_of(30) {
         for slot in 0..2 {
             let fighter = &mut app.world.pool.slots[slot];
             (fighter.hp, fighter.dark_hp, fighter.mp) = (500, 500, 500);

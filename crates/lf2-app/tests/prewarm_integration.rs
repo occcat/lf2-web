@@ -45,6 +45,7 @@ id: 11 type: 0 file: data\davis.dat
 id: 10 type: 0 file: data\woody.dat
 id: 207 type: 3 file: data\ball.dat
 id: 30 type: 0 file: data\unused.dat
+id: 301 type: 5 file: data\music.dat
 <object_end>
 <background>
 id: 0 file: bg\arena.dat
@@ -91,6 +92,21 @@ file(0-3): sprite\ball.bmp w: 79 h: 79 row: 4 col: 1
     write("data/ball.dat", encrypt_dat(ball));
     write("sprite/ball.bmp", bmp(320, 80, 3));
     write("data/ball.wav", wav());
+    let mut music = String::from("<bmp_begin>\nname: music\n<bmp_end>\n");
+    let mut stage = String::from("<stage> id: 0\n");
+    for track in 1..=4 {
+        music += &format!(
+            "<frame> {track} playing\n pic: 0 state: 0 wait: 9 next: {track} centerx: 0 centery: 0 \
+             sound: data\\m_{track}.wav\n<frame_end>\n"
+        );
+        stage += &format!(
+            "<phase> bound: 900\n id: 301 hp: 500 act: {track}\n id: 30 hp: 500\n<phase_end>\n"
+        );
+        write(&format!("data/m_{track}.wav"), wav());
+    }
+    stage += "<stage_end>\n";
+    write("data/music.dat", encrypt_dat(music.as_bytes()));
+    write("data/stage.dat", encrypt_dat(stage.as_bytes()));
     let arena = br"name: Arena
 width: 1600
 zboundary: 350 500
@@ -240,6 +256,28 @@ fn switching_smoothing_rebuilds_the_sheets_while_the_battle_goes_on() {
         plain.tick_with_dt_ms(TICK_MS);
     }
     assert!(fight(&mut app, 30) == fight(&mut plain, 30));
+}
+
+#[test]
+fn stage_music_is_decoded_one_phase_ahead() {
+    let mut app = app();
+    let tracks = |app: &Lf2App| -> Vec<u32> {
+        let is_ready = |track: &u32| {
+            let path = format!("data/m_{track}.wav");
+            let id = (0..100).find(|&id| app.audio.sound_path(id) == Some(&path));
+            id.is_some_and(|id| app.audio.has_sound(id))
+        };
+        (1..=4).filter(is_ready).collect()
+    };
+    app.quick_stage(11, 100);
+    assert!(load(&mut app) > 0);
+    assert_eq!(app.router.scene, SceneId::Battle);
+    assert_eq!(tracks(&app), [1, 2]);
+    app.world.stage_runtime.current_phase = 1;
+    app.tick_with_dt_ms(TICK_MS);
+    app.tick_with_dt_ms(TICK_MS);
+    assert_eq!(app.router.scene, SceneId::Battle, "no second Loading");
+    assert_eq!(tracks(&app), [1, 2, 3]);
 }
 
 #[test]

@@ -12,7 +12,7 @@
 
 use crate::asset_db::AssetDb;
 use crate::dat_loader::{FileDef, FrameDef};
-use crate::stage_dat::StageCatalog;
+use crate::stage_dat::{PhaseIr, StageCatalog};
 use lf2_core::{
     FileIdx, BANDIT_DAT, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, ETC_DAT, FIREN_FLAME_DAT,
     FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT, FREEZE_COLUMN_DAT, HUNTER_DAT, ITR_CATCH,
@@ -31,8 +31,9 @@ const OPOINT_HELD: u32 = 2;
 pub struct PrewarmSeeds {
     /// The objects already placed in the world, with the frame each of them is in.
     pub objects: Vec<(FileIdx, u32)>,
-    /// Object ids that may join later (battle-mode troops, survival waves).
-    pub ids: Vec<u32>,
+    /// Objects that may join later (battle-mode troops, survival waves) by id, with the frame they
+    /// start in.
+    pub spawns: Vec<(u32, u32)>,
     /// Stages the battle may run through, in play order.
     pub stages: Vec<u32>,
 }
@@ -55,15 +56,15 @@ impl PrewarmSet {
         for &(idx, frame) in &seeds.objects {
             walk.enter(idx, frame);
         }
-        for &id in &seeds.ids {
-            walk.add_spawn_id(id, 0);
+        for &(id, frame) in &seeds.spawns {
+            walk.add_spawn_id(id, frame);
         }
         let mut scripted = false;
         for &sid in &seeds.stages {
             scripted |= db.lua_stage_ids.contains_key(&sid);
             for phase in db.stages.get(sid).iter().flat_map(|st| &st.phases) {
-                for enemy in &phase.enemies {
-                    walk.add_spawn_id(enemy.id, enemy.act.max(0) as u32);
+                for (id, frame) in phase_spawns(phase) {
+                    walk.add_spawn_id(id, frame);
                 }
             }
         }
@@ -100,6 +101,12 @@ pub fn stage_chain(catalog: &StageCatalog, first: u32) -> Vec<u32> {
         };
     }
     chain
+}
+
+/// What a stage phase places, in the form [`PrewarmSeeds::spawns`] takes.
+pub fn phase_spawns(phase: &PhaseIr) -> impl Iterator<Item = (u32, u32)> + '_ {
+    let enemies = phase.enemies.iter();
+    enemies.map(|enemy| (enemy.id, enemy.act.max(0) as u32))
 }
 
 /// How much of one file the battle can reach.
@@ -416,7 +423,7 @@ fn sheet_of(file: &FileDef, pic: u32) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::dat_loader::FrameDef;
-    use crate::stage_dat::{EnemySpawnIr, PhaseIr, StageIr};
+    use crate::stage_dat::{EnemySpawnIr, StageIr};
     use lf2_core::{Edition, FIREN_DAT, FIRZEN_DAT, FREEZE_BALL_DAT, FREEZE_DAT};
 
     const OBJECT: u32 = 3;
@@ -603,8 +610,11 @@ mod tests {
         assert_eq!(got(9), BTreeSet::new(), "an unknown stage adds nothing");
     }
 
+    /// Changes to single frames, by frame number.
+    type Edits<'a> = &'a [(usize, fn(&mut FrameDef))];
+
     /// A file whose frames each have a sound of their own, equal to the frame number.
-    fn voices(db: &mut AssetDb, id: u32, obj_type: u32, edit: &[(usize, fn(&mut FrameDef))]) {
+    fn voices(db: &mut AssetDb, id: u32, obj_type: u32, edit: Edits) {
         db.sound_paths = (0..100).map(|n| format!("data/{n}.wav")).collect();
         let sound = |n| FrameDef {
             sound_id: n,
@@ -631,14 +641,14 @@ mod tests {
     fn a_projectile_counts_from_the_frame_it_is_spawned_in() {
         let mut db = AssetDb::empty(Edition::Vanilla);
         let hero = add(&mut db, 1, TYPE_CHARACTER, vec![fires(300, 50)]);
-        let edit: [(usize, fn(&mut FrameDef)); 5] = [
+        let edit: Edits = &[
             (50, |f| f.next = -51),
             (51, |f| (f.next, f.hit_d) = (1000, 70)),
             (70, |f| f.hit_fa = 7),
             (60, |f| f.next = 61),
             (99, |f| f.opoint = spawns(301).opoint),
         ];
-        voices(&mut db, 300, TYPE_ATTACK, &edit);
+        voices(&mut db, 300, TYPE_ATTACK, edit);
         add(&mut db, 301, TYPE_ATTACK, vec![]);
         let set = from_file(&db, hero);
         assert_eq!(sounds(&set), BTreeSet::from([0, 50, 51, 60, 61, 70]));
@@ -686,11 +696,12 @@ mod tests {
     #[test]
     fn a_hostage_counts_from_its_stage_frame_and_can_be_freed() {
         let mut db = AssetDb::empty(Edition::Vanilla);
-        let edit: [(usize, fn(&mut FrameDef)); 1] = [(30, |f| (f.next, f.bdy_range) = (31, 0..1))];
-        voices(&mut db, 300, TYPE_CRIMINAL, &edit);
-        let mut body = crate::Bdy::default();
-        body.kind = 1080;
-        db.files[0].frames.bdys.push(body);
+        let edit: Edits = &[(30, |f| (f.next, f.bdy_range) = (31, 0..1))];
+        voices(&mut db, 300, TYPE_CRIMINAL, edit);
+        db.files[0].frames.bdys.push(crate::Bdy {
+            kind: 1080,
+            ..Default::default()
+        });
         let mut st = stage(0, &[&[300]]);
         st.phases[0].enemies[0].act = 30;
         db.stages.stages.insert(0, st);

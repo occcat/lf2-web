@@ -68,11 +68,11 @@ mod tests {
     /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
-        (Edition::Vanilla, 100),
-        (Edition::Kate1, 114),
-        (Edition::Kate2, 122),
-        (Edition::Kate3, 122),
-        (Edition::Ntsd, 80),
+        (Edition::Vanilla, 1379),
+        (Edition::Kate1, 2088),
+        (Edition::Kate2, 2223),
+        (Edition::Kate3, 2225),
+        (Edition::Ntsd, 3009),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below

@@ -33,7 +33,7 @@ pub use stream::{
 pub use wav::{
     build_pcm_wav, decode_and_resample_44k, decode_wav, decode_wav_delta_pcm, encode_dp1_wav,
     encode_wav_delta_pcm, resample_to_stereo_f32, resample_to_stereo_i16, unwrap_wav_blob,
-    DecodedWav, ResampledStereo, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
+    DecodedWav, ResampledStereo, WavBuild, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
 };
 
 #[cfg(test)]

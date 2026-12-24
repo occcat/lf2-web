@@ -50,11 +50,19 @@ pub struct MemoryVfs {
     files: BTreeMap<String, Vec<u8>>,
     lower_index: BTreeMap<String, String>,
     dirs: BTreeSet<String>,
+    revision: u64,
 }
 
 impl MemoryVfs {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Changes whenever a file is written or removed, so that lookups that failed before know when
+    /// they are worth repeating.
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Creates a single directory entry (normalized).
@@ -110,6 +118,7 @@ impl MemoryVfs {
             }
         }
         self.files.insert(norm, data.into());
+        self.revision += 1;
     }
 
     /// Resolves a path by exact normalized match first, then lowercase fallback.
@@ -135,6 +144,7 @@ impl MemoryVfs {
 
     /// Removes a file from the VFS (exact or case-insensitive match). Returns true if removed.
     pub fn unlink(&mut self, path: &str) -> bool {
+        self.revision += 1;
         let norm = normalize_posix_path(path);
         let lower = norm.to_ascii_lowercase();
         if let Some(canonical) = self.lower_index.remove(&lower) {
@@ -155,6 +165,7 @@ impl MemoryVfs {
         self.files.clear();
         self.lower_index.clear();
         self.dirs.clear();
+        self.revision += 1;
     }
 
     /// Number of stored files.
@@ -208,5 +219,22 @@ mod tests {
         assert!(vfs.unlink("data/louisex.dat"));
         assert!(!vfs.exists("data/louisEX.dat"));
         assert_eq!(vfs.total_bytes(), 0);
+    }
+
+    #[test]
+    fn every_content_change_moves_the_revision() {
+        let mut vfs = MemoryVfs::new();
+        let mut last = vfs.revision();
+        let mut moved = |vfs: &MemoryVfs| std::mem::replace(&mut last, vfs.revision()) != last;
+        vfs.write_file("a", b"1".to_vec());
+        assert!(moved(&vfs));
+        vfs.write_file("a", b"2".to_vec());
+        assert!(moved(&vfs));
+        vfs.unlink("a");
+        assert!(moved(&vfs));
+        vfs.clear();
+        assert!(moved(&vfs));
+        let _ = vfs.read_file("a");
+        assert!(!moved(&vfs));
     }
 }

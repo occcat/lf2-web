@@ -6,8 +6,8 @@
 //! tile shows as a darker rectangle. Painting the fill in the tiles' own border colour restores
 //! the seamless ground.
 
-use crate::bmp::{rgba_to_rgb24, RgbaImage};
-use crate::cache::TextureCache;
+use crate::bmp::rgba_to_rgb24;
+use crate::cache::{TextureCache, TextureEntry};
 use lf2_core::{MemoryVfs, WINDOW_WIDTH};
 use lf2_data::{BackgroundDef, BgLayer};
 use std::cmp::Reverse;
@@ -39,11 +39,9 @@ impl GroundFills {
 
         self.fills = if bg.layers.iter().any(|l| l.rect_rgb565.is_some()) {
             let ids = cache.load_background_surfaces(vfs, bg);
-            let images: Vec<Option<&RgbaImage>> = ids
-                .into_iter()
-                .map(|id| cache.get(id?).map(|entry| &entry.image))
-                .collect();
-            match_rect_fills(bg, &images)
+            let tiles: Vec<Option<&TextureEntry>> =
+                ids.into_iter().map(|id| cache.get(id?)).collect();
+            match_rect_fills(bg, &tiles)
         } else {
             Vec::new()
         };
@@ -61,7 +59,7 @@ impl GroundFills {
 
 /// For each 16-bit `rect:` layer, picks the most common border colour among the overlapping
 /// `images` that quantises to the layer's RGB565 value. Ties go to the lowest `0x00RRGGBB`.
-fn match_rect_fills(bg: &BackgroundDef, images: &[Option<&RgbaImage>]) -> Vec<Option<u32>> {
+fn match_rect_fills(bg: &BackgroundDef, images: &[Option<&TextureEntry>]) -> Vec<Option<u32>> {
     bg.layers
         .iter()
         .enumerate()
@@ -83,7 +81,7 @@ fn match_rect_fills(bg: &BackgroundDef, images: &[Option<&RgbaImage>]) -> Vec<Op
 }
 
 /// Whether the bitmap layer can touch the `rect:` layer at any camera position.
-fn overlaps(bg: &BackgroundDef, rect_idx: usize, image_idx: usize, image: &RgbaImage) -> bool {
+fn overlaps(bg: &BackgroundDef, rect_idx: usize, image_idx: usize, image: &TextureEntry) -> bool {
     let rect = &bg.layers[rect_idx];
     let layer = &bg.layers[image_idx];
     if layer.y >= rect.y + rect.height || rect.y >= layer.y + image.height as i32 {
@@ -102,13 +100,13 @@ fn overlaps(bg: &BackgroundDef, rect_idx: usize, image_idx: usize, image: &RgbaI
 }
 
 /// Tallies the visible outermost pixels of `image` that quantise to `rgb565`.
-fn count_border_matches(image: &RgbaImage, rgb565: u16, counts: &mut BTreeMap<u32, u32>) {
+fn count_border_matches(image: &TextureEntry, rgb565: u16, counts: &mut BTreeMap<u32, u32>) {
     let (w, h) = (image.width, image.height);
     for y in 0..h {
         let full_row = y == 0 || y == h - 1 || w == 1;
         let step = if full_row { 1 } else { w as usize - 1 };
         for x in (0..w).step_by(step) {
-            let px = image.get_pixel(x, y);
+            let px = image.pixel(x, y);
             let rgb = rgba_to_rgb24(px);
             if px >> 24 != 0 && quantize_rgb565(rgb) == rgb565 {
                 *counts.entry(rgb).or_default() += 1;

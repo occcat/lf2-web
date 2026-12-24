@@ -439,6 +439,7 @@ impl Software794x550Renderer {
             .row_span
             .as_ref()
             .filter(|_| blend != BlendMode::Opaque);
+        let image = spans.is_none().then(|| entry.to_image());
 
         let style = RunStyle {
             flip_x,
@@ -454,10 +455,13 @@ impl Software794x550Renderer {
 
         for (row, tex_row) in rows.zip(visible.texels_y) {
             let line = self.row_mut(row, columns.clone());
-            let Some(sprite) = spans else {
+            if let Some(image) = &image {
                 let start = tex_row * entry.width as usize;
-                let run = &entry.image.pixels[start + texels.start..start + texels.end];
+                let run = &image.pixels[start + texels.start..start + texels.end];
                 style.draw(line, run, entry.opaque);
+                continue;
+            }
+            let Some(sprite) = spans else {
                 continue;
             };
             for span in sprite.row_spans(tex_row) {

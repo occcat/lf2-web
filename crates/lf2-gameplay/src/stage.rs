@@ -14,7 +14,7 @@ use lf2_data::{AssetDb, EnemySpawnIr, PhaseIr, StageCatalog, StageIr};
 use lf2_lua::StageVars;
 
 /// Default LF2 Hero-Bag (`id: 1000` random hero rotation inside `StageRuntime`).
-pub const DEFAULT_HERO_BAG: [u32; 10] = [1, 2, 4, 5, 6, 11, 9, 10, 8, 7];
+pub const DEFAULT_HERO_BAG: [u32; 10] = lf2_core::STAGE_HERO_IDS;
 
 /// Mutable spawn state tracked per `stage.dat` enemy entry (`0x00437400`).
 #[derive(Clone, Debug, PartialEq, Eq)]

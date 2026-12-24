@@ -21,12 +21,13 @@ pub mod reference_gpu;
 pub mod scene;
 pub mod software;
 pub mod sprite;
+mod texture_build;
 
 pub use bmp::{
     decode_bmp, encode_bmp_24bpp, encode_bmp_24bpp_dims, encode_bmp_8bpp, pack_rgb24, pack_rgba,
     rgba_to_rgb24, unpack_rgba, BmpError, RgbaImage,
 };
-pub use cache::{TextureCache, TextureEntry};
+pub use cache::{TextureCache, TextureEntry, TextureMemory, DEFAULT_TEXTURE_MEMORY_CAP};
 pub use command::{BlendMode, RenderCommand, TextureId};
 pub use compose::{ComposeStats, FrameComposer, PageUpload};
 pub use font8x8::{glyph_8x8, FONT_8X8};

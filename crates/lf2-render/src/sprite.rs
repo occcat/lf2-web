@@ -268,6 +268,19 @@ where
 /// - Clear continuous diagonal corner pixels receive `alpha = 0x20 (32)` (bit 31 stays `0`)
 ///   with carry-free RGB average `((a & 0xFEFEFE) >> 1) + ((b & 0xFEFEFE) >> 1) + (a & b & 0x010101)`.
 pub fn smooth_sprite_edges(img: &mut RgbaImage, cell_w: u32, cell_h: u32) {
+    smooth_sheet_rows(img, cell_w, cell_h, 0, img.height as usize);
+}
+
+/// [`smooth_sprite_edges`] for `img` holding the rows from `first_row` on of a sheet that is
+/// `sheet_h` rows high. Every row looks at the ones above and below it, so the outermost rows are
+/// only right if they are the outermost rows of the sheet.
+pub(crate) fn smooth_sheet_rows(
+    img: &mut RgbaImage,
+    cell_w: u32,
+    cell_h: u32,
+    first_row: usize,
+    sheet_h: usize,
+) {
     let w = img.width as usize;
     let h = img.height as usize;
     let cw = cell_w as usize;
@@ -279,7 +292,7 @@ pub fn smooth_sprite_edges(img: &mut RgbaImage, cell_w: u32, cell_h: u32) {
         *px = if rgb != 0 { 0xFF00_0000 | rgb } else { 0 };
     }
 
-    if cw < 3 || ch < 3 || cw > w || ch > h {
+    if cw < 3 || ch < 3 || cw > w || ch > sheet_h {
         return;
     }
 
@@ -305,50 +318,52 @@ pub fn smooth_sprite_edges(img: &mut RgbaImage, cell_w: u32, cell_h: u32) {
         }
     }
 
-    for top in (0..=h - ch).step_by(ch + 1) {
-        for y in top + 1..top + ch - 1 {
-            let rows = [y - 1, y, y + 1].map(|y| &solid[y * words..(y + 1) * words]);
-            for (i, &inner) in inner_columns.iter().enumerate() {
-                let center = rows[1][i];
-                // Bit n tells whether the neighbour of pixel n differs from pixel n itself.
-                let west = |row: &[u64]| {
-                    let carry = if i > 0 { row[i - 1] >> 63 } else { 0 };
-                    (row[i] << 1 | carry) ^ center
-                };
-                let east = |row: &[u64]| {
-                    let carry = row.get(i + 1).map_or(0, |next| next << 63);
-                    (row[i] >> 1 | carry) ^ center
-                };
-                let [above, here, below] = rows;
-                let (up, down) = (above[i] ^ center, below[i] ^ center);
-                let (left, right) = (west(here), east(here));
-                let (nw, ne, sw, se) = (west(above), east(above), west(below), east(below));
+    for y in 1..h.saturating_sub(1) {
+        let in_cell = (first_row + y) % (ch + 1);
+        let whole_cell = first_row + y - in_cell + ch <= sheet_h;
+        if !whole_cell || !(1..ch - 1).contains(&in_cell) {
+            continue;
+        }
+        let rows = [y - 1, y, y + 1].map(|y| &solid[y * words..(y + 1) * words]);
+        for (i, &inner) in inner_columns.iter().enumerate() {
+            let center = rows[1][i];
+            // Bit n tells whether the neighbour of pixel n differs from pixel n itself.
+            let west = |row: &[u64]| {
+                let carry = if i > 0 { row[i - 1] >> 63 } else { 0 };
+                (row[i] << 1 | carry) ^ center
+            };
+            let east = |row: &[u64]| {
+                let carry = row.get(i + 1).map_or(0, |next| next << 63);
+                (row[i] >> 1 | carry) ^ center
+            };
+            let [above, here, below] = rows;
+            let (up, down) = (above[i] ^ center, below[i] ^ center);
+            let (left, right) = (west(here), east(here));
+            let (nw, ne, sw, se) = (west(above), east(above), west(below), east(below));
 
-                // A corner differs from exactly one horizontal and one vertical neighbour and
-                // from the diagonal one between them.
-                let mut corners = inner
-                    & (left ^ right)
-                    & (up ^ down)
-                    & (left & up & nw & !(ne | sw | se)
-                        | right & up & ne & !(nw | sw | se)
-                        | left & down & sw & !(nw | ne | se)
-                        | right & down & se & !(nw | ne | sw));
-                while corners != 0 {
-                    let bit = corners.trailing_zeros() as usize;
-                    corners &= corners - 1;
-                    let idx = y * w + i * 64 + bit;
-                    let is_set = |mask: u64| mask >> bit & 1 != 0;
-                    img.pixels[idx] = if is_set(center) {
-                        0xDF00_0000 | (img.pixels[idx] & 0x00FF_FFFF)
-                    } else {
-                        let a = img.pixels[if is_set(left) { idx - 1 } else { idx + 1 }];
-                        let b = img.pixels[if is_set(up) { idx - w } else { idx + w }];
-                        let rgb = ((a & 0x00FE_FEFE) >> 1)
-                            + ((b & 0x00FE_FEFE) >> 1)
-                            + (a & b & 0x0001_0101);
-                        0x2000_0000 | rgb
-                    };
-                }
+            // A corner differs from exactly one horizontal and one vertical neighbour and
+            // from the diagonal one between them.
+            let mut corners = inner
+                & (left ^ right)
+                & (up ^ down)
+                & (left & up & nw & !(ne | sw | se)
+                    | right & up & ne & !(nw | sw | se)
+                    | left & down & sw & !(nw | ne | se)
+                    | right & down & se & !(nw | ne | sw));
+            while corners != 0 {
+                let bit = corners.trailing_zeros() as usize;
+                corners &= corners - 1;
+                let idx = y * w + i * 64 + bit;
+                let is_set = |mask: u64| mask >> bit & 1 != 0;
+                img.pixels[idx] = if is_set(center) {
+                    0xDF00_0000 | (img.pixels[idx] & 0x00FF_FFFF)
+                } else {
+                    let a = img.pixels[if is_set(left) { idx - 1 } else { idx + 1 }];
+                    let b = img.pixels[if is_set(up) { idx - w } else { idx + w }];
+                    let rgb =
+                        ((a & 0x00FE_FEFE) >> 1) + ((b & 0x00FE_FEFE) >> 1) + (a & b & 0x0001_0101);
+                    0x2000_0000 | rgb
+                };
             }
         }
     }

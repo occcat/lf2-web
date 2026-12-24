@@ -2122,16 +2122,23 @@ function updateDrawerScopeButtons() {
       ? st.fighters.find(f => f.slot === 0 && f.hp > 0)
       : null;
 
+    // 对局要先加载资源（场景 3），开打 650 毫秒后再出招
+    const triggerOnceFighting = frame => {
+      const now = window.__lf2KateWeb.getState();
+      if (now && now.scene === 3) return setTimeout(triggerOnceFighting, 100, frame);
+      setTimeout(() => { if (Module._lf2_web_trigger_p1_frame) Module._lf2_web_trigger_p1_frame(frame, -1); }, 650);
+    };
+
     if (!p1) {
       if (family === 'ntsd') {
         Module._lf2_web_quick_vs(2, 11, 14);
-        setTimeout(() => { if (Module._lf2_web_trigger_p1_frame) Module._lf2_web_trigger_p1_frame(240, -1); }, 650);
+        triggerOnceFighting(240);
       } else if (family === 'vanilla') {
         Module._lf2_web_quick_vs(11, 51, 2);
-        setTimeout(() => { if (Module._lf2_web_trigger_p1_frame) Module._lf2_web_trigger_p1_frame(300, -1); }, 650);
+        triggerOnceFighting(300);
       } else {
         Module._lf2_web_quick_vs(34, 8, 2);
-        setTimeout(() => { if (Module._lf2_web_trigger_p1_frame) Module._lf2_web_trigger_p1_frame(305, -1); }, 650);
+        triggerOnceFighting(305);
       }
       canvas.focus();
       return;

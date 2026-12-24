@@ -7,7 +7,9 @@ use crate::rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES,
 };
 use crate::stream::{AudioCommand, StreamRecorder, VoiceStart};
-use crate::wav::{decode_and_resample_44k, ResampledStereo, WavError, TARGET_SAMPLE_RATE};
+use crate::wav::{
+    decode_and_resample_44k, ResampledStereo, WavBuild, WavError, TARGET_SAMPLE_RATE,
+};
 use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
 use std::collections::{BTreeSet, HashMap};
 
@@ -335,6 +337,9 @@ impl AudioMixer {
     }
 
     /// Inserts a pre-decoded `44.1 kHz` stereo sample directly (useful for streaming & tests).
+    ///
+    /// Every decoded sound passes through here exactly when it becomes playable, which makes this
+    /// the place to hand samples on to another consumer such as an audio thread.
     pub fn insert_sample(&mut self, sound_id: u32, sample: ResampledStereo) {
         self.record_sample(sound_id, sample.frame_count());
         self.samples.insert(sound_id, sample);
@@ -346,6 +351,32 @@ impl AudioMixer {
             return false;
         };
         self.load_sound_from_memory(sound_id, bytes).is_ok()
+    }
+
+    /// Decodes an item sound unless that has happened already. Returns whether it can be played.
+    pub fn ensure_item_sound(&mut self, vfs: &MemoryVfs, sound_id: u32) -> bool {
+        if let Some(build) = self.begin_item_sound(vfs, sound_id) {
+            self.insert_sample(sound_id, build.finish());
+        }
+        self.has_sample(sound_id)
+    }
+
+    /// Starts decoding an item sound in steps. The caller hands the finished sample to
+    /// [`Self::insert_sample`]. `None` if it is decoded already or cannot be.
+    pub fn begin_item_sound(&self, vfs: &MemoryVfs, sound_id: u32) -> Option<WavBuild> {
+        if self.has_sample(sound_id) {
+            return None;
+        }
+        WavBuild::new(self.item_sound_bytes(vfs, sound_id)?).ok()
+    }
+
+    /// The WAV file of an item sound.
+    pub fn item_sound_bytes<'v>(&self, vfs: &'v MemoryVfs, sound_id: u32) -> Option<&'v [u8]> {
+        match self.sound_path(sound_id) {
+            Some(path) => vfs.read_file(path),
+            None if sound_id > 0 => vfs.read_file(&format!("data/{sound_id:03}.wav")),
+            None => None,
+        }
     }
 
     /// Preloads all 18 fixed battle sound WAVs (`600..617`) from `MemoryVfs`.
@@ -664,15 +695,8 @@ impl AudioMixer {
 
             if master_pct > 0 {
                 let sid = i as u32;
-                if !self.has_sample(sid) {
-                    if let Some(vfs_ref) = vfs {
-                        if let Some(cached) = self.sound_path(sid).map(str::to_string) {
-                            self.load_sound_from_vfs(vfs_ref, sid, &cached);
-                        } else if sid > 0 {
-                            let fallback = format!("data/{sid:03}.wav");
-                            self.load_sound_from_vfs(vfs_ref, sid, &fallback);
-                        }
-                    }
+                if let Some(vfs_ref) = vfs {
+                    self.ensure_item_sound(vfs_ref, sid);
                 }
                 self.item_play_count[i] += 1;
                 let ch_vol = (strength * MIX_MAX_VOLUME) / 100;

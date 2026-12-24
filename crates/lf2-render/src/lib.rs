@@ -112,7 +112,7 @@ mod tests {
         }
     }
 
-    /// 1:1 port of ALL assertions from legacy `/Users/huiliu/Git/lf2-web/tests/renderer.cpp`.
+    /// 1:1 port of ALL assertions from the legacy C++ `tests/renderer.cpp`.
     #[test]
     fn full_parity_port_of_legacy_tests_renderer_cpp() {
         let mut screen = Software794x550Renderer::with_dimensions(32, 32);

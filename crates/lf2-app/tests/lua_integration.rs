@@ -10,6 +10,7 @@ use lf2_data::{
     decode_dat_blob, parse_stage_dat_bytes, stage_ir_to_lua_source, stage_script_to_stage_ir,
 };
 use lf2_lua::{LuaSandbox, VarValue};
+use lf2_testkit::dist::DistDir;
 
 const PURE_LUA_MOD_V1: &str = r#"
 lf2.register_projectile({
@@ -300,26 +301,16 @@ fn lua_stage_cutscene_sequence_is_rollback_deterministic() {
 }
 
 #[test]
-#[ignore = "Requires /Users/huiliu/Git/lf2-web/dist/ real 5-edition assets"]
+#[ignore = "requires local dist/manifests/ real game assets"]
 fn five_edition_real_stage_dat_transpiles_through_lua_with_100pct_parity() {
-    let dist_root = std::path::Path::new("/Users/huiliu/Git/lf2-web/dist");
-    let editions = ["vanilla", "ver1", "ver2", "ver3", "ntsd"];
+    let dist = DistDir::locate();
     let mut total_stages = 0usize;
     let mut total_phases = 0usize;
     let mut total_entries = 0usize;
 
-    for ed in editions {
-        let manifest_path = dist_root.join("manifests").join(format!("{ed}.json"));
-        let manifest_txt = std::fs::read_to_string(&manifest_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));
-        let manifest: serde_json::Value = serde_json::from_str(&manifest_txt).unwrap();
-        let files = manifest["files"].as_object().unwrap();
-        let stage_entry = files
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("data/stage.dat"))
-            .unwrap_or_else(|| panic!("{ed}: missing data/stage.dat"));
-        let cas_rel = stage_entry.1["url"].as_str().unwrap();
-        let raw = std::fs::read(dist_root.join(cas_rel)).unwrap();
+    for edition in Edition::ALL {
+        let ed = edition.as_str();
+        let raw = dist.read_logical(edition, "data/stage.dat");
         let plain = decode_dat_blob(&raw, true).unwrap();
         let catalog = parse_stage_dat_bytes(&plain);
 

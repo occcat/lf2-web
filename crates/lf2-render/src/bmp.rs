@@ -107,6 +107,11 @@ impl RgbaImage {
         self.pixels[(y as usize) * (self.width as usize) + (x as usize)] = px;
     }
 
+    /// Whether every pixel has full alpha.
+    pub fn is_opaque(&self) -> bool {
+        self.pixels.iter().all(|&px| px >> 24 == 255)
+    }
+
     /// Converts packed pixels into tightly-packed `[R, G, B, A, ...]` bytes.
     pub fn to_rgba_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.pixels.len() * 4);
@@ -230,14 +235,15 @@ pub fn decode_bmp(raw: &[u8], color_key_black: bool) -> Result<RgbaImage, BmpErr
     let top_down = h_i < 0;
     let mut pixels = vec![0u32; w * h];
 
-    let read_palette = |max_entries: usize| -> Result<Vec<u32>, BmpError> {
+    // Always 256 entries, so that indexing with a byte needs no bounds check.
+    let read_palette = |max_entries: usize| -> Result<[u32; 256], BmpError> {
         let pal_off = 14 + dib_sz;
         let count = if clr_used == 0 {
             max_entries
         } else {
             clr_used.min(max_entries)
         };
-        let mut pal = vec![pack_bmp_rgb(0, 0, 0, color_key_black); max_entries];
+        let mut pal = [pack_bmp_rgb(0, 0, 0, color_key_black); 256];
         for (i, slot) in pal.iter_mut().take(count).enumerate() {
             let o = pal_off + i * palette_entry_bytes;
             if o + 3 > bytes.len() {
@@ -357,8 +363,8 @@ pub fn decode_bmp(raw: &[u8], color_key_black: bool) -> Result<RgbaImage, BmpErr
                 let dst_y = if top_down { y_bmp } else { h - 1 - y_bmp };
                 let dst_row = &mut pixels[dst_y * w..(dst_y + 1) * w];
                 let src_row = &bytes[row_off..row_off + w];
-                for x in 0..w {
-                    dst_row[x] = pal[src_row[x] as usize];
+                for (dst_px, &index) in dst_row.iter_mut().zip(src_row) {
+                    *dst_px = pal[usize::from(index)];
                 }
             }
         }

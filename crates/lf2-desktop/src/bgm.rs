@@ -387,8 +387,9 @@ mod tests {
     #[test]
     #[ignore = "requires local dist/bgm/vanilla/main.mp3"]
     fn decodes_real_local_mp3_bgm_with_symphonia() {
-        let path = Path::new("/Users/huiliu/Git/lf2-web/dist/bgm/vanilla/main.mp3");
-        let track = decode_audio_file(path).expect("real MP3 decodes cleanly");
+        let dist = lf2_testkit::dist::DistDir::locate();
+        let path = dist.root().join("bgm/vanilla/main.mp3");
+        let track = decode_audio_file(&path).expect("real MP3 decodes cleanly");
         assert_eq!(track.sample_rate, 44_100);
         assert!(track.samples.len() > 44_100 * 2 * 10);
         assert!(track.samples.iter().any(|&s| s.abs() > 0.05));

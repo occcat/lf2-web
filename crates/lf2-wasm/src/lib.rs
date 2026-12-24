@@ -620,6 +620,13 @@ pub extern "C" fn qa_ticks(count: i32) {
     with_host(|host| host.qa_ticks(count));
 }
 
+/// Draws the current state whether or not the page would need a new picture.
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_render() {
+    with_host(|host| host.app.render());
+}
+
 /// # Safety
 /// `sequence` must be a valid NUL-terminated UTF-8 C string (or null).
 #[cfg(feature = "qa")]

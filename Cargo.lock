@@ -1274,6 +1274,7 @@ dependencies = [
  "lf2-net",
  "lf2-render",
  "lf2-stream",
+ "lf2-testkit",
  "serde_json",
 ]
 
@@ -1283,6 +1284,24 @@ version = "0.1.0"
 dependencies = [
  "lf2-core",
  "lf2-data",
+ "lf2-testkit",
+]
+
+[[package]]
+name = "lf2-bench"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "lf2-app",
+ "lf2-audio",
+ "lf2-core",
+ "lf2-data",
+ "lf2-gameplay",
+ "lf2-lua",
+ "lf2-net",
+ "lf2-render",
+ "lf2-stream",
+ "lf2-testkit",
 ]
 
 [[package]]
@@ -1299,6 +1318,7 @@ dependencies = [
  "flate2",
  "lf2-core",
  "lf2-lua",
+ "lf2-testkit",
  "ruzstd",
  "serde_json",
 ]
@@ -1314,6 +1334,7 @@ dependencies = [
  "lf2-data",
  "lf2-net",
  "lf2-stream",
+ "lf2-testkit",
  "notify",
  "pollster",
  "symphonia",
@@ -1329,6 +1350,18 @@ dependencies = [
  "lf2-data",
  "lf2-lua",
  "lf2-net",
+ "lf2-testkit",
+]
+
+[[package]]
+name = "lf2-golden"
+version = "0.1.0"
+dependencies = [
+ "lf2-core",
+ "lf2-data",
+ "lf2-gameplay",
+ "lf2-net",
+ "lf2-testkit",
 ]
 
 [[package]]
@@ -1342,6 +1375,9 @@ dependencies = [
 [[package]]
 name = "lf2-net"
 version = "0.1.0"
+dependencies = [
+ "lf2-testkit",
+]
 
 [[package]]
 name = "lf2-render"
@@ -1349,6 +1385,7 @@ version = "0.1.0"
 dependencies = [
  "lf2-core",
  "lf2-data",
+ "lf2-testkit",
 ]
 
 [[package]]
@@ -1369,6 +1406,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf2-stress"
+version = "0.1.0"
+dependencies = [
+ "lf2-app",
+ "lf2-audio",
+ "lf2-core",
+ "lf2-data",
+ "lf2-render",
+ "lf2-testkit",
+ "lf2-wasm",
+ "serde_json",
+]
+
+[[package]]
+name = "lf2-testkit"
+version = "0.1.0"
+dependencies = [
+ "lf2-core",
+ "lf2-data",
+]
+
+[[package]]
 name = "lf2-wasm"
 version = "0.1.0"
 dependencies = [
@@ -1381,6 +1440,7 @@ dependencies = [
  "lf2-net",
  "lf2-render",
  "lf2-stream",
+ "lf2-testkit",
 ]
 
 [[package]]

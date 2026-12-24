@@ -66,6 +66,8 @@ python tools/build_engine.py --release --qa --desktop
 
 编译成功后，`dist/` 中应有 `index.html`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
 
+发布前请安装 [Binaryen](https://github.com/WebAssembly/binaryen) 并确保 `wasm-opt` 在 `PATH` 中，构建脚本会自动用它优化产物。缺少时仍能构建，但脚本会警告产物未经优化。每次构建都会打印 Wasm 的原始大小、gzip 大小和优化情况。桌面端可执行文件位于 `target/desktop/`。
+
 ### 3. 打包本地资源
 
 按[目录示例](docs/resources.md)把有权使用的文件放进 `resources/`，或用环境变量 `LF2_RESOURCES` 指定资源根目录。若未单独准备 `resources/vanilla-ui/`，脚本会自动从 `resources/vanilla/lf2.exe` 内存中提取 64 张原版 UI 位图。

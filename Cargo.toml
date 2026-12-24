@@ -13,6 +13,10 @@ members = [
     "crates/lf2-app",
     "crates/lf2-wasm",
     "crates/lf2-desktop",
+    "crates/lf2-testkit",
+    "crates/lf2-golden",
+    "crates/lf2-bench",
+    "crates/lf2-stress",
 ]
 
 [workspace.package]
@@ -33,6 +37,9 @@ lf2-gameplay = { path = "crates/lf2-gameplay" }
 lf2-render = { path = "crates/lf2-render" }
 lf2-audio = { path = "crates/lf2-audio" }
 lf2-app = { path = "crates/lf2-app" }
+# 仅供测试与基准使用，生产 crate 只能放进 [dev-dependencies]。
+lf2-testkit = { path = "crates/lf2-testkit" }
+lf2-golden = { path = "crates/lf2-golden" }
 
 # 各 crate 通过 `[lints] workspace = true` 继承。这里统一用 warn，检查命令以 `-D warnings` 收紧为错误。
 # 生产代码已无 unwrap/expect 的 crate，另在 crate 根启用 clippy::unwrap_used 与 clippy::expect_used。
@@ -54,10 +61,24 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-[profile.wasm-size]
+# 网页要下载 Wasm，默认按体积优化，只有用 crates/lf2-bench 测出明显收益的包才按速度优化。
+# 模拟、联机与混音没有可观收益，脚本虽能快一倍但单次只有十几微秒，都保持体积优先。
+[profile.release.package.lf2-render]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.ruzstd]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+
+# QA 版 Wasm。设置与 release 相同，单独命名只为使用另一个输出目录：两版只有 lf2-wasm 的 feature
+# 不同，产物同名，共用目录时每次交替构建都要重做全量 LTO。
+[profile.wasm-qa]
 inherits = "release"
-opt-level = "z"
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
+
+# 桌面端不受下载体积约束，全部按速度优化，并保留符号名让崩溃回溯可读。
+[profile.desktop]
+inherits = "release"
+opt-level = 3
+strip = "debuginfo"

@@ -48,8 +48,12 @@ pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 /// This is a safeguard of the port, not a rule of the original. There a phase ends only when no enemy
 /// exists any more, and a dead one disappears only from a lying frame, so the stage hangs in 2.0a too
 /// when attacks keep the body in the air for good, or when a computer's fighter never lets go of it.
-/// Kate's editions have moves that do either. Whether the executables they shipped with differ could
-/// not be checked.
+/// Kate's editions have moves that do either, and NTSD's paper bombs leave a helper without HP behind
+/// that plays an endless frame. Whether the executables they shipped with differ could not be checked.
+///
+/// The limit leaves ordinary fights alone. In 560 runs through the stages of all editions 27652
+/// bodies lay down by themselves, all but 15 of them within 600 ticks. The limit ended 245 others, in
+/// Kate's second and third edition only, where Katian holds on to bodies.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].
@@ -1452,10 +1456,11 @@ impl WorldState {
     /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
     /// once the limit is reached.
     ///
-    /// Only ticks in the air, in a hit pause or in somebody's hands count. Some of Kate's bosses play
-    /// a scene of almost 600 ticks on the ground between their last hit and lying down. Characters
-    /// that came on with 0 HP are not dead. Kate's editions time their scenes with them, or hide one
-    /// in the air for the player to knock down when ready for the next round.
+    /// Only ticks in the air, in a hit pause or in somebody's hands count, except for clones and
+    /// helpers. Some of Kate's bosses play a scene of almost 600 ticks on the ground between their
+    /// last hit and lying down. Characters that came on with 0 HP are not dead. Kate's editions time
+    /// their scenes with them, or hide one in the air for the player to knock down when ready for the
+    /// next round.
     fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32, held: bool) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
@@ -1467,7 +1472,7 @@ impl WorldState {
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
             *timer = 0;
-        } else if obj.y < 0 || obj.shaking != 0 || held {
+        } else if obj.y < 0 || obj.shaking != 0 || held || obj.clone >= 0 {
             *timer += 1;
         }
         if *timer < STUCK_CORPSE_TICKS {

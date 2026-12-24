@@ -154,6 +154,23 @@ fn a_body_hit_on_the_ground_for_good_is_gone_in_the_end() {
     assert!(!hit(STUCK_CORPSE_TICKS), "the stage can go on");
 }
 
+/// NTSD's paper bombs leave a character behind that plays an endless frame for the enemies' side.
+#[test]
+fn a_helper_that_stays_without_hp_is_gone_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| {
+        (enemy.hp, enemy.clone, enemy.frame_id1) = (0, 0, SCENE);
+    });
+    let mut stays = |ticks: u16| {
+        for _ in 0..ticks {
+            world.step_frame(&db, &FrameInput::default());
+        }
+        world.pool.exists[ENEMY]
+    };
+    assert!(stays(STUCK_CORPSE_TICKS - 1));
+    assert!(!stays(1), "the stage can go on");
+}
+
 /// The count restarts whenever the body lies, and nobody else is counted. A character that came on
 /// with 0 HP is not dead, it times a scene.
 #[test]

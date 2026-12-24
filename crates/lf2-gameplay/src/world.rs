@@ -1319,7 +1319,9 @@ impl WorldState {
                                 (o.hp, o.dark_hp, o.x, o.z, o.facing, o.team)
                             };
                             let partner = &mut self.pool.slots[pid];
+                            let owner = partner.owner;
                             partner.reset();
+                            partner.owner = owner;
                             if let Some((pf_idx, pf_def)) = pf {
                                 partner.file_idx = pf_idx;
                                 partner.weapon_hp = pf_def.weapon_hp;

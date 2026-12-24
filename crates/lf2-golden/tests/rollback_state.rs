@@ -177,6 +177,12 @@ fn scramble_unhashed_state(
     world.pool.spawned_this_tick = std::array::from_fn(|_| noise.next_range(2) == 1);
     world.pool.active_attackers.push(ObjSlot(0));
     world.pool.active_targets.clear();
+    // The hash covers who controls a fighter that is part of a fusion.
+    let hidden: Vec<(usize, i32)> = (0..MAX_OBJECTS)
+        .filter(|&slot| world.pool.exists[slot])
+        .filter_map(|slot| world.pool.slots[slot].hidden_partner())
+        .map(|partner| (partner, world.pool.slots[partner].owner))
+        .collect();
     for (slot, object) in world.pool.slots.iter_mut().enumerate() {
         if world.pool.exists[slot] {
             scramble_sparks(object, noise);
@@ -184,6 +190,9 @@ fn scramble_unhashed_state(
         } else if was_occupied[slot] || slot % 16 == frame as usize % 16 {
             scramble_vacant_slot(object, noise);
         }
+    }
+    for (partner, owner) in hidden {
+        world.pool.slots[partner].owner = owner;
     }
 }
 

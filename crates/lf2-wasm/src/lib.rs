@@ -19,6 +19,7 @@ pub use lf2_app::battle_render::{
 pub use lf2_app::{HostCallbackEvent, Lf2App};
 use lf2_audio::{AudioCommand, RealtimeMixer, STREAM_ABI_VERSION};
 pub use lf2_core::Edition;
+use lf2_render::compose::{COMPOSE_ABI, COMPOSE_GLSL, QUADS_PER_ROW, WORDS_PER_ROW};
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
 use std::alloc::{alloc, dealloc, Layout};
@@ -248,7 +249,99 @@ pub extern "C" fn lf2_frame_serial() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn lf2_frame_rgba_ptr() -> *const u8 {
-    with_host(|host| host.sw.as_rgba_bytes().as_ptr())
+    with_host(|host| host.app.software_picture().as_rgba_bytes().as_ptr())
+}
+
+// =============================================================================
+// GPU Drawing Exports (`lf2_app::gpu`, driven by web/lf2_loader.js)
+//
+// The functions that return lists of words keep them valid until the next call.
+// =============================================================================
+
+/// Layout version of everything below. The loader leaves the GPU path alone if it does not match.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_abi() -> u32 {
+    COMPOSE_ABI
+}
+
+/// Fragment shader (GLSL ES 3.00, NUL-terminated) that draws a picture from the data below.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_shader() -> *const c_char {
+    COMPOSE_GLSL.as_ptr().cast()
+}
+
+/// Starts with an empty atlas, or returns to the software rasterizer.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_set_enabled(enabled: i32) {
+    with_host(|host| host.app.set_gpu_drawing(enabled != 0));
+}
+
+/// Makes the functions below hand out a test picture and returns the RGBA8 pixels it must have.
+/// `lf2_gpu_set_enabled` ends the test.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_self_test() -> *const u8 {
+    with_host(|host| host.app.begin_gpu_self_test().as_ptr())
+}
+
+/// `[quads, rows of quads, words, rows of words]` of the current picture. Null if this one has to
+/// be shown from `lf2_frame_rgba_ptr`.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_picture() -> *const u32 {
+    with_host(|host| {
+        let Some(picture) = host.app.gpu_picture() else {
+            return std::ptr::null();
+        };
+        let (quads, words) = (picture.quads(), picture.words());
+        gpu_reply([
+            quads.as_ptr() as usize as u32,
+            (quads.len() / QUADS_PER_ROW) as u32,
+            words.as_ptr() as usize as u32,
+            (words.len() / WORDS_PER_ROW) as u32,
+            0,
+            0,
+        ])
+    })
+}
+
+/// `[layer, x, y, width, height, texels]` to copy into the atlas before drawing the picture. Null
+/// when there is nothing left.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_next_page() -> *const u32 {
+    with_host(|host| match host.app.next_gpu_page() {
+        Some(page) => {
+            let texels = page.texels.as_ptr() as usize as u32;
+            gpu_reply([page.layer, page.x, page.y, page.w, page.h, texels])
+        }
+        None => std::ptr::null(),
+    })
+}
+
+/// Atlas usage of the last picture and, if it was not drawn by the GPU, the reason.
+#[no_mangle]
+pub extern "C" fn lf2_gpu_status_json() -> *const c_char {
+    with_host(|host| {
+        let stats = host.app.gpu_stats().unwrap_or_default();
+        let json = format!(
+            "{{\"problem\":\"{}\",\"quads\":{},\"pages\":{},\"capacity\":{},\"pagesInFrame\":{},\"evicted\":{}}}",
+            host.app.gpu_problem().unwrap_or(""),
+            stats.quads,
+            stats.pages,
+            stats.capacity,
+            stats.pages_in_frame,
+            stats.evicted,
+        );
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+fn gpu_reply(words: [u32; 6]) -> *const u32 {
+    thread_local! {
+        static REPLY: Cell<[u32; 6]> = const { Cell::new([0; 6]) };
+    }
+    REPLY.with(|reply| {
+        reply.set(words);
+        reply.as_ptr().cast_const().cast()
+    })
 }
 
 #[no_mangle]

@@ -1,5 +1,5 @@
 //! 1:1 Battle Scene Compositor (`app.cpp::render_battle`, `0x0041a5a0`) bridging
-//! `lf2-gameplay::WorldState` and `lf2-render::{Lf2Renderer, Software794x550Renderer}`.
+//! `lf2-gameplay::WorldState` and `lf2-render::{Lf2Renderer}`.
 //!
 //! Preserves exact authentic Z-order:
 //! 1. Parallax background (`bg.dat` layers or Default Arena 99 `BACK99_1..3.bmp`)
@@ -21,7 +21,7 @@ use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{
     compute_opponent_hp, get_spark_subrect, EntityRenderView, HudPanelSlot, Lf2Renderer,
-    Software794x550Renderer, VisibleOpponent,
+    VisibleOpponent,
 };
 
 /// Optional host/overlay configuration passed to `render_battle_world`.
@@ -178,8 +178,8 @@ fn collect_visible_opponents(
     )
 }
 
-/// Renders one complete battle frame into `renderer` and executes it onto `sw` (`794×550` RGBA8888),
-/// returning the computed floating `VisibleOpponent` list.
+/// Records one complete battle frame into `renderer`, returning the computed floating
+/// `VisibleOpponent` list.
 ///
 /// Matches `patched_src/app/app.cpp::render_battle` Z-order 1:1. Only reads `world`: hit sparks
 /// and the background counter advance with logic ticks (`WorldState::advance_hit_sparks`,
@@ -190,7 +190,6 @@ pub fn render_battle_world(
     vfs: &MemoryVfs,
     bg: Option<&BackgroundDef>,
     renderer: &mut Lf2Renderer,
-    sw: &mut Software794x550Renderer,
     cfg: &BattleRenderConfig,
 ) -> Vec<VisibleOpponent> {
     renderer.begin_frame();
@@ -689,7 +688,5 @@ pub fn render_battle_world(
         );
     }
 
-    // Execute unified RenderCommand stream onto the 794×550 RGBA8888 software framebuffer
-    renderer.render_to_software(sw);
     opponents
 }

@@ -5,7 +5,7 @@ use lf2_app::{Lf2App, VisualInterpState};
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_gameplay::HitSpark;
-use lf2_render::{encode_bmp_24bpp_dims, get_spark_subrect};
+use lf2_render::{encode_bmp_24bpp_dims, get_spark_subrect, ReferenceGpu};
 
 const STEP_MS: f64 = 33.0;
 
@@ -414,4 +414,72 @@ fn real_matches_look_the_same_however_often_they_are_drawn() {
             });
         }
     });
+}
+
+/// What a host with a graphics card would show.
+fn draw_on_gpu(app: &mut Lf2App, gpu: &mut ReferenceGpu) -> Option<Vec<u8>> {
+    app.gpu_picture()?;
+    while let Some(page) = app.next_gpu_page() {
+        gpu.upload(&page);
+    }
+    app.gpu_picture().map(|picture| gpu.draw(picture))
+}
+
+#[test]
+fn a_gpu_shows_the_same_game() {
+    let (mut cpu, mut gpu) = (app(), app());
+    let mut card = ReferenceGpu::default();
+    let expected = gpu.begin_gpu_self_test().to_vec();
+    assert!(draw_on_gpu(&mut gpu, &mut card).unwrap() == expected);
+    gpu.set_gpu_drawing(true);
+
+    let mut check = |label: &str, action: &dyn Fn(&mut Lf2App)| {
+        for tick in 0..6 {
+            for app in [&mut cpu, &mut gpu] {
+                if tick == 0 {
+                    action(app);
+                }
+                app.tick_with_dt_ms(STEP_MS / 2.0);
+            }
+            assert_eq!(cpu.frame_serial(), gpu.frame_serial(), "{label}");
+            assert_eq!(cpu.world.state_hash64(), gpu.world.state_hash64());
+            let shown = draw_on_gpu(&mut gpu, &mut card).expect(label);
+            assert!(shown == cpu.sw.as_rgba_bytes(), "{label}: tick {tick}");
+        }
+        // Only now does the software rasterizer draw at all.
+        assert!(gpu.sw.as_rgba_bytes() != cpu.sw.as_rgba_bytes(), "{label}");
+        let late = gpu.software_picture().as_rgba_bytes();
+        assert!(late == cpu.sw.as_rgba_bytes(), "{label}");
+    };
+    check("title", &|_| {});
+    check("menu", &|app| app.set_mouse(400, 300, 0));
+    check("battle", &|app| app.quick_vs(11, 10, 5));
+    check("sparks", &|app| plant_sparks(app, &[0, 10, 20, 30]));
+    check("hitboxes", &|app| {
+        app.toggle_hitbox_debug();
+    });
+    check("volume", &|app| tap(app, VirtualKey::F11));
+    check("jagged sprites", &|app| app.set_sprite_smoothing(false));
+    check("ground fill", &|app| app.set_ground_blend(false));
+    check("interpolated", &|app| {
+        app.send_vk_down(b'D');
+        app.set_subtick_interpolation(true);
+    });
+    check("menu again", &|app| app.return_to_menu());
+}
+
+#[test]
+fn drawing_moves_between_gpu_and_cpu_without_a_new_picture() {
+    let mut app = battle();
+    let mut card = ReferenceGpu::default();
+    for tick in 0..12 {
+        app.tick_with_dt_ms(STEP_MS);
+        let serial = app.frame_serial();
+        app.set_gpu_drawing(true);
+        let shown = draw_on_gpu(&mut app, &mut card).expect("fits");
+        app.set_gpu_drawing(false);
+        assert!(app.gpu_picture().is_none() && app.next_gpu_page().is_none());
+        assert!(shown == app.sw.as_rgba_bytes(), "tick {tick}");
+        assert_eq!(app.frame_serial(), serial);
+    }
 }

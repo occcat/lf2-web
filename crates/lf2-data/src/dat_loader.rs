@@ -1152,7 +1152,11 @@ pub fn parse_dat_content_with_sounds(
             };
 
             if frame_id >= 0 && (frame_id as usize) < MAX_FRAMES {
-                let mut frame = FrameDef::default();
+                // A frame that is defined again keeps what the new definition leaves out, apart from
+                // its itrs and bdys (`0x0040ef70` only sets their counts to 0).
+                let before = f.frames.get(frame_id as usize);
+                let mut frame = before.cloned().unwrap_or_default();
+                frame.name = Default::default();
                 let n = frame_name.len().min(3);
                 frame.name[..n].copy_from_slice(&frame_name[..n]);
                 let mut frame_itrs: Vec<Itr> = Vec::new();
@@ -1839,6 +1843,37 @@ weapon_hit_sound: data\001.wav
         assert_eq!(f20.cpoint.fronthurtact(), 15);
         assert_eq!(f20.cpoint.backhurtact(), 22);
         assert_eq!(f20.opoint.oid, 200);
+    }
+
+    #[test]
+    fn a_frame_defined_again_keeps_what_is_left_out() {
+        let twice = b"<frame> 5 first\n pic: 3 state: 7 wait: 4 next: 6 hit_a: 20 mp: 150\n\
+            sound: data\\001.wav\n\
+            opoint: kind: 1 x: 80 y: 80 action: 99 oid: 203 facing: 0 opoint_end:\n\
+            wpoint: kind: 1 x: 31 y: 48 weaponact: 30 wpoint_end:\n\
+            itr: kind: 0 x: 1 y: 2 w: 3 h: 4 itr_end:\n\
+            bdy: kind: 0 x: 1 y: 2 w: 3 h: 4 bdy_end:\n<frame_end>\n\
+            <frame> 6 between\n pic: 1 next: 0\n<frame_end>\n\
+            <frame> 5 again\n pic: 9 wait: 2 next: 7\n\
+            wpoint: kind: 1 x: 40 wpoint_end:\n<frame_end>\n";
+        let mut sounds = SoundPathCache::new();
+        let file = parse_dat_content_with_sounds(twice, 1, TYPE_CHARACTER, Some(&mut sounds), None);
+        let frame = file.frames.get(5).unwrap();
+        assert_eq!(&frame.name[..3], b"aga");
+        assert_eq!((frame.pic, frame.wait, frame.next), (9, 2, 7), "said again");
+        assert_eq!((frame.state, frame.hit_a, frame.mp), (7, 20, 150));
+        assert_eq!(frame.sound_id, 0);
+        assert_eq!((frame.opoint.oid, frame.opoint.action), (203, 99));
+        // Parts of a point are kept as well.
+        assert_eq!((frame.wpoint.x, frame.wpoint.y), (40, 48));
+        assert!(frame.itrs(&file.frames).is_empty() && frame.bdys(&file.frames).is_empty());
+        assert!(
+            file.frames.itrs.is_empty(),
+            "nobody refers to them any more"
+        );
+        // Other frames start from scratch.
+        let between = file.frames.get(6).unwrap();
+        assert_eq!((between.state, between.mp, between.opoint.oid), (0, 0, 0));
     }
 
     #[test]

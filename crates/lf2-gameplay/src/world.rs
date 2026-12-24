@@ -47,11 +47,9 @@ pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 ///
 /// This is a safeguard of the port, not a rule of the original. There a phase ends only when no enemy
 /// exists any more, and a dead one disappears only from a lying frame, so the stage hangs in 2.0a too
-/// when attacks keep the body in the air for good. Kate's editions have attacks that do. Whether the
-/// executables they shipped with differ could not be checked.
-///
-/// The limit leaves ordinary fights alone. Among 26560 such bodies in 2960 matches of all editions,
-/// the longest that one was kept up and still came down by itself was 1087 ticks.
+/// when attacks keep the body in the air for good, or when a computer's fighter never lets go of it.
+/// Kate's editions have moves that do either. Whether the executables they shipped with differ could
+/// not be checked.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].
@@ -1319,7 +1317,10 @@ impl WorldState {
             );
 
             let fid1 = self.pool.slots[i].frame_id1 as usize;
-            let state = file.frames.get(fid1).map(|f| f.state).unwrap_or(0);
+            let (state, held) = match file.frames.get(fid1) {
+                Some(frame) => (frame.state, frame.cpoint.kind == 2),
+                None => (0, false),
+            };
             if state == STATE_SELF_DESPAWN {
                 self.pool.exists[i] = false;
                 self.battle_troop_death_counted[i] = false;
@@ -1344,7 +1345,7 @@ impl WorldState {
                 && (self.pool.slots[i].clone >= 0 || self.pool.slots[i].team == 5 || i >= 20)
                 && self.pool.slots[i].blink_time > 0
                 && self.pool.slots[i].blink_time < 5;
-            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state) {
+            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state, held) {
                 if self.pool.slots[i].join_hp > 0 {
                     let (ox, oy, oz, oteam) = {
                         let obj = &mut self.pool.slots[i];
@@ -1451,20 +1452,22 @@ impl WorldState {
     /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
     /// once the limit is reached.
     ///
-    /// Only ticks in the air or in a hit pause count. Some of Kate's bosses play a scene of almost
-    /// 600 ticks on the ground between their last hit and lying down.
-    fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32) -> bool {
+    /// Only ticks in the air, in a hit pause or in somebody's hands count. Some of Kate's bosses play
+    /// a scene of almost 600 ticks on the ground between their last hit and lying down. Characters
+    /// that came on with 0 HP are not dead. Kate's editions time their scenes with them, or hide one
+    /// in the air for the player to knock down when ready for the next round.
+    fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32, held: bool) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
             && obj_type == TYPE_CHARACTER
             && obj.team == 5
             && obj.hp <= 0
-            && (obj.join_hp > 0 || obj.reserve >= 2)
+            && obj.max_hp > 0
             && state != STATE_LYING;
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
             *timer = 0;
-        } else if obj.y < 0 || obj.shaking > 0 {
+        } else if obj.y < 0 || obj.shaking != 0 || held {
             *timer += 1;
         }
         if *timer < STUCK_CORPSE_TICKS {

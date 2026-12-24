@@ -4,9 +4,11 @@
 //! cargo run --release -p lf2-gameplay --example original_parity -- export  <dir> <edition>...
 //! cargo run --release -p lf2-gameplay --example original_parity -- compare <dir> <edition>...
 //! cargo run --release -p lf2-gameplay --example original_parity -- show    <dir> <edition> <scene>...
+//! cargo run --release -p lf2-gameplay --example original_parity -- reach   <edition> <object id>:<frame>...
 //! ```
 
 mod image;
+mod reach;
 mod report;
 mod scene;
 
@@ -17,15 +19,21 @@ use std::{fs, path::Path};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [command, dir, editions @ ..] = args.as_slice() else {
-        panic!("usage: original_parity export|compare <dir> <edition>...");
+        panic!("usage: original_parity export|compare|show|reach ..., see the top of main.rs");
     };
-    let (dir, dist) = (Path::new(dir), DistDir::locate());
+    let dist = DistDir::locate();
     let find = |name: &String| {
         *Edition::ALL
             .iter()
             .find(|e| e.as_str() == name)
             .expect("unknown edition")
     };
+    if command == "reach" {
+        // Here the second argument is the edition.
+        reach::print(&dist.load_edition_db(find(dir)), editions);
+        return;
+    }
+    let dir = Path::new(dir);
     if command == "show" {
         let edition = find(&editions[0]);
         report::show(
@@ -68,11 +76,11 @@ mod tests {
     /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
-        (Edition::Vanilla, 100),
-        (Edition::Kate1, 114),
-        (Edition::Kate2, 122),
-        (Edition::Kate3, 122),
-        (Edition::Ntsd, 80),
+        (Edition::Vanilla, 1379),
+        (Edition::Kate1, 2088),
+        (Edition::Kate2, 2223),
+        (Edition::Kate3, 2225),
+        (Edition::Ntsd, 3009),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below

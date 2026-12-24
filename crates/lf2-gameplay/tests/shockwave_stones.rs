@@ -184,22 +184,18 @@ struct Quake {
 
 const DISTANCES: [i32; 5] = [115, 175, 250, 325, 400];
 
-/// The original's battle loop reaches 300, 90 and 435 on the same scenes. Two rules that apply to
-/// every object make up the whole difference: here an object born from an opoint sits out its
-/// first tick, and the tick on which a frame is entered from outside does not count towards its
-/// `wait`. The wave therefore drops its first stone two ticks early. With both rules turned off
-/// all scenes match the original tick by tick.
+/// Taken from the original's battle loop, which plays these scenes the same way in all three editions.
 const QUAKES: [Quake; 3] = [
     Quake {
         name: "Mark, first quake",
         fighter: 32,
         windup: 256,
-        reach: 263,
+        reach: 300,
         hits: [
-            Some((13, 410)),
-            Some((25, 410)),
-            Some((41, 410)),
-            None,
+            Some((6, 410)),
+            Some((18, 410)),
+            Some((34, 410)),
+            Some((50, 410)),
             None,
         ],
     },
@@ -207,20 +203,20 @@ const QUAKES: [Quake; 3] = [
         name: "Mark, second quake",
         fighter: 32,
         windup: 261,
-        reach: 43,
-        hits: [None; 5],
+        reach: 90,
+        hits: [Some((7, 320)), None, None, None, None],
     },
     Quake {
         name: "Monk, great quake",
         fighter: 35,
         windup: 264,
-        reach: 375,
+        reach: 435,
         hits: [
-            Some((8, 450)),
-            Some((23, 410)),
-            Some((35, 410)),
-            Some((43, 410)),
-            Some((55, 410)),
+            Some((7, 360)),
+            Some((12, 411)),
+            Some((24, 411)),
+            Some((32, 410)),
+            Some((44, 410)),
         ],
     },
 ];

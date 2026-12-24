@@ -35,6 +35,8 @@ id: 0 file: bg\arena.dat
                 "<bmp_begin>\nname: Fighter\n<bmp_end>\n\
                  <frame> 0 standing pic: 0 state: 0 wait: 3 next: 999 centerx: 40 centery: 79 \
                  <frame_end>\n\
+                 <frame> 59 windup pic: 1 state: 3 wait: 0 next: 60 centerx: 40 centery: 79 \
+                 <frame_end>\n\
                  <frame> 60 cast pic: 1 state: 3 wait: 90 next: 999 centerx: 40 centery: 79 \
                  opoint: kind: 1 x: 40 y: 40 action: 40 dvx: 0 dvy: 0 oid: 219 facing: {facing} \
                  opoint_end: <frame_end>\n"
@@ -61,7 +63,7 @@ fn stars(facing: i32, caster: u8) -> Vec<Object> {
     world.set_background(&db.backgrounds[0], 0);
     assert!(world.spawn_fighter(&db, 0, FIGHTER, 1, 400, 420, true));
     let fighter = &mut world.pool.slots[0];
-    (fighter.frame_id1, fighter.frame_id4) = (60, 60);
+    (fighter.frame_id1, fighter.frame_id4) = (59, 59);
     fighter.facing = caster;
     for _ in 0..3 {
         world.step_frame(&db, &FrameInput::default());

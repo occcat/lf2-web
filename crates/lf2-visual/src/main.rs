@@ -38,7 +38,7 @@ const USAGE: &str = "usage:
   lf2-visual run --out DIR [--editions LIST] [--fighters IDS] [--opponents N] [--crowds N]
                  [--duels no] [--threads N] [--cases yes] [--known FILES]
   lf2-visual show --scene TEXT --out FILE [--script TEXT] [--from TICK] [--to TICK] [--every N]
-                  [--slot N] [--size N] [--columns N]";
+                  [--slot N] [--size N] [--columns N] [--follow yes]";
 
 /// What drawing needs. Sounds are never decoded.
 const EXTENSIONS: &[&str] = &["dat", "txt", "bmp"];

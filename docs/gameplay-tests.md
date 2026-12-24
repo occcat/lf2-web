@@ -180,7 +180,7 @@ target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,v
 - `brief`：`lasts` 不超过 3 且 `recurs` 不超过 6，也就是不到十分之一秒、又不反复。只有这种可以不看图。
 - `site.command`：当时让人物做什么。`P1 7:0 D>A` 是玩家 1 的 7 号人物在 0 帧按「防前攻」；`site.tick` 是最后一帧，往前数 `lasts` 帧就是开头。
 
-照抄一条发现里的字段就能重放那一段。`--size 0` 画整个屏幕，输出里还有每个对象的位置：
+照抄一条发现里的字段就能重放那一段。`--size 0` 画整个屏幕，`--follow yes` 让镜头跟着 `--slot` 的对象，它在镜头外时要用。输出里还有每个对象的位置：
 
 ```bash
 target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,1:1A-' --from 50 --to 70 --every 2 --slot 50 --size 200 --out target/visual/show.png

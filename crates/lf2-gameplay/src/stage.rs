@@ -16,6 +16,9 @@ use lf2_lua::StageVars;
 /// Default LF2 Hero-Bag (`id: 1000` random hero rotation inside `StageRuntime`).
 pub const DEFAULT_HERO_BAG: [u32; 10] = lf2_core::STAGE_HERO_IDS;
 
+/// Speed in every direction of an object that `0x004061D0` has just built.
+const NEWBORN_VELOCITY: f64 = 0.1;
+
 /// Mutable spawn state tracked per `stage.dat` enemy entry (`0x00437400`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageUnitSpawnState {
@@ -52,7 +55,8 @@ impl Default for StageUnitSpawnState {
 #[derive(Copy, Clone, Debug)]
 pub struct StageSpawnEnv<'a> {
     pub difficulty: i32,
-    pub bg_width: i32,
+    /// See [`StageRuntime::bound`].
+    pub bound: i32,
     pub bg_zmin: i32,
     pub bg_zmax: i32,
     pub slot_reserved: Option<&'a [bool; MAX_OBJECTS]>,
@@ -62,7 +66,7 @@ impl Default for StageSpawnEnv<'_> {
     fn default() -> Self {
         Self {
             difficulty: 0,
-            bg_width: 2400,
+            bound: 2400,
             bg_zmin: 350,
             bg_zmax: 470,
             slot_reserved: None,
@@ -96,7 +100,9 @@ pub struct StageRuntime {
     pub phase_has_boss: bool,
     pub difficulty: i32,
     pub human_players: i32,
-    pub bg_width: i32,
+    /// `bound:` of the phase being played (`DAT_00450bb4`), which decides where units come on and
+    /// which way they face. The width of the background until a phase sets it.
+    pub bound: i32,
     pub bg_zmin: i32,
     pub bg_zmax: i32,
     /// Rollback-safe hero bag (previously file-static `s_hero_bag` in `stage.cpp`).
@@ -128,7 +134,7 @@ impl StageRuntime {
             phase_has_boss: false,
             difficulty: 1,
             human_players: 1,
-            bg_width: 2400,
+            bound: 2400,
             bg_zmin: 350,
             bg_zmax: 470,
             hero_bag: DEFAULT_HERO_BAG,
@@ -153,7 +159,7 @@ impl StageRuntime {
     }
 
     pub fn set_bg_bounds(&mut self, width: i32, zmin: i32, zmax: i32) {
-        self.bg_width = width;
+        self.bound = width;
         self.bg_zmin = zmin;
         self.bg_zmax = zmax;
     }
@@ -190,6 +196,9 @@ impl StageRuntime {
     }
 
     /// 1:1 Lift of `0x00437400` (`spawn_unit`), using instance-owned `hero_bag` and `Lf2Prng`.
+    ///
+    /// The `original_parity` example runs both on every entry of every stage: which draws are made,
+    /// in which order and over which range, and every field written here come from the original.
     pub fn spawn_unit(
         &mut self,
         pool: &mut ObjectPool,
@@ -267,6 +276,10 @@ impl StageRuntime {
         obj.x_position = 350.0;
         obj.y_position = 0.0;
         obj.z_position = 300.0;
+        // What the original's constructor leaves behind. The first tick adds it to the position.
+        obj.x_velocity = NEWBORN_VELOCITY;
+        obj.y_velocity = NEWBORN_VELOCITY;
+        obj.z_velocity = NEWBORN_VELOCITY;
 
         let z_span = env.bg_zmax - env.bg_zmin;
         obj.z = (if z_span > 0 {
@@ -277,12 +290,12 @@ impl StageRuntime {
 
         if entry.spawn_x == -1000 {
             if rng.next(0x116, 2) == 0 {
-                obj.x = rng.next(0x117, 120) + 40 + env.bg_width;
+                obj.x = rng.next(0x117, 300) + 150 + env.bound;
             } else {
-                obj.x = -40 - rng.next(0x118, 120);
+                obj.x = -150 - rng.next(0x118, 300);
             }
         } else {
-            obj.x = rng.next(0x115, 240) + entry.spawn_x;
+            obj.x = rng.next(0x115, 300) + entry.spawn_x;
         }
 
         obj.reserve = entry.reserve;
@@ -299,23 +312,22 @@ impl StageRuntime {
 
         if matched_file.obj_type == TYPE_CHARACTER || matched_file.obj_type == TYPE_CRIMINAL {
             obj.blink_time = 20;
-            obj.facing = if env.bg_width - 794 < obj.x {
+            // To the left from anywhere on the last screen of the phase or beyond it.
+            obj.facing = if env.bound - 794 < obj.x {
                 FACING_LEFT
             } else {
                 FACING_RIGHT
             };
             obj.frame_id1 = entry.act as u32;
-            obj.frame_id2 = 0xFFFF;
             obj.team = 5;
             obj.y = entry.spawn_y;
             obj.y_position = f64::from(obj.y);
-            obj.z_velocity = 0.0;
+            obj.y_velocity = 0.0;
         } else {
             obj.blink_time = 0;
             obj.team = 0;
             obj.y = -300;
             obj.y_position = -300.0;
-            obj.frame_id2 = 0xFFFF;
         }
 
         if matched_file.id == MILK_DAT {
@@ -457,6 +469,10 @@ impl StageRuntime {
         self.active_queue.clear();
         self.vars.clear();
         self.input_locked = false;
+        if stage_id.is_multiple_of(10) {
+            // `0x00437860` has the heroes shuffled again at the start of every chapter.
+            self.hero_bag_cursor = -1;
+        }
 
         let phase = db.stages.get(stage_id)?.phases.first()?.clone();
         self.spawn_phase_enemies(pool, db, rng, &phase);
@@ -464,7 +480,8 @@ impl StageRuntime {
         (!phase.music.is_empty()).then_some(phase.music)
     }
 
-    /// Spawns a custom wave (e.g. Survival procedural wave) into `active_queue`.
+    /// Spawns a custom wave (e.g. Survival procedural wave) into `active_queue`, within the current
+    /// [`Self::bound`].
     pub fn spawn_custom_wave(
         &mut self,
         pool: &mut ObjectPool,
@@ -524,11 +541,14 @@ impl StageRuntime {
         self.active_queue.clear();
         self.phase_ticks = 0;
         self.phase_has_boss = false;
+        if phase.bound > 0 {
+            self.bound = phase.bound;
+        }
 
         if !db.files.is_empty() {
             let env = StageSpawnEnv {
                 difficulty: self.difficulty,
-                bg_width: self.bg_width,
+                bound: self.bound,
                 bg_zmin: self.bg_zmin,
                 bg_zmax: self.bg_zmax,
                 slot_reserved: None,
@@ -669,7 +689,7 @@ impl StageRuntime {
 
         let env = StageSpawnEnv {
             difficulty: self.difficulty,
-            bg_width: self.bg_width,
+            bound: self.bound,
             bg_zmin: self.bg_zmin,
             bg_zmax: self.bg_zmax,
             slot_reserved: None,

@@ -20,7 +20,7 @@ REAL = """
 004034e0 004171c0 004061d0 0040e490 0040d960 0040e2d0 00417200 00417400 004196f0 0042e100
 00413080 0040e170 0040e450 00412800 004128f0 004129e0 00412ac0 00412ba0 00412c90 00412d80
 00412e60 00412f40 00418c30 004187b0 00417f80 00406a20 00406ba0 00403270 004064d0 00419380
-00419a60 0041b5d0 00417170 0041bc90
+00419a60 0041b5d0 00417170 0041bc90 00437400
 """.split()
 
 SLOT = "*(int *)(in_ECX + 0x194 + ({}) * 4)"  # the object pointer in a slot
@@ -48,6 +48,8 @@ FTOL = {
     "0041bc90": [field("iVar15", o) for o in POS]
     + [field(slot("iVar20"), o) for o in POS]
     + [field("iVar15", o) for o in POS],
+    # The factor is not in the decompilation; 1.5 for -1 and 0.75 for 2 are the port's.
+    "00437400": ["(int)((double)(int)param_1 * (_DAT_00450c30 == -1 ? 1.5 : 0.75))"],
 }
 # Ranges of the random draws whose arguments were lost, in source order. They were matched with the
 # port draw by draw, so they are the one input here that is not independent evidence.
@@ -254,7 +256,7 @@ ARRAYS = {
     "DAT_00457588": ("int", 400), "DAT_00453e10": ("int", 80), "DAT_00450b4c": ("int", 16),
     "DAT_00455378": ("char", 512), "DAT_00453ff0": ("char", 512), "DAT_00453ff1": ("char", 512),
     "DAT_00453ff2": ("char", 512), "DAT_00453ff3": ("char", 512), "DAT_00453ff4": ("char", 512),
-    "DAT_00450b50": ("int", 16),
+    "DAT_00450b50": ("int", 16), "DAT_004514e0": ("int", 400), "DAT_0044d324": ("int", 10),
 }
 
 INTERFACE = r"""
@@ -289,6 +291,14 @@ EXPORT("keys") void keys(int slot, int mask) { /* up, down, left, right, attack,
   for (int k = 0; k < 7; k++) { o[0xc6 + k] = o[0xcd + k]; o[0xcd + k] = (mask >> k) & 1; }
 }
 EXPORT("tick") void tick(void) { ECX = (int)global_; FUN_0041bc90(0); }
+/* A phase of a stage: its `bound:`, the difficulty, where the random draws stand, and an unshuffled
+   bag of heroes, which the original wants shuffled when a chapter starts. */
+EXPORT("phase") int phase(int bound, int difficulty, int index_i, int index_j) {
+  DAT_00450bb4 = bound; _DAT_00450c30 = difficulty; DAT_0044d34c = -1;
+  DAT_00450c34 = index_i; DAT_00450bcc = index_j; return (int)&DAT_0044d324;
+}
+/* Brings on one entry of a phase, 0xe0 bytes as the stage loader leaves them. Returns its slot. */
+EXPORT("enter") int enter(int entry) { ECX = (int)global_; FUN_00437400((int *)entry, 0); return I(entry, 0xc); }
 EXPORT("object") int object(int slot) { return (int)pool_[slot]; }
 /* One 96-byte record per object, the layout read by crates/lf2-gameplay/examples/original_parity. */
 EXPORT("snapshot") int snapshot(char *p) {

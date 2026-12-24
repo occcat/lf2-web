@@ -27,9 +27,13 @@ async function menus({page, album, edition, url}) {
 
   await page.click(...titleRow(edition, 4));
   await sleep(300);
-  const website = await page.run('document.getElementById("kateModal").open');
-  album.add('official website', await page.screenshot(), [website !== KATE.has(edition) && `the page's window is ${website ? 'open' : 'closed'}`]);
-  if (website) await page.clickOn('#btnCloseModal');
+  const about = await page.run(`(() => {
+    const parts = [...document.querySelectorAll('#kateModal [data-about]')].filter(part => part.offsetHeight);
+    return parts.map(part => part.dataset.about).join();
+  })()`);
+  const family = KATE.has(edition) ? 'kate' : edition;
+  album.add('official website', await page.screenshot(), [about !== family && `the page's window tells about "${about}"`]);
+  if (about) await page.clickOn('#btnCloseModal');
 
   await page.click(...titleRow(edition, 1));
   await sleep(300);
@@ -324,4 +328,7 @@ async function backgrounds({page, album, data, url, only}) {
   }
 }
 
-module.exports = {menus, options, players, modes, backgrounds, ...require('./page_web_scenes.cjs'), ...require('./page_battle_scenes.cjs')};
+module.exports = {
+  menus, options, players, modes, backgrounds,
+  ...require('./page_web_scenes.cjs'), ...require('./page_battle_scenes.cjs'), seats: require('./page_seat_scenes.cjs').seats,
+};

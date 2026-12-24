@@ -60,6 +60,17 @@ pub enum HostCallbackEvent {
     ShowKateModal,
     OpenOnline,
     ToggleFullscreen,
+    /// Wait on this UDP port for an opponent. Answered through [`Lf2App::router`]'s `net_lobby`.
+    NetHost {
+        port: u16,
+    },
+    /// Ask the host at this address, as the player typed it, for a match.
+    NetConnect {
+        ip: String,
+        port: u16,
+    },
+    /// Stop waiting for the other player.
+    NetCancel,
     QuitRequested,
 }
 
@@ -859,6 +870,9 @@ impl Lf2App {
         if let Some(rb) = self.rollback.as_mut() {
             let p1_keys = self.router.control_cfg.players[0].keys;
             rb.on_local_key(vk, true, &p1_keys);
+            if vk == VirtualKey::Escape.as_u8() && rb.can_leave() {
+                self.rollback_end();
+            }
             return;
         }
         if self.online.active {
@@ -2222,6 +2236,25 @@ impl Lf2App {
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                HostAction::EnterNetLobby => {
+                    if let Some(ip) = lf2_net::local_ip() {
+                        self.router.net_lobby.local_ip = ip.to_string();
+                    }
+                }
+                HostAction::NetStartHost { port } => {
+                    self.host_events
+                        .push(HostCallbackEvent::NetHost { port: *port });
+                }
+                HostAction::NetConnectClient { ip, port } => {
+                    self.host_events.push(HostCallbackEvent::NetConnect {
+                        ip: ip.clone(),
+                        port: *port,
+                    });
+                }
+                HostAction::NetCancelAndExit => {
+                    self.host_events.push(HostCallbackEvent::NetCancel);
                 }
                 HostAction::RequestQuit => {
                     self.quit_requested = true;

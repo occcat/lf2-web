@@ -1,5 +1,6 @@
 //! Title scene (`SceneId::Title`): 5 menu rows, Kate `SLOGAN.bmp` deep-navy vs Vanilla/NTSD
-//! `MENU_BACK1..13.bmp` layout, row 1 `OpenOnline` / `NetLobby`, and row 4 `ShowKateModal`.
+//! `MENU_BACK1..13.bmp` layout, row 1 `OpenOnline` / `NetLobby`, and row 4 `ShowKateModal` /
+//! [`about_lines`].
 
 use crate::input::InputState;
 use crate::scenes::options::OptionsSubstate;
@@ -33,11 +34,46 @@ pub struct TitleLayout {
     pub badge_text: &'static str,
 }
 
+/// What row 4 ("Official Website") says about the game outside the browser, heading first. The web
+/// page has the same information in its own dialog. The original opens the website instead.
+pub const fn about_lines(edition: Edition) -> &'static [&'static str] {
+    match edition {
+        Edition::Vanilla => &[
+            "LITTLE FIGHTER 2  ver 2.0a",
+            "",
+            "The original game, by Marti Wong and Starsky Wong.",
+            "",
+            "Official websites:  littlefighter.com  and  lf2.net",
+        ],
+        Edition::Kate1 | Edition::Kate2 | Edition::Kate3 => &[
+            "LF2_KATE REINFORCED VERSION",
+            "",
+            "Reinforced by Kate Yang (Keaton). Title and comic screens are from",
+            "V0.91, the characters and the three modes from V1.00:",
+            "",
+            "ver1  Classic         Stage mode from the Lion Forest on",
+            "ver2  Stage Plus      Hidden characters and the beasts of stage 5-7",
+            "ver3  2xPlus Games    Own comic title, stage games and a music box",
+            "",
+            "Start the game with  --edition ver1, ver2 or ver3  to change the mode.",
+        ],
+        Edition::Ntsd => &[
+            "NARUTO: THE SETTING DAWN 2.4",
+            "",
+            "A Naruto mod by the NTSD Team, running on Little Fighter 2 ver 2.0a.",
+            "",
+            "Little Fighter 2 is by Marti Wong and Starsky Wong.",
+        ],
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TitleScene {
     pub cursor: i32,
     /// Random wallpaper index `1..=13` for `data/ui/MENU_BACK{idx}.bmp`.
     pub menu_bg_idx: i32,
+    /// Whether [`about_lines`] is on screen.
+    pub about_open: bool,
 }
 
 impl Default for TitleScene {
@@ -45,6 +81,7 @@ impl Default for TitleScene {
         Self {
             cursor: 0,
             menu_bg_idx: 1,
+            about_open: false,
         }
     }
 }
@@ -91,6 +128,7 @@ impl TitleScene {
 
     /// Re-rolls `menu_bg_idx` (`1..=13`) when entering the title screen.
     pub fn on_enter(&mut self, visual_rng: &mut VisualRng) {
+        self.about_open = false;
         self.menu_bg_idx = 1 + visual_rng.next_range(13) as i32;
     }
 
@@ -106,6 +144,20 @@ impl TitleScene {
         let mut actions = Vec::new();
         let trig = input.poll_menu_input_for_slots(ctrl, slots);
         let layout = Self::layout(edition);
+
+        if self.about_open {
+            if trig.attack
+                || trig.defend
+                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
+                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
+                || input.is_vk_just_pressed(VirtualKey::Escape)
+                || input.is_mouse_lbutton_just_pressed()
+            {
+                self.about_open = false;
+                actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
+            }
+            return actions;
+        }
 
         let mut hovered: Option<i32> = None;
         let mx = input.mouse_x as i32;
@@ -144,7 +196,8 @@ impl TitleScene {
                 }
                 2 => actions.push(HostAction::EnterOptions(OptionsSubstate::ControlSettings)),
                 3 => actions.push(HostAction::EnterOptions(OptionsSubstate::ProfileSettings)),
-                4 => actions.push(HostAction::ShowKateModal),
+                4 if is_web => actions.push(HostAction::ShowKateModal),
+                4 => self.about_open = true,
                 _ => {}
             }
         }
@@ -186,8 +239,8 @@ mod tests {
         assert!(!ntsd.use_slogan_bmp);
         assert_eq!(
             TitleScene {
-                cursor: 0,
-                menu_bg_idx: 7
+                menu_bg_idx: 7,
+                ..TitleScene::default()
             }
             .background_asset_path(Edition::Ntsd)
             .as_deref(),
@@ -222,5 +275,20 @@ mod tests {
         inp.on_key_down(VirtualKey::Return.as_u8(), false);
         let modal_actions = title.update(Edition::Kate1, true, &mut inp, &ctrl, &slots);
         assert!(modal_actions.contains(&HostAction::ShowKateModal));
+        assert!(!title.about_open);
+
+        // Outside the browser the game shows the text itself, and Escape only closes that.
+        let mut tap = |title: &mut TitleScene, vk: VirtualKey| {
+            inp.reset();
+            inp.on_key_down(vk.as_u8(), false);
+            title.update(Edition::Kate1, false, &mut inp, &ctrl, &slots)
+        };
+        let actions = tap(&mut title, VirtualKey::Return);
+        assert!(title.about_open);
+        assert!(!actions.contains(&HostAction::ShowKateModal));
+        let actions = tap(&mut title, VirtualKey::Escape);
+        assert!(!title.about_open);
+        assert!(!actions.contains(&HostAction::RequestQuit));
+        assert!(tap(&mut title, VirtualKey::Escape).contains(&HostAction::RequestQuit));
     }
 }

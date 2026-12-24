@@ -127,7 +127,7 @@ pub enum HostAction {
     StartDemoBattle,
     /// Title row 1 ("Network Game") on Web builds -> `window.__lf2OpenOnline()`.
     OpenOnline,
-    /// Title row 4 ("Official Website") -> `window.__lf2ShowKateModal()`.
+    /// Title row 4 ("Official Website") on Web builds -> `window.__lf2ShowKateModal()`.
     ShowKateModal,
     ToggleFullscreen,
     SaveControlConfig(Box<ControlConfig>),

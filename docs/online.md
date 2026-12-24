@@ -76,10 +76,16 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 
 除上述兼容房间中继外，纯 Rust 引擎已内置 `lf2-net` 零本地输入延迟 GGPO 确定性回滚联机（`<= 5 ms` 非链路开销、48 字节 8 帧冗余数据报可容忍连续 7 包丢包、8 帧回滚重算、完整保存世界状态的 16 帧快照环、`AudioRollbackTracker` 去重与 8 ms 余弦微淡出、以及 120/240Hz 子帧视觉插值与 >8 px 纠偏 2 帧平滑）：
 
-- **64 位桌面端（直连 UDP 或轻量纯 Rust UDP 中继）**：
-  - 启动轻量纯 Rust 中继：`lf2-desktop --net-relay 0.0.0.0:19999`
-  - 房主开局：`lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:19991 --net-connect <peer_ip>:19992`（或追加 `--net-relay <relay_ip>:19999 --net-room 1`）
-  - 客机加入：`lf2-desktop --assets dist --edition vanilla --net-connect <host_ip>:19991`
+- **64 位桌面端直连**，两人对战：
+  - 从菜单进入：主菜单选 `network game`。房主选 `Host Game`，把画面上的 `Your IP` 告诉对方。开着代理或 VPN 时，这里优先显示局域网地址。对方选 `Connect to Opponent`，输入这个地址后按回车。端口固定为 UDP 12345。等待时按 `Esc` 取消，连不上时原因显示在选项下方。
+  - 从命令行进入：房主 `lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:12345`，客机 `lf2-desktop --assets dist --edition vanilla --net-connect <房主地址>:12345`。
+  - 双方要选同一个版本。种子由房主决定，客机加入时得到。人物固定为名单里的前两名，地图随机。
+  - 只支持能直接访问到的地址，通常是同一个局域网。房主的防火墙要允许这个端口的 UDP 入站。Windows 会在第一次建主机时询问，选“允许”，否则别的电脑连不进来。
+- **64 位桌面端经过中继**，用于双方不能直接访问时：
+  - 启动中继：`lf2-desktop --net-relay 0.0.0.0:19999`
+  - 房主：`lf2-desktop --assets dist --edition vanilla --net-host 0.0.0.0:0 --net-relay <中继地址>:19999 --net-room 1`
+  - 客机：`lf2-desktop --assets dist --edition vanilla --net-connect <中继地址>:19999 --net-relay <中继地址>:19999 --net-room 1`
+  - 两边不经过等待画面，各自直接开局，`--net-seed` 必须相同。
 - **网页端（WebRTC `RTCDataChannel` / `WebTransport`）**：
   - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧、已等待帧数（`stalledTicks`）与不同步状态。
 
@@ -90,7 +96,17 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 - 本机最多比已收到的对端输入领先 8 帧（约 264 毫秒）。再往前就停下等待，战局和画面不动，数据报照常收发。等待超过约三分之一秒，画面左下角显示 `Waiting for player N...`。等待期间点按的键留到恢复后的第一帧生效。
 - 重发从对方确认过的位置开始，断多久都能补齐，恢复后接着打。先开的一方在第 8 帧等另一方进来。单向延迟长期超过 8 帧时，对局变慢，但不会分叉。
 - 双方对同一确认帧的状态摘要不一致，或收到的输入已无法回滚重算时，画面显示 `Out of sync with player N!`，`stats()` 的 `desync` 变为 `true`。这种情况无法自动恢复，需要重新开局。
-- 对端退出后本机会一直等待，没有超时结束。
+- 对端退出后本机会一直等待，没有超时结束。桌面端在出现上面两种提示时可以按 `Esc` 离开，回到主菜单。
+
+### 直连前的握手
+
+回滚会话要先知道对方是谁、用什么种子、数据报发往哪里。直连时由 `crates/lf2-net/src/lobby.rs` 交换这些信息，每个数据报 8 字节：
+
+1. 客机每 250 毫秒发一次 `JOIN`，10 秒没有回音就放弃。
+2. 房主回 `OFFER`，带上种子。版本或协议不同则回 `REFUSE`，继续等别人。
+3. 客机回 `READY` 并开局。房主收到 `READY`，或收到本局的第一份输入，就开局。
+
+房主从收到的 `JOIN` 得知客机地址，不需要另外填写。
 
 ### 预测与事件
 

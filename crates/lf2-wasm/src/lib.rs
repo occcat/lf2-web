@@ -69,6 +69,10 @@ fn dispatch_host_events(host: &mut QaHost) {
             HostCallbackEvent::ShowKateModal => unsafe { js_show_kate_modal() },
             HostCallbackEvent::OpenOnline => unsafe { js_open_online() },
             HostCallbackEvent::ToggleFullscreen => unsafe { js_toggle_fullscreen() },
+            // The menu only offers these outside the browser.
+            HostCallbackEvent::NetHost { .. }
+            | HostCallbackEvent::NetConnect { .. }
+            | HostCallbackEvent::NetCancel => {}
             HostCallbackEvent::QuitRequested => {}
         }
     }

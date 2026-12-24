@@ -17,7 +17,7 @@ use crate::scenes::options::{
     CANCEL_BUTTON, DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, RECORD_BUTTON, SAVE_BUTTON,
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
-use crate::scenes::title::{TitleScene, TITLE_ITEMS};
+use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
 use crate::scenes::tournament::{
     TournamentController, TournamentRound, TournamentScene, TournamentState,
 };
@@ -444,6 +444,11 @@ pub fn render_title(
             1,
             true,
         );
+    }
+
+    if title.about_open {
+        let hint = "Enter, Esc or click to close";
+        render_text_panel(renderer, about_lines(edition), hint);
     }
 }
 
@@ -1368,6 +1373,30 @@ pub fn render_battle_setup(
     }
 }
 
+/// Draws a panel in the middle of the picture: `lines`, the first of which is the heading, and
+/// `hint` below them. A line has room for 94 characters, all of them ASCII.
+pub fn render_text_panel(renderer: &mut Lf2Renderer, lines: &[impl AsRef<str>], hint: &str) {
+    const LINE_H: i32 = 18;
+    const PAD: i32 = 20;
+    let chars = lines.iter().map(|line| line.as_ref().len());
+    let w = chars.max().unwrap_or(0).max(hint.len()) as i32 * 8 + 2 * PAD;
+    let h = (lines.len() as i32 + 2) * LINE_H + 2 * PAD;
+    let (x, y) = ((WINDOW_WIDTH - w) / 2, (WINDOW_HEIGHT - h) / 2);
+    renderer.draw_rect(x, y, w, h, 12, 24, 64, 245, true);
+    renderer.draw_rect(x, y, w, h, 150, 190, 255, 255, false);
+    let mut text_y = y + PAD;
+    for (i, line) in lines.iter().enumerate() {
+        let (r, g, b) = if i == 0 {
+            (255, 220, 120)
+        } else {
+            (225, 235, 255)
+        };
+        renderer.draw_text(line.as_ref(), x + PAD, text_y, r, g, b, 1, true);
+        text_y += LINE_H;
+    }
+    renderer.draw_text(hint, x + PAD, text_y + LINE_H, 160, 180, 215, 1, true);
+}
+
 /// Renders `SceneId::NetLobby` (`app.cpp::render_net_lobby`).
 pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
     renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
@@ -1692,6 +1721,43 @@ mod tests {
         ));
         renderer.render_to_software(&mut sw);
         assert_eq!(sw.sample_rgb24(5, 5), 0x1E_508C); // MENU_BACK1 RGB(30,80,140)
+    }
+
+    #[test]
+    fn the_version_notes_fit_their_panel_in_every_edition() {
+        for edition in [
+            Edition::Vanilla,
+            Edition::Kate1,
+            Edition::Kate2,
+            Edition::Kate3,
+            Edition::Ntsd,
+        ] {
+            let mut renderer = Lf2Renderer::new();
+            let mut title = TitleScene::new();
+            let commands = |renderer: &mut Lf2Renderer, title: &TitleScene| {
+                renderer.begin_frame();
+                render_title(renderer, &MemoryVfs::new(), edition, title);
+                renderer.commands().to_vec()
+            };
+            let closed = commands(&mut renderer, &title);
+            title.about_open = true;
+            let open = commands(&mut renderer, &title);
+            let panel = &open[closed.len()..];
+            let mut texts = 0;
+            for command in panel {
+                if let RenderCommand::DrawText { text, x, y, .. } = command {
+                    texts += 1;
+                    assert!(text.is_ascii(), "{text}");
+                    assert!(
+                        *x >= 0 && x + text.len() as i32 * 8 <= WINDOW_WIDTH,
+                        "{text}"
+                    );
+                    assert!((0..WINDOW_HEIGHT - 8).contains(y), "{text}");
+                }
+            }
+            let lines = about_lines(edition).iter().filter(|line| !line.is_empty());
+            assert_eq!(texts, lines.count() + 1);
+        }
     }
 
     #[test]

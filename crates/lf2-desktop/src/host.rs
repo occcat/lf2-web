@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use lf2_app::Lf2App;
-use lf2_core::constants::{Edition, TICK_STEP_BATTLE_MS, WINDOW_HEIGHT, WINDOW_WIDTH};
+#[cfg(test)]
+use lf2_core::constants::Edition;
+use lf2_core::constants::{WINDOW_HEIGHT, WINDOW_WIDTH};
 
 use crate::sfx::SfxSender;
 
@@ -30,7 +32,7 @@ pub enum BgmCommand {
     SetVolume(u8),
 }
 
-/// Core trait implemented by `lf2-app` (and [`DemoHost`]) to drive the 64-bit desktop host.
+/// What the desktop shell runs: the game, or [`crate::notice::NoticeHost`].
 pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
@@ -90,10 +92,11 @@ pub trait DesktopEngineHost: 'static {
     }
 }
 
-const DEMO_STEP_MS: f64 = TICK_STEP_BATTLE_MS as f64;
+#[cfg(test)]
+const DEMO_STEP_MS: f64 = lf2_core::constants::TICK_STEP_BATTLE_MS as f64;
 
-/// Built-in standalone test/demo host allowing `lf2-desktop --headless --frames 30` and windowed
-/// smoke runs immediately before Wave-3 `lf2-app` integration.
+/// Stands in for the game in tests: draws a moving pattern and hums while a key is held.
+#[cfg(test)]
 pub struct DemoHost {
     edition: Edition,
     title: String,
@@ -110,6 +113,7 @@ pub struct DemoHost {
     reloaded_paths: Vec<PathBuf>,
 }
 
+#[cfg(test)]
 impl DemoHost {
     pub fn new(edition: Edition) -> Self {
         let mut host = Self {
@@ -182,6 +186,7 @@ impl DemoHost {
     }
 }
 
+#[cfg(test)]
 impl DesktopEngineHost for DemoHost {
     fn on_key(&mut self, vk: u8, down: bool) {
         self.keys_down[vk as usize] = down;

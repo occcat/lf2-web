@@ -7,11 +7,13 @@
 
 use std::collections::VecDeque;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use lf2_app::{HostCallbackEvent, Lf2App};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
+use lf2_net::MatchLobby;
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
@@ -20,7 +22,11 @@ use crate::sfx::SfxSender;
 
 /// Production 64-bit native host wrapping [`Lf2App`].
 pub struct AppDesktopHost {
-    app: Lf2App,
+    pub(crate) app: Lf2App,
+    /// The other player of a direct match is awaited here.
+    pub(crate) lobby: Option<MatchLobby>,
+    /// Where "Host Game" waits: on all networks this computer is in.
+    pub(crate) host_ip: IpAddr,
     assets_dir: PathBuf,
     title: String,
     mounted_files: usize,
@@ -35,10 +41,13 @@ impl AppDesktopHost {
         let mut app = Lf2App::new(edition, false);
         let mounted_files = mount_assets_into_vfs(&assets_dir, edition, &mut app.vfs)?;
         let _ = app.startup();
+        Ok(Self::new(app, assets_dir, mounted_files))
+    }
 
+    pub(crate) fn new(app: Lf2App, assets_dir: PathBuf, mounted_files: usize) -> Self {
         let title = format!(
             "LF2 · Pure Rust 64-Bit ({}{})",
-            edition.as_str(),
+            app.edition.as_str(),
             if app.manifest_loaded {
                 ""
             } else {
@@ -47,6 +56,8 @@ impl AppDesktopHost {
         );
         let mut host = Self {
             app,
+            lobby: None,
+            host_ip: Ipv4Addr::UNSPECIFIED.into(),
             assets_dir,
             title,
             mounted_files,
@@ -54,7 +65,7 @@ impl AppDesktopHost {
             fullscreen_toggle: false,
         };
         host.drain_app_events();
-        Ok(host)
+        host
     }
 
     pub fn app(&self) -> &Lf2App {
@@ -126,9 +137,12 @@ impl AppDesktopHost {
                         .push_back(BgmCommand::SetVolume(v.clamp(0, 100) as u8));
                 }
                 HostCallbackEvent::ToggleFullscreen => self.fullscreen_toggle ^= true,
-                HostCallbackEvent::ShowKateModal
-                | HostCallbackEvent::OpenOnline
-                | HostCallbackEvent::QuitRequested => {}
+                HostCallbackEvent::NetHost { port } => self.host_from_menu(port),
+                HostCallbackEvent::NetConnect { ip, port } => self.join_from_menu(&ip, port),
+                HostCallbackEvent::NetCancel => self.lobby = None,
+                // Only in the browser: outside it the game shows its own screens for these.
+                HostCallbackEvent::ShowKateModal | HostCallbackEvent::OpenOnline => {}
+                HostCallbackEvent::QuitRequested => {}
             }
         }
     }
@@ -149,6 +163,7 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 
     fn tick(&mut self, dt_ms: f64) -> bool {
+        self.poll_lobby(dt_ms);
         let keep = self.app.tick_with_dt_ms(dt_ms);
         self.drain_app_events();
         keep
@@ -259,17 +274,9 @@ pub fn mount_assets_into_vfs(
     edition: Edition,
     vfs: &mut MemoryVfs,
 ) -> Result<usize, String> {
-    // 1. Check CAS + Manifest layout (`<assets_dir>/manifests/<ed>.json` or `<assets_dir>/dist/manifests/<ed>.json`)
-    let manifest_name = format!("{}.json", edition.as_str());
-    let direct_manifest = assets_dir.join("manifests").join(&manifest_name);
-    let nested_dist = assets_dir.join("dist");
-    let nested_manifest = nested_dist.join("manifests").join(&manifest_name);
-
-    if direct_manifest.is_file() {
-        return mount_cas_manifest(assets_dir, &direct_manifest, vfs);
-    }
-    if nested_manifest.is_file() {
-        return mount_cas_manifest(&nested_dist, &nested_manifest, vfs);
+    // 1. Check CAS + Manifest layout
+    if let Some((dist, manifest)) = find_manifest(assets_dir, edition) {
+        return mount_cas_manifest(&dist, &manifest, vfs);
     }
 
     // 2. Check raw LF2 directory layout (`<assets_dir>/data/data.txt`)
@@ -278,6 +285,19 @@ pub fn mount_assets_into_vfs(
     }
 
     Ok(0)
+}
+
+/// Finds the manifest of `edition` in `assets_dir` or in `dist/` below it. Returns the folder with
+/// `manifests/` and `cas/`, and the manifest itself.
+pub(crate) fn find_manifest(assets_dir: &Path, edition: Edition) -> Option<(PathBuf, PathBuf)> {
+    [assets_dir.to_path_buf(), assets_dir.join("dist")]
+        .into_iter()
+        .map(|dist| {
+            let name = format!("{}.json", edition.as_str());
+            let manifest = dist.join("manifests").join(name);
+            (dist, manifest)
+        })
+        .find(|(_, manifest)| manifest.is_file())
 }
 
 fn mount_cas_manifest(

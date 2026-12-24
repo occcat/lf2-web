@@ -1,0 +1,233 @@
+//! The keys worth trying in a given situation.
+
+use crate::script::Key;
+use lf2_core::{
+    FACING_RIGHT, STATE_CATCHING, STATE_DASHING, STATE_JUMPING, STATE_RUNNING, STATE_STANDING,
+    STATE_WALKING, TYPE_HEAVY_WEAPON,
+};
+use lf2_data::{FileDef, FrameDef};
+use lf2_gameplay::WorldState;
+
+/// Frames with a meaning of their own in the engine.
+const TAKING_OFF: [u32; 2] = [210, 211];
+const CROUCH: u32 = 215;
+const FALLING: [u32; 2] = [182, 188];
+
+/// Keys to press, counted in ticks from where the plan starts.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub name: &'static str,
+    pub keys: Vec<(u32, Key, bool)>,
+    /// The frame a command leads to.
+    pub target: Option<u32>,
+    /// How many ticks before the pose to start, in the order to try.
+    pub leads: Vec<usize>,
+}
+
+fn tap(at: u32, key: Key) -> [(u32, Key, bool); 2] {
+    [(at, key, true), (at + 2, key, false)]
+}
+
+fn hold(at: u32, key: Key, ticks: u32) -> [(u32, Key, bool); 2] {
+    [(at, key, true), (at + ticks, key, false)]
+}
+
+fn action(name: &'static str, keys: impl IntoIterator<Item = (u32, Key, bool)>) -> Plan {
+    Plan {
+        name,
+        keys: keys.into_iter().collect(),
+        target: None,
+        leads: vec![0],
+    }
+}
+
+/// Keys pressed one tick after the other, each held for two ticks.
+fn command(name: &'static str, keys: &[Key], target: u32, frame: &FrameDef) -> Plan {
+    let last = keys.len() - 1;
+    // Short frames are over before the last key of a command unless the first ones come early.
+    let leads = match (last, frame.wait) {
+        (0, _) => vec![0],
+        (_, 0 | 1) => vec![last, 1, 0, 3],
+        _ => vec![0, last, 1, 3],
+    };
+    let mut leads: Vec<usize> = leads;
+    leads.dedup();
+    let keys = (0..).zip(keys);
+    Plan {
+        name,
+        keys: keys.flat_map(|(at, &key)| tap(at, key)).collect(),
+        target: Some(target),
+        leads,
+    }
+}
+
+/// Everything to try with the fighter in `slot` as it is now.
+pub fn plans(world: &WorldState, file: &FileDef, player: u8) -> Vec<Plan> {
+    use Key::{Attack, Defend, Down, Jump, Left, Right, Up};
+
+    let fighter = &world.pool.slots[usize::from(player)];
+    let Some(frame) = file.frames.get(fighter.frame_id1 as usize) else {
+        return Vec::new();
+    };
+    let falling = FALLING.contains(&fighter.frame_id1);
+    if player > 0 {
+        return if falling {
+            vec![
+                action("recover", tap(0, Jump)),
+                action("recover+A", tap(0, Jump).into_iter().chain(tap(8, Attack))),
+            ]
+        } else {
+            Vec::new()
+        };
+    }
+    let (ahead, back) = if fighter.facing == FACING_RIGHT {
+        (Right, Left)
+    } else {
+        (Left, Right)
+    };
+    let mut plans = vec![action("wait", [])];
+
+    let commands: [(&'static str, &[Key], u32); 14] = [
+        ("A", &[Attack], frame.hit_a),
+        ("D", &[Defend], frame.hit_d),
+        ("J", &[Jump], frame.hit_j),
+        ("D>A", &[Defend, Right, Attack], frame.hit_fa),
+        ("D<A", &[Defend, Left, Attack], frame.hit_fa),
+        ("D^A", &[Defend, Up, Attack], frame.hit_ua),
+        ("DvA", &[Defend, Down, Attack], frame.hit_da),
+        ("D>J", &[Defend, Right, Jump], frame.hit_fj),
+        ("D<J", &[Defend, Left, Jump], frame.hit_fj),
+        ("D^J", &[Defend, Up, Jump], frame.hit_uj),
+        ("DvJ", &[Defend, Down, Jump], frame.hit_dj),
+        ("DJA", &[Defend, Jump, Attack], frame.hit_ja),
+        ("cpoint A", &[Attack], frame.cpoint.aaction.unsigned_abs()),
+        ("cpoint J", &[Jump], frame.cpoint.jaction.unsigned_abs()),
+    ];
+    let catching = frame.state == STATE_CATCHING && frame.cpoint.kind == 1;
+    for (name, keys, target) in commands {
+        let target = (target as i32).unsigned_abs();
+        if target == 0 || target >= 400 && target != 999 || name.starts_with('c') && !catching {
+            continue;
+        }
+        plans.push(command(name, keys, target % 999, frame));
+    }
+    if catching {
+        // Only some of the frames of a grab lead to a throw.
+        let taction = frame.cpoint.taction.unsigned_abs();
+        for (name, way) in [("throw", ahead), ("throw back", back)] {
+            if taction != 0 {
+                let keys = [hold(0, way, 6), tap(1, Attack)].concat();
+                plans.push(Plan {
+                    target: Some(taction),
+                    ..action(name, keys)
+                });
+            }
+        }
+        plans.push(action("turn", hold(0, back, 12)));
+        plans.push(action(
+            "keep hitting",
+            (0..8).flat_map(|i| tap(i * 8, Attack)),
+        ));
+    }
+
+    let heavy = fighter.weapon_type == TYPE_HEAVY_WEAPON as i32;
+    match frame.state {
+        STATE_STANDING | STATE_WALKING => {
+            plans.push(action("walk right", hold(0, Right, 26)));
+            plans.push(action("walk left", hold(0, Left, 26)));
+            plans.push(action("walk up", hold(0, Up, 14)));
+            plans.push(action("walk down", hold(0, Down, 14)));
+            plans.push(action(
+                "run right",
+                [tap(0, Right), hold(4, Right, 24)].concat(),
+            ));
+            plans.push(action(
+                "run left",
+                [tap(0, Left), hold(4, Left, 24)].concat(),
+            ));
+            plans.push(action("attack", tap(0, Attack)));
+            plans.push(action(
+                "attack+dir",
+                [hold(0, ahead, 5), tap(1, Attack)].concat(),
+            ));
+            plans.push(action("attacks", (0..12).flat_map(|i| tap(i * 4, Attack))));
+            plans.push(action("jump", tap(0, Jump)));
+            plans.push(action(
+                "jump ahead",
+                [hold(0, ahead, 8), tap(1, Jump)].concat(),
+            ));
+            plans.push(action("guard", hold(0, Defend, 20)));
+            if fighter.uid >= 0 {
+                let keys = (0..).zip([Defend, Jump, Attack]);
+                plans.push(action(
+                    "change back",
+                    keys.flat_map(|(at, key)| tap(at, key)),
+                ));
+            }
+            if heavy {
+                plans.push(action(
+                    "throw up",
+                    [hold(0, Up, 5), tap(1, Attack)].concat(),
+                ));
+            }
+        }
+        STATE_RUNNING => {
+            plans.push(action("run attack", tap(0, Attack)));
+            plans.push(action(
+                "run attack+dir",
+                [hold(0, ahead, 5), tap(1, Attack)].concat(),
+            ));
+            plans.push(action("dash", tap(0, Jump)));
+            plans.push(action("roll", tap(0, Defend)));
+            plans.push(action("stop", tap(0, back)));
+            plans.push(action("run up", hold(0, Up, 14)));
+        }
+        // The crouch before a jump has the same state, but the fighter cannot act yet.
+        STATE_JUMPING if !TAKING_OFF.contains(&fighter.frame_id1) => {
+            plans.push(action("air attack", tap(0, Attack)));
+            plans.push(action(
+                "air attack+dir",
+                [hold(0, ahead, 5), tap(1, Attack)].concat(),
+            ));
+            plans.push(action("air turn", hold(0, back, 6)));
+            plans.push(action("air guard", tap(0, Defend)));
+            plans.push(action("air jump", tap(0, Jump)));
+        }
+        STATE_DASHING => {
+            plans.push(action("dash attack", tap(0, Attack)));
+            plans.push(action(
+                "dash attack+dir",
+                [hold(0, ahead, 5), tap(1, Attack)].concat(),
+            ));
+            plans.push(action("dash turn", tap(0, back)));
+            plans.push(action(
+                "dash turn attack",
+                [hold(0, back, 6), tap(2, Attack)].concat(),
+            ));
+        }
+        _ => {}
+    }
+    if fighter.frame_id1 == CROUCH {
+        plans.push(action(
+            "crouch dash",
+            [hold(0, ahead, 5), tap(0, Jump)].concat(),
+        ));
+        plans.push(action(
+            "crouch dash back",
+            [hold(0, back, 5), tap(0, Jump)].concat(),
+        ));
+        plans.push(action("crouch roll", tap(0, Defend)));
+    }
+    if falling {
+        plans.push(action("recover", tap(0, Jump)));
+        plans.push(action("recover+A", [tap(0, Jump), tap(8, Attack)].concat()));
+    }
+    // Moves that cost mana while they last end or turn with the direction keys.
+    if frame.mp < 0 || !matches!(frame.state, 0..=20) {
+        plans.push(action("steer ahead", hold(0, ahead, 30)));
+        plans.push(action("steer back", hold(0, back, 30)));
+        plans.push(action("steer up", hold(0, Up, 20)));
+        plans.push(action("steer down", hold(0, Down, 20)));
+    }
+    plans
+}

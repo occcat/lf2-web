@@ -7,6 +7,8 @@
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod audio;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lobby;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay;
@@ -15,6 +17,8 @@ pub mod sim;
 pub mod transport;
 
 pub use audio::{AudioAction, AudioCancelEvent, AudioRollbackTracker, AUDIO_CANCEL_FADE_MS};
+#[cfg(not(target_arch = "wasm32"))]
+pub use lobby::{local_ip, LobbyFailure, LobbyState, MatchLobby, MatchStart, JOIN_TIMEOUT_MS};
 pub use protocol::{
     pack_4p_inputs, unpack_player_input, InputDatagram, DATAGRAM_BYTES, FLAG_BANK_HI,
     FLAG_HAS_CHECKSUM, FLAG_PING,

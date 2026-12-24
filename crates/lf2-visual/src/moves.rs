@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn a_command_to_a_frame_without_a_wait_shows_in_the_next_one() {
         let file = |wait| {
-            let mut file = FileDef::default();
+            let mut file = FileDef::new(1, 0);
             let frame = FrameDef {
                 wait,
                 next: -241,

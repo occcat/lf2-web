@@ -1360,7 +1360,9 @@ dependencies = [
  "lf2-core",
  "lf2-data",
  "lf2-gameplay",
+ "lf2-lua",
  "lf2-net",
+ "lf2-render",
  "lf2-testkit",
 ]
 

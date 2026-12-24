@@ -525,6 +525,23 @@ async function online({page, album, edition, url, browser}) {
     await sleep(1500);
     await pageShot(page, album, 'online match');
     await pageShot(guest, album, 'online match on a phone');
+    const now = () => Promise.all([page, guest].map(who => who.run(() => {
+      const {masterVol, onlineFrame, paused} = window.__lf2KateWeb.getState();
+      return {volume: masterVol, slider: Number(document.getElementById('volSlider').value), onlineFrame, paused};
+    })));
+    const [before, other] = await now();
+    for (const key of ['F11', 'F11', 'F11', 'F12', 'F1', 'F5']) await page.key(key);
+    const [after, same] = await now();
+    await pageShot(page, album, 'volume keys during the match', [
+      after.volume !== before.volume - 10 && `the volume went from ${before.volume} to ${after.volume}`,
+      after.slider !== after.volume && `the slider shows ${after.slider} at a volume of ${after.volume}`,
+      same.volume !== other.volume && 'the other player hears it too',
+      (after.paused || after.onlineFrame <= before.onlineFrame) && 'the match does not go on',
+      await page.run('!document.getElementById("functionPanel").hidden') && 'the function keys cover the match',
+    ]);
+    await page.clickOn('#functionToggle');
+    await pageShot(page, album, 'function keys during the match');
+    await page.clickOn('#closeFunctions');
     await page.clickOn('#onlineToggle');
     await pageShot(page, album, 'window during the match');
     await page.clickOn('#netBack');

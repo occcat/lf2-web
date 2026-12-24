@@ -91,6 +91,10 @@ impl Scene {
             (object.pic_x_gain, object.y_accl, object.z_accl) = (0.0, 0.0, 0.0);
         }
         for (slot, field, value) in &self.pokes {
+            if field == "seed" {
+                world.rng.reseed(*value as u32);
+                continue;
+            }
             let object = &mut world.pool.slots[*slot];
             *match field.as_str() {
                 "catching" => &mut object.cpoint_catcher,

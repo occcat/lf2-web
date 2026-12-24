@@ -339,7 +339,7 @@ mod tests {
         router.apply_p1_key_preset(1, Some(&vfs));
         file.players[3].keys[CtrlAction::Defend as usize] = b'Q' as i32;
         let save = HostAction::SaveControlConfig(Box::new(file));
-        router.apply_internal_actions(&[save], &[], None, None);
+        router.apply_internal_actions(&[save], &[], None);
         assert_eq!(state(&router).player_keys[3][6], b'Q' as i32);
         assert_eq!(state(&router).p1_preset, 2);
     }

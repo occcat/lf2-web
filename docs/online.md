@@ -83,7 +83,18 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 - **网页端（WebRTC `RTCDataChannel` / `WebTransport`）**：
   - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧、已等待帧数（`stalledTicks`）与不同步状态。
 
-回滚对战最多 8 人，八个席位都可以由真人控制。开局时各端丢弃本地残留的战局和解锁状态，从相同的世界开始。双方必须使用同一版本的引擎：模拟规则或 `state_hash64` 的算法不同时，首次对账就会判为不同步。
+回滚对战最多 8 人，八个席位都可以由真人控制。开局时各端丢弃本地残留的战局和解锁状态，从相同的世界开始。双方必须使用同一版本的引擎。
+
+### 版本不同时
+
+| 联机方式 | 怎样判断 | 表现 |
+| --- | --- | --- |
+| 房间联机 | 加入时比较引擎、`.dat` 与 `.txt` 的摘要，引擎有任何改动都会不同 | 中继拒绝加入，提示游戏版本、引擎或玩法资源不一致 |
+| 回滚联机 | 每个数据报的首字节是版本号 `InputDatagram::MAGIC_VER`，不认识的一律不接受 | 显示 `Player N runs another version of the game!`，战局停在开头。0x53 之前的版本没有这条提示，会一直显示等待 |
+
+数据报的格式变了，或同样的输入会打出不同的战局时，要递增 `MAGIC_VER`。忘记递增时，双方仍能开局，要到状态分叉后的下一次对账才显示 `Out of sync with player N!`。
+
+`0x51` 与 `0x53` 之间不能联机：后者把[三条时序规则](original-parity.md#三条时序规则)改回了原版。`--net-relay` 启动的中继从 `0x53` 起转发所有版本的数据报，更早的中继会丢弃新版的，要一起更新。
 
 ### 断线与延迟尖峰
 

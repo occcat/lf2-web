@@ -408,6 +408,9 @@ fn real_matches_look_the_same_however_often_they_are_drawn() {
                     let ids: Vec<i32> = app.roster().iter().skip(1).map(|e| e.id as i32).collect();
                     let bg = app.backgrounds()[0].id;
                     app.quick_vs(ids[0], ids[1], bg);
+                    while app.is_prewarming() {
+                        app.tick_with_dt_ms(0.0);
+                    }
                     app
                 };
                 assert_same_match(&mut load(), &mut load(), 300, name);

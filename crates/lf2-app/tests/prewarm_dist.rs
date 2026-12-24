@@ -4,6 +4,7 @@
 //! Needs `dist/`; run with `cargo test -p lf2-app --release -- --ignored`.
 
 use lf2_app::Lf2App;
+use lf2_audio::{FIXED_SOUND_BASE, NUM_FIXED_SOUNDS};
 use lf2_core::{CtrlAction, Edition};
 use lf2_testkit::dist::DistDir;
 
@@ -59,8 +60,24 @@ fn advance_stage(app: &mut Lf2App) {
     (player.x, player.x_position) = (goal, f64::from(goal));
 }
 
-fn decoded(app: &Lf2App) -> (u64, usize) {
-    (app.renderer.cache.last_serial(), app.audio.loaded_count())
+fn sounds(app: &Lf2App) -> Vec<u32> {
+    let ids = 0..FIXED_SOUND_BASE + NUM_FIXED_SOUNDS as u32;
+    ids.filter(|&id| app.audio.has_sample(id)).collect()
+}
+
+/// What had to be decoded since `serial` and `known` because it was drawn or played.
+fn late(app: &Lf2App, serial: u64, known: &[u32]) -> Vec<String> {
+    let textures = app.renderer.cache.ready_since(serial);
+    let mut late: Vec<String> = textures.iter().map(|(_, t)| t.path.clone()).collect();
+    for id in sounds(app).into_iter().filter(|id| !known.contains(id)) {
+        let path = app.audio.sound_path(id).unwrap_or_default();
+        // The music of the next stage phase becomes ready in the background, before it plays.
+        let ahead = app.audio.is_kate_music_track_id(id);
+        if !ahead || app.audio.active_kate_bgm_path() == Some(path) {
+            late.push(path.to_string());
+        }
+    }
+    late
 }
 
 fn check(edition: Edition, battles: &[(&str, i32, i32, i32)]) {
@@ -75,7 +92,7 @@ fn check(edition: Edition, battles: &[(&str, i32, i32, i32)]) {
         let name = format!("{edition:?} {mode} {p1} {p2} {map}");
         // Later battles may find everything decoded by the earlier ones.
         assert!(battle > 0 || app.is_prewarming(), "{name}");
-        let mut late = Vec::new();
+        let mut spikes = Vec::new();
         let mut tick = 0;
         while tick < TICKS {
             if app.is_prewarming() {
@@ -86,19 +103,18 @@ fn check(edition: Edition, battles: &[(&str, i32, i32, i32)]) {
             if mode == "stage" && tick % 150 == 149 {
                 advance_stage(&mut app);
             }
-            let before = decoded(&app);
+            let (serial, known) = (app.renderer.cache.last_serial(), sounds(&app));
             app.tick_with_dt_ms(TICK_MS);
             // A stage chapter that just ended goes through Loading again.
-            if !app.is_prewarming() && decoded(&app) != before {
-                let textures = app.renderer.cache.ready_since(before.0);
-                let paths = textures.iter().map(|(_, entry)| entry.path.clone());
-                late.push((tick, paths.collect::<Vec<_>>()));
+            let late = late(&app, serial, &known);
+            if !app.is_prewarming() && !late.is_empty() {
+                spikes.push((tick, late));
             }
             tick += 1;
         }
         assert!(
-            late.is_empty(),
-            "{name} decoded during the battle: {late:?}"
+            spikes.is_empty(),
+            "{name} decoded during the battle: {spikes:?}"
         );
         app.return_to_menu();
     }

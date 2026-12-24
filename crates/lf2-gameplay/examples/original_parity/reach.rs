@@ -10,7 +10,7 @@
 //! The search is generous: it ignores mana, states and timing. "Never reached" is therefore certain,
 //! while a way only means that the data points there.
 
-use lf2_core::MAX_FRAMES;
+use lf2_core::{MAX_FRAMES, STATE_RUDOLF_TRANSFORM_COMMIT};
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use std::{collections::BTreeSet, fmt::Write, ops::RangeInclusive};
 
@@ -40,9 +40,10 @@ const ENGINE: &[RangeInclusive<usize>] = &[
     180..=191,
     200..=205,
     210..=231,
-    245..=245, // leaving another fighter's shape
-    290..=290, // fusion
 ];
+/// Two more that only some fighters are put on: leaving a shape taken from another, and the fusion.
+const RESHAPED: usize = 245;
+const FUSED: usize = 290;
 
 /// How a frame is entered: from which frame, or from outside when `None`, and by what.
 type Step = (Option<usize>, &'static str);
@@ -133,7 +134,19 @@ impl Reach {
         for frame in STANDING {
             offer(&mut open, frame as i64, 0, (None, "standing"));
         }
-        for frame in ENGINE.iter().cloned().flatten() {
+        let takes_shapes = file.frames.frames.iter().any(|f| {
+            f.state == STATE_RUDOLF_TRANSFORM_COMMIT
+                || f.cpoint.kind == 1 && f.cpoint.throwinjury == -1
+        });
+        let fusion = db.ruleset.firzen_fusion;
+        let fused = fusion.is_some_and(|(_, _, id)| id == file.id);
+        let special = [takes_shapes.then_some(RESHAPED), fused.then_some(FUSED)];
+        for frame in ENGINE
+            .iter()
+            .cloned()
+            .flatten()
+            .chain(special.into_iter().flatten())
+        {
             offer(&mut open, frame as i64, 1, (None, "engine"));
         }
         for (frame, how) in entries(db, file) {
@@ -242,6 +255,7 @@ mod tests {
                 "next: 0 cpoint: kind: 1 x: 1 y: 1 vaction: 130 taction: -232 cpoint_end:",
             ),
             frame(232, "next: 999"),
+            frame(290, "next: 999"),
         ]
         .concat();
         let mut vfs = MemoryVfs::new();
@@ -258,6 +272,8 @@ mod tests {
         // As in NTSD's object 6: a hold that nothing leads to, and the throw it alone points to.
         assert_eq!(reach.doubt(121), Some("never reached"));
         assert_eq!(reach.doubt(232), Some("never reached"));
+        // Only the fighter that a fusion makes is put there by the engine.
+        assert_eq!(reach.doubt(290), Some("never reached"));
     }
 
     /// The search must not call a frame unreachable that a fight gets to.

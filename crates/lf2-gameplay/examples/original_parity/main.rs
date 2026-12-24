@@ -1,0 +1,105 @@
+//! Compares the port with the original battle loop, tick by tick. See `docs/original-parity.md`.
+//!
+//! ```text
+//! cargo run --release -p lf2-gameplay --example original_parity -- export  <dir> <edition>...
+//! cargo run --release -p lf2-gameplay --example original_parity -- compare <dir> <edition>...
+//! cargo run --release -p lf2-gameplay --example original_parity -- show    <dir> <edition> <scene>...
+//! ```
+
+mod image;
+mod report;
+mod scene;
+
+use lf2_core::Edition;
+use lf2_testkit::dist::DistDir;
+use std::{fs, path::Path};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [command, dir, editions @ ..] = args.as_slice() else {
+        panic!("usage: original_parity export|compare <dir> <edition>...");
+    };
+    let (dir, dist) = (Path::new(dir), DistDir::locate());
+    let find = |name: &String| {
+        *Edition::ALL
+            .iter()
+            .find(|e| e.as_str() == name)
+            .expect("unknown edition")
+    };
+    if command == "show" {
+        let edition = find(&editions[0]);
+        report::show(
+            dir,
+            &editions[0],
+            edition,
+            &dist.load_edition_db(edition),
+            &editions[1..],
+        );
+        return;
+    }
+    std::thread::scope(|scope| {
+        for name in editions {
+            let edition = find(name);
+            let dist = &dist;
+            scope.spawn(move || {
+                let db = dist.load_edition_db(edition);
+                match command.as_str() {
+                    "export" => fs::write(
+                        dir.join(format!("{name}.image")),
+                        image::write(&db, scene::ARENA),
+                    )
+                    .unwrap(),
+                    "compare" => {
+                        let rows = report::compare(dir, name, edition, &db);
+                        println!("{name}: {}", report::write(dir, name, &rows));
+                    }
+                    _ => panic!("unknown command {command}"),
+                }
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_testkit::oracle::ExternalOracle;
+
+    /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
+    /// the original lowers them; raise them when it moves closer.
+    const IDENTICAL: [(Edition, usize); 5] = [
+        (Edition::Vanilla, 100),
+        (Edition::Kate1, 114),
+        (Edition::Kate2, 122),
+        (Edition::Kate3, 122),
+        (Edition::Ntsd, 80),
+    ];
+
+    /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
+    /// `LF2_ORACLE_DIR`.
+    #[test]
+    #[ignore = "requires dist/ and recordings of the original"]
+    fn no_scene_moves_away_from_the_original() {
+        let Some(oracle) = ExternalOracle::open("moves against the original's battle loop") else {
+            return;
+        };
+        let dist = DistDir::locate();
+        std::thread::scope(|scope| {
+            for (edition, expected) in IDENTICAL {
+                let (oracle, dist) = (&oracle, &dist);
+                scope.spawn(move || {
+                    let name = edition.as_str();
+                    let trace = oracle.file(&format!("original-parity/{name}.trace"));
+                    oracle.file(&format!("original-parity/{name}.scenes"));
+                    let db = dist.load_edition_db(edition);
+                    let rows = report::compare(trace.parent().unwrap(), name, edition, &db);
+                    let same = rows.iter().filter(|row| row.first.is_none()).count();
+                    assert!(
+                        same >= expected,
+                        "{name}: {same} identical scenes instead of {expected}"
+                    );
+                });
+            }
+        });
+    }
+}

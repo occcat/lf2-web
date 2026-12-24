@@ -97,10 +97,16 @@ cargo test --workspace --release --locked -- --ignored
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-data --release --locked --test dist_parity -- --ignored
 ```
 
+同一目录下的 `original-parity/` 存放原版战斗循环的逐帧记录，用来核对招式与原版一致的程度有没有退步。记录的生成方法和可信范围见[与原版逐帧对拍](original-parity.md)。
+
+```bash
+LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release --locked --example original_parity -- --ignored
+```
+
 | 环境变量 | 含义 | 未设置 | 已设置但无效 |
 | --- | --- | --- | --- |
 | `LF2_DIST_DIR` | `dist/` 的绝对路径，其中要有 `cas/` 与 `manifests/` | 从所在 crate 逐级向上查找，在 `.worktree/` 中也能找到主工作区的 `dist/` | 测试失败，不会改用其他目录 |
-| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED: …` 并跳过逐字段对照，其余检查照常 | 缺少所需文件时测试失败 |
+| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED: …` 并跳过这两项对照，其余检查照常 | 缺少所需文件时测试失败 |
 
 空值视为未设置。cargo 在各 crate 目录里运行测试，相对路径会指向错误的位置。黄金哈希的真实资源用例遇到数据文件与录制时不同的版本也会跳过，这条 `SKIPPED` 只在加上 `--nocapture` 时可见。`tools/stress_wasm.cjs` 不会向上查找，在 worktree 中使用时要设置 `LF2_DIST_DIR`。
 

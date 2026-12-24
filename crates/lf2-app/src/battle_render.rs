@@ -432,22 +432,16 @@ pub fn render_battle_world(
 
     // 6b. Live Battle Mode army counts & formation overlays (0x0043a860)
     if world.mode == GameMode::Battle {
-        renderer.draw_text_opaque(
+        // Every character of this font is 8 wide, more than those of the original, where the
+        // second line starts at 0x1c2. Narrower gaps make room for both.
+        let [army1, army2] = [
             &world.last_battle_hud.team1_line,
-            10,
-            0x6e,
-            0,
-            0x00ff_b294,
-            1,
-        );
-        renderer.draw_text_opaque(
             &world.last_battle_hud.team2_line,
-            0x1c2,
-            0x6e,
-            0,
-            0x00ad_a6ff,
-            1,
-        );
+        ]
+        .map(|line| line.replace("     ", "   "));
+        let x2 = WINDOW_WIDTH - 10 - 8 * army2.len() as i32;
+        renderer.draw_text_opaque(&army1, 10, 0x6e, 0, 0x00ff_b294, 1);
+        renderer.draw_text_opaque(&army2, x2, 0x6e, 0, 0x00ad_a6ff, 1);
         renderer.draw_text(
             &world.last_battle_hud.team1_formation_line,
             10,

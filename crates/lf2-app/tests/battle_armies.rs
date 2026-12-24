@@ -1,7 +1,9 @@
 //! Battle mode from the setup page into the match: who comes in, where, and when it is over.
 
 use lf2_app::{CharSlotUi, Lf2App, SceneId, BATTLE_UNIT_IDS};
-use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey, FACING_RIGHT, MAX_OBJECTS};
+use lf2_core::{
+    CtrlAction, Edition, GameMode, VirtualKey, FACING_RIGHT, MAX_OBJECTS, WINDOW_WIDTH,
+};
 use lf2_render::RenderCommand;
 use lf2_testkit::synthetic::synthetic_vfs;
 use std::collections::BTreeSet;
@@ -164,6 +166,19 @@ fn the_armies_of_the_setup_page_come_in_behind_their_leaders() {
     );
     assert_eq!(hud.team1_formation_line, "Balanced(S)");
     assert_eq!(hud.team2_formation_line, "Balanced(S)    Defense: 1.5");
+
+    // Both lines fit next to each other.
+    app.render();
+    let ends: Vec<_> = (app.renderer.commands().iter())
+        .filter_map(|c| match c {
+            RenderCommand::DrawTextOpaque { text, x, .. } if text.starts_with("Man: ") => {
+                assert!(text.ends_with("Die:   0"));
+                Some((*x, x + 8 * text.len() as i32))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [(10, 370), (424, WINDOW_WIDTH - 10)]);
 }
 
 #[test]

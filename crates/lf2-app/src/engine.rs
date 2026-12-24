@@ -1307,6 +1307,18 @@ impl Lf2App {
         build_online_options_json(db)
     }
 
+    /// Replaces the world before a match that runs on several machines.
+    ///
+    /// Each of them has to start from the same world, whatever was played on it before. A reset
+    /// match keeps leftovers in the object slots and the stage, and the engine reads some of them.
+    fn create_shared_world(&mut self, seed: u32) {
+        self.world = WorldState::new(self.edition);
+        let tbl = *self.world.rng.table();
+        self.world
+            .rng
+            .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
+    }
+
     pub fn online_begin(
         &mut self,
         mode: i32,
@@ -1433,16 +1445,8 @@ impl Lf2App {
         self.router.char_select.difficulty = difficulty;
         self.router.input.reset();
 
-        // Deterministic PRNG & runtime reset matching tools/online/engine.inc
-        self.world.rng.reset();
-        let tbl = *self.world.rng.table();
-        self.world
-            .rng
-            .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
-        self.world.stage_runtime.reset_hero_bag();
-        self.world.survival_runtime.reset();
+        self.create_shared_world(seed);
         self.world.stage_runtime.current_stage_id = if mode == 0 { 0 } else { map as u32 };
-        self.world.stage_runtime.current_phase = 0;
 
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
@@ -1664,13 +1668,7 @@ impl Lf2App {
         self.router.char_select.difficulty = difficulty;
         self.router.input.reset();
 
-        // Every peer has to start from the same world, whatever was played on it before. A reset
-        // match keeps leftovers in the object slots, and the engine reads some of them.
-        self.world = WorldState::new(self.edition);
-        let tbl = *self.world.rng.table();
-        self.world
-            .rng
-            .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
+        self.create_shared_world(seed);
 
         self.audio.stop_all();
         self.enter_battle_from_loading(false);

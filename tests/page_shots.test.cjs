@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlib = require('node:zlib');
 const checks = require('../tools/page_checks.cjs');
+const {keyEvent, keyOf} = require('../tools/page_browser.cjs');
 
 const {picture, encodePng, decodePng, decodeBmp, blit, fill, parseBackground, composeBackground, compare} = checks;
 
@@ -133,4 +134,11 @@ test('flat areas are recognised', () => {
   assert.equal(checks.flatness(image, [2, 2, 4, 4]), 1);
   assert.equal(checks.flatness(image, [0, 0, 2, 2]), 0.75);
   assert.deepEqual([...checks.crop(image, [1, 1, 3, 2]).data], [1, 0]);
+});
+
+test('a key found by its code is pressed with that code', () => {
+  for (const code of [8, 13, 32, 36, 37, 38, 39, 40, 45, 46, 48, 57, 65, 90, 96, 105, 107]) {
+    assert.equal(keyEvent(keyOf(code)).windowsVirtualKeyCode, code);
+  }
+  assert.throws(() => keyOf(1000), /1000/);
 });

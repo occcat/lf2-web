@@ -9,6 +9,7 @@ Writes <edition>.scenes: one scene per line, tab separated:
     name  ticks  spawns  pokes  keys
     spawns  slot,id,x,y,z,frame,facing,team;...    (facing 0 = right, 1 = left)
     pokes   slot,field,value;...                   (fields as in the drivers)
+            0,seed,<n>                             (refill the random table, as a battle does)
     keys    tick,slot,mask;...                     (held until the next entry of that slot)
 
 A move is a character and the frame a command leads to. Each one starts on that frame at four fixed

@@ -107,3 +107,65 @@ fn a_match_is_the_same_whatever_the_players_did_before() {
         assert_in_step(&mut clients, mode, map, slots);
     }
 }
+
+/// The volume belongs to one computer. Its keys work during a match, and nobody else notices.
+#[test]
+fn volume_keys_change_this_computer_only() {
+    let mut clients = [app(), app()];
+    let slots = [DAVIS | 1 << 16, FREEZE | 2 << 16, 0, 0, 0, 0, 0, 0];
+    for (seat, app) in clients.iter_mut().enumerate() {
+        assert!(app.online_begin(0, 0, 1, 7, seat as i32, slots));
+    }
+    let mut tick = 0;
+    let mut step = |clients: &mut [Lf2App; 2]| {
+        tick += 1;
+        for app in clients.iter_mut() {
+            assert_eq!(app.online_step(tick, [0x10, 0x20, 0, 0]), 1);
+        }
+        assert_eq!(clients[0].online_hash(), clients[1].online_hash());
+    };
+    step(&mut clients);
+
+    let tap = |app: &mut Lf2App, key: VirtualKey| {
+        app.send_vk_down(key.as_u8());
+        app.send_vk_up(key.as_u8());
+    };
+    clients[0].render();
+    let plain = clients[0].sw.as_rgba_bytes().to_vec();
+    tap(&mut clients[0], VirtualKey::F11);
+    tap(&mut clients[0], VirtualKey::F11);
+    tap(&mut clients[0], VirtualKey::F12);
+    assert_eq!(clients[0].master_volume_pct(), 95);
+    assert_eq!(clients[0].audio.bgm.volume(), 95);
+    assert_eq!(clients[1].master_volume_pct(), 100);
+    assert_eq!(clients[0].online_input(), 0, "not a button of the player");
+    assert!(clients[0].needs_render());
+    clients[0].render();
+    assert_ne!(
+        clients[0].sw.as_rgba_bytes(),
+        plain,
+        "the volume is on the screen"
+    );
+    step(&mut clients);
+
+    // The keys that change a match stay off.
+    let before = clients[0].world.state_hash64();
+    for key in VirtualKey::F1.as_u8()..=VirtualKey::F9.as_u8() {
+        clients[0].send_vk_down(key);
+        clients[0].send_vk_up(key);
+    }
+    assert_eq!(clients[0].online_input(), 0);
+    assert_eq!(clients[0].world.state_hash64(), before);
+    step(&mut clients);
+
+    // The display goes away on time, even if the room stands still.
+    for _ in 0..90 {
+        clients[0].tick_with_dt_ms(33.0);
+    }
+    assert!(clients[0].router.input.volume_display_timer > 0);
+    for _ in 0..10 {
+        clients[0].tick_with_dt_ms(33.0);
+    }
+    assert_eq!(clients[0].router.input.volume_display_timer, 0);
+    step(&mut clients);
+}

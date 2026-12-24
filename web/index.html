@@ -1077,9 +1077,10 @@
       if (button.lastChild.textContent !== label) button.lastChild.textContent = label;
       if (n in pressed) button.setAttribute('aria-pressed', String(!!pressed[n]));
     });
-    unlockFunctions.hidden = !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
+    unlockFunctions.hidden = functionButtons[0].inert || !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
     let hint = '点击或使用快捷键 · 音量 ' + masterVolPct + '%';
-    if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';
+    if (functionButtons[0].inert) hint = '联机时可用 F10–F12 · 音量 ' + masterVolPct + '%';
+    else if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';
     else if (st.functionUnlocked == null) hint = '请更新引擎补丁并重新构建 Wasm 以使用 F1–F9';
     else if (!st.inBattle) hint = '进入战斗后可使用 F1–F9';
     else if (st.playback) hint = '回放中可用 F6 切换战斗信息';
@@ -1100,7 +1101,7 @@
   }
 
   function runFunction(n) {
-    if (functionControls.inert) return false;
+    if (functionButtons[n - 1].inert) return;
     const game = window.__lf2KateWeb;
     if (!game?.isReady()) return;
     const st = game.getState();

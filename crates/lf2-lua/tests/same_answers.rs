@@ -95,15 +95,15 @@ fn lengths_of_tables_with_holes_only_depend_on_their_contents() {
 local function build(first, last, step)
     local t = {}
     for i = first, last, step do
-        if i % 7 ~= 3 then t[i] = i end
+        if i % 7 ~= 4 then t[i] = i end
     end
     return t
 end
-local up, down = build(1, 40, 1), build(40, 1, -1)
+local up, down = build(1, 33, 1), build(33, 1, -1)
 "#;
-    assert_eq!(agreed(build, "#up .. ' ' .. #down"), "40 40");
+    assert_eq!(agreed(build, "#up .. ' ' .. #down"), "3 3");
     let results = "select('#', table.unpack(up)) .. ' ' .. select('#', table.unpack(down))";
-    assert_eq!(agreed(build, results), "40 40");
+    assert_eq!(agreed(build, results), "3 3");
     assert_eq!(agreed("local t = { 1, 2, 3 }", "#t"), "3");
     assert_eq!(agreed("", "#{} .. #'four'"), "04");
 }

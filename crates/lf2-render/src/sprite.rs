@@ -1,9 +1,9 @@
 //! Sprite sheet slicing (`0x0040be70`), `lf2_clip_rect` (`0x0043ef70`), horizontal mirror
-//! subrect math (`0x0043f010`), exact bit-31 single-pass `smooth_sprite_edges`, Kate `+140 -> +130`
-//! bank remapping, `pic_offset` OOB sheet fallback, and `RowSpanSprite` non-transparent span compiler.
+//! subrect math (`0x0043f010`), exact bit-31 single-pass `smooth_sprite_edges`, `pic_offset` OOB
+//! sheet fallback, and `RowSpanSprite` non-transparent span compiler.
 
 use crate::bmp::RgbaImage;
-use lf2_core::{to_lower_posix_path, Edition, MAX_BMP_SHEETS, MAX_FRAMES};
+use lf2_core::{MAX_BMP_SHEETS, MAX_FRAMES};
 use lf2_data::FileDef;
 
 /// Integer 2D rectangle (replaces `SDL_Rect`).
@@ -197,16 +197,13 @@ pub fn get_frame_height(file: &FileDef, frame_id: i32) -> i32 {
 /// Resolves the effective sprite `(sheet_idx, src_rect)` for a frame's `base_pic` and
 /// `pic_offset`, applying:
 /// 1. `pic == 999` invisible sentinel.
-/// 2. Repeated 130-cell bank `+140 -> +130` remap when `base_pic in 280..410`
-///    (Kate `Edition::Kate1..=Kate3` ice/skill bank parity, commit `b77f859` / `a7a3cc7`).
-/// 3. `transformed_pic_offset_fallback_p4`: validates the shifted subrect fits within the
+/// 2. `transformed_pic_offset_fallback_p4`: validates the shifted subrect fits within the
 ///    actual texture bounds BEFORE on-screen clipping, falling back to `base_pic` when OOB
 ///    or missing.
 pub fn resolve_sprite_pic<F>(
     file: &FileDef,
     base_pic: u32,
     pic_offset: i32,
-    edition: Option<Edition>,
     mut sheet_dims: F,
 ) -> Option<(usize, Rect)>
 where
@@ -217,27 +214,7 @@ where
     }
 
     if pic_offset != 0 {
-        let mut shifted = i64::from(base_pic) + i64::from(pic_offset);
-
-        // Kate repeats the first 140 poses, then repeats the 130-cell ice/skill bank.
-        // A +140 lookup can land in bounds on the same BMP but one row off.
-        let allow_kate_remap = edition.is_none_or(Edition::is_kate);
-        if allow_kate_remap && pic_offset == 140 && (280..410).contains(&base_pic) {
-            if let (Some((base_sheet, rect_a)), Some((copy_sheet, rect_b))) = (
-                get_sprite_rect(file, base_pic),
-                get_sprite_rect(file, base_pic + 130),
-            ) {
-                let s_base = &file.sheets[base_sheet];
-                let s_copy = &file.sheets[copy_sheet];
-                if s_copy.start_idx - s_base.start_idx == 130
-                    && to_lower_posix_path(&s_base.path) == to_lower_posix_path(&s_copy.path)
-                    && rect_a == rect_b
-                {
-                    shifted = i64::from(base_pic) + 130;
-                }
-            }
-        }
-
+        let shifted = i64::from(base_pic) + i64::from(pic_offset);
         if (0..=i64::from(i32::MAX)).contains(&shifted) {
             if let Some((sheet_idx, rect)) = get_sprite_rect(file, shifted as u32) {
                 if let Some((tex_w, tex_h)) = sheet_dims(sheet_idx) {

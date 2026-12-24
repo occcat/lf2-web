@@ -594,8 +594,9 @@ impl LuaSandbox {
             // 10. Build reusable read-only `ctx` hook proxy table.
             let ctx_table = build_hook_ctx_proxy(ctx, pending_op.clone(), deny_write);
 
-            // 11. Reusable main executor.
-            let dummy = Closure::load_with_env(ctx, Some("init"), &b"return nil"[..], frozen_env)
+            // 11. Reusable main executor. `Closure::load_with_env` would do as well, but it brings a
+            // second copy of the whole Lua compiler into the binary.
+            let dummy = stable::compile(ctx, "init", b"return nil", frozen_env)
                 .expect("init chunk must compile");
             let exec = Executor::start(ctx, dummy.into(), ());
 

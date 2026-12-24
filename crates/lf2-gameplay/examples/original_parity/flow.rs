@@ -5,7 +5,8 @@
 //!
 //! * An enemy who was there for `life` ticks and a few more, depending on its slot, disappears. If
 //!   it can join, it joins.
-//! * The fighters walk to the right as far as they may, each at its own speed, and lose HP.
+//! * The fighters walk to the right as far as they may, each at its own speed, and lose HP. Whoever
+//!   has none left stays where they are.
 //! * When the chapter is over, the ticks are counted, and after 144 of them somebody presses a key.
 //!
 //! `run.cjs` has the other half of these rules.
@@ -312,7 +313,8 @@ impl Walk {
                 object.hp = (object.hp - hurt).max(0);
                 object.dark_hp = (object.dark_hp - hurt / 3).max(0);
             }
-            object.x = (object.x + speed).min(limit);
+            let step = if object.hp > 0 { speed } else { 0 };
+            object.x = (object.x + step).min(limit);
             object.x_position = f64::from(object.x);
         }
         if world.stage_runtime.cleared {

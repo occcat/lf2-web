@@ -10,7 +10,7 @@ const ENEMY: usize = 20;
 const STICK: u32 = 100;
 const WIDTH: i32 = 3000;
 
-/// Two stages in the first chapter, one in the second, and the last chapter.
+/// Two stages in the first chapter, one in each of the next two, and the last chapter.
 const STAGES: &str = "
 <stage> id: 0
 <phase> bound: 900
@@ -30,6 +30,12 @@ const STAGES: &str = "
 <stage_end>
 <stage> id: 10
 <phase> bound: 900 id: 30 hp: 50 x: 700 <phase_end>
+<stage_end>
+<stage> id: 20
+<phase> bound: 900
+  id: 30 hp: 50 x: 700 <boss>
+  id: 30 hp: 50 x: 700 times: 9 <soldier>
+<phase_end>
 <stage_end>
 <stage> id: 40
 <phase> bound: 900 id: 30 hp: 50 x: 700 <phase_end>
@@ -179,20 +185,49 @@ fn a_phase_lasts_until_no_enemy_exists_whatever_their_hp() {
     assert_eq!(game.place(), (0, 1), "0 HP from the start times a scene");
 }
 
+/// Two of the nine soldiers fall while their boss lives, and are replaced. Then nobody comes any more.
+#[test]
+fn soldiers_come_as_long_as_their_boss_lives() {
+    let mut game = Match::start(20);
+    let boss = ENEMY;
+    let soldier = ENEMY + 1;
+    game.tick();
+    for _ in 0..2 {
+        assert!(game.world.pool.exists[soldier]);
+        game.world.pool.exists[soldier] = false;
+        game.tick();
+    }
+    assert!(game.world.pool.exists[soldier], "in the same tick");
+    game.world.pool.exists[boss] = false;
+    game.ticks(30);
+    assert!(!game.world.stage_runtime.phase_clear, "one is still here");
+    game.world.pool.exists[soldier] = false;
+    game.ticks(2);
+    assert!(!game.world.pool.exists[soldier]);
+    assert!(game.world.stage_runtime.phase_clear);
+}
+
 /// The arrow only appears when the players have to go somewhere.
 #[test]
 fn the_arrow_blinks_when_the_bound_moves() {
     let mut game = Match::start(0);
     game.ticks(100);
-    let mut lit = [0; 3];
+    let mut lit = [const { Vec::new() }; 3];
     for lit in &mut lit {
         game.win();
-        for _ in 0..100 {
+        for tick in 0..100 {
             game.tick();
-            *lit += usize::from(game.world.stage_overlay.go);
+            if game.world.stage_overlay.go {
+                lit.push(tick);
+            }
         }
     }
-    assert_eq!(lit, [0, 30, 50], "0 -> 1 keeps the bound");
+    assert_eq!(lit[0], [], "0 -> 1 keeps the bound");
+    let blinks: Vec<i32> = [10..20, 30..40, 50..60].into_iter().flatten().collect();
+    assert_eq!(lit[1], blinks);
+    // At the exit of a stage it goes on, a tick early after the first round.
+    let more: Vec<i32> = blinks.into_iter().chain(69..79).chain(89..99).collect();
+    assert_eq!(lit[2], more);
     assert!(game.world.stage_exit_open);
 }
 

@@ -182,7 +182,7 @@ function playStages(game, heroes, line, write) {
         set(slot, 0x2fc, Math.max(0, int(slot, 0x2fc) - hurt));
         set(slot, 0x300, Math.max(0, int(slot, 0x300) - Math.trunc(hurt / 3)));
       }
-      const at = int(slot, 0x10) + speed;
+      const at = int(slot, 0x10) + (int(slot, 0x2fc) > 0 ? speed : 0);
       place(slot, Math.min(at, bound > 0 ? bound : width));
     }
     const [ended, counter] = [state()[6], state()[11]];

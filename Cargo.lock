@@ -1344,6 +1344,7 @@ dependencies = [
  "lf2-data",
  "lf2-lua",
  "lf2-net",
+ "lf2-testkit",
 ]
 
 [[package]]

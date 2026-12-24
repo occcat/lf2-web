@@ -9,3 +9,5 @@
 //!
 //! Helpers panic with a descriptive message instead of returning errors, because a missing or
 //! malformed fixture is always a test failure.
+
+pub mod synthetic;

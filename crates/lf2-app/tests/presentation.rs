@@ -1,7 +1,8 @@
 //! Rendering is decoupled from logic: drawing a tick zero, one or many times changes neither the
 //! simulation nor any animation, and hosts are told exactly when there is a new picture.
 
-use lf2_app::{Lf2App, VisualInterpState};
+use lf2_app::scenes::options::OptionsSubstate;
+use lf2_app::{Lf2App, SceneId, VisualInterpState};
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_gameplay::HitSpark;
@@ -456,6 +457,15 @@ fn a_gpu_shows_the_same_game() {
     };
     check("title", &|_| {});
     check("menu", &|app| app.set_mouse(400, 300, 0));
+    check("controls", &|app| {
+        app.router.change_scene(SceneId::Options, None);
+        app.request_redraw();
+    });
+    check("recording profile", &|app| {
+        let options = &mut app.router.options;
+        options.set_substate(OptionsSubstate::ProfileSettings);
+        app.request_redraw();
+    });
     check("battle", &|app| app.quick_vs(11, 10, 5));
     check("sparks", &|app| plant_sparks(app, &[0, 10, 20, 30]));
     check("hitboxes", &|app| {

@@ -4,22 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       lint:
-        description: 检查 rustfmt 排版与 clippy 告警
+        description: 检查 rustfmt 排版与 clippy 告警，每个作业约增加 5–30 秒
         type: boolean
         default: true
         required: false
       desktop:
-        description: 在独立的 Linux 作业中检查并测试桌面端，并行运行，不拖慢快速检查
+        description: 在独立的 Linux 作业中检查并测试桌面端，与快速检查并行，约 1–2 分钟
         type: boolean
         default: true
         required: false
       build_wasm:
-        description: 快速检查通过后，额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查
+        description: 快速检查通过后，额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查，约 1–2 分钟
         type: boolean
         default: false
         required: false
       os_matrix:
-        description: 让快速检查在 macOS 和 Windows 上也各跑一遍，多占两台运行器，仅在改动涉及平台差异时开启
+        description: 让快速检查在 macOS 和 Windows 上也各跑一遍，多占两台运行器，仅在改动涉及平台差异或升级工具链时开启
         type: boolean
         default: false
         required: false

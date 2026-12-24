@@ -241,8 +241,8 @@ impl Digest for FileIdx {
 }
 
 /// A timer is written from half of its limit onwards. Below that it only counts how long ordinary
-/// falls last, which already follows from the rest of the state, and the hashes of matches without
-/// a stuck body stay as they were. A difference still shows long before the limit can act on it.
+/// falls last, and leaving it out keeps the hashes of matches without a stuck body as they were. Two
+/// machines that disagree about a timer still find out long before the limit can act on it.
 impl Digest for CorpseTimers {
     fn digest(&self, sink: &mut impl Sink) {
         for (slot, &ticks) in self.0.iter().enumerate() {

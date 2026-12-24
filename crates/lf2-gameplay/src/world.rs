@@ -49,9 +49,8 @@ pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 /// good. Kate's editions have attacks that do. Whether the executables they shipped with differ could
 /// not be checked.
 ///
-/// The limit leaves ordinary fights alone. In a survey of all editions the longest that a body was
-/// kept up and still came down by itself was 1087 ticks. Bodies that never came down stayed up for
-/// thousands, until the survey ended.
+/// The limit leaves ordinary fights alone. Among 26560 such bodies in 2960 matches of all editions,
+/// the longest that one was kept up and still came down by itself was 1087 ticks.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].

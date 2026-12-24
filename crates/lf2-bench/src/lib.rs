@@ -50,6 +50,7 @@ pub fn synthetic_cases() -> Vec<Case> {
 pub fn edition_cases(edition: Edition, vfs: MemoryVfs) -> Vec<Case> {
     let mut app = load_app(edition, vfs);
     let mut cases = raster::edition_cases(&mut app);
+    cases.extend(runtime::edition_rollback_cases(&app));
     cases.push(runtime::edition_tick_case(app));
     cases
 }

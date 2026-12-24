@@ -452,21 +452,27 @@ async function accidents({page, album, url, browser}) {
   await intact('after changing the size of the window', 'gpu-compose');
 }
 
-async function online({page, album, edition, url, browser}) {
+const textOf = (who, selector) => who.run(`document.querySelector('${selector}')?.textContent.trim() || ''`);
+const inLobby = who => who.until('document.getElementById("netReady")', 'the room', 60000);
+async function startRelay(options) {
   const {listen} = await import(pathToFileURL(path.resolve(__dirname, '../relay/server.mjs')));
-  const relay = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  return listen({port: 0, tcpPort: 0, udpPort: 0, ...options});
+}
+// Creates a room, or joins one by its number.
+async function enterRoom(who, relay, name, code) {
+  await who.run((name, server, code) => {
+    if (!document.getElementById('onlineModal').open) window.__lf2OpenOnline();
+    document.getElementById('netName').value = name;
+    document.getElementById('netServer').value = server;
+    document.getElementById('netCode').value = code || '';
+  }, name, `ws://127.0.0.1:${relay.port}/ws`, code);
+  await who.clickOn(code ? '#netJoin' : '#netCreate');
+}
+
+async function online({page, album, edition, url, browser}) {
+  const relay = await startRelay();
   const others = [];
-  const text = (who, selector) => who.run(`document.querySelector('${selector}')?.textContent.trim() || ''`);
-  const enter = async (who, name, code) => {
-    await who.run((name, server, code) => {
-      if (!document.getElementById('onlineModal').open) window.__lf2OpenOnline();
-      document.getElementById('netName').value = name;
-      document.getElementById('netServer').value = server;
-      document.getElementById('netCode').value = code || '';
-    }, name, `ws://127.0.0.1:${relay.port}/ws`, code);
-    await who.clickOn(code ? '#netJoin' : '#netCreate');
-  };
-  const inLobby = who => who.until('document.getElementById("netReady")', 'the room', 60000);
+  const enter = (who, name, code) => enterRoom(who, relay, name, code);
   try {
     await page.start(url);
     await page.clickOn('#onlineToggle');
@@ -481,7 +487,7 @@ async function online({page, album, edition, url, browser}) {
     await enter(page, '名字最长的房主一二三四五六七八九');
     await inLobby(page);
     await pageShot(page, album, 'room of one');
-    const code = await text(page, '#netCopy strong');
+    const code = await textOf(page, '#netCopy strong');
 
     const outdated = await browser.open();
     others.push(outdated);
@@ -489,7 +495,7 @@ async function online({page, album, edition, url, browser}) {
     await outdated.run(`const real = window.fetch; window.fetch = (what, ...rest) => String(what).includes('lf2_kate.wasm') ? Promise.resolve(new Response('older')) : real(what, ...rest)`);
     await enter(outdated, '旧版本', code);
     await outdated.until('document.getElementById("netNotice").dataset.error === "true"', 'an answer', 30000);
-    await pageShot(outdated, album, 'another version', [await text(outdated, '#netReady') && 'let in all the same'], {text: await text(outdated, '#netNotice')});
+    await pageShot(outdated, album, 'another version', [await textOf(outdated, '#netReady') && 'let in all the same'], {text: await textOf(outdated, '#netNotice')});
 
     const guest = await browser.open();
     others.push(guest);
@@ -534,11 +540,135 @@ async function online({page, album, edition, url, browser}) {
     await pageShot(page, album, 'the other one is gone');
     await relay.close();
     await page.until('/重试|重连|无法/.test(document.getElementById("netNotice").textContent)', 'the reconnection', 20000);
-    await pageShot(page, album, 'the relay is gone', [], {text: await text(page, '#netNotice')});
+    await pageShot(page, album, 'the relay is gone', [], {text: await textOf(page, '#netNotice')});
   } finally {
     for (const other of others) await other.close();
     await Promise.race([relay.close().catch(() => {}), sleep(1000)]);
   }
 }
 
-module.exports = {boot, layout, panels, paths, controls, accidents, online};
+// How online matches end, for both sides: decided, lost, after a break in the connection, and because somebody is gone.
+async function netplay({page, album, url, browser}) {
+  // The clock of the relay sets the pace of the matches, so this can hurry them or hold them.
+  let speed = 3, time = 0, last = performance.now();
+  const relay = await startRelay({now: () => {
+    const now = performance.now();
+    time += (now - last) * speed;
+    last = now;
+    return time;
+  }});
+  const guest = await browser.open();
+  const both = [['host', page], ['guest', guest]];
+  const choose = async (who, id, value) => {
+    await who.run((id, value) => {
+      const select = document.getElementById(id);
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    }, id, value);
+    await who.until(`document.getElementById('${id}')?.value === '${value}'`, 'the choice', 5000);
+  };
+  const begin = async () => {
+    for (const [, who] of both) await who.clickOn('#netReady');
+    await page.until('!document.getElementById("netStart").disabled', 'everybody to be ready', 8000);
+    await page.clickOn('#netStart');
+    for (const [, who] of both) await who.until('!document.getElementById("onlineModal").open && window.__lf2KateWeb.getState().scene === 4', 'the match', 60000);
+  };
+  // Computers can stand around somebody who never moves without hitting, so the host walks.
+  const over = async limit => {
+    const [left, right] = (await page.state()).playerKeys[0].slice(2).map(keyOf);
+    const shown = () => page.run('document.getElementById("onlineModal").open');
+    for (const end = Date.now() + limit; Date.now() < end && !await shown(); await sleep(500)) {
+      for (const key of [right, left]) await page.key(key, {hold: 400});
+    }
+    for (const [, who] of both) await who.until('document.getElementById("onlineModal").open', 'the end', 10000);
+  };
+  // Every side is told the same, and is back in the room.
+  const told = async (name, expected) => {
+    for (const [side, who] of both) {
+      await inLobby(who);
+      const said = await textOf(who, '#netNotice');
+      await pageShot(who, album, `${name}, ${side}`, [!expected.test(said) && `the notice is: ${said}`], {text: said});
+    }
+  };
+  try {
+    await page.start(url);
+    await enterRoom(page, relay, '房主');
+    await inLobby(page);
+    await guest.start(url);
+    await enterRoom(guest, relay, '客人', await textOf(page, '#netCopy strong'));
+    await inLobby(guest);
+
+    await choose(guest, 'net-team-1', 1);
+    for (let i = 0; i < 6; i++) {
+      await page.clickOn('#netBot');
+      await page.until(`document.querySelectorAll('.seat').length === ${3 + i}`, 'the computer player', 5000);
+    }
+    await begin();
+    await sleep(2000);
+    speed = 0;
+    await sleep(500);
+    await sameSight('eight fighters');
+    // One of them loses the connection for a moment, and has to catch up.
+    speed = 3;
+    relay.rooms.rooms.values().next().value.members[1].peer.close();
+    await guest.until('/重试/.test(document.getElementById("netNotice").textContent)', 'the lost connection', 8000);
+    await pageShot(guest, album, 'connection lost, guest');
+    await pageShot(page, album, 'connection lost, host');
+    for (const [, who] of both) await who.until('!document.getElementById("onlineModal").open', 'the match to go on', 30000);
+    await sleep(1000);
+    speed = 0;
+    await sleep(500);
+    await sameSight('after the break');
+    speed = 3;
+    await over(90000);
+    await told('two lose to six', /获胜/);
+
+    for (let left = 5; left >= 0; left--) {
+      await page.run('document.querySelector("[data-remove]").click()');
+      await page.until(`document.querySelectorAll('[data-remove]').length === ${left}`, 'one computer less', 5000);
+    }
+    // The second stage kills who does nothing within a minute in every edition. The first is slow in ntsd, and never does in ver3.
+    await choose(page, 'net-mode', 1);
+    await choose(page, 'net-map', 10);
+    await choose(page, 'net-difficulty', -1);
+    await begin();
+    await over(120000);
+    await told('challenge lost', /挑战结束/);
+
+    await begin();
+    await sleep(500);
+    const volume = () => page.run('window.__lf2KateWeb.getState().masterVol');
+    const before = await volume();
+    await page.key('F11');
+    await album.game(page, 'volume changed in the match', [await volume() === before && `F11 leaves the volume at ${before}`]);
+    await guest.run('window.__lf2OpenOnline()');
+    await guest.clickOn('#netLeave');
+    await page.until('/离开/.test(document.getElementById("netNotice").textContent)', 'the news', 10000);
+    await pageShot(page, album, 'the guest has left, host');
+    await guest.until('document.getElementById("netCreate")', 'the first window', 10000);
+    await pageShot(guest, album, 'the guest has left, guest');
+
+    // The host does not get back into the room in time.
+    await relay.close();
+    await page.until('/重试/.test(document.getElementById("netNotice").textContent)', 'the lost connection', 15000);
+    await page.run('const real = Date.now; Date.now = () => real() + 60000');
+    await page.until('/超时/.test(document.getElementById("netNotice").textContent)', 'the end of the attempts', 15000);
+    await pageShot(page, album, 'too late to come back');
+  } finally {
+    await guest.close();
+    await Promise.race([relay.close().catch(() => {}), sleep(1000)]);
+  }
+
+  // With the clock of the relay held both have come to the same moment.
+  async function sameSight(name) {
+    const [ours, theirs] = [await page.picture(), await guest.picture()];
+    const [here, there] = [await page.state(), await guest.state()];
+    const {count, box} = here.cameraX === there.cameraX ? checks.compare(ours.image, theirs.image) : {count: 0};
+    album.add(`${name}, host`, ours.image, [ours.wrong !== 0 && `GPU and CPU differ: ${ours.wrong}`,
+      count && `${count} pixels differ between the two sides, in ${box}`], {camera: here.cameraX});
+    album.add(`${name}, guest`, theirs.image, [theirs.wrong !== 0 && `GPU and CPU differ: ${theirs.wrong}`,
+      ['fighters', 'spawnedSample'].some(list => JSON.stringify(here[list]) !== JSON.stringify(there[list])) && 'the two sides are not in the same state'], {camera: there.cameraX});
+  }
+}
+
+module.exports = {boot, layout, panels, paths, controls, accidents, online, netplay};

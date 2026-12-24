@@ -249,6 +249,7 @@ impl RollbackSim for WorldRollbackSim {
             slot_inputs,
             ..Default::default()
         };
+        self.world.advance_hit_sparks();
         let _ = self.world.step_frame(&self.db, &frame_in);
 
         let cur_tick = self.world.tick_count as u32;

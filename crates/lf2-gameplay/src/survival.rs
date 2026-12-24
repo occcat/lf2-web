@@ -37,6 +37,17 @@ pub struct SurvivalWaveSpec {
     pub total_enemies: u32,
 }
 
+/// What the ending screen shows after a tick of [`SurvivalRuntime::update_curtain_step`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CurtainView {
+    /// Page of `ENDING.bmp`, or `None` while the screen is still black.
+    pub page: Option<usize>,
+    /// Height of each of the 13 black strips over the page, `0` once it is open.
+    pub strip_height: i32,
+    /// Whether the blinking arrow asks for the next page.
+    pub arrow: bool,
+}
+
 /// Complete, rollback-safe Endless Survival Mode runtime (`survival_manager_t`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SurvivalRuntime {
@@ -234,6 +245,22 @@ impl SurvivalRuntime {
         self.curtain_state == 5
     }
 
+    /// The picture `0x00437220` paints in the same call that advances the state machine.
+    pub fn curtain_view(&self) -> CurtainView {
+        let page = self.curtain_state as usize;
+        let (page, strip_height) = match (self.curtain_wipe, self.curtain_wait) {
+            // The page has just closed, and the state already names the next one.
+            (0, _) => (page.checked_sub(1), 12),
+            (13, wait) => (Some(page), (wait - 1).max(0)),
+            (wipe, _) => (Some(page), 13 - wipe),
+        };
+        CurtainView {
+            page,
+            strip_height,
+            arrow: self.curtain_wipe == 13 && self.curtain_wait == 0 && self.anim_tick < 5,
+        }
+    }
+
     /// 1:1 Lift of `0x00437220` Survival game-over / stage-clear curtain state machine.
     pub fn update_curtain_step(&mut self, action_key_pressed: bool) {
         self.anim_tick = (self.anim_tick + 1) % 10;
@@ -261,6 +288,64 @@ impl SurvivalRuntime {
                 self.curtain_state += 1;
                 self.curtain_wipe = 0;
                 self.curtain_wait = 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows the ending until it finishes. The key goes down once per page, `reading` ticks after
+    /// the page has opened.
+    fn ending(difficulty: SurvivalDifficulty, reading: usize) -> Vec<CurtainView> {
+        let mut run = SurvivalRuntime::new(difficulty);
+        assert_eq!(run.curtain_view().page, None, "black before the first page");
+        let (mut views, mut open) = (Vec::new(), 0);
+        while !run.is_curtain_finished() {
+            assert!(views.len() < 1000, "the ending must finish");
+            open = if run.curtain_wipe == 13 && run.curtain_wait == 0 {
+                open + 1
+            } else {
+                0
+            };
+            run.update_curtain_step(open > reading);
+            views.push(run.curtain_view());
+        }
+        views
+    }
+
+    #[test]
+    fn ending_pages_depend_on_the_difficulty() {
+        for (difficulty, expected) in [
+            (SurvivalDifficulty::Easy, [0, 2, 3, 4]),
+            (SurvivalDifficulty::Normal, [0, 2, 3, 4]),
+            (SurvivalDifficulty::Difficult, [1, 2, 3, 4]),
+        ] {
+            let mut pages: Vec<usize> = ending(difficulty, 3)
+                .iter()
+                .map(|view| view.page.expect("a page"))
+                .collect();
+            pages.dedup();
+            assert_eq!(pages, expected, "{difficulty:?}");
+        }
+    }
+
+    #[test]
+    fn every_page_opens_blinks_and_closes() {
+        let views = ending(SurvivalDifficulty::Normal, 20);
+        // 13 ticks to open, 20 to read, the tick of the press and 12 to close.
+        assert_eq!(views.len(), 4 * 46);
+        for (n, page) in views.chunks(46).enumerate() {
+            let strips: Vec<i32> = page.iter().map(|view| view.strip_height).collect();
+            let expected: Vec<i32> = (0..=12).rev().chain([0; 21]).chain(1..=12).collect();
+            assert_eq!(strips, expected, "page {n}");
+            assert!(page.iter().all(|view| view.page == page[0].page));
+
+            for (tick, view) in page.iter().enumerate() {
+                let blink = (46 * n + tick + 1) % 10 < 5;
+                assert_eq!(view.arrow, (12..33).contains(&tick) && blink, "tick {tick}");
             }
         }
     }

@@ -105,7 +105,8 @@ impl ReferenceGpu {
                     let cell_x = (x + (quad[2] & 1023)) / scale;
                     let cell_y = (y + ((quad[2] >> 10) & 1023)) / scale;
                     let glyph = quad[2] >> 20;
-                    let texel = self.atlas((glyph & 15) * 8 + cell_x, (glyph >> 4) * 8 + cell_y, 0);
+                    let texel =
+                        self.atlas((glyph & 15) * 8 + cell_x, (glyph >> 4) * 10 + cell_y, 0);
                     if texel[3] == 0 {
                         continue;
                     }

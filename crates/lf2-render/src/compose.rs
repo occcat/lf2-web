@@ -16,7 +16,7 @@
 //! * **Quads**: four words each, [`QUADS_PER_ROW`] per texture row. From the lowest bit:
 //!   1. `x:10 y:10 mirrored:1 blend:2 kind:2 scale:7`
 //!   2. `width:10 height:10`
-//!   3. sprite: `x:11 y:11 layer:10` in the atlas; glyph: `x:10 y:10 character:8`, the hidden
+//!   3. sprite: `x:11 y:11 layer:10` in the atlas; glyph: `x:10 y:10 index:8`, the hidden
 //!      columns and rows of a cell cut off by the screen edge
 //!   4. RGBA colour; only the alpha is used for sprites
 //! * **Words**: one per tile, `first:20 count:12`, then the quad indices of all tiles, two per word.
@@ -25,7 +25,7 @@
 use crate::bmp::{pack_rgb24, pack_rgba, RgbaImage};
 use crate::cache::{TextureCache, TextureEntry};
 use crate::command::{BlendMode, RenderCommand, TextureId};
-use crate::font8x8::glyph_8x8;
+use crate::font8x10::{glyph_index, FONT_8X10, GLYPH_ROWS};
 use crate::software::{glyph_cells, outline, pack_bgr, visible_rect, VisibleBlit, TEXT_SHADOW};
 use crate::sprite::Rect;
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
@@ -440,7 +440,7 @@ impl FrameComposer {
                 scale,
             } => {
                 let s = (*scale).max(1);
-                let cells = (*x, *y, text.len() as i32 * 8 * s, 8 * s);
+                let cells = (*x, *y, text.len() as i32 * 8 * s, GLYPH_ROWS as i32 * s);
                 self.fill(cells, pack_bgr(*bg_bgr), BlendMode::Opaque);
                 self.text(text, *x, *y, pack_bgr(*fg_bgr), s);
             }
@@ -475,13 +475,13 @@ impl FrameComposer {
             if ch == b' ' {
                 continue;
             }
-            let cell = (x, y, 8 * scale, 8 * scale);
+            let cell = (x, y, 8 * scale, GLYPH_ROWS as i32 * scale);
             let Some((columns, rows)) = visible_rect(cell, WIDTH as u32, HEIGHT as u32) else {
                 continue;
             };
             let hidden_x = (columns.start as i32 - x) as u32;
             let hidden_y = (rows.start as i32 - y) as u32;
-            let source = hidden_x | hidden_y << 10 | u32::from(ch) << 20;
+            let source = hidden_x | hidden_y << 10 | (glyph_index(ch) as u32) << 20;
             let extra = [(scale as u32) << 25, source, rgba];
             self.push(columns, rows, GLYPH, BlendMode::Alpha, extra, false);
         }
@@ -638,13 +638,13 @@ fn copy_texels(
     }
 }
 
-/// Draws all 256 glyphs, 16 per row.
+/// Draws all glyphs, 16 per row.
 fn draw_font(out: &mut Vec<u32>) {
     out.clear();
     for y in 0..PAGE_SIZE as usize {
         for x in 0..PAGE_SIZE as usize {
-            let glyph = glyph_8x8((y / 8 * 16 + x / 8) as u8);
-            let set = glyph[y % 8] & (0x80 >> (x % 8)) != 0;
+            let glyph = FONT_8X10.get(y / GLYPH_ROWS * 16 + x / 8);
+            let set = glyph.is_some_and(|rows| rows[y % GLYPH_ROWS] & (0x80 >> (x % 8)) != 0);
             out.push(if set { u32::MAX } else { 0 });
         }
     }

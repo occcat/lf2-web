@@ -2001,12 +2001,11 @@ impl Lf2App {
                 *slot = Some(self.sample_player_input(p));
             }
         }
-        let curtain_action_pressed = self.router.input.is_key_down(VirtualKey::Space.as_u8())
-            || self.router.input.is_key_down(VirtualKey::Return.as_u8())
-            || (0..4).any(|p| {
-                let inp = self.sample_player_input(p);
-                inp.attack || inp.jump
-            });
+        let (input, ctrl) = (&self.router.input, &self.router.control_cfg);
+        let curtain_action_pressed = input.is_vk_just_pressed(VirtualKey::Space)
+            || input.is_vk_just_pressed(VirtualKey::Return)
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Jump);
         FrameInput {
             slot_inputs,
             fkeys,

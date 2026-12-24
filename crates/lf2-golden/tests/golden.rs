@@ -6,6 +6,7 @@
 mod common;
 
 use lf2_golden::{frames, run_suite, SUITES};
+use lf2_render::{FrameComposer, ReferenceGpu, Software794x550Renderer};
 
 fn check(suite: &str) {
     let actual = run_suite(suite).expect("known suite");
@@ -49,6 +50,28 @@ fn frames_match_golden() {
         });
     }
     check("frames");
+}
+
+/// The same scenes, drawn from the data that the GPU shaders read.
+#[test]
+fn a_gpu_draws_every_frame_like_the_software_rasterizer() {
+    let assets = frames::StudioAssets::default();
+    for scene in frames::SCENES {
+        let mut studio = frames::Studio::new(&assets);
+        let (mut composer, mut gpu) = (FrameComposer::default(), ReferenceGpu::default());
+        for frame in 0..scene.frames {
+            studio.draw(scene, frame);
+            let commands = studio.commands();
+            let mut software = Software794x550Renderer::new();
+            software.execute_commands(&commands, studio.cache());
+            let drawn = gpu.render(&mut composer, &commands, studio.cache());
+            assert!(
+                drawn.expect(scene.name) == software.as_rgba_bytes(),
+                "{} frame {frame} differs",
+                scene.name
+            );
+        }
+    }
 }
 
 /// The Node script runs whatever suites have a golden file, so the two lists must agree.

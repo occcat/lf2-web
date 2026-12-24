@@ -207,7 +207,7 @@ impl QaHost {
         }
     }
 
-    /// Renders the current battle frame into `self.sw` (`794×550` RGBA8888).
+    /// Renders the current battle frame.
     pub fn render_battle(&mut self) {
         self.app.render();
     }
@@ -369,7 +369,7 @@ impl QaHost {
 
         self.render_battle();
 
-        let Ok(bmp) = self.sw.encode_bmp_24bpp() else {
+        let Ok(bmp) = self.app.software_picture().encode_bmp_24bpp() else {
             return;
         };
         let name = format!("/frame-{}.bmp", self.visual_records.len());
@@ -686,7 +686,7 @@ impl QaHost {
         }
 
         // Restore P1 & P2 cleanly while retaining identity, palette, copy, and fusion metadata
-        let saved = self.world.pool.slots[0].clone();
+        let saved = self.world.pool.slots[0];
         {
             let p = &mut self.world.pool.slots[0];
             p.reset();

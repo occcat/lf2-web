@@ -6,7 +6,11 @@ use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
 use lf2_lua::EntityVars;
 
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
-#[derive(Clone, Debug, PartialEq)]
+///
+/// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
+/// times as long in Wasm, and an 8-frame rollback copies the pool nine times. Outside of that,
+/// borrow a slot rather than copy it: changes to a copy do not reach the pool.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Object {
     pub file_idx: FileIdx,
 
@@ -426,7 +430,7 @@ impl Clone for ObjectPool {
         self.spawned_this_tick = *spawned_this_tick;
         self.active_attackers.clone_from(active_attackers);
         self.active_targets.clone_from(active_targets);
-        self.slots.clone_from_slice(&slots[..]);
+        self.slots.copy_from_slice(&slots[..]);
     }
 }
 

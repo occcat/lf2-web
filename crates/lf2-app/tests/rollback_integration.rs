@@ -4,8 +4,9 @@
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
 //! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
-//! 4. A match starts identically whatever either player did before.
-//! 5. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
+//! 4. Name tags and the score board show every human by the number of the seat.
+//! 5. A match starts identically whatever either player did before.
+//! 6. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
 
 use std::collections::VecDeque;
@@ -20,6 +21,7 @@ use lf2_net::{
     encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, DATAGRAM_BYTES,
     MAX_ROLLBACK_FRAMES, RELAY_CMD_ACK, RELAY_CMD_JOIN,
 };
+use lf2_render::RenderCommand;
 use lf2_testkit::wait::poll_until;
 
 fn build_app_with_fighters() -> Lf2App {
@@ -620,6 +622,53 @@ fn every_seat_of_an_eight_player_rollback_match_obeys_its_player() {
         assert_eq!(positions(app), end);
         assert_eq!(hash(app), hash(&peers[0]));
     }
+}
+
+/// The labels that tell players apart: name tags in the arena, then rows of the score board.
+fn player_labels(app: &mut Lf2App) -> Vec<String> {
+    app.world.round_counter = 150;
+    app.render();
+    let texts = app.renderer.commands().iter().filter_map(|c| match c {
+        RenderCommand::DrawText { text, .. } => Some(text),
+        _ => None,
+    });
+    let is_label = |text: &&String| {
+        let number = text.strip_suffix('P').or_else(|| text.strip_prefix('P'));
+        *text == "Com" || number.is_some_and(|n| n.parse::<u32>().is_ok())
+    };
+    texts.filter(is_label).cloned().collect()
+}
+
+#[test]
+fn every_human_is_labelled_with_the_number_of_the_seat() {
+    for (mask, tags, rows) in [
+        (
+            0xFF,
+            ["1P", "2P", "3P", "4P", "5P", "6P", "7P", "8P"].as_slice(),
+            ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"].as_slice(),
+        ),
+        // With empty seats in between, the fighters still occupy the first object slots.
+        (
+            0b1010_0101,
+            &["1P", "3P", "6P", "8P"],
+            &["P1", "P3", "P6", "P8"],
+        ),
+    ] {
+        let mut app = build_app_with_fighters();
+        assert!(app.rollback_begin(0, 99, 1, 7, 5, mask));
+        let mut labels = player_labels(&mut app);
+        let table = labels.split_off(tags.len());
+        // Tags are drawn from the back of the arena to the front.
+        labels.sort();
+        assert_eq!(labels, tags);
+        assert_eq!(table, rows);
+    }
+
+    let mut local = build_app_with_fighters();
+    local.quick_vs(11, 10, 99);
+    let mut labels = player_labels(&mut local);
+    labels[..2].sort();
+    assert_eq!(labels, ["1P", "Com", "P1", "Com"]);
 }
 
 /// Whatever a player did before joining must not show up in the shared match.

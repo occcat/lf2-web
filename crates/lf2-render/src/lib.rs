@@ -7,15 +7,17 @@
 //! - Sprite sheet slicing (`0x0040be70`), `lf2_clip_rect` (`0x0043ef70`), bit-31 single-pass
 //!   `smooth_sprite_edges`, Kate `+140 -> +130` bank remap, OOB fallback, and `RowSpanSprite`
 //! - Unified `RenderCommand` stream shared by `Software794x550Renderer` (`1,746,800` B RGBA8888)
-//!   and `GpuAtlasPacker` (`2048×2048×N` `Texture2DArray` + `32 B` `GpuQuadInstance`)
+//!   and `FrameComposer`, which prepares the same picture for WebGL2 and `wgpu`
 //! - Authentic scene rendering, 8-panel HUD, floating enemy HP bars, `ENDING.bmp` 13-strip
 //!   curtain blind wipe, and upgraded real-time world-space `F10` hitbox debug overlay.
 
 pub mod bmp;
 pub mod cache;
 pub mod command;
+pub mod compose;
 pub mod font8x8;
 mod ground;
+pub mod reference_gpu;
 pub mod scene;
 pub mod software;
 pub mod sprite;
@@ -26,13 +28,11 @@ pub use bmp::{
     rgba_to_rgb24, unpack_rgba, BmpError, RgbaImage,
 };
 pub use cache::{TextureCache, TextureEntry, TextureMemory, DEFAULT_TEXTURE_MEMORY_CAP};
-pub use command::{
-    encode_gpu_instances_bytes, AtlasPackStats, AtlasRegion, BlendMode, GpuAtlasBatcher,
-    GpuAtlasPacker, GpuDrawBatch, GpuQuadInstance, PackedCell, PackedTile, RenderCommand,
-    TextureId,
-};
+pub use command::{BlendMode, RenderCommand, TextureId};
+pub use compose::{ComposeStats, FrameComposer, PageUpload};
 pub use font8x8::{glyph_8x8, FONT_8X8};
 pub use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
+pub use reference_gpu::ReferenceGpu;
 pub use scene::{
     compute_entity_draw_pos, compute_hud_panel_metrics, compute_opponent_hp,
     format_battle_formation, format_hud_status, format_replay_time_segment, get_spark_subrect,

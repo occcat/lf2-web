@@ -5,7 +5,8 @@
 
 use crate::bmp::{pack_rgb24, pack_rgba};
 use crate::cache::TextureCache;
-use crate::command::{BlendMode, GpuAtlasBatcher, GpuAtlasPacker, RenderCommand, TextureId};
+use crate::command::{BlendMode, RenderCommand, TextureId};
+use crate::compose::FrameComposer;
 use crate::ground::GroundFills;
 use crate::software::Software794x550Renderer;
 use crate::sprite::{get_frame_width, get_sprite_rect, resolve_sprite_pic, Rect};
@@ -401,7 +402,7 @@ pub fn format_battle_formation(formation: i32, ratio_mode: i32, defense: i32) ->
 }
 
 /// High-level LF2 scene renderer recording a unified `RenderCommand` stream that drives both
-/// `Software794x550Renderer` and `GpuAtlasBatcher`.
+/// `Software794x550Renderer` and `FrameComposer`.
 pub struct Lf2Renderer {
     pub cache: TextureCache,
     commands: Vec<RenderCommand>,
@@ -501,9 +502,10 @@ impl Lf2Renderer {
         sw.execute_commands(&self.commands, &self.cache);
     }
 
-    /// Encodes the recorded commands into `GpuQuadInstance` records for `wgpu` / WebGL2.
-    pub fn render_to_gpu(&self, batcher: &mut GpuAtlasBatcher, atlas: &GpuAtlasPacker) {
-        batcher.submit_frame(&self.commands, atlas);
+    /// Prepares the recorded commands for a GPU. Fails if the picture needs more than the GPU side
+    /// can hold; [`Self::render_to_software`] always works.
+    pub fn render_to_gpu(&self, composer: &mut FrameComposer) -> Result<(), &'static str> {
+        composer.compose(&self.commands, &self.cache)
     }
 
     // ---------------------------------------------------------------------

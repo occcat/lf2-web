@@ -46,6 +46,11 @@ pub struct TextureEntry {
 }
 
 impl TextureEntry {
+    /// Tells apart textures that had the same [`TextureId`] at different times.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
     /// The pixel at `(x, y)`, which has to lie inside the texture.
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
         match (&self.image, &self.row_span) {

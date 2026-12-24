@@ -6,6 +6,7 @@
 pub mod audio_stream;
 pub mod battle_render;
 pub mod engine;
+pub mod gpu;
 pub mod input;
 pub mod menu_render;
 pub mod online;

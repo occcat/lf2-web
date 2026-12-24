@@ -334,7 +334,7 @@ mod tests {
         bat_r.x = 100;
         bat_r.x_position = 100.0;
         bat_r.x_velocity = 1.6;
-        let mut bat_l = bat_r.clone();
+        let mut bat_l = bat_r;
         bat_l.x_velocity = -1.6;
         object_physics_tick(&mut bat_r, bat_file, None, Edition::Vanilla, &mut audio, 0);
         object_physics_tick(&mut bat_l, bat_file, None, Edition::Vanilla, &mut audio, 0);
@@ -352,7 +352,7 @@ mod tests {
         hv.file_idx = hoe_v_idx;
         hv.frame_id1 = 40;
         hv.x_velocity = 10.0;
-        let mut hn = hv.clone();
+        let mut hn = hv;
         hn.file_idx = hoe_n_idx;
         object_physics_tick(
             &mut hv,

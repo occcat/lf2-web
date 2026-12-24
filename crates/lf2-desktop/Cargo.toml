@@ -9,6 +9,7 @@ lf2-core.workspace = true
 lf2-data.workspace = true
 lf2-app.workspace = true
 lf2-audio.workspace = true
+lf2-render.workspace = true
 lf2-stream.workspace = true
 lf2-net.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
@@ -22,6 +23,7 @@ cpal = "0.18"
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 
 [dev-dependencies]
+lf2-golden.workspace = true
 lf2-testkit.workspace = true
 
 [lints]

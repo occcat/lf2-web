@@ -112,16 +112,6 @@ fn a_body_kept_in_the_air_uses_its_next_life_in_the_end() {
     assert_eq!((enemy.team, enemy.hp, enemy.reserve), (5, 500, 1));
 }
 
-#[test]
-fn a_body_kept_in_the_air_is_gone_in_the_end() {
-    let db = synthetic_db();
-    let mut world = stage_with(&db, |enemy| enemy.hp = 0);
-    juggle(&mut world, &db, STUCK_CORPSE_TICKS - 1);
-    assert!(world.pool.exists[ENEMY]);
-    juggle(&mut world, &db, 1);
-    assert!(!world.pool.exists[ENEMY], "the stage can go on");
-}
-
 /// Kate's Katian holds on until a button is pressed, which a computer player without a living
 /// opponent never does.
 #[test]
@@ -132,26 +122,6 @@ fn a_body_nobody_lets_go_of_is_gone_in_the_end() {
     assert!(world.pool.exists[ENEMY]);
     keep_up(&mut world, &db, 1, CAUGHT, 4);
     assert!(!world.pool.exists[ENEMY], "the stage can go on");
-}
-
-/// Ice balls can keep a body frozen where it stands. The pause of whoever was hit is negative.
-#[test]
-fn a_body_hit_on_the_ground_for_good_is_gone_in_the_end() {
-    let db = synthetic_db();
-    let mut world = stage_with(&db, |enemy| (enemy.hp, enemy.frame_id1) = (0, SCENE));
-    let mut hit = |ticks: u16| {
-        for _ in 0..ticks {
-            let enemy = &mut world.pool.slots[ENEMY];
-            if enemy.shaking == 0 {
-                enemy.shaking = -3;
-            }
-            world.step_frame(&db, &FrameInput::default());
-        }
-        world.pool.exists[ENEMY]
-    };
-    assert!(hit(STUCK_CORPSE_TICKS - 1));
-    // Between two hits there is a tick without a pause, which does not count.
-    assert!(!hit(STUCK_CORPSE_TICKS), "the stage can go on");
 }
 
 /// NTSD's paper bombs leave a character behind that plays an endless frame for the enemies' side.
@@ -196,6 +166,45 @@ fn only_a_body_that_never_lies_is_counted() {
         juggle(&mut world, &db, 3);
         assert_eq!(world.corpse_timers.0, [0; 400], "{mode:?} {hp} {max_hp}");
     }
+}
+
+/// Bodies with nothing left to do would otherwise fill all slots, and the next enemies could not come.
+#[test]
+fn a_body_kept_in_the_air_without_another_life_leaves_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| enemy.hp = 0);
+    // A living enemy far away keeps the stage from ending.
+    let other = ENEMY + 1;
+    world.pool.slots[other] = world.pool.slots[ENEMY];
+    let guard = &mut world.pool.slots[other];
+    (guard.hp, guard.owner, guard.x, guard.x_position) = (500, other as i32, 2300, 2300.0);
+    world.pool.exists[other] = true;
+    juggle(&mut world, &db, STUCK_CORPSE_TICKS - 1);
+    assert!(world.pool.exists[ENEMY]);
+    juggle(&mut world, &db, 1);
+    assert!(!world.pool.exists[ENEMY]);
+}
+
+/// Firzen's ice balls can keep a body frozen where it stands. Whoever is hit pauses with a negative
+/// `shaking`.
+#[test]
+fn a_body_hit_on_the_ground_for_good_changes_sides_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| {
+        (enemy.hp, enemy.join_hp, enemy.frame_id1) = (0, 80, SCENE);
+    });
+    let mut hit_until_it_joins = |limit: u16| {
+        (0..limit).find(|_| {
+            let enemy = &mut world.pool.slots[ENEMY];
+            if enemy.shaking == 0 {
+                enemy.shaking = -3;
+            }
+            world.step_frame(&db, &FrameInput::default());
+            world.pool.slots[ENEMY].team == 1
+        })
+    };
+    assert_eq!(hit_until_it_joins(STUCK_CORPSE_TICKS - 1), None);
+    assert!(hit_until_it_joins(STUCK_CORPSE_TICKS).is_some());
 }
 
 /// A boss may play a long scene on the ground before it falls for the last time.

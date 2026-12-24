@@ -139,7 +139,8 @@ impl SpectatorFeed {
 /// Summary of one [`GgpoSession::advance_tick`] call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
-    /// Tick the simulation is at now. The same as before the call if `stall` is set.
+    /// Tick the simulation is at now. The same as before the call if `stall` is set or the match
+    /// is over.
     pub tick: u32,
     pub confirmed_tick: u32,
     pub rollback_depth: u32,
@@ -151,7 +152,7 @@ pub struct TickReport {
     pub recommended_pacing_us: i32,
     pub audio_cancellations: Vec<AudioCancelEvent>,
     pub desync: Option<DesyncReport>,
-    /// Set if no tick was run. The local inputs passed in were not used either, so the caller has
+    /// Set if no tick was run because of a peer. The local inputs passed in were not used either, so the caller has
     /// to pass them again (a key tapped during the wait would otherwise be lost).
     pub stall: Option<StallReport>,
 }
@@ -313,6 +314,16 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         self.confirmed_tick
     }
 
+    /// Highest tick for which every peer is known to have our inputs. A peer that has them can
+    /// finish that tick without us.
+    pub fn acknowledged_tick(&self) -> u32 {
+        self.peers
+            .iter()
+            .map(|peer| peer.remote_ack_of_us)
+            .min()
+            .unwrap_or_else(|| self.sim.tick())
+    }
+
     /// Takes in everything that has arrived. Returns the earliest tick that already ran with a
     /// wrong prediction, together with the peer whose input it was.
     fn poll_network(&mut self) -> (usize, Option<(u32, PeerId)>) {
@@ -459,7 +470,8 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
     /// Executes one full local simulation tick with **0-frame local input delay**:
     /// 1. Polls remote datagrams and performs rollback + re-sim on misprediction.
     /// 2. Advances simulation by 1 tick using exact local inputs + predicted remote inputs,
-    ///    unless a peer's inputs are a full rollback window behind ([`TickReport::stall`]).
+    ///    unless a peer's inputs are a full rollback window behind ([`TickReport::stall`]) or the
+    ///    match is over ([`RollbackSim::is_over`]).
     /// 3. Sends every peer all inputs it has not acknowledged, at least the latest 8 ticks, as
     ///    48-byte [`InputDatagram`]s. This goes on during a stall, or two peers waiting for each
     ///    other's lost datagrams would never get going again.
@@ -470,18 +482,27 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
 
         // 2. Advance 1 tick forward with 0-frame local input delay!
         let next_tick = self.sim.tick() + 1;
+        let over = self.sim.is_over();
         let stall = self
             .peers
             .iter()
             .min_by_key(|peer| peer.contiguous_tick)
-            .filter(|peer| next_tick > peer.contiguous_tick.saturating_add(WINDOW))
+            .filter(|peer| {
+                if over {
+                    // Only the end itself still has to be confirmed.
+                    next_tick > peer.contiguous_tick + 1
+                } else {
+                    next_tick > peer.contiguous_tick.saturating_add(WINDOW)
+                }
+            })
             .map(|peer| StallReport {
                 peer_id: peer.peer_id,
                 missing_tick: peer.contiguous_tick + 1,
                 waited_ticks: self.waited_ticks.saturating_add(1),
             });
         self.waited_ticks = stall.map_or(0, |stall| stall.waited_ticks);
-        if stall.is_none() {
+        let runs = stall.is_none() && !over;
+        if runs {
             let entry = self.input_history.entry(next_tick);
             for &(pslot, bits) in local_inputs {
                 if pslot < MAX_PLAYERS {
@@ -496,11 +517,7 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         }
 
         // 3. Advance confirmed tick & emit rollback-free spectator frames
-        let live_tick = if stall.is_none() {
-            next_tick
-        } else {
-            next_tick - 1
-        };
+        let live_tick = if runs { next_tick } else { next_tick - 1 };
         self.update_confirmed_and_spectator(live_tick);
 
         // 4. Send every remote peer the inputs it still needs

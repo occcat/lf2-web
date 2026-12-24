@@ -21,6 +21,11 @@ const STAGES: &str = "
 <phase> bound: 1500
   id: 30 hp: 50 x: 400
 <phase_end>
+<phase> bound: 1000
+  id: 30 hp: 0 act: 326 x: 1001
+  id: 30 hp: 50 act: 326 x: 1001
+  id: 30 hp: 0 x: 1001
+<phase_end>
 <stage_end>
 <stage> id: 1
 <phase> bound: 1000 id: 1000 hp: 50 <phase_end>
@@ -39,7 +44,9 @@ fn synthetic_db() -> AssetDb {
     vfs.write_file("data/data.txt", list.into_bytes());
     let frames = "<bmp_begin>\nname: X\n<bmp_end>\n\
                   <frame> 0 a pic: 0 state: 0 wait: 3 next: 0 centerx: 40 centery: 79 <frame_end>\n\
-                  <frame> 9 b pic: 0 state: 2 wait: 3 next: 9 centerx: 40 centery: 79 <frame_end>\n";
+                  <frame> 9 b pic: 0 state: 2 wait: 3 next: 9 centerx: 40 centery: 79 <frame_end>\n\
+                  <frame> 326 c pic: 0 state: 7 wait: 0 next: 326 centerx: 39 centery: 79 \
+                  bdy: kind: 0 x: 21 y: -100 w: 43 h: 62 bdy_end: <frame_end>\n";
     for file in ["data/fighter.dat", "data/drink.dat"] {
         vfs.write_file(file, encrypt_dat(frames.as_bytes()));
     }
@@ -157,6 +164,25 @@ fn every_phase_brings_its_own_bound() {
 
     stage.enter_next_phase(&mut pool, &db, &mut rng);
     assert_eq!(facing(&pool, &stage, 0), FACING_RIGHT);
+}
+
+/// Whoever hides with 0 HP until somebody knocks them down has to be within reach.
+#[test]
+fn nobody_hides_beyond_the_bound() {
+    let db = synthetic_db();
+    let (mut pool, mut rng) = (ObjectPool::new(), Lf2Prng::new());
+    let mut stage = StageRuntime::new();
+    stage.set_bg_bounds(3000, 350, 470);
+    stage.start_stage(0, &mut pool, &db, &mut rng);
+    stage.enter_next_phase(&mut pool, &db, &mut rng);
+    stage.enter_next_phase(&mut pool, &db, &mut rng);
+    let place = |entry: usize| {
+        let slot = stage.active_queue[entry].slots().next().unwrap();
+        pool.slots[slot].x
+    };
+    assert_eq!(place(0), 1000);
+    assert!(place(1) > 1000, "walks in");
+    assert!(place(2) > 1000, "only times a scene");
 }
 
 #[test]

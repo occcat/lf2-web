@@ -134,6 +134,26 @@ fn a_body_nobody_lets_go_of_is_gone_in_the_end() {
     assert!(!world.pool.exists[ENEMY], "the stage can go on");
 }
 
+/// Ice balls can keep a body frozen where it stands. The pause of whoever was hit is negative.
+#[test]
+fn a_body_hit_on_the_ground_for_good_is_gone_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| (enemy.hp, enemy.frame_id1) = (0, SCENE));
+    let mut hit = |ticks: u16| {
+        for _ in 0..ticks {
+            let enemy = &mut world.pool.slots[ENEMY];
+            if enemy.shaking == 0 {
+                enemy.shaking = -3;
+            }
+            world.step_frame(&db, &FrameInput::default());
+        }
+        world.pool.exists[ENEMY]
+    };
+    assert!(hit(STUCK_CORPSE_TICKS - 1));
+    // Between two hits there is a tick without a pause, which does not count.
+    assert!(!hit(STUCK_CORPSE_TICKS), "the stage can go on");
+}
+
 /// The count restarts whenever the body lies, and nobody else is counted. A character that came on
 /// with 0 HP is not dead, it times a scene.
 #[test]

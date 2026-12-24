@@ -148,7 +148,8 @@ mod tests {
         (Edition::Vanilla, &[]),
         // The object pool runs full, and the port gives up clones to let the last enemies on.
         (Edition::Kate1, &["40/2/4"]),
-        (Edition::Kate2, &[]),
+        // A Bandit that hides in the air of the secret room is brought within the players' reach.
+        (Edition::Kate2, &["40/-1/1", "40/2/4"]),
         (
             Edition::Kate3,
             &[

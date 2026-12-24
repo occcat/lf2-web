@@ -2525,6 +2525,17 @@ impl WorldState {
                 {
                     obj.hp = 0;
                     obj.mp = 0;
+                    // Nothing brings down somebody without a body whose frame never ends. In the
+                    // original they stay for good, and the music room of Kate's third edition has
+                    // no way out.
+                    let id = obj.frame_id1 as usize;
+                    let endless = file.frames.get(id).is_some_and(|frame| {
+                        frame.next == id as i32 && frame.bdys(&file.frames).is_empty()
+                    });
+                    if endless {
+                        self.pool.exists[i] = false;
+                        continue;
+                    }
                 }
             }
 

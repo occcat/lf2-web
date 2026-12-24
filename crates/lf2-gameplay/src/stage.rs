@@ -379,6 +379,9 @@ impl StageRuntime {
         let mut unit_state = self.active_queue[queue_idx].unit_state.clone();
         let spawned = self.spawn_unit(pool, db, rng, &mut unit_state, instance_idx, env);
         self.active_queue[queue_idx].unit_state = unit_state;
+        if let Ok(slot) = usize::try_from(spawned) {
+            Self::keep_within_reach(pool, db, slot, env.bound);
+        }
 
         if spawned >= 0 || is_soldier || !Self::is_character_spawn_id(db, unit_id) {
             return spawned;
@@ -464,6 +467,22 @@ impl StageRuntime {
             pool.exists[replace as usize] = true;
         }
         retried
+    }
+
+    /// Kate's Bandits hide in the air, in a frame without an end, until somebody knocks them down.
+    /// One of them, in the secret room of the second edition, comes on beyond the bound of the
+    /// players every third time. Nobody could reach it there, so it waits at the bound instead.
+    fn keep_within_reach(pool: &mut ObjectPool, db: &AssetDb, slot: usize, bound: i32) {
+        let obj = &mut pool.slots[slot];
+        let hides = db.file(obj.file_idx).is_some_and(|file| {
+            (file.frames.get(obj.frame_id1 as usize)).is_some_and(|frame| {
+                frame.next == obj.frame_id1 as i32 && !frame.bdys(&file.frames).is_empty()
+            })
+        });
+        if obj.max_hp == 0 && hides && obj.x > bound {
+            obj.x = bound;
+            obj.x_position = f64::from(bound);
+        }
     }
 
     /// Goes to `stage_id`. Its first phase begins with the next [`Self::enter_next_phase`].

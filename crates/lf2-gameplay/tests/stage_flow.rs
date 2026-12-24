@@ -1,7 +1,7 @@
 //! How a match in stage mode goes on, by the rules of `0x00437860` and `0x00436FC0`. The
 //! `original_parity` example compares the same rules with the original tick by tick.
 
-use lf2_core::{Edition, GameMode, MemoryVfs};
+use lf2_core::{Edition, GameMode, MemoryVfs, VirtualKey};
 use lf2_data::{encrypt_dat, AssetDb};
 use lf2_gameplay::{FrameInput, InputState, WorldEvent, WorldState};
 
@@ -9,6 +9,11 @@ const FIGHTER: u32 = 1;
 const ENEMY: usize = 20;
 const STICK: u32 = 100;
 const WIDTH: i32 = 3000;
+
+// Frames. The first two never end.
+const WITHOUT_BODY: u32 = 102;
+const WITH_BODY: u32 = 100;
+const SOON_OVER: u32 = 101;
 
 /// Two stages in the first chapter, one in each of the next two, and the last chapter.
 const STAGES: &str = "
@@ -61,14 +66,27 @@ fn synthetic_db() -> AssetDb {
         let background = format!("name: {n}\nwidth: {WIDTH}\nzboundary: 350 450\n");
         vfs.write_file(&format!("bg/{n}.dat"), encrypt_dat(background.as_bytes()));
     }
-    let frames: String = [(0, 0), (9, 2), (12, 1), (16, 2)]
-        .map(|(frame, state)| {
-            format!(
-                "<frame> {frame} f pic: 0 state: {state} wait: 3 next: {frame} \
-                 centerx: 40 centery: 79 <frame_end>\n"
-            )
-        })
-        .concat();
+    let frames: String = [
+        (0, 0),
+        (WITHOUT_BODY, 3),
+        (9, 2),
+        (12, 1),
+        (16, 2),
+        (WITH_BODY, 3),
+        (SOON_OVER, 3),
+    ]
+    .map(|(frame, state)| {
+        let next = if frame == SOON_OVER { 0 } else { frame };
+        let body = match frame {
+            WITH_BODY => "bdy: kind: 0 x: 20 y: 18 w: 43 h: 62 bdy_end:",
+            _ => "",
+        };
+        format!(
+            "<frame> {frame} f pic: 0 state: {state} wait: 3 next: {next} \
+                 centerx: 40 centery: 79 {body} <frame_end>\n"
+        )
+    })
+    .concat();
     let object = format!("<bmp_begin>\nname: X\n<bmp_end>\n{frames}");
     for file in ["data/f.dat", "data/stick.dat"] {
         vfs.write_file(file, encrypt_dat(object.as_bytes()));
@@ -102,6 +120,14 @@ impl Match {
 
     fn tick(&mut self) {
         self.world.step_frame(&self.db, &FrameInput::default());
+    }
+
+    fn press(&mut self, key: VirtualKey) {
+        let input = FrameInput {
+            fkeys: vec![key as u8],
+            ..Default::default()
+        };
+        self.world.step_frame(&self.db, &input);
     }
 
     fn ticks(&mut self, count: usize) {
@@ -183,6 +209,21 @@ fn a_phase_lasts_until_no_enemy_exists_whatever_their_hp() {
     assert_eq!(game.place(), (0, 1), "a tick later, and nobody walked");
     game.ticks(300);
     assert_eq!(game.place(), (0, 1), "0 HP from the start times a scene");
+}
+
+/// F9 takes the HP of the enemies, which makes them fall. It has to take those away who cannot.
+#[test]
+fn f9_removes_only_enemies_who_can_never_fall() {
+    for (frame, gone) in [(WITHOUT_BODY, true), (WITH_BODY, false), (SOON_OVER, false)] {
+        let mut game = Match::start(0);
+        game.world.cheat_herofighter = true;
+        // Function keys are read in every other tick.
+        game.ticks(1);
+        game.world.pool.slots[ENEMY].frame_id1 = frame;
+        game.press(VirtualKey::F9);
+        assert_eq!(game.world.pool.slots[ENEMY].hp, 0);
+        assert_eq!(game.world.pool.exists[ENEMY], !gone, "{frame}");
+    }
 }
 
 /// Two of the nine soldiers fall while their boss lives, and are replaced. Then nobody comes any more.

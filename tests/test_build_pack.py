@@ -1,10 +1,12 @@
 import hashlib
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 
-from tools import build_pack
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+import build_pack
 
 
 class BuildPackTest(unittest.TestCase):

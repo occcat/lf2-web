@@ -4,41 +4,13 @@
 //! Run via: `cargo test --workspace --release -- --ignored`
 
 use lf2_audio::{decode_and_resample_44k, decode_wav, encode_dp1_wav, TARGET_SAMPLE_RATE};
+use lf2_testkit::dist::DistDir;
 use std::fs;
-use std::path::PathBuf;
-
-fn locate_cas_dir() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("LF2_DIST_DIR") {
-        let p = PathBuf::from(env_dir).join("cas");
-        if p.is_dir() {
-            return p;
-        }
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in manifest_dir.ancestors() {
-        let candidate = ancestor.join("dist").join("cas");
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
-    panic!("Could not locate dist/cas/ directory (set LF2_DIST_DIR to override)");
-}
 
 #[test]
 #[ignore = "requires local dist/cas/ real game assets"]
 fn parity_all_545_cas_wavs_resample_and_dp1_roundtrip() {
-    let cas_dir = locate_cas_dir();
-    let mut wavs: Vec<PathBuf> = fs::read_dir(&cas_dir)
-        .expect("read dist/cas")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
-        })
-        .collect();
-    wavs.sort();
+    let wavs = DistDir::locate().cas_files("wav");
     assert_eq!(wavs.len(), 545, "expected 545 .wav files in dist/cas/");
 
     let mut total_resampled_frames: u64 = 0;

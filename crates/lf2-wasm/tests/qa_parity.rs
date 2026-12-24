@@ -4,97 +4,14 @@
 //! Run via: `cargo test -p lf2-wasm --features qa --release -- --ignored`
 
 use lf2_core::Edition;
+use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use lf2_wasm::{QaHost, QaSkillArgs};
-use std::fs;
-use std::path::{Path, PathBuf};
-
-fn locate_dist_dir() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("LF2_DIST_DIR") {
-        let p = PathBuf::from(env_dir);
-        if p.join("cas").is_dir() && p.join("manifests").is_dir() {
-            return p;
-        }
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in manifest_dir.ancestors() {
-        let candidate = ancestor.join("dist");
-        if candidate.join("cas").is_dir() && candidate.join("manifests").is_dir() {
-            return candidate;
-        }
-    }
-    panic!("Could not locate dist/ directory with cas/ and manifests/");
-}
-
-fn load_manifest_into_host(dist_dir: &Path, ed: Edition, host: &mut QaHost, include_bmp: bool) {
-    let manifest_path = dist_dir
-        .join("manifests")
-        .join(format!("{}.json", ed.as_str()));
-    let text = fs::read_to_string(&manifest_path).expect("read manifest");
-    let files_pos = text.find("\"files\"").expect("find files key");
-    let bytes = &text.as_bytes()[files_pos..];
-
-    let mut i = 0usize;
-    let mut current_key: Option<String> = None;
-
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            i += 1;
-            let mut s = String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                }
-                s.push(bytes[i] as char);
-                i += 1;
-            }
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < bytes.len() && bytes[i] == b':' {
-                i += 1;
-                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                if i < bytes.len() && bytes[i] == b'{' {
-                    if s != "files" {
-                        current_key = Some(s);
-                    }
-                } else if s == "url" && i < bytes.len() && bytes[i] == b'"' {
-                    i += 1;
-                    let mut url = String::new();
-                    while i < bytes.len() && bytes[i] != b'"' {
-                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                            i += 1;
-                        }
-                        url.push(bytes[i] as char);
-                        i += 1;
-                    }
-                    i += 1;
-                    if let Some(ref logical) = current_key {
-                        let lower = logical.to_ascii_lowercase();
-                        let want = lower.ends_with(".dat")
-                            || lower.ends_with(".txt")
-                            || (include_bmp && lower.ends_with(".bmp"));
-                        if want {
-                            let raw = fs::read(dist_dir.join(&url)).expect("read cas");
-                            host.vfs.write_file(logical, raw);
-                        }
-                    }
-                }
-            }
-        } else {
-            i += 1;
-        }
-    }
-}
 
 #[test]
 #[ignore = "requires local dist/manifests/ real game assets"]
 fn real_vanilla_qa_skill_visual_and_stage_smoke() {
-    let dist_dir = locate_dist_dir();
     let mut host = QaHost::new();
-    load_manifest_into_host(&dist_dir, Edition::Vanilla, &mut host, true);
+    DistDir::locate().load_into(Edition::Vanilla, &["dat", "txt", "bmp"], &mut host.vfs);
     let loaded = host.qa_init(0);
     assert!(
         loaded > 40,
@@ -275,7 +192,7 @@ fn real_vanilla_qa_skill_visual_and_stage_smoke() {
 #[test]
 #[ignore = "requires local dist/manifests/ real game assets"]
 fn real_five_edition_qa_stage_and_state_json_parity() {
-    let dist_dir = locate_dist_dir();
+    let dist = DistDir::locate();
     let editions = [
         (Edition::Vanilla, 11),
         (Edition::Kate1, 11),
@@ -286,7 +203,7 @@ fn real_five_edition_qa_stage_and_state_json_parity() {
 
     for (ed, hero_id) in editions {
         let mut host = QaHost::new();
-        load_manifest_into_host(&dist_dir, ed, &mut host, false);
+        dist.load_into(ed, DATA_EXTENSIONS, &mut host.vfs);
         let loaded = host.qa_init(ed as i32);
         assert!(
             loaded >= 20,

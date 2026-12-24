@@ -122,6 +122,11 @@ class DataCheckTests(unittest.TestCase):
         self.assertEqual(
             qa_sweep.parse_sheets("file(0-3): Sprite\\A.bmp  w: 10  h: 10  row: 2  col: 2"), [self.SHEET])
 
+    def test_sheets_are_numbered_by_the_cells_before_them(self):
+        ranges = ("0-3", "9-12", "7", "0-3")
+        text = "\n".join(f"file({r}): a.bmp w: 9 h: 9 row: 2 col: {1 if r == '7' else 2}" for r in ranges)
+        self.assertEqual([sheet["start"] for sheet in qa_sweep.parse_sheets(text)], [0, 4, 8, 10])
+
 
 class PlanTests(unittest.TestCase):
     def test_chapters_ignore_survival_and_count_sections(self):

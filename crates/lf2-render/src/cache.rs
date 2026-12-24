@@ -21,6 +21,14 @@ pub struct TextureEntry {
     pub image: RgbaImage,
     /// Compiled non-transparent row-span buffer for fast software sprite blitting.
     pub row_span: Option<RowSpanSprite>,
+    serial: u64,
+}
+
+impl TextureEntry {
+    /// Tells apart textures that had the same [`TextureId`] at different times.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +47,7 @@ pub struct TextureCache {
     path_cache: HashMap<String, String>,
     sprite_smoothing: bool,
     ordinary_revision: u64,
+    last_serial: u64,
 }
 
 impl Default for TextureCache {
@@ -56,6 +65,7 @@ impl TextureCache {
             path_cache: HashMap::new(),
             sprite_smoothing: true,
             ordinary_revision: 0,
+            last_serial: 0,
         }
     }
 
@@ -125,7 +135,9 @@ impl TextureCache {
         direct
     }
 
-    fn alloc_entry(&mut self, entry: TextureEntry) -> TextureId {
+    fn alloc_entry(&mut self, mut entry: TextureEntry) -> TextureId {
+        self.last_serial += 1;
+        entry.serial = self.last_serial;
         let id = TextureId(self.entries.len() as u32);
         self.entries.push(Some(entry));
         id
@@ -157,6 +169,7 @@ impl TextureCache {
             opaque: image.is_opaque(),
             image,
             row_span,
+            serial: 0,
         })
     }
 
@@ -233,6 +246,7 @@ impl TextureCache {
             opaque: image.is_opaque(),
             image,
             row_span,
+            serial: 0,
         };
         let id = self.alloc_entry(entry);
         self.ordinary_revision += 1;

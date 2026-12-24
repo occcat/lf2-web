@@ -3,9 +3,11 @@
 //! The reference is the rasterizer as it was before the span fast paths. It spells out what every
 //! command means for each single pixel, so any optimisation has to reproduce it exactly.
 
+use lf2_render::compose::{self_test_scene, ATLAS_LAYERS};
 use lf2_render::{
-    clip_blit_rect, glyph_8x8, pack_rgba, smooth_sprite_edges, unpack_rgba, BlendMode, Rect,
-    RenderCommand, RgbaImage, Software794x550Renderer, TextureCache, TextureEntry, TextureId,
+    clip_blit_rect, glyph_8x8, pack_rgba, smooth_sprite_edges, unpack_rgba, BlendMode,
+    FrameComposer, Rect, ReferenceGpu, RenderCommand, RgbaImage, Software794x550Renderer,
+    TextureCache, TextureEntry, TextureId,
 };
 
 struct Reference {
@@ -163,15 +165,6 @@ impl Reference {
                     self.blit(entry, src, dst_x, dst_y, flip_x, alpha, blend);
                 }
             }
-            &RenderCommand::DrawAtlasQuad {
-                x,
-                y,
-                w,
-                h,
-                tint_rgba,
-                blend,
-                ..
-            } => self.fill_rect(x.into(), y.into(), w.into(), h.into(), tint_rgba, blend),
             RenderCommand::DrawText {
                 text,
                 x,
@@ -252,6 +245,10 @@ impl Rng {
     /// Random runs of transparent, solid and translucent pixels, or one solid block.
     fn image(&mut self) -> RgbaImage {
         let (w, h) = (self.range(1, 90), self.range(1, 40));
+        self.image_of(w, h)
+    }
+
+    fn image_of(&mut self, w: i32, h: i32) -> RgbaImage {
         let solid = self.one_in(3);
         let mut img = RgbaImage::new_filled(w as u32, h as u32, 0);
         let mut left = 0;
@@ -272,7 +269,7 @@ impl Rng {
     fn rect(&mut self, width: i32, height: i32) -> Rect {
         let (w, h) = match self.range(0, 6) {
             0 => (width * 2, height * 2),
-            1 => (width + 20, self.range(1, height)),
+            1 => (width + 20, self.range(1, height + 1)),
             2 => (self.range(-3, 3), self.range(-3, 3)),
             _ => (self.range(1, 60), self.range(1, 40)),
         };
@@ -311,17 +308,7 @@ impl Rng {
                 rgba: self.color(),
                 blend: self.blend(),
             },
-            5 => RenderCommand::DrawAtlasQuad {
-                x: rect.x as i16,
-                y: rect.y as i16,
-                w: rect.w.max(0) as u16,
-                h: rect.h.max(0) as u16,
-                region: Default::default(),
-                tint_rgba: self.color(),
-                flip_x: false,
-                blend: self.blend(),
-            },
-            6 => RenderCommand::DrawText {
+            5 => RenderCommand::DrawText {
                 text: self.text(),
                 x: rect.x,
                 y: rect.y,
@@ -329,7 +316,7 @@ impl Rng {
                 scale,
                 shadow: self.one_in(2),
             },
-            7 => RenderCommand::DrawTextOpaque {
+            6 => RenderCommand::DrawTextOpaque {
                 text: self.text(),
                 x: rect.x,
                 y: rect.y,
@@ -401,6 +388,135 @@ fn random_frames_match_the_per_pixel_reference() {
             }
         }
     }
+}
+
+struct Gpu {
+    composer: FrameComposer,
+    card: ReferenceGpu,
+}
+
+impl Gpu {
+    fn new(layers: u32) -> Self {
+        Self {
+            composer: FrameComposer::new(layers),
+            card: ReferenceGpu::new(layers),
+        }
+    }
+
+    fn draw(&mut self, commands: &[RenderCommand], cache: &TextureCache) -> Option<Vec<u8>> {
+        let picture = self.card.render(&mut self.composer, commands, cache);
+        picture.ok()
+    }
+}
+
+/// Fails at the first pixel that a GPU would draw differently.
+fn assert_same_picture(gpu: &[u8], software: &Software794x550Renderer, what: &str) {
+    let pixels = |rgba: &[u8]| rgba.as_chunks::<4>().0.to_vec();
+    let (gpu, software) = (pixels(gpu), pixels(software.as_rgba_bytes()));
+    assert_eq!(gpu.len(), software.len());
+    if let Some(i) = (0..gpu.len()).find(|&i| gpu[i] != software[i]) {
+        let (x, y) = (i % 794, i / 794);
+        panic!("{what}: ({x}, {y}) is {:?}, not {:?}", gpu[i], software[i]);
+    }
+}
+
+#[test]
+fn random_frames_look_the_same_on_a_gpu() {
+    let mut rng = Rng(0x6B0);
+    let mut gpu = Gpu::new(1);
+    for round in 0..6 {
+        // A new cache hands out the same ids for other pixels, like a cleared one does.
+        let mut cache = TextureCache::new();
+        let mut screen = Software794x550Renderer::new();
+        let mut textures = Vec::new();
+        for i in 0..10 {
+            let (w, h) = (rng.range(1, 700), rng.range(1, 300));
+            let (image, color_key) = (rng.image_of(w, h), rng.one_in(2));
+            let id = cache.insert_image(&format!("t{i}"), image, color_key);
+            textures.push((id, w, h));
+        }
+        textures.push((TextureId(99), 10, 10));
+        for frame in 0..4 {
+            let mut commands = vec![RenderCommand::Clear { rgb24: 0x10_2030 }];
+            commands.extend((0..80).map(|_| rng.command(&textures, 794, 550)));
+            screen.execute_commands(&commands, &cache);
+            let picture = gpu.draw(&commands, &cache).expect("fits the atlas");
+            assert_same_picture(&picture, &screen, &format!("round {round} frame {frame}"));
+        }
+        gpu.composer.forget_pages();
+    }
+}
+
+#[test]
+fn the_self_test_picture_looks_the_same_on_a_gpu() {
+    let (cache, commands) = self_test_scene();
+    let mut screen = Software794x550Renderer::new();
+    screen.execute_commands(&commands, &cache);
+    let picture = Gpu::new(ATLAS_LAYERS).draw(&commands, &cache).unwrap();
+    assert_same_picture(&picture, &screen, "self test");
+}
+
+/// Shows one texture as large as the screen allows, starting at column `x`.
+fn show(texture: TextureId, x: i32) -> Vec<RenderCommand> {
+    vec![
+        RenderCommand::Clear { rgb24: 0 },
+        RenderCommand::BlitSprite {
+            texture,
+            src: None,
+            dst_x: -x,
+            dst_y: 0,
+            flip_x: false,
+            alpha: 255,
+            blend: BlendMode::Alpha,
+        },
+    ]
+}
+
+#[test]
+fn a_full_atlas_makes_room_by_dropping_what_was_not_drawn_lately() {
+    let mut rng = Rng(7);
+    let mut cache = TextureCache::new();
+    // One layer has 255 pages next to the font. Each wall takes 35 of them.
+    let walls: Vec<TextureId> = (0..9)
+        .map(|i| cache.insert_image(&format!("w{i}"), rng.image_of(794, 550), false))
+        .collect();
+    let mut gpu = Gpu::new(1);
+    let mut screen = Software794x550Renderer::new();
+    for (step, wall) in [0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 0, 1, 2, 7]
+        .into_iter()
+        .enumerate()
+    {
+        let commands = show(walls[wall], 0);
+        screen.execute_commands(&commands, &cache);
+        let picture = gpu.draw(&commands, &cache).unwrap();
+        assert_same_picture(&picture, &screen, &format!("step {step}"));
+        let stats = gpu.composer.stats();
+        assert_eq!((stats.pages_in_frame, stats.capacity), (35, 255));
+        let evicted = [0, 0, 0, 0, 0, 0, 0, 0, 25, 60, 60, 95, 130, 130][step];
+        assert_eq!(stats.evicted, evicted, "step {step}");
+    }
+}
+
+#[test]
+fn a_picture_that_does_not_fit_is_refused_and_the_next_one_is_right() {
+    let mut rng = Rng(8);
+    let mut cache = TextureCache::new();
+    let walls: Vec<TextureId> = (0..8)
+        .map(|i| cache.insert_image(&format!("w{i}"), rng.image_of(794, 550), true))
+        .collect();
+    let everything: Vec<RenderCommand> = walls.iter().flat_map(|&wall| show(wall, 0)).collect();
+    let mut gpu = Gpu::new(1);
+    assert!(gpu.draw(&everything, &cache).is_none());
+
+    let mut screen = Software794x550Renderer::new();
+    for &wall in &walls {
+        screen.execute_commands(&show(wall, 3), &cache);
+        let picture = gpu.draw(&show(wall, 3), &cache).unwrap();
+        assert_same_picture(&picture, &screen, "after a refused picture");
+    }
+
+    let crowd = vec![everything[1].clone(); 70_000];
+    assert!(Gpu::new(ATLAS_LAYERS).draw(&crowd, &cache).is_none());
 }
 
 /// Edge smoothing spelled out per pixel, reading the neighbours in place.

@@ -1,24 +1,28 @@
-//! Local real-asset BMP decoding & GPU atlas tiling parity tests against `dist/cas/`,
+//! Local real-asset BMP decoding & GPU drawing parity tests against `dist/cas/`,
 //! `dist/manifests/vanilla.json` (`data/ui/*.bmp`), or `resources/vanilla-ui/` (READ-ONLY).
 //!
 //! Run via: `cargo test --workspace --release -- --ignored`
 
 use lf2_core::Edition;
-use lf2_render::{decode_bmp, GpuAtlasPacker, RowSpanSprite, TextureId};
+use lf2_render::{
+    decode_bmp, BlendMode, FrameComposer, ReferenceGpu, RenderCommand, RowSpanSprite,
+    Software794x550Renderer, TextureCache,
+};
 use lf2_testkit::dist::DistDir;
 use std::fs;
 use std::path::PathBuf;
 
 #[test]
 #[ignore = "requires local dist/cas/ real game assets"]
-fn parity_all_1345_cas_bmps_and_ultra_wide_wall_tiling() {
+fn parity_all_1345_cas_bmps_and_ultra_wide_walls() {
     let bmps = DistDir::locate().cas_files("bmp");
     assert_eq!(bmps.len(), 1345, "expected 1345 .bmp files in dist/cas/");
 
-    let mut atlas = GpuAtlasPacker::new(2048, 1, 1024, false);
+    let (mut composer, mut gpu) = (FrameComposer::default(), ReferenceGpu::default());
+    let mut screen = Software794x550Renderer::new();
+    let mut cache = TextureCache::new();
     let mut total_pixels: u64 = 0;
     let mut ultra_wide_walls = 0usize;
-    let mut next_tex_id = 1u32;
 
     for (idx, path) in bmps.iter().enumerate() {
         let raw = fs::read(path).expect("read .bmp");
@@ -27,12 +31,25 @@ fn parity_all_1345_cas_bmps_and_ultra_wide_wall_tiling() {
         assert!(img.width > 0 && img.height > 0);
         total_pixels += u64::from(img.width) * u64::from(img.height);
 
-        // Verify ultra-wide walls (e.g. Kate Ver3 5697x435 & 5000x368) tile cleanly into 2048x2048!
+        // Walls wider than any GPU texture layer (e.g. Kate Ver3 5697x435 & 5000x368) are cut up.
         if img.width > 2048 || img.height > 2048 {
             ultra_wide_walls += 1;
-            let tiles = atlas.pack_tiled_image(TextureId(next_tex_id), &img);
-            assert!(!tiles.is_empty());
-            next_tex_id += 1;
+            let texture = cache.insert_image(&path.to_string_lossy(), img.clone(), true);
+            for camera in (0..img.width as i32).step_by(700) {
+                let commands = [RenderCommand::BlitSprite {
+                    texture,
+                    src: None,
+                    dst_x: -camera,
+                    dst_y: 0,
+                    flip_x: false,
+                    alpha: 255,
+                    blend: BlendMode::Alpha,
+                }];
+                screen.clear_rgb24(0);
+                screen.execute_commands(&commands, &cache);
+                let drawn = gpu.render(&mut composer, &commands, &cache);
+                assert!(drawn.expect("fits") == screen.as_rgba_bytes(), "{camera}");
+            }
         }
         // Sample RowSpanSprite compilation on every 16th sheet
         if idx % 16 == 0 {
@@ -46,11 +63,6 @@ fn parity_all_1345_cas_bmps_and_ultra_wide_wall_tiling() {
     assert!(
         ultra_wide_walls >= 2,
         "expected >=2 ultra-wide >2048px BMPs (including Kate Ver3 walls), got {ultra_wide_walls}"
-    );
-    let stats = atlas.stats();
-    assert_eq!(
-        stats.overflowed, 0,
-        "tiled 2048x2048 atlas must have 0 overflows across all ultra-wide walls"
     );
 }
 

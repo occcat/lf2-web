@@ -6,6 +6,7 @@
 use crate::battle_render::{
     compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
 };
+use crate::gpu::GpuState;
 use crate::menu_render::{
     render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
     RecordingNotifyState,
@@ -79,6 +80,7 @@ pub struct Lf2App {
     pub pack_staging: Option<PackStagingSession>,
     pub last_pack_error: Option<String>,
     pub renderer: Lf2Renderer,
+    /// The current picture, unless a GPU draws it. [`Self::software_picture`] is always current.
     pub sw: Software794x550Renderer,
     pub audio: AudioMixer,
 
@@ -93,6 +95,7 @@ pub struct Lf2App {
     pub visual_interp: VisualInterpState,
     pub render_subtick_alpha: f32,
     pub(crate) present: PresentState,
+    pub(crate) gpu: GpuState,
 
     pub last_frame_time_ms: Option<f64>,
     pub accumulator_ms: f64,
@@ -149,6 +152,7 @@ impl Lf2App {
             visual_interp: VisualInterpState::new(false),
             render_subtick_alpha: 1.0,
             present: PresentState::new(),
+            gpu: GpuState::default(),
             last_frame_time_ms: None,
             accumulator_ms: 0.0,
             quit_requested: false,
@@ -2216,7 +2220,7 @@ impl Lf2App {
     }
 
     /// Advances the fixed-timestep accumulator (`33ms` normal / `3ms` fast-forward), renders
-    /// to `self.sw` if [`Self::needs_render`], and returns `false` if a clean exit was requested.
+    /// the picture if [`Self::needs_render`], and returns `false` if a clean exit was requested.
     pub fn tick_with_dt_ms(&mut self, dt_ms: f64) -> bool {
         if self.quit_requested {
             return false;
@@ -2258,14 +2262,15 @@ impl Lf2App {
         let _ = self.tick_with_dt_ms(dt);
     }
 
-    /// Renders the current scene (either Battle compositor or one of the 9 non-battle scenes)
-    /// into `self.sw` (`794×550` RGBA8888), unconditionally.
+    /// Draws the current scene (either Battle compositor or one of the 9 non-battle scenes)
+    /// unconditionally: into `self.sw` (`794×550` RGBA8888), or for a GPU if one is in use.
     pub fn render(&mut self) {
-        self.compose_frame();
+        self.record_frame();
+        self.draw_recorded();
         self.mark_presented();
     }
 
-    fn compose_frame(&mut self) {
+    fn record_frame(&mut self) {
         if self.in_battle() {
             if let Some(db) = self.db.as_ref() {
                 let bg = active_background(db, self.active_bg_id, self.world.bg_index);
@@ -2295,12 +2300,11 @@ impl Lf2App {
                     &self.vfs,
                     Some(bg),
                     &mut self.renderer,
-                    &mut self.sw,
                     &cfg,
                 );
-                let volume_or_recording = self.router.input.volume_display_timer > 0
-                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle;
-                if volume_or_recording {
+                if self.router.input.volume_display_timer > 0
+                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle
+                {
                     render_volume_and_notify_osd(
                         &mut self.renderer,
                         &self.router.input,
@@ -2314,9 +2318,6 @@ impl Lf2App {
                 if let Some((text, [r, g, b])) = &online_notice {
                     // Just above the volume bar.
                     self.renderer.draw_text(text, 4, 0x1FC, *r, *g, *b, 1, true);
-                }
-                if volume_or_recording || online_notice.is_some() {
-                    self.renderer.render_to_software(&mut self.sw);
                 }
                 return;
             }
@@ -2333,7 +2334,6 @@ impl Lf2App {
             recording: &self.recording_notify,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
-        self.renderer.render_to_software(&mut self.sw);
     }
 
     /// Mixes `frames` stereo f32 frames (`frames * 2` floats) into `self.audio_mix_buf`.

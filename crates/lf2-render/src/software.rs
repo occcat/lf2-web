@@ -51,6 +51,124 @@ fn blend_add(dst: &mut Pixel, src: u32, alpha: u8) {
     ];
 }
 
+/// The part of a filled rectangle inside a `width x height` screen, as columns and rows.
+pub(crate) fn visible_rect(
+    (x, y, w, h): (i32, i32, i32, i32),
+    width: u32,
+    height: u32,
+) -> Option<(Range<usize>, Range<usize>)> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let visible = |start: i32, len: i32, limit: u32| {
+        let limit = limit as i32;
+        start.clamp(0, limit) as usize..start.saturating_add(len).clamp(0, limit) as usize
+    };
+    let columns = visible(x, w, width);
+    let rows = visible(y, h, height);
+    (!columns.is_empty() && !rows.is_empty()).then_some((columns, rows))
+}
+
+/// The part of a blit that is on the screen and inside the texture. Both ranges of an axis have the
+/// same length; a mirrored blit shows `texels_x` from right to left.
+pub(crate) struct VisibleBlit {
+    pub columns: Range<usize>,
+    pub rows: Range<usize>,
+    pub texels_x: Range<usize>,
+    pub texels_y: Range<usize>,
+}
+
+impl VisibleBlit {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        entry: &TextureEntry,
+        src: Option<Rect>,
+        dst_x: i32,
+        dst_y: i32,
+        flip_x: bool,
+        blend: BlendMode,
+        width: u32,
+        height: u32,
+    ) -> Option<Self> {
+        let (tex_w, tex_h) = (entry.width as i32, entry.height as i32);
+        let (dst, src) = clip_blit_rect(
+            dst_x,
+            dst_y,
+            src.unwrap_or(Rect::new(0, 0, tex_w, tex_h)),
+            width as i32,
+            height as i32,
+            flip_x,
+        )?;
+        // The source rectangle may still reach past the texture.
+        let (left, right) = (src.x.max(0), (src.x + src.w).min(tex_w));
+        let (top, bottom) = (src.y.max(0), (src.y + src.h).min(tex_h));
+        if left >= right || top >= bottom {
+            return None;
+        }
+        // Columns missing from the texture leave a gap in images, while keyed sprites close it.
+        let gap = if entry.row_span.is_some() && blend != BlendMode::Opaque {
+            0
+        } else if flip_x {
+            src.x + src.w - right
+        } else {
+            left - src.x
+        };
+        let first_column = (dst.x + gap) as usize;
+        let first_row = (dst.y + top - src.y) as usize;
+        Some(Self {
+            columns: first_column..first_column + (right - left) as usize,
+            rows: first_row..first_row + (bottom - top) as usize,
+            texels_x: left as usize..right as usize,
+            texels_y: top as usize..bottom as usize,
+        })
+    }
+}
+
+/// The filled rectangles that make up a 1px outline. They do not overlap.
+pub(crate) fn outline(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> impl Iterator<Item = (i32, i32, i32, i32)> {
+    let sides = h - 2;
+    [
+        (x, y, w, 1),
+        (x, y + h - 1, w, i32::from(h > 1)),
+        (x, y + 1, 1, sides),
+        (x + w - 1, y + 1, i32::from(w > 1), sides),
+    ]
+    .into_iter()
+    .filter(move |&(_, _, part_w, part_h)| w > 0 && h > 0 && part_w > 0 && part_h > 0)
+}
+
+/// Every character of `text` with the position of its 8x8 cell, enlarged `scale` times.
+pub(crate) fn glyph_cells(
+    text: &str,
+    x: i32,
+    y: i32,
+    scale: i32,
+) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+    let mut at = (x, y);
+    text.bytes().filter_map(move |ch| {
+        if ch == b'\n' {
+            at = (x, at.1 + 10 * scale);
+            return None;
+        }
+        let cell = (ch, at.0, at.1);
+        at.0 += 8 * scale;
+        Some(cell)
+    })
+}
+
+pub(crate) const TEXT_SHADOW: u32 = pack_rgba(10, 10, 20, 255);
+
+/// An opaque colour given as `0x00BBGGRR`.
+pub(crate) fn pack_bgr(bgr: u32) -> u32 {
+    let [r, g, b, _] = bgr.to_le_bytes();
+    pack_rgba(r, g, b, 255)
+}
+
 /// How the texels of one blit combine with the framebuffer.
 #[derive(Copy, Clone)]
 struct RunStyle {
@@ -254,22 +372,13 @@ impl Software794x550Renderer {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: u32, blend: BlendMode) {
-        if w <= 0 || h <= 0 {
-            return;
-        }
         let alpha = (rgba >> 24) as u8;
         if alpha == 0 && blend != BlendMode::Opaque {
             return;
         }
-        let visible = |start: i32, len: i32, limit: u32| {
-            let limit = limit as i32;
-            start.clamp(0, limit) as usize..start.saturating_add(len).clamp(0, limit) as usize
-        };
-        let columns = visible(x, w, self.width);
-        let rows = visible(y, h, self.height);
-        if columns.is_empty() || rows.is_empty() {
+        let Some((columns, rows)) = visible_rect((x, y, w, h), self.width, self.height) else {
             return;
-        }
+        };
         let overwrites = match blend {
             BlendMode::Opaque => true,
             BlendMode::Alpha => alpha == 255,
@@ -293,18 +402,8 @@ impl Software794x550Renderer {
     }
 
     pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: u32, blend: BlendMode) {
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        self.fill_rect(x, y, w, 1, rgba, blend);
-        if h > 1 {
-            self.fill_rect(x, y + h - 1, w, 1, rgba, blend);
-        }
-        if h > 2 {
-            self.fill_rect(x, y + 1, 1, h - 2, rgba, blend);
-            if w > 1 {
-                self.fill_rect(x + w - 1, y + 1, 1, h - 2, rgba, blend);
-            }
+        for (x, y, w, h) in outline(x, y, w, h) {
+            self.fill_rect(x, y, w, h, rgba, blend);
         }
     }
 
@@ -322,39 +421,24 @@ impl Software794x550Renderer {
         if alpha == 0 && blend != BlendMode::Opaque {
             return;
         }
-        let (tex_w, tex_h) = (entry.width as i32, entry.height as i32);
-        let Some((dst, src)) = clip_blit_rect(
+        let visible = VisibleBlit::new(
+            entry,
+            src,
             dst_x,
             dst_y,
-            src.unwrap_or(Rect::new(0, 0, tex_w, tex_h)),
-            self.width as i32,
-            self.height as i32,
             flip_x,
-        ) else {
+            blend,
+            self.width,
+            self.height,
+        );
+        let Some(visible) = visible else {
             return;
         };
-
-        // The source rectangle may still reach past the texture.
-        let (left, right) = (src.x.max(0), (src.x + src.w).min(tex_w));
-        let (top, bottom) = (src.y.max(0), (src.y + src.h).min(tex_h));
-        if left >= right || top >= bottom {
-            return;
-        }
+        let (columns, rows, texels) = (visible.columns, visible.rows, visible.texels_x);
         let spans = entry
             .row_span
             .as_ref()
             .filter(|_| blend != BlendMode::Opaque);
-        // Columns missing from the texture leave a gap in images, while keyed sprites close it.
-        let gap = match spans {
-            Some(_) => 0,
-            None if flip_x => src.x + src.w - right,
-            None => left - src.x,
-        };
-        let first_column = (dst.x + gap) as usize;
-        let first_row = (dst.y + top - src.y) as usize;
-        let texels = left as usize..right as usize;
-        let columns = first_column..first_column + texels.len();
-        let rows = first_row..first_row + (bottom - top) as usize;
 
         let style = RunStyle {
             flip_x,
@@ -368,7 +452,7 @@ impl Software794x550Renderer {
         };
         self.settle(columns.clone(), rows.clone(), overwrites);
 
-        for (row, tex_row) in rows.zip(top as usize..) {
+        for (row, tex_row) in rows.zip(visible.texels_y) {
             let line = self.row_mut(row, columns.clone());
             let Some(sprite) = spans else {
                 let start = tex_row * entry.width as usize;
@@ -398,14 +482,7 @@ impl Software794x550Renderer {
 
     fn draw_text_raw(&mut self, text: &str, x: i32, y: i32, rgba: u32, scale: i32) {
         let s = scale.max(1);
-        let mut cur_x = x;
-        let mut cur_y = y;
-        for ch in text.bytes() {
-            if ch == b'\n' {
-                cur_x = x;
-                cur_y += 10 * s;
-                continue;
-            }
+        for (ch, cur_x, cur_y) in glyph_cells(text, x, y, s) {
             for (row, &bits) in (0..).zip(glyph_8x8(ch)) {
                 // Bit 7 is the leftmost column. Fill each run of set bits at once.
                 let mut bits = bits;
@@ -423,7 +500,6 @@ impl Software794x550Renderer {
                     bits &= (0xFF_u32 >> (start + len)) as u8;
                 }
             }
-            cur_x += 8 * s;
         }
     }
 
@@ -461,25 +537,6 @@ impl Software794x550Renderer {
                         self.blit_entry(entry, *src, *dst_x, *dst_y, *flip_x, *alpha, *blend);
                     }
                 }
-                RenderCommand::DrawAtlasQuad {
-                    x,
-                    y,
-                    w,
-                    h,
-                    tint_rgba,
-                    blend,
-                    ..
-                } => {
-                    // Fallback solid quad when rendering raw GPU atlas quads without GPU texture layers
-                    self.fill_rect(
-                        i32::from(*x),
-                        i32::from(*y),
-                        i32::from(*w),
-                        i32::from(*h),
-                        *tint_rgba,
-                        *blend,
-                    );
-                }
                 RenderCommand::DrawText {
                     text,
                     x,
@@ -490,7 +547,7 @@ impl Software794x550Renderer {
                 } => {
                     let s = (*scale).max(1);
                     if *shadow {
-                        self.draw_text_raw(text, *x + s, *y + s, pack_rgba(10, 10, 20, 255), s);
+                        self.draw_text_raw(text, *x + s, *y + s, TEXT_SHADOW, s);
                     }
                     self.draw_text_raw(text, *x, *y, *rgba, s);
                 }
@@ -506,27 +563,15 @@ impl Software794x550Renderer {
                         continue;
                     }
                     let s = (*scale).max(1);
-                    let bg_rgba = pack_rgba(
-                        (*bg_bgr & 0xFF) as u8,
-                        ((*bg_bgr >> 8) & 0xFF) as u8,
-                        ((*bg_bgr >> 16) & 0xFF) as u8,
-                        255,
-                    );
-                    let fg_rgba = pack_rgba(
-                        (*fg_bgr & 0xFF) as u8,
-                        ((*fg_bgr >> 8) & 0xFF) as u8,
-                        ((*fg_bgr >> 16) & 0xFF) as u8,
-                        255,
-                    );
                     self.fill_rect(
                         *x,
                         *y,
                         (text.len() as i32) * 8 * s,
                         8 * s,
-                        bg_rgba,
+                        pack_bgr(*bg_bgr),
                         BlendMode::Opaque,
                     );
-                    self.draw_text_raw(text, *x, *y, fg_rgba, s);
+                    self.draw_text_raw(text, *x, *y, pack_bgr(*fg_bgr), s);
                 }
             }
         }

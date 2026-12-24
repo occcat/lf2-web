@@ -41,6 +41,29 @@ use lf2_data::{AssetDb, BackgroundDef};
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
 pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 
+/// Stage mode: for how many ticks a dead enemy that still has to change sides or come back may be
+/// kept from lying down. After that it is treated as lying.
+///
+/// This is a safeguard of the port, not a rule of the original. There such an enemy leaves the fight
+/// only from a lying frame, so the stage hangs in 2.0a too when attacks keep the body in the air for
+/// good. Kate's editions have attacks that do. Whether the executables they shipped with differ could
+/// not be checked.
+///
+/// The limit leaves ordinary fights alone. In a survey of all editions the longest that a body was
+/// kept up and still came down by itself was 1087 ticks. Bodies that never came down stayed up for
+/// thousands, until the survey ended.
+pub const STUCK_CORPSE_TICKS: u16 = 1500;
+
+/// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CorpseTimers(pub [u16; MAX_OBJECTS]);
+
+impl Default for CorpseTimers {
+    fn default() -> Self {
+        Self([0; MAX_OBJECTS])
+    }
+}
+
 /// Player slot metadata (`0..8`) used by input dispatch, Stage, Tournament, and Camera.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PlayerSlotConfig {
@@ -177,6 +200,7 @@ pub struct WorldState {
     pub battle_hud_ctx: BattleHudContext,
     pub last_battle_hud: BattleHudResult,
     pub battle_troop_death_counted: [bool; MAX_OBJECTS],
+    pub corpse_timers: CorpseTimers,
     pub tournament_mgr: TournamentManager,
     pub tournament_active_match: Option<TournamentMatch>,
 
@@ -252,6 +276,7 @@ impl WorldState {
             battle_hud_ctx: BattleHudContext::default(),
             last_battle_hud: BattleHudResult::default(),
             battle_troop_death_counted: [false; MAX_OBJECTS],
+            corpse_timers: CorpseTimers::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -330,6 +355,7 @@ impl WorldState {
             battle_hud_ctx,
             last_battle_hud,
             battle_troop_death_counted,
+            corpse_timers,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -382,6 +408,7 @@ impl WorldState {
         self.stage_runtime.vars.clear();
         self.stage_runtime.input_locked = false;
         self.battle_troop_death_counted = [false; MAX_OBJECTS];
+        self.corpse_timers = CorpseTimers::default();
         self.audio_events.clear();
         self.world_events.clear();
     }
@@ -1496,6 +1523,7 @@ impl WorldState {
 
         for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
+                self.corpse_timers.0[i] = 0;
                 continue;
             }
             let fidx = self.pool.slots[i].file_idx;
@@ -1539,7 +1567,7 @@ impl WorldState {
                 && (self.pool.slots[i].clone >= 0 || self.pool.slots[i].team == 5 || i >= 20)
                 && self.pool.slots[i].blink_time > 0
                 && self.pool.slots[i].blink_time < 5;
-            if lying_dead {
+            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state) {
                 if self.pool.slots[i].join_hp > 0 {
                     let (ox, oy, oz, oteam) = {
                         let obj = &mut self.pool.slots[i];
@@ -1641,6 +1669,35 @@ impl WorldState {
                 }
             }
         }
+    }
+
+    /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
+    /// once the limit is reached.
+    ///
+    /// Only ticks in the air or in a hit pause count. Some of Kate's bosses play a scene of almost
+    /// 600 ticks on the ground between their last hit and lying down.
+    fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32) -> bool {
+        let obj = &mut self.pool.slots[slot];
+        let waits_to_lie = self.mode == GameMode::Stage
+            && obj_type == TYPE_CHARACTER
+            && obj.team == 5
+            && obj.hp <= 0
+            && (obj.join_hp > 0 || obj.reserve >= 2)
+            && state != STATE_LYING;
+        let timer = &mut self.corpse_timers.0[slot];
+        if !waits_to_lie {
+            *timer = 0;
+        } else if obj.y < 0 || obj.shaking > 0 {
+            *timer += 1;
+        }
+        if *timer < STUCK_CORPSE_TICKS {
+            return false;
+        }
+        *timer = 0;
+        (obj.y, obj.y_position) = (0, 0.0);
+        (obj.x_velocity, obj.y_velocity, obj.z_velocity) = (0.0, 0.0, 0.0);
+        (obj.pic_x_gain, obj.y_accl, obj.z_accl) = (0.0, 0.0, 0.0);
+        true
     }
 
     fn step_mid_frame_combat<O: SimObserver>(

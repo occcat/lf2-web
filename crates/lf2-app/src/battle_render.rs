@@ -364,11 +364,11 @@ pub fn render_battle_world(
         let mut fallback_small = [""; 8];
 
         for p in 0..8usize {
-            if world.pool.exists[p] {
+            if let Some(seat) = world.seat_in_slot(p).filter(|_| world.pool.exists[p]) {
                 if let Some(f) = db.file(world.pool.slots[p].file_idx) {
-                    primary_views[p] = object_to_render_view(p, &world.pool.slots[p]);
-                    primary_valid[p] = true;
-                    primary_small[p] = f.small.as_str();
+                    primary_views[seat] = object_to_render_view(p, &world.pool.slots[p]);
+                    primary_valid[seat] = true;
+                    primary_small[seat] = f.small.as_str();
                 }
             }
             let fp = p + 10;

@@ -4,8 +4,8 @@
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
 //! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
-//! 4. Name tags, the score board and the state JSON show every human by the number of the seat, and
-//!    the camera follows them all.
+//! 4. Name tags, the score board and the state JSON show every human by the number of the seat, the
+//!    camera follows them all, and every fighter uses the panel of the seat.
 //! 5. A match starts identically whatever either player did before.
 //! 6. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
@@ -654,6 +654,19 @@ fn player_labels(app: &mut Lf2App) -> Vec<String> {
     texts.filter(is_label).cloned().collect()
 }
 
+/// The panels at the top of the screen that show a fighter, counted from the left in two rows.
+fn used_panels(app: &mut Lf2App) -> Vec<i32> {
+    app.render();
+    let bars = app.renderer.commands().iter().filter_map(|c| match *c {
+        RenderCommand::FillRect { x, y, w, h, .. } if (w, h) == (0x7c, 10) => Some((x, y)),
+        _ => None,
+    });
+    let mut panels: Vec<i32> = bars.map(|(x, y)| x / 198 + y / 54 * 4).collect();
+    // Every fighter has several bars, all in the same panel.
+    panels.dedup();
+    panels
+}
+
 /// The labels in `humanPlayers`, the only list in the state JSON whose entries have a label.
 fn players_in_state(app: &Lf2App) -> Vec<String> {
     let json = app.build_state_json();
@@ -702,6 +715,18 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
     let labels = player_labels(&mut local);
     assert_eq!(labels, ["1P", "Com", "3P", "P1", "P3", "Com"]);
     assert_eq!(players_in_state(&local), ["P1", "P3"]);
+}
+
+#[test]
+fn every_fighter_uses_the_panel_of_the_seat() {
+    let mut app = local_match_with_an_empty_seat();
+    assert_eq!(used_panels(&mut app), [0, 2, 4]);
+    app.quick_vs(11, 10, 99);
+    assert_eq!(used_panels(&mut app), [0, 1]);
+
+    let mut app = build_app_with_fighters();
+    assert!(app.rollback_begin(0, 99, 1, 7, 5, 0b1010_0101));
+    assert_eq!(used_panels(&mut app), [0, 2, 5, 7]);
 }
 
 #[test]

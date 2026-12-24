@@ -59,3 +59,47 @@ fn main() {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_testkit::oracle::ExternalOracle;
+
+    /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
+    /// the original lowers them; raise them when it moves closer.
+    const IDENTICAL: [(Edition, usize); 5] = [
+        (Edition::Vanilla, 100),
+        (Edition::Ver1, 114),
+        (Edition::Ver2, 122),
+        (Edition::Ver3, 122),
+        (Edition::Ntsd, 80),
+    ];
+
+    /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
+    /// `LF2_ORACLE_DIR`.
+    #[test]
+    #[ignore = "requires dist/ and recordings of the original"]
+    fn no_scene_moves_away_from_the_original() {
+        let Some(oracle) = ExternalOracle::open("moves against the original's battle loop") else {
+            return;
+        };
+        let dist = DistDir::locate();
+        std::thread::scope(|scope| {
+            for (edition, expected) in IDENTICAL {
+                let (oracle, dist) = (&oracle, &dist);
+                scope.spawn(move || {
+                    let name = edition.as_str();
+                    let trace = oracle.file(&format!("original-parity/{name}.trace"));
+                    oracle.file(&format!("original-parity/{name}.scenes"));
+                    let db = dist.load_edition_db(edition);
+                    let rows = report::compare(trace.parent().unwrap(), name, edition, &db);
+                    let same = rows.iter().filter(|row| row.first.is_none()).count();
+                    assert!(
+                        same >= expected,
+                        "{name}: {same} identical scenes instead of {expected}"
+                    );
+                });
+            }
+        });
+    }
+}

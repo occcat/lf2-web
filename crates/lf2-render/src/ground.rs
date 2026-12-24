@@ -3,8 +3,11 @@
 //! LF2 backgrounds were drawn for 16-bit displays: a `rect:` layer fills the ground and opaque
 //! tiles sit on top, their borders quantising to the very same RGB565 value. In 24-bit the tiles
 //! keep their exact palette colour while `0x0040C710` rounds the fill up by `0x070707`, so every
-//! tile shows as a darker rectangle. Painting the fill in the tiles' own border colour restores
-//! the seamless ground.
+//! tile shows as a darker rectangle.
+//!
+//! The original hides this on four maps only, by a table in its background painter
+//! ([`original_fill`]). Painting a fill in the border colour of the tiles over it restores the
+//! seamless ground on any map.
 
 use crate::bmp::rgba_to_rgb24;
 use crate::cache::{TextureCache, TextureEntry};
@@ -12,6 +15,18 @@ use lf2_core::{MemoryVfs, WINDOW_WIDTH};
 use lf2_data::{BackgroundDef, BgLayer};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+
+/// The colour the original paints for a flat layer of `rgb`. Parity: `0x0041a250`, which swaps four
+/// ground colours, whatever the map, for the ones their neighbouring bitmaps really have.
+pub(crate) const fn original_fill(rgb: u32) -> u32 {
+    match rgb {
+        0x17_5317 => 0x10_4F10, // Lion Forest
+        0x57_5347 => 0x5A_4E4B, // Stanley Prison
+        0x97_7757 => 0x9A_6E5A, // The Great Wall
+        0x47_3F1F => 0x42_3818, // Queen's Island
+        _ => rgb,
+    }
+}
 
 /// Matched fill colours of the background drawn last, one slot per layer.
 #[derive(Clone, Debug, Default)]
@@ -128,10 +143,10 @@ mod tests {
     use crate::scene::Lf2Renderer;
     use lf2_data::convert_rect16_to_rgb24;
 
-    /// `rect: 4706` of Lion Forest, RGB565 (2, 19, 2).
-    const GROUND_565: u32 = 4706;
-    const TILE_EDGE: u32 = 0x10_4F10;
-    const ORIGINAL_FILL: u32 = 0x17_5317;
+    /// RGB565 (2, 20, 2), which the original converts and leaves alone.
+    const GROUND_565: u32 = 4738;
+    const TILE_EDGE: u32 = 0x10_5310;
+    const ORIGINAL_FILL: u32 = 0x17_5717;
 
     /// Encodes a tile whose border is `edge` and whose inside is `inner`.
     fn tile(w: u32, h: u32, edge: u32, inner: u32) -> Vec<u8> {
@@ -177,7 +192,7 @@ mod tests {
         let mut vfs = MemoryVfs::new();
         vfs.write_file("land.bmp", tile(20, 10, TILE_EDGE, 0x11_5011));
         let bg = stage(
-            "rect: 4706",
+            "rect: 4738",
             "layer: land.bmp transparency: 0 width: 1600 x: 0 y: 400 loop: 520 layer_end\n",
         );
         assert_eq!(convert_rect16_to_rgb24(GROUND_565), ORIGINAL_FILL);
@@ -201,7 +216,7 @@ mod tests {
         vfs.write_file("inner.bmp", tile(20, 10, 0x9A_6E5A, TILE_EDGE));
         vfs.write_file("land.bmp", tile(20, 10, TILE_EDGE, TILE_EDGE));
         let bg = stage(
-            "rect: 4706",
+            "rect: 4738",
             "layer: inner.bmp width: 794 x: 0 y: 400 layer_end\n\
              layer: land.bmp width: 794 x: 0 y: 346 layer_end\n\
              layer: land.bmp width: 794 x: 0 y: 528 layer_end\n\
@@ -215,12 +230,62 @@ mod tests {
         );
     }
 
+    /// The flat layers of the four maps and the bitmap colours they sit next to in the game files.
+    #[test]
+    fn four_grounds_are_swapped_like_the_original_with_or_without_blending() {
+        let vfs = MemoryVfs::new();
+        let mut renderer = Lf2Renderer::new();
+        for (map, rect, converted, painted) in [
+            ("Lion Forest", 4706, 0x17_5317, 0x10_4F10),
+            ("Stanley Prison", 21096, 0x57_5347, 0x5A_4E4B),
+            ("The Great Wall", 37770, 0x97_7757, 0x9A_6E5A),
+            ("Queen's Island", 16835, 0x47_3F1F, 0x42_3818),
+        ] {
+            assert_eq!(convert_rect16_to_rgb24(rect), converted, "{map}");
+            for fill in [format!("rect: {rect}"), format!("rect32: {converted}")] {
+                for blend in [true, false] {
+                    renderer.set_ground_blend(blend);
+                    let drawn = drawn_fill(&mut renderer, &vfs, &stage(&fill, ""));
+                    assert_eq!(drawn, painted, "{map}: {fill}, blend {blend}");
+                }
+            }
+            // One step of any 16-bit channel away nothing is swapped.
+            for other in [
+                rect - 1,
+                rect + 1,
+                rect - 32,
+                rect + 32,
+                rect - 2048,
+                rect + 2048,
+            ] {
+                let bg = stage(&format!("rect: {other}"), "");
+                let drawn = drawn_fill(&mut renderer, &vfs, &bg);
+                assert_eq!(drawn, convert_rect16_to_rgb24(other), "{map}: {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_matching_tile_still_beats_the_swapped_colour() {
+        let mut vfs = MemoryVfs::new();
+        // The same RGB565 value as Lion Forest's ground, but not the colour the table names.
+        vfs.write_file("land.bmp", tile(20, 10, 0x11_4C12, 0));
+        let bg = stage(
+            "rect: 4706",
+            "layer: land.bmp width: 794 x: 0 y: 400 layer_end\n",
+        );
+        let mut renderer = Lf2Renderer::new();
+        assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), 0x11_4C12);
+        renderer.set_ground_blend(false);
+        assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), 0x10_4F10);
+    }
+
     #[test]
     fn explicit_rect32_fill_is_never_changed() {
         let mut vfs = MemoryVfs::new();
         vfs.write_file("land.bmp", tile(20, 10, TILE_EDGE, TILE_EDGE));
         // Quantises to the tile's RGB565 value, yet the data asked for this exact colour.
-        let explicit = 0x12_4E12;
+        let explicit = 0x12_5212;
         assert_eq!(quantize_rgb565(explicit), quantize_rgb565(TILE_EDGE));
         let bg = stage(
             &format!("rect32: {explicit}"),
@@ -232,16 +297,16 @@ mod tests {
     #[test]
     fn most_common_border_colour_wins_and_ties_pick_the_lowest() {
         let mut vfs = MemoryVfs::new();
-        vfs.write_file("small.bmp", tile(6, 6, 0x10_4C10, 0));
-        vfs.write_file("large.bmp", tile(20, 10, 0x12_4F10, 0));
-        vfs.write_file("twin.bmp", tile(20, 10, 0x11_4F10, 0));
+        vfs.write_file("small.bmp", tile(6, 6, 0x10_5010, 0));
+        vfs.write_file("large.bmp", tile(20, 10, 0x12_5310, 0));
+        vfs.write_file("twin.bmp", tile(20, 10, 0x11_5310, 0));
         let layer = |name: &str| format!("layer: {name}.bmp width: 794 x: 0 y: 400 layer_end\n");
 
-        let bg = stage("rect: 4706", &(layer("small") + &layer("large")));
-        assert_eq!(drawn_fill(&mut Lf2Renderer::new(), &vfs, &bg), 0x12_4F10);
+        let bg = stage("rect: 4738", &(layer("small") + &layer("large")));
+        assert_eq!(drawn_fill(&mut Lf2Renderer::new(), &vfs, &bg), 0x12_5310);
 
-        let bg = stage("rect: 4706", &(layer("large") + &layer("twin")));
-        assert_eq!(drawn_fill(&mut Lf2Renderer::new(), &vfs, &bg), 0x11_4F10);
+        let bg = stage("rect: 4738", &(layer("large") + &layer("twin")));
+        assert_eq!(drawn_fill(&mut Lf2Renderer::new(), &vfs, &bg), 0x11_5310);
     }
 
     #[test]
@@ -260,7 +325,7 @@ mod tests {
     fn cached_fill_follows_background_and_texture_changes() {
         let mut vfs = MemoryVfs::new();
         let land = "layer: land.bmp width: 794 x: 0 y: 400 layer_end\n";
-        let bg = stage("rect: 4706", land);
+        let bg = stage("rect: 4738", land);
         let mut renderer = Lf2Renderer::new();
 
         // The tile arrives after the background was first drawn (streamed packs, slow mounts).
@@ -270,13 +335,13 @@ mod tests {
         assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), TILE_EDGE);
 
         // Hot reload replaces the bitmap behind the same path.
-        vfs.write_file("land.bmp", tile(20, 10, 0x12_4F11, 0));
+        vfs.write_file("land.bmp", tile(20, 10, 0x12_5311, 0));
         assert!(renderer.release_texture(&vfs, "land.bmp"));
-        assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), 0x12_4F11);
+        assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), 0x12_5311);
 
         // Another background never sees the previous one's fills.
         let red = stage("rect: 63488", land);
         assert_eq!(drawn_fill(&mut renderer, &vfs, &red), 0xFF_0707);
-        assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), 0x12_4F11);
+        assert_eq!(drawn_fill(&mut renderer, &vfs, &bg), 0x12_5311);
     }
 }

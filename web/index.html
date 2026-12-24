@@ -216,7 +216,7 @@
   #canvasFrame.expanded #functionControls { position: absolute; right: 51px; top: 14px; }
   #canvasFrame.expanded #functionToggle { background: #15151bcc; border: 1px solid #ffffff26; }
   #canvasFrame.expanded #functionPanel { right: -37px; }
-  @media (min-width: 661px), (max-width: 349px), (orientation: landscape) {
+  @media (min-width: 661px), (max-width: 374px), (orientation: landscape) {
     @container (max-width: 610px) {
       #functionToggle span { display: none; }
       #functionToggle { padding: 0 5px; }
@@ -311,7 +311,10 @@
   }
   @media(max-width: 660px) {
     :root { --pad: 14px; }
-    header { height: auto; padding: 10px 12px; flex-wrap: wrap; }
+    header { height: auto; padding: 10px 12px; flex-wrap: wrap; position: relative; }
+    /* 面板对齐顶栏而不是按钮，按钮位置变动时也不会超出窗口。 */
+    header #functionControls { position: static; }
+    header #functionPanel { top: 47px; right: 12px; }
     #kateSubRow:not(.hidden) { display: contents; }
     #kateSubRow .divider { display: none; }
     #modePills { order: 1; width: 100%; margin-top: 6px; }
@@ -321,6 +324,9 @@
     .controls { flex-wrap: wrap; gap: 14px; }
     #keyGuide { order: 1; width: 100%; gap: 10px; }
     #engineTelemetry { gap: 10px; }
+  }
+  @media(max-width: 339px) {
+    header > .i-game { display: none; }
   }
   @media(max-height: 720px) {
     .nav-scroll { padding-top: 0; }
@@ -490,7 +496,7 @@
       <button id="btnRefillMp" title="恢复所有角色的体力与魔力"><svg class="icon i-heart" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg>满血满蓝</button>
       <button id="btnUnlock" title="解锁当前版本所有隐藏角色"><svg class="icon i-unlock" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-unlock"/></svg><span>解锁隐藏角色</span></button>
       <button id="btnSmoothing" class="active" aria-pressed="true" title="平滑角色和特效的斜向边缘，关闭后保留原始像素"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edge"/></svg>平滑轮廓<i class="switch"></i></button>
-      <button id="btnGroundBlend" class="active" aria-pressed="true" title="让地面底色与地面贴图一致，消除地上的矩形色块。关闭后为原版画面"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-blend"/></svg>消除地面色块<i class="switch"></i></button>
+      <button id="btnGroundBlend" class="active" aria-pressed="true" title="让自制地图的地面底色与贴图一致，消除地上的矩形色块。自带地图开关前后相同。关闭后为原版画面"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-blend"/></svg>消除地面色块<i class="switch"></i></button>
       <button id="btnSubtick" aria-pressed="false" title="在两个逻辑帧之间补出移动过程，高刷新率屏幕上更流畅，但会增加 CPU 占用。不影响判定和操作"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-motion"/></svg>高刷补帧<i class="switch"></i></button>
       <button id="btnGpu" class="active" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-screen"/></svg>GPU 渲染<i class="switch"></i></button>
       <button id="btnHitbox" aria-pressed="false" title="显示帧号、攻击框与受击框"><svg class="icon i-scan" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scan"/></svg>碰撞框透视<i class="switch"></i></button>
@@ -579,7 +585,7 @@
             <select id="keyPresetSelect" aria-label="P1 键位">
               <option value="0">WASD · J / K / L</option>
               <option value="1">方向键 · Z / X / C</option>
-              <option value="2">小键盘 · Ins / Home / Del</option>
+              <option value="2">游戏内的控制设置</option>
             </select>
           </label>
           <div id="keyGuide"></div>
@@ -1122,7 +1128,10 @@
     } else if (n === 10) {
       document.getElementById('btnHitbox').click();
     } else {
-      volSlider.value = masterVolPct + (n === 11 ? -5 : 5);
+      // 由引擎调整，画面左下角会像原版那样显示音量，全屏时也看得到。
+      game.sendVk(0x6f + n, true);
+      game.sendVk(0x6f + n, false);
+      volSlider.value = game.getState().masterVol;
       volSlider.dispatchEvent(new Event('input'));
     }
     syncFunctions(game.getState());
@@ -1422,24 +1431,57 @@ function icon(name) {
     canvas.focus();
   };
 
-  const presets = [
-    ['W', 'A', 'S', 'D', 'J', 'K', 'L'],
-    ['↑', '←', '↓', '→', 'Z', 'X', 'C'],
-    ['8', '4', '5', '6', 'Ins', 'Home', 'Del']
-  ];
+  // 引擎正在使用的键位：每名玩家依次为上、下、左、右、攻击、跳跃、防御的虚拟键码。启动前先按默认方案显示。
+  let playerKeys = [[87, 83, 65, 68, 74, 75, 76]];
 
-  function currentKeys() {
-    return presets[document.getElementById('keyPresetSelect').value];
+  const KEY_NAMES = {
+    8: '退格', 9: 'Tab', 13: '回车', 16: 'Shift', 17: 'Ctrl', 20: 'Caps', 32: '空格', 33: 'PgUp', 34: 'PgDn',
+    35: 'End', 36: 'Home', 37: '←', 38: '↑', 39: '→', 40: '↓', 45: 'Ins', 46: 'Del',
+    106: '小键盘 *', 107: '小键盘 +', 109: '小键盘 -', 110: '小键盘 .', 111: '小键盘 /',
+    186: ';', 187: '=', 188: ',', 189: '-', 190: '.', 191: '/', 192: '`', 219: '[', 220: '\\', 221: ']', 222: "'"
+  };
+
+  function keyName(vk) {
+    if ((vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90)) return String.fromCharCode(vk);
+    if (vk >= 96 && vk <= 105) return '小键盘 ' + (vk - 96);
+    if (vk >= 1000 && vk <= 1015) return '手柄 ' + (vk - 999);
+    return KEY_NAMES[vk] || '未设置';
+  }
+
+  // 几个键都在小键盘上时只写一次“小键盘”。
+  function keyGroup(vks) {
+    const names = vks.map(keyName);
+    const pad = '小键盘 ';
+    return names.every(name => name.startsWith(pad))
+      ? { prefix: pad, names: names.map(name => name.slice(pad.length)) } : { prefix: '', names };
+  }
+
+  function movementKeys(slot) {
+    const [up, down, left, right] = playerKeys[slot];
+    return [up, left, down, right];
   }
 
   function renderKeys() {
-    const keys = currentKeys();
-    const groups = [['移动', keys.slice(0, 4)], ['攻击', [keys[4]]], ['跳跃', [keys[5]]], ['防御', [keys[6]]]];
-    document.getElementById('keyGuide').innerHTML = groups.map(([label, values]) =>
-      `<span class="keys">${label}${values.map(v => `<kbd>${v}</kbd>`).join('')}</span>`
-    ).join('');
+    const [attack, jump, guard] = playerKeys[0].slice(4);
+    const groups = [['移动', movementKeys(0)], ['攻击', [attack]], ['跳跃', [jump]], ['防御', [guard]]];
+    document.getElementById('keyGuide').innerHTML = groups.map(([label, vks]) => {
+      const { prefix, names } = keyGroup(vks);
+      return `<span class="keys">${label} ${prefix}${names.map(name => `<kbd>${name}</kbd>`).join('')}</span>`;
+    }).join('');
   }
   renderKeys();
+
+  // 换版本、换方案、在游戏内改键都会改变键位，所以一律以引擎报告的为准。
+  function syncKeys(st) {
+    if (!st?.playerKeys) return;
+    const select = document.getElementById('keyPresetSelect');
+    if (select.value !== String(st.p1Preset)) select.value = st.p1Preset;
+    if (String(st.playerKeys) === String(playerKeys)) return;
+    playerKeys = st.playerKeys;
+    renderKeys();
+    renderCombos(EDITION_FAMILY[activeEdition]);
+    if (activeManifest) renderCharacterMoves(activeManifest.characters || [], search.value);
+  }
 
   const editionActions = {
     kate: [
@@ -1702,6 +1744,7 @@ function icon(name) {
       const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
       if (Module._lf2_web_set_p1_preset) Module._lf2_web_set_p1_preset(preset);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
+      syncKeys(window.__lf2KateWeb.getState());
 
       bootOverlay.classList.add('hidden');
       document.getElementById('statusDot').classList.add('live');
@@ -1739,25 +1782,11 @@ function icon(name) {
 
   function getPlayerKeySummary(slotIdx) {
     if (network.localSlot() != null) slotIdx = 0;
-    if (slotIdx > 3) return ''; // Only the first four seats have keys on this machine.
-    const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
-    if (preset === 0) {
-      return [
-        'WASD 移动 ｜ J 攻 / K 跳 / L 防',
-        '↑↓←→ 移动 ｜ 小键盘 1 攻 / 2 跳 / 3 防',
-        '小键盘 8546 移动 ｜ 7 攻 / 9 跳 / + 防',
-        'TFGH 移动 ｜ R 攻 / Y 跳 / U 防'
-      ][slotIdx] || '';
-    }
-    if (preset === 1) {
-      return [
-        '↑↓←→ 移动 ｜ Z 攻 / X 跳 / C 防',
-        'WASD 移动 ｜ F 攻 / G 跳 / H 防',
-        'IJKL 移动 ｜ U 攻 / O 跳 / P 防',
-        '小键盘 8546 移动 ｜ 1 攻 / 2 跳 / 3 防'
-      ][slotIdx] || '';
-    }
-    return '按「控制设定」中 P' + (slotIdx + 1) + ' 键位操作';
+    if (!playerKeys[slotIdx]) return ''; // Only the first four seats have keys on this machine.
+    const { prefix, names } = keyGroup(movementKeys(slotIdx));
+    const [attack, jump, guard] = playerKeys[slotIdx].slice(4).map(keyName);
+    const movement = names.join(names.every(name => name.length === 1) ? '' : ' ');
+    return escapeText(`${prefix}${movement} 移动 ｜ ${attack} 攻 / ${jump} 跳 / ${guard} 防`);
   }
 
 function updateDrawerScopeButtons() {
@@ -1783,7 +1812,7 @@ function updateDrawerScopeButtons() {
   }
 
   function commandKeys(input) {
-    const [up, left, down, right, attack, jump, guard] = currentKeys();
+    const [up, down, left, right, attack, jump, guard] = playerKeys[0].map(keyName);
     const map = { 上: up, 左: left, 下: down, 前: right, 攻: attack, 跳: jump, 防: guard };
     if (!/^[上下前左攻跳防+ /→]+$/.test(input)) return '';
     return input.split(' → ').map(step => {
@@ -1968,9 +1997,7 @@ function updateDrawerScopeButtons() {
   document.getElementById('keyPresetSelect').addEventListener('change', (e) => {
     const val = parseInt(e.target.value, 10);
     if (engineStarted) Module._lf2_web_set_p1_preset(val);
-    renderKeys();
-    renderCombos(EDITION_FAMILY[activeEdition]);
-    if (activeManifest) renderCharacterMoves(activeManifest.characters, search.value);
+    syncKeys(window.__lf2KateWeb.getState());
     canvas.focus();
   });
 
@@ -2229,6 +2256,7 @@ function updateDrawerScopeButtons() {
     if (!st || !window.__lf2KateWeb.isReady()) return;
 
     syncFunctions(st);
+    syncKeys(st);
     if (kateMusicActive !== !!st.kateBgm) {
       kateMusicActive = !!st.kateBgm;
       syncBgmElementVolume();
@@ -2277,6 +2305,14 @@ function updateDrawerScopeButtons() {
     }
   }, 300);
 
+  function showEngineFailure(err) {
+    const missing = /HTTP (\d+)/.exec(err?.message);
+    const reason = missing ? `服务器没有提供引擎文件（HTTP ${missing[1]}）` : `引擎文件下载或启动失败${err ? `（${err.message}）` : ''}`;
+    document.getElementById('scene').textContent = '加载失败';
+    bootTitle.textContent = '游戏引擎加载失败';
+    bootSub.textContent = reason + '。请检查网络，然后刷新页面重试。';
+  }
+
   const BUILD_VER = '20261223p';
   window.Module = {
     canvas,
@@ -2286,6 +2322,7 @@ function updateDrawerScopeButtons() {
     locateFile: (path, prefix) => (prefix || '') + path + '?v=' + BUILD_VER,
     print: (t) => console.log('[LF2]', t),
     printErr: (t) => console.warn('[LF2:err]', t),
+    onAbort: showEngineFailure,
     onRuntimeInitialized: () => {
       const params = new URLSearchParams(location.search);
       const urlMode = params.get('ed') || params.get('mode');
@@ -2302,6 +2339,6 @@ function updateDrawerScopeButtons() {
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261223p"></script>
+<script src="lf2_kate.js?v=20261223p" onerror="Module.onAbort()"></script>
 </body>
 </html>

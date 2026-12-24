@@ -1970,6 +1970,7 @@
   }).catch(function (err) {
     if (typeof Module.printErr === 'function') Module.printErr(String(err));
     else if (global.console && global.console.error) global.console.error('[LF2 loader]', err);
+    if (typeof Module.onAbort === 'function') Module.onAbort(err);
     throw err;
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

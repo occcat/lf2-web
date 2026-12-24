@@ -37,7 +37,7 @@ lf2-gameplay = { path = "crates/lf2-gameplay" }
 lf2-render = { path = "crates/lf2-render" }
 lf2-audio = { path = "crates/lf2-audio" }
 lf2-app = { path = "crates/lf2-app" }
-# 仅供测试与基准使用，生产 crate 只能放进 [dev-dependencies]。
+# 仅供测试与基准使用，生产 crate 只能放进 [dev-dependencies]，或由 lf2-wasm 的 qa 特性按需启用。
 lf2-testkit = { path = "crates/lf2-testkit" }
 lf2-golden = { path = "crates/lf2-golden" }
 

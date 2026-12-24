@@ -6,6 +6,9 @@
 //! to the thin `extern "C"` C-ABI pointer boundary matching `web/lf2_loader.js` and
 //! `tools/build_engine.py` (`#42`).
 
+#[cfg(any(test, feature = "qa"))]
+#[forbid(unsafe_code)]
+pub mod qa_audit;
 #[forbid(unsafe_code)]
 pub mod qa_harness;
 
@@ -929,6 +932,33 @@ pub extern "C" fn qa_sheet_start(id: i32, index: i32) -> i32 {
     with_host(|host| host.qa_sheet_start(id, index))
 }
 
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_audit_begin() {
+    with_host(QaHost::qa_audit_begin);
+}
+
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn qa_audit_report() -> *const c_char {
+    with_host(|host| {
+        let json = host.qa_audit_report();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+/// Runs one suite of `lf2-golden` and returns the body of its golden file. Empty for unknown names.
+///
+/// # Safety
+/// `suite` must be a valid NUL-terminated UTF-8 C string (or null).
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub unsafe extern "C" fn qa_golden(suite: *const c_char) -> *const c_char {
+    let suite = unsafe { str_from_cstr(suite) };
+    let text = lf2_golden::run_suite(suite).unwrap_or_default();
+    with_host(|host| host.app.store_cstr(&text).as_ptr().cast::<c_char>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,12 +1139,148 @@ jump_distancez 3.0
         );
     }
 
+    /// Casts the fixture fireball, whose `opoint` asks for frame 0 of object 200.
+    fn audited_fireball(ball_dat: &[u8]) -> String {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        host.vfs.write_file("data/ball.dat", encrypt_dat(ball_dat));
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 80);
+        host.world.pool.slots[0].frame_id1 = 240;
+        host.world.pool.slots[0].wait_counter = 0;
+        host.qa_audit_begin();
+        host.qa_ticks(400);
+        host.qa_audit_report()
+    }
+
+    #[test]
+    fn audit_reports_objects_spawned_into_undefined_frames() {
+        let report = audited_fireball(
+            b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 10 hit pic: 0 state: 3000 wait: 3 next: 1000 centerx: 10 centery: 10 <frame_end>\n",
+        );
+        assert!(
+            report.contains("\"missing\":[{\"id\":200,\"frame\":0,\"type\":3,\"objects\":"),
+            "the ball must be followed while it has no frame data: {report}"
+        );
+        assert!(
+            report.contains("\"origins\":{\"spawn:11:240\":"),
+            "the caster's frame must be named as the source: {report}"
+        );
+        assert!(
+            report.contains("\"residue\":[{\"id\":200,\"frame\":0,\"type\":3,\"count\":"),
+            "stuck balls must still be alive at the end: {report}"
+        );
+    }
+
+    #[test]
+    fn audit_reports_sprites_without_a_sheet_cell_and_motionless_effects() {
+        let report = audited_fireball(
+            b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 0 stay pic: 7 state: 3005 wait: 5 next: 0 centerx: 10 centery: 10 <frame_end>\n",
+        );
+        assert!(
+            report.contains("\"missing\":[]"),
+            "frame 0 exists: {report}"
+        );
+        assert!(
+            report.contains("\"unmapped\":[{\"id\":200,\"frame\":0,\"type\":3,\"pic\":7,"),
+            "a file without sheets cannot show pic 7: {report}"
+        );
+    }
+
+    #[test]
+    fn audit_names_the_former_occupant_of_a_slot() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 300);
+        host.qa_audit_begin();
+        host.qa_ticks(1);
+        host.world.pool.slots[0].file_idx = host.world.pool.slots[1].file_idx;
+        host.world.pool.slots[0].frame_id1 = 398;
+        host.qa_ticks(1);
+        let report = host.qa_audit_report();
+        assert!(
+            report.contains("\"origins\":{\"replaced:11:"),
+            "a slot that changes its object must not look like a frame jump: {report}"
+        );
+    }
+
+    #[test]
+    fn audit_forgets_what_the_previous_match_left_behind() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        let mut replay = || {
+            host.qa_audit_begin();
+            host.qa_duel(11, 1, 1, 300);
+            host.world.pool.slots[0].frame_id1 = 398;
+            host.qa_ticks(50);
+            // The duel fixture keeps the world's counters running, so only the findings can match.
+            let report = host.qa_audit_report();
+            report[report.find("\"missing\"").unwrap()..].to_string()
+        };
+        let first = replay();
+        assert!(
+            first.contains("\"objects\":1,\"ticks\":50,"),
+            "the fighter must be seen on its undefined frame: {first}"
+        );
+        assert_eq!(first, replay(), "the same match must give the same report");
+    }
+
+    #[test]
+    fn audit_lists_stage_enemies_before_allies() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 300);
+        host.qa_audit_begin();
+        let file = host.world.pool.slots[0].file_idx;
+        for slot in 2..60 {
+            host.world.pool.exists[slot] = true;
+            host.world.pool.slots[slot].file_idx = file;
+            host.world.pool.slots[slot].team = 1;
+        }
+        host.world.pool.slots[59].team = 5;
+        let report = host.qa_audit_report();
+        let cast = &report[report.find("\"cast\"").unwrap()..];
+        let slots: Vec<&str> = cast
+            .split("\"slot\":")
+            .skip(1)
+            .map(|entry| entry.split(',').next().unwrap())
+            .collect();
+        assert_eq!(slots.len(), 48, "the list stays bounded: {cast}");
+        assert_eq!(&slots[..2], ["0", "59"], "{cast}");
+    }
+
+    #[test]
+    fn audit_stays_quiet_until_it_is_started() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 0);
+        host.qa_ticks(20);
+        assert!(host
+            .qa_audit_report()
+            .starts_with("{\"ticks\":0,\"peak\":0,"));
+        host.qa_audit_begin();
+        host.qa_ticks(20);
+        let report = host.qa_audit_report();
+        assert!(report.starts_with("{\"ticks\":20,\"peak\":"));
+        assert!(
+            report.contains("\"cast\":[{\"slot\":0,\"id\":11,\"team\":")
+                && report.contains("},{\"slot\":1,\"id\":1,\"team\":"),
+            "the final scene must list both fighters: {report}"
+        );
+    }
+
     #[test]
     fn qa_stage_start_advance_and_online_determinism_work() {
         let mut host = QaHost::new();
         populate_synthetic_vfs(&mut host);
         assert_eq!(host.qa_init(0), 5);
         assert_eq!(host.qa_stage_phase_count(0), 1);
+        // Not in the character menu, so no player could start with it.
+        assert_eq!(host.qa_stage_start(99, 0, 1, 1, 1, 1, 0), -1);
         assert_eq!(host.qa_stage_start(11, 0, 1, 1, 1, 1, 0), 1);
 
         let snap = host.qa_stage_advance(25, 0);

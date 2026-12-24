@@ -60,6 +60,12 @@ pub enum HostCallbackEvent {
     ShowKateModal,
     OpenOnline,
     ToggleFullscreen,
+    /// The player saved the control settings of this edition. The host keeps the text for
+    /// [`Lf2App::restore_controls`], and calls [`Lf2App::controls_not_kept`] if it cannot.
+    ControlsSaved {
+        edition: Edition,
+        text: String,
+    },
     /// Wait on this UDP port for an opponent. Answered through [`Lf2App::router`]'s `net_lobby`.
     NetHost {
         port: u16,
@@ -318,8 +324,10 @@ impl Lf2App {
         self.audio.set_sound_paths(db.sound_paths.clone());
         self.ensure_ui_sounds_loaded();
 
-        // Step 4: Load control.txt if present and re-apply P1 preset
-        if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
+        // Step 4: Take the controls the player saved, or control.txt if present, and re-apply P1 preset
+        if let Some(saved) = self.router.saved_controls() {
+            self.router.control_cfg = saved.clone();
+        } else if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
             let text = String::from_utf8_lossy(raw_ctrl);
             if let Ok(parsed) = ControlConfig::parse(&text) {
                 self.router.control_cfg = parsed;
@@ -682,6 +690,30 @@ impl Lf2App {
             return;
         }
         self.router.apply_p1_key_preset(preset_id, Some(&self.vfs));
+        self.request_redraw();
+    }
+
+    /// Goes back to the control settings that the player saved in the loaded edition, as the host
+    /// kept them. Damaged text changes nothing. The title screen says so.
+    pub fn restore_controls(&mut self, text: &str) -> bool {
+        self.request_redraw();
+        match ControlConfig::parse_saved(text) {
+            Ok(cfg) => {
+                self.router.save_controls(cfg);
+                true
+            }
+            Err(_) => {
+                let notice = "Your saved controls cannot be read. The default controls are in use.";
+                self.router.title.notice = Some(notice);
+                false
+            }
+        }
+    }
+
+    /// The host has no place for the control settings that were just saved.
+    pub fn controls_not_kept(&mut self) {
+        let notice = "Your controls could not be stored. They are lost when you close the game.";
+        self.router.title.notice = Some(notice);
         self.request_redraw();
     }
 
@@ -2242,8 +2274,10 @@ impl Lf2App {
                     self.host_events.push(HostCallbackEvent::OpenOnline);
                 }
                 HostAction::SaveControlConfig(cfg) => {
-                    let txt = cfg.to_control_txt();
-                    self.vfs.write_file("data/control.txt", txt.into_bytes());
+                    self.host_events.push(HostCallbackEvent::ControlsSaved {
+                        edition: self.edition,
+                        text: cfg.to_control_txt(),
+                    });
                 }
                 HostAction::ToggleFullscreen => {
                     self.host_events.push(HostCallbackEvent::ToggleFullscreen);

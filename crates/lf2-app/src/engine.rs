@@ -2316,7 +2316,6 @@ impl Lf2App {
                         .active
                         .then_some(self.online.local as usize)
                         .or_else(|| self.rollback.as_ref().map(|r| r.local_slot)),
-                    eight_humans: self.rollback.is_some(),
                     visual_overrides,
                     visual_camera_dx,
                     ..Default::default()

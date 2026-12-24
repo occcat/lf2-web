@@ -4,7 +4,7 @@
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
 //! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
-//! 4. Name tags and the score board show every human by the number of the seat.
+//! 4. Name tags, the score board and the state JSON show every human by the number of the seat.
 //! 5. A match starts identically whatever either player did before.
 //! 6. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
@@ -639,6 +639,15 @@ fn player_labels(app: &mut Lf2App) -> Vec<String> {
     texts.filter(is_label).cloned().collect()
 }
 
+/// The labels in `humanPlayers`, the only list in the state JSON whose entries have a label.
+fn players_in_state(app: &Lf2App) -> Vec<String> {
+    let json = app.build_state_json();
+    let after_key = json.split("\"label\":\"").skip(1);
+    after_key
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
 #[test]
 fn every_human_is_labelled_with_the_number_of_the_seat() {
     for (mask, tags, rows) in [
@@ -662,6 +671,7 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
         labels.sort();
         assert_eq!(labels, tags);
         assert_eq!(table, rows);
+        assert_eq!(players_in_state(&app), rows);
     }
 
     let mut local = build_app_with_fighters();
@@ -669,6 +679,19 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
     let mut labels = player_labels(&mut local);
     labels[..2].sort();
     assert_eq!(labels, ["1P", "Com", "P1", "Com"]);
+    assert_eq!(players_in_state(&local), ["P1"]);
+
+    // The first and the third player against a computer, with the second seat empty.
+    let seats = &mut local.router.char_select.slots;
+    seats[2] = seats[0];
+    seats[4] = seats[1];
+    seats[1].joined = false;
+    local.enter_battle_from_loading(false);
+    // Tags in drawing order: the computer starts as far back as the first player. Sorting them
+    // would hide a computer that has traded labels with a human.
+    let labels = player_labels(&mut local);
+    assert_eq!(labels, ["1P", "Com", "3P", "P1", "P3", "Com"]);
+    assert_eq!(players_in_state(&local), ["P1", "P3"]);
 }
 
 /// Whatever a player did before joining must not show up in the shared match.

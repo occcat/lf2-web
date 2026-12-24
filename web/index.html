@@ -1739,6 +1739,7 @@ function icon(name) {
 
   function getPlayerKeySummary(slotIdx) {
     if (network.localSlot() != null) slotIdx = 0;
+    if (slotIdx > 3) return ''; // Only the first four seats have keys on this machine.
     const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
     if (preset === 0) {
       return [
@@ -2230,7 +2231,7 @@ function updateDrawerScopeButtons() {
       kateMusicActive = !!st.kateBgm;
       syncBgmElementVolume();
     }
-    const hpList = (st.humanPlayers || []).filter(p => !st.online || p.slot === st.localSlot).slice(0, 4);
+    const hpList = (st.humanPlayers || []).filter(p => !st.online || p.slot === st.localSlot);
     const nextSig = hpList.map(p => [p.slot, p.charId, p.isRandom ? 1 : 0, p.ready ? 1 : 0, p.team].join(':')).join('|');
     if (nextSig !== lastHumanSig) {
       latestHumanPlayers = hpList;

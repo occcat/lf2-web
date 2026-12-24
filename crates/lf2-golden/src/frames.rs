@@ -367,7 +367,8 @@ fn view(slot: usize, object: &Object) -> EntityRenderView {
 fn draw_panels(studio: &mut Studio<'_>, fighters: &[EntityRenderView], counter: i32) {
     let mut panels: [HudPanelSlot<'_>; 8] = [(None, None); 8];
     for (panel, fighter) in panels.iter_mut().zip(fighters) {
-        let portrait = if fighter.slot == 5 {
+        // The fighter of seat 5 lacks a portrait, human or not.
+        let portrait = if fighter.slot % 10 == 5 {
             "none"
         } else {
             "sprite/small.bmp"
@@ -450,7 +451,11 @@ fn draw_battle(studio: &mut Studio<'_>, frame: u32) {
     let sparks = studio.texture("SPARK.bmp", true);
     let bars = studio.texture("BARS.bmp", false);
 
-    let camera = world.camera_x;
+    // The camera of the game follows the two humans, who may leave the others behind. This picture
+    // is about drawing a crowd, so it shows the middle of all fighters. `brawl` covers the camera.
+    let fighters: Vec<i32> = world.starters().map(|s| world.pool.slots[s].x).collect();
+    let middle = fighters.iter().sum::<i32>() / fighters.len() as i32;
+    let camera = (middle - WINDOW_WIDTH / 2).clamp(0, world.bg_width - WINDOW_WIDTH);
     let r = &mut studio.renderer;
     r.draw_background(
         &studio.assets.vfs,

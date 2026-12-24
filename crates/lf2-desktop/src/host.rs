@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use lf2_app::Lf2App;
 use lf2_core::constants::{Edition, TICK_STEP_BATTLE_MS, WINDOW_HEIGHT, WINDOW_WIDTH};
 
 use crate::sfx::SfxSender;
@@ -55,8 +56,13 @@ pub trait DesktopEngineHost: 'static {
         false
     }
 
-    /// Return the current `794 x 550` RGBA8888 software framebuffer (`1,746,800` bytes).
-    fn rgba_framebuffer(&self) -> &[u8];
+    /// Return the current `794 x 550` RGBA8888 picture (`1,746,800` bytes), drawn by the CPU.
+    fn rgba_framebuffer(&mut self) -> &[u8];
+
+    /// The game, if a GPU may draw its pictures (see `lf2_app::gpu`).
+    fn gpu_drawing(&mut self) -> Option<&mut Lf2App> {
+        None
+    }
 
     /// Mix `out_stereo_f32.len() / 2` stereo frames into `out_stereo_f32` (interleaved L, R).
     fn mix_audio(&mut self, out_stereo_f32: &mut [f32]);
@@ -204,7 +210,7 @@ impl DesktopEngineHost for DemoHost {
         self.frame_count as u32
     }
 
-    fn rgba_framebuffer(&self) -> &[u8] {
+    fn rgba_framebuffer(&mut self) -> &[u8] {
         &self.framebuffer
     }
 

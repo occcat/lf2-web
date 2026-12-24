@@ -164,8 +164,12 @@ impl DesktopEngineHost for AppDesktopHost {
         self.app.needs_render()
     }
 
-    fn rgba_framebuffer(&self) -> &[u8] {
-        self.app.sw.as_rgba_bytes()
+    fn rgba_framebuffer(&mut self) -> &[u8] {
+        self.app.software_picture().as_rgba_bytes()
+    }
+
+    fn gpu_drawing(&mut self) -> Option<&mut Lf2App> {
+        Some(&mut self.app)
     }
 
     fn mix_audio(&mut self, out_stereo_f32: &mut [f32]) {

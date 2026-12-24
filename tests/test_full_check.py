@@ -33,8 +33,8 @@ class RunTests(unittest.TestCase):
         self.addCleanup(self.environment.stop)
         os.environ.pop("GITHUB_ACTIONS", None)
 
-    def run_steps(self, *steps, log=True, minutes=1.0):
-        runner = Runner(self.log if log else None, self.summary, minutes)
+    def run_steps(self, *steps, log=True, minutes=1.0, expected=()):
+        runner = Runner(self.log if log else None, self.summary, minutes, expected)
         with contextlib.redirect_stdout(self.console):
             results = runner.run(list(steps))
         runner.close()
@@ -60,10 +60,32 @@ class RunTests(unittest.TestCase):
 
     def test_steps_that_need_a_failed_step_are_skipped(self):
         results = self.run_steps(python("build", "raise SystemExit(1)"), python("golden", "print(1)", needs="build"))
-        self.assertEqual([r.status for r in results], ["失败", "跳过"])
+        self.assertEqual([r.status for r in results], ["失败", "未运行"])
         self.assertTrue(self.summary.read_text(encoding="utf-8").startswith("结论：未通过，2/2 项有问题\n"))
         # 单独运行时没有前置结果，照常执行。
         self.assertEqual([r.status for r in self.run_steps(python("golden", "print(1)", needs="build"))], ["通过"])
+
+    def test_comparisons_left_out_are_not_reported_as_passed(self):
+        note = "print('test a ... SKIPPED[oracle]: stage.dat (LF2_ORACLE_DIR is not set)')"
+        results = self.run_steps(python("partial", f"{note}; {note}"), python("clean", "print(1)"))
+        self.assertEqual([r.status for r in results], ["有跳过", "通过"])
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertTrue(summary.startswith("结论：没有失败，但有 1 处因缺少资源而跳过\n"))
+        self.assertIn("\n  [oracle] stage.dat (LF2_ORACLE_DIR is not set)\n", summary)
+
+    def test_missing_resources_fail_when_they_are_expected(self):
+        def step(what):
+            return python(what, f"print('SKIPPED[{what}]: something (absent)')")
+        results = self.run_steps(step("dist"), step("bgm"), expected=("dist",))
+        self.assertEqual([r.status for r in results], ["失败", "有跳过"])
+        self.assertEqual(results[0].reason, "声明应当存在的资源缺失或不一致：dist")
+        self.assertTrue(self.summary.read_text(encoding="utf-8").startswith("结论：未通过，1/2 项有问题\n"))
+
+    def test_without_dist_the_asset_tests_are_left_out(self):
+        assets = next(step for step in full_check.STEPS if step.name == "real-assets")
+        with mock.patch.object(full_check, "find_dist", return_value=None):
+            self.assertEqual([r.status for r in self.run_steps(assets)], ["有跳过"])
+            self.assertEqual([r.status for r in self.run_steps(assets, expected=("dist",))], ["失败"])
 
     def test_summary_shows_progress_until_the_last_step(self):
         seen = []
@@ -127,11 +149,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(tally([
             "test result: ok. 230 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 1.00s",
             "test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s",
-        ]), "237 通过，1 失败，12 跳过")
-        self.assertEqual(tally(["Ran 52 tests in 3.1s", "", "OK"]), "52 通过，0 失败，0 跳过")
+        ]), "237 通过，1 失败，12 忽略")
+        self.assertEqual(tally(["Ran 52 tests in 3.1s", "", "OK"]), "52 通过，0 失败")
         self.assertEqual(tally(["Ran 9 tests in 1s", "FAILED (failures=1, errors=2, skipped=1)"]), "5 通过，3 失败，1 跳过")
         self.assertEqual(tally(["ℹ tests 5", "ℹ pass 4", "ℹ fail 0", "ℹ skipped 1"]), "4 通过，0 失败，1 跳过")
-        self.assertEqual(tally(["# pass 4", "# fail 1"]), "4 通过，1 失败，0 跳过")
+        self.assertEqual(tally(["# pass 4", "# fail 1"]), "4 通过，1 失败")
         self.assertEqual(tally(["Compiling lf2-core"]), "")
 
     def test_excerpt_shows_the_failure_and_the_ending(self):
@@ -146,12 +168,27 @@ class ReportTests(unittest.TestCase):
         self.assertLess(len(excerpt(["error: x"] * 5000)), 100)
 
 
+class DistTests(unittest.TestCase):
+    def test_dist_is_found_like_the_rust_tests_find_it(self):
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.dict(os.environ):
+            os.environ.pop("LF2_DIST_DIR", None)
+            root = Path(scratch).resolve()
+            nested = root / ".worktree" / "user" / "topic"
+            for folder in (root / "dist/cas", root / "dist/manifests", nested / "dist"):
+                folder.mkdir(parents=True)
+            with mock.patch.object(full_check, "ROOT", nested):
+                self.assertEqual(full_check.find_dist(), root / "dist")
+                os.environ["LF2_DIST_DIR"] = str(nested / "dist")
+                self.assertIsNone(full_check.find_dist())
+
+
 class SelectionTests(unittest.TestCase):
     def test_jobs_and_steps_can_be_combined(self):
         names = [step.name for step in select(["golden", "desktop"], lint=True)]
         self.assertEqual(names, ["desktop-clippy", "desktop-test", "golden"])
-        self.assertEqual(select([], lint=True), list(full_check.STEPS))
-        skipped = {step.name for step in full_check.STEPS} - {step.name for step in select([], lint=False)}
+        self.assertEqual({step.group for step in select([], lint=True)}, set(full_check.CI_GROUPS))
+        self.assertEqual(select(["all"], lint=True), list(full_check.STEPS))
+        skipped = {step.name for step in full_check.STEPS} - {step.name for step in select(["all"], lint=False)}
         self.assertEqual(skipped, {"fmt", "clippy", "desktop-clippy", "wasm-clippy"})
 
     def test_steps_are_well_formed(self):
@@ -166,6 +203,8 @@ class SelectionTests(unittest.TestCase):
             full_check.main(["cheks"])
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("cheks", stderr.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            full_check.main(["assets", "--expect", "dits"])
 
 
 class WorkflowTests(unittest.TestCase):
@@ -173,7 +212,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_every_job_is_run_by_the_workflow_exactly_once(self):
         called = re.findall(r"python tools/full_check\.py (\S+)", WORKFLOW)
-        self.assertEqual(sorted(called), sorted(full_check.GROUPS))
+        self.assertEqual(sorted(called), sorted(full_check.CI_GROUPS))
 
     def test_the_workflow_has_no_steps_of_its_own(self):
         commands = re.findall(r"^\s+(?:run: )?((?:cargo|node|npm|git|python) .+)$", WORKFLOW, re.M)

@@ -4,7 +4,8 @@
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
 //! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
-//! 4. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
+//! 4. A match starts identically whatever either player did before.
+//! 5. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
 
 use std::collections::VecDeque;
@@ -344,6 +345,32 @@ fn every_seat_of_an_eight_player_rollback_match_obeys_its_player() {
         assert_eq!(positions(app), end);
         assert_eq!(hash(app), hash(&peers[0]));
     }
+}
+
+/// Whatever a player did before joining must not show up in the shared match.
+#[test]
+fn a_rollback_match_starts_the_same_after_a_local_game() {
+    let mut fresh = build_app_with_fighters();
+    let mut used = build_app_with_fighters();
+    used.unlock_lf2net();
+    used.quick_vs(11, 10, 99);
+    used.send_vk_down(b'D');
+    for _ in 0..200 {
+        used.step_one_tick();
+    }
+    used.world.pool.slots[6].click_attack = true;
+    let unlocked = used.world.cheat_herofighter;
+    assert!(unlocked);
+
+    for (seat, app) in [&mut fresh, &mut used].into_iter().enumerate() {
+        assert!(app.rollback_begin(0, 99, 1, 0xF00D, seat as i32, 0b11));
+    }
+    let start = |app: &Lf2App| app.rollback.as_ref().unwrap().session.sim.world.clone();
+    assert_eq!(start(&used).pool, start(&fresh).pool);
+    assert_eq!(start(&used).state_hash64(), start(&fresh).state_hash64());
+
+    used.rollback_end();
+    assert_eq!(used.world.cheat_herofighter, unlocked);
 }
 
 #[test]

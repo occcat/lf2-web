@@ -83,4 +83,4 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 - **网页端（WebRTC `RTCDataChannel` / `WebTransport`）**：
   - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧与不同步状态。
 
-回滚对战最多 8 人，八个席位都由真人控制。双方必须使用同一版本的引擎：模拟规则或 `state_hash64` 的算法不同时，`desync` 会在首次对账时变为 `true`。
+回滚对战最多 8 人，八个席位都由真人控制。开局时各端丢弃本地残留的战局和解锁状态，从相同的世界开始。双方必须使用同一版本的引擎：模拟规则或 `state_hash64` 的算法不同时，`desync` 会在首次对账时变为 `true`。

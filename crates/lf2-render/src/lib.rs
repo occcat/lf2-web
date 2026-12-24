@@ -8,8 +8,8 @@
 //!   `smooth_sprite_edges`, OOB fallback, and `RowSpanSprite`
 //! - Unified `RenderCommand` stream shared by `Software794x550Renderer` (`1,746,800` B RGBA8888)
 //!   and `FrameComposer`, which prepares the same picture for WebGL2 and `wgpu`
-//! - Authentic scene rendering, 8-panel HUD, floating enemy HP bars, `ENDING.bmp` 13-strip
-//!   curtain blind wipe, and upgraded real-time world-space `F10` hitbox debug overlay.
+//! - Authentic scene rendering, 8-panel HUD, floating enemy HP bars, `ENDING.bmp` pages behind a
+//!   13-strip curtain, and upgraded real-time world-space `F10` hitbox debug overlay.
 
 pub mod bmp;
 pub mod cache;
@@ -542,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn software_794x550_size_curtain_wipe_hud_and_f10_hitbox_overlay() {
+    fn software_794x550_size_hud_and_f10_hitbox_overlay() {
         let mut sw = Software794x550Renderer::new();
         assert_eq!(sw.as_rgba_bytes().len(), 794 * 550 * 4);
         assert_eq!(sw.as_rgba_bytes().len(), 1_746_800);
@@ -613,25 +613,6 @@ mod tests {
         // Red ITR outline at (200 - 40 + 45, 300 - 80 + 20) = (205, 240)
         assert_eq!(sw.sample_rgb24(205, 240), 0xFF_5050);
 
-        // Curtain blind wipe emits 13 black blind strips when wipe == 0
-        renderer.begin_frame();
-        renderer.draw_curtain_wipe(&vfs, 0);
-        let black_strips = renderer
-            .commands()
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c,
-                    RenderCommand::FillRect {
-                        w: 0x31a,
-                        h: 13,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(black_strips, 13);
-
         // HUD status formatting parity
         let (label, x, y) = format_hud_status(1, 50, -1, true);
         assert_eq!(label, "Survival Stage (CRAZY!)");
@@ -661,5 +642,89 @@ mod tests {
         let bmp = sw.encode_bmp_24bpp().unwrap();
         let dec = decode_bmp(&bmp, false).unwrap();
         assert_eq!((dec.width, dec.height), (794, 550));
+    }
+
+    /// Colour of the ending test sheet at `(x, y)`: the page, `RULE` between pages, or the arrow.
+    fn ending_sheet_rgb(x: u32, y: u32) -> u32 {
+        if (403..418).contains(&x) && (53..66).contains(&y) {
+            return ARROW;
+        }
+        let page = [66, 158, 315, 485, 551].iter().position(|&rule| y < rule);
+        match page {
+            Some(page) if ![66, 158, 315, 485].contains(&y) && (page > 2 || x < 402) => PAGES[page],
+            _ => RULE,
+        }
+    }
+    const PAGES: [u32; 5] = [0x10_2030, 0x20_3040, 0x30_4050, 0x40_5060, 0x50_6070];
+    const RULE: u32 = 0xFF_0000;
+    const ARROW: u32 = 0xFF_FFFF;
+
+    #[test]
+    fn ending_shows_one_centred_page_on_black() {
+        let mut rgba = Vec::with_capacity(419 * 552 * 4);
+        for (y, x) in (0..552).flat_map(|y| (0..419).map(move |x| (y, x))) {
+            let [_, r, g, b] = ending_sheet_rgb(x, y).to_be_bytes();
+            rgba.extend([r, g, b, 255]);
+        }
+        let mut vfs = MemoryVfs::new();
+        vfs.write_file(
+            "ENDING.bmp",
+            encode_bmp_24bpp_dims(419, 552, &rgba).unwrap(),
+        );
+        let mut renderer = Lf2Renderer::new();
+        let mut sw = Software794x550Renderer::new();
+        const BATTLE: u32 = 0x00_8000;
+
+        // Left, top, width and height on the 794x550 screen.
+        let places = [
+            (199, 227, 402, 66),
+            (199, 214, 402, 91),
+            (199, 182, 402, 156),
+            (190, 175, 419, 169),
+            (190, 227, 419, 65),
+        ];
+        for (page, (left, top, w, h)) in places.into_iter().enumerate() {
+            for (strip, arrow) in [(0, true), (0, false), (12, false), (5, false)] {
+                renderer.begin_frame();
+                renderer.fill_surface(BATTLE);
+                renderer.draw_ending(&vfs, Some(page), strip, arrow);
+                renderer.render_to_software(&mut sw);
+
+                for (y, x) in (0..550).flat_map(|y| (0..794).map(move |x| (y, x))) {
+                    let in_page = (left..left + w).contains(&x) && (top..top + h).contains(&y);
+                    let in_arrow = arrow
+                        && (left + w..left + w + 15).contains(&x)
+                        && (top + h..top + h + 13).contains(&y);
+                    let covered = (top..top + 169).contains(&y) && (y - top) % 13 < strip;
+                    let expected = match y {
+                        ..109 | 549.. => BATTLE,
+                        _ if in_arrow => ARROW,
+                        _ if in_page && !covered => PAGES[page],
+                        _ => 0,
+                    };
+                    let shown = sw.sample_rgb24(x, y);
+                    assert_eq!(shown, expected, "page {page}, strip {strip} at ({x}, {y})");
+                }
+            }
+        }
+
+        // The tick before the first page is black.
+        renderer.begin_frame();
+        renderer.fill_surface(BATTLE);
+        renderer.draw_ending(&vfs, None, 12, false);
+        renderer.render_to_software(&mut sw);
+        assert_eq!(sw.sample_rgb24(397, 260), 0);
+        assert_eq!(sw.sample_rgb24(397, 108), BATTLE);
+    }
+
+    #[test]
+    fn ending_without_its_bitmap_still_says_the_end() {
+        let mut renderer = Lf2Renderer::new();
+        renderer.begin_frame();
+        renderer.draw_ending(&MemoryVfs::new(), Some(0), 0, true);
+        assert!(renderer
+            .commands()
+            .iter()
+            .any(|c| matches!(c, RenderCommand::DrawTextOpaque { .. })));
     }
 }

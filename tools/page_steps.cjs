@@ -48,6 +48,32 @@ async function lockstep(page, map, slots, {mode = 0} = {}) {
 
 const step = (page, count, ...keys) => page.run((count, keys) => window.__step(count, ...keys), count, keys);
 
+// Stops the clock of the page. From then on the game only moves with `play`.
+const holdClock = page => page.run(async () => {
+  const real = window.requestAnimationFrame;
+  window.__clock = Math.floor(performance.now());
+  // The game catches up with this time in its next frames. Once that is over nothing moves by itself.
+  await new Promise(done => {
+    let frames = 0;
+    window.requestAnimationFrame = callback => real(() => {
+      callback(window.__clock);
+      if (++frames === 3) done();
+    });
+  });
+  window.__play = count => { for (let i = 0; i < count; i++) Module._lf2_frame_tick(window.__clock += 33); };
+});
+const play = (page, ticks) => page.run(ticks => window.__play(ticks), ticks);
+// To the start of a match, with the clock already stopped.
+const inMatch = async page => {
+  for (let i = 0; i < 600; i++) {
+    if ((await page.state()).scene === SCENE.battle) return;
+    await play(page, 1);
+    await page.frames(1);
+  }
+  throw new Error('The match did not begin');
+};
+
 module.exports = {
   KATE, SCENE, MODES, inScene, titleRow, modeRow, optionRow, toModes, toPlayers, phase, reachPhase, player, lockstep, step,
+  holdClock, play, inMatch,
 };

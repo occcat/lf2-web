@@ -41,16 +41,16 @@ use lf2_data::{AssetDb, BackgroundDef};
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
 pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 
-/// Stage mode: for how many ticks a dead enemy that still has to change sides or come back may be
-/// kept from lying down. After that it is treated as lying.
+/// Stage mode: for how many ticks attacks may keep a dead enemy from lying down. After that it is
+/// treated as lying: it changes sides, comes back or disappears.
 ///
-/// This is a safeguard of the port, not a rule of the original. There such an enemy leaves the fight
-/// only from a lying frame, so the stage hangs in 2.0a too when attacks keep the body in the air for
-/// good. Kate's editions have attacks that do. Whether the executables they shipped with differ could
-/// not be checked.
+/// This is a safeguard of the port, not a rule of the original. There a dead enemy leaves the fight
+/// only from a lying frame, so the stage hangs in 2.0a too when attacks hold the body for good, or
+/// when such bodies fill all slots and the next enemies cannot come. Kate's editions have attacks
+/// that do. Whether the executables they shipped with differ could not be checked.
 ///
-/// The limit leaves ordinary fights alone. Among 26560 such bodies in 2960 matches of all editions,
-/// the longest that one was kept up and still came down by itself was 1087 ticks.
+/// The limit leaves ordinary fights alone. Without it, bodies held for longer turned up in 12 of
+/// 2500 matches, and in those looked at an attack that never ended was hitting them all the time.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].
@@ -91,7 +91,7 @@ pub struct FrameInput {
     pub net_active: bool,
     /// Function/secret key triggers pressed this tick (`VirtualKey::F1..F9 as u8`, `0xFE`, `0xFF`).
     pub fkeys: Vec<u8>,
-    /// True when Space / Enter / Attack / Jump is pressed during Survival/Stage end curtain.
+    /// True on the tick Space / Enter / Attack / Jump goes down, to turn a page of the ending.
     pub curtain_action_pressed: bool,
 }
 
@@ -919,7 +919,9 @@ impl WorldState {
             let mut action = input.curtain_action_pressed;
             if !action {
                 for p in 0..8usize {
-                    if self.pool.slots[p].click_attack {
+                    let slot = &self.pool.slots[p];
+                    // A new press only, so holding the key does not skip through the pages.
+                    if slot.click_attack && !slot.holding_attack {
                         action = true;
                         break;
                     }
@@ -1673,20 +1675,20 @@ impl WorldState {
     /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
     /// once the limit is reached.
     ///
-    /// Only ticks in the air or in a hit pause count. Some of Kate's bosses play a scene of almost
-    /// 600 ticks on the ground between their last hit and lying down.
+    /// Only ticks in the air or in a hit pause count, and the pause of whoever was hit is negative.
+    /// Some of Kate's bosses play a scene of almost 600 ticks on the ground between their last hit
+    /// and lying down.
     fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
             && obj_type == TYPE_CHARACTER
             && obj.team == 5
             && obj.hp <= 0
-            && (obj.join_hp > 0 || obj.reserve >= 2)
             && state != STATE_LYING;
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
             *timer = 0;
-        } else if obj.y < 0 || obj.shaking > 0 {
+        } else if obj.y < 0 || obj.shaking != 0 {
             *timer += 1;
         }
         if *timer < STUCK_CORPSE_TICKS {

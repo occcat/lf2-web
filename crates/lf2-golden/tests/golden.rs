@@ -5,7 +5,7 @@
 
 mod common;
 
-use lf2_golden::{frames, run_suite};
+use lf2_golden::{frames, run_suite, SUITES};
 
 fn check(suite: &str) {
     let actual = run_suite(suite).expect("known suite");
@@ -49,4 +49,22 @@ fn frames_match_golden() {
         });
     }
     check("frames");
+}
+
+/// The Node script runs whatever suites have a golden file, so the two lists must agree.
+#[test]
+fn every_golden_file_belongs_to_a_suite() {
+    let mut files: Vec<String> = std::fs::read_dir(common::golden_dir())
+        .expect("read golden/")
+        .map(|entry| entry.expect("read golden/").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let mut expected: Vec<String> = SUITES
+        .iter()
+        .chain(&["real-assets"])
+        .map(|suite| format!("{suite}.txt"))
+        .collect();
+    expected.sort();
+    assert_eq!(files, expected);
 }

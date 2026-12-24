@@ -1271,7 +1271,7 @@ pub fn object_frame_advance(
     // Airborne 212 strictly gated on TYPE_CHARACTER && frames[212].present. An undefined frame takes
     // the original's ungated rule, which applies to every type.
     let may_enter_212 = (file.obj_type == TYPE_CHARACTER && file.frames.is_present(212))
-        || !file.frames.is_present(obj.frame_id1 as i32);
+        || file.frames.is_blank(obj.frame_id1 as usize);
     if cur_state == STATE_STANDING && obj.y < 0 && may_enter_212 {
         obj.frame_id1 = 212;
     }
@@ -1311,9 +1311,9 @@ pub fn object_frame_advance(
 
     let (cur_wait, next_frame) = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| (f.wait as i32, f.next))
-        .unwrap_or((0, 0));
+        .unwrap_or((1, 0));
 
     if obj.wait_counter > cur_wait {
         obj.wait_counter = 0;
@@ -1791,10 +1791,8 @@ pub fn object_physics_tick(
 pub(crate) fn object_is_stranded(obj: &Object, file: &FileDef) -> bool {
     const REST: f64 = 0.0001;
 
-    let undefined =
-        (obj.frame_id1 as usize) < MAX_FRAMES && !file.frames.is_present(obj.frame_id1 as i32);
     // A holder sets the frame of its weapon, and a pending hit may still launch the object.
-    if !undefined
+    if !file.frames.is_blank(obj.frame_id1 as usize)
         || file.obj_type == TYPE_CHARACTER
         || obj.weapon_type < 0
         || obj.shaking != 0

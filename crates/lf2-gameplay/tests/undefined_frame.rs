@@ -265,3 +265,14 @@ fn fighter_recovers_from_an_undefined_frame() {
     assert_eq!(world.pool.slots[0].y, 0);
     assert!(world.pool.slots[0].frame_id1 < 4);
 }
+
+#[test]
+fn an_out_of_range_frame_still_ends_the_object() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    let blank = place(&mut world, &db, STONE, UNDEFINED, 700, -200);
+    let out_of_range = place(&mut world, &db, STONE, 500, 800, -200);
+    world.step_frame(&db, &FrameInput::default());
+    assert!(world.pool.exists[blank]);
+    assert!(!world.pool.exists[out_of_range]);
+}

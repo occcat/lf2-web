@@ -1327,10 +1327,10 @@ fn apply_plain_hit(
     if injured_type == TYPE_ATTACK {
         // 0x0042e100 reads the state after the knockdown above has already picked frame 180 / 186.
         // Projectiles rarely define those, so the original sees state 0 and always deflects.
-        let struck_state = if inj_file.frames.is_present(injured.frame_id1 as i32) {
-            inj_f1.state
-        } else {
+        let struck_state = if inj_file.frames.is_blank(injured.frame_id1 as usize) {
             0
+        } else {
+            inj_f1.state
         };
         apply_struck_projectile_reaction(
             attacker,

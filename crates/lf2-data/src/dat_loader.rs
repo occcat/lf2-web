@@ -271,6 +271,12 @@ impl SparseFrameTable {
         }
     }
 
+    /// Whether `frame_id` is inside `0..400` but the `.dat` never defines it.
+    #[inline]
+    pub fn is_blank(&self, frame_id: usize) -> bool {
+        self.lut.get(frame_id) == Some(&u16::MAX)
+    }
+
     /// Frame as the simulation sees it: an undefined frame inside `0..400` reads as the original's
     /// blank record, and only an out-of-range id yields `None`.
     ///
@@ -278,7 +284,7 @@ impl SparseFrameTable {
     /// use [`Self::get`] and all other game logic uses this.
     #[inline]
     pub fn get_or_blank(&self, frame_id: usize) -> Option<&FrameDef> {
-        if *self.lut.get(frame_id)? == u16::MAX {
+        if self.is_blank(frame_id) {
             Some(&BLANK_FRAME)
         } else {
             self.get(frame_id)

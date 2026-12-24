@@ -27,7 +27,7 @@ function fakeWebGL2(canvas, options, page) {
     canvas, uploads: 0, draws: 0, composed: 0, pages: [], rows: [],
     TEXTURE0: 0, TEXTURE1: 1, TEXTURE_2D: '2d', TEXTURE_2D_ARRAY: 'array', RGBA8: 'rgba8',
     MAX_RENDERBUFFER_SIZE: 'limit', RENDERER: 'renderer', COMPILE_STATUS: 1, LINK_STATUS: 1,
-    getParameter: name => (name === 'limit' ? 16384 : 'Fake GPU'),
+    getParameter: name => (name === 'limit' ? 16384 : options.renderer || 'Fake GPU'),
     getExtension: name => (name === 'KHR_parallel_shader_compile' && 'compiling' in options
       ? { COMPLETION_STATUS_KHR: 'done' } : null),
     getError: () => 0,
@@ -149,6 +149,7 @@ async function openPage({ search = '', renderMode, resizeObserver = true, drawin
     console: { info() {}, error: console.error }, TextEncoder, TextDecoder,
     WebAssembly: { instantiate: async () => ({ instance: { exports } }) },
     performance: { now: () => 0 }, devicePixelRatio: 2, location: { search },
+    navigator: { userAgent: 'Fake Browser' },
     requestAnimationFrame(callback) { page.frame = callback; return 1; },
     addEventListener() {},
     document: { hidden: false, currentScript: null, getElementById: () => canvas, addEventListener() {}, createElement },
@@ -211,6 +212,13 @@ for (const [name, options, reason] of [
   ['the shader does not compile', { brokenShader: true }, /syntax error/],
   ['the self-check reads back a wrong pixel', { wrongPixel: true }, /self-check/],
   ['the page cannot observe sizes', { resizeObserver: false }, /stack/],
+  ['Windows emulates the graphics card', {
+    renderer: 'ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)',
+  }, /without a graphics card/],
+  ['Chrome emulates the graphics card', {
+    renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)',
+  }, /without a graphics card/],
+  ['Firefox emulates the graphics card', { renderer: 'llvmpipe, or similar' }, /without a graphics card/],
 ]) {
   test(`draws with Canvas2D when ${name}`, async () => {
     const page = await openPage(options);
@@ -256,6 +264,17 @@ test('a lost context moves the running game to Canvas2D and back', async () => {
   const { uploads } = page.layers[0].gl;
   page.frame(16);
   assert.equal(page.layers[0].gl.uploads, uploads + 1, 'the new texture gets the current picture');
+});
+
+test('one report tells what happened, even after the GPU is gone', async () => {
+  const page = await openPage({ drawing: true });
+  page.show();
+  assert.equal(page.Module.renderDiagnostics().wrongPixels, 794 * 550, 'the software picture here is black');
+  page.lose();
+  const report = page.Module.renderDiagnostics();
+  assert.deepEqual([report.path, report.reason, report.gpu], ['canvas2d', 'GPU context lost', 'Fake GPU']);
+  assert.deepEqual([report.browser, report.pixelRatio, report.wrongPixels], ['Fake Browser', 2, null]);
+  assert.deepEqual(Array.from(report.history, change => change.path), ['gpu-scale', 'gpu-compose', 'canvas2d']);
 });
 
 test('stops returning to a GPU that keeps failing until the player asks', async () => {

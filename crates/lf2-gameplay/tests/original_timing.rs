@@ -113,3 +113,24 @@ fn a_frame_set_from_outside_counts_its_first_tick() {
         [(cast, 1), (cast, 1), (cast, 1), (done, 1), (done, 1)]
     );
 }
+
+/// The loop of `0x0041BC90` walks the slots upwards and picks up what was released on the way.
+#[test]
+fn a_released_object_runs_at_once_in_a_later_slot() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db, WINDUP);
+    step(&mut world, &db);
+    assert_eq!(stars(&world, &db), [(50, STAR_FLIES)]);
+
+    // The first free slot comes before that of the star which releases the other one.
+    let mut world = world_with_fighter(&db, 0);
+    assert!(world.spawn_fighter(&db, 60, STAR, 1, 600, 400, true));
+    world.pool.slots[60].frame_id1 = STAR_WINDUP;
+    step(&mut world, &db);
+    assert_eq!(stars(&world, &db), [(50, STAR_BORN), (60, STAR_WINDUP + 1)]);
+    step(&mut world, &db);
+    assert_eq!(
+        stars(&world, &db),
+        [(50, STAR_FLIES), (60, STAR_WINDUP + 1)]
+    );
+}

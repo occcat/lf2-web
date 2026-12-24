@@ -1275,12 +1275,13 @@ jump_distancez 3.0
     #[test]
     fn audit_reports_objects_spawned_into_undefined_frames() {
         // A weapon keeps falling on a frame it does not define; a projectile would be gone at once.
+        // Released above the ground, it moves from frame 0 to 212 straight away, undefined as well.
         let report = audited_fireball(
             1,
             b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 10 hit pic: 0 state: 3000 wait: 3 next: 1000 centerx: 10 centery: 10 <frame_end>\n",
         );
         assert!(
-            report.contains("\"missing\":[{\"id\":200,\"frame\":0,\"type\":1,\"objects\":"),
+            report.contains("\"missing\":[{\"id\":200,\"frame\":212,\"type\":1,\"objects\":"),
             "the ball must be followed while it has no frame data: {report}"
         );
         assert!(

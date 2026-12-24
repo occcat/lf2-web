@@ -1882,7 +1882,6 @@ impl WorldState {
     }
 
     fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
-        let mut spawned_this_tick = [false; MAX_OBJECTS];
         let broken_entry = db.file_by_id(BROKEN_WEAPON_DAT);
         let etc_entry = db.file_by_id(ETC_DAT);
         let lex_fidx = db.file_idx_by_id(LOUISE_EX_DAT);
@@ -1890,7 +1889,8 @@ impl WorldState {
         let wrister_entry = db.file_by_id(LOUIS_WRISTER_DAT);
 
         for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] || spawned_this_tick[i] {
+            // Objects released earlier in this loop are among them if their slot comes later.
+            if !self.pool.exists[i] {
                 continue;
             }
             let Some(pre_file) = db.file(self.pool.slots[i].file_idx) else {
@@ -2188,8 +2188,7 @@ impl WorldState {
                     no.x_position = f64::from(no.x);
                     no.z = no.z_position as i32;
 
-                    // mark_opoint_spawned_slot_birth + QA hook #5
-                    spawned_this_tick[ns] = true;
+                    // QA hook #5
                     observer.on_opoint_spawn(no.owner, of.id);
 
                     no.frame_id1 = op.action;

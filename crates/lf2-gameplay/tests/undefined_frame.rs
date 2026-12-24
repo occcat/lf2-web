@@ -3,7 +3,7 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, BROKEN_WEAPON_DAT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, InputState, WorldState};
+use lf2_gameplay::{FrameInput, InputState, SimObserver, WorldState};
 
 const FIGHTER: u32 = 1;
 const STONE: u32 = 150;
@@ -200,8 +200,8 @@ fn stone_thrown_onto_an_undefined_frame_falls_and_lands() {
     enter_frame(&mut world, 0, THROWS_STONE);
     world.step_frame(&db, &FrameInput::default());
     let stone = find(&world, &db, STONE).expect("opoint spawned the stone");
-    assert_eq!(world.pool.slots[stone].frame_id1, UNDEFINED);
-    assert_eq!(world.pool.slots[stone].y, -60);
+    // A blank frame is in state 0, which sends whatever is in the air to 212, undefined as well.
+    assert_eq!(world.pool.slots[stone].frame_id1, 212);
 
     let mut fall = vec![world.pool.slots[stone].y];
     while world.pool.slots[stone].frame_id1 != 60 {
@@ -209,11 +209,21 @@ fn stone_thrown_onto_an_undefined_frame_falls_and_lands() {
         world.step_frame(&db, &FrameInput::default());
         fall.push(world.pool.slots[stone].y);
     }
-    assert!(fall.windows(2).skip(1).all(|w| w[0] < w[1]), "{fall:?}");
-    assert_eq!(world.pool.slots[stone].y, 0);
+    assert_eq!(fall, [-60, -60, -58, -54, -49, -43, -34, -24, -12, 0]);
     assert!(world.pool.exists[stone]);
 }
 
+/// Ids of the objects released by an `opoint`.
+#[derive(Default)]
+struct Released(Vec<u32>);
+
+impl SimObserver for Released {
+    fn on_opoint_spawn(&mut self, _owner: i32, id: u32) {
+        self.0.push(id);
+    }
+}
+
+/// The original leaves them hanging as bare shadows. Taking them away is the port's own rule.
 #[test]
 fn objects_that_can_never_leave_an_undefined_frame_are_removed() {
     let db = synthetic_db();
@@ -222,12 +232,11 @@ fn objects_that_can_never_leave_an_undefined_frame_are_removed() {
     let resting = place(&mut world, &db, STONE, UNDEFINED, 700, 0);
     let falling = place(&mut world, &db, STONE, UNDEFINED, 800, -200);
     enter_frame(&mut world, 0, THROWS_BALL);
-    world.step_frame(&db, &FrameInput::default());
+    let mut released = Released::default();
+    world.step_battle_frame(&db, &FrameInput::default(), &mut released);
     assert!(!world.pool.exists[resting]);
     assert!(world.pool.exists[falling]);
-    assert!(find(&world, &db, BALL).is_some());
-
-    world.step_frame(&db, &FrameInput::default());
+    assert_eq!(released.0, [BALL]);
     assert!(find(&world, &db, BALL).is_none());
 }
 

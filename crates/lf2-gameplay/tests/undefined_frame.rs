@@ -1,0 +1,267 @@
+//! Objects on frame numbers their `.dat` never defines: the original reads those frames as blank
+//! records, so everything that can move keeps moving and nothing lingers as a bare shadow.
+
+use lf2_core::{Edition, GameMode, MemoryVfs, BROKEN_WEAPON_DAT, FACING_RIGHT, MAX_OBJECTS};
+use lf2_data::{encrypt_dat, AssetDb};
+use lf2_gameplay::{FrameInput, InputState, WorldState};
+
+const FIGHTER: u32 = 1;
+const STONE: u32 = 150;
+const BALL: u32 = 200;
+/// Defined by none of the objects below.
+const UNDEFINED: u32 = 100;
+/// Fighter frames that throw a stone / a ball onto `UNDEFINED`.
+const THROWS_STONE: u32 = 60;
+const THROWS_BALL: u32 = 61;
+const BURNING: u32 = 203;
+const PUNCH: u32 = 65;
+
+fn synthetic_db() -> AssetDb {
+    let mut vfs = MemoryVfs::new();
+    vfs.write_file(
+        "data/data.txt",
+        br#"
+<object>
+id: 1   type: 0 file: data\fighter.dat
+id: 150 type: 1 file: data\stone.dat
+id: 200 type: 3 file: data\ball.dat
+id: 999 type: 5 file: data\broken_weapon.dat
+<object_end>
+<background>
+id: 0 file: bg\arena.dat
+<background_end>
+"#
+        .to_vec(),
+    );
+    vfs.write_file(
+        "bg/arena.dat",
+        encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"),
+    );
+
+    let mut fighter = String::from(
+        "<bmp_begin>\nname: Fighter\nwalking_frame_rate 3\nwalking_speed 4.0\n\
+         walking_speedz 2.0\nrunning_frame_rate 3\nrunning_speed 8.0\nrunning_speedz 2.0\n\
+         jump_height -16.0\njump_distance 8.0\njump_distancez 3.0\n<bmp_end>\n",
+    );
+    let body = "bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:";
+    let mut frame = |id: u32, state: u32, next: i32, extra: &str| {
+        fighter.push_str(&format!(
+            "<frame> {id} f pic: {id} state: {state} wait: 3 next: {next} \
+             centerx: 40 centery: 79 {extra} {body} <frame_end>\n"
+        ));
+    };
+    (0..4).for_each(|id| frame(id, 0, 999, ""));
+    (5..9).for_each(|id| frame(id, 1, 999, ""));
+    let throw = |oid, y| {
+        format!("opoint: kind: 1 x: 60 y: {y} action: {UNDEFINED} dvx: 0 dvy: 0 oid: {oid} facing: 0 opoint_end:")
+    };
+    frame(THROWS_STONE, 3, 999, &throw(STONE, 19));
+    frame(THROWS_BALL, 3, 999, &throw(BALL, 40));
+    frame(
+        PUNCH,
+        3,
+        999,
+        "itr: kind: 0 x: 40 y: 15 w: 60 h: 50 dvx: 6 fall: 70 injury: 30 itr_end:",
+    );
+    frame(BURNING, 18, 203, "");
+    frame(212, 4, 0, "");
+    frame(215, 6, 999, "");
+    frame(219, 6, 999, "");
+    vfs.write_file("data/fighter.dat", encrypt_dat(fighter.as_bytes()));
+
+    vfs.write_file(
+        "data/stone.dat",
+        encrypt_dat(
+            b"<bmp_begin>\nname: Stone\nweapon_hp: 200\nweapon_drop_hurt: 10\n<bmp_end>\n\
+              <frame> 0 air pic: 0 state: 1000 wait: 3 next: 0 centerx: 20 centery: 20 <frame_end>\n\
+              <frame> 60 ground pic: 1 state: 1004 wait: 3 next: 60 centerx: 20 centery: 20 <frame_end>\n",
+        ),
+    );
+    vfs.write_file(
+        "data/ball.dat",
+        encrypt_dat(
+            b"<bmp_begin>\nname: Ball\n<bmp_end>\n\
+              <frame> 0 fly pic: 0 state: 3000 wait: 3 next: 0 centerx: 20 centery: 20 \
+              bdy: kind: 0 x: 0 y: 0 w: 40 h: 40 bdy_end: <frame_end>\n\
+              <frame> 20 hit pic: 1 state: 3000 wait: 3 next: 1000 centerx: 20 centery: 20 <frame_end>\n\
+              <frame> 30 rebound pic: 2 state: 3000 wait: 3 next: 1000 centerx: 20 centery: 20 <frame_end>\n",
+        ),
+    );
+    // Like NTSD's: puff 140 exists, 141 does not.
+    vfs.write_file(
+        "data/broken_weapon.dat",
+        encrypt_dat(
+            b"<bmp_begin>\nname: Broken\n<bmp_end>\n\
+              <frame> 101 disappear pic: 0 state: 9998 wait: 0 next: 1000 <frame_end>\n\
+              <frame> 140 puff pic: 1 state: 3005 wait: 3 next: 1000 <frame_end>\n",
+        ),
+    );
+
+    AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", None).expect("synthetic db")
+}
+
+/// A lone human fighter in slot 0, so no AI interferes.
+fn world_with_fighter(db: &AssetDb) -> WorldState {
+    let mut world = WorldState::new(Edition::Vanilla);
+    world.mode = GameMode::Vs;
+    world.set_background(&db.backgrounds[0], 0);
+    assert!(world.spawn_fighter(db, 0, FIGHTER, 1, 400, 420, true));
+    world
+}
+
+fn enter_frame(world: &mut WorldState, slot: usize, frame: u32) {
+    world.pool.slots[slot].frame_id1 = frame;
+    world.pool.slots[slot].wait_counter = 0;
+}
+
+fn find(world: &WorldState, db: &AssetDb, id: u32) -> Option<usize> {
+    let file_idx = db.file_idx_by_id(id);
+    (0..MAX_OBJECTS)
+        .find(|&i| world.pool.exists[i] && Some(world.pool.slots[i].file_idx) == file_idx)
+}
+
+fn place(world: &mut WorldState, db: &AssetDb, id: u32, frame: u32, x: i32, y: i32) -> usize {
+    let slot = world.pool.find_free_slot(50).expect("free slot").as_usize();
+    let obj = &mut world.pool.slots[slot];
+    obj.reset();
+    obj.file_idx = db.file_idx_by_id(id).expect("known id");
+    obj.facing = FACING_RIGHT;
+    (obj.x, obj.y, obj.z) = (x, y, 420);
+    (obj.x_position, obj.y_position, obj.z_position) = (f64::from(x), f64::from(y), 420.0);
+    (obj.frame_id1, obj.frame_id2) = (frame, frame);
+    (obj.frame_id3, obj.frame_id4) = (frame, frame);
+    world.pool.exists[slot] = true;
+    slot
+}
+
+#[test]
+fn stone_thrown_onto_an_undefined_frame_falls_and_lands() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    enter_frame(&mut world, 0, THROWS_STONE);
+    world.step_frame(&db, &FrameInput::default());
+    let stone = find(&world, &db, STONE).expect("opoint spawned the stone");
+    assert_eq!(world.pool.slots[stone].frame_id1, UNDEFINED);
+    assert_eq!(world.pool.slots[stone].y, -60);
+
+    let mut fall = vec![world.pool.slots[stone].y];
+    while world.pool.slots[stone].frame_id1 != 60 {
+        assert!(fall.len() < 30, "still airborne: {fall:?}");
+        world.step_frame(&db, &FrameInput::default());
+        fall.push(world.pool.slots[stone].y);
+    }
+    assert!(fall.windows(2).skip(1).all(|w| w[0] < w[1]), "{fall:?}");
+    assert_eq!(world.pool.slots[stone].y, 0);
+    assert!(world.pool.exists[stone]);
+}
+
+#[test]
+fn objects_that_can_never_leave_an_undefined_frame_are_removed() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    // At rest on the ground the stone cannot land, and a ball has no gravity at all.
+    let resting = place(&mut world, &db, STONE, UNDEFINED, 700, 0);
+    let falling = place(&mut world, &db, STONE, UNDEFINED, 800, -200);
+    enter_frame(&mut world, 0, THROWS_BALL);
+    world.step_frame(&db, &FrameInput::default());
+    assert!(!world.pool.exists[resting]);
+    assert!(world.pool.exists[falling]);
+    assert!(find(&world, &db, BALL).is_some());
+
+    world.step_frame(&db, &FrameInput::default());
+    assert!(find(&world, &db, BALL).is_none());
+}
+
+#[test]
+fn a_held_weapon_survives_an_undefined_frame() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    let stone = place(&mut world, &db, STONE, UNDEFINED, 400, 0);
+    (
+        world.pool.slots[0].weapon_type,
+        world.pool.slots[0].weapon_id,
+    ) = (1, stone as i32);
+    (
+        world.pool.slots[stone].weapon_type,
+        world.pool.slots[stone].holder_id,
+    ) = (-1, 0);
+    for _ in 0..30 {
+        world.step_frame(&db, &FrameInput::default());
+    }
+    assert!(world.pool.exists[stone]);
+    assert_eq!(world.pool.slots[stone].frame_id1, UNDEFINED);
+}
+
+#[test]
+fn burning_smoke_only_uses_defined_frames() {
+    let db = synthetic_db();
+    let broken = &db.file_by_id(BROKEN_WEAPON_DAT).unwrap().1.frames;
+    let mut world = world_with_fighter(&db);
+    let mut puffs = 0;
+    for _ in 0..200 {
+        // Burning -> standing emits seven puffs, staying on fire emits one now and then.
+        enter_frame(&mut world, 0, BURNING);
+        world.step_frame(&db, &FrameInput::default());
+        enter_frame(&mut world, 0, 0);
+        world.step_frame(&db, &FrameInput::default());
+        for slot in 50..MAX_OBJECTS {
+            if world.pool.exists[slot] {
+                puffs += 1;
+                assert!(broken.is_present(world.pool.slots[slot].frame_id1 as i32));
+            }
+        }
+    }
+    assert!(puffs > 200, "only {puffs} puffs seen");
+
+    // Whatever is still drifting burns out, leaving the fighter alone.
+    for _ in 0..30 {
+        world.step_frame(&db, &FrameInput::default());
+    }
+    assert_eq!(world.pool.exists.iter().filter(|&&e| e).count(), 1);
+}
+
+#[test]
+fn projectile_without_knockdown_frames_is_still_deflected() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    let ball = place(&mut world, &db, BALL, 0, 460, -40);
+    world.pool.slots[ball].team = 2;
+    enter_frame(&mut world, 0, PUNCH);
+    // Two weak hits add up to the knockdown that asks for frame 180 / 186.
+    world.pool.slots[ball].fall = 60;
+    world.step_frame(&db, &FrameInput::default());
+    assert_eq!(world.pool.slots[ball].team, 1);
+    assert_eq!(world.pool.slots[ball].frame_id1, 30);
+}
+
+#[test]
+fn fighter_recovers_from_an_undefined_frame() {
+    let db = synthetic_db();
+
+    let mut world = world_with_fighter(&db);
+    enter_frame(&mut world, 0, UNDEFINED);
+    let mut right = FrameInput::default();
+    right.slot_inputs[0] = Some(InputState {
+        right: true,
+        ..InputState::default()
+    });
+    world.step_frame(&db, &right);
+    world.step_frame(&db, &right);
+    let fighter = &world.pool.slots[0];
+    assert!(
+        (5..9).contains(&fighter.frame_id1),
+        "frame {}",
+        fighter.frame_id1
+    );
+
+    let mut world = world_with_fighter(&db);
+    enter_frame(&mut world, 0, UNDEFINED);
+    (world.pool.slots[0].y, world.pool.slots[0].y_position) = (-60, -60.0);
+    world.step_frame(&db, &FrameInput::default());
+    assert_eq!(world.pool.slots[0].frame_id1, 212);
+    for _ in 0..30 {
+        world.step_frame(&db, &FrameInput::default());
+    }
+    assert_eq!(world.pool.slots[0].y, 0);
+    assert!(world.pool.slots[0].frame_id1 < 4);
+}

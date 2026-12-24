@@ -19,12 +19,13 @@ mod ground;
 pub mod scene;
 pub mod software;
 pub mod sprite;
+mod texture_build;
 
 pub use bmp::{
     decode_bmp, encode_bmp_24bpp, encode_bmp_24bpp_dims, encode_bmp_8bpp, pack_rgb24, pack_rgba,
     rgba_to_rgb24, unpack_rgba, BmpError, RgbaImage,
 };
-pub use cache::{TextureCache, TextureEntry};
+pub use cache::{TextureCache, TextureEntry, TextureMemory, DEFAULT_TEXTURE_MEMORY_CAP};
 pub use command::{
     encode_gpu_instances_bytes, AtlasPackStats, AtlasRegion, BlendMode, GpuAtlasBatcher,
     GpuAtlasPacker, GpuDrawBatch, GpuQuadInstance, PackedCell, PackedTile, RenderCommand,

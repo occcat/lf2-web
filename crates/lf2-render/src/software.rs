@@ -359,7 +359,14 @@ impl Software794x550Renderer {
                 return;
             }
         }
-        self.blit_image(&entry.image, clipped_dst, clipped_src, flip_x, alpha, blend);
+        self.blit_image(
+            &entry.to_image(),
+            clipped_dst,
+            clipped_src,
+            flip_x,
+            alpha,
+            blend,
+        );
     }
 
     fn draw_text_raw(&mut self, text: &str, x: i32, y: i32, rgba: u32, scale: i32) {

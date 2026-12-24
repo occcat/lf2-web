@@ -876,7 +876,7 @@ mod tests {
             .autofill_randoms(&[1, 2, 4, 5, 6, 7, 8, 11], &mut prng);
         scene.mgr.state = TournamentState::Ladder;
 
-        let mut slots = CharSlotUi::default_char_select_slots();
+        let mut slots = [CharSlotUi::default(); 8];
         let (ok, acts) = scene.step_next_match(&roster, &mut slots, &mut prng, ts);
         assert!(ok);
         assert!(acts.contains(&HostAction::ChangeScene(SceneId::Loading)));

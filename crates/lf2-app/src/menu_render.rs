@@ -9,7 +9,7 @@ use crate::scenes::battle_setup::{
     format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot, BattleSetupScene,
     BATTLE_UNIT_IDS,
 };
-use crate::scenes::char_select::{CharSelectPhase, CharSelectScene};
+use crate::scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{NetLobbyScene, NetLobbyState};
 use crate::scenes::options::{
@@ -573,9 +573,27 @@ pub fn render_mode_select(
     );
 }
 
-/// Renders `SceneId::CharSelect` (`app.cpp::render_char_select`, `0x00429730`):
-/// `CHARMENU.bmp` 4×2 grid, fighter `head_f` portraits, player/team/ready/random labels,
-/// `CM5..1.bmp` countdown digits, `CMC.bmp` CPU count modal, and `MATCH_OPTIONS` panel.
+/// Cells of `MENU_CLIP3.bmp` with the match options (`0x004246B0`): the panel, its lower edge, and
+/// the row that names the stage instead of the background.
+const OPTIONS_CELL: Rect = Rect::new(0x15c, 0, 0x130, 0x9c);
+const OPTIONS_EDGE_CELL: Rect = Rect::new(0x15c, 0x9c, 0x130, 10);
+const STAGE_ROW_CELL: Rect = Rect::new(0x14a, 0x16b, 0x117, 0x16);
+
+/// Cell of `MENU_CLIP3.bmp` with a match option while it is chosen.
+const fn chosen_option_cell(option: MatchOption, stage: bool) -> Rect {
+    match option {
+        MatchOption::Fight => Rect::new(0x197, 0xb7, 0x7e, 0x15),
+        MatchOption::ResetAll => Rect::new(0x17b, 0xce, 0xba, 0x15),
+        MatchOption::ResetRandom => Rect::new(0x163, 0xe7, 0xeb, 0x15),
+        MatchOption::Arena if stage => Rect::new(0x14a, 0x14c, 0x117, 0x16),
+        MatchOption::Arena => Rect::new(0x14a, 0xfe, 0x117, 0x16),
+        MatchOption::Difficulty => Rect::new(0x160, 0x116, 0xe4, 0x16),
+        MatchOption::Exit => Rect::new(0x1a0, 0x130, 0x6f, 0x13),
+    }
+}
+
+/// Renders `SceneId::CharSelect` like the original (`0x00429730`): the eight seats, and over them
+/// the question for the computers or the match options. What is being chosen blinks.
 pub fn render_char_select(
     renderer: &mut Lf2Renderer,
     vfs: &MemoryVfs,
@@ -585,187 +603,131 @@ pub fn render_char_select(
     backgrounds: &[BackgroundDef],
     frame_counter: u32,
 ) {
-    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 16, 255, true);
-
-    if let Some(charmenu_tex) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
-        renderer.draw_sprite(charmenu_tex, None, 40, 33, false, 255);
-    }
-
-    let cma_file = if (frame_counter / 15).is_multiple_of(2) {
-        "data/ui/CMA.bmp"
-    } else {
-        "data/ui/CMA2.bmp"
+    const WHITE: [u8; 3] = [0xff; 3];
+    const COMPUTER: [u8; 3] = [0xff, 0x9b, 0x9b];
+    let tick = (frame_counter % 30) as u8;
+    let pulse = (tick / 6)
+        .wrapping_mul(0x4c)
+        .wrapping_add(tick.wrapping_mul(0x1e));
+    let blinking = [pulse.wrapping_add(0x19), pulse.wrapping_add(0x46), 0xff];
+    let label = |renderer: &mut Lf2Renderer, text: &str, x, y, [r, g, b]: [u8; 3]| {
+        // The font of the original is 16 pixels high, this one 8.
+        renderer.draw_text(text, x, y + 4, r, g, b, 1, false);
     };
-    let cma_tex = renderer.load_texture(vfs, cma_file, true);
-    let rface_tex = renderer.load_texture(vfs, "data/ui/RFACE.bmp", true);
 
-    for i in 0..8usize {
-        let (card_x, card_y) = CharSelectScene::card_pos(i);
-        let slot = &char_select.slots[i];
-
-        if !slot.joined {
-            if let Some(tex) = cma_tex {
-                renderer.draw_sprite(tex, None, card_x, card_y + 27, false, 255);
-            }
-            renderer.draw_text("Join?", card_x + 35, card_y + 125, 90, 150, 255, 1, true);
-        } else {
-            let r_idx = slot.roster_idx;
-            if r_idx == 0 {
-                if let Some(tex) = rface_tex {
-                    renderer.draw_sprite(tex, None, card_x, card_y, false, 255);
-                }
-                renderer.draw_text("Random", card_x + 28, card_y + 147, 100, 180, 255, 1, true);
-            } else if let Some(entry) = roster.get(r_idx) {
-                if !entry.head_f.is_empty() && entry.head_f != "none" {
-                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
-                        renderer.draw_sprite(head_tex, None, card_x, card_y, false, 255);
-                    }
-                }
-                renderer.draw_text(
-                    &entry.name,
-                    card_x + 28,
-                    card_y + 147,
-                    255,
-                    255,
-                    255,
-                    1,
-                    true,
-                );
-            }
-
-            let player_str: String = if slot.is_human && i < 4 {
-                if !control_cfg.players[i].name.is_empty() {
-                    control_cfg.players[i].name.clone()
-                } else {
-                    format!("P{}", i + 1)
-                }
-            } else {
-                "CPU".into()
-            };
-            renderer.draw_text(
-                &player_str,
-                card_x + 28,
-                card_y + 125,
-                255,
-                255,
-                255,
-                1,
-                true,
-            );
-
-            let team_str = format!("Team {}", slot.team);
-            renderer.draw_text(&team_str, card_x + 28, card_y + 169, 100, 200, 255, 1, true);
-
-            if slot.is_ready {
-                // Golden locked-in border
-                renderer.draw_rect(card_x - 1, card_y - 1, 122, 122, 255, 215, 0, 255, false);
-
-                // Countdown digit CM5..CM1.bmp centered over portrait card
-                let cd = slot.countdown.clamp(1, 5);
-                let cm_file = format!("data/ui/CM{cd}.bmp");
-                if let Some(cm_tex) = renderer.load_texture(vfs, &cm_file, true) {
-                    renderer.draw_sprite(cm_tex, None, card_x + 34, card_y + 31, false, 255);
-                } else {
-                    renderer.draw_text(
-                        &cd.to_string(),
-                        card_x + 52,
-                        card_y + 50,
-                        255,
-                        235,
-                        80,
-                        2,
-                        true,
-                    );
-                }
-            }
-        }
+    renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
+    if let Some(page) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
+        renderer.draw_sprite(page, None, 40, 33, false, 255);
     }
 
-    // Modal popup: "How many Computer Players?" (CMC.bmp)
-    if char_select.modal_cpu_open || char_select.phase == CharSelectPhase::CpuCount {
-        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 0, 140, true);
+    // Counts down on the empty places while others can still join.
+    let (invitation, invitation_x, invitation_y) = match char_select.seconds_left() {
+        Some(digit) => (format!("data/ui/CM{digit}.bmp"), 34, 31),
+        None if (frame_counter / 15).is_multiple_of(2) => ("data/ui/CMA.bmp".into(), 0, 26),
+        None => ("data/ui/CMA2.bmp".into(), 0, 26),
+    };
+    let invitation = renderer.load_texture(vfs, &invitation, true);
 
-        if let Some(cmc_tex) = renderer.load_texture(vfs, "data/ui/CMC.bmp", false) {
-            renderer.draw_sprite(cmc_tex, None, 214, 219, false, 255);
-        } else {
-            renderer.draw_rect(214, 219, 366, 110, 18, 37, 101, 240, true);
-            renderer.draw_rect(214, 219, 366, 110, 150, 190, 255, 255, false);
-            renderer.draw_text(
-                "How many Computer Players?",
-                293,
-                244,
-                255,
-                255,
-                255,
-                1,
-                true,
-            );
-        }
-
-        for n in 0..=7i32 {
-            let num_x = 286 + n * 30;
-            let num_y = 286;
-            let selected = n == char_select.cpu_count;
-            let c = if selected { 255 } else { 170 };
-            renderer.draw_text(&n.to_string(), num_x, num_y, c, c, 255, 1, true);
-            if selected {
-                renderer.draw_rect(280 + n * 30, 283, 21, 21, 255, 255, 255, 255, false);
+    for (seat, slot) in char_select.slots.iter().enumerate() {
+        let (x, y) = CharSelectScene::card_pos(seat);
+        let step = char_select.seat_step(seat);
+        let (name, color) = match (step, slot.is_human) {
+            (SeatStep::Empty, _) if char_select.phase == CharSelectPhase::Players => {
+                if let Some(tex) = invitation {
+                    renderer.draw_sprite(tex, None, x + invitation_x, y + invitation_y, false, 255);
+                }
+                label(renderer, "   Join?", x + 30, y + 125, blinking);
+                continue;
             }
-        }
-    }
-
-    // Match Options panel: Fight! / Background or Stage / Difficulty / Back
-    if char_select.phase == CharSelectPhase::MatchOptions {
-        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 0, 150, true);
-        renderer.draw_rect(214, 175, 366, 210, 18, 37, 101, 240, true);
-        renderer.draw_rect(214, 175, 366, 210, 150, 190, 255, 255, false);
-
-        let arena_or_stage_label = if char_select.selected_mode == GameMode::Stage {
-            let sc = char_select.selected_stage_choice;
-            if (0..5).contains(&sc) {
-                format!("Stage: Stage {}", sc + 1)
-            } else if sc == 5 {
-                "Stage: Survival Stage".into()
-            } else if (100..=199).contains(&sc) {
-                let raw_id = sc - 100;
-                format!("Stage: {}-{}", raw_id / 10 + 1, raw_id % 10 + 1)
-            } else {
-                "Stage: Survival Stage".into()
+            // Nobody can join any more.
+            (SeatStep::Empty, _) => {
+                label(renderer, "     ----", x + 30, y + 125, WHITE);
+                continue;
             }
-        } else {
-            format!(
-                "Background: {}",
-                find_background_name(backgrounds, char_select.selected_bg_id)
-            )
+            (_, true) => match control_cfg.players.get(seat) {
+                Some(player) if !player.name.is_empty() => (player.name.clone(), WHITE),
+                _ => ((seat + 1).to_string(), WHITE),
+            },
+            (_, false) => ("Computer".into(), COMPUTER),
         };
-
-        let rows = [
-            String::from("Fight!"),
-            arena_or_stage_label,
-            format!("Difficulty: {}", difficulty_name(char_select.difficulty)),
-            String::from("Back"),
-        ];
-
-        for (r, text) in rows.iter().enumerate() {
-            let ry = 210 + (r as i32) * 38;
-            let sel = char_select.match_opt_cursor == r as i32;
-            if sel {
-                renderer.draw_rect(240, ry, 314, 30, 45, 75, 165, 230, true);
-                renderer.draw_rect(240, ry, 314, 30, 255, 215, 0, 255, false);
-            } else {
-                renderer.draw_rect(240, ry, 314, 30, 24, 42, 90, 200, true);
-            }
-            renderer.draw_text(
-                text,
-                254,
-                ry + 10,
-                if sel { 255 } else { 200 },
-                if sel { 255 } else { 220 },
-                if sel { 180 } else { 255 },
-                1,
-                true,
-            );
+        label(renderer, &name, x + 30, y + 125, color);
+        if step == SeatStep::Waiting {
+            continue;
         }
+
+        let fighter = roster.get(slot.roster_idx).filter(|_| slot.roster_idx > 0);
+        // The picture has no transparent parts.
+        let face = fighter.map_or("data/ui/RFACE.bmp", |fighter| fighter.head_f.as_str());
+        if let Some(tex) = renderer.load_texture(vfs, face, false) {
+            renderer.draw_sprite(tex, None, x, y, false, 255);
+        }
+        let choosing = |now| if step == now { blinking } else { color };
+        let name = fighter.map_or(" Random", |fighter| fighter.name.as_str());
+        label(renderer, name, x + 30, y + 147, choosing(SeatStep::Fighter));
+        if step == SeatStep::Fighter {
+            continue;
+        }
+        let (team, team_x) = match slot.team {
+            0 => ("Independent".into(), 20),
+            team => (format!("Team {team}"), 40),
+        };
+        label(
+            renderer,
+            &team,
+            x + team_x,
+            y + 169,
+            choosing(SeatStep::Team),
+        );
+    }
+
+    if char_select.phase == CharSelectPhase::CpuCount {
+        if let Some(panel) = renderer.load_texture(vfs, "data/ui/CMC.bmp", false) {
+            renderer.draw_sprite(panel, None, 0xda, 0xd7, false, 255);
+        }
+        let (least, most) = char_select.cpu_range();
+        for count in 0..=7 {
+            let area = CharSelectScene::count_area(count);
+            let color = if (least..=most).contains(&count) {
+                WHITE
+            } else {
+                [0x50, 0x68, 0xc0]
+            };
+            label(renderer, &count.to_string(), area.x + 6, area.y + 3, color);
+            if count == char_select.cpu_count {
+                let [r, g, b] = WHITE;
+                renderer.draw_rect(area.x, area.y, area.w, area.h, r, g, b, 255, false);
+            }
+        }
+    }
+
+    if char_select.phase == CharSelectPhase::MatchOptions {
+        let stage = char_select.selected_mode == GameMode::Stage;
+        let arena = MatchOption::Arena.area();
+        let chosen = char_select.option.area();
+        let mut draw = |cell, x, y, keyed| {
+            if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", keyed) {
+                renderer.draw_sprite(sheet, Some(cell), x, y, false, 255);
+            }
+        };
+        draw(OPTIONS_CELL, 3, 3, false);
+        draw(OPTIONS_EDGE_CELL, 3, 0x9f, true);
+        if stage {
+            draw(STAGE_ROW_CELL, arena.x, arena.y, false);
+        }
+        let cell = chosen_option_cell(char_select.option, stage);
+        draw(cell, chosen.x, chosen.y, false);
+        const VALUE: [u8; 3] = [0x9b, 0x9b, 0xff];
+        let name = char_select.arena_name(backgrounds);
+        // The number of a stage stands in the middle of its field.
+        let name_x = if stage && name.len() == 1 { 0xc2 } else { 0xae };
+        label(renderer, &name, name_x, 0x5b, VALUE);
+        label(
+            renderer,
+            difficulty_name(char_select.difficulty),
+            0xae,
+            0x73,
+            VALUE,
+        );
     }
 }
 
@@ -1772,7 +1734,6 @@ mod tests {
         let mut router = MenuRouter::new(Edition::Kate1, false);
         router.char_select.slots[0].joined = true;
         router.char_select.slots[0].is_ready = true;
-        router.char_select.slots[0].countdown = 3;
         router.battle_setup.enter(Edition::Kate1);
         router.tournament.enter(GameMode::OneOnOne, &roster, "P1");
         router
@@ -1859,7 +1820,6 @@ mod tests {
 
         // Verify CharSelect MatchOptions & CpuCount render cleanly
         router.char_select.phase = CharSelectPhase::CpuCount;
-        router.char_select.modal_cpu_open = true;
         renderer.begin_frame();
         render_char_select(
             &mut renderer,
@@ -1872,7 +1832,6 @@ mod tests {
         );
         assert!(!renderer.commands().is_empty());
 
-        router.char_select.modal_cpu_open = false;
         router.char_select.phase = CharSelectPhase::MatchOptions;
         router.char_select.selected_mode = GameMode::Stage;
         router.char_select.selected_stage_choice = 123;
@@ -1889,7 +1848,7 @@ mod tests {
         let has_direct_stage = renderer
             .commands()
             .iter()
-            .any(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Stage: 3-4"));
+            .any(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "3-4"));
         assert!(has_direct_stage);
 
         // Verify Options Profile & Display tabs + Tournament Victory banner

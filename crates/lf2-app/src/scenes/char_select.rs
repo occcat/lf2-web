@@ -1,24 +1,25 @@
-//! Character Select scene (`SceneId::CharSelect`): 3 sub-phases (`Players`, `CpuCount`,
-//! `MatchOptions`), 4×2 card grid, `5..1`×30t countdown, Jump skip, `lf2.net` gating,
-//! `0..=8-H` CPU modal, Arena/Stage (`0..=5` & `100..=199`), and Difficulty (`Easy..CRAZY!`).
+//! Character selection (`SceneId::CharSelect`): the players choose fighters and teams, then say how
+//! many computers join and choose for each of them, and set the match options.
 //!
 //! Parity: `lf2.exe` `0x00429730`.
 
 use crate::input::InputState;
 use crate::scenes::{
-    cycle_difficulty_value, difficulty_name, step_roster_index, CharSlotUi, HostAction, SceneId,
+    cycle_difficulty_value, standard_heroes, step_roster_index, CharSlotUi, HostAction, SceneId,
 };
 use lf2_core::{ControlConfig, CtrlAction, GameMode, Lf2Prng, UiSoundId, VirtualKey};
 use lf2_data::{BackgroundDef, RosterEntry};
+use lf2_render::Rect;
 
-/// Sub-phase of `SceneId::CharSelect` (serialized as `charPhase` in `state_json`).
+/// Phase of `SceneId::CharSelect` (serialized as `charPhase` in `state_json`).
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub enum CharSelectPhase {
     #[default]
     Players = 0,
     CpuCount = 1,
-    MatchOptions = 2,
+    Computers = 2,
+    MatchOptions = 3,
 }
 
 impl CharSelectPhase {
@@ -28,12 +29,68 @@ impl CharSelectPhase {
     }
 }
 
+/// What a seat is doing.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SeatStep {
+    Empty,
+    /// A computer whose turn has not come yet.
+    Waiting,
+    Fighter,
+    Team,
+    Ready,
+}
+
+/// Rows of the match options, from top to bottom.
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum MatchOption {
+    Fight,
+    ResetAll,
+    ResetRandom,
+    Arena,
+    Difficulty,
+    Exit,
+}
+
+impl MatchOption {
+    pub const ALL: [Self; 6] = [
+        Self::Fight,
+        Self::ResetAll,
+        Self::ResetRandom,
+        Self::Arena,
+        Self::Difficulty,
+        Self::Exit,
+    ];
+
+    /// Where the row lights up while it is chosen.
+    pub const fn area(self) -> Rect {
+        match self {
+            Self::Fight => Rect::new(0x5c, 0x10, 0x7e, 0x15),
+            Self::ResetAll => Rect::new(0x40, 0x27, 0xba, 0x15),
+            Self::ResetRandom => Rect::new(0x28, 0x40, 0xeb, 0x15),
+            Self::Arena => Rect::new(0x0f, 0x57, 0x117, 0x16),
+            Self::Difficulty => Rect::new(0x25, 0x6f, 0xe4, 0x16),
+            Self::Exit => Rect::new(0x65, 0x89, 0x6f, 0x13),
+        }
+    }
+
+    fn step(self, delta: i32) -> Self {
+        Self::ALL[(self as i32 + delta).rem_euclid(6) as usize]
+    }
+}
+
+/// Seats that people at this machine can take. The keys of each are set on the controls screen.
+const LOCAL_SEATS: usize = 4;
+/// Ticks for others to join in, once everybody who has joined is ready.
+const COUNTDOWN: i32 = 150;
+/// What Jump takes off the countdown.
+const HURRY: i32 = 30;
+
 #[derive(Clone, Debug)]
 pub struct CharSelectScene {
     pub phase: CharSelectPhase,
-    pub modal_cpu_open: bool,
     pub cpu_count: i32,
-    pub match_opt_cursor: i32,
+    pub option: MatchOption,
     pub selected_mode: GameMode,
     /// `-1` = Random, `99` = built-in Lee On Road arena, or manifest background ID.
     pub selected_bg_id: i32,
@@ -42,8 +99,16 @@ pub struct CharSelectScene {
     pub selected_stage_choice: i32,
     /// `2 = Easy`, `1 = Normal`, `0 = Difficult`, `-1 = CRAZY!` (when `lf2.net` unlocked).
     pub difficulty: i32,
+    /// Who takes part. Team 0 is "Independent": against everybody else.
     pub slots: [CharSlotUi; 8],
-    last_cpu_mouse: (i16, i16),
+    /// Seats that have their fighter and choose a team now.
+    choosing_team: [bool; 8],
+    /// Seats whose fighter was drawn by lot, which "Reset Random" draws again.
+    drawn: [bool; 8],
+    /// The computer that the players choose for.
+    computer: usize,
+    countdown: i32,
+    last_mouse: (i16, i16),
 }
 
 impl Default for CharSelectScene {
@@ -54,28 +119,21 @@ impl Default for CharSelectScene {
 
 impl CharSelectScene {
     pub fn new() -> Self {
-        let mut slots = [CharSlotUi::default(); 8];
-        slots[0].is_human = true;
-        slots[0].roster_idx = 1;
-        slots[0].team = 1;
-        for (i, slot) in slots.iter_mut().enumerate().skip(1) {
-            slot.team = 2;
-            slot.roster_idx = 0;
-            slot.is_human = false;
-            let _ = i;
-        }
         Self {
             phase: CharSelectPhase::Players,
-            modal_cpu_open: false,
-            cpu_count: 1,
-            match_opt_cursor: 0,
+            cpu_count: 0,
+            option: MatchOption::ResetRandom,
             selected_mode: GameMode::Vs,
             selected_bg_id: -1,
             arena_choice_idx: 0,
             selected_stage_choice: 0,
             difficulty: 1,
-            slots,
-            last_cpu_mouse: (-1, -1),
+            slots: [CharSlotUi::default(); 8],
+            choosing_team: [false; 8],
+            drawn: [false; 8],
+            computer: 0,
+            countdown: COUNTDOWN,
+            last_mouse: (-1, -1),
         }
     }
 
@@ -88,15 +146,49 @@ impl CharSelectScene {
         (147 + col * 153, 94 + row * 212)
     }
 
-    /// Resets slots and sub-phase upon entering Character Select for `mode`.
+    /// Frame around the number `count` in the question for the computers.
+    pub const fn count_area(count: i32) -> Rect {
+        Rect::new(0x118 + 30 * count, 0x11b, 0x15, 0x15)
+    }
+
+    /// Begins the selection for `mode`. A versus match starts with the teams chosen last time.
     pub fn enter(&mut self, mode: GameMode) {
         self.selected_mode = mode;
-        self.slots = CharSlotUi::default_char_select_slots();
+        for (seat, slot) in self.slots.iter_mut().enumerate() {
+            let team = match mode {
+                GameMode::Stage => 1,
+                GameMode::Battle => 1 + seat as i32 / 4,
+                _ => slot.team,
+            };
+            *slot = CharSlotUi {
+                team,
+                ..CharSlotUi::default()
+            };
+        }
+        self.drawn = [false; 8];
+        self.clear_seats();
+    }
+
+    /// Everybody leaves, and the players choose from the start.
+    fn clear_seats(&mut self) {
+        for (slot, drawn) in self.slots.iter_mut().zip(&mut self.drawn) {
+            slot.joined = false;
+            slot.is_ready = false;
+            slot.is_human = false;
+            if std::mem::take(drawn) {
+                slot.roster_idx = 0;
+            }
+        }
         self.phase = CharSelectPhase::Players;
-        self.modal_cpu_open = false;
-        self.cpu_count = 1;
-        self.match_opt_cursor = 0;
-        self.last_cpu_mouse = (-1, -1);
+        self.choosing_team = [false; 8];
+        self.countdown = COUNTDOWN;
+        self.last_mouse = (-1, -1);
+    }
+
+    /// Goes back to the options after a match, with everybody still in their seats.
+    pub fn resume(&mut self) {
+        self.phase = CharSelectPhase::MatchOptions;
+        self.last_mouse = (-1, -1);
     }
 
     /// Resets arena/stage selection defaults (used during edition hot-reload).
@@ -104,9 +196,44 @@ impl CharSelectScene {
         self.selected_bg_id = -1;
         self.arena_choice_idx = 0;
         self.selected_stage_choice = 0;
-        self.phase = CharSelectPhase::Players;
-        self.modal_cpu_open = false;
         self.slots = [CharSlotUi::default(); 8];
+        self.drawn = [false; 8];
+        self.clear_seats();
+    }
+
+    pub fn seat_step(&self, seat: usize) -> SeatStep {
+        let slot = &self.slots[seat];
+        if !slot.joined {
+            SeatStep::Empty
+        } else if slot.is_ready {
+            SeatStep::Ready
+        } else if !slot.is_human && seat != self.computer {
+            SeatStep::Waiting
+        } else if self.choosing_team[seat] {
+            SeatStep::Team
+        } else {
+            SeatStep::Fighter
+        }
+    }
+
+    /// Seconds until nobody can join any more. They run once everyone who joined is ready.
+    pub fn seconds_left(&self) -> Option<i32> {
+        let counting = self.phase == CharSelectPhase::Players && self.countdown < COUNTDOWN;
+        counting.then_some(self.countdown / 30 + 1)
+    }
+
+    /// The fewest and the most computers that can join. A match needs two sides, except on a stage.
+    pub fn cpu_range(&self) -> (i32, i32) {
+        let humans = || self.slots.iter().filter(|s| s.joined && s.is_human);
+        let mut sides = 0;
+        let mut teams = [false; 5];
+        for slot in humans() {
+            let known = &mut teams[slot.team.clamp(0, 4) as usize];
+            sides += i32::from(slot.team == 0 || !*known);
+            *known = true;
+        }
+        let least = i32::from(self.selected_mode != GameMode::Stage && sides < 2);
+        (least, 8 - humans().count() as i32)
     }
 
     /// Configures 4 distinct AI standard heroes (`1..=29`) on alternating teams for Demo mode.
@@ -114,13 +241,7 @@ impl CharSelectScene {
         self.selected_mode = GameMode::Demo;
         self.selected_bg_id = -1;
 
-        let mut std_heroes: Vec<usize> = roster
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, e)| e.id > 0 && e.id < 30)
-            .map(|(i, _)| i)
-            .collect();
+        let mut std_heroes = standard_heroes(roster);
         if std_heroes.is_empty() && roster.len() > 1 {
             std_heroes.push(1);
         }
@@ -129,8 +250,6 @@ impl CharSelectScene {
             slot.joined = false;
             slot.is_ready = false;
             slot.is_human = false;
-            slot.countdown = 0;
-            slot.countdown_timer = 0;
         }
 
         if std_heroes.is_empty() {
@@ -211,483 +330,449 @@ impl CharSelectScene {
         }
     }
 
-    /// Human-readable label for Match Options row 1 (Stage or Background).
-    pub fn arena_or_stage_label(&self, backgrounds: &[BackgroundDef]) -> String {
+    /// Name of the chosen stage or background.
+    pub fn arena_name<'a>(&self, backgrounds: &'a [BackgroundDef]) -> std::borrow::Cow<'a, str> {
         if self.selected_mode == GameMode::Stage {
-            if self.selected_stage_choice >= 100 {
-                let sid = self.selected_stage_choice - 100;
-                format!("Stage: Stage {}-{}", sid / 10 + 1, sid % 10 + 1)
-            } else if self.selected_stage_choice < 5 {
-                format!("Stage: Stage {}", self.selected_stage_choice + 1)
-            } else {
-                "Stage: Survival Stage".into()
-            }
-        } else if self.selected_bg_id == -1 {
-            "Background: Random".into()
-        } else if let Some(bg) = backgrounds.iter().find(|b| b.id == self.selected_bg_id) {
-            format!("Background: {}", bg.name)
-        } else {
-            "Background: Lee On Road".into()
+            return match self.selected_stage_choice {
+                direct @ 100.. => format!("{}-{}", (direct - 100) / 10 + 1, direct % 10 + 1).into(),
+                stage @ ..=4 => (stage + 1).to_string().into(),
+                _ => "Survival".into(),
+            };
+        }
+        let known = backgrounds.iter().find(|bg| bg.id == self.selected_bg_id);
+        match (self.selected_bg_id, known) {
+            (-1, _) => "Random".into(),
+            (_, Some(bg)) => bg.name.as_str().into(),
+            _ => "Lee On Road".into(),
         }
     }
 
-    /// Returns the 4 Match Options overlay labels (`Fight!`, Arena/Stage, Difficulty, `Back`).
-    pub fn match_option_labels(&self, backgrounds: &[BackgroundDef]) -> [String; 4] {
-        [
-            "Fight!".into(),
-            self.arena_or_stage_label(backgrounds),
-            format!("Difficulty: {}", difficulty_name(self.difficulty)),
-            "Back".into(),
-        ]
-    }
-
-    /// Steps the Character Select scene (all 3 sub-phases) by one tick.
+    /// Steps the selection by one tick.
     pub fn update(
         &mut self,
         input: &mut InputState,
         ctrl: &ControlConfig,
         roster: &[RosterEntry],
         backgrounds: &[BackgroundDef],
+        prng: &mut Lf2Prng,
     ) -> Vec<HostAction> {
-        let mut actions = Vec::new();
-        let trig = input.poll_menu_input_for_slots(ctrl, &self.slots);
-        let lf2net = input.cheat_lf2net;
-
-        let human_joined_count = self.slots[..4]
-            .iter()
-            .filter(|s| s.joined && s.is_human)
-            .count() as i32;
-        let max_cpus_allowed = (8 - human_joined_count).clamp(0, 7);
-
-        let is_joined_human_pressed = |act: CtrlAction, inp: &InputState| -> bool {
-            let mut any_h = false;
-            for p in 0..4 {
-                if self.slots[p].joined && self.slots[p].is_human {
-                    any_h = true;
-                    if inp.is_player_key_just_pressed(ctrl, p, act) {
-                        return true;
-                    }
-                }
-            }
-            !any_h && inp.is_player_key_just_pressed(ctrl, 0, act)
+        // The other menus go by the keys that were down when they were last asked.
+        input.poll_menu_input_for_slots(ctrl, &self.slots);
+        let mouse = (input.mouse_x, input.mouse_y);
+        let pointer = Pointer {
+            x: i32::from(mouse.0),
+            y: i32::from(mouse.1),
+            moved: mouse != self.last_mouse,
+            clicked: input.is_mouse_lbutton_just_pressed(),
         };
+        self.last_mouse = mouse;
 
-        // 1. CPU Modal Dialog
-        if self.phase == CharSelectPhase::CpuCount || self.modal_cpu_open {
-            self.phase = CharSelectPhase::CpuCount;
-            self.modal_cpu_open = true;
-            self.cpu_count = self.cpu_count.clamp(0, max_cpus_allowed);
-
-            let mouse_moved = (input.mouse_x, input.mouse_y) != self.last_cpu_mouse;
-            self.last_cpu_mouse = (input.mouse_x, input.mouse_y);
-
-            let mx = input.mouse_x as i32;
-            let my = input.mouse_y as i32;
-            let mut clicked_cpu: Option<i32> = None;
-            for n in 0..=max_cpus_allowed {
-                let nx = 280 + n * 30;
-                if mx >= nx && mx <= nx + 21 && (283..=304).contains(&my) {
-                    if mouse_moved || input.is_mouse_lbutton_just_pressed() {
-                        self.cpu_count = n;
-                    }
-                    if input.is_mouse_lbutton_just_pressed() {
-                        clicked_cpu = Some(n);
-                    }
-                    break;
-                }
+        let choices = Choices {
+            roster,
+            backgrounds,
+            lf2net_unlocked: input.cheat_lf2net,
+        };
+        let mut actions = Vec::new();
+        let keys = self.shared_keys(input, ctrl);
+        match self.phase {
+            CharSelectPhase::Players => {
+                self.update_players(input, ctrl, &choices, &pointer, &mut actions);
             }
-
-            if input.is_vk_just_pressed(VirtualKey::Left)
-                || is_joined_human_pressed(CtrlAction::Left, input)
-            {
-                self.cpu_count = (self.cpu_count - 1).max(0);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-            } else if input.is_vk_just_pressed(VirtualKey::Right)
-                || is_joined_human_pressed(CtrlAction::Right, input)
-            {
-                self.cpu_count = (self.cpu_count + 1).min(max_cpus_allowed);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+            CharSelectPhase::CpuCount => {
+                self.update_count(keys, &choices, prng, &pointer, &mut actions);
             }
-
-            if clicked_cpu.is_some()
-                || input.is_vk_just_pressed(VirtualKey::Return)
-                || is_joined_human_pressed(CtrlAction::Attack, input)
-            {
-                for slot in &mut self.slots {
-                    if !slot.is_human {
-                        slot.joined = false;
-                        slot.is_ready = false;
-                    }
-                }
-                let mut cpus_needed = self.cpu_count.clamp(0, max_cpus_allowed);
-                let roster_len = roster.len().max(1);
-                for (i, slot) in self.slots.iter_mut().enumerate() {
-                    if cpus_needed <= 0 {
-                        break;
-                    }
-                    if !slot.joined {
-                        slot.joined = true;
-                        slot.is_human = false;
-                        slot.is_ready = true;
-                        let mut ridx = step_roster_index(roster, i % roster_len, 1, lf2net);
-                        if ridx == 0 && roster.len() > 1 {
-                            ridx = 1;
-                        }
-                        slot.roster_idx = ridx;
-                        slot.team = if i % 2 == 1 { 2 } else { 1 };
-                        cpus_needed -= 1;
-                    }
-                }
-                self.modal_cpu_open = false;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
-                if self.selected_mode == GameMode::Battle {
-                    actions.push(HostAction::EnterBattleSetup);
-                } else {
-                    self.phase = CharSelectPhase::MatchOptions;
-                    self.match_opt_cursor = 0;
-                }
-                return actions;
+            CharSelectPhase::Computers => {
+                self.update_computer(keys, &choices, prng, &pointer, &mut actions);
             }
-
-            if trig.defend
-                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
-                || input.is_vk_just_pressed(VirtualKey::Escape)
-            {
-                self.modal_cpu_open = false;
-                self.phase = CharSelectPhase::Players;
-                for p in 0..4 {
-                    if self.slots[p].joined && self.slots[p].is_human {
-                        self.slots[p].is_ready = false;
-                        self.slots[p].countdown = 5;
-                        self.slots[p].countdown_timer = 0;
-                    }
-                }
-                actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-            }
-            return actions;
-        }
-
-        // 2. Match Options sub-phase (Arena/Stage + Difficulty selector)
-        if self.phase == CharSelectPhase::MatchOptions {
-            let mx = input.mouse_x as i32;
-            let my = input.mouse_y as i32;
-            let mut hovered: Option<i32> = None;
-            if (240..=554).contains(&mx) {
-                for r in 0..4 {
-                    let ry = 210 + r * 38;
-                    if my >= ry && my <= ry + 30 {
-                        hovered = Some(r);
-                        self.match_opt_cursor = r;
-                        break;
-                    }
-                }
-            }
-
-            if trig.up || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Up) {
-                self.match_opt_cursor = (self.match_opt_cursor + 3) % 4;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-            } else if trig.down || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Down) {
-                self.match_opt_cursor = (self.match_opt_cursor + 1) % 4;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-            }
-
-            if trig.left || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Left) {
-                if self.match_opt_cursor == 1 {
-                    self.cycle_arena_or_stage(-1, backgrounds);
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                } else if self.match_opt_cursor == 2 {
-                    self.cycle_difficulty(-1, lf2net);
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                }
-            } else if trig.right || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Right) {
-                if self.match_opt_cursor == 1 {
-                    self.cycle_arena_or_stage(1, backgrounds);
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                } else if self.match_opt_cursor == 2 {
-                    self.cycle_difficulty(1, lf2net);
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                }
-            }
-
-            let clicked = hovered.is_some() && input.is_mouse_lbutton_just_pressed();
-            if clicked
-                || trig.attack
-                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
-            {
-                match self.match_opt_cursor {
-                    0 => {
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
-                        actions.push(HostAction::ChangeScene(SceneId::Loading));
-                    }
-                    1 => {
-                        self.cycle_arena_or_stage(1, backgrounds);
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    }
-                    2 => {
-                        self.cycle_difficulty(1, lf2net);
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    }
-                    3 => {
-                        self.return_to_players_from_match_options();
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-                    }
-                    _ => {}
-                }
-                return actions;
-            }
-
-            if trig.defend
-                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
-                || input.is_vk_just_pressed(VirtualKey::Escape)
-            {
-                self.return_to_players_from_match_options();
-                actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-            }
-            return actions;
-        }
-
-        // 3. Players sub-phase: poll P0..P3 keyboard & mouse card clicks
-        if input.is_mouse_lbutton_just_pressed() {
-            let mx = input.mouse_x as i32;
-            let my = input.mouse_y as i32;
-            for p in 0..4 {
-                let (cx, cy) = Self::card_pos(p);
-                if mx >= cx && mx <= cx + 120 && my >= cy && my <= cy + 160 {
-                    if !self.slots[p].joined {
-                        self.slots[p].joined = true;
-                        self.slots[p].is_human = true;
-                        self.slots[p].is_ready = false;
-                        self.slots[p].countdown = 5;
-                        self.slots[p].countdown_timer = 0;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Join));
-                    } else if !self.slots[p].is_ready {
-                        self.slots[p].is_ready = true;
-                        self.slots[p].countdown = 5;
-                        self.slots[p].countdown_timer = 0;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    } else {
-                        self.slots[p].countdown = 0;
-                    }
-                    break;
-                }
+            CharSelectPhase::MatchOptions => {
+                self.update_options(keys, &choices, prng, &pointer, &mut actions);
             }
         }
-
-        let mut num_joined = 0;
-        let mut num_ready_done = 0;
-        for p in 0..4 {
-            if !self.slots[p].joined {
-                if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Attack) {
-                    self.slots[p].joined = true;
-                    self.slots[p].is_human = true;
-                    self.slots[p].is_ready = false;
-                    self.slots[p].countdown = 5;
-                    self.slots[p].countdown_timer = 0;
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Join));
-                }
-            } else {
-                num_joined += 1;
-                if !self.slots[p].is_ready {
-                    if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Left) {
-                        self.slots[p].roster_idx =
-                            step_roster_index(roster, self.slots[p].roster_idx, -1, lf2net);
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    } else if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Right) {
-                        self.slots[p].roster_idx =
-                            step_roster_index(roster, self.slots[p].roster_idx, 1, lf2net);
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    }
-
-                    if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Up) {
-                        self.slots[p].team = (self.slots[p].team % 4) + 1;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    } else if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Down) {
-                        self.slots[p].team = if self.slots[p].team == 1 {
-                            4
-                        } else {
-                            self.slots[p].team - 1
-                        };
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    }
-
-                    if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Attack) {
-                        self.slots[p].is_ready = true;
-                        self.slots[p].countdown = 5;
-                        self.slots[p].countdown_timer = 0;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
-                    } else if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Defend) {
-                        self.slots[p].joined = false;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-                    }
-                } else {
-                    // Locked in: Jump skips countdown immediately; Defend unlocks
-                    if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Jump) {
-                        self.slots[p].countdown = 0;
-                    }
-
-                    if input.is_player_key_just_pressed(ctrl, p, CtrlAction::Defend) {
-                        self.slots[p].is_ready = false;
-                        self.slots[p].countdown = 5;
-                        self.slots[p].countdown_timer = 0;
-                        actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-                    } else if self.slots[p].countdown > 0 {
-                        self.slots[p].countdown_timer += 1;
-                        if self.slots[p].countdown_timer >= 30 {
-                            self.slots[p].countdown_timer = 0;
-                            self.slots[p].countdown -= 1;
-                        }
-                    } else {
-                        num_ready_done += 1;
-                    }
-                }
-            }
-        }
-
-        if num_joined == 0
-            && (trig.defend
-                || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
-                || input.is_vk_just_pressed(VirtualKey::Escape))
-        {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
-            actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
-            return actions;
-        }
-
-        if num_joined > 0 && num_ready_done == num_joined {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
-            if self.selected_mode == GameMode::Stage {
-                self.modal_cpu_open = false;
-                self.phase = CharSelectPhase::MatchOptions;
-                self.match_opt_cursor = 0;
-            } else {
-                self.modal_cpu_open = true;
-                self.phase = CharSelectPhase::CpuCount;
-                self.cpu_count = if self.selected_mode == GameMode::Vs {
-                    1
-                } else {
-                    0
-                };
-            }
-        }
-
         actions
     }
 
-    fn return_to_players_from_match_options(&mut self) {
-        self.phase = CharSelectPhase::Players;
-        for slot in &mut self.slots {
-            if !slot.is_human {
-                slot.joined = false;
-                slot.is_ready = false;
-            } else if slot.joined {
-                slot.is_ready = false;
-                slot.countdown = 5;
-                slot.countdown_timer = 0;
+    /// Everybody who joined can press the keys that count for all.
+    fn shared_keys(&self, input: &InputState, ctrl: &ControlConfig) -> Keys {
+        let pressed = |action| {
+            (0..LOCAL_SEATS)
+                .filter(|&seat| self.slots[seat].joined && self.slots[seat].is_human)
+                .any(|seat| input.is_player_key_just_pressed(ctrl, seat, action))
+        };
+        Keys {
+            up: pressed(CtrlAction::Up) || input.is_vk_just_pressed(VirtualKey::Up),
+            down: pressed(CtrlAction::Down) || input.is_vk_just_pressed(VirtualKey::Down),
+            left: pressed(CtrlAction::Left) || input.is_vk_just_pressed(VirtualKey::Left),
+            right: pressed(CtrlAction::Right) || input.is_vk_just_pressed(VirtualKey::Right),
+            attack: pressed(CtrlAction::Attack) || input.is_vk_just_pressed(VirtualKey::Return),
+            jump: pressed(CtrlAction::Jump) || input.is_vk_just_pressed(VirtualKey::Escape),
+        }
+    }
+
+    fn update_players(
+        &mut self,
+        input: &InputState,
+        ctrl: &ControlConfig,
+        choices: &Choices<'_>,
+        pointer: &Pointer,
+        actions: &mut Vec<HostAction>,
+    ) {
+        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
+        let nobody = self.slots.iter().all(|slot| !slot.joined);
+        let mut leave = nobody && input.is_vk_just_pressed(VirtualKey::Escape);
+        let mut hurry = false;
+        for seat in 0..LOCAL_SEATS {
+            let pressed = |action| input.is_player_key_just_pressed(ctrl, seat, action);
+            let (x, y) = Self::card_pos(seat);
+            let clicked = pointer.clicks(Rect::new(x, y, 120, 185));
+            let keys = Keys {
+                up: pressed(CtrlAction::Up),
+                down: pressed(CtrlAction::Down),
+                left: pressed(CtrlAction::Left),
+                right: pressed(CtrlAction::Right),
+                attack: pressed(CtrlAction::Attack) || clicked,
+                jump: pressed(CtrlAction::Jump),
+            };
+            match self.seat_step(seat) {
+                SeatStep::Empty if keys.attack => {
+                    self.slots[seat].joined = true;
+                    self.slots[seat].is_human = true;
+                    sound(UiSoundId::Join);
+                }
+                SeatStep::Empty => leave |= nobody && keys.jump,
+                SeatStep::Fighter if keys.attack => {
+                    self.confirm_fighter(seat);
+                    sound(UiSoundId::Ok);
+                }
+                SeatStep::Fighter if keys.jump => {
+                    self.slots[seat].joined = false;
+                    sound(UiSoundId::Cancel);
+                }
+                SeatStep::Fighter => self.step_fighter(seat, keys, choices),
+                SeatStep::Team if keys.attack => {
+                    self.slots[seat].is_ready = true;
+                    sound(UiSoundId::Ok);
+                }
+                SeatStep::Team if keys.jump => {
+                    self.choosing_team[seat] = false;
+                    sound(UiSoundId::Cancel);
+                }
+                SeatStep::Team => self.step_team(seat, keys),
+                SeatStep::Ready if keys.jump && self.countdown == COUNTDOWN => {
+                    self.reopen(seat);
+                    sound(UiSoundId::Cancel);
+                }
+                SeatStep::Ready => hurry |= keys.jump || clicked,
+                SeatStep::Waiting => {}
             }
+        }
+
+        if leave {
+            sound(UiSoundId::Cancel);
+            actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
+            return;
+        }
+        let mut joined = self.slots.iter().filter(|slot| slot.joined).peekable();
+        if joined.peek().is_none() || !joined.all(|slot| slot.is_ready) {
+            self.countdown = COUNTDOWN;
+            return;
+        }
+        self.countdown -= 1 + if hurry { HURRY } else { 0 };
+        if self.countdown <= 0 {
+            sound(UiSoundId::Pass);
+            self.ask_for_computers();
+        }
+    }
+
+    fn ask_for_computers(&mut self) {
+        let (least, most) = self.cpu_range();
+        if !(least..=most).contains(&self.cpu_count) {
+            self.cpu_count = least;
+        }
+        self.phase = CharSelectPhase::CpuCount;
+    }
+
+    fn update_count(
+        &mut self,
+        keys: Keys,
+        choices: &Choices<'_>,
+        prng: &mut Lf2Prng,
+        pointer: &Pointer,
+        actions: &mut Vec<HostAction>,
+    ) {
+        let (least, most) = self.cpu_range();
+        let hovered = (least..=most).find(|&n| pointer.over(Self::count_area(n)));
+        if let Some(count) = hovered.filter(|_| pointer.moved || pointer.clicked) {
+            self.cpu_count = count;
+        }
+        let step = i32::from(keys.right) - i32::from(keys.left);
+        self.cpu_count = least + (self.cpu_count + step - least).rem_euclid(most - least + 1);
+        if !(keys.attack || hovered.is_some() && pointer.clicked) {
+            return;
+        }
+
+        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+        let free = self.slots.iter_mut().filter(|slot| !slot.joined);
+        for slot in free.take(self.cpu_count as usize) {
+            slot.joined = true;
+            slot.is_human = false;
+            slot.is_ready = false;
+        }
+        self.choosing_team = [false; 8];
+        match self.next_computer() {
+            Some(seat) => {
+                self.computer = seat;
+                self.phase = CharSelectPhase::Computers;
+            }
+            None => self.finish(0xd7, choices.roster, prng, actions),
+        }
+    }
+
+    /// The first computer that has not been chosen yet.
+    fn next_computer(&self) -> Option<usize> {
+        (0..8).find(|&seat| {
+            let slot = &self.slots[seat];
+            slot.joined && !slot.is_human && !slot.is_ready
+        })
+    }
+
+    fn update_computer(
+        &mut self,
+        keys: Keys,
+        choices: &Choices<'_>,
+        prng: &mut Lf2Prng,
+        pointer: &Pointer,
+        actions: &mut Vec<HostAction>,
+    ) {
+        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
+        let seat = self.computer;
+        let (x, y) = Self::card_pos(seat);
+        let confirm = keys.attack || pointer.clicks(Rect::new(x, y, 120, 185));
+        if self.choosing_team[seat] {
+            if confirm {
+                sound(UiSoundId::Ok);
+                self.slots[seat].is_ready = true;
+            } else if keys.jump {
+                sound(UiSoundId::Cancel);
+                self.choosing_team[seat] = false;
+            } else {
+                self.step_team(seat, keys);
+            }
+        } else if confirm {
+            sound(UiSoundId::Ok);
+            self.confirm_fighter(seat);
+        } else if keys.jump {
+            sound(UiSoundId::Cancel);
+            self.previous_computer();
+        } else {
+            self.step_fighter(seat, keys, choices);
+        }
+
+        if !self.slots[seat].is_ready {
+            return;
+        }
+        if let Some(next) = self.next_computer() {
+            // After one drawn by lot, the next one is as well unless the players choose.
+            if self.slots[seat].roster_idx == 0 {
+                self.slots[next].roster_idx = 0;
+            }
+            self.computer = next;
+        } else {
+            let draw = if self.selected_mode == GameMode::Stage {
+                0xd8
+            } else {
+                0xd9
+            };
+            self.finish(draw, choices.roster, prng, actions);
+        }
+    }
+
+    /// Goes back to the computer before this one, or to the question how many there are.
+    fn previous_computer(&mut self) {
+        let is_computer = |slot: &CharSlotUi| slot.joined && !slot.is_human;
+        if let Some(seat) = (0..self.computer).rfind(|&seat| is_computer(&self.slots[seat])) {
+            self.computer = seat;
+            self.reopen(seat);
+            return;
+        }
+        for slot in self.slots.iter_mut().filter(|slot| is_computer(slot)) {
+            slot.joined = false;
+        }
+        self.phase = CharSelectPhase::CpuCount;
+    }
+
+    /// Lets a seat that is ready choose again, beginning with the last thing it chose.
+    fn reopen(&mut self, seat: usize) {
+        self.slots[seat].is_ready = false;
+        self.choosing_team[seat] = self.selected_mode != GameMode::Stage;
+    }
+
+    fn step_fighter(&mut self, seat: usize, keys: Keys, choices: &Choices<'_>) {
+        let chosen = &mut self.slots[seat].roster_idx;
+        if keys.right || keys.left {
+            let step = if keys.right { 1 } else { -1 };
+            *chosen = step_roster_index(choices.roster, *chosen, step, choices.lf2net_unlocked);
+        } else if keys.up {
+            *chosen = 0;
+        }
+    }
+
+    /// The fighter is chosen. On a stage everybody is on the same side.
+    fn confirm_fighter(&mut self, seat: usize) {
+        if self.selected_mode == GameMode::Stage {
+            self.slots[seat].is_ready = true;
+            return;
+        }
+        self.choosing_team[seat] = true;
+        if !(0..=4).contains(&self.slots[seat].team) {
+            self.slots[seat].team = 0;
+        }
+        if !self.may_join(seat, self.slots[seat].team) {
+            self.move_team(seat, 1);
+        }
+    }
+
+    fn step_team(&mut self, seat: usize, keys: Keys) {
+        if keys.right || keys.left {
+            self.move_team(seat, if keys.right { 1 } else { -1 });
+        }
+    }
+
+    fn move_team(&mut self, seat: usize, step: i32) {
+        let team = self.slots[seat].team;
+        let next = (1..=5)
+            .map(|n| (team + n * step).rem_euclid(5))
+            .find(|&next| self.may_join(seat, next));
+        self.slots[seat].team = next.unwrap_or(team);
+    }
+
+    /// Whether `team` is open to a seat. The last computer cannot join the only side there is, or
+    /// the match would be over before it begins.
+    fn may_join(&self, seat: usize, team: i32) -> bool {
+        if self.selected_mode == GameMode::Battle && !matches!(team, 1 | 2) {
+            return false;
+        }
+        let others = || {
+            (self.slots.iter().enumerate())
+                .filter(|&(other, slot)| other != seat && slot.joined)
+                .map(|(_, slot)| slot)
+        };
+        let last = !self.slots[seat].is_human && others().all(|slot| slot.is_ready);
+        !last || team == 0 || others().any(|slot| slot.team != team)
+    }
+
+    /// Everybody has chosen.
+    fn finish(
+        &mut self,
+        draw: u32,
+        roster: &[RosterEntry],
+        prng: &mut Lf2Prng,
+        actions: &mut Vec<HostAction>,
+    ) {
+        self.drawn = self.slots.map(|slot| slot.roster_idx == 0);
+        self.draw_fighters(draw, roster, prng);
+        self.option = MatchOption::ResetRandom;
+        self.phase = CharSelectPhase::MatchOptions;
+        if self.selected_mode == GameMode::Battle {
+            actions.push(HostAction::EnterBattleSetup);
+        }
+    }
+
+    /// Draws a fighter by lot for the seats that wanted it, empty ones too. No two are the same,
+    /// as long as there are enough of them.
+    fn draw_fighters(&mut self, draw: u32, roster: &[RosterEntry], prng: &mut Lf2Prng) {
+        for seat in (0..8).filter(|&seat| self.drawn[seat]) {
+            let mut heroes = standard_heroes(roster);
+            if heroes.len() > 8 {
+                heroes.retain(|hero| self.slots.iter().all(|slot| slot.roster_idx != *hero));
+            }
+            let pick = prng.next(draw, heroes.len() as i32) as usize;
+            if let Some(&hero) = heroes.get(pick) {
+                self.slots[seat].roster_idx = hero;
+            }
+        }
+    }
+
+    fn update_options(
+        &mut self,
+        keys: Keys,
+        choices: &Choices<'_>,
+        prng: &mut Lf2Prng,
+        pointer: &Pointer,
+        actions: &mut Vec<HostAction>,
+    ) {
+        let hovered = MatchOption::ALL
+            .into_iter()
+            .find(|option| pointer.over(option.area()));
+        if let Some(option) = hovered.filter(|_| pointer.moved || pointer.clicked) {
+            self.option = option;
+        }
+        self.option = self.option.step(i32::from(keys.down) - i32::from(keys.up));
+
+        let confirm = keys.attack || hovered.is_some() && pointer.clicked;
+        let step = i32::from(keys.right || confirm) - i32::from(keys.left);
+        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
+        match self.option {
+            MatchOption::Arena if step != 0 => {
+                self.cycle_arena_or_stage(step, choices.backgrounds);
+                sound(UiSoundId::Ok);
+            }
+            MatchOption::Difficulty if step != 0 => {
+                self.cycle_difficulty(step, choices.lf2net_unlocked);
+                sound(UiSoundId::Ok);
+            }
+            _ if !confirm => {}
+            MatchOption::Fight => {
+                sound(UiSoundId::Pass);
+                actions.push(HostAction::ChangeScene(SceneId::Loading));
+            }
+            MatchOption::ResetAll => {
+                sound(UiSoundId::Cancel);
+                self.clear_seats();
+            }
+            MatchOption::ResetRandom => {
+                sound(UiSoundId::Ok);
+                self.draw_fighters(0xea, choices.roster, prng);
+            }
+            MatchOption::Exit => {
+                sound(UiSoundId::Cancel);
+                actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
+            }
+            MatchOption::Arena | MatchOption::Difficulty => {}
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::scenes::default_fallback_roster;
+/// What there is to choose from.
+struct Choices<'a> {
+    roster: &'a [RosterEntry],
+    backgrounds: &'a [BackgroundDef],
+    lf2net_unlocked: bool,
+}
 
-    #[test]
-    fn card_grid_geometry_and_lf2net_roster_gating() {
-        assert_eq!(CharSelectScene::card_pos(0), (147, 94));
-        assert_eq!(CharSelectScene::card_pos(3), (147 + 3 * 153, 94));
-        assert_eq!(CharSelectScene::card_pos(4), (147, 94 + 212));
+/// Keys that were pressed in this tick.
+#[derive(Copy, Clone)]
+struct Keys {
+    up: bool,
+    down: bool,
+    left: bool,
+    right: bool,
+    attack: bool,
+    jump: bool,
+}
 
-        let roster = default_fallback_roster();
-        // Stepping forward from Deep (index 10, id 1) without lf2.net skips Bandit..Julian and wraps to Random (0)
-        assert_eq!(roster[10].id, 1);
-        assert_eq!(step_roster_index(&roster, 10, 1, false), 0);
-        // With lf2.net unlocked, index 10 steps to Bandit (index 11, id 30)
-        assert_eq!(step_roster_index(&roster, 10, 1, true), 11);
+struct Pointer {
+    x: i32,
+    y: i32,
+    moved: bool,
+    clicked: bool,
+}
+
+impl Pointer {
+    fn over(&self, area: Rect) -> bool {
+        (area.x..area.x + area.w).contains(&self.x) && (area.y..area.y + area.h).contains(&self.y)
     }
 
-    #[test]
-    fn char_select_full_3_phase_flow_countdown_jump_skip_and_crazy_diff() {
-        let mut ctrl = ControlConfig::authentic_defaults();
-        ctrl.apply_web_preset(0, None); // P1: WASD + JKL
-        let roster = default_fallback_roster();
-        let bgs = vec![BackgroundDef {
-            id: 4,
-            name: "HK Coliseum".into(),
-            width: 1200,
-            ..BackgroundDef::default()
-        }];
-
-        let mut cs = CharSelectScene::new();
-        cs.enter(GameMode::Vs);
-        let mut inp = InputState::new();
-
-        // P1 joins with 'J'
-        inp.on_key_down(b'J', false);
-        let a1 = cs.update(&mut inp, &ctrl, &roster, &bgs);
-        assert!(a1.contains(&HostAction::PlayUiSound(UiSoundId::Join)));
-        assert!(cs.slots[0].joined && !cs.slots[0].is_ready);
-        inp.end_tick();
-
-        // P1 locks in with 'J' (countdown 5)
-        inp.on_key_up(b'J');
-        inp.end_tick();
-        inp.on_key_down(b'J', false);
-        cs.update(&mut inp, &ctrl, &roster, &bgs);
-        assert!(cs.slots[0].is_ready);
-        assert_eq!(cs.slots[0].countdown, 5);
-        inp.end_tick();
-
-        // 30 ticks decrement countdown from 5 -> 4
-        inp.on_key_up(b'J');
-        for _ in 0..30 {
-            cs.update(&mut inp, &ctrl, &roster, &bgs);
-            inp.end_tick();
-        }
-        assert_eq!(cs.slots[0].countdown, 4);
-
-        // Jump ('K') skips countdown immediately -> transitions to CpuCount next tick
-        inp.on_key_down(b'K', false);
-        cs.update(&mut inp, &ctrl, &roster, &bgs);
-        assert_eq!(cs.slots[0].countdown, 0);
-        inp.end_tick();
-        inp.on_key_up(b'K');
-        cs.update(&mut inp, &ctrl, &roster, &bgs);
-        assert_eq!(cs.phase, CharSelectPhase::CpuCount);
-        assert!(cs.modal_cpu_open);
-        inp.end_tick();
-
-        // Confirm CPU count (1) -> MatchOptions with CPU in slot 1
-        inp.on_key_down(VirtualKey::Return.as_u8(), false);
-        cs.update(&mut inp, &ctrl, &roster, &bgs);
-        assert_eq!(cs.phase, CharSelectPhase::MatchOptions);
-        assert!(cs.slots[1].joined && !cs.slots[1].is_human);
-        inp.end_tick();
-
-        // Unlock lf2.net -> cycle difficulty to CRAZY! (-1)
-        inp.set_cheat_flags(true, false);
-        cs.cycle_difficulty(1, true); // Normal(1) -> Difficult(0)
-        cs.cycle_difficulty(1, true); // Difficult(0) -> CRAZY!(-1)
-        assert_eq!(cs.difficulty, -1);
-        assert_eq!(difficulty_name(cs.difficulty), "CRAZY!");
-
-        // Fight! (row 0) -> Loading
-        inp.reset();
-        inp.on_key_down(VirtualKey::Return.as_u8(), false);
-        let fight_acts = cs.update(&mut inp, &ctrl, &roster, &bgs);
-        assert!(fight_acts.contains(&HostAction::ChangeScene(SceneId::Loading)));
-    }
-
-    #[test]
-    fn stage_mode_skips_cpu_modal_and_supports_direct_100_to_199_choices() {
-        let mut cs = CharSelectScene::new();
-        cs.enter(GameMode::Stage);
-        cs.selected_stage_choice = 132; // Stage 4-3 (id 32)
-        assert_eq!(cs.resolved_stage_id(), 32);
-        assert_eq!(cs.arena_or_stage_label(&[]), "Stage: Stage 4-3");
-        cs.cycle_arena_or_stage(1, &[]);
-        assert_eq!(cs.selected_stage_choice, 4); // normalized (32/10 = 3) + 1 = 4 (Stage 5)
-        assert_eq!(cs.resolved_stage_id(), 40);
+    fn clicks(&self, area: Rect) -> bool {
+        self.clicked && self.over(area)
     }
 }

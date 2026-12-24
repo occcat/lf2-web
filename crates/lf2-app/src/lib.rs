@@ -41,7 +41,7 @@ pub use scenes::battle_setup::{
     is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup, BattleUnitSlot,
     BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP, BATTLE_UNIT_IDS,
 };
-pub use scenes::char_select::{CharSelectPhase, CharSelectScene};
+pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
     NetIpInput, NetLobbyScene, NetLobbyState, DEFAULT_NET_PORT, MAX_NET_IP_LEN,
@@ -144,11 +144,12 @@ impl MenuRouter {
 
     /// Transitions directly to `next_scene`, running standard enter hooks and clearing battle F-key latches.
     pub fn change_scene(&mut self, next_scene: SceneId, vfs: Option<&MemoryVfs>) {
-        self.scene = next_scene;
+        let from = std::mem::replace(&mut self.scene, next_scene);
         self.input.clear_fkey_latches();
         match next_scene {
             SceneId::Title => self.title.on_enter(&mut self.visual_rng),
             SceneId::Options => self.options.init(&self.control_cfg, vfs),
+            SceneId::CharSelect if from == SceneId::Battle => self.char_select.resume(),
             SceneId::CharSelect => self.char_select.enter(self.char_select.selected_mode),
             SceneId::BattleSetup => self.battle_setup.enter(self.edition),
             SceneId::ReplayBrowser => {
@@ -214,10 +215,13 @@ impl MenuRouter {
                 }
                 acts
             }
-            SceneId::CharSelect => {
-                self.char_select
-                    .update(&mut self.input, &self.control_cfg, roster, backgrounds)
-            }
+            SceneId::CharSelect => self.char_select.update(
+                &mut self.input,
+                &self.control_cfg,
+                roster,
+                backgrounds,
+                prng,
+            ),
             SceneId::Options => {
                 self.options
                     .update(&mut self.input, &self.control_cfg, &self.char_select.slots)
@@ -397,19 +401,12 @@ mod tests {
         assert_eq!(router.scene, SceneId::CharSelect);
         assert_eq!(router.char_select.selected_mode, GameMode::Battle);
 
-        // P1 joins ('J'), locks ('J'), skips countdown ('K'), confirms CPU modal -> BattleSetup
-        for &vk in b"JJK" {
+        // P1 joins, confirms fighter and team, and shortens the countdown. One computer does the same.
+        for &vk in b"JJJKKKKKJJJ" {
             router.on_key_down(vk, false, false);
             router.on_key_up(vk);
             router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
         }
-        // One tick to transition from countdown==0 -> CpuCount
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
-        assert_eq!(router.char_select.phase, CharSelectPhase::CpuCount);
-
-        router.on_key_down(VirtualKey::Return.as_u8(), false, false);
-        router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
         assert_eq!(router.scene, SceneId::BattleSetup);
 
         let snap = router.build_base_state_snapshot(&roster);

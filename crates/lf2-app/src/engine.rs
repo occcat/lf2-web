@@ -133,6 +133,14 @@ impl Default for Lf2App {
     }
 }
 
+/// The side of an object in `slot`. "Independent" fighters are each on their own (`0x00429730`).
+const fn battle_team(team: i32, slot: usize) -> u32 {
+    match team {
+        ..=0 => slot as u32 + 10,
+        _ => team as u32,
+    }
+}
+
 impl Lf2App {
     pub fn new(edition: Edition, is_web: bool) -> Self {
         let mut router = MenuRouter::new(edition, is_web);
@@ -1026,7 +1034,6 @@ impl Lf2App {
             is_ready: true,
             roster_idx: r1,
             team: 1,
-            ..Default::default()
         };
         self.router.char_select.slots[1] = CharSlotUi {
             joined: true,
@@ -1034,7 +1041,6 @@ impl Lf2App {
             is_ready: true,
             roster_idx: r2,
             team: 2,
-            ..Default::default()
         };
         self.router.char_select.selected_mode = GameMode::Vs;
         self.router.char_select.selected_bg_id = bg_id;
@@ -1058,7 +1064,6 @@ impl Lf2App {
             is_ready: true,
             roster_idx: r1,
             team: 1,
-            ..Default::default()
         };
         self.router.char_select.selected_mode = GameMode::Stage;
         self.router.char_select.selected_stage_choice = stage_choice;
@@ -1235,7 +1240,7 @@ impl Lf2App {
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
-            obj.team = ui_slot.team.max(0) as u32;
+            obj.team = battle_team(ui_slot.team, num_fighters);
             obj.owner = i as i32;
             obj.hp = 500;
             obj.dark_hp = 500;
@@ -1256,7 +1261,7 @@ impl Lf2App {
                 joined: true,
                 is_human: ui_slot.is_human,
                 char_id: entry.id,
-                team: ui_slot.team.max(0) as u32,
+                team: battle_team(ui_slot.team, num_fighters),
             };
             num_fighters += 1;
         }
@@ -1333,12 +1338,28 @@ impl Lf2App {
     }
 
     pub fn return_to_menu(&mut self) {
+        self.leave_battle(SceneId::Title);
+    }
+
+    /// Goes where the original goes once a match is over: to its options with the same fighters, or
+    /// to the menu after the ending of the game and in the other modes.
+    fn leave_match(&mut self) {
+        let ended = self.world.survival_runtime.is_curtain_finished();
+        let next = match self.router.char_select.selected_mode {
+            GameMode::Vs => SceneId::CharSelect,
+            GameMode::Stage if !ended => SceneId::CharSelect,
+            _ => SceneId::Title,
+        };
+        self.leave_battle(next);
+    }
+
+    fn leave_battle(&mut self, next: SceneId) {
         self.cancel_prewarm();
         self.world.reset_match();
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.router.change_scene(next, Some(&self.vfs));
         self.request_redraw();
         self.audio.bgm.play("bgm/main.wma");
         self.flush_bgm_commands();
@@ -1444,7 +1465,6 @@ impl Lf2App {
                 is_ready: true,
                 roster_idx: r_idx,
                 team: team as i32,
-                ..Default::default()
             };
             teams |= 1u32 << team;
         }
@@ -1699,7 +1719,6 @@ impl Lf2App {
                 is_ready: true,
                 roster_idx: r_idx,
                 team,
-                ..Default::default()
             };
             if slot != local_slot as usize {
                 remote_peers.push(RemotePeerConfig {
@@ -2109,7 +2128,7 @@ impl Lf2App {
 
         let events = std::mem::take(&mut self.world.world_events);
         if self.apply_world_events(events, suppress_audio) {
-            self.return_to_menu();
+            self.leave_match();
         }
         Some(rec)
     }

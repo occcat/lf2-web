@@ -25,8 +25,8 @@ pub use relay::{
     RELAY_CMD_LEAVE, RELAY_CTRL_MAGIC,
 };
 pub use session::{
-    DesyncReport, GgpoSession, RemotePeerConfig, SessionConfig, SpectatorFeed, SpectatorFrame,
-    TickReport,
+    DesyncCause, DesyncReport, GgpoSession, RemotePeerConfig, SessionConfig, SpectatorFeed,
+    SpectatorFrame, StallReport, TickReport,
 };
 pub use sim::{RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES, SNAPSHOT_RING_LEN};
 #[cfg(not(target_arch = "wasm32"))]
@@ -307,24 +307,33 @@ mod tests {
 
             // Simulate ~60% packet loss (never losing >5 consecutive ticks so 8-frame redundancy recovers)
             // plus out-of-order 1..=3 tick arrival jitter; final 2 ticks delivered reliably for end-of-test convergence.
+            // One draw per tick and direction, so the pattern does not depend on how many datagrams are sent.
+            let lost = tick < 78 && tick % 4 != 0 && next_pct() < 60;
+            let delay = if lost || tick >= 78 {
+                0
+            } else {
+                1 + (next_pct() % 3)
+            };
             while let Some((_to, pkt)) = peer_a.transport.pop_outgoing() {
                 total_pkts += 1;
-                let force_keep = tick >= 78 || (tick % 4 == 0);
-                if force_keep || next_pct() >= 60 {
-                    let delay = if tick >= 78 { 0 } else { 1 + (next_pct() % 3) };
-                    in_flight_a_to_b.push((tick + delay, pkt));
-                } else {
+                if lost {
                     dropped_pkts += 1;
+                } else {
+                    in_flight_a_to_b.push((tick + delay, pkt));
                 }
             }
+            let lost = tick < 78 && tick % 4 != 1 && next_pct() < 60;
+            let delay = if lost || tick >= 78 {
+                0
+            } else {
+                1 + (next_pct() % 3)
+            };
             while let Some((_to, pkt)) = peer_b.transport.pop_outgoing() {
                 total_pkts += 1;
-                let force_keep = tick >= 78 || (tick % 4 == 1);
-                if force_keep || next_pct() >= 60 {
-                    let delay = if tick >= 78 { 0 } else { 1 + (next_pct() % 3) };
-                    in_flight_b_to_a.push((tick + delay, pkt));
-                } else {
+                if lost {
                     dropped_pkts += 1;
+                } else {
+                    in_flight_b_to_a.push((tick + delay, pkt));
                 }
             }
         }
@@ -527,6 +536,12 @@ mod tests {
             .expect("corrupted hash must trigger DesyncReport");
         assert_eq!(desync.tick, 1);
         assert_eq!(desync.peer_id, PeerId(1));
-        assert_eq!(desync.remote_hash32, 0xBAD0_F00D);
+        assert!(matches!(
+            desync.cause,
+            DesyncCause::StateHash {
+                remote: 0xBAD0_F00D,
+                ..
+            }
+        ));
     }
 }

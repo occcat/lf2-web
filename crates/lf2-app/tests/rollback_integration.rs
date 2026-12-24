@@ -11,12 +11,12 @@
 use std::collections::VecDeque;
 
 use lf2_app::rollback::RollbackTransport;
-use lf2_app::Lf2App;
+use lf2_app::{Lf2App, RollbackMatchSession};
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_net::{
-    encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, MAX_ROLLBACK_FRAMES,
-    RELAY_CMD_ACK, RELAY_CMD_JOIN,
+    encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, DATAGRAM_BYTES,
+    MAX_ROLLBACK_FRAMES, RELAY_CMD_ACK, RELAY_CMD_JOIN,
 };
 use lf2_testkit::wait::poll_until;
 
@@ -179,6 +179,138 @@ fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
     p0.rollback_end();
     assert!(!p0.is_rollback_active());
     let _ = VirtualKey::Return;
+}
+
+/// Two apps in one match, connected by wires that deliver in the next round or not at all.
+struct Duel {
+    apps: [Lf2App; 2],
+    connected: bool,
+}
+
+impl Duel {
+    fn new() -> Self {
+        let apps = [0, 1].map(|slot| {
+            let mut app = build_app_with_fighters();
+            assert!(app.rollback_begin(0, 99, 1, 0xCAFE_BABE, slot, 0b11));
+            app
+        });
+        Self {
+            apps,
+            connected: true,
+        }
+    }
+
+    fn round(&mut self) {
+        for app in &mut self.apps {
+            app.step_one_tick();
+        }
+        let mut buf = [0u8; 64];
+        for from in 0..2 {
+            while self.apps[from].rollback_pop_datagram(&mut buf) > 0 {
+                if self.connected {
+                    let sent = self.apps[1 - from].rollback_push_datagram(&buf[..DATAGRAM_BYTES]);
+                    assert_eq!(sent, 1);
+                }
+            }
+        }
+    }
+
+    fn rounds(&mut self, n: u32) {
+        for _ in 0..n {
+            self.round();
+        }
+    }
+
+    fn session(&self, slot: usize) -> &RollbackMatchSession {
+        self.apps[slot].rollback.as_ref().unwrap()
+    }
+
+    fn stats(&self, slot: usize) -> serde_json::Value {
+        serde_json::from_str(&self.apps[slot].rollback_stats_json()).unwrap()
+    }
+
+    /// Takes in what is still on the wire and compares the fights at the same tick.
+    fn assert_same_fight(&mut self) {
+        let worlds = [0, 1].map(|slot| {
+            let session = &mut self.apps[slot].rollback.as_mut().unwrap().session;
+            session.flush_remote_and_reconcile();
+            assert_eq!(session.last_desync, None);
+            let world = &session.sim.world;
+            (world.tick_count, world.state_hash64())
+        });
+        assert_eq!(worlds[0], worlds[1]);
+    }
+}
+
+#[test]
+fn an_outage_pauses_the_match_and_keeps_taps_for_when_it_goes_on() {
+    let mut duel = Duel::new();
+    duel.apps[1].send_vk_down(b'A');
+    duel.rounds(30);
+    duel.connected = false;
+    duel.rounds(MAX_ROLLBACK_FRAMES as u32 + 1);
+    let frozen = duel.apps.each_ref().map(|app| app.world.state_hash64());
+    assert_eq!(
+        duel.session(0).notice(),
+        None,
+        "a short wait needs no words"
+    );
+
+    // Both players act while nothing moves: one taps attack, the other lets go of the key.
+    duel.apps[0].send_vk_down(b'J');
+    duel.apps[0].send_vk_up(b'J');
+    duel.apps[1].send_vk_up(b'A');
+    duel.rounds(20);
+    for (slot, &before) in frozen.iter().enumerate() {
+        assert_eq!(duel.apps[slot].world.state_hash64(), before);
+        assert_eq!(duel.stats(slot)["stalledTicks"], 21);
+        assert_eq!(duel.stats(slot)["desync"], false);
+        let (text, _) = duel.session(slot).notice().unwrap();
+        assert_eq!(text, format!("Waiting for player {}...", 2 - slot));
+    }
+
+    duel.connected = true;
+    let mut punched = [false; 2];
+    for _ in 0..40 {
+        duel.round();
+        for (seen, app) in punched.iter_mut().zip(&duel.apps) {
+            // Either of the two punches, picked at random.
+            *seen |= matches!(app.world.pool.slots[0].frame_id1, 60 | 65);
+        }
+    }
+    assert_eq!(punched, [true; 2], "the tap must reach both screens");
+    for slot in 0..2 {
+        assert_eq!(duel.stats(slot)["stalledTicks"], 0);
+        assert_eq!(duel.session(slot).notice(), None);
+        let (tick, confirmed) = (
+            duel.stats(slot)["tick"].as_u64().unwrap(),
+            duel.stats(slot)["confirmedTick"].as_u64().unwrap(),
+        );
+        assert!(tick > 60 && confirmed + 1 >= tick, "{confirmed} / {tick}");
+    }
+    assert_eq!(duel.session(0).pressed, 0, "the tap was used");
+    duel.assert_same_fight();
+}
+
+#[test]
+fn a_desync_is_shown_and_stays_on_screen() {
+    let mut duel = Duel::new();
+    duel.rounds(10);
+    let sim = &mut duel.apps[1].rollback.as_mut().unwrap().session.sim;
+    sim.world.pool.slots[0].hp -= 1;
+    duel.rounds(20);
+    for slot in 0..2 {
+        assert_eq!(duel.stats(slot)["desync"], true);
+        let (text, _) = duel.session(slot).notice().unwrap();
+        assert!(text.starts_with(&format!("Out of sync with player {}", 2 - slot)));
+    }
+    // The text is really drawn: the same picture without it differs.
+    let app = &mut duel.apps[0];
+    app.render();
+    let with_notice = app.sw.as_rgba_bytes().to_vec();
+    app.rollback.as_mut().unwrap().session.last_desync = None;
+    app.render();
+    assert_ne!(app.sw.as_rgba_bytes(), with_notice);
 }
 
 /// Processes incoming datagrams until the remote inputs up to `tick` have arrived.

@@ -1757,7 +1757,8 @@ impl Lf2App {
         rb.pop_datagram(out) as i32
     }
 
-    /// Advances the active GGPO rollback session by 1 local tick (0-frame local delay),
+    /// Advances the active GGPO rollback session by 1 local tick (0-frame local delay), or waits
+    /// for a peer whose inputs are a full rollback window behind ([`TickReport::stall`]),
     /// applying rollback audio deduplication, 8 ms cosine micro-fades on cancelled voices,
     /// and 2-frame visual smoothing on `>8px` rollback corrections.
     pub fn rollback_step_local_tick(&mut self) -> Option<TickReport> {
@@ -1774,10 +1775,7 @@ impl Lf2App {
 
         let (report, emitted_audio, world_events, simulated) = {
             let rb = self.rollback.as_mut().expect("checked");
-            let slot = rb.local_slot;
-            let bits = rb.consume_local_input();
-            let report = rb.session.advance_tick(&[(slot, bits)]);
-            rb.last_report = report.clone();
+            let report = rb.advance_tick();
             let audio_triggers = rb.session.sim.drain_emitted_audio();
             let w_events = rb.session.sim.drain_world_events();
             let tick_before = self.world.tick_count;
@@ -2252,14 +2250,24 @@ impl Lf2App {
                     &mut self.sw,
                     &cfg,
                 );
-                if self.router.input.volume_display_timer > 0
-                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle
-                {
+                let volume_or_recording = self.router.input.volume_display_timer > 0
+                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle;
+                if volume_or_recording {
                     render_volume_and_notify_osd(
                         &mut self.renderer,
                         &self.router.input,
                         &self.recording_notify,
                     );
+                }
+                let online_notice = self
+                    .rollback
+                    .as_ref()
+                    .and_then(RollbackMatchSession::notice);
+                if let Some((text, [r, g, b])) = &online_notice {
+                    // Just above the volume bar.
+                    self.renderer.draw_text(text, 4, 0x1FC, *r, *g, *b, 1, true);
+                }
+                if volume_or_recording || online_notice.is_some() {
                     self.renderer.render_to_software(&mut self.sw);
                 }
                 return;

@@ -118,6 +118,7 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-data --release --loc
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
+- 改动回滚联机时，先跑 `cargo test -p lf2-net -p lf2-app --locked`。其中 `network_outage` 模拟断网、延迟尖峰、单向延迟、丢包和乱序，不读时钟，一秒内完成。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 
@@ -141,20 +142,20 @@ node relay/qa-wasm.mjs --long
 | `lint` | 开 | 在快速检查中运行 `cargo fmt` 与 clippy，同时控制桌面端和 Wasm 作业里的 clippy | 已计入各作业 |
 | `desktop` | 开 | 安装 `libasound2-dev`，对 `lf2-desktop` 运行 clippy 与测试，与快速检查并行 | 约 2.5 分钟 / 40–90 秒 |
 | `build_wasm` | 关 | 运行两遍 wasm32 clippy 与 L2 全部步骤，含原生与 Wasm 的黄金哈希对拍，与快速检查并行 | 约 2 分钟 / 55–90 秒 |
-| `os_matrix` | 关 | 快速检查在 macOS 与 Windows 上也各跑一遍，桌面端与 Wasm 作业仍只用 Linux | 冷缓存时 macOS 与 Windows 各约 3 分钟，三个系统并行。macOS 运行器有时要排队数分钟 |
+| `os_matrix` | 关 | 快速检查与桌面端检查在 macOS 与 Windows 上也各跑一遍，Wasm 作业仍只用 Linux | 冷缓存时每个作业约 2–4 分钟，三个系统并行，macOS 运行器有时要排队 |
 
 ```bash
 # 默认：快速检查、lint 与桌面端
 gh workflow run ci.yml --ref main
 # 改动引擎、Wasm ABI、加载器、渲染或构建脚本时追加 L2
 gh workflow run ci.yml --ref main -f build_wasm=true
-# 改动网络、文件路径等平台相关代码，或升级工具链时追加多平台
+# 改动桌面端、网络、文件路径等平台相关代码，或升级工具链时追加多平台
 gh workflow run ci.yml --ref main -f os_matrix=true
 # 只看测试结果，跳过 lint 与桌面端
 gh workflow run ci.yml --ref main -f lint=false -f desktop=false
 ```
 
-用 `gh run watch` 跟踪进度，用 `gh run view <运行编号> --log-failed` 查看失败日志。三个作业互相独立，快速检查中的各项也互相独立，前一项失败后仍会执行其余项目。
+用 `gh run watch` 跟踪进度，用 `gh run view <运行编号> --log-failed` 查看失败日志。三个作业互相独立，快速检查中的各项也互相独立，前一项失败后仍会执行其余项目。macOS 作业排队满 15 分钟仍未分到运行器时会被 GitHub 取消，一个步骤都没有执行，用 `gh run rerun <运行编号> --failed` 只重跑这一项。
 
 本地用 `--workspace` 一次检查全部 crate。CI 把 `lf2-desktop` 拆到独立作业，两个作业合起来的覆盖范围与本地相同。L0 的暂存差异检查只适用于本地。
 

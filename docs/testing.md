@@ -170,7 +170,7 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
    n = Module._lf2_frame_serial(); setTimeout(() => console.log(Module._lf2_frame_serial() - n), 1000);
    ```
 
-5. “消除地面色块”默认打开。在 `Lion Forest` 按 F1 暂停后切换开关，关闭时地面露出深浅不一的矩形，打开后消失，角色和其余背景不变。
+5. “消除地面色块”默认打开。在 `Lion Forest`、`Stanley Prison`、`The Great Wall` 和 `Queen's Island` 按 F1 暂停后切换开关，前后画面应相同，地面与相邻贴图之间没有界线。开关只影响自制地图。
 6. 刷新页面，三个开关都应保持刷新前的状态。
 
 ### 声音

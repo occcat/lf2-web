@@ -34,6 +34,13 @@ fn wav() -> Vec<u8> {
     out
 }
 
+/// Music tracks. The last one is only played by a fighter's jukebox.
+const TRACKS: u32 = 6;
+
+/// The tracks each stage plays, one per phase. Every ten ids are a chapter.
+const STAGE_TRACKS: [(u32, &[u32]); 5] =
+    [(0, &[1, 2]), (1, &[3]), (10, &[4]), (11, &[4]), (20, &[5])];
+
 /// Davis throws a ball that is only reachable through `opoint`.
 fn app() -> Lf2App {
     let mut app = Lf2App::new(Edition::Vanilla, true);
@@ -46,6 +53,7 @@ id: 10 type: 0 file: data\woody.dat
 id: 207 type: 3 file: data\ball.dat
 id: 30 type: 0 file: data\unused.dat
 id: 301 type: 5 file: data\music.dat
+id: 36 type: 0 file: data\host.dat
 <object_end>
 <background>
 id: 0 file: bg\arena.dat
@@ -93,18 +101,31 @@ file(0-3): sprite\ball.bmp w: 79 h: 79 row: 4 col: 1
     write("sprite/ball.bmp", bmp(320, 80, 3));
     write("data/ball.wav", wav());
     let mut music = String::from("<bmp_begin>\nname: music\n<bmp_end>\n");
-    let mut stage = String::from("<stage> id: 0\n");
-    for track in 1..=4 {
+    let mut stage = String::new();
+    for track in 1..=TRACKS {
         music += &format!(
             "<frame> {track} playing\n pic: 0 state: 0 wait: 9 next: {track} centerx: 0 centery: 0 \
              sound: data\\m_{track}.wav\n<frame_end>\n"
         );
-        stage += &format!(
-            "<phase> bound: 900\n id: 301 hp: 500 act: {track}\n id: 30 hp: 500\n<phase_end>\n"
-        );
         write(&format!("data/m_{track}.wav"), wav());
     }
-    stage += "<stage_end>\n";
+    for (id, tracks) in STAGE_TRACKS {
+        stage += &format!("<stage> id: {id}\n");
+        for track in tracks {
+            stage += &format!(
+                "<phase> bound: 900\n id: 301 hp: 500 act: {track}\n id: 30 hp: 500\n id: 36 hp: 500\n\
+                 <phase_end>\n"
+            );
+        }
+        stage += "<stage_end>\n";
+    }
+    // A fighter that brings a jukebox, here with a single track.
+    let host = format!(
+        "<bmp_begin>\nname: host\n<bmp_end>\n<frame> 0 standing\n pic: 0 state: 0 wait: 5 next: 0 \
+         centerx: 40 centery: 79\n opoint: kind: 1 x: 60 y: 40 action: {TRACKS} oid: 301 facing: 0 \
+         opoint_end:\n<frame_end>\n"
+    );
+    write("data/host.dat", encrypt_dat(host.as_bytes()));
     write("data/music.dat", encrypt_dat(music.as_bytes()));
     write("data/stage.dat", encrypt_dat(stage.as_bytes()));
     let arena = br"name: Arena
@@ -275,26 +296,44 @@ fn switching_smoothing_rebuilds_the_sheets_while_the_battle_goes_on() {
     assert!(fight(&mut app, 30) == fight(&mut plain, 30));
 }
 
-#[test]
-fn stage_music_is_decoded_one_phase_ahead() {
-    let mut app = app();
-    let tracks = |app: &Lf2App| -> Vec<u32> {
-        let is_ready = |track: &u32| {
-            let path = format!("data/m_{track}.wav");
-            let id = (0..100).find(|&id| app.audio.sound_path(id) == Some(&path));
-            id.is_some_and(|id| app.audio.has_sample(id))
-        };
-        (1..=4).filter(is_ready).collect()
+/// The music tracks that can be played without decoding them first.
+fn tracks(app: &Lf2App) -> Vec<u32> {
+    let is_ready = |track: &u32| {
+        let path = format!("data/m_{track}.wav");
+        let id = (0..100).find(|&id| app.audio.sound_path(id) == Some(&path));
+        id.is_some_and(|id| app.audio.has_sample(id))
     };
+    (1..=TRACKS).filter(is_ready).collect()
+}
+
+#[test]
+fn a_stage_chapter_loads_the_music_it_plays_by_itself() {
+    let mut app = app();
     app.quick_stage(11, 100);
     assert!(load(&mut app) > 0);
     assert_eq!(app.router.scene, SceneId::Battle);
-    assert_eq!(tracks(&app), [1, 2]);
-    app.world.stage_runtime.current_phase = 1;
-    app.tick_with_dt_ms(TICK_MS);
-    app.tick_with_dt_ms(TICK_MS);
-    assert_eq!(app.router.scene, SceneId::Battle, "no second Loading");
-    assert_eq!(tracks(&app), [1, 2, 3]);
+    assert_eq!(
+        tracks(&app),
+        [1, 2, 3],
+        "neither later chapters nor the jukebox"
+    );
+}
+
+#[test]
+fn online_the_music_of_the_next_chapter_is_decoded_on_the_way_there() {
+    let mut app = app();
+    let slots = [11 | 1 << 16, 10 | 1 << 16, 0, 0, 0, 0, 0, 0];
+    assert!(app.online_begin(1, 0, 1, 7, 0, slots));
+    load(&mut app);
+    assert_eq!(tracks(&app), [1, 2, 3, 4]);
+    // Nobody waits for a single player here, so the rest follows during the battle.
+    app.world.stage_runtime.current_stage_id = 10;
+    for frame in 1..=3 {
+        assert_eq!(app.online_step(frame, [0; 4]), 1);
+        app.tick_with_dt_ms(TICK_MS);
+        assert_eq!(app.router.scene, SceneId::Battle, "no second Loading");
+    }
+    assert_eq!(tracks(&app), [1, 2, 3, 4, 5]);
 }
 
 #[test]

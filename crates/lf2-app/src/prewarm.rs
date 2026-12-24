@@ -39,13 +39,8 @@ const DEFAULT_ARENA_TEXTURES: [&str; 3] = ["BACK99_1.bmp", "BACK99_2.bmp", "BACK
 const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
 
 /// Work done per frame while a battle is running: sheets to rebuild after switching edge
-/// smoothing, and the music of the next stage phase. About a millisecond in the browser.
+/// smoothing, and the music of the next chapter online. About a millisecond in the browser.
 const BACKGROUND_PIXELS_PER_FRAME: i64 = 256 * 1024;
-
-/// Stage phases whose music is ready: the running one and the next. One chapter can have a dozen
-/// tracks of up to 25 MB each, and a fighter may bring a jukebox with twice as many. Decoding all
-/// of them ahead would take hundreds of megabytes, so jukebox tracks wait until they are picked.
-const MUSIC_PHASES: usize = 2;
 
 /// What a byte of WAV data costs to decode, in decoded pixels. Only an estimate for the progress
 /// shown, since it depends on the sample rate.
@@ -94,8 +89,8 @@ pub struct BattlePrewarm {
     pulse_ms: f64,
     /// A new stage chapter began and may need more.
     pub(crate) chapter_changed: bool,
-    /// Stage and phase the music was last looked up for.
-    music_phase: (u32, u32),
+    /// Stage the music was last looked up for.
+    music_stage: u32,
     /// A tick has run since background work was last done.
     pub(crate) ticked: bool,
 }
@@ -113,7 +108,7 @@ impl BattlePrewarm {
             },
             pulse_ms: 0.0,
             chapter_changed: false,
-            music_phase: (0, 0),
+            music_stage: 0,
             ticked: false,
         }
     }
@@ -196,7 +191,7 @@ impl Lf2App {
     }
 
     /// Work left over while a battle runs: sheets being rebuilt after switching edge smoothing,
-    /// the assets of a stage chapter that has just begun, and the music of the next phase.
+    /// the assets of a stage chapter that has just begun, and the music of the next one online.
     pub(crate) fn prewarm_during_battle(&mut self) {
         if std::mem::take(&mut self.prewarm.chapter_changed) && self.in_battle() {
             self.begin_battle_prewarm();
@@ -205,8 +200,9 @@ impl Lf2App {
         if self.prewarm.waiting || !std::mem::take(&mut self.prewarm.ticked) {
             return;
         }
-        if self.prewarm.enabled && self.in_battle() && self.prewarm.music_phase != self.phase() {
-            self.prewarm.music_phase = self.phase();
+        let stage = self.world.stage_runtime.current_stage_id;
+        if self.prewarm.enabled && self.in_battle() && self.prewarm.music_stage != stage {
+            self.prewarm.music_stage = stage;
             if let Some(db) = self.db.clone() {
                 let stages = self.upcoming_stages(&db);
                 for sound_id in self.upcoming_music(&db, &stages) {
@@ -219,27 +215,25 @@ impl Lf2App {
         }
     }
 
-    fn phase(&self) -> (u32, u32) {
-        let stage = &self.world.stage_runtime;
-        (stage.current_stage_id, stage.current_phase)
-    }
-
-    /// Music that the running stage phase and the next one start by themselves.
+    /// Music that `stages` start by themselves, up to the opening of the next chapter. A chapter
+    /// has up to 42 MB of it, all five together about 140 MB.
+    ///
+    /// Fighters never start music. The one exception brings a jukebox with every track there is,
+    /// about 300 MB, and the player picks one by hitting it. Those tracks decode when picked.
     fn upcoming_music(&self, db: &AssetDb, stages: &[u32]) -> Vec<u32> {
-        let phases = stages.iter().filter_map(|&sid| db.stages.get(sid));
-        let phases = phases.flat_map(|stage| &stage.phases);
-        let running = self.world.stage_runtime.current_phase as usize;
-        // Fighters do not start music, and leaving them out keeps this cheap.
+        let chapter = |sid: &u32| sid / 10;
+        let opening = stages
+            .iter()
+            .position(|sid| chapter(sid) != chapter(&stages[0]));
+        let soon = &stages[..opening.map_or(stages.len(), |at| at + 1)];
         let is_fighter = |id| {
             let file = db.file_by_id(id);
             file.is_some_and(|(_, file)| file.obj_type == TYPE_CHARACTER)
         };
-        let soon = phases.skip(running).take(MUSIC_PHASES);
+        let phases = soon.iter().filter_map(|&sid| db.stages.get(sid));
+        let spawns = phases.flat_map(|st| &st.phases).flat_map(phase_spawns);
         let seeds = PrewarmSeeds {
-            spawns: soon
-                .flat_map(phase_spawns)
-                .filter(|&(id, _)| !is_fighter(id))
-                .collect(),
+            spawns: spawns.filter(|&(id, _)| !is_fighter(id)).collect(),
             ..Default::default()
         };
         let sounds = PrewarmSet::compute(db, &seeds).sounds.into_iter();
@@ -339,7 +333,7 @@ impl Lf2App {
                 cache.request_sheet(vfs, file, sheet);
             }
         }
-        self.prewarm.music_phase = self.phase();
+        self.prewarm.music_stage = self.world.stage_runtime.current_stage_id;
         let music = self.upcoming_music(&db, &stages);
         for sound_id in set.sounds.into_iter().chain(music.iter().copied()) {
             if music.contains(&sound_id) || !self.audio.is_kate_music_track_id(sound_id) {

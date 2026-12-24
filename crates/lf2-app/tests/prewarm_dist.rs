@@ -71,7 +71,7 @@ fn late(app: &Lf2App, serial: u64, known: &[u32]) -> Vec<String> {
     let mut late: Vec<String> = textures.iter().map(|(_, t)| t.path.clone()).collect();
     for id in sounds(app).into_iter().filter(|id| !known.contains(id)) {
         let path = app.audio.sound_path(id).unwrap_or_default();
-        // The music of the next stage phase becomes ready in the background, before it plays.
+        // The music of the next chapter becomes ready in the background, before it plays.
         let ahead = app.audio.is_kate_music_track_id(id);
         if !ahead || app.audio.active_kate_bgm_path() == Some(path) {
             late.push(path.to_string());
@@ -130,9 +130,19 @@ fn vanilla_battles_decode_nothing() {
 #[test]
 #[ignore = "requires dist/"]
 fn kate_battles_decode_nothing() {
-    check(Edition::Kate1, &[("vs", 7, 51, 2), ("stage", 7, 0, 0)]);
-    check(Edition::Kate2, &[("vs", 34, 8, 2), ("stage", 7, 0, 146)]);
-    check(Edition::Kate3, &[("vs", 34, 8, 2), ("stage", 7, 0, 150)]);
+    check(Edition::Kate1, &[("vs", 7, 51, 2), ("stage", 7, 0, 100)]);
+    // Stage 20 opens with the longest track of all, stage 46 plays several within a minute.
+    let battles = [("stage", 7, 0, 120), ("vs", 34, 8, 2), ("stage", 7, 0, 146)];
+    check(Edition::Kate2, &battles);
+    // Here the opening phases are over in a second, music included.
+    let battles = [
+        ("stage", 7, 0, 100),
+        ("stage", 7, 0, 110),
+        ("stage", 7, 0, 120),
+        ("vs", 34, 8, 2),
+        ("stage", 7, 0, 150),
+    ];
+    check(Edition::Kate3, &battles);
 }
 
 #[test]

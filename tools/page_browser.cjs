@@ -22,6 +22,8 @@ const KEY_CODES = {
   Enter: 13, Escape: 27, Space: 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, Backspace: 8,
   NumpadAdd: 107, Insert: 45, Home: 36, Delete: 46,
 };
+// Chrome refuses to open these (net/base/port_util.cc), and the system can hand one of them out.
+const BLOCKED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 function keyEvent(code) {
@@ -62,9 +64,14 @@ function serve(roots, replace = {}) {
     });
     fs.createReadStream(file).pipe(response);
   });
-  return new Promise(done => server.listen(0, '127.0.0.1', () => {
-    done({url: `http://127.0.0.1:${server.address().port}/`, close: () => { server.closeAllConnections(); server.close(); }});
-  }));
+  return new Promise(done => {
+    server.on('listening', () => {
+      const {port} = server.address();
+      if (BLOCKED_PORTS.has(port)) return server.close(() => server.listen(0, '127.0.0.1'));
+      done({url: `http://127.0.0.1:${port}/`, close: () => { server.closeAllConnections(); server.close(); }});
+    });
+    server.listen(0, '127.0.0.1');
+  });
 }
 
 // Runs inside the page: the current picture as the software rasterizer draws it, deflated and in base64,
@@ -211,7 +218,10 @@ class Page {
     await this.send('Emulation.setTouchEmulationEnabled', {enabled: touch, maxTouchPoints: touch ? 5 : 1});
   }
 
-  async go(url) { await this.send('Page.navigate', {url}); }
+  async go(url) {
+    const {errorText} = await this.send('Page.navigate', {url});
+    if (errorText) throw new Error(`${url} cannot be opened: ${errorText}`);
+  }
 
   async start(url) {
     await this.go(url);

@@ -4,6 +4,7 @@ use lf2_core::constants::VirtualKey;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::host::{FB_HEIGHT, FB_WIDTH};
+use crate::scaler::PictureRect;
 
 /// Map a `winit` physical key code into an LF2 Win32 [`VirtualKey`].
 pub const fn physical_key_to_vk(physical: PhysicalKey) -> Option<VirtualKey> {
@@ -136,6 +137,19 @@ pub fn letterbox_ndc_scale(win_w: u32, win_h: u32) -> [f32; 2] {
     }
 }
 
+/// The largest centred rectangle with the picture's proportions inside a window, in whole pixels.
+pub fn letterbox_rect(win_w: u32, win_h: u32) -> PictureRect {
+    let [sx, sy] = letterbox_ndc_scale(win_w, win_h);
+    let fit = |win: u32, scale: f32| ((win as f32 * scale).round() as u32).min(win);
+    let (w, h) = (fit(win_w, sx), fit(win_h, sy));
+    PictureRect {
+        x: (win_w - w) / 2,
+        y: (win_h - h) / 2,
+        w,
+        h,
+    }
+}
+
 /// Map physical window cursor coordinates into clamped `794x550` logical coordinates, respecting
 /// aspect-ratio letterboxing/pillarboxing.
 pub fn map_cursor_to_logical(phys_x: f64, phys_y: f64, win_w: u32, win_h: u32) -> (i32, i32) {
@@ -184,5 +198,14 @@ mod tests {
             map_cursor_to_logical(1920.0, 1080.0, 1920, 1080),
             (793, 549)
         );
+    }
+    #[test]
+    fn picture_fills_the_window_in_whole_pixels() {
+        let rect = |x, y, w, h| PictureRect { x, y, w, h };
+        assert_eq!(letterbox_rect(794, 550), rect(0, 0, 794, 550));
+        assert_eq!(letterbox_rect(1588, 1100), rect(0, 0, 1588, 1100));
+        assert_eq!(letterbox_rect(1920, 1080), rect(180, 0, 1559, 1080));
+        assert_eq!(letterbox_rect(794, 1000), rect(0, 225, 794, 550));
+        assert_eq!(letterbox_rect(1, 1), rect(0, 0, 1, 1));
     }
 }

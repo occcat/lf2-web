@@ -5,7 +5,7 @@
 //!
 //! 100% pure Rust with zero C/C++ runtime dependencies:
 //! - Windowing & input: `winit 0.30`
-//! - GPU rendering: `wgpu 30` (both `794x550` RGBA8888 presenter & `2048x2048xN` `Texture2DArray` instanced quad shader)
+//! - Presentation: `wgpu 30` enlarges the `794x550` RGBA8888 picture to the window
 //! - Low-latency audio: `cpal 0.18` (`128`-frame buffer with graceful silent fallback)
 //! - MP3 BGM playback: `symphonia` (`mp3` + `pcm`, pure Rust)
 //! - Hot-reload watcher: `notify 9`
@@ -25,8 +25,12 @@ pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod offscreen;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pacing;
 pub mod runner;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scaler;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watcher;
 

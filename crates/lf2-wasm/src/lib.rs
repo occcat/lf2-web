@@ -1058,6 +1058,31 @@ jump_distancez 3.0
     }
 
     #[test]
+    fn audit_lists_stage_enemies_before_allies() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 300);
+        host.qa_audit_begin();
+        let file = host.world.pool.slots[0].file_idx;
+        for slot in 2..60 {
+            host.world.pool.exists[slot] = true;
+            host.world.pool.slots[slot].file_idx = file;
+            host.world.pool.slots[slot].team = 1;
+        }
+        host.world.pool.slots[59].team = 5;
+        let report = host.qa_audit_report();
+        let cast = &report[report.find("\"cast\"").unwrap()..];
+        let slots: Vec<&str> = cast
+            .split("\"slot\":")
+            .skip(1)
+            .map(|entry| entry.split(',').next().unwrap())
+            .collect();
+        assert_eq!(slots.len(), 48, "the list stays bounded: {cast}");
+        assert_eq!(&slots[..2], ["0", "59"], "{cast}");
+    }
+
+    #[test]
     fn audit_stays_quiet_until_it_is_started() {
         let mut host = QaHost::new();
         populate_synthetic_vfs(&mut host);

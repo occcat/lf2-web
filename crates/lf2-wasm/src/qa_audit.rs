@@ -18,7 +18,9 @@ const MAX_ORIGINS: usize = 8;
 /// First slot the engine hands out to anything that is not a fighter.
 const FIRST_FREE_SLOT: usize = 50;
 /// Fighters listed from the final scene.
-const CAST_LIMIT: u32 = 48;
+const CAST_LIMIT: usize = 48;
+/// Team the stage script gives its enemies.
+const STAGE_TEAM: u32 = 5;
 
 /// Where a slot's current occupant came from.
 #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -333,8 +335,7 @@ impl QaAudit {
     /// Serializes the report. Effects still alive are listed as `residue`.
     pub fn report(&self, world: &WorldState, db: &AssetDb) -> String {
         let mut residue: BTreeMap<FrameKey, (u32, u32)> = BTreeMap::new();
-        let (mut fighters, mut items) = (0u32, 0u32);
-        let mut cast = String::new();
+        let (mut fighters, mut items) = (Vec::new(), 0u32);
         for slot in 0..MAX_OBJECTS {
             if !world.pool.exists[slot] {
                 continue;
@@ -348,14 +349,22 @@ impl QaAudit {
                 entry.0 = file.obj_type;
                 entry.1 += 1;
             } else if file.obj_type == TYPE_CHARACTER {
-                fighters += 1;
-                if fighters <= CAST_LIMIT {
-                    write_fighter(&mut cast, slot, file, obj);
-                }
+                fighters.push(slot);
             } else {
                 items += 1;
             }
         }
+
+        // Player 1 and the stage enemies come first, so a crowd of allies cannot hide who holds a phase open.
+        fighters.sort_by_key(|&slot| slot != 0 && world.pool.slots[slot].team != STAGE_TEAM);
+        let mut cast = String::new();
+        for &slot in fighters.iter().take(CAST_LIMIT) {
+            let obj = &world.pool.slots[slot];
+            if let Some(file) = db.file(obj.file_idx) {
+                write_fighter(&mut cast, slot, file, obj);
+            }
+        }
+        let fighters = fighters.len();
 
         let mut out = String::with_capacity(512);
         let _ = write!(

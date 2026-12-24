@@ -71,10 +71,13 @@ opt-level = 3
 [profile.release.package.sha2]
 opt-level = 3
 
-[profile.wasm-size]
+# QA 版 Wasm。设置与 release 相同，单独命名只为使用另一个输出目录：两版只有 lf2-wasm 的 feature
+# 不同，产物同名，共用目录时每次交替构建都要重做全量 LTO。
+[profile.wasm-qa]
 inherits = "release"
-opt-level = "z"
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
+
+# 桌面端不受下载体积约束，全部按速度优化，并保留符号名让崩溃回溯可读。
+[profile.desktop]
+inherits = "release"
+opt-level = 3
+strip = "debuginfo"

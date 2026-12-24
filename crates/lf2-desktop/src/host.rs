@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use bytemuck::{Pod, Zeroable};
 use lf2_core::constants::{Edition, TICK_STEP_BATTLE_MS, WINDOW_HEIGHT, WINDOW_WIDTH};
 
 use crate::sfx::SfxSender;
@@ -13,40 +12,6 @@ pub const FB_WIDTH: u32 = WINDOW_WIDTH as u32;
 pub const FB_HEIGHT: u32 = WINDOW_HEIGHT as u32;
 /// Total RGBA8888 framebuffer byte count (`794 * 550 * 4 = 1,746,800`).
 pub const FB_BYTE_LEN: usize = (FB_WIDTH as usize) * (FB_HEIGHT as usize) * 4;
-/// Standard GPU `Texture2DArray` atlas layer dimension (`2048 x 2048`).
-pub const ATLAS_LAYER_SIZE: u32 = 2048;
-
-/// 32-byte instanced sprite quad record shared between `lf2-render`, WebGL2, and `wgpu`.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct GpuQuadInstance {
-    /// Destination rectangle in `794x550` logical screen space: `[x, y, w, h]`.
-    pub dst: [f32; 4],
-    /// Source texel rectangle in `2048x2048` atlas layer: `[u, v, w, h]`.
-    pub uv: [u16; 4],
-    /// Layer index inside the `texture_2d_array<f32>` atlas.
-    pub layer: u16,
-    /// Bit 0 (`1`): horizontal flip (`FACING_LEFT`).
-    pub flags: u16,
-    /// Multiplicative RGBA8 tint (default opaque white `[255, 255, 255, 255]`).
-    pub tint: [u8; 4],
-}
-
-const _: () = assert!(std::mem::size_of::<GpuQuadInstance>() == 32);
-
-/// Optional GPU `Texture2DArray` upload payload when running in instanced GPU atlas mode.
-#[derive(Copy, Clone, Debug)]
-pub struct GpuAtlasFrame<'a> {
-    /// Width and height of each square atlas layer (typically `2048`).
-    pub layer_size: u32,
-    /// Monotonically increasing revision; when changed, layers are re-uploaded to GPU.
-    pub atlas_revision: u64,
-    /// RGBA8 pixel slices, one per `2048x2048` layer.
-    pub layers: &'a [&'a [u8]],
-    /// Ordered back-to-front instanced quad stream for single-draw-call rendering.
-    pub quads: &'a [GpuQuadInstance],
-}
-
 /// Host-side BGM playback command emitted by the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BgmCommand {
@@ -92,12 +57,6 @@ pub trait DesktopEngineHost: 'static {
 
     /// Return the current `794 x 550` RGBA8888 software framebuffer (`1,746,800` bytes).
     fn rgba_framebuffer(&self) -> &[u8];
-
-    /// Optional GPU `Texture2DArray` instanced quad frame. Returning `Some` activates the
-    /// 1-draw-call WGSL atlas pipeline instead of the software framebuffer upload path.
-    fn gpu_atlas_frame(&self) -> Option<GpuAtlasFrame<'_>> {
-        None
-    }
 
     /// Mix `out_stereo_f32.len() / 2` stereo frames into `out_stereo_f32` (interleaved L, R).
     fn mix_audio(&mut self, out_stereo_f32: &mut [f32]);
@@ -281,21 +240,6 @@ impl DesktopEngineHost for DemoHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quad_instance_is_32_bytes_pod() {
-        let q = GpuQuadInstance {
-            dst: [10.0, 20.0, 80.0, 80.0],
-            uv: [0, 0, 79, 79],
-            layer: 1,
-            flags: 1,
-            tint: [255, 255, 255, 255],
-        };
-        let bytes = bytemuck::bytes_of(&q);
-        assert_eq!(bytes.len(), 32);
-        let roundtrip: &GpuQuadInstance = bytemuck::from_bytes(bytes);
-        assert_eq!(*roundtrip, q);
-    }
 
     #[test]
     fn demo_host_ticks_and_mixes_cleanly() {

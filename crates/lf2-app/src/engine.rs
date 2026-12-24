@@ -34,8 +34,8 @@ use std::sync::Arc;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
-    PlayerSlotConfig, SimObserver, SurvivalDifficulty, WorldEvent, WorldLuaBridge,
-    WorldRollbackSim, WorldState,
+    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, SurvivalDifficulty, WorldEvent,
+    WorldLuaBridge, WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1768,11 +1768,20 @@ impl Lf2App {
         rb.pop_datagram(out) as i32
     }
 
-    /// Advances the active GGPO rollback session by 1 local tick (0-frame local delay),
+    /// Advances the active GGPO rollback session by 1 local tick (0-frame local delay), or waits
+    /// for a peer whose inputs are a full rollback window behind ([`TickReport::stall`]),
     /// applying rollback audio deduplication, 8 ms cosine micro-fades on cancelled voices,
     /// and 2-frame visual smoothing on `>8px` rollback corrections.
+    ///
+    /// Sounds and the picture follow the prediction. Everything the player cannot un-hear or
+    /// un-see (music, jingles, the return to the menu) waits until its tick is confirmed. After a
+    /// match has ended, the call that would run the next tick closes the session and returns
+    /// `None`.
     pub fn rollback_step_local_tick(&mut self) -> Option<TickReport> {
-        self.rollback.as_ref()?;
+        if self.rollback.as_mut()?.may_close() {
+            self.rollback_end();
+            return None;
+        }
         let mut before_active = [false; MAX_OBJECTS];
         let mut before_pos = [(0i32, 0i32); MAX_OBJECTS];
         for i in 0..MAX_OBJECTS {
@@ -1783,19 +1792,26 @@ impl Lf2App {
         }
         self.visual_interp.capture_prev(&self.world);
 
-        let (report, emitted_audio, world_events, simulated) = {
+        let (report, emitted_audio, world_events, simulated, bg_changed) = {
             let rb = self.rollback.as_mut().expect("checked");
-            let slot = rb.local_slot;
-            let bits = rb.consume_local_input();
-            let report = rb.session.advance_tick(&[(slot, bits)]);
-            rb.last_report = report.clone();
+            let report = rb.advance_tick();
             let audio_triggers = rb.session.sim.drain_emitted_audio();
-            let w_events = rb.session.sim.drain_world_events();
-            let tick_before = self.world.tick_count;
+            let mut w_events = rb.session.sim.take_confirmed_events(report.confirmed_tick);
+            // The arena is part of the state on screen, see below.
+            w_events.retain(|event| !matches!(event, WorldEvent::BackgroundChanged { .. }));
+            let (tick_before, bg_before) = (self.world.tick_count, self.world.bg_index);
             self.world = rb.session.sim.world.clone();
             let simulated = self.world.tick_count != tick_before;
-            (report, audio_triggers, w_events, simulated)
+            let bg_changed = self.world.bg_index != bg_before;
+            (report, audio_triggers, w_events, simulated, bg_changed)
         };
+        // Follows a wrong prediction back as well, which an event could not.
+        if bg_changed {
+            let backgrounds = self.db.as_ref().map(|db| &db.backgrounds);
+            if let Some(bg) = backgrounds.and_then(|bgs| bgs.get(self.world.bg_index)) {
+                self.active_bg_id = bg.id;
+            }
+        }
         // Re-simulated ticks were already shown once; only the newly reached one counts.
         if simulated {
             self.advance_bg_anim();
@@ -1814,51 +1830,78 @@ impl Lf2App {
 
         // Play deduplicated rollback-tracked SFX using their assigned `voice_id` & `catchup_ticks`!
         self.audio.set_camera_x(self.world.camera_x);
-        for trig in emitted_audio {
-            match trig.event {
-                AudioEvent::ItemSound { world_x, sound_id } => {
-                    if sound_id >= 0 {
-                        let (l, r) = lf2_audio::compute_ear_volumes(world_x, self.world.camera_x);
-                        if l > 0 || r > 0 {
-                            let sid = sound_id as u32;
-                            self.audio.ensure_item_sound(&self.vfs, sid);
-                            let _ = self.audio.play_sound_with_voice(
-                                sid,
-                                false,
-                                lf2_audio::MIX_MAX_VOLUME,
-                                l,
-                                r,
-                                trig.voice_id,
-                                trig.catchup_ticks,
-                            );
-                        }
-                    }
-                }
+        for trig in self.with_confirmed_tracks(&report, emitted_audio) {
+            let (world_x, sid) = match trig.event {
+                AudioEvent::ItemSound { world_x, sound_id } => match u32::try_from(sound_id) {
+                    Ok(sid) => (world_x, sid),
+                    Err(_) => continue,
+                },
                 AudioEvent::FixedSound { world_x, fixed_id } => {
-                    let (l, r) = lf2_audio::compute_ear_volumes(world_x, self.world.camera_x);
-                    if l > 0 || r > 0 {
-                        let sid = lf2_audio::FIXED_SOUND_BASE + fixed_id;
-                        let _ = self.audio.play_sound_with_voice(
-                            sid,
-                            false,
-                            lf2_audio::MIX_MAX_VOLUME,
-                            l,
-                            r,
-                            trig.voice_id,
-                            trig.catchup_ticks,
-                        );
-                    }
+                    (world_x, lf2_audio::FIXED_SOUND_BASE + fixed_id)
                 }
+            };
+            let (l, r) = if self.audio.is_kate_music_track_id(sid) {
+                (100, 100)
+            } else {
+                lf2_audio::compute_ear_volumes(world_x, self.world.camera_x)
+            };
+            if l <= 0 && r <= 0 {
+                continue;
             }
+            if matches!(trig.event, AudioEvent::ItemSound { .. }) {
+                self.audio.ensure_item_sound(&self.vfs, sid);
+            }
+            let _ = self.audio.play_sound_with_voice(
+                sid,
+                false,
+                lf2_audio::MIX_MAX_VOLUME,
+                l,
+                r,
+                trig.voice_id,
+                trig.catchup_ticks,
+            );
         }
 
-        for ev in world_events {
-            if let WorldEvent::BgmPlay(path) = ev {
-                self.audio.bgm.play(&path);
+        if self.apply_world_events(world_events, false) {
+            if let Some(rb) = self.rollback.as_mut() {
+                rb.finish();
             }
         }
-        self.flush_bgm_commands();
         Some(report)
+    }
+
+    /// Holds back sounds that serve as music until their tick is confirmed, because starting one
+    /// stops the background music for good. Returns the sounds to start now.
+    fn with_confirmed_tracks(
+        &mut self,
+        report: &TickReport,
+        emitted: Vec<RollbackAudioTrigger>,
+    ) -> Vec<RollbackAudioTrigger> {
+        let Some(rb) = self.rollback.as_mut() else {
+            return emitted;
+        };
+        let (tracks, mut sounds): (Vec<_>, Vec<_>) =
+            emitted.into_iter().partition(|trig| match trig.event {
+                AudioEvent::ItemSound { sound_id, .. } => {
+                    self.audio.is_kate_music_track_id(sound_id as u32)
+                }
+                AudioEvent::FixedSound { .. } => false,
+            });
+        let cancelled = |voice_id| {
+            let cancellations = &report.audio_cancellations;
+            cancellations.iter().any(|c| c.voice_id == voice_id)
+        };
+        rb.held_tracks.retain(|trig| !cancelled(trig.voice_id));
+        rb.held_tracks.extend(tracks);
+        let confirmed = rb
+            .held_tracks
+            .extract_if(.., |trig| trig.tick <= report.confirmed_tick);
+        sounds.extend(confirmed.map(|trig| RollbackAudioTrigger {
+            // Music starts at its beginning, not where it would be by now.
+            catchup_ticks: 0,
+            ..trig
+        }));
+        sounds
     }
 
     /// Returns JSON telemetry for the active GGPO rollback session (`lf2_web_rollback_stats_json`).
@@ -2001,6 +2044,14 @@ impl Lf2App {
         }
 
         let events = std::mem::take(&mut self.world.world_events);
+        if self.apply_world_events(events, suppress_audio) {
+            self.return_to_menu();
+        }
+        Some(rec)
+    }
+
+    /// Does what the simulation asked of its host. Returns whether to go back to the menu.
+    fn apply_world_events(&mut self, events: Vec<WorldEvent>, suppress_audio: bool) -> bool {
         let mut should_return = false;
         let mut extra_sfx = false;
         for ev in events {
@@ -2060,10 +2111,7 @@ impl Lf2App {
             self.audio.flush_queued_sounds(Some(&self.vfs));
         }
         self.flush_bgm_commands();
-        if should_return {
-            self.return_to_menu();
-        }
-        Some(rec)
+        should_return
     }
 
     /// Steps one local simulation tick with a custom [`SimObserver`].
@@ -2271,14 +2319,24 @@ impl Lf2App {
                     &mut self.sw,
                     &cfg,
                 );
-                if self.router.input.volume_display_timer > 0
-                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle
-                {
+                let volume_or_recording = self.router.input.volume_display_timer > 0
+                    || self.recording_notify.kind != crate::menu_render::RecordingNotifyKind::Idle;
+                if volume_or_recording {
                     render_volume_and_notify_osd(
                         &mut self.renderer,
                         &self.router.input,
                         &self.recording_notify,
                     );
+                }
+                let online_notice = self
+                    .rollback
+                    .as_ref()
+                    .and_then(RollbackMatchSession::notice);
+                if let Some((text, [r, g, b])) = &online_notice {
+                    // Just above the volume bar.
+                    self.renderer.draw_text(text, 4, 0x1FC, *r, *g, *b, 1, true);
+                }
+                if volume_or_recording || online_notice.is_some() {
                     self.renderer.render_to_software(&mut self.sw);
                 }
                 return;

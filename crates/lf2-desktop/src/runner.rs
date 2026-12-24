@@ -18,11 +18,14 @@ use crate::audio::{
 };
 use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
-use crate::gpu::DesktopGpu;
+use crate::gpu::{AdapterChoice, DesktopGpu};
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
 use crate::pacing::{sleep_ms, PresentGate};
 use crate::watcher::HotReloadWatcher;
+
+/// Give up after the graphics driver has failed this often.
+const MAX_GPU_FAILURES: u32 = 4;
 
 /// Summary produced by headless / `--test --frames N` execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +69,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         _audio: audio,
         window: None,
         gpu: None,
+        gpu_failures: 0,
         gpu_error: None,
         gate: PresentGate::default(),
         last_instant: Instant::now(),
@@ -144,6 +148,7 @@ struct DesktopApp<H: DesktopEngineHost> {
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
     gpu: Option<DesktopGpu>,
+    gpu_failures: u32,
     gpu_error: Option<String>,
     gate: PresentGate,
     /// When the host was last given time.
@@ -207,6 +212,48 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
+    /// Opens the window's graphics device, falling back to a software implementation. After repeated
+    /// failures the software implementation comes first.
+    fn start_gpu(&mut self, win: &Arc<Window>) -> Result<(), String> {
+        let mut choices = [AdapterChoice::Hardware, AdapterChoice::Software];
+        if self.gpu_failures > 1 {
+            choices.reverse();
+        }
+        let mut errors = Vec::new();
+        for choice in choices {
+            match DesktopGpu::new(Arc::clone(win), choice, self.cfg.linear_filter) {
+                Ok(gpu) => {
+                    let (adapter, backend) = gpu.adapter_summary();
+                    let audio = if self._audio.is_silent() {
+                        "silent"
+                    } else {
+                        "cpal-128f"
+                    };
+                    eprintln!(
+                        "[lf2-desktop] GPU initialized: {adapter} ({backend}, {choice:?}), audio={audio}"
+                    );
+                    self.gpu = Some(gpu);
+                    self.gate.invalidate();
+                    return Ok(());
+                }
+                Err(err) => errors.push(format!("{choice:?}: {err}")),
+            }
+        }
+        Err(errors.join("; "))
+    }
+
+    /// Replaces the graphics device after an error. The game keeps its state.
+    fn restart_gpu(&mut self, err: &str) -> Result<(), String> {
+        // The window can only have one surface at a time.
+        self.gpu = None;
+        self.gpu_failures += 1;
+        eprintln!("[lf2-desktop] GPU failure {}: {err}", self.gpu_failures);
+        match self.window.clone() {
+            Some(win) if self.gpu_failures < MAX_GPU_FAILURES => self.start_gpu(&win),
+            _ => Err(err.to_string()),
+        }
+    }
+
     fn ms_since_tick(&self) -> f64 {
         self.last_instant.elapsed().as_secs_f64() * 1000.0
     }
@@ -250,15 +297,13 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
             return;
         };
         let serial = self.host.frame_serial();
-        match gpu.render(
-            self.host.rgba_framebuffer(),
-            self.host.gpu_atlas_frame(),
-            serial,
-        ) {
+        match gpu.render(self.host.rgba_framebuffer(), serial) {
             Ok(outcome) => self.gate.finish(serial, outcome),
             Err(err) => {
-                self.gpu_error = Some(err);
-                event_loop.exit();
+                if let Err(err) = self.restart_gpu(&err) {
+                    self.gpu_error = Some(err);
+                    event_loop.exit();
+                }
             }
         }
     }
@@ -283,26 +328,13 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         match event_loop.create_window(attrs) {
             Ok(win) => {
                 let win = Arc::new(win);
-                match DesktopGpu::new(Arc::clone(&win), self.cfg.linear_filter) {
-                    Ok(gpu) => {
-                        let (adapter, backend) = gpu.adapter_summary();
-                        eprintln!(
-                            "[lf2-desktop] GPU initialized: {adapter} ({backend}), audio={}",
-                            if self._audio.is_silent() {
-                                "silent"
-                            } else {
-                                "cpal-128f"
-                            }
-                        );
-                        self.gpu = Some(gpu);
-                        self.window = Some(win);
-                        self.last_instant = Instant::now();
-                    }
-                    Err(err) => {
-                        self.gpu_error = Some(err);
-                        event_loop.exit();
-                    }
+                if let Err(err) = self.start_gpu(&win) {
+                    self.gpu_error = Some(err);
+                    event_loop.exit();
+                    return;
                 }
+                self.window = Some(win);
+                self.last_instant = Instant::now();
             }
             Err(err) => {
                 self.gpu_error = Some(format!("create_window failed: {err}"));

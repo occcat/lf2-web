@@ -5,7 +5,6 @@
   var FB_W = 794;
   var FB_H = 550;
   var FB_BYTES = FB_W * FB_H * 4;
-  var ATLAS_SIZE = 2048;
 
   var WEB_EXPORTS = [
     'lf2_web_unlock_lf2net',
@@ -1071,161 +1070,231 @@
     if (audioCtx && audioCtx.state === 'running') audioLiveAt = global.performance.now();
   }
 
-  // --- Dual Canvas Presentation (WebGL2 Texture2DArray Instanced Quads + Canvas2D 794x550) ---
-  var presenter = null;
+  // --- Presentation ---
+  // 'gpu-scale' uploads the software picture and enlarges it in a shader. 'canvas2d' hands it to the
+  // browser, which blurs it when the page shows it larger. Whatever fails moves the game to
+  // 'canvas2d' without stopping it.
+  var RENDER_MODES = ['auto', 'cpu'];
+  // After this many lost contexts the GPU is considered unreliable until the player asks again.
+  var MAX_CONTEXT_LOSSES = 3;
+  // Output pixels per game pixel are rarely a whole number. Every output pixel shows the game pixel
+  // below it, and only the ones on a border between two game pixels mix both.
+  var SCALE_VS = [
+    '#version 300 es',
+    'void main() {',
+    '  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);',
+    '  gl_Position = vec4(corner * 4.0 - 1.0, 0.0, 1.0);',
+    '}'
+  ].join('\n');
+  var SCALE_FS = [
+    '#version 300 es',
+    'precision highp float;',
+    'uniform sampler2D u_picture;',
+    'uniform vec2 u_size;',
+    'uniform vec2 u_output;',
+    'out vec4 color;',
+    'void main() {',
+    '  vec2 scale = u_output / u_size;',
+    '  vec2 at = vec2(gl_FragCoord.x, u_output.y - gl_FragCoord.y) / scale;',
+    '  vec2 sharp = max(scale, 1.0);',
+    '  vec2 inside = 0.5 - 0.5 / sharp;',
+    '  vec2 off = fract(at) - 0.5;',
+    '  vec2 texel = floor(at) + 0.5 + (off - clamp(off, -inside, inside)) * sharp;',
+    '  color = vec4(texture(u_picture, texel / u_size).rgb, 1.0);',
+    '}'
+  ].join('\n');
 
-  function createWebGL2Presenter(canvas) {
-    var gl = null;
-    try {
-      gl = canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        preserveDrawingBuffer: true,
-        desynchronized: false
-      });
-    } catch (_) {
-      return null;
-    }
-    if (!gl) return null;
-
-    var vsSrc = [
-      '#version 300 es',
-      'layout(location=0) in vec2 a_corner;',
-      'layout(location=1) in vec4 a_dst;',
-      'layout(location=2) in vec4 a_uv;',
-      'layout(location=3) in uvec2 a_meta;',
-      'layout(location=4) in vec4 a_tint;',
-      'uniform vec2 u_viewport;',
-      'uniform float u_atlas;',
-      'out vec3 v_uvw;',
-      'out vec4 v_tint;',
-      'void main() {',
-      '  vec2 pos = a_dst.xy + a_corner * a_dst.zw;',
-      '  vec2 ndc = (pos / u_viewport) * 2.0 - 1.0;',
-      '  gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);',
-      '  bool flipX = (a_meta.y & 1u) != 0u;',
-      '  vec2 c = vec2(flipX ? (1.0 - a_corner.x) : a_corner.x, a_corner.y);',
-      '  vec2 uv = (a_uv.xy + c * a_uv.zw) / u_atlas;',
-      '  v_uvw = vec3(uv, float(a_meta.x));',
-      '  v_tint = a_tint;',
-      '}'
-    ].join('\n');
-
-    var fsSrc = [
-      '#version 300 es',
-      'precision mediump float;',
-      'uniform mediump sampler2DArray u_atlas_tex;',
-      'in vec3 v_uvw;',
-      'in vec4 v_tint;',
-      'out vec4 fragColor;',
-      'void main() {',
-      '  vec4 tex = texture(u_atlas_tex, v_uvw);',
-      '  if (tex.a < 0.01) discard;',
-      '  fragColor = tex * v_tint;',
-      '}'
-    ].join('\n');
-
-    function compile(type, src) {
-      var sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        gl.deleteShader(sh);
-        return null;
+  // Compiles the shader above. `picture(width, height)` makes a texture that `draw` puts, first row on
+  // top, on the whole current framebuffer.
+  function createScaler(gl) {
+    function compile(type, source) {
+      var shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        throw new Error('shader: ' + (gl.getShaderInfoLog(shader) || 'GPU context lost'));
       }
-      return sh;
+      return shader;
     }
-
-    var vs = compile(gl.VERTEX_SHADER, vsSrc);
-    var fs = compile(gl.FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) return null;
-    var prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
-
-    var vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-
-    var quadBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
-    var instBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-    // 32-byte GpuQuadInstance: 4*f32 dst (0..16), 4*u16 uv (16..24), 2*u16 layer+flags (24..28), 4*u8 tint (28..32)
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_SHORT, false, 32, 16);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribIPointer(3, 2, gl.UNSIGNED_SHORT, 32, 24);
-    gl.vertexAttribDivisor(3, 1);
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 32, 28);
-    gl.vertexAttribDivisor(4, 1);
-
-    var atlasTex = gl.createTexture();
-    var allocatedLayers = 0;
-
-    gl.useProgram(prog);
-    gl.uniform2f(gl.getUniformLocation(prog, 'u_viewport'), FB_W, FB_H);
-    gl.uniform1f(gl.getUniformLocation(prog, 'u_atlas'), ATLAS_SIZE);
-    gl.uniform1i(gl.getUniformLocation(prog, 'u_atlas_tex'), 0);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    var program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, SCALE_VS));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, SCALE_FS));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error('shader: ' + (gl.getProgramInfoLog(program) || 'GPU context lost'));
+    }
+    var sizeAt = gl.getUniformLocation(program, 'u_size');
+    var outputAt = gl.getUniformLocation(program, 'u_output');
 
     return {
-      kind: 'webgl2',
-      present: function () {
-        if (canvas.width !== FB_W || canvas.height !== FB_H) {
-          canvas.width = FB_W;
-          canvas.height = FB_H;
-        }
-        if (typeof wasmExports.lf2_gpu_atlas_dirty === 'function' && wasmExports.lf2_gpu_atlas_dirty()) {
-          var layers = typeof wasmExports.lf2_gpu_atlas_layers === 'function' ? wasmExports.lf2_gpu_atlas_layers() : 0;
-          if (layers > 0 && typeof wasmExports.lf2_gpu_atlas_layer_ptr === 'function') {
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
-            if (layers !== allocatedLayers) {
-              gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, ATLAS_SIZE, ATLAS_SIZE, layers);
-              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-              gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-              allocatedLayers = layers;
-            }
-            var layerBytes = ATLAS_SIZE * ATLAS_SIZE * 4;
-            for (var l = 0; l < layers; l++) {
-              var lptr = wasmExports.lf2_gpu_atlas_layer_ptr(l);
-              if (!lptr) continue;
-              var pixels = new Uint8Array(wasmExports.memory.buffer, lptr, layerBytes);
-              gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, l, ATLAS_SIZE, ATLAS_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-            }
+      picture: function (width, height) {
+        var texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return {
+          texture: texture,
+          upload: function (pixels) {
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          },
+          draw: function (outWidth, outHeight) {
+            // At a whole-number scale nothing is mixed, so leave no rounding to the texture filter.
+            var whole = outWidth % width === 0 && outHeight % height === 0;
+            var filter = whole ? gl.NEAREST : gl.LINEAR;
+            gl.useProgram(program);
+            gl.uniform2f(sizeAt, width, height);
+            gl.uniform2f(outputAt, outWidth, outHeight);
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+            gl.viewport(0, 0, outWidth, outHeight);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
           }
+        };
+      }
+    };
+  }
+
+  // Enlarges a small pattern into an off-screen buffer and reads it back. Throws if any pixel differs.
+  function checkScaler(gl, scaler) {
+    var W = 13, H = 7, SCALE = 3, OUT_W = W * SCALE, OUT_H = H * SCALE;
+    var pattern = new Uint8Array(W * H * 4);
+    for (var i = 0; i < pattern.length; i++) pattern[i] = i % 4 === 3 ? 255 : (i * 73 + (i >> 3) * 31) & 255;
+    var source = scaler.picture(W, H);
+    var target = scaler.picture(OUT_W, OUT_H);
+    var framebuffer = gl.createFramebuffer();
+    source.upload(pattern);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+    source.draw(OUT_W, OUT_H);
+    var got = new Uint8Array(OUT_W * OUT_H * 4);
+    gl.readPixels(0, 0, OUT_W, OUT_H, gl.RGBA, gl.UNSIGNED_BYTE, got);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(framebuffer);
+    gl.deleteTexture(source.texture);
+    gl.deleteTexture(target.texture);
+    var error = gl.getError();
+    if (error) throw new Error('self-check: GL error ' + error);
+    for (var y = 0; y < OUT_H; y++) {
+      for (var x = 0; x < OUT_W; x++) {
+        // The bottom row comes first in what readPixels returns.
+        var from = ((H - 1 - Math.floor(y / SCALE)) * W + Math.floor(x / SCALE)) * 4;
+        for (var c = 0; c < 4; c++) {
+          if (got[(y * OUT_W + x) * 4 + c] !== pattern[from + c]) throw new Error('self-check: wrong pixel');
         }
-        var count = typeof wasmExports.lf2_gpu_quad_count === 'function' ? wasmExports.lf2_gpu_quad_count() : 0;
-        var qptr = typeof wasmExports.lf2_gpu_quad_ptr === 'function' ? wasmExports.lf2_gpu_quad_ptr() : 0;
-        gl.viewport(0, 0, FB_W, FB_H);
-        gl.clearColor(0, 0, 0, 1);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        if (count > 0 && qptr) {
-          gl.useProgram(prog);
-          gl.bindVertexArray(vao);
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
-          gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-          var quadData = new Uint8Array(wasmExports.memory.buffer, qptr, count * 32);
-          gl.bufferData(gl.ARRAY_BUFFER, quadData, gl.STREAM_DRAW);
-          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
-        }
+      }
+    }
+  }
+
+  // Lays a canvas with the resolution of the screen exactly over `host`, which keeps the layout, the
+  // focus and the input. A canvas never changes its kind of context, so `host` stays free for 2D.
+  // `events` receives `lost()` and `restored(error)`. Throws if WebGL2 cannot be used.
+  function createGpuPresenter(host, events) {
+    var doc = global.document;
+    if (!doc || typeof doc.createElement !== 'function' || !host.parentNode ||
+        typeof global.ResizeObserver !== 'function') {
+      throw new Error('this page cannot stack canvases');
+    }
+    var layer = doc.createElement('canvas');
+    var gl = layer.getContext('webgl2', {
+      alpha: false, antialias: false, depth: false, stencil: false,
+      // A software implementation of WebGL is slower than not using it.
+      failIfMajorPerformanceCaveat: true
+    });
+    if (!gl) throw new Error('WebGL2 unavailable');
+
+    var picture = null;
+    var info = gl.getExtension('WEBGL_debug_renderer_info');
+    var limit = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+
+    function build() {
+      var scaler = createScaler(gl);
+      checkScaler(gl, scaler);
+      picture = scaler.picture(FB_W, FB_H);
+    }
+    function redraw() {
+      if (picture) picture.draw(layer.width, layer.height);
+    }
+    function resize(width, height) {
+      var shrink = Math.min(1, limit / Math.max(width, height, 1));
+      width = Math.round(width * shrink);
+      height = Math.round(height * shrink);
+      if (!width || !height || (width === layer.width && height === layer.height)) return;
+      layer.width = width;
+      layer.height = height;
+      redraw();
+    }
+    function place() {
+      var frame = layer.offsetParent;
+      if (!frame) return;
+      var at = host.getBoundingClientRect();
+      var from = frame.getBoundingClientRect();
+      layer.style.left = (at.left - from.left - frame.clientLeft) + 'px';
+      layer.style.top = (at.top - from.top - frame.clientTop) + 'px';
+      layer.style.width = at.width + 'px';
+      layer.style.height = at.height + 'px';
+    }
+
+    try {
+      build();
+    } catch (err) {
+      var lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+      throw err;
+    }
+
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.cssText = 'position:absolute;display:block;max-width:none;max-height:none;pointer-events:none;';
+    host.parentNode.insertBefore(layer, host.nextSibling);
+    place();
+    var ratio = global.devicePixelRatio || 1;
+    var rect = host.getBoundingClientRect();
+    resize(Math.round(rect.width * ratio), Math.round(rect.height * ratio));
+
+    var placeObserver = new global.ResizeObserver(place);
+    placeObserver.observe(host);
+    placeObserver.observe(host.parentNode);
+    var sizeObserver = new global.ResizeObserver(function (entries) {
+      var entry = entries[entries.length - 1];
+      var exact = entry.devicePixelContentBoxSize && entry.devicePixelContentBoxSize[0];
+      var ratio = global.devicePixelRatio || 1;
+      if (exact) resize(exact.inlineSize, exact.blockSize);
+      else resize(Math.round(entry.contentRect.width * ratio), Math.round(entry.contentRect.height * ratio));
+    });
+    try {
+      sizeObserver.observe(layer, { box: 'device-pixel-content-box' });
+    } catch (_) {
+      sizeObserver.observe(layer);
+    }
+
+    layer.addEventListener('webglcontextlost', function (e) {
+      e.preventDefault();
+      picture = null;
+      events.lost();
+    }, false);
+    layer.addEventListener('webglcontextrestored', function () {
+      var error = null;
+      try { build(); } catch (err) { error = err; }
+      events.restored(error);
+    }, false);
+
+    return {
+      path: 'gpu-scale',
+      detail: String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
+      ready: function () { return picture !== null; },
+      size: function () { return [layer.width, layer.height]; },
+      show: function () {
+        layer.style.display = 'block';
+        place();
+      },
+      hide: function () { layer.style.display = 'none'; },
+      present: function () {
+        var ptr = wasmExports.lf2_frame_rgba_ptr();
+        if (!ptr) return;
+        picture.upload(new Uint8Array(wasmExports.memory.buffer, ptr, FB_BYTES));
+        redraw();
       }
     };
   }
@@ -1243,7 +1312,7 @@
       ? ctx.createImageData(FB_W, FB_H)
       : { width: FB_W, height: FB_H, data: new Uint8ClampedArray(FB_BYTES) };
     return {
-      kind: '2d',
+      path: 'canvas2d',
       present: function () {
         if (typeof wasmExports.lf2_frame_rgba_ptr !== 'function') return;
         var ptr = wasmExports.lf2_frame_rgba_ptr();
@@ -1255,20 +1324,101 @@
     };
   }
 
+  var presenter = null;
+  var gpuPresenter = null;
+  var canvas2dPresenter = null;
+  var contextLosses = 0;
+  // Why the GPU is not used any more, until the player asks for it again.
+  var gpuFailure = '';
+  var renderStatus = { mode: initialRenderMode(), path: 'none', reason: '' };
+
+  function initialRenderMode() {
+    var m = /[?&]render=(\w+)/.exec((global.location && global.location.search) || '');
+    var mode = m ? m[1] : Module.renderMode;
+    return RENDER_MODES.indexOf(mode) >= 0 ? mode : 'auto';
+  }
+
+  function usePresenter(next, reason) {
+    if (gpuPresenter && next !== gpuPresenter) gpuPresenter.hide();
+    if (next && next === gpuPresenter) gpuPresenter.show();
+    presenter = next;
+    presentedSerial = null;
+    renderStatus.path = next ? next.path : 'none';
+    renderStatus.reason = reason || '';
+    if (global.console && typeof global.console.info === 'function') {
+      global.console.info('[LF2 render] ' + renderStatus.path + (reason ? ' (' + reason + ')' : ''));
+    }
+    if (typeof Module.onRenderPath === 'function') Module.onRenderPath(Module.renderStatus());
+  }
+
+  function messageOf(err) {
+    return String((err && err.message) || err);
+  }
+
+  function useCanvas2D(canvas, reason) {
+    if (!canvas2dPresenter) canvas2dPresenter = createCanvas2DPresenter(canvas);
+    usePresenter(canvas2dPresenter, reason);
+  }
+
+  function choosePresenter(canvas) {
+    if (renderStatus.mode === 'cpu') {
+      useCanvas2D(canvas, 'chosen by the player');
+      return;
+    }
+    if (!gpuPresenter && !gpuFailure) {
+      try {
+        gpuPresenter = createGpuPresenter(canvas, {
+          lost: function () {
+            if (++contextLosses >= MAX_CONTEXT_LOSSES) {
+              gpuFailure = 'GPU context lost ' + contextLosses + ' times';
+            }
+            if (presenter !== gpuPresenter) return;
+            choosePresenter(canvas);
+            presentIfNew();
+          },
+          restored: function (error) {
+            if (error) gpuFailure = messageOf(error);
+            choosePresenter(canvas);
+          }
+        });
+      } catch (err) {
+        gpuFailure = messageOf(err);
+      }
+    }
+    if (gpuFailure) useCanvas2D(canvas, gpuFailure);
+    else if (!gpuPresenter.ready()) useCanvas2D(canvas, 'GPU context lost');
+    else usePresenter(gpuPresenter, '');
+  }
+
   function ensurePresenter() {
     if (presenter) return presenter;
     var canvas = Module.canvas || (global.document && global.document.getElementById('canvas'));
-    if (!canvas) return null;
-    var wantWebGL2 = wasmExports && typeof wasmExports.lf2_render_mode === 'function' &&
-      wasmExports.lf2_render_mode() === 1;
-    if (wantWebGL2) {
-      presenter = createWebGL2Presenter(canvas);
-    }
-    if (!presenter) {
-      presenter = createCanvas2DPresenter(canvas);
-    }
+    if (canvas) choosePresenter(canvas);
     return presenter;
   }
+
+  // 'auto' picks the best path that works, 'cpu' stays away from the GPU.
+  Module.setRenderMode = function (mode) {
+    if (RENDER_MODES.indexOf(mode) < 0 || mode === renderStatus.mode) return;
+    renderStatus.mode = mode;
+    contextLosses = 0;
+    gpuFailure = '';
+    if (!presenter) return;
+    presenter = null;
+    ensurePresenter();
+    presentIfNew();
+  };
+
+  Module.renderStatus = function () {
+    var gpu = presenter && presenter === gpuPresenter ? presenter : null;
+    return {
+      mode: renderStatus.mode,
+      path: renderStatus.path,
+      reason: renderStatus.reason,
+      gpu: gpu ? gpu.detail : '',
+      size: gpu ? gpu.size() : [FB_W, FB_H]
+    };
+  };
 
   // --- Bubble-Phase Keyboard & Canvas Mouse Bridge ---
   var inputInstalled = false;
@@ -1363,7 +1513,15 @@
       ? wasmExports.lf2_frame_serial()
       : null;
     if (serial !== null && serial === presentedSerial) return;
-    p.present();
+    try {
+      p.present();
+    } catch (err) {
+      if (p !== gpuPresenter) throw err;
+      gpuFailure = messageOf(err);
+      presenter = null;
+      presentIfNew();
+      return;
+    }
     presentedSerial = serial;
   }
 

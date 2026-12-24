@@ -203,7 +203,7 @@ impl CliConfig {
            --scale <1..4>         Initial window integer scale (default: 1)\n\
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
-           --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\
+           --no-ground-blend      Paint ground fills like the original (differs on custom maps only)\n\
            --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\
            --fullscreen           Start in borderless fullscreen\n\
            --no-audio             Disable OS audio device output\n\

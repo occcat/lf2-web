@@ -1286,6 +1286,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf2-bench"
+version = "0.1.0"
+dependencies = [
+ "lf2-app",
+ "lf2-audio",
+ "lf2-core",
+ "lf2-data",
+ "lf2-gameplay",
+ "lf2-lua",
+ "lf2-net",
+ "lf2-render",
+ "lf2-testkit",
+]
+
+[[package]]
 name = "lf2-core"
 version = "0.1.0"
 dependencies = [
@@ -1332,6 +1347,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf2-golden"
+version = "0.1.0"
+dependencies = [
+ "lf2-core",
+ "lf2-data",
+ "lf2-gameplay",
+ "lf2-net",
+ "lf2-testkit",
+]
+
+[[package]]
 name = "lf2-lua"
 version = "0.1.0"
 dependencies = [
@@ -1366,6 +1392,14 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ureq",
+]
+
+[[package]]
+name = "lf2-testkit"
+version = "0.1.0"
+dependencies = [
+ "lf2-core",
+ "lf2-data",
 ]
 
 [[package]]

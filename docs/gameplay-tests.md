@@ -110,3 +110,46 @@ node tools/qa_stage_music.cjs
 | `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
 
 主线由引擎 AI 和普通键位操作推进。仅看到敌人数量归零不足以证明过关，需保留阶段迁移与终局记录。2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后的出口。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
+
+## 流畅度压测
+
+[lf2-stress](../crates/lf2-stress/src/main.rs) 给每个角色的沙包招式、各大关、生存和 8 人混战逐帧计时，把耗时分到模拟、光栅、贴图与音效解码、混音、状态 JSON 和帧缓冲拷贝。它只在引擎外面计时，画面与伤害是否正确由上面的回归负责。
+
+同一份计划写死了站位、按键和随机种子，可以交给不同构建反复运行，再放进同一份报告比较。
+
+```bash
+run=target/stress && mkdir -p "$run"
+python tools/build_engine.py --release --qa
+python tools/qa_moves.py dist "$run/matrix.json"
+cargo build --release -p lf2-stress
+CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p lf2-stress --target-dir "$run/o3"
+target/release/lf2-stress plan --matrix "$run/matrix.json" --out "$run/plan.json" --stage-ticks 400 --brawl-ticks 600
+target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-z" --label "原生 z" --threads 8
+"$run/o3/release/lf2-stress" run --plan "$run/plan.json" --out "$run/native-o3" --label "原生 O3" --threads 8
+node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm-z" --label "Wasm z" --threads 8
+target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-z" "$run/native-o3" "$run/wasm-z"
+target/release/lf2-stress census --out "$run/census.jsonl"
+```
+
+| 参数 | 含义 |
+| --- | --- |
+| `plan --stride N` | 每 N 个招式取一个，用于几十秒的抽样。`--editions` 限定版本，`--seeds` 增加关卡与混战的随机种子数 |
+| `run --threads N` | 并行数，默认占满全部逻辑核。超过物理核数时单帧耗时会虚高，用来判断快慢时不要超过物理核数 |
+| `run --cases 3,17 --repeat 5` | 只跑指定用例并重复，配合 `--threads 1` 复核排名靠前的结果和波动 |
+| `report --top N` | 每张排名表的行数 |
+| `stress_wasm.cjs --hz N` | 改为按网页真实循环计时，见下文。`--loader` 指定配套的 `web/lf2_loader.js` |
+
+- 每个用例都从空的贴图与音效缓存开始，等同刚打开页面。每个逻辑帧渲染两次，两次之差就是首次解码贴图的代价，排名里的“热身后”已扣除它。开局第一帧属于加载画面，单独统计。
+- “最重显示帧”是带有逻辑步进的那一帧。“每逻辑帧 CPU”假设每次屏幕刷新都完整重绘，按 60 Hz 和 144 Hz 分别折算，是没有跳过重复画面时的上限。
+- Wasm 端看不到光栅拆分、解码的文件名和冻结对象，对应栏目留空，两次渲染相差 0.3 毫秒以上才算贴图解码，出现新音效的逻辑帧整帧计入音效解码。它不含浏览器把画面贴到屏幕的开销，这一项用 `ego-browser` 打开真实页面测量。
+- 上面的方式每个逻辑帧都强制重绘，只能看出单帧成本。`--hz 60` 或 `--hz 144` 改用网页的加载器逐个显示帧驱动引擎，由引擎决定何时步进、重绘和解码，因此能反映跳过重复画面和开局预先解码的效果。超时的显示帧会像垂直同步那样推迟下一帧。结果汇总打印在终端并写入 `run.json`：主线程每秒占用、每秒送出的画面数、显示帧耗时、错过的刷新次数、开局等待与其中最长的停顿。它不播放声音，也不计浏览器合成画面的时间，`report` 不读取这种结果。
+- `census` 逐个解码所有贴图和音效，找出单个文件的最大停顿。
+
+全量计划约一万个用例，8 个物理核上每种构建需要 8 至 20 分钟，适合放到空闲的机器上。在那台机器上克隆仓库并安装 [README](../README.md#安装) 列出的工具链后，用下面的命令传送资源。服务只提供一个带随机口令的压缩包，对方取走或超时后自动关闭并删除临时文件。
+
+```bash
+python tools/stress_host.py serve --bind 本机局域网地址 --client 压测机地址
+python tools/stress_host.py fetch 上一条命令打印的地址 上一条命令打印的校验值
+```
+
+第一条在有资源的机器上运行，第二条在压测机上运行。压测机装有接管局域网流量的虚拟网卡时，用 `--source 压测机地址` 指定真实网卡。压测输出含角色与招式名称，只在本机保留，公开时仅附脱敏统计。

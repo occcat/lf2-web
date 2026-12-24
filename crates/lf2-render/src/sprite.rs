@@ -283,64 +283,79 @@ pub fn smooth_sprite_edges(img: &mut RgbaImage, cell_w: u32, cell_h: u32) {
         return;
     }
 
-    #[inline(always)]
-    fn solid(p: u32) -> bool {
-        (p & 0x8000_0000) != 0
+    // One bit per pixel: is it solid? Smoothing never changes that, nor the colour of a solid
+    // pixel, so all corners can be found up front, 64 pixels at a time.
+    let words = w.div_ceil(64);
+    let mut solid = vec![0u64; words * h];
+    for (row, bits) in img
+        .pixels
+        .chunks_exact(w)
+        .zip(solid.chunks_exact_mut(words))
+    {
+        for (pixels, word) in row.chunks(64).zip(bits) {
+            for (i, &px) in pixels.iter().enumerate() {
+                *word |= u64::from(px >> 31) << i;
+            }
+        }
+    }
+    let mut inner_columns = vec![0u64; words];
+    for left in (0..=w - cw).step_by(cw + 1) {
+        for x in left + 1..left + cw - 1 {
+            inner_columns[x / 64] |= 1 << (x % 64);
+        }
     }
 
-    let px = &mut img.pixels;
-    let stride = w as isize;
-    let mut top = 0usize;
-    while top <= h - ch {
-        let mut left = 0usize;
-        while left <= w - cw {
-            for y in (top + 1)..(top + ch - 1) {
-                for x in (left + 1)..(left + cw - 1) {
-                    let idx = (y * w + x) as isize;
-                    let cur = px[idx as usize];
-                    let center = solid(cur);
-                    let left_is_solid = solid(px[(idx - 1) as usize]);
-                    if left_is_solid == solid(px[(idx + 1) as usize]) {
-                        continue;
-                    }
-                    let above_is_solid = solid(px[(idx - stride) as usize]);
-                    if above_is_solid == solid(px[(idx + stride) as usize]) {
-                        continue;
-                    }
+    for top in (0..=h - ch).step_by(ch + 1) {
+        for y in top + 1..top + ch - 1 {
+            let rows = [y - 1, y, y + 1].map(|y| &solid[y * words..(y + 1) * words]);
+            for (i, &inner) in inner_columns.iter().enumerate() {
+                let center = rows[1][i];
+                // Bit n tells whether the neighbour of pixel n differs from pixel n itself.
+                let west = |row: &[u64]| {
+                    let carry = if i > 0 { row[i - 1] >> 63 } else { 0 };
+                    (row[i] << 1 | carry) ^ center
+                };
+                let east = |row: &[u64]| {
+                    let carry = row.get(i + 1).map_or(0, |next| next << 63);
+                    (row[i] >> 1 | carry) ^ center
+                };
+                let [above, here, below] = rows;
+                let (up, down) = (above[i] ^ center, below[i] ^ center);
+                let (left, right) = (west(here), east(here));
+                let (nw, ne, sw, se) = (west(above), east(above), west(below), east(below));
 
-                    let dx: isize = if left_is_solid != center { -1 } else { 1 };
-                    let dy: isize = if above_is_solid != center {
-                        -stride
+                // A corner differs from exactly one horizontal and one vertical neighbour and
+                // from the diagonal one between them.
+                let mut corners = inner
+                    & (left ^ right)
+                    & (up ^ down)
+                    & (left & up & nw & !(ne | sw | se)
+                        | right & up & ne & !(nw | sw | se)
+                        | left & down & sw & !(nw | ne | se)
+                        | right & down & se & !(nw | ne | sw));
+                while corners != 0 {
+                    let bit = corners.trailing_zeros() as usize;
+                    corners &= corners - 1;
+                    let idx = y * w + i * 64 + bit;
+                    let is_set = |mask: u64| mask >> bit & 1 != 0;
+                    img.pixels[idx] = if is_set(center) {
+                        0xDF00_0000 | (img.pixels[idx] & 0x00FF_FFFF)
                     } else {
-                        stride
-                    };
-                    if solid(px[(idx + dx + dy) as usize]) == center
-                        || solid(px[(idx - dx + dy) as usize]) != center
-                        || solid(px[(idx + dx - dy) as usize]) != center
-                        || solid(px[(idx - dx - dy) as usize]) != center
-                    {
-                        continue;
-                    }
-
-                    if center {
-                        px[idx as usize] = 0xDF00_0000 | (cur & 0x00FF_FFFF);
-                    } else {
-                        let a = px[(idx + dx) as usize];
-                        let b = px[(idx + dy) as usize];
+                        let a = img.pixels[if is_set(left) { idx - 1 } else { idx + 1 }];
+                        let b = img.pixels[if is_set(up) { idx - w } else { idx + w }];
                         let rgb = ((a & 0x00FE_FEFE) >> 1)
                             + ((b & 0x00FE_FEFE) >> 1)
                             + (a & b & 0x0001_0101);
-                        px[idx as usize] = 0x2000_0000 | rgb;
-                    }
+                        0x2000_0000 | rgb
+                    };
                 }
             }
-            left += cw + 1;
         }
-        top += ch + 1;
     }
 }
 
-/// A single contiguous non-transparent horizontal run of pixels within a sprite row.
+/// A contiguous horizontal run of pixels within a sprite row that are either all opaque
+/// (`alpha == 255`) or all translucent (`0 < alpha < 255`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RowSpan {
     pub x_offset: u16,
@@ -375,21 +390,23 @@ impl RowSpanSprite {
             let row = &img.pixels[y * w..(y + 1) * w];
             let mut x = 0usize;
             while x < w {
-                if (row[x] >> 24) == 0 {
-                    x += 1;
-                    continue;
+                let rest = &row[x..];
+                let alpha = rest[0] >> 24;
+                let end = match alpha {
+                    0 => rest.iter().position(|px| px >> 24 != 0),
+                    255 => rest.iter().position(|px| px >> 24 != 255),
+                    _ => rest.iter().position(|px| matches!(px >> 24, 0 | 255)),
+                };
+                let len = end.unwrap_or(rest.len()).min(usize::from(u16::MAX));
+                if alpha != 0 {
+                    spans.push(RowSpan {
+                        x_offset: x as u16,
+                        len: len as u16,
+                        texel_start: texels.len() as u32,
+                    });
+                    texels.extend_from_slice(&rest[..len]);
                 }
-                let start = x;
-                while x < w && (row[x] >> 24) != 0 && (x - start) < usize::from(u16::MAX) {
-                    x += 1;
-                }
-                let texel_start = texels.len() as u32;
-                texels.extend_from_slice(&row[start..x]);
-                spans.push(RowSpan {
-                    x_offset: start as u16,
-                    len: (x - start) as u16,
-                    texel_start,
-                });
+                x += len;
             }
         }
         row_offsets.push(spans.len() as u32);
@@ -409,6 +426,12 @@ impl RowSpanSprite {
         let start = self.row_offsets[y] as usize;
         let end = self.row_offsets[y + 1] as usize;
         &self.spans[start..end]
+    }
+
+    /// Whether the texels of `span` are opaque. Runs never mix both kinds, so one texel decides.
+    #[inline]
+    pub fn is_opaque(&self, span: &RowSpan) -> bool {
+        self.texels[span.texel_start as usize] >> 24 == 255
     }
 
     /// Total heap bytes consumed by this compiled sprite representation.

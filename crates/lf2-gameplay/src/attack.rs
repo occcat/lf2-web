@@ -287,7 +287,7 @@ pub fn does_attack_success(
                 {
                     break;
                 }
-                if itr.effect == EFFECT_FREEZE && (200..=203).contains(&i_fid1) {
+                if itr.effect == EFFECT_FREEZE && (200..=202).contains(&i_fid1) {
                     break;
                 }
                 if itr.effect == EFFECT_FIRE
@@ -1965,7 +1965,8 @@ fn apply_non_zero_itr(
                     injured.z_velocity + 0.5
                 };
                 injured.z_velocity = injured.z_accl;
-                injured.frame_id1 = 182;
+                // Unlike the flute, 0x0042E100 leaves the pose alone here: a victim standing on
+                // the ground takes jump frame 212 when frames advance, anyone else keeps going.
                 if injured.y > -3 {
                     injured.y = -2;
                     injured.y_velocity = -6.0;

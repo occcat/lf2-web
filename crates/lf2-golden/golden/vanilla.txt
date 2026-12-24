@@ -22,8 +22,8 @@ vanilla/brawl 600 trace=93e27ddd56be3002 hash64=32c37f9af9130a29 world=ea7f96507
 vanilla/brawl 660 trace=4a655a337e142e22 hash64=e7e9d67d2db5d810 world=ce2b0f74bd8c68d2 live=1d5e211a6febb84f residue=63a3236b99dce3ca
 vanilla/brawl 720 trace=8b01e2396fe84865 hash64=fdbfbf3c280a0de7 world=2387b182e85f5f29 live=6133b78f231b9a5b residue=0dc04e2e6c744ccc
 vanilla/brawl 780 trace=1c57fcacb288bada hash64=acca1d34692fb51f world=b5ed3fde7dd1cfe3 live=fd3b0b9fb8c2f79d residue=5ac31d1f3256ed08
-vanilla/brawl 840 trace=f86eed49fbb67f05 hash64=c4df6dce2bbd71f7 world=8b3f1609f143da4c live=5f0792029956b529 residue=4395c7582023d2ba
-vanilla/brawl 900 trace=dd6bed6b3bd444c3 hash64=837497851f396a0d world=9b965bfab28a0795 live=f040fa18811dac28 residue=cea5ca3bdb42af36
+vanilla/brawl 840 trace=fe5833a99be1f0b0 hash64=cc3510f9aa9f6c40 world=691ef953ebbab6d8 live=f7b4bdbbe5d209f8 residue=d808f2e804a0c42a
+vanilla/brawl 900 trace=0e1f6183a669c129 hash64=9ae0ceaced2ec7bd world=be2cfead9ebf5a40 live=2fdd704db5e4a0c8 residue=1fe91df0586efeb5
 vanilla/fusion 42 trace=18ade4fc515a921b hash64=b3448363df2877f1 world=8f4969d60a27aa02 live=738df0d6828eae23 residue=b46ed8c8b13af62c
 vanilla/fusion 84 trace=8e4db1143b7cdf67 hash64=f399136f890ab56b world=f5ce80056c6e0f3f live=000902b37552d718 residue=7b9883ec78473c1d
 vanilla/fusion 126 trace=23e3dd4725bf5fbd hash64=7b17c84ab4b532c9 world=2af81099c6c76b0b live=5eb400989d9c9627 residue=458dad8a8fe4539a

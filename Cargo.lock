@@ -1373,6 +1373,9 @@ dependencies = [
 [[package]]
 name = "lf2-net"
 version = "0.1.0"
+dependencies = [
+ "lf2-testkit",
+]
 
 [[package]]
 name = "lf2-render"

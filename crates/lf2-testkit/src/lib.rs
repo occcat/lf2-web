@@ -14,6 +14,8 @@ pub mod dist;
 pub mod manifest;
 pub mod oracle;
 pub mod synthetic;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wait;
 
 /// Reads a directory path from an environment variable, treating an empty value as unset.
 #[cfg(not(target_arch = "wasm32"))]

@@ -7,13 +7,15 @@
 //!    correction without altering integer simulation coordinates or `state_hash64`.
 
 use std::collections::VecDeque;
-use std::thread;
-use std::time::Duration;
 
 use lf2_app::Lf2App;
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
-use lf2_net::{encode_relay_control, PeerId, UdpRoomRelay, UdpTransport, RELAY_CMD_JOIN};
+use lf2_net::{
+    encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, MAX_ROLLBACK_FRAMES,
+    RELAY_CMD_ACK, RELAY_CMD_JOIN,
+};
+use lf2_testkit::wait::poll_until;
 
 fn build_app_with_fighters() -> Lf2App {
     let mut app = Lf2App::new(Edition::Vanilla, true);
@@ -176,6 +178,18 @@ fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
     let _ = VirtualKey::Return;
 }
 
+/// Processes incoming datagrams until the remote inputs up to `tick` have arrived.
+fn wait_until_confirmed(app: &mut Lf2App, tick: u32) {
+    let session = &mut app.rollback.as_mut().unwrap().session;
+    poll_until("remote inputs from the UDP relay", || {
+        if session.confirmed_tick() < tick {
+            session.flush_remote_and_reconcile();
+        }
+        assert_eq!(session.last_desync, None);
+        (session.confirmed_tick() >= tick).then_some(())
+    });
+}
+
 #[test]
 fn two_lf2_apps_converge_over_live_udp_room_relay() {
     let relay = UdpRoomRelay::bind("127.0.0.1:0").expect("bind relay");
@@ -186,46 +200,43 @@ fn two_lf2_apps_converge_over_live_udp_room_relay() {
     let mut t1 = UdpTransport::bind("127.0.0.1:0").unwrap();
     t0.set_relay(relay_addr);
     t1.set_relay(relay_addr);
-    let _ = t0.send_raw_to(
-        relay_addr,
-        &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(0)),
-    );
-    let _ = t1.send_raw_to(
-        relay_addr,
-        &encode_relay_control(RELAY_CMD_JOIN, 77, PeerId(1)),
-    );
-    thread::sleep(Duration::from_millis(15));
+    // Both peers must be in the room before the match starts, or the relay drops their inputs.
+    for (transport, id) in [(&mut t0, PeerId(0)), (&mut t1, PeerId(1))] {
+        let join = encode_relay_control(RELAY_CMD_JOIN, 77, id);
+        transport.send_raw_to(relay_addr, &join).unwrap();
+        let mut buf = [0u8; 64];
+        let (_, len) = poll_until("the relay's JOIN acknowledgement", || {
+            transport.recv_datagram(&mut buf)
+        });
+        assert_eq!(buf[..len], encode_relay_control(RELAY_CMD_ACK, 77, id));
+        // Joining again changes nothing, but its ACK lands between the match datagrams, where the
+        // session has to skip it.
+        transport.send_raw_to(relay_addr, &join).unwrap();
+    }
 
     let mut p0 = build_app_with_fighters();
     let mut p1 = build_app_with_fighters();
     assert!(p0.rollback_begin_udp(0, 99, 1, 0x1234_5678, 0, 0b11, t0));
     assert!(p1.rollback_begin_udp(0, 99, 1, 0x1234_5678, 1, 0b11, t1));
 
-    for tick in 0..30usize {
-        if tick % 4 == 0 {
+    // Real peers are paced by their frame clocks. Here the only limit is that nobody may outrun the
+    // other's confirmed inputs by more than half the rollback window, however slow the relay is.
+    const MAX_LEAD: u32 = MAX_ROLLBACK_FRAMES as u32 / 2;
+    for tick in 1..=30u32 {
+        if tick % 4 == 1 {
             p0.send_vk_down(b'D');
         }
-        if tick % 5 == 0 {
+        if tick % 5 == 1 {
             p1.send_vk_down(b'A');
         }
         p0.step_one_tick();
         p1.step_one_tick();
-        thread::sleep(Duration::from_millis(1));
+        wait_until_confirmed(&mut p0, tick.saturating_sub(MAX_LEAD));
+        wait_until_confirmed(&mut p1, tick.saturating_sub(MAX_LEAD));
     }
+    wait_until_confirmed(&mut p0, 30);
+    wait_until_confirmed(&mut p1, 30);
 
-    thread::sleep(Duration::from_millis(20));
-    let _ = p0
-        .rollback
-        .as_mut()
-        .unwrap()
-        .session
-        .flush_remote_and_reconcile();
-    let _ = p1
-        .rollback
-        .as_mut()
-        .unwrap()
-        .session
-        .flush_remote_and_reconcile();
     assert_eq!(
         p0.rollback
             .as_ref()

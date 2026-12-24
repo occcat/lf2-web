@@ -10,6 +10,9 @@ cargo run --release -p lf2-bench -- --edition ntsd raster
 # Wasm
 cargo build --release -p lf2-bench --target wasm32-unknown-unknown
 node crates/lf2-bench/wasm.cjs target/wasm32-unknown-unknown/release/lf2-bench.wasm
+
+# 比较多个 Wasm 构建，倍率以第一个为准
+node crates/lf2-bench/wasm.cjs before.wasm after.wasm raster
 ```
 
 `--release` 与生产版 Wasm 的编译配置相同。衡量桌面端时改用 `--profile desktop`。
@@ -26,8 +29,10 @@ node crates/lf2-bench/wasm.cjs target/wasm32-unknown-unknown/release/lf2-bench.w
 
 真实资源从最近一层祖先目录的 `dist/` 读取，也可用 `LF2_DIST_DIR` 指定。找不到时跳过相关用例。
 
-输出是单次执行的微秒数。每个样本约半毫秒，短于系统的调度时间片，所以机器繁忙时中位数仍然可用。
-比较两个构建时交替运行各几轮，取各自最低的中位数。
+输出是单次执行的微秒数，取多个样本的中位数。每个样本约半毫秒，短于系统的调度时间片，机器繁忙时仍然可用。
+
+比较 Wasm 构建时把文件一次传给 `wasm.cjs`，各构建在同一进程里逐样本轮流计时，处理器变频和其他程序的负载对它们影响相同。
+原生程序只能分别运行，变频会让先后两次结果相差一半，要交替多跑几轮，只相信稳定重现的差距。
 
 ## 逐帧对照
 

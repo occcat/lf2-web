@@ -10,7 +10,8 @@ const CASE_BUDGET_MS = 3000;
 
 function usage(message) {
   console.error(message);
-  console.error('usage: node wasm.cjs <lf2-bench.wasm> [--trace] [--edition NAME] [FILTER]');
+  console.error('usage: node wasm.cjs <a.wasm> [b.wasm ...] [--edition NAME] [FILTER]');
+  console.error('       node wasm.cjs <a.wasm> --trace [--edition NAME]');
   process.exit(2);
 }
 
@@ -45,68 +46,77 @@ function addEdition(ex, dist, edition) {
   }
 }
 
-function measure({ ex, readShared }, index, filter) {
-  const name = readShared(ex.bench_case_name(index));
+/**
+ * Times one case in every module. They take turns, one short sample each, so changes of the clock
+ * frequency and load from other programs affect all of them alike.
+ */
+function measure(hosts, index, filter) {
+  const name = hosts[0].readShared(hosts[0].ex.bench_case_name(index));
   if (!name.includes(filter)) return;
-  const timeRuns = (runs) => {
+  const timeRuns = ({ ex }, runs) => {
     const start = performance.now();
     ex.bench_run(index, runs);
     return performance.now() - start;
   };
-  // Long enough for V8 to replace its baseline code with optimised code.
-  for (const start = performance.now(); performance.now() - start < 300;) timeRuns(1);
-  let runs = 1;
-  while (timeRuns(runs) < SAMPLE_TARGET_MS) runs *= 2;
-  const samples = [];
+  const series = hosts.map((host) => {
+    // Long enough for V8 to replace its baseline code with optimised code.
+    for (const start = performance.now(); performance.now() - start < 300;) timeRuns(host, 1);
+    let runs = 1;
+    while (timeRuns(host, runs) < SAMPLE_TARGET_MS) runs *= 2;
+    return { host, runs, samples: [] };
+  });
   const started = performance.now();
-  while (samples.length < SAMPLES && (samples.length < 9 || performance.now() - started < CASE_BUDGET_MS)) {
-    samples.push((timeRuns(runs) * 1000) / runs);
+  for (let n = 0; n < SAMPLES && (n < 9 || performance.now() - started < CASE_BUDGET_MS * hosts.length); n++) {
+    for (const { host, runs, samples } of series) samples.push((timeRuns(host, runs) * 1000) / runs);
   }
-  samples.sort((a, b) => a - b);
-  const cell = (value) => value.toFixed(2).padStart(12);
-  console.log(name.padEnd(34) + cell(samples[samples.length >> 1]) + cell(samples[0]) + String(samples.length).padStart(9));
+  const medians = series.map(({ samples }) => samples.sort((a, b) => a - b)[samples.length >> 1]);
+  const cells = medians.map((us) => `${us.toFixed(2)} ${`${(medians[0] / us).toFixed(2)}x`.padStart(8)}`.padStart(22));
+  console.log(name.padEnd(34) + cells.join(''));
+}
+
+/** Runs all cases of one edition, or the synthetic ones if `edition` is undefined. */
+async function measureAll(modules, dist, edition, filter) {
+  const hosts = await Promise.all(modules.map(instantiate));
+  if (edition) for (const { ex } of hosts) addEdition(ex, dist, edition);
+  const counts = hosts.map(({ ex }) => ex.bench_load_cases(EDITIONS.indexOf(edition)));
+  if (new Set(counts).size > 1) usage('the modules contain different cases');
+  for (let i = 0; i < counts[0]; i++) measure(hosts, i, filter);
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const wasmPath = args.shift();
-  if (!wasmPath) usage('missing the path of the module');
+  const modules = [];
   let trace = false;
   let filter = '';
   const editions = [];
   while (args.length) {
     const arg = args.shift();
-    if (arg === '--trace') trace = true;
+    if (arg.endsWith('.wasm')) modules.push(arg);
+    else if (arg === '--trace') trace = true;
     else if (arg === '--edition') editions.push(args.shift());
     else filter = arg;
   }
+  if (!modules.length) usage('missing the path of a module');
   for (const edition of editions) if (!EDITIONS.includes(edition)) usage(`unknown edition ${edition}`);
   const dist = findDist();
 
   if (trace) {
     if (!dist) usage('no dist/ with cas/ and manifests/ (set LF2_DIST_DIR)');
     for (const edition of editions.length ? editions : EDITIONS) {
-      const { ex, readShared } = await instantiate(wasmPath);
+      const { ex, readShared } = await instantiate(modules[0]);
       addEdition(ex, dist, edition);
       process.stdout.write(readShared(ex.bench_trace(EDITIONS.indexOf(edition), 3)));
     }
     return;
   }
 
-  console.log('case'.padEnd(34) + 'median us'.padStart(12) + 'min us'.padStart(12) + 'samples'.padStart(9));
-  const synthetic = await instantiate(wasmPath);
-  const count = synthetic.ex.bench_load_cases(-1);
-  for (let i = 0; i < count; i++) measure(synthetic, i, filter);
+  console.log('median us'.padEnd(34) + modules.map((file) => path.basename(file, '.wasm').slice(-21).padStart(22)).join(''));
+  await measureAll(modules, dist, undefined, filter);
   if (!dist) {
     console.log('no dist/ on this machine, skipping the cases with real frames');
     return;
   }
-  for (const edition of editions.length ? editions : ['vanilla']) {
-    const host = await instantiate(wasmPath);
-    addEdition(host.ex, dist, edition);
-    const n = host.ex.bench_load_cases(EDITIONS.indexOf(edition));
-    for (let i = 0; i < n; i++) measure(host, i, filter);
-  }
+  for (const edition of editions.length ? editions : ['vanilla']) await measureAll(modules, dist, edition, filter);
 }
 
 main().catch((err) => {

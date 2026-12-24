@@ -99,7 +99,7 @@ def main():
     args.output.mkdir()
     worker = subprocess.Popen(
         ["node", TOOLS / "qa_visual.cjs", "--worker", args.build.resolve(), args.matrix.resolve(), args.edition],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
     )
     try:
         render(worker, args.output.resolve(), entries, args.timeline)

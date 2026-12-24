@@ -149,7 +149,7 @@ def capture_all(build, matrix, edition, output, rows):
     output.mkdir()
     worker = subprocess.Popen(
         ["node", TOOLS / "qa_visual.cjs", "--worker", build, matrix, edition],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
     )
     cards = []
     page = 1

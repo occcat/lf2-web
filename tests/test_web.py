@@ -182,7 +182,7 @@ class WebTests(unittest.TestCase):
         assert.ok(functionWarning(9, {...battle, stageMode:true}));
         assert.equal(functionWarning(9, battle), '');
         """
-        subprocess.run(["node"], input="\n".join(rules) + checks, text=True, check=True, timeout=10)
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
     def build_assets(self, *extra_args, env_override=None):
         env = {
@@ -379,7 +379,7 @@ class WebTests(unittest.TestCase):
         local = build_opener(ProxyHandler({}))
         with subprocess.Popen(
             [sys.executable, self.root / "tools/server.py", "0"],
-            stdout=subprocess.PIPE, text=True,
+            stdout=subprocess.PIPE, encoding="utf-8",
         ) as server:
             try:
                 url = server.stdout.readline().strip().split()[-1]

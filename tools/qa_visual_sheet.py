@@ -63,7 +63,7 @@ def run():
     args = parser.parse_args()
     if args.rows < 1 or args.columns < 1:
         parser.error("Rows and columns must be positive.")
-    data = json.loads((args.input / "index.json").read_text())
+    data = json.loads((args.input / "index.json").read_text(encoding="utf-8"))
     rows = capture_rows(data, set(args.fighter), args.timeline)
     if not rows:
         parser.error("No matching captures.")

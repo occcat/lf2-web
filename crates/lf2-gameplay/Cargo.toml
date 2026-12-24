@@ -13,5 +13,10 @@ lf2-net.workspace = true
 [dev-dependencies]
 lf2-testkit.workspace = true
 
+# Its tests compare the port with recordings of the original.
+[[example]]
+name = "original_parity"
+test = true
+
 [lints]
 workspace = true

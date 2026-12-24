@@ -4,7 +4,8 @@
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
 //! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
-//! 4. Name tags, the score board and the state JSON show every human by the number of the seat.
+//! 4. Name tags, the score board and the state JSON show every human by the number of the seat, and
+//!    the camera follows them all.
 //! 5. A match starts identically whatever either player did before.
 //! 6. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
@@ -624,6 +625,20 @@ fn every_seat_of_an_eight_player_rollback_match_obeys_its_player() {
     }
 }
 
+/// The first and the third player against a computer in the fifth seat.
+///
+/// The fighters occupy the object slots 0, 1 and 2.
+fn local_match_with_an_empty_seat() -> Lf2App {
+    let mut app = build_app_with_fighters();
+    app.quick_vs(11, 10, 99);
+    let seats = &mut app.router.char_select.slots;
+    seats[2] = seats[0];
+    seats[4] = seats[1];
+    seats[1].joined = false;
+    app.enter_battle_from_loading(false);
+    app
+}
+
 /// The labels that tell players apart: name tags in the arena, then rows of the score board.
 fn player_labels(app: &mut Lf2App) -> Vec<String> {
     app.world.round_counter = 150;
@@ -681,17 +696,25 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
     assert_eq!(labels, ["1P", "Com", "P1", "Com"]);
     assert_eq!(players_in_state(&local), ["P1"]);
 
-    // The first and the third player against a computer, with the second seat empty.
-    let seats = &mut local.router.char_select.slots;
-    seats[2] = seats[0];
-    seats[4] = seats[1];
-    seats[1].joined = false;
-    local.enter_battle_from_loading(false);
+    local = local_match_with_an_empty_seat();
     // Tags in drawing order: the computer starts as far back as the first player. Sorting them
     // would hide a computer that has traded labels with a human.
     let labels = player_labels(&mut local);
     assert_eq!(labels, ["1P", "Com", "3P", "P1", "P3", "Com"]);
     assert_eq!(players_in_state(&local), ["P1", "P3"]);
+}
+
+#[test]
+fn the_camera_follows_every_human_and_no_computer() {
+    // First step towards the point between the first and the third player, if one of them is far
+    // to the right. The computer does not count, so then the camera has nowhere to go.
+    for (slot, step) in [(1, 7), (2, 0)] {
+        let mut app = local_match_with_an_empty_seat();
+        assert_eq!(app.world.camera_x, 0);
+        app.world.pool.slots[slot].x_position = 2000.0;
+        app.step_one_tick();
+        assert_eq!(app.world.camera_x, step, "fighter in slot {slot}");
+    }
 }
 
 /// Whatever a player did before joining must not show up in the shared match.

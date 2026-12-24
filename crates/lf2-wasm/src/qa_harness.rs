@@ -185,10 +185,10 @@ impl QaHost {
         }
     }
 
-    /// Starts recording anomalies from the current world state.
+    /// Starts recording anomalies with the next tick.
     #[cfg(any(test, feature = "qa"))]
     pub fn qa_audit_begin(&mut self) {
-        self.audit = QaAudit::begin(&self.app.world);
+        self.audit = QaAudit::begin();
     }
 
     /// Returns the anomalies seen since `qa_audit_begin` and what is still in the pool.

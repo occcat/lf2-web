@@ -1005,6 +1005,7 @@ jump_distancez 3.0
         assert_eq!(host.qa_init(0), 5);
         host.qa_duel(11, 1, 1, 300);
         host.qa_audit_begin();
+        host.qa_ticks(1);
         host.world.pool.slots[0].file_idx = host.world.pool.slots[1].file_idx;
         host.world.pool.slots[0].frame_id1 = 398;
         host.qa_ticks(1);
@@ -1013,6 +1014,26 @@ jump_distancez 3.0
             report.contains("\"origins\":{\"replaced:11:"),
             "a slot that changes its object must not look like a frame jump: {report}"
         );
+    }
+
+    #[test]
+    fn audit_forgets_what_the_previous_match_left_behind() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        let mut replay = || {
+            host.qa_audit_begin();
+            host.qa_duel(11, 1, 1, 300);
+            host.world.pool.slots[0].frame_id1 = 398;
+            host.qa_ticks(50);
+            host.qa_audit_report()
+        };
+        let first = replay();
+        assert!(
+            first.contains("\"objects\":1,\"ticks\":50,"),
+            "the fighter must be seen on its undefined frame: {first}"
+        );
+        assert_eq!(first, replay(), "the same match must give the same report");
     }
 
     #[test]
@@ -1027,9 +1048,13 @@ jump_distancez 3.0
             .starts_with("{\"ticks\":0,\"peak\":0,"));
         host.qa_audit_begin();
         host.qa_ticks(20);
-        assert!(host
-            .qa_audit_report()
-            .starts_with("{\"ticks\":20,\"peak\":"));
+        let report = host.qa_audit_report();
+        assert!(report.starts_with("{\"ticks\":20,\"peak\":"));
+        assert!(
+            report.contains("\"cast\":[{\"slot\":0,\"id\":11,\"team\":")
+                && report.contains("},{\"slot\":1,\"id\":1,\"team\":"),
+            "the final scene must list both fighters: {report}"
+        );
     }
 
     #[test]

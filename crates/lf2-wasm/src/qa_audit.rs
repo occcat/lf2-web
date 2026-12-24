@@ -17,11 +17,13 @@ const STRAY_MARGIN: i32 = 1000;
 const MAX_ORIGINS: usize = 8;
 /// First slot the engine hands out to anything that is not a fighter.
 const FIRST_FREE_SLOT: usize = 50;
+/// Fighters listed from the final scene.
+const CAST_LIMIT: u32 = 48;
 
 /// Where a slot's current occupant came from.
 #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 enum Origin {
-    /// Already present when the audit started.
+    /// On stage at the first audited tick, with no parent there to explain it.
     #[default]
     Fixture,
     /// Created by engine code rather than by an `opoint`.
@@ -123,24 +125,14 @@ fn position(obj: &Object) -> (i32, i32, i32) {
 }
 
 impl QaAudit {
-    /// Starts a fresh report, treating everything already in the pool as part of the fixture.
-    pub fn begin(world: &WorldState) -> Self {
-        let mut audit = Self {
+    /// Starts a fresh report. The arena is usually rebuilt before the next tick, so nothing is
+    /// tracked yet: whatever the first tick shows counts as the fixture.
+    pub fn begin() -> Self {
+        Self {
             enabled: true,
             tracks: vec![Track::default(); MAX_OBJECTS],
             ..Self::default()
-        };
-        for (slot, track) in audit.tracks.iter_mut().enumerate() {
-            let obj = &world.pool.slots[slot];
-            *track = Track {
-                live: world.pool.exists[slot],
-                file: Some(obj.file_idx),
-                frame: obj.frame_id1,
-                pos: position(obj),
-                ..Track::default()
-            };
         }
-        audit
     }
 
     /// Names the frame whose `opoint` explains a new object. Children appear after their parent
@@ -261,7 +253,10 @@ impl QaAudit {
                 world.pool.exists[slot]
                     && (!track.live || track.file != Some(world.pool.slots[slot].file_idx))
             })
-            .map(|slot| (slot, self.parent_of(world, db, slot)))
+            .map(|slot| match self.parent_of(world, db, slot) {
+                Origin::Engine if tick == 1 => (slot, Origin::Fixture),
+                origin => (slot, origin),
+            })
             .collect();
         for &(slot, origin) in &births {
             let obj = &world.pool.slots[slot];
@@ -339,6 +334,7 @@ impl QaAudit {
     pub fn report(&self, world: &WorldState, db: &AssetDb) -> String {
         let mut residue: BTreeMap<FrameKey, (u32, u32)> = BTreeMap::new();
         let (mut fighters, mut items) = (0u32, 0u32);
+        let mut cast = String::new();
         for slot in 0..MAX_OBJECTS {
             if !world.pool.exists[slot] {
                 continue;
@@ -353,6 +349,9 @@ impl QaAudit {
                 entry.1 += 1;
             } else if file.obj_type == TYPE_CHARACTER {
                 fighters += 1;
+                if fighters <= CAST_LIMIT {
+                    write_fighter(&mut cast, slot, file, obj);
+                }
             } else {
                 items += 1;
             }
@@ -396,9 +395,35 @@ impl QaAudit {
                 if i > 0 { "," } else { "" }
             );
         }
-        out.push_str("]}");
+        let _ = write!(out, "],\"cast\":[{cast}]}}");
         out
     }
+}
+
+/// Appends one fighter of the final scene. Fallen enemies that still hold a stage phase open have
+/// no hp, so the stage harness does not list them; `join`, `reserve` and `blink` explain them.
+fn write_fighter(out: &mut String, slot: usize, file: &FileDef, obj: &Object) {
+    let state = file
+        .frames
+        .get(obj.frame_id1 as usize)
+        .map_or(-1, |frame| i64::from(frame.state));
+    let _ = write!(
+        out,
+        "{}{{\"slot\":{slot},\"id\":{},\"team\":{},\"hp\":{},\"join\":{},\"reserve\":{},\"frame\":{},\"state\":{state},\"wait\":{},\"shaking\":{},\"blink\":{},\"x\":{},\"y\":{},\"z\":{}}}",
+        if out.is_empty() { "" } else { "," },
+        file.id,
+        obj.team,
+        obj.hp,
+        obj.join_hp,
+        obj.reserve,
+        obj.frame_id1,
+        obj.wait_counter,
+        obj.shaking,
+        obj.blink_time,
+        obj.x,
+        obj.y,
+        obj.z
+    );
 }
 
 fn write_tallies(

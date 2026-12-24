@@ -6,8 +6,8 @@
 
 use crate::input::InputState;
 use crate::scenes::battle_setup::{
-    format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot, BattleSetupScene,
-    BATTLE_UNIT_IDS,
+    format_battle_multiplier, layout, BattleSetupScene, ROW_ARENA, ROW_DEFENSE, ROW_FIGHT,
+    ROW_FORMATION, ROW_TEAM,
 };
 use crate::scenes::char_select::{CharSelectPhase, CharSelectScene};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
@@ -18,8 +18,8 @@ use crate::scenes::options::{
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
-use crate::scenes::tournament::TournamentScene;
-use crate::scenes::{difficulty_name, SceneId};
+use crate::scenes::tournament::{row_y, TournamentScene, ROW_H, ROW_W, ROW_X};
+use crate::scenes::{difficulty_name, CharSlotUi, SceneId};
 use crate::MenuRouter;
 use lf2_core::{
     ControlConfig, Edition, GameMode, MemoryVfs, VirtualKey, WINDOW_HEIGHT, WINDOW_WIDTH,
@@ -582,7 +582,8 @@ pub fn render_mode_select(
 
 /// Renders `SceneId::CharSelect` (`app.cpp::render_char_select`, `0x00429730`):
 /// `CHARMENU.bmp` 4×2 grid, fighter `head_f` portraits, player/team/ready/random labels,
-/// `CM5..1.bmp` countdown digits, `CMC.bmp` CPU count modal, and `MATCH_OPTIONS` panel.
+/// `CM5..1.bmp` countdown digits on the empty places, `CMC.bmp` CPU count modal, and the
+/// `MATCH_OPTIONS` panel.
 pub fn render_char_select(
     renderer: &mut Lf2Renderer,
     vfs: &MemoryVfs,
@@ -592,7 +593,7 @@ pub fn render_char_select(
     backgrounds: &[BackgroundDef],
     frame_counter: u32,
 ) {
-    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0, 0, 16, 255, true);
+    renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
 
     if let Some(charmenu_tex) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
         renderer.draw_sprite(charmenu_tex, None, 40, 33, false, 255);
@@ -605,14 +606,24 @@ pub fn render_char_select(
     };
     let cma_tex = renderer.load_texture(vfs, cma_file, true);
     let rface_tex = renderer.load_texture(vfs, "data/ui/RFACE.bmp", true);
+    // Counts down on the empty places while others can still join (`0x00429730`).
+    let countdown = char_select.seconds_left();
 
     for i in 0..8usize {
         let (card_x, card_y) = CharSelectScene::card_pos(i);
         let slot = &char_select.slots[i];
 
-        if !slot.joined {
-            if let Some(tex) = cma_tex {
-                renderer.draw_sprite(tex, None, card_x, card_y + 27, false, 255);
+        if !slot.joined && char_select.phase != CharSelectPhase::Players {
+            // Nobody can join any more.
+            renderer.draw_text("----", card_x + 44, card_y + 125, 255, 255, 255, 1, true);
+        } else if !slot.joined {
+            if let Some(digit) = countdown {
+                let digit = renderer.load_texture(vfs, &format!("data/ui/CM{digit}.bmp"), true);
+                if let Some(tex) = digit {
+                    renderer.draw_sprite(tex, None, card_x + 34, card_y + 31, false, 255);
+                }
+            } else if let Some(tex) = cma_tex {
+                renderer.draw_sprite(tex, None, card_x, card_y + 26, false, 255);
             }
             renderer.draw_text("Join?", card_x + 35, card_y + 125, 90, 150, 255, 1, true);
         } else {
@@ -624,7 +635,7 @@ pub fn render_char_select(
                 renderer.draw_text("Random", card_x + 28, card_y + 147, 100, 180, 255, 1, true);
             } else if let Some(entry) = roster.get(r_idx) {
                 if !entry.head_f.is_empty() && entry.head_f != "none" {
-                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
+                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, false) {
                         renderer.draw_sprite(head_tex, None, card_x, card_y, false, 255);
                     }
                 }
@@ -666,24 +677,6 @@ pub fn render_char_select(
             if slot.is_ready {
                 // Golden locked-in border
                 renderer.draw_rect(card_x - 1, card_y - 1, 122, 122, 255, 215, 0, 255, false);
-
-                // Countdown digit CM5..CM1.bmp centered over portrait card
-                let cd = slot.countdown.clamp(1, 5);
-                let cm_file = format!("data/ui/CM{cd}.bmp");
-                if let Some(cm_tex) = renderer.load_texture(vfs, &cm_file, true) {
-                    renderer.draw_sprite(cm_tex, None, card_x + 34, card_y + 31, false, 255);
-                } else {
-                    renderer.draw_text(
-                        &cd.to_string(),
-                        card_x + 52,
-                        card_y + 50,
-                        255,
-                        235,
-                        80,
-                        2,
-                        true,
-                    );
-                }
             }
         }
     }
@@ -713,8 +706,12 @@ pub fn render_char_select(
             let num_x = 286 + n * 30;
             let num_y = 286;
             let selected = n == char_select.cpu_count;
-            let c = if selected { 255 } else { 170 };
-            renderer.draw_text(&n.to_string(), num_x, num_y, c, c, 255, 1, true);
+            let (r, g, b) = if n <= char_select.max_cpu_count() {
+                (0xff, 0xff, 0xff)
+            } else {
+                (0x50, 0x68, 0xc0)
+            };
+            renderer.draw_text(&n.to_string(), num_x, num_y, r, g, b, 1, false);
             if selected {
                 renderer.draw_rect(280 + n * 30, 283, 21, 21, 255, 255, 255, 255, false);
             }
@@ -800,7 +797,9 @@ pub fn render_loading(
         let r = ((col >> 16) & 0xFF) as u8;
         let g = ((col >> 8) & 0xFF) as u8;
         let b = (col & 0xFF) as u8;
-        renderer.draw_text(&loading.filename, 0x260, 0x3c, r, g, b, 1, true);
+        // Long names of the Kate editions start further to the left.
+        let x = (WINDOW_WIDTH - 8 - loading.filename.len() as i32 * 8).clamp(0, 0x260);
+        renderer.draw_text(&loading.filename, x, 0x3c, r, g, b, 1, true);
     }
 
     if let Some(cursor_tex) = renderer.load_texture(vfs, "LF2_CURSOR2.bmp", true) {
@@ -1055,31 +1054,39 @@ pub fn render_tournament(
     if st == TournamentState::Victory {
         renderer.draw_rect(210, 140, 374, 240, 20, 42, 105, 240, true);
         renderer.draw_rect(210, 140, 374, 240, 255, 215, 0, 255, false);
-        renderer.draw_text("CHAMPION!", 325, 165, 255, 215, 0, 2, true);
-        if let Some(champ) = mgr.champion_slot() {
-            if let Some(c) = mgr.contestants.get(champ as usize) {
-                if let Some(entry) = roster.iter().find(|r| r.id as i32 == c.char_id) {
-                    if let Some(head_tex) = renderer.load_texture(vfs, &entry.head_f, true) {
-                        renderer.draw_sprite(head_tex, None, 226, 206, false, 255);
-                    }
-                }
-                renderer.draw_text(&c.name, 360, 225, 255, 255, 255, 1, true);
-                renderer.draw_text(
-                    &format!("Remaining HP: {}", c.hp),
-                    360,
-                    260,
-                    180,
-                    230,
-                    255,
-                    1,
-                    true,
-                );
+        let champions: Vec<_> = mgr.champions().collect();
+        let draw_face = |renderer: &mut Lf2Renderer, char_id: i32, x: i32, y: i32| {
+            // Black belongs to the picture, as in the original.
+            let entry = roster.iter().find(|r| r.id as i32 == char_id);
+            let face = entry.and_then(|entry| renderer.load_texture(vfs, &entry.head_f, false));
+            if let Some(face) = face {
+                renderer.draw_sprite(face, None, x, y, false, 255);
             }
+        };
+        let mut hint_y = 340;
+        if let [champion] = champions[..] {
+            renderer.draw_text("CHAMPION!", 325, 165, 255, 215, 0, 2, true);
+            draw_face(renderer, champion.char_id, 226, 206);
+            renderer.draw_text(&champion.name, 360, 225, 255, 255, 255, 1, true);
+            let hp = format!("Remaining HP: {}", champion.hp);
+            renderer.draw_text(&hp, 360, 260, 180, 230, 255, 1, true);
+        } else {
+            renderer.draw_text("CHAMPIONS!", 317, 160, 255, 215, 0, 2, true);
+            for (i, champion) in champions.iter().enumerate() {
+                let x = 272 + i as i32 * 130;
+                draw_face(renderer, champion.char_id, x, 194);
+                let centered = |text: &str| x + 60 - text.len() as i32 * 4;
+                let hp = format!("HP: {}", champion.hp);
+                let name = &champion.name;
+                renderer.draw_text(name, centered(name), 322, 255, 255, 255, 1, true);
+                renderer.draw_text(&hp, centered(&hp), 338, 180, 230, 255, 1, true);
+            }
+            hint_y = 360;
         }
         renderer.draw_text(
             "Press Attack / Click to continue",
-            255,
-            340,
+            269,
+            hint_y,
             200,
             220,
             255,
@@ -1092,14 +1099,14 @@ pub fn render_tournament(
     let count = mgr.contestants.len().min(8);
     for i in 0..count {
         let c = &mgr.contestants[i];
-        let ry = 76 + (i as i32) * 44;
+        let ry = row_y(i as i32);
         let sel = st == TournamentState::Select && tournament.cursor == i as i32;
 
         renderer.draw_rect(
-            84,
+            ROW_X,
             ry,
-            540,
-            36,
+            ROW_W,
+            ROW_H,
             if sel { 45 } else { 24 },
             if sel { 75 } else { 40 },
             if sel { 165 } else { 90 },
@@ -1107,10 +1114,10 @@ pub fn render_tournament(
             true,
         );
         renderer.draw_rect(
-            84,
+            ROW_X,
             ry,
-            540,
-            36,
+            ROW_W,
+            ROW_H,
             if sel { 255 } else { 100 },
             if sel { 215 } else { 140 },
             if sel { 0 } else { 210 },
@@ -1126,7 +1133,7 @@ pub fn render_tournament(
         if let Some(entry) = roster_entry {
             if !entry.head_s.is_empty() && entry.head_s != "none" {
                 if let Some(face) = renderer.load_texture(vfs, &entry.head_s, false) {
-                    renderer.draw_sprite(face, None, 90, ry + 2, false, 255);
+                    renderer.draw_sprite(face, None, 90, ry + 1, false, 255);
                 }
             }
         }
@@ -1142,8 +1149,8 @@ pub fn render_tournament(
         };
         renderer.draw_text(
             &format!("Slot {}  {}  {}", i + 1, ctrl, cname),
-            136,
-            ry + 12,
+            140,
+            ry + 18,
             255,
             255,
             255,
@@ -1154,19 +1161,19 @@ pub fn render_tournament(
         // Visual HP bar + numeric HP / progress
         let max_hp = c.max_hp.max(1);
         let hp_fill = ((c.hp.clamp(0, max_hp) * 76) / max_hp).clamp(0, 76);
-        renderer.draw_rect(430, ry + 13, 78, 10, 45, 15, 25, 255, true);
+        renderer.draw_rect(430, ry + 18, 78, 10, 45, 15, 25, 255, true);
         if hp_fill > 0 {
             let (hr, hg, hb) = if c.hp > max_hp / 3 {
                 (235, 65, 65)
             } else {
                 (255, 140, 40)
             };
-            renderer.draw_rect(431, ry + 14, hp_fill, 8, hr, hg, hb, 255, true);
+            renderer.draw_rect(431, ry + 19, hp_fill, 8, hr, hg, hb, 255, true);
         }
         renderer.draw_text(
             &format!("HP:{:3} P:{}", c.hp, c.progress),
             516,
-            ry + 12,
+            ry + 18,
             180,
             220,
             255,
@@ -1175,32 +1182,26 @@ pub fn render_tournament(
         );
     }
 
-    // Tournament bracket tree connector lines on the right side (x = 626..740)
+    // Lines from each pair to the winner's next match, on the right.
     let line_rgb = 0x008C_B4EB;
-    for pair in 0..(count / 2) {
-        let y0 = 76 + (pair as i32 * 2) * 44 + 18;
-        let y1 = y0 + 44;
-        let ym = (y0 + y1) / 2;
-        renderer.fill_color_rect(626, y0, 26, 2, line_rgb);
-        renderer.fill_color_rect(626, y1, 26, 2, line_rgb);
-        renderer.fill_color_rect(650, y0, 2, y1 - y0 + 2, line_rgb);
-        renderer.fill_color_rect(650, ym, 26, 2, line_rgb);
-    }
-    if count >= 4 {
-        for semi in 0..(count / 4) {
-            let ym0 = 76 + (semi as i32 * 4) * 44 + 40;
-            let ym1 = ym0 + 88;
-            let yf = (ym0 + ym1) / 2;
-            renderer.fill_color_rect(676, ym0, 2, ym1 - ym0 + 2, line_rgb);
-            renderer.fill_color_rect(676, yf, 26, 2, line_rgb);
-        }
-    }
-    if count >= 8 {
-        let yf0 = 76 + 84;
-        let yf1 = yf0 + 176;
-        let yc = (yf0 + yf1) / 2;
-        renderer.fill_color_rect(702, yf0, 2, yf1 - yf0 + 2, line_rgb);
-        renderer.fill_color_rect(702, yc, 26, 2, 0x00FF_D700);
+    let mut ends: Vec<i32> = (0..count as i32).map(|i| row_y(i) + ROW_H / 2).collect();
+    let mut x = ROW_X + ROW_W + 2;
+    while ends.len() >= 2 {
+        let is_final = ends.len() == 2;
+        ends = (ends.chunks_exact(2))
+            .map(|pair| {
+                let middle = (pair[0] + pair[1]) / 2;
+                for &y in pair {
+                    renderer.fill_color_rect(x, y, 26, 2, line_rgb);
+                }
+                renderer.fill_color_rect(x + 24, pair[0], 2, pair[1] - pair[0] + 2, line_rgb);
+                if is_final {
+                    renderer.fill_color_rect(x + 26, middle, 24, 2, 0x00FF_D700);
+                }
+                middle
+            })
+            .collect();
+        x += 26;
     }
 
     let btn_sel = st != TournamentState::Select || tournament.cursor == 8;
@@ -1234,137 +1235,188 @@ pub fn render_tournament(
     );
 }
 
-/// Renders `SceneId::BattleSetup` (`app.cpp::render_battle_setup` + `hud_overlays.cpp`):
-/// `BATTLEMODE.bmp`, `BATTLETROOPS.bmp`, 6 interactive rows aligned with mouse hitboxes,
-/// plus 2-team × 11-unit army grid with small portraits, reserve counts, and formation/defense summary.
+/// Cells of `MENU_CLIP.bmp` with the names of the army sizes (`0x004246B0`).
+const SIZE_NAME_CELLS: [Rect; 3] = [
+    Rect::new(316, 124, 29, 19),
+    Rect::new(316, 144, 29, 19),
+    Rect::new(316, 164, 29, 19),
+];
+
+/// Cells of `MENU_CLIP.bmp` with the names of the formations, from Zero to Full.
+const FORMATION_NAME_CELLS: [Rect; 7] = [
+    Rect::new(316, 184, 37, 19),
+    Rect::new(316, 204, 70, 19),
+    Rect::new(316, 224, 70, 19),
+    Rect::new(316, 244, 110, 19),
+    Rect::new(316, 264, 102, 19),
+    Rect::new(316, 284, 45, 19),
+    Rect::new(316, 304, 37, 19),
+];
+
+/// Cells of `MENU_CLIP4.bmp` in the size of the small faces: a random fighter, milk and beer.
+const RANDOM_FACE_CELL: Rect = Rect::new(0, 335, 40, 45);
+const DRINK_CELLS: [(i32, Rect); 2] = [
+    (122, Rect::new(0, 505, 40, 45)),
+    (123, Rect::new(0, 383, 40, 45)),
+];
+
+/// Renders `SceneId::BattleSetup` like the original (`0x00438B40`): both teams side by side with
+/// their heroes, defense, and for each unit how many are on the field and in reserve. The panel
+/// with the formations lies over the other team while one is being chosen.
 pub fn render_battle_setup(
     renderer: &mut Lf2Renderer,
-    vfs: &MemoryVfs,
-    edition: Edition,
+    ctx: &MenuRenderContext<'_>,
     battle_setup: &BattleSetupScene,
-    selected_bg_id: i32,
-    backgrounds: &[BackgroundDef],
-    roster: &[RosterEntry],
+    char_select: &CharSelectScene,
 ) {
-    if let Some(bg_tex) = renderer.load_texture(vfs, "BATTLEMODE.bmp", false) {
-        renderer.draw_sprite(bg_tex, None, 0, 0, false, 255);
-    } else {
-        renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    const BLACK: u32 = 0;
+    let vfs = ctx.vfs;
+    let (page_x, page_y) = layout::PAGE;
+    renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, BLACK);
+    if let Some(page) = renderer.load_texture(vfs, "BATTLEMODE.bmp", false) {
+        renderer.draw_sprite(page, None, page_x, page_y, false, 255);
     }
-    if let Some(troops_tex) = renderer.load_texture(vfs, "BATTLETROOPS.bmp", true) {
-        renderer.draw_sprite(troops_tex, None, 150, 320, false, 255);
-    }
-
-    let arena_label = find_background_name(backgrounds, selected_bg_id);
-    let rows = battle_setup.row_labels(arena_label);
-
-    renderer.draw_rect(180, 70, 434, 340, 12, 24, 64, 215, true);
-    renderer.draw_rect(180, 70, 434, 340, 150, 190, 255, 255, false);
-    renderer.draw_text("BATTLE MODE SETUP", 300, 88, 255, 220, 120, 1, true);
-
-    for (i, label) in rows.iter().enumerate() {
-        let ry = 128 + (i as i32) * 44;
-        let sel = battle_setup.cursor == i as i32;
-        renderer.draw_rect(
-            210,
-            ry,
-            374,
-            32,
-            if sel { 45 } else { 24 },
-            if sel { 75 } else { 42 },
-            if sel { 165 } else { 90 },
-            220,
-            true,
-        );
-        if sel {
-            renderer.draw_rect(210, ry, 374, 32, 255, 215, 0, 255, false);
-        }
-        renderer.draw_text(
-            label,
-            226,
-            ry + 11,
-            if sel { 255 } else { 200 },
-            if sel { 255 } else { 220 },
-            if sel { 180 } else { 255 },
-            1,
-            true,
-        );
-    }
-
-    // 2-team × 11-unit army overview grid (y = 420..532)
-    renderer.draw_rect(26, 418, 742, 114, 10, 20, 52, 225, true);
-    renderer.draw_rect(26, 418, 742, 114, 90, 130, 200, 255, false);
 
     for (t, team) in battle_setup.teams.iter().enumerate() {
-        let row_y = 426 + (t as i32) * 52;
-        let active_team = battle_setup.editing_team == t;
-        let header_col = if t == 0 {
-            (148, 178, 255)
-        } else {
-            (255, 166, 173)
-        };
-        let summary = format!(
-            "T{} {} {}",
-            t + 1,
-            format_battle_formation(team.formation, team.ratio_mode, 100),
-            format_battle_multiplier(team.defense)
-        );
-        renderer.draw_text(
-            &summary,
-            34,
-            row_y,
-            header_col.0,
-            header_col.1,
-            header_col.2,
-            1,
-            true,
-        );
+        let team_x = page_x + t as i32 * layout::TEAM_PITCH;
 
-        for (u, &uid) in BATTLE_UNIT_IDS.iter().enumerate() {
-            let ux = 34 + (u as i32) * 66;
-            let uy = row_y + 13;
-            let forbidden = edition.is_ntsd() && is_ntsd_forbidden_slot(u);
-            let focused = active_team && battle_setup.unit_cursor == u;
+        let heroes: Vec<(usize, &CharSlotUi)> = (char_select.slots.iter().enumerate())
+            .filter(|(_, slot)| slot.joined && slot.team == t as i32 + 1)
+            .collect();
+        for (n, (i, slot)) in heroes.iter().enumerate() {
+            let x = team_x + 0xb3 - 20 * heroes.len() as i32 + 40 * n as i32;
+            let y = page_y + 0x56;
+            let entry = (slot.roster_idx > 0).then(|| ctx.roster.get(slot.roster_idx));
+            draw_small_face(renderer, vfs, entry.flatten(), x, y);
+            let name = if slot.is_human {
+                (i + 1).to_string()
+            } else {
+                "C".into()
+            };
+            let (r, g, b) = [(0x4f, 0x9b, 0xff), (0xff, 0x4f, 0x4f)][t];
+            renderer.draw_text(&name, x + 0x0f, page_y + 0x83 + 3, r, g, b, 1, true);
+        }
 
-            renderer.draw_rect(
-                ux,
-                uy,
-                60,
-                32,
-                if forbidden { 28 } else { 20 },
-                if forbidden { 22 } else { 36 },
-                if forbidden { 32 } else { 82 },
-                220,
-                true,
-            );
-            if focused {
-                renderer.draw_rect(ux, uy, 60, 32, 255, 215, 0, 255, false);
+        let defense = format_battle_multiplier(team.defense);
+        let y = page_y + 0x9a + 3;
+        renderer.draw_text(&defense, team_x + 0xf0, y, 255, 255, 255, 1, false);
+
+        for (u, unit) in team.units.iter().enumerate() {
+            let (x, y) = layout::unit(t, u);
+            let drink = DRINK_CELLS.iter().find(|(id, _)| *id == unit.unit_id);
+            if let Some((_, cell)) = drink {
+                draw_menu_cell(renderer, vfs, *cell, x, y);
+            } else {
+                let entry = ctx.roster.iter().find(|r| r.id as i32 == unit.unit_id);
+                draw_small_face(renderer, vfs, entry, x, y);
             }
 
-            if let Some(entry) = roster.iter().find(|r| r.id as i32 == uid) {
-                if !entry.head_s.is_empty() && entry.head_s != "none" {
-                    if let Some(face) = renderer.load_texture(vfs, &entry.head_s, false) {
-                        renderer.draw_sprite(face, None, ux + 2, uy + 2, false, 255);
-                    }
+            // Units that are not in the first wave come in when others have fallen.
+            let on_field = unit.active_cap.min(unit.reserve_count);
+            let reserve = unit.reserve_count - on_field;
+            let texts = if on_field == 0 {
+                [(0x2e, "0".into(), false), (0x40, "--".into(), false)]
+            } else {
+                [
+                    (0x2e, on_field.to_string(), true),
+                    (0x40, reserve.to_string(), reserve > 0),
+                ]
+            };
+            for (dy, text, some) in texts {
+                renderer.fill_color_rect(x + 3, y + dy, 0x22, 0x10, BLACK);
+                let (r, g, b) = if some {
+                    (0xff, 0xff, 0xff)
+                } else {
+                    (0x32, 0x4d, 0x9a)
+                };
+                renderer.draw_text(&text, x + 10, y + dy + 3, r, g, b, 1, false);
+            }
+        }
+
+        if let Ok(formation) = usize::try_from(team.formation) {
+            let mut right = team_x + 0x159;
+            let has_size = (1..=5).contains(&formation);
+            let size = has_size.then(|| SIZE_NAME_CELLS[team.ratio_mode.clamp(0, 2) as usize]);
+            let cells = [size, FORMATION_NAME_CELLS.get(formation).copied()];
+            if let Some(clip) = renderer.load_texture(vfs, "data/ui/MENU_CLIP.bmp", true) {
+                for cell in cells.into_iter().flatten() {
+                    right -= cell.w;
+                    renderer.draw_sprite(clip, Some(cell), right, page_y + 0xc0, false, 255);
                 }
             }
-
-            let count_txt = if forbidden {
-                "--".to_string()
-            } else {
-                format!("x{:2}", team.units[u].reserve_count)
-            };
-            renderer.draw_text(
-                &count_txt,
-                ux + 34,
-                uy + 12,
-                if forbidden { 120 } else { 240 },
-                if forbidden { 120 } else { 245 },
-                if forbidden { 130 } else { 255 },
-                1,
-                true,
-            );
         }
+    }
+
+    let arena = layout::arena();
+    let arena_name = find_background_name(ctx.backgrounds, char_select.selected_bg_id);
+    let room = (arena.w as usize - 12) / 8;
+    let arena_name = arena_name.chars().take(room).collect::<String>();
+    for (text, dy) in [("Background:", 4), (&arena_name, 15)] {
+        renderer.draw_text(text, arena.x + 6, arena.y + dy, 255, 255, 255, 1, true);
+    }
+
+    let team = battle_setup.editing_team.min(1);
+    let setup = &battle_setup.teams[team];
+    let formation_line = (0..=6)
+        .contains(&setup.formation)
+        .then(|| layout::formation_line(setup.formation));
+    let size_line = Some(layout::size_line(setup.ratio_mode.clamp(0, 2)));
+    let chosen = match battle_setup.cursor {
+        ROW_TEAM => Some(layout::team(team)),
+        ROW_DEFENSE => Some(layout::defense(team)),
+        ROW_ARENA => Some(layout::arena()),
+        ROW_FIGHT => Some(layout::fight()),
+        _ => {
+            let panel = layout::panel(team);
+            if let Some(tex) = renderer.load_texture(vfs, "BATTLETROOPS.bmp", false) {
+                let mut y = panel.y;
+                for cell in layout::PANEL_CELLS {
+                    renderer.draw_sprite(tex, Some(cell), panel.x, y, false, 255);
+                    y += cell.h;
+                }
+            }
+            let (chosen, other) = if battle_setup.cursor == ROW_FORMATION {
+                (formation_line, size_line)
+            } else {
+                (size_line, formation_line)
+            };
+            if let Some(line) = other {
+                let r = layout::panel_line(team, line);
+                renderer.draw_border_rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 0x00A7_A7FF);
+            }
+            chosen.map(|line| layout::panel_line(team, line))
+        }
+    };
+    if let Some(r) = chosen {
+        let mut blink = battle_setup.ticks;
+        renderer.draw_select_rect(r.x, r.y, r.w, r.h, 0x00FF_FFFF, &mut blink);
+    }
+}
+
+/// Draws the 40x45 picture of a fighter, or a question mark for a random one. It has no
+/// transparent parts.
+fn draw_small_face(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    entry: Option<&RosterEntry>,
+    x: i32,
+    y: i32,
+) {
+    let path = entry.map_or("", |entry| entry.head_s.as_str());
+    let face = (!path.is_empty() && path != "none")
+        .then(|| renderer.load_texture(vfs, path, false))
+        .flatten();
+    if let Some(face) = face {
+        renderer.draw_sprite(face, None, x, y, false, 255);
+    } else {
+        draw_menu_cell(renderer, vfs, RANDOM_FACE_CELL, x, y);
+    }
+}
+
+/// Draws a cell of `MENU_CLIP4.bmp`.
+fn draw_menu_cell(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, cell: Rect, x: i32, y: i32) {
+    if let Some(clip) = renderer.load_texture(vfs, "data/ui/MENU_CLIP4.bmp", false) {
+        renderer.draw_sprite(clip, Some(cell), x, y, false, 255);
     }
 }
 
@@ -1640,15 +1692,9 @@ pub fn render_non_battle_scene(
             ctx.championship,
             ctx.roster,
         ),
-        SceneId::BattleSetup => render_battle_setup(
-            renderer,
-            ctx.vfs,
-            router.edition,
-            &router.battle_setup,
-            router.char_select.selected_bg_id,
-            ctx.backgrounds,
-            ctx.roster,
-        ),
+        SceneId::BattleSetup => {
+            render_battle_setup(renderer, ctx, &router.battle_setup, &router.char_select)
+        }
         SceneId::NetLobby => render_net_lobby(renderer, &router.net_lobby),
         SceneId::ReplayBrowser => render_replay_browser(renderer, &router.replay_browser),
         SceneId::Battle => unreachable!(),
@@ -1779,6 +1825,125 @@ mod tests {
             }
             let lines = about_lines(edition).iter().filter(|line| !line.is_empty());
             assert_eq!(texts, lines.count() + 1);
+        }
+    }
+
+    /// Everything a page draws, with the pictures all being 200x200 pixels.
+    fn drawn(draw: impl FnOnce(&mut Lf2Renderer, &MemoryVfs)) -> (Lf2Renderer, MemoryVfs) {
+        let mut vfs = MemoryVfs::new();
+        for name in ["CM3", "CMA", "CMA2", "head", "small"] {
+            let path = format!("data/ui/{name}.bmp");
+            vfs.write_file(&path, make_solid_bmp(200, 200, 90, 90, 90));
+        }
+        let mut renderer = Lf2Renderer::new();
+        renderer.begin_frame();
+        draw(&mut renderer, &vfs);
+        (renderer, vfs)
+    }
+
+    /// Where a picture is drawn.
+    fn places((renderer, vfs): &(Lf2Renderer, MemoryVfs), picture: &str) -> Vec<(i32, i32)> {
+        let path = format!("data/ui/{picture}.bmp");
+        let wanted = renderer.get_texture(vfs, &path);
+        let place = |command: &RenderCommand| match *command {
+            RenderCommand::BlitSprite {
+                texture,
+                dst_x,
+                dst_y,
+                ..
+            } if Some(texture) == wanted => Some((dst_x, dst_y)),
+            _ => None,
+        };
+        renderer.commands().iter().filter_map(place).collect()
+    }
+
+    fn roster_with_faces() -> Vec<RosterEntry> {
+        let mut roster = default_fallback_roster();
+        for entry in &mut roster {
+            entry.head_f = "data/ui/head.bmp".into();
+            entry.head_s = "data/ui/small.bmp".into();
+        }
+        roster
+    }
+
+    #[test]
+    fn the_countdown_is_on_the_empty_places_only() {
+        let mut scene = CharSelectScene::new();
+        for slot in &mut scene.slots[..3] {
+            slot.joined = true;
+            slot.is_human = true;
+            slot.is_ready = true;
+            slot.countdown = 3;
+            slot.roster_idx = 1;
+        }
+        let draw = |scene: &CharSelectScene| {
+            let (config, roster) = (ControlConfig::default(), roster_with_faces());
+            drawn(|r, vfs| render_char_select(r, vfs, scene, &config, &roster, &[], 0))
+        };
+        let cards = |slots: std::ops::Range<usize>, dx, dy| {
+            let place = |slot| {
+                let (x, y) = CharSelectScene::card_pos(slot);
+                (x + dx, y + dy)
+            };
+            slots.map(place).collect::<Vec<_>>()
+        };
+        let counting = draw(&scene);
+        assert_eq!(places(&counting, "head"), cards(0..3, 0, 0));
+        assert_eq!(places(&counting, "CM3"), cards(3..8, 34, 31));
+        assert_eq!(places(&counting, "CMA"), []);
+
+        scene.slots[2].is_ready = false;
+        let choosing = draw(&scene);
+        assert_eq!(places(&choosing, "CM3"), []);
+        assert_eq!(places(&choosing, "CMA"), cards(3..8, 0, 26));
+    }
+
+    #[test]
+    fn a_championship_shows_every_champion_and_whole_faces() {
+        let roster = roster_with_faces();
+        let mut scene = TournamentScene::default();
+        let mut world = WorldState::new(Edition::Kate1);
+        for (mode, winners) in [(GameMode::OneOnOne, 1), (GameMode::TwoOnTwo, 2)] {
+            scene.enter(mode, &roster, "P1", &mut world);
+            let mgr = &mut world.tournament_mgr;
+            for contestant in &mut mgr.contestants {
+                contestant.char_id = roster[1].id as i32;
+            }
+            let list = drawn(|r, vfs| render_tournament(r, vfs, &scene, mgr, &roster));
+            let faces = places(&list, "small");
+            assert_eq!(faces.len(), 8);
+            for (row, &(_, y)) in faces.iter().enumerate() {
+                let top = row_y(row as i32);
+                assert!(y > top && y + 45 < top + ROW_H && top + ROW_H <= row_y(row as i32 + 1));
+            }
+
+            for contestant in &mut mgr.contestants[..winners] {
+                contestant.progress = 7;
+            }
+            mgr.state = TournamentState::Victory;
+            let victory = drawn(|r, vfs| render_tournament(r, vfs, &scene, mgr, &roster));
+            assert_eq!(places(&victory, "head").len(), winners);
+        }
+    }
+
+    #[test]
+    fn long_names_stay_on_the_loading_screen() {
+        for name in ["  5% a.bmp", " 45% davisxp_powergeyser.bmp"] {
+            let mut loading = LoadingRenderState::new();
+            loading.set_filename(name);
+            let (renderer, _) = drawn(|r, vfs| render_loading(r, vfs, &loading, 0, 0));
+            let x = renderer
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, x, .. } if text == name => Some(*x),
+                    _ => None,
+                });
+            let x = x.expect("the name is drawn");
+            assert!(
+                x <= 0x260 && x + name.len() as i32 * 8 <= WINDOW_WIDTH,
+                "{x}"
+            );
         }
     }
 

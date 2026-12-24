@@ -421,15 +421,13 @@ impl TournamentManager {
         }
     }
 
-    pub fn champion_slot(&self) -> Option<i32> {
-        self.contestants
-            .iter()
-            .find(|c| c.progress == 7)
-            .map(|c| c.slot_id)
+    /// Everyone who won the final: two in the 2 on 2 championship.
+    pub fn champions(&self) -> impl Iterator<Item = &TournamentContestant> {
+        self.contestants.iter().filter(|c| c.progress == 7)
     }
 
     pub fn is_finished(&self) -> bool {
-        self.champion_slot().is_some()
+        self.champions().next().is_some()
     }
 }
 

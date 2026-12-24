@@ -88,6 +88,20 @@ impl CharSelectScene {
         (147 + col * 153, 94 + row * 212)
     }
 
+    /// How many computer players there is room for.
+    pub fn max_cpu_count(&self) -> i32 {
+        let humans = self.slots[..4].iter().filter(|s| s.joined && s.is_human);
+        (8 - humans.count() as i32).clamp(0, 7)
+    }
+
+    /// Seconds until nobody can join any more. They run once everyone who joined is ready.
+    pub fn seconds_left(&self) -> Option<i32> {
+        let joined = || self.slots.iter().filter(|s| s.joined);
+        let counting = self.phase == CharSelectPhase::Players && joined().all(|s| s.is_ready);
+        let seconds = joined().map(|s| s.countdown).max()?;
+        (counting && (1..=5).contains(&seconds)).then_some(seconds)
+    }
+
     /// Resets slots and sub-phase upon entering Character Select for `mode`.
     pub fn enter(&mut self, mode: GameMode) {
         self.selected_mode = mode;
@@ -253,11 +267,7 @@ impl CharSelectScene {
         let trig = input.poll_menu_input_for_slots(ctrl, &self.slots);
         let lf2net = input.cheat_lf2net;
 
-        let human_joined_count = self.slots[..4]
-            .iter()
-            .filter(|s| s.joined && s.is_human)
-            .count() as i32;
-        let max_cpus_allowed = (8 - human_joined_count).clamp(0, 7);
+        let max_cpus_allowed = self.max_cpu_count();
 
         let is_joined_human_pressed = |act: CtrlAction, inp: &InputState| -> bool {
             let mut any_h = false;
@@ -677,6 +687,25 @@ mod tests {
         inp.on_key_down(VirtualKey::Return.as_u8(), false);
         let fight_acts = cs.update(&mut inp, &ctrl, &roster, &bgs);
         assert!(fight_acts.contains(&HostAction::ChangeScene(SceneId::Loading)));
+    }
+
+    #[test]
+    fn the_countdown_waits_for_everyone_who_joined() {
+        let mut cs = CharSelectScene::new();
+        cs.enter(GameMode::Vs);
+        assert_eq!(cs.seconds_left(), None);
+        for (slot, countdown) in [(0, 2), (1, 4)] {
+            cs.slots[slot].joined = true;
+            cs.slots[slot].is_human = true;
+            cs.slots[slot].countdown = countdown;
+        }
+        cs.slots[0].is_ready = true;
+        assert_eq!(cs.seconds_left(), None);
+        cs.slots[1].is_ready = true;
+        assert_eq!(cs.seconds_left(), Some(4));
+        assert_eq!(cs.max_cpu_count(), 6);
+        cs.phase = CharSelectPhase::CpuCount;
+        assert_eq!(cs.seconds_left(), None);
     }
 
     #[test]

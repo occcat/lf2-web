@@ -638,7 +638,7 @@ async function others({page, album, data, edition, url, qa}) {
   await reachPhase(page, 1);
   await page.click(280 + 30 * 3 + 10, 293);
   await inScene(page, 'army');
-  await page.click(397, 128 + 44 * 5 + 16);
+  await page.click(397, 486);
   await inScene(page, 'battle');
   await holdClock(page);
   await play(page, 90);

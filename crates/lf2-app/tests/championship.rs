@@ -69,22 +69,29 @@ fn start(app: &mut Lf2App, mode: GameMode, humans: &[usize], draw: u32) {
     assert_eq!(app.world.tournament_mgr.state, TournamentState::Ladder);
 }
 
-/// Whether the picture has this text.
-fn shows(app: &mut Lf2App, wanted: &str) -> bool {
+/// All the text in the picture.
+fn texts(app: &mut Lf2App) -> Vec<String> {
     app.render();
-    let mut commands = app.renderer.commands().iter();
-    commands.any(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == wanted))
+    let commands = app.renderer.commands().iter();
+    let text = commands.filter_map(|c| match c {
+        RenderCommand::DrawText { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    text.collect()
 }
 
-/// Closes the picture of the champion, who must have the given row.
-fn leave_the_champion(app: &mut Lf2App, champion: i32) {
+/// Closes the picture of the champions and returns their rows.
+fn leave_the_champions(app: &mut Lf2App) -> Vec<i32> {
     let mgr = &app.world.tournament_mgr;
     assert_eq!(mgr.state, TournamentState::Victory);
-    assert_eq!(mgr.champion_slot(), Some(champion));
-    let name = mgr.contestants[champion as usize].name.clone();
-    assert!(shows(app, "CHAMPION!") && shows(app, &name));
+    let (rows, names): (Vec<_>, Vec<_>) =
+        mgr.champions().map(|c| (c.slot_id, c.name.clone())).unzip();
+    let shown = texts(app);
+    assert!(shown.iter().any(|text| text.starts_with("CHAMPION")));
+    assert!(names.iter().all(|name| shown.contains(name)));
     attack(app);
     assert_eq!(app.router.scene, SceneId::ModeSelect);
+    rows
 }
 
 /// Lets the computers play until a human has to. Returns whether one has to.
@@ -235,7 +242,7 @@ fn the_only_human_has_the_keys_of_player_1_up_to_the_final() {
             assert_eq!(rounds, all[skipped..]);
             let winner = &app.world.tournament_mgr.contestants[0];
             assert_eq!((winner.progress, winner.hp), (7, health));
-            leave_the_champion(&mut app, 0);
+            assert!(leave_the_champions(&mut app).contains(&0));
         }
         let expected = if mode == GameMode::TwoOnTwo { 4 } else { 2 };
         assert_eq!(places, (0..expected).collect(), "{mode:?}");
@@ -284,9 +291,8 @@ fn whoever_loses_is_out_and_the_computers_go_on() {
             }
         });
         assert!(!next_match(&mut app));
-        let champion = app.world.tournament_mgr.champion_slot().unwrap();
-        assert!(!own_team.contains(&champion));
-        leave_the_champion(&mut app, champion);
+        let champions = leave_the_champions(&mut app);
+        assert!(!champions.iter().any(|c| own_team.contains(c)));
 
         // The next one starts from scratch.
         start(&mut app, mode, &[0], 2);
@@ -366,7 +372,7 @@ fn a_match_has_the_difficulty_that_the_bracket_shows() {
     let chosen = app.world.tournament_mgr.difficulty as i32;
     assert_ne!(chosen, before);
     let text = format!("Difficulty: {}", difficulty_name(chosen));
-    assert!(shows(&mut app, &text));
+    assert!(texts(&mut app).contains(&text));
     assert!(next_match(&mut app));
     assert_eq!(app.world.difficulty, chosen);
 }

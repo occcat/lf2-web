@@ -340,12 +340,32 @@ pub fn smooth_sprite_edges(img: &mut RgbaImage, cell_w: u32, cell_h: u32) {
     }
 }
 
-/// A single contiguous non-transparent horizontal run of pixels within a sprite row.
+/// A contiguous horizontal run of pixels within a sprite row that are either all opaque
+/// (`alpha == 255`) or all translucent (`0 < alpha < 255`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RowSpan {
     pub x_offset: u16,
     pub len: u16,
     pub texel_start: u32,
+}
+
+/// How much of a pixel a texel covers.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Coverage {
+    None,
+    Partial,
+    Full,
+}
+
+impl Coverage {
+    #[inline]
+    fn of(px: u32) -> Self {
+        match px >> 24 {
+            0 => Self::None,
+            255 => Self::Full,
+            _ => Self::Partial,
+        }
+    }
 }
 
 /// Memory-compact non-transparent row-span compiled sprite (eliminates 72%–85% black pixels
@@ -375,21 +395,21 @@ impl RowSpanSprite {
             let row = &img.pixels[y * w..(y + 1) * w];
             let mut x = 0usize;
             while x < w {
-                if (row[x] >> 24) == 0 {
-                    x += 1;
-                    continue;
+                let kind = Coverage::of(row[x]);
+                let len = row[x..]
+                    .iter()
+                    .position(|&px| Coverage::of(px) != kind)
+                    .unwrap_or(w - x)
+                    .min(usize::from(u16::MAX));
+                if kind != Coverage::None {
+                    spans.push(RowSpan {
+                        x_offset: x as u16,
+                        len: len as u16,
+                        texel_start: texels.len() as u32,
+                    });
+                    texels.extend_from_slice(&row[x..x + len]);
                 }
-                let start = x;
-                while x < w && (row[x] >> 24) != 0 && (x - start) < usize::from(u16::MAX) {
-                    x += 1;
-                }
-                let texel_start = texels.len() as u32;
-                texels.extend_from_slice(&row[start..x]);
-                spans.push(RowSpan {
-                    x_offset: start as u16,
-                    len: (x - start) as u16,
-                    texel_start,
-                });
+                x += len;
             }
         }
         row_offsets.push(spans.len() as u32);
@@ -409,6 +429,12 @@ impl RowSpanSprite {
         let start = self.row_offsets[y] as usize;
         let end = self.row_offsets[y + 1] as usize;
         &self.spans[start..end]
+    }
+
+    /// Whether the texels of `span` are opaque. Runs never mix both kinds, so one texel decides.
+    #[inline]
+    pub fn is_opaque(&self, span: &RowSpan) -> bool {
+        Coverage::of(self.texels[span.texel_start as usize]) == Coverage::Full
     }
 
     /// Total heap bytes consumed by this compiled sprite representation.

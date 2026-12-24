@@ -107,6 +107,11 @@ impl RgbaImage {
         self.pixels[(y as usize) * (self.width as usize) + (x as usize)] = px;
     }
 
+    /// Whether every pixel has full alpha.
+    pub fn is_opaque(&self) -> bool {
+        self.pixels.iter().all(|&px| px >> 24 == 255)
+    }
+
     /// Converts packed pixels into tightly-packed `[R, G, B, A, ...]` bytes.
     pub fn to_rgba_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.pixels.len() * 4);

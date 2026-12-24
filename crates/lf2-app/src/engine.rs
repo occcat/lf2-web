@@ -16,11 +16,12 @@ use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
-    default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
+    battle_setup::format_battle_formation, default_fallback_roster, tournament::ReplayTimestamp,
+    CharSlotUi, HostAction, SceneId,
 };
 use crate::state_json::{
-    build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
-    StateJsonSnapshot,
+    build_human_players_json, serialize_state_json, ArmyJson, ArmyUnitJson, FighterJson,
+    OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
 use crate::stream_mount::PackStagingSession;
 use crate::MenuRouter;
@@ -2647,6 +2648,7 @@ impl Lf2App {
                 });
             }
 
+            snap.armies = self.armies(db);
             snap.human_players = build_human_players_json(
                 self.router.scene,
                 snap.in_battle,
@@ -2698,6 +2700,93 @@ impl Lf2App {
         }
 
         serialize_state_json(&snap)
+    }
+
+    /// Both armies of battle mode, planned on the setup page or fighting.
+    fn armies(&self, db: &AssetDb) -> Vec<ArmyJson> {
+        /// Milk and beer, the last kinds of unit, are not men.
+        const DRINKS: usize = 2;
+
+        let planned = self.router.scene == SceneId::BattleSetup;
+        let armies = if planned {
+            self.router.battle_setup.deployment()
+        } else if self.in_battle() && self.world.mode == GameMode::Battle {
+            self.world.battle_hud_ctx.clone()
+        } else {
+            return Vec::new();
+        };
+        let kinds = armies.slot_count as usize;
+        let units = |team: usize| {
+            let unit = |kind: usize| {
+                let (id, cell) = (armies.unit_ids[kind], team * kinds + kind);
+                let (cap, reserve) = (armies.active_caps[cell], armies.reserve_counts[cell]);
+                let (on_field, alive, reserve) = if planned {
+                    (cap, cap, reserve - cap)
+                } else {
+                    let (on_field, alive) = self.troops_on_field(db, team, id);
+                    (on_field, alive, reserve)
+                };
+                ArmyUnitJson {
+                    id,
+                    on_field,
+                    alive,
+                    cap,
+                    reserve,
+                }
+            };
+            (0..kinds).map(unit).collect::<Vec<_>>()
+        };
+        let hud = &self.world.last_battle_hud;
+        let numbers = [
+            [
+                armies.team1_formation,
+                armies.team1_ratio_mode,
+                armies.team1_defense,
+                hud.team1_men,
+                armies.team1_kills_or_deaths,
+            ],
+            [
+                armies.team2_formation,
+                armies.team2_ratio_mode,
+                armies.team2_defense,
+                hud.team2_men,
+                armies.team2_kills_or_deaths,
+            ],
+        ];
+        let army = |(team, [formation, size, defense, men, dead]): (usize, [i32; 5])| {
+            let units = units(team);
+            let soldiers = &units[..kinds.saturating_sub(DRINKS)];
+            let leaders = (self.router.char_select.slots.iter())
+                .filter(|seat| seat.joined && (seat.team == 1) == (team == 0));
+            ArmyJson {
+                formation,
+                size,
+                defense,
+                label: format_battle_formation(formation, size, defense),
+                men: if planned {
+                    leaders.count() as i32 + soldiers.iter().map(|unit| unit.cap).sum::<i32>()
+                } else {
+                    men
+                },
+                reserve: soldiers.iter().map(|unit| unit.reserve).sum(),
+                dead,
+                units,
+            }
+        };
+        numbers.into_iter().enumerate().map(army).collect()
+    }
+
+    /// How many of a unit an army has on the field, and how many of them still stand.
+    fn troops_on_field(&self, db: &AssetDb, team: usize, id: i32) -> (i32, i32) {
+        let pool = &self.world.pool;
+        let file = db.file_idx_by_id(id as u32);
+        (20..MAX_OBJECTS)
+            .filter(|&slot| pool.exists[slot])
+            .map(|slot| &pool.slots[slot])
+            .filter(|troop| troop.player_index == team as i32 + 1 && Some(troop.file_idx) == file)
+            .fold((0, 0), |(all, alive), troop| {
+                (all + 1, alive + i32::from(troop.hp > 0))
+            })
     }
 }
 

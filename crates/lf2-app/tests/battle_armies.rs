@@ -292,6 +292,75 @@ fn after_a_battle_the_setup_page_is_as_it_was_left() {
     assert_eq!(app.audio.bgm.wma_path(), "bgm/main.wma");
 }
 
+/// What pages and their tests read about both armies.
+fn armies_json(app: &Lf2App) -> String {
+    let state = app.build_state_json();
+    let start = state.find("\"armies\":").unwrap();
+    state[start..state.len() - 1].to_owned()
+}
+
+#[test]
+fn the_page_can_read_both_armies() {
+    let mut app = setup_page();
+    app.router.battle_setup.teams[1].defense = 150;
+    let planned = armies_json(&app);
+    let units = |numbers: [[i32; 3]; 11]| {
+        let units = (BATTLE_UNIT_IDS.iter().zip(numbers)).map(|(id, [alive, cap, reserve])| {
+            format!(
+                r#"{{"id":{id},"onField":{cap},"alive":{alive},"cap":{cap},"reserve":{reserve}}}"#
+            )
+        });
+        units.collect::<Vec<_>>().join(",")
+    };
+    let balanced = [
+        [2, 2, 4],
+        [2, 2, 4],
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 1, 1],
+        [0, 0, 0],
+        [0, 0, 0],
+        [1, 1, 0],
+        [0, 0, 0],
+        [1, 1, 2],
+        [1, 1, 2],
+    ];
+    assert_eq!(
+        planned,
+        format!(
+            concat!(
+                r#""armies":[{{"formation":1,"size":0,"defense":100,"label":"Balanced(S)","#,
+                r#""men":9,"reserve":11,"dead":0,"units":[{units}]}},"#,
+                r#"{{"formation":1,"size":0,"defense":150,"label":"Balanced(S)    Defense: 1.5","#,
+                r#""men":10,"reserve":11,"dead":0,"units":[{units}]}}]"#
+            ),
+            units = units(balanced)
+        )
+    );
+
+    // It comes true once everybody is there.
+    fight(&mut app);
+    assert_ne!(armies_json(&app), planned);
+    ticks(&mut app, 5);
+    assert_eq!(armies_json(&app), planned);
+
+    // The fallen keep their places until they are gone.
+    let bandit = troops(&app, 1)[0];
+    app.world.pool.slots[bandit].hp = 0;
+    app.world.battle_hud_ctx.team1_kills_or_deaths = 1;
+    app.step_one_tick();
+    let mut fallen = balanced;
+    fallen[0][0] = 1;
+    let state = armies_json(&app);
+    assert!(state.contains(&format!(
+        r#""men":8,"reserve":11,"dead":1,"units":[{}]"#,
+        units(fallen)
+    )));
+
+    app.return_to_menu();
+    assert_eq!(armies_json(&app), r#""armies":[]"#);
+}
+
 /// The leader of the first army hits `victim`, who has `hp` left. Returns the damage.
 fn punch(app: &mut Lf2App, victim: usize, hp: i32) -> u32 {
     for (slot, x, hp, frame) in [(LEADER, 550, 500, PUNCH), (victim, 600, hp, DIZZY)] {

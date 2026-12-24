@@ -38,6 +38,8 @@ const GUARD_TICKS: u32 = 240;
 /// Two fighters stay merged for 4500 ticks.
 const FUSION_TICKS: u32 = 4700;
 const CROWD_TICKS: u32 = 3000;
+/// Enough for every part of the longest stage to run out of time. Most end long before.
+const STAGE_TICKS: u32 = 60_000;
 
 /// How a fighter is standing there, as far as it matters for what keys do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +94,8 @@ pub struct Outcome {
     pub ticks: u64,
     pub pictures: usize,
     pub gpu_pictures: usize,
+    /// A stage that was not played to its end, and where it stood.
+    pub unfinished: Option<String>,
 }
 
 /// Draws the current picture in software and, now and then, like a graphics card.
@@ -169,15 +173,16 @@ impl<'a> Explorer<'a> {
     /// Plays everything there is to find from the scene's opening.
     pub fn run(mut self) -> Result<Outcome, String> {
         self.session.open(&self.scene)?;
+        self.bg = self.session.background().clone();
         self.start = Some(self.session.save());
         self.observe();
-        if self.scene.crowd.is_some() {
-            for _ in 0..CROWD_TICKS {
-                if !self.advance() {
-                    break;
-                }
+        if self.scene.stage.is_some() {
+            if self.watch(STAGE_TICKS) {
+                let part = self.session.app.world.stage_runtime.current_phase + 1;
+                self.outcome.unfinished = Some(format!("{}: part {part}", self.scene));
             }
-            self.queue.clear();
+        } else if self.scene.crowd.is_some() {
+            self.watch(CROWD_TICKS);
         } else if let Some(ally) = self.scene.ally {
             if fusion_partner(&self.session.db, self.scene.p1) == Some(ally) {
                 self.fuse();
@@ -426,6 +431,13 @@ impl<'a> Explorer<'a> {
             down,
         });
         self.session.set_key(usize::from(player), key, down);
+    }
+
+    /// Looks on without trying any keys. Tells whether the match is still going on after `ticks`.
+    fn watch(&mut self, ticks: u32) -> bool {
+        let goes_on = (0..ticks).all(|_| self.advance());
+        self.queue.clear();
+        goes_on
     }
 
     /// Plays one tick and checks it. Returns `false` once the match is over.

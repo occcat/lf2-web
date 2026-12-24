@@ -1152,7 +1152,11 @@ jump_distancez 3.0
   bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
 <frame_end>
 <frame> 240 fireball
-  pic: 4 state: 3 wait: 3 next: 0 mp: 25 centerx: 20 centery: 39
+  pic: 4 state: 3 wait: 0 next: 241 mp: 25 centerx: 20 centery: 39
+  bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
+<frame_end>
+<frame> 241 fireball
+  pic: 4 state: 3 wait: 3 next: 0 centerx: 20 centery: 39
   opoint: kind: 1 x: 35 y: 20 action: 0 dvx: 10 dvy: 0 oid: 200 facing: 0 opoint_end:
   bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
 <frame_end>
@@ -1282,16 +1286,17 @@ jump_distancez 3.0
     #[test]
     fn audit_reports_objects_spawned_into_undefined_frames() {
         // A weapon keeps falling on a frame it does not define; a projectile would be gone at once.
+        // Released above the ground, it moves from frame 0 to 212 straight away, undefined as well.
         let report = audited_fireball(
             1,
             b"<bmp_begin>\nname: Ball\n<bmp_end>\n<frame> 10 hit pic: 0 state: 3000 wait: 3 next: 1000 centerx: 10 centery: 10 <frame_end>\n",
         );
         assert!(
-            report.contains("\"missing\":[{\"id\":200,\"frame\":0,\"type\":1,\"objects\":"),
+            report.contains("\"missing\":[{\"id\":200,\"frame\":212,\"type\":1,\"objects\":"),
             "the ball must be followed while it has no frame data: {report}"
         );
         assert!(
-            report.contains("\"origins\":{\"spawn:11:240\":"),
+            report.contains("\"origins\":{\"spawn:11:241\":"),
             "the caster's frame must be named as the source: {report}"
         );
         // Weapons count as `items`; `residue` lists projectiles only. The caster throws 100 balls,

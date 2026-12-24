@@ -7,7 +7,8 @@ use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
 use lf2_net::{
-    GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport, WasmDatagramQueue,
+    DesyncCause, GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport,
+    WasmDatagramQueue,
 };
 
 use crate::scenes::CharSlotUi;
@@ -331,10 +332,15 @@ impl RollbackMatchSession {
     fn connection_notice(&self) -> Option<(String, [u8; 3])> {
         if let Some(desync) = self.session.last_desync {
             let player = desync.peer_id.0 + 1;
-            return Some((
-                format!("Out of sync with player {player}! Please start a new match."),
-                [255, 80, 80],
-            ));
+            let text = match desync.cause {
+                DesyncCause::OtherVersion { .. } => {
+                    format!("Player {player} runs another version of the game!")
+                }
+                DesyncCause::StateHash { .. } | DesyncCause::RollbackOutOfReach => {
+                    format!("Out of sync with player {player}! Please start a new match.")
+                }
+            };
+            return Some((text, [255, 80, 80]));
         }
         let stall = self.last_report.stall?;
         (stall.waited_ticks >= STALL_NOTICE_TICKS).then(|| {

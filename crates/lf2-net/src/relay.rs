@@ -8,11 +8,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use crate::protocol::{InputDatagram, DATAGRAM_BYTES};
+use crate::protocol::InputDatagram;
 use crate::transport::{NetError, PeerId};
 
 /// Magic byte identifying a 12-byte relay control datagram.
 pub const RELAY_CTRL_MAGIC: u8 = 0x52;
+
+const _: () = assert!(InputDatagram::MAGIC_VER != RELAY_CTRL_MAGIC);
 
 /// Control command: register sender's UDP address into `room_id`.
 pub const RELAY_CMD_JOIN: u8 = 1;
@@ -118,7 +120,8 @@ impl UdpRoomRelay {
                         _ => {}
                     }
                 }
-                InputDatagram::MAGIC_VER if len >= DATAGRAM_BYTES => {
+                // Peers with different versions have to hear of each other to say so.
+                _ if InputDatagram::version(&self.rx_buf[..len]).is_some() => {
                     if let Some(&room_id) = self.addr_to_room.get(&src) {
                         if let Some(members) = self.rooms.get(&room_id) {
                             let payload = &self.rx_buf[..len];

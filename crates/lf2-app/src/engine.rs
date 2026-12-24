@@ -2027,7 +2027,10 @@ impl Lf2App {
                 WorldEvent::SfxPath { world_x, path } => {
                     if !suppress_audio {
                         if let Some(db) = self.db.as_mut() {
-                            let sid = Arc::make_mut(db).intern_sound_path(&path);
+                            // Changing a database that a rollback match shares copies it.
+                            let known = db.sound_id_by_path(&path);
+                            let sid =
+                                known.unwrap_or_else(|| Arc::make_mut(db).intern_sound_path(&path));
                             if sid >= 0 {
                                 self.audio.register_sound_path(sid as u32, &path);
                                 self.audio

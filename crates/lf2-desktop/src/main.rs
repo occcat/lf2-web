@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 //! Binary entrypoint for the 64-bit native LF2 desktop client.
 

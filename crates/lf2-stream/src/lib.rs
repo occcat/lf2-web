@@ -4,6 +4,7 @@
 //! untrusted `lf2-lua` hook validation) with `ArcSwap` tick-boundary mounting.
 
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod error;
 #[cfg(not(target_arch = "wasm32"))]

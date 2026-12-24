@@ -5,6 +5,8 @@
 //! `#![forbid(unsafe_code)]` while compiling to `wasm32-unknown-unknown` with
 //! zero `__wbindgen_*` imports and deterministic hash/PRNG seeds.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 #[cfg(target_arch = "wasm32")]
 mod shim {
     use core::sync::atomic::{AtomicU32, Ordering};
@@ -34,7 +36,10 @@ mod shim {
         dest: *mut u8,
         len: usize,
     ) -> Result<(), getrandom_04::Error> {
-        fill_bytes(core::slice::from_raw_parts_mut(dest, len));
+        // SAFETY: `getrandom` 0.4 derives `dest`/`len` from an exclusive
+        // `&mut [MaybeUninit<u8>]`, and `fill_bytes` only writes to the slice.
+        let buf = unsafe { core::slice::from_raw_parts_mut(dest, len) };
+        fill_bytes(buf);
         Ok(())
     }
 }

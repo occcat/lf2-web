@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 //! LF2 100% pure-Rust spatial audio mixer, tolerant WAV codec, BGM controller, and
 //! GGPO rollback deduplication/micro-fade tracker (`#![forbid(unsafe_code)]`).

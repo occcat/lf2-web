@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 //! LF2 100% pure-Rust dual-mode renderer (`#![forbid(unsafe_code)]`):
 //! - Zero-dependency tolerant BMP decoder (1/4/8/16/24/32bpp `BI_RGB`, `BI_RLE8`/`BI_RLE4`,

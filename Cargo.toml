@@ -34,6 +34,19 @@ lf2-render = { path = "crates/lf2-render" }
 lf2-audio = { path = "crates/lf2-audio" }
 lf2-app = { path = "crates/lf2-app" }
 
+# 各 crate 通过 `[lints] workspace = true` 继承。这里统一用 warn，检查命令以 `-D warnings` 收紧为错误。
+# 生产代码已无 unwrap/expect 的 crate，另在 crate 根启用 clippy::unwrap_used 与 clippy::expect_used。
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_must_use = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+mem_forget = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

@@ -19,3 +19,6 @@ wgpu = { version = "30", default-features = false, features = ["std", "dx12", "m
 pollster = "1"
 cpal = "0.18"
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
+
+[lints]
+workspace = true

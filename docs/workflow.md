@@ -50,7 +50,7 @@ fix(assets): 在写入清单前检查全部版本目录
 
 ## 3. 验证、推送与直接合并
 
-1. 在 worktree 对照 `git diff origin/main...HEAD` 列出受影响路径，按[分级计划](testing.md)测试。记录环境、命令、实际输出、耗时和未覆盖项。修复失败后重测。
+1. 在 worktree 对照 `git diff origin/main...HEAD` 列出受影响路径，按[分级计划](testing.md)测试。记录环境、命令、实际输出、耗时和未覆盖项。修复失败后重测。哪些验证可以交给手动 CI，见[用 CI 分担验证](testing.md#用-ci-分担验证)。
 2. 确认工作区干净。执行 `git push -u origin "$BRANCH"`，记录 `TIP=$(git rev-parse HEAD)`。如果分支在测试期间被他人创建，停止并重新查重，不要强推。
 3. 以 `main` 为目标，用中文填写[五段正文](../.github/pull_request_template.md)。GitHub 使用 `gh pr create --base main --head "$BRANCH" --title "中文标题" --body-file "$BODY"`，其中 `BODY` 指向已填好的 Markdown 文件。GitLab 创建相应 MR，填写相同内容。
 4. 确认提交与验证过的 `TIP` 相同，合并条件满足后立即合并。GitHub 可用下方命令，`PR` 为刚创建的编号。GitLab 选择保留提交历史的合并方式。保留各里程碑提交，便于按原始提交核验。若出现冲突，解决后重新测试并更新正文，再合并。

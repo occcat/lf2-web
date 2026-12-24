@@ -186,7 +186,10 @@ impl TitleScene {
         {
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             match self.cursor {
-                0 => actions.push(HostAction::ChangeScene(SceneId::ModeSelect)),
+                0 => {
+                    actions.push(HostAction::RefillRandomTable);
+                    actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
+                }
                 1 => {
                     if is_web {
                         actions.push(HostAction::OpenOnline);

@@ -36,9 +36,12 @@ pub struct AppDesktopHost {
 
 impl AppDesktopHost {
     /// Creates a new `AppDesktopHost`, mounting available assets from `assets_dir` for `edition`
-    /// and running `Lf2App::startup()`.
-    pub fn load(assets_dir: PathBuf, edition: Edition) -> Result<Self, String> {
+    /// and running `Lf2App::startup()`. `seed` is for [`Lf2App::set_random_seed`].
+    pub fn load(assets_dir: PathBuf, edition: Edition, seed: Option<u32>) -> Result<Self, String> {
         let mut app = Lf2App::new(edition, false);
+        if let Some(seed) = seed {
+            app.set_random_seed(seed);
+        }
         let mounted_files = mount_assets_into_vfs(&assets_dir, edition, &mut app.vfs)?;
         let _ = app.startup();
         Ok(Self::new(app, assets_dir, mounted_files))
@@ -419,9 +422,12 @@ mod tests {
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
-        let mut host =
-            AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Vanilla)
-                .expect("graceful startup without assets");
+        let mut host = AppDesktopHost::load(
+            PathBuf::from("/nonexistent-lf2-dir"),
+            Edition::Vanilla,
+            None,
+        )
+        .expect("graceful startup without assets");
         assert!(!host.manifest_loaded());
         assert_eq!(host.mounted_files(), 0);
         assert!(host.tick(33.0));
@@ -433,9 +439,12 @@ mod tests {
 
     #[test]
     fn the_fullscreen_button_of_the_control_settings_reaches_the_window() {
-        let mut host =
-            AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Vanilla)
-                .expect("graceful startup without assets");
+        let mut host = AppDesktopHost::load(
+            PathBuf::from("/nonexistent-lf2-dir"),
+            Edition::Vanilla,
+            None,
+        )
+        .expect("graceful startup without assets");
         host.app.router.change_scene(SceneId::Options, None);
         assert!(!host.take_fullscreen_toggle());
         host.on_mouse(FULLSCREEN_BUTTON.x, FULLSCREEN_BUTTON.y, 1);

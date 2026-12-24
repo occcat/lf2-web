@@ -9,6 +9,7 @@ fn main() -> std::process::ExitCode {
 
     use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
+    use lf2_desktop::netplay::clock_seed;
     use lf2_desktop::notice::NoticeHost;
     use lf2_net::UdpRoomRelay;
 
@@ -56,7 +57,9 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition) {
+    // A run without a window is a test and has to repeat.
+    let seed = cfg.seed.or_else(|| (!cfg.headless).then(clock_seed));
+    match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition, seed) {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             host.app_mut().set_ground_blend(!cfg.no_ground_blend);
             host.app_mut().set_subtick_interpolation(cfg.interpolate);

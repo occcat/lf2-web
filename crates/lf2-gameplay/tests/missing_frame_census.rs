@@ -3,12 +3,11 @@
 //!
 //! Run via: `cargo test -p lf2-gameplay --release --test missing_frame_census -- --ignored --nocapture`
 
-use lf2_core::{Edition, GameMode, MemoryVfs, ObjSlot, MAX_FRAMES, MAX_OBJECTS, RANDOM_ROSTER_ID};
+use lf2_core::{Edition, GameMode, ObjSlot, MAX_FRAMES, MAX_OBJECTS, RANDOM_ROSTER_ID};
 use lf2_data::AssetDb;
 use lf2_gameplay::{FrameInput, WorldState};
+use lf2_testkit::dist::DistDir;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::thread;
 
 const BATTLE_TICKS: u32 = 4500;
@@ -19,45 +18,6 @@ const STAGES: [u32; 4] = [0, 10, 20, 30];
 const HEAL_TICKS: u32 = 300;
 /// A stone dropped from the sky lands within about 60 ticks, bounces included.
 const MAX_DWELL_TICKS: u32 = 150;
-
-fn locate_dist_dir() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("LF2_DIST_DIR") {
-        return PathBuf::from(env_dir);
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .map(|dir| dir.join("dist"))
-        .find(|dir| dir.join("cas").is_dir() && dir.join("manifests").is_dir())
-        .expect("no dist/ with cas/ and manifests/ found (set LF2_DIST_DIR)")
-}
-
-/// Loads every `.dat`/`.txt` blob named in the manifest's `"files"` table.
-fn load_edition_db(dist: &Path, edition: Edition) -> AssetDb {
-    let path = dist
-        .join("manifests")
-        .join(format!("{}.json", edition.as_str()));
-    let text = fs::read_to_string(&path).expect("read edition manifest");
-    let files = &text[text.find("\"files\"").expect("files table") + 7..];
-    // Splitting on quotes leaves every string at an odd index; none of the paths contain escapes.
-    let strings: Vec<&str> = files.split('"').skip(1).step_by(2).collect();
-    let mut vfs = MemoryVfs::new();
-    let mut logical = "";
-    for (i, &s) in strings.iter().enumerate() {
-        let lower = s.to_ascii_lowercase();
-        let is_data = lower.ends_with(".dat") || lower.ends_with(".txt");
-        if s == "url" {
-            if !logical.is_empty() {
-                let raw = fs::read(dist.join(strings[i + 1])).expect("read cas blob");
-                vfs.write_file(logical, raw);
-                logical = "";
-            }
-        } else if is_data && !s.starts_with("cas/") {
-            logical = s;
-        }
-    }
-    AssetDb::load_from_vfs(edition, &vfs, "data/data.txt", Some("data/stage.dat"))
-        .unwrap_or_else(|e| panic!("[{}] load failed: {e}", edition.as_str()))
-}
 
 #[derive(Default)]
 struct Tally {
@@ -193,13 +153,13 @@ fn survey(edition: Edition, db: &AssetDb) -> Census {
 #[test]
 #[ignore = "requires local dist/manifests/ real game assets"]
 fn no_object_stays_on_an_undefined_frame() {
-    let dist = locate_dist_dir();
+    let dist = DistDir::locate();
     // Editions share nothing, so run them side by side.
     let surveys: Vec<_> = thread::scope(|scope| {
         let handles = Edition::ALL.map(|edition| {
             let dist = &dist;
             scope.spawn(move || {
-                let db = load_edition_db(dist, edition);
+                let db = dist.load_edition_db(edition);
                 let census = survey(edition, &db);
                 (edition, db, census)
             })

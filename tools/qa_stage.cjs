@@ -20,6 +20,8 @@ const defaults = {
   assisted: false,
   cpu: true,
   waveGoal: 100,
+  audit: false,
+  stall: 0,
 };
 
 function readOptions(args) {
@@ -32,6 +34,10 @@ function readOptions(args) {
     }
     if (option === '--keyboard') {
       options.cpu = false;
+      continue;
+    }
+    if (option === '--audit') {
+      options.audit = true;
       continue;
     }
     if (option === '--require-clear') {
@@ -62,6 +68,9 @@ function readOptions(args) {
         break;
       case '--wave-goal':
         options.waveGoal = parseInteger(value);
+        break;
+      case '--stall':
+        options.stall = parseInteger(value, 1);
         break;
       case '--stop-after':
         options.stopAfter = parseInteger(value, 1);
@@ -99,8 +108,10 @@ function run(Module, character, seed, options, sections) {
     character.id, start, options.difficulty, seed, +options.assisted, +options.cpu,
     start === 50 ? options.waveGoal : 0,
   );
+  if (startResult === -1) return unplayable(character, seed, options);
   assert.equal(startResult, 1, `Failed to start section ${start} with ${character.name} (${character.id})`);
 
+  if (options.audit) Module._qa_audit_begin();
   const events = [];
   const completed = [];
   const started = performance.now();
@@ -116,6 +127,8 @@ function run(Module, character, seed, options, sections) {
         process.stderr.write(`${options.edition} ${character.name} #${seed} cleared ${event.fromStage} @${event.tick}\n`);
       }
     }
+    // A phase that never ends would only burn the rest of the budget.
+    if (options.stall && snapshot.status === 'running' && snapshot.phaseTicks >= options.stall) snapshot.status = 'stalled';
   }
   delete snapshot.events;
   if (snapshot.status === 'running') snapshot.status = 'tick-budget';
@@ -127,13 +140,31 @@ function run(Module, character, seed, options, sections) {
     character: { id: character.id, name: character.name, nameZh: character.nameZh },
     seed, start, assisted: options.assisted, difficulty: options.difficulty,
     ...snapshot, completed, missing, events, ms: Math.round(performance.now() - started),
+    ...(options.audit && { audit: JSON.parse(Module.UTF8ToString(Module._qa_audit_report())) }),
   };
 }
+
+function unplayed(character, seed, options, status, error) {
+  return {
+    edition: options.edition,
+    character: { id: character.id, name: character.name, nameZh: character.nameZh },
+    seed, start: options.start, assisted: options.assisted, difficulty: options.difficulty,
+    status, error, ticks: 0, completed: [], missing: [], events: [],
+  };
+}
+
+// The engine leaves templates and summons out of the character menu.
+const unplayable = (character, seed, options) =>
+  unplayed(character, seed, options, 'not-selectable', 'Not in the character menu');
+
+// One broken match must not hide the results of the others in the same batch.
+const failure = (character, seed, options, error) => unplayed(
+  character, seed, options, error instanceof assert.AssertionError ? 'start-failed' : 'trap', String(error?.message ?? error));
 
 async function main() {
   const options = readOptions(process.argv.slice(2));
   const { open } = require('./qa_runtime.cjs');
-  const { Module, manifest } = await open(options.edition);
+  let { Module, manifest } = await open(options.edition);
   const sections = stageDefinitions(Module);
   for (const start of options.starts) {
     assert(Object.hasOwn(sections, start) || start === 50, `Missing section ${start}`);
@@ -144,8 +175,24 @@ async function main() {
     assert(character, `Unknown character ${id} in ${options.edition}`);
     for (const start of options.starts) {
       for (const seed of options.seeds) {
-        const result = run(Module, character, seed, { ...options, start }, sections);
+        let result;
+        try {
+          result = run(Module, character, seed, { ...options, start }, sections);
+        } catch (error) {
+          result = failure(character, seed, { ...options, start }, error);
+          console.log(JSON.stringify(result));
+          console.error(error);
+          process.exitCode = 1;
+          // A trap leaves the instance unusable.
+          ({ Module } = await open(options.edition));
+          continue;
+        }
         console.log(JSON.stringify(result));
+        if (result.status === 'not-selectable') {
+          if (options.requireClear) process.exitCode = 1;
+          process.stderr.write(`${options.edition} ${character.name} (${character.id}) is not in the character menu\n`);
+          continue;
+        }
         process.stderr.write(
           `${options.edition} ${character.name} #${seed} from ${start}: ${result.status} at ${result.stage}:${result.phase}, ` +
           `HP ${result.hp}, ${result.ticks} ticks, ${result.ms} ms\n`,
@@ -158,7 +205,5 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+module.exports = {readOptions, run};
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

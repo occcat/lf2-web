@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-qa = []
+qa = ["dep:lf2-golden"]
 
 [dependencies]
 lf2-core.workspace = true
@@ -21,6 +21,7 @@ lf2-net.workspace = true
 lf2-render.workspace = true
 lf2-audio.workspace = true
 lf2-app.workspace = true
+lf2-golden = { workspace = true, optional = true }
 
 [dev-dependencies]
 lf2-testkit.workspace = true

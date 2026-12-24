@@ -6,6 +6,7 @@ use lf2_core::{
     MAX_BMP_SHEETS, MAX_FRAMES, MAX_ITRS_PER_FRAME, MAX_SOUND_SLOTS, TYPE_CHARACTER,
 };
 use std::ops::Range;
+use std::sync::LazyLock;
 
 /// Unthrown `cpoint.throwvx` sentinel preserved across MSVC uninitialized values (`-842150451` / `-559038737`).
 pub const CPOINT_THROWVX_SENTINEL: i32 = -0x2152_4111;
@@ -216,6 +217,15 @@ impl FrameDef {
     }
 }
 
+/// What the original reads from a frame the `.dat` never defines: its loader (`0x0040bbf0`) zeroes
+/// all 400 `frame_t` records up front and only sets `sound` to -1.
+///
+/// This is not `FrameDef::default()`, whose `wait: 1` is the parser's default for defined frames.
+static BLANK_FRAME: LazyLock<FrameDef> = LazyLock::new(|| FrameDef {
+    wait: 0,
+    ..FrameDef::default()
+});
+
 /// Memory-compact sparse frame storage (`10.5x` smaller than dense `[frame_t; 400]`):
 /// `[u16; 400]` LUT (`u16::MAX` = absent) + dense `Vec<FrameDef>` + flat `Vec<Itr>` / `Vec<Bdy>` arenas.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,6 +268,26 @@ impl SparseFrameTable {
             None
         } else {
             self.frames.get(dense as usize)
+        }
+    }
+
+    /// Whether `frame_id` is inside `0..400` but the `.dat` never defines it.
+    #[inline]
+    pub fn is_blank(&self, frame_id: usize) -> bool {
+        self.lut.get(frame_id) == Some(&u16::MAX)
+    }
+
+    /// Frame as the simulation sees it: an undefined frame inside `0..400` reads as the original's
+    /// blank record, and only an out-of-range id yields `None`.
+    ///
+    /// The original tests `present` in frame transitions (`0x0040e2d0`) and drawing alone, so those
+    /// use [`Self::get`] and all other game logic uses this.
+    #[inline]
+    pub fn get_or_blank(&self, frame_id: usize) -> Option<&FrameDef> {
+        if self.is_blank(frame_id) {
+            Some(&BLANK_FRAME)
+        } else {
+            self.get(frame_id)
         }
     }
 

@@ -5,6 +5,8 @@
 //! Zero `unsafe`, zero OS/SDL/DOM dependencies. All BMP captures are written directly
 //! into `self.vfs` as `/frame-N.bmp` via `Software794x550Renderer::encode_bmp_24bpp()`.
 
+#[cfg(any(test, feature = "qa"))]
+use crate::qa_audit::QaAudit;
 use lf2_app::{Lf2App, KEY_DOWN, KEY_UP};
 use lf2_core::{
     CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
@@ -77,6 +79,11 @@ enum QaStageDodge {
     Shelter,
 }
 
+/// How long the keyboard keeps a stalled fight after the last time it hurt someone.
+const TAKEOVER_TICKS: i32 = 600;
+/// Ticks without any damage after which the keyboard tries other moves and distances.
+const STANDOFF_TICKS: i32 = 150;
+
 /// Stateful Stage QA runner matching `tests/qa_stage.inc::qa_stage_run_t`.
 #[derive(Clone, Debug, Default)]
 pub struct QaStageRun {
@@ -89,6 +96,8 @@ pub struct QaStageRun {
     pub dead_ticks: i32,
     pub dodge_step: i32,
     pub dodge_attempts: i32,
+    /// Ticks left in which the keyboard replaces the AI because their fight had stalled.
+    pub takeover: i32,
     pub last_enemy_hp: i32,
     pub last_enemy_count: i32,
     pub idle_combat_ticks: i32,
@@ -114,6 +123,10 @@ pub struct QaHost {
 
     // Stage QA state (tests/qa_stage.inc)
     pub stage_run: QaStageRun,
+
+    /// Per-tick anomaly report, idle until `qa_audit_begin`.
+    #[cfg(any(test, feature = "qa"))]
+    pub audit: QaAudit,
 }
 
 impl Default for QaHost {
@@ -146,6 +159,8 @@ impl QaHost {
             visual_requested: BTreeSet::new(),
             visual_records: Vec::new(),
             stage_run: QaStageRun::default(),
+            #[cfg(any(test, feature = "qa"))]
+            audit: QaAudit::default(),
         }
     }
 
@@ -158,11 +173,38 @@ impl QaHost {
 
     /// Advances one battle tick with a custom `SimObserver`, delegating to `Lf2App`.
     pub fn step_one_tick<O: SimObserver>(&mut self, observer: &mut O) -> Option<ReplayFrame10> {
-        self.app.step_one_tick_observed(observer)
+        let recorded = self.app.step_one_tick_observed(observer);
+        #[cfg(any(test, feature = "qa"))]
+        self.audit_tick();
+        recorded
     }
 
     pub fn step_one_tick_noop(&mut self) {
         self.app.step_one_tick();
+        #[cfg(any(test, feature = "qa"))]
+        self.audit_tick();
+    }
+
+    #[cfg(any(test, feature = "qa"))]
+    fn audit_tick(&mut self) {
+        if let Some(db) = self.app.db.as_ref() {
+            self.audit.observe(&self.app.world, db);
+        }
+    }
+
+    /// Starts recording anomalies with the next tick.
+    #[cfg(any(test, feature = "qa"))]
+    pub fn qa_audit_begin(&mut self) {
+        self.audit = QaAudit::begin();
+    }
+
+    /// Returns the anomalies seen since `qa_audit_begin` and what is still in the pool.
+    #[cfg(any(test, feature = "qa"))]
+    pub fn qa_audit_report(&self) -> String {
+        match self.app.db.as_ref() {
+            Some(db) => self.audit.report(&self.app.world, db),
+            None => r#"{"error":"no-db"}"#.to_string(),
+        }
     }
 
     /// Renders the current battle frame into `self.sw` (`794×550` RGBA8888).
@@ -185,7 +227,7 @@ impl QaHost {
 
     pub fn qa_ticks(&mut self, count: i32) {
         for _ in 0..count.max(0) {
-            self.app.step_one_tick();
+            self.step_one_tick_noop();
         }
     }
 
@@ -998,6 +1040,10 @@ impl QaHost {
         if self.db.is_none() || stage < 0 || character < 0 {
             return 0;
         }
+        // Summons and templates never appear in the character menu, so nobody can play them.
+        if self.roster_index_for_id(character).is_none() {
+            return -1;
+        }
         self.stage_run = QaStageRun {
             assisted: assisted != 0,
             cpu: cpu != 0,
@@ -1160,6 +1206,8 @@ impl QaHost {
             down = (180..270).contains(&attempt);
             jump = attempt % 30 == 0;
             attack = attempt % 12 == 0;
+            // With endless MP some moves only stop when the player defends.
+            defend = attempt % 30 == 15;
         } else if !crossing && self.world.pool.exists[0] {
             if let Some((tx, tz)) = target {
                 let p = &self.world.pool.slots[0];
@@ -1168,20 +1216,28 @@ impl QaHost {
                 let faces_target = (dx >= 0) == (p.facing == FACING_RIGHT);
                 let close_x = dx.abs() <= 30;
                 let close_z = dz.abs() <= 5;
-                if !close_x || !faces_target {
+                if close_z && dx.abs() <= 8 {
+                    // Turning around on top of a target would never end, so walk through it.
+                    left = p.facing != FACING_RIGHT;
+                    right = !left;
+                } else if !close_x || !faces_target {
                     left = dx < 0;
                     right = dx >= 0;
                 }
                 up = dz < -5;
                 down = dz > 5;
                 attack = close_x && close_z && faces_target && (self.stage_run.ticks % 4) < 2;
-                if self.edition == Edition::Kate1
-                    && self.stage_run.idle_combat_ticks >= 1000
-                    && !close_x
-                    && close_z
-                    && faces_target
-                {
-                    let step = self.stage_run.ticks % 240;
+                let step = self.stage_run.ticks % 240;
+                let standoff = self.stage_run.takeover > 0
+                    && self.stage_run.idle_combat_ticks >= STANDOFF_TICKS;
+                if standoff && step >= 170 {
+                    // Archers neither turn nor shoot at this range. Stepping back wakes them up,
+                    // and it gives a phase boundary or a wall the room for another approach.
+                    left = dx >= 0;
+                    right = !left;
+                    attack = false;
+                    defend = step == 200;
+                } else if standoff && !close_x && close_z && faces_target {
                     defend = step == 0 || step == 80;
                     attack = step == 2 || step == 82 || step == 166;
                     up = step == 81;
@@ -1276,13 +1332,23 @@ impl QaHost {
                     self.stage_run.idle_combat_ticks += 30;
                 } else {
                     self.stage_run.idle_combat_ticks = 0;
+                    if self.stage_run.takeover > 0 {
+                        self.stage_run.takeover = TAKEOVER_TICKS;
+                    }
                 }
                 self.stage_run.last_enemy_hp = ehp;
                 self.stage_run.last_enemy_count = living;
             }
 
             let rescue = self.world.stage_runtime.phase_ticks > 800;
-            let stalled = self.stage_run.idle_combat_ticks >= 1000;
+            // The AI ignores targets that lie still. Once a fight has stalled, the keyboard keeps
+            // it until nothing was hurt for a while.
+            if self.stage_run.idle_combat_ticks >= 1000 {
+                self.stage_run.takeover = TAKEOVER_TICKS;
+            } else {
+                self.stage_run.takeover = (self.stage_run.takeover - 1).max(0);
+            }
+            let stalled = self.stage_run.takeover > 0;
             let target = if self.world.pool.exists[0] && (rescue || !self.stage_run.cpu) {
                 self.qa_stage_target(self.stage_run.cpu && !stalled)
             } else {
@@ -1353,6 +1419,7 @@ impl QaHost {
                     self.stage_run.completed_sections += 1;
                 }
                 self.stage_run.idle_combat_ticks = 0;
+                self.stage_run.takeover = 0;
                 self.stage_run.last_stage = stage;
                 self.stage_run.last_phase = phase;
                 self.stage_run.last_wave = wave;

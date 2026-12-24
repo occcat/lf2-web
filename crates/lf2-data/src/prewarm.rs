@@ -163,11 +163,14 @@ impl<'a> Walk<'a> {
         if !runs_by_itself || self.db.lua_entity_ids.contains_key(&file.id) {
             self.add_file(idx);
         } else if let Some(&dense) = file.frames.lut.get(frame as usize) {
+            // In the air, an undefined frame gives way to this one.
+            let blank = file.frames.is_blank(frame as usize);
+            let dense = if blank { file.frames.lut[212] } else { dense };
             self.add_frame(idx, usize::from(dense));
         }
     }
 
-    /// Frames the file does not have are out of range here and add nothing.
+    /// Undefined frames are out of range here and add nothing.
     fn add_frame(&mut self, idx: FileIdx, dense: usize) {
         if let Some(seen) = self.reach[idx.as_usize()].frames.get_mut(dense) {
             if !std::mem::replace(seen, true) {
@@ -646,6 +649,16 @@ mod tests {
         db.files[0].frames.frames[0].opoint.kind = 1;
         db.files[1].obj_type = lf2_core::TYPE_LIGHT_WEAPON;
         assert_eq!(from_file(&db, hero).sounds.len(), 100);
+    }
+
+    #[test]
+    fn an_undefined_frame_continues_in_212() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        let hero = add(&mut db, 1, TYPE_CHARACTER, vec![fires(300, 350)]);
+        voices(&mut db, 300, TYPE_ATTACK, &[(90, |f| f.next = 1000)]);
+        assert!(from_file(&db, hero).sounds.is_empty());
+        db.files[1].frames.lut[212] = 90;
+        assert_eq!(from_file(&db, hero).sounds, [90]);
     }
 
     #[test]

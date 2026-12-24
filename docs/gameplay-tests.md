@@ -2,7 +2,7 @@
 
 [分级测试计划](testing.md) · [本地资源](resources.md)
 
-手动 CI 运行合成单元测试与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
+手动 CI 运行合成单元测试、黄金哈希比对与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
 
 ## 准备
 
@@ -13,6 +13,52 @@ python tools/build_engine.py --release --qa
 run=$(mktemp -d)
 python tools/qa_moves.py dist "$run/matrix.json"
 ```
+
+## 一次跑完全部角色
+
+[qa_sweep.py](../tools/qa_sweep.py) 从清单与关卡表解析所选版本的全部角色和关卡，自行生成矩阵，再把后面几节的命令拆成独立任务并行执行，无需逐个角色手写命令。一个任务失败、超时或触发 Wasm 陷阱时，其余任务照常继续，最后以非零退出码提示。用同一输出目录重跑会跳过已成功的任务。
+
+```bash
+python tools/qa_sweep.py dist "$run/sweep" --editions vanilla,ver3 --jobs 2
+python tools/qa_sweep.py dist "$run/sweep" --editions ntsd --characters 1,3 --steps anomaly,stage --seeds 1,2,3
+python tools/qa_sweep.py dist "$run/sweep" --summary-only
+```
+
+| 步骤 | 内容 |
+| --- | --- |
+| `data` | 不启动引擎，静态核对帧跳转、生成对象、关卡出生帧、贴图编号与位图尺寸 |
+| `sandbox` | 按“招式与配套对象”一节的完整流程处理整版矩阵 |
+| `anomaly` | 每招跑一局并多空转 300 帧，审计对象与贴图，按 `--verify` 间隔重放同一局 |
+| `stage` | 每个角色都用全部种子从第一大关打起，其余大关的起点与种子轮流分配，每个起点都有多名角色覆盖 |
+| `campaign`、`survival` | 由高伤害角色连续闯关，并跑生存模式的百波循环 |
+| `repeat` | 在另一个进程里重跑部分闯关局，结果必须逐字段一致 |
+| `extras` | 2xPlus 音乐盒出口 |
+
+- 汇总写入输出目录的 `summary.md` 与 `summary.json`，招式统计另有 `skills.json` 和 `cases.csv`。每个任务的命令和报错保存在 `tasks/`，可直接复制命令单独复现。
+- 审计记录对象池峰值、停在未定义帧的对象、贴图表外的 `pic`、长期静止的攻击类对象、长时间不换帧的人物、越界的血量与坐标，以及结束时的残留，并注明是哪个父对象的哪一帧生成的。它只列出线索，隐身帧和常驻特效也会出现，需要对照数据或画面判断。`cast` 是结束时的人物清单，主角与关卡敌人排在前面，停住的局先看它。单局可用 `qa_anomaly.cjs` 或 `qa_stage.cjs --audit` 重放。
+- `stalled` 表示同一阶段停留超过 `--stall` 帧，`tick-budget` 表示用完了 `--budget`。两者都不等于卡关：电脑控制的主角不会攻击血量为零、等待加入的敌人，2xPlus 第一大关有 28 个阶段，也往往需要更大的预算。先看汇总中停住的位置和剩余敌人，再判断原因。
+- `not-selectable` 表示引擎没有把这个角色放进选人名单，例如模板和只能被召唤的傀儡，玩家无法用它闯关。它们只参与沙包、异常审计和目检。
+- `--jobs` 默认不超过 4。单个进程通常不到 100 MB 内存，主要消耗 CPU，机器繁忙时先调低。无限 MP 下鲁道夫的分身会继续分身，占满对象池，单局比其他角色慢几十倍，属于正常现象。
+
+### 放到另一台机器上跑
+
+五版全量首轮约 21 万局招式、6 百多局闯关，在 8 核 16 线程的桌面机上以 14 个进程约需 7 分钟，适合放到空闲的多核机器上。各步可重复执行，换用新提交时从拉取代码开始。以下为 Windows 的 PowerShell 写法，其他系统把目录联接换成 `ln -s`。
+
+```powershell
+git clone 仓库地址 lf2-web-qa
+cd lf2-web-qa
+git switch 待测分支
+mkdir dist
+cmd /c mklink /J dist\cas 资源目录\cas
+cmd /c mklink /J dist\manifests 资源目录\manifests
+python tools/build_engine.py --release --qa
+python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3
+```
+
+- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。
+- 首次运行时 `rustup` 会自动安装仓库固定的工具链。`wasm-opt` 可以不装，结果相同，只是稍慢。矩阵和普查脚本只用 Python 标准库，Node.js 24 或更新版本均可。
+- 进程数留出一两个线程给系统。机器上同时有人测量流畅度时先错开，满载会让对方的计时失真。
+- 看结果先读 `summary.md`，再用其中的命令在任一台机器上重放单局。逐帧结果与平台无关，不同系统上的同一局应当逐字段一致，可用来核对两边的代码和资源是否相同。
 
 ## 分身、幻术、天照与再战
 
@@ -63,6 +109,29 @@ done
 - 需要全景时将 `[{"index":0,"held":1,"seed":1,"distance":62}]` 这样的选择数组存入 JSON，给 `qa_visual_variants.py` 追加 `--selection 选择.json --timeline` 并指定新输出目录。每行最多展示六个阶段。用 `node tools/qa_visual.cjs . 矩阵.json 版本 输出目录 选择.json` 保留全画幅 BMP。
 - 固定距离没有扣血时按实际高度、纵深和生成位置重试，对称问题用相同种子和站位测双向。图集和复拍记录留在本机，公开仓库不存游戏画面。`ego-browser` 的实机检查还要覆盖屏幕布局、操作、音频和真实帧间衔接。
 
+## 未定义帧普查
+
+对象进入 `.dat` 没有定义的帧后没有画面，只剩一个影子。改动对象生成、切帧、落地或随机掉落时，用这项普查确认没有对象长期停在这种帧上。
+
+```bash
+cargo test -p lf2-gameplay --release --locked --test missing_frame_census -- --ignored --nocapture
+```
+
+五版同时运行，包含两项。第一项让全部可选角色分组进行八人电脑对战，再打前四个大关的开头，编译完成后约需一分钟。第二项逐条重放数据里每个指向未定义帧的 `next`、`opoint` 和关卡 `act`，以及引擎在受击、投掷、落地时写入的固定帧号，数秒完成。资源默认取上级目录中的 `dist/`，也可用 `LF2_DIST_DIR` 指定。
+
+输出列出每种对象停在哪个未定义帧、累计多少帧、其中多少帧有影子，以及单个对象的最长停留。最长停留超过 150 帧即失败。被抛到空中的石头会在未定义帧上停留几十帧，落地后恢复，被拿在手里的武器也会短暂经过未定义帧，这两种都属正常。重放结果中，`Recovered` 表示回到已定义的帧，`Removed` 表示对象被清除，`Unused` 表示这条引用没有触发，`Stuck` 即失败。关卡里的人物只允许 `Recovered`，否则该阶段无法通过。
+
+合成数据用例 `cargo test -p lf2-gameplay --locked --test undefined_frame` 不需要资源，覆盖下落、落地、清除、手持武器、燃烧烟雾、武器与飞行物受击、人物恢复和关卡首领出生。
+
+四个关卡的首领出生在未定义帧上，修改关卡生成或人物切帧后用下面的命令确认仍能过关：
+
+```bash
+node tools/qa_stage.cjs --edition ntsd --fighters 50 --start 1 --seeds 1,2 --budget 14000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver1 --fighters 51 --start 22 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 47 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 31 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+```
+
 ## 闯关
 
 用高伤害、范围攻击或护甲角色试跑。角色编号按版本分别解析，强度取决于关卡与操作策略。下面的命令从原版第一关连续运行，第二条单测生存的百波循环。
@@ -79,7 +148,9 @@ node tools/qa_stage_music.cjs
 | `--assisted` | 开局 F6，受伤后按 F7。省略时记录无辅助结果 |
 | `--difficulty` | 1 为普通，2 为简单 |
 | `--start` | 内部小关编号，如 20 表示第三大关起点 |
+| `--stall 10000` | 同一阶段停留超过这么多帧就以 `stalled` 结束，默认不启用 |
 | `--stop-after 1` | 观察到一次小关迁移后停止。分段和完整剧情分开统计 |
+| `--audit` | 结果附带整局的对象池水位与异常审计 |
 | `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
 
 主线由引擎 AI 和普通键位操作推进。仅看到敌人数量归零不足以证明过关，需保留阶段迁移与终局记录。2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后的出口。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
@@ -95,12 +166,12 @@ run=target/stress && mkdir -p "$run"
 python tools/build_engine.py --release --qa
 python tools/qa_moves.py dist "$run/matrix.json"
 cargo build --release -p lf2-stress
-CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p lf2-stress --target-dir "$run/o3"
+cargo build --profile desktop -p lf2-stress
 target/release/lf2-stress plan --matrix "$run/matrix.json" --out "$run/plan.json" --stage-ticks 400 --brawl-ticks 600
-target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-z" --label "原生 z" --threads 8
-"$run/o3/release/lf2-stress" run --plan "$run/plan.json" --out "$run/native-o3" --label "原生 O3" --threads 8
-node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm-z" --label "Wasm z" --threads 8
-target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-z" "$run/native-o3" "$run/wasm-z"
+target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-release" --label "原生 release" --threads 8
+target/desktop/lf2-stress run --plan "$run/plan.json" --out "$run/native-desktop" --label "原生 desktop" --threads 8
+node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm" --label "Wasm" --threads 8
+target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-release" "$run/native-desktop" "$run/wasm"
 target/release/lf2-stress census --out "$run/census.jsonl"
 ```
 
@@ -110,10 +181,12 @@ target/release/lf2-stress census --out "$run/census.jsonl"
 | `run --threads N` | 并行数，默认占满全部逻辑核。超过物理核数时单帧耗时会虚高，用来判断快慢时不要超过物理核数 |
 | `run --cases 3,17 --repeat 5` | 只跑指定用例并重复，配合 `--threads 1` 复核排名靠前的结果和波动 |
 | `report --top N` | 每张排名表的行数 |
+| `stress_wasm.cjs --hz N` | 改为按网页真实循环计时，见下文。`--loader` 指定配套的 `web/lf2_loader.js` |
 
 - 每个用例都从空的贴图与音效缓存开始，等同刚打开页面。每个逻辑帧渲染两次，两次之差就是首次解码贴图的代价，排名里的“热身后”已扣除它。开局第一帧属于加载画面，单独统计。
 - “最重显示帧”是带有逻辑步进的那一帧。“每逻辑帧 CPU”假设每次屏幕刷新都完整重绘，按 60 Hz 和 144 Hz 分别折算，是没有跳过重复画面时的上限。
 - Wasm 端看不到光栅拆分、解码的文件名和冻结对象，对应栏目留空，两次渲染相差 0.3 毫秒以上才算贴图解码，出现新音效的逻辑帧整帧计入音效解码。它不含浏览器把画面贴到屏幕的开销，这一项用 `ego-browser` 打开真实页面测量。
+- 上面的方式每个逻辑帧都强制重绘，只能看出单帧成本。`--hz 60` 或 `--hz 144` 改用网页的加载器逐个显示帧驱动引擎，由引擎决定何时步进、重绘和解码，因此能反映跳过重复画面和开局预先解码的效果。超时的显示帧会像垂直同步那样推迟下一帧。结果汇总打印在终端并写入 `run.json`：主线程每秒占用、每秒送出的画面数、显示帧耗时、错过的刷新次数、开局等待与其中最长的停顿。它不播放声音，也不计浏览器合成画面的时间，`report` 不读取这种结果。
 - `census` 逐个解码所有贴图和音效，找出单个文件的最大停顿。
 
 全量计划约一万个用例，8 个物理核上每种构建需要 8 至 20 分钟，适合放到空闲的机器上。在那台机器上克隆仓库并安装 [README](../README.md#安装) 列出的工具链后，用下面的命令传送资源。服务只提供一个带随机口令的压缩包，对方取走或超时后自动关闭并删除临时文件。
@@ -124,3 +197,45 @@ python tools/stress_host.py fetch 上一条命令打印的地址 上一条命令
 ```
 
 第一条在有资源的机器上运行，第二条在压测机上运行。压测机装有接管局域网流量的虚拟网卡时，用 `--source 压测机地址` 指定真实网卡。压测输出含角色与招式名称，只在本机保留，公开时仅附脱敏统计。
+
+## 黄金哈希
+
+`crates/lf2-golden` 让合成角色在五版规则下跑固定的对战、闯关、生存和军团场景，另渲染一组固定画面，把摘要与 `crates/lf2-golden/golden/*.txt` 比对。全程不需要游戏资源，用来发现引擎改动带来的意外变化，以及原生与 Wasm 之间的差异。
+
+```bash
+cargo test -p lf2-golden --locked
+python tools/build_engine.py --release --qa --no-web && node tools/qa_golden.cjs
+cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
+```
+
+第一条在原生环境比对，第二条让 QA Wasm 跑同一批场景。第三条改用本机 `dist/` 的真实数据，哪一版的数据文件与录制时不同就跳过哪一版，并打印 `SKIPPED`。
+
+每行依次是场景名、帧号和各项摘要。失败信息会指出每个场景第一处不一致的帧号，以及变化的是哪一项：
+
+| 摘要 | 内容 |
+| --- | --- |
+| `trace` | 从开局起逐帧累计的音效、事件、录像输入和 `state_hash64` |
+| `hash64` | 当帧的 `WorldState::state_hash64`，联机对账用的就是它 |
+| `world` | 对象池以外的全部状态，含两个随机数发生器 |
+| `live` | 在场对象的全部字段 |
+| `residue` | 空槽位里的残留数据和对象池的临时列表 |
+| `pixels` | 软件渲染的整张画面 |
+
+画面不一致时，用 `LF2_GOLDEN_DUMP=<目录> cargo test -p lf2-golden --test golden frames` 导出 BMP，在改动前后各导出一次再对照。
+
+同一批场景还用来核对联机回滚的紧凑快照：恢复后重放相同输入，战局、音效和事件必须与没有回滚过的一致。快照漏存的字段和空槽位残留是已知缺口，相应用例标为 `#[ignore]`，用 `cargo test -p lf2-golden --test compact_snapshot -- --ignored` 可列出具体差异。
+
+### 何时可以重新生成
+
+只有改动本来就要改变模拟结果或画面时才能重新生成，例如修复规则错误、调整渲染效果、改动场景自身。重构、性能优化、升级依赖或工具链不应改变任何一行，出现差异先当作缺陷排查。只有 `residue` 变化说明对局结果没变，仍要弄清原因。原生与 Wasm 不一致时一律不得重新生成。
+
+```bash
+LF2_BLESS=1 cargo test -p lf2-golden --locked
+LF2_BLESS=1 cargo test -p lf2-golden --locked --test real_assets -- --ignored
+```
+
+黄金文件与引起变化的代码放在同一个提交。两个分支都改了黄金文件时，由后合并的一方在合入 `main` 后重新生成，不要手工拼接冲突。PR 的实现方案或测试结果中要写清：
+
+- 哪项改动导致变化，为什么这是预期的结果。
+- 哪些场景、哪几项摘要变了，从第几帧开始，没有变化的场景是否也符合预期。
+- 重新生成后原生与 Wasm 是否仍然一致。画面有变化时附上改动前后的对照结论。

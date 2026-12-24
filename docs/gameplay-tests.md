@@ -215,7 +215,7 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 | 摘要 | 内容 |
 | --- | --- |
 | `trace` | 从开局起逐帧累计的音效、事件、录像输入和 `state_hash64` |
-| `hash64` | 当帧的 `WorldState::state_hash64`，联机对账用的就是它 |
+| `hash64` | 当帧的 `WorldState::state_hash64`，覆盖全部影响后续模拟的状态，回滚联机用它对账 |
 | `world` | 对象池以外的全部状态，含两个随机数发生器 |
 | `live` | 在场对象的全部字段 |
 | `residue` | 空槽位里的残留数据和对象池的临时列表 |
@@ -226,8 +226,9 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑：
 
 - 每 8 帧做一次最深的回滚，每一帧都会被重放。恢复后的状态必须与整体克隆逐字段相同，空槽位里的残留也算在内，因为引擎会读其中一部分。
+- 每帧打乱 `state_hash64` 不覆盖的内容，战局、音效和事件必须不变。某个字段既不进哈希又影响了战局时，这里会失败，前提是场景用到了它。空槽位的 13 个哈希字段中，这批场景只用到 `click_attack` 和 `click_jump`，其余靠阅读代码确认，见 `hash_vacant_slot`。
 
-`WorldState` 新增字段后，`WorldState::copy_from`（快照）和 `crates/lf2-gameplay/src/digest.rs`（上表各项摘要）在补上它之前都无法编译。它内部的结构新增字段时只有后者需要补。
+`WorldState` 新增字段后，`WorldState::copy_from`（快照）和 `crates/lf2-gameplay/src/digest.rs`（哈希与上表各项摘要）在补上它之前都无法编译。它内部的结构新增字段时只有后者需要补。只交给画面和声音、模拟不再读回的字段在 `digest.rs` 中标 `#[output]`。
 
 ### 何时可以重新生成
 

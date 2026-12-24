@@ -1,10 +1,10 @@
 //! What rollback matches need from the simulation: both sides stay identical, whichever of them had
 //! to roll back.
 
-use lf2_core::Edition;
+use lf2_core::{Edition, ObjSlot, VisualRng, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::digest::digest_outside_the_pool;
-use lf2_gameplay::{WorldRollbackSim, WorldState};
+use lf2_gameplay::{AudioEvent, HitSpark, Object, WorldRollbackSim, WorldState};
 use lf2_golden::assets::synthetic_db;
 use lf2_golden::battle::{Match, Scenario, SCENARIOS};
 use lf2_golden::digest::{world_differences, Hasher};
@@ -103,6 +103,119 @@ fn rolling_back_leaves_no_trace() {
                 }
             }
             sim.world = replay.world;
+        }
+        Ok(())
+    });
+}
+
+/// Assigns noise to the listed fields.
+macro_rules! scramble {
+    ($object:ident, $noise:ident, $ty:ident: $($field:ident),+ $(,)?) => {
+        $($object.$field = scramble!(@$ty $noise);)+
+    };
+    (@int $noise:ident) => { $noise.next_range(400) as _ };
+    (@float $noise:ident) => { f64::from($noise.next_range(400)) - 200.0 };
+    (@bool $noise:ident) => { $noise.next_range(2) == 1 };
+    (@slot $noise:ident) => { Some(ObjSlot($noise.next_range(400) as u16)) };
+}
+
+/// Replaces everything that `state_hash64` does not cover in a slot without an object.
+fn scramble_vacant_slot(object: &mut Object, noise: &mut VisualRng) {
+    scramble!(object, noise, int:
+        move_counter, dash_counter, blink_time, attacks, frame_id2, frame_id3, facing, cpoint_hurt,
+        wait_counter, cpoint_caught, cpoint_hold_timer, weapon_id, fall, shaking, bdefend,
+        attack_press, jump_press, defend_press, defend_lock, right_press, left_press, up_press,
+        down_press, click_dra, click_dla, click_dua, click_dda, click_drj, click_dlj, click_duj,
+        click_ddj, click_dja, curing_hp, heal_timer, flag_e8, has_arest, can_hit_flag, flag_eb,
+        arest, successful_attacks, attackable_distance, vulnerable_distance, clone, dark_hp,
+        max_hp, mp, reserve, join_reserve, join_hp, pic_no_gain, weapon_hp, thrown_injury, uid,
+        fusion_state, fusion_self_id, fusion_partner_id, firen_counter, transformed_to_id,
+        armor_multiplier, player_index, total_attack, hp_lost, mp_used, owner, kills,
+        get_weapon_counter, enemy, team, chase_target, ai_target_x, ai_target_z, follow_order,
+        lua_last_frame_notified,
+    );
+    scramble!(object, noise, float:
+        pic_x_gain, y_accl, z_accl, x_velocity, y_velocity, z_velocity, x_position, z_position,
+    );
+    scramble!(object, noise, bool:
+        holding_up, holding_down, holding_left, holding_right, holding_attack, holding_jump,
+        holding_defend, click_up, click_down, click_left, click_right, click_defend, blocked_up,
+        blocked_down, blocked_left, blocked_right, lua_spawn_notified,
+    );
+    object.vrest_of_objects.fill(noise.next_range(256) as u8);
+    object.itr_of_attack.fill(noise.next_range(256) as u8);
+    scramble!(object, noise, slot: thrower_slot, fusion_partner);
+    object.injured_of_attack = std::array::from_fn(|_| noise.next_range(400) as i32);
+    object.input_history = std::array::from_fn(|_| noise.next_range(10) as i32);
+    scramble_sparks(object, noise);
+}
+
+fn scramble_sparks(object: &mut Object, noise: &mut VisualRng) {
+    object.spark_count = noise.next_range(11) as usize;
+    object.sparks = std::array::from_fn(|_| HitSpark {
+        x: noise.next_range(2000) as i32,
+        y: noise.next_range(600) as i32,
+        kind: noise.next_range(40) as i32,
+    });
+}
+
+/// Replaces what `state_hash64` leaves out: output of the simulation, and in a slot without an
+/// object everything but the few fields that the engine still looks at.
+fn scramble_unhashed_state(
+    world: &mut WorldState,
+    was_occupied: &[bool; MAX_OBJECTS],
+    frame: u32,
+    noise: &mut VisualRng,
+) {
+    world.visual_rng = VisualRng::new(noise.next_u64());
+    world.hud_visible = !world.hud_visible;
+    world.audio_events.push(AudioEvent::FixedSound {
+        world_x: 0,
+        fixed_id: 0,
+    });
+    world.world_events.clear();
+    world.pool.spawned_this_tick = std::array::from_fn(|_| noise.next_range(2) == 1);
+    world.pool.active_attackers.push(ObjSlot(0));
+    world.pool.active_targets.clear();
+    for (slot, object) in world.pool.slots.iter_mut().enumerate() {
+        if world.pool.exists[slot] {
+            scramble_sparks(object, noise);
+        // Slots just vacated, as others still refer to them, and to save time a few of the rest.
+        } else if was_occupied[slot] || slot % 16 == frame as usize % 16 {
+            scramble_vacant_slot(object, noise);
+        }
+    }
+}
+
+/// If the simulation read anything that the hash leaves out, two peers could drift apart without
+/// either of them noticing where it began.
+#[test]
+fn state_outside_the_hash_does_not_influence_the_match() {
+    check_all(|scenario, db| {
+        let mut game = Match::new(scenario, db);
+        let mut scrambled = game.clone();
+        let mut noise = VisualRng::new(1);
+        let mut was_occupied = [true; MAX_OBJECTS];
+        while game.frame() < scenario.frames {
+            scramble_unhashed_state(
+                &mut scrambled.world,
+                &was_occupied,
+                game.frame(),
+                &mut noise,
+            );
+            was_occupied = game.world.pool.exists;
+            if game.frame() % 16 == 0 && scrambled.world.state_hash64() != game.world.state_hash64()
+            {
+                return Err(format!(
+                    "the hash covers scrambled state, frame {}",
+                    game.frame()
+                ));
+            }
+            game.step();
+            scrambled.step();
+            if scrambled.trace() != game.trace() {
+                return Err(format!("the match changes at frame {}", game.frame()));
+            }
         }
         Ok(())
     });

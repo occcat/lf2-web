@@ -25,7 +25,7 @@ use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch, TournamentState};
 use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
 use lf2_core::{
-    fnv1a64, Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
+    Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
     UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
@@ -509,65 +509,10 @@ impl WorldState {
         sum
     }
 
-    /// Deterministic 64-bit FNV-1a snapshot hash for rollback desync detection & parity tests.
+    /// Hash of everything that influences the rest of the match, for detecting that the two sides of
+    /// a rollback match have drifted apart. Equal states hash the same on every platform.
     pub fn state_hash64(&self) -> u64 {
-        let mut buf = Vec::with_capacity(256);
-        let push_i32 = |b: &mut Vec<u8>, v: i32| b.extend_from_slice(&v.to_le_bytes());
-        let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
-        let push_u64 = |b: &mut Vec<u8>, v: u64| b.extend_from_slice(&v.to_le_bytes());
-
-        push_u64(&mut buf, self.tick_count);
-        push_i32(&mut buf, self.rng.index_i() as i32);
-        push_i32(&mut buf, self.camera_x);
-        push_i32(&mut buf, self.camera_vx);
-        push_i32(&mut buf, self.shake);
-        push_i32(&mut buf, self.counter_12);
-        push_i32(&mut buf, self.counter_3);
-        push_i32(&mut buf, self.round_counter);
-        push_i32(&mut buf, self.winning_team);
-        push_u32(&mut buf, self.stage_runtime.current_stage_id);
-        push_u32(&mut buf, self.stage_runtime.current_phase);
-        push_u32(&mut buf, self.stage_runtime.phase_ticks);
-        push_i32(&mut buf, self.stage_runtime.hero_bag_cursor);
-        for &h in &self.stage_runtime.hero_bag {
-            push_u32(&mut buf, h);
-        }
-        push_u64(&mut buf, self.stage_runtime.vars.state_hash64());
-
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
-            let o = &self.pool.slots[i];
-            push_u32(&mut buf, i as u32);
-            push_u32(&mut buf, u32::from(o.file_idx.0));
-            push_i32(&mut buf, o.x);
-            push_i32(&mut buf, o.y);
-            push_i32(&mut buf, o.z);
-            push_u64(&mut buf, o.x_position.to_bits());
-            push_u64(&mut buf, o.y_position.to_bits());
-            push_u64(&mut buf, o.z_position.to_bits());
-            push_u64(&mut buf, o.x_velocity.to_bits());
-            push_u64(&mut buf, o.y_velocity.to_bits());
-            push_u64(&mut buf, o.z_velocity.to_bits());
-            push_i32(&mut buf, o.hp);
-            push_i32(&mut buf, o.dark_hp);
-            push_i32(&mut buf, o.mp);
-            push_u32(&mut buf, o.frame_id1);
-            push_u32(&mut buf, o.team);
-            push_u32(&mut buf, u32::from(o.facing));
-            push_i32(&mut buf, o.blink_time);
-            push_i32(&mut buf, o.wait_counter);
-            push_i32(&mut buf, o.weapon_type);
-            push_i32(&mut buf, o.weapon_id);
-            push_i32(&mut buf, o.cpoint_catcher);
-            push_i32(&mut buf, o.cpoint_caught);
-            push_i32(&mut buf, o.fusion_state);
-            push_i32(&mut buf, o.firen_counter as i32);
-            push_i32(&mut buf, o.transformed_to_id);
-            push_u64(&mut buf, o.vars.state_hash64());
-        }
-        fnv1a64(&buf)
+        crate::digest::hash_simulation(self)
     }
 
     /// Folded 32-bit state checksum (`(h ^ (h >> 32)) as u32`) for `lf2-net` datagrams.

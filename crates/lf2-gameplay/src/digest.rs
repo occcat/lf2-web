@@ -1,15 +1,16 @@
 //! Walks over the complete simulation state, field by field.
 //!
 //! Every struct is taken apart without a `..` rest pattern. A new field in the engine therefore
-//! does not compile until someone lists it here, so the comparisons and golden hashes built on this
-//! cannot silently fall behind.
+//! does not compile until someone lists it here, and with it decides whether the simulation reads
+//! it, so neither [`WorldState::state_hash64`] nor the golden hashes can silently fall behind.
 
 use crate::{
     AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
-    BattleSkirmishRuntime, BattleUnitSlot, HitSpark, LuaDialogueBanner, Object, PlayerSlotConfig,
-    StageActiveQueueSlot, StageRuntime, StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime,
-    TournamentContestant, TournamentController, TournamentDifficulty, TournamentManager,
-    TournamentMatch, TournamentMatchType, TournamentRound, TournamentState, WorldEvent, WorldState,
+    BattleSkirmishRuntime, BattleUnitSlot, HitSpark, LuaDialogueBanner, Object, ObjectPool,
+    PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState, SurvivalDifficulty,
+    SurvivalRuntime, TournamentContestant, TournamentController, TournamentDifficulty,
+    TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound, TournamentState,
+    WorldEvent, WorldState,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -17,6 +18,12 @@ use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, Visu
 pub trait Sink {
     fn word(&mut self, value: u64);
     fn bytes(&mut self, value: &[u8]);
+
+    /// Whether to include the fields marked `#[output]`. They hold what the simulation hands to the
+    /// screen and the speakers, and it never reads them back.
+    fn wants_output(&self) -> bool {
+        true
+    }
 
     fn enter(&mut self, _name: &'static str) {}
     fn enter_index(&mut self, _index: usize) {}
@@ -62,6 +69,24 @@ impl Sink for Hasher {
             word[..rest.len()].copy_from_slice(rest);
             self.word(u64::from_le_bytes(word));
         }
+    }
+}
+
+/// Leaves out what cannot influence the rest of the match.
+#[derive(Default)]
+struct SimulationHasher(Hasher);
+
+impl Sink for SimulationHasher {
+    fn word(&mut self, value: u64) {
+        self.0.word(value);
+    }
+
+    fn bytes(&mut self, value: &[u8]) {
+        self.0.bytes(value);
+    }
+
+    fn wants_output(&self) -> bool {
+        false
     }
 }
 
@@ -353,7 +378,7 @@ digest_structs! {
         reserve, join_reserve, join_hp, pic_no_gain, weapon_hp, thrown_injury, uid, fusion_state,
         fusion_partner, fusion_self_id, fusion_partner_id, firen_counter, transformed_to_id,
         armor_multiplier, player_index, total_attack, hp_lost, mp_used, owner, kills,
-        get_weapon_counter, enemy, team, spark_count, sparks, blocked_up, blocked_down,
+        get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
         input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
     }
@@ -368,6 +393,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             #[separate]
             pool,
             rng,
+            #[output]
             visual_rng,
             edition,
             mode,
@@ -405,6 +431,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             winning_team,
             battle_elapsed,
             tick_count,
+            #[output]
             hud_visible,
             stage_camera_bound,
             stage_player_x_bound,
@@ -426,8 +453,94 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             battle_troop_death_counted,
             tournament_mgr,
             tournament_active_match,
+            #[output]
             audio_events,
+            #[output]
             world_events,
         }
     );
+}
+
+/// Hashes what the engine still reads from a slot after its object is gone.
+///
+/// The original game follows stored slot numbers without checking that the slot is in use, and the
+/// port keeps that behaviour. Add a field here when code starts to read it from such a slot.
+/// `tests/rollback_state.rs` in `lf2-golden` looks for missing ones, but its matches do not run into
+/// all of these cases.
+fn hash_vacant_slot(object: &Object, hasher: &mut Hasher) {
+    let mut pair = |a: i32, b: i32| hasher.word(u64::from(a as u32) << 32 | u64::from(b as u32));
+    // Target of a homing projectile. Several of the cases below need `file_idx` as well.
+    pair(object.x, object.y);
+    pair(object.z, object.hp);
+    pair(i32::from(object.file_idx.0), object.frame_id1 as i32);
+    // Holder or held weapon of an object in a fight.
+    pair(object.holder_id, object.weapon_type);
+    // Catcher of a caught fighter.
+    pair(object.cpoint_catcher, object.frame_id4 as i32);
+    // Buttons of the first eight slots, which skip the end of a round.
+    pair(object.click_attack.into(), object.click_jump.into());
+    object.y_position.digest(hasher);
+}
+
+/// See [`WorldState::state_hash64`].
+pub(crate) fn hash_simulation(world: &WorldState) -> u64 {
+    let mut hasher = SimulationHasher::default();
+    digest_outside_the_pool(world, &mut hasher);
+    let ObjectPool {
+        exists,
+        slots,
+        // Never read, or rebuilt by every frame before use.
+        spawned_this_tick: _,
+        active_attackers: _,
+        active_targets: _,
+    } = &world.pool;
+    exists.digest(&mut hasher);
+    for (object, &occupied) in slots.iter().zip(exists) {
+        if occupied {
+            object.digest(&mut hasher);
+        } else {
+            hash_vacant_slot(object, &mut hasher.0);
+        }
+    }
+    hasher.0.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Applies one change to a fresh world with a single fighter and tells whether the hash moves.
+    fn notices(change: impl FnOnce(&mut WorldState)) -> bool {
+        let mut world = WorldState::new(Edition::Vanilla);
+        world.pool.exists[3] = true;
+        let before = world.state_hash64();
+        change(&mut world);
+        world.state_hash64() != before
+    }
+
+    #[test]
+    fn hash_covers_what_the_simulation_reads() {
+        assert!(notices(|w| {
+            let table = *w.rng.table();
+            w.rng.load_table(&table, 0, 1);
+        }));
+        assert!(notices(|w| w.input_phase = 1));
+        assert!(notices(|w| w.slots[7].is_human = true));
+        assert!(notices(|w| w.stage_runtime.phase_has_boss = true));
+        assert!(notices(|w| w.pool.exists[4] = true));
+        assert!(notices(|w| w.pool.slots[3].vrest_of_objects[399] = 1));
+        assert!(notices(|w| w.pool.slots[3].holding_jump = true));
+        // Slots without an object still count where the engine looks at them.
+        assert!(notices(|w| w.pool.slots[5].x = 1));
+        assert!(notices(|w| w.pool.slots[5].click_jump = true));
+    }
+
+    #[test]
+    fn hash_ignores_output_and_unused_leftovers() {
+        assert!(!notices(|w| w.visual_rng = VisualRng::new(1)));
+        assert!(!notices(|w| w.hud_visible = false));
+        assert!(!notices(|w| w.world_events.push(WorldEvent::ReturnToMenu)));
+        assert!(!notices(|w| w.pool.slots[3].spark_count = 1));
+        assert!(!notices(|w| w.pool.slots[5].kills = 1));
+    }
 }

@@ -235,6 +235,13 @@ pub extern "C" fn lf2_frame_tick(now_ms: f64) {
     with_host(|host| host.app.frame_tick(now_ms));
 }
 
+/// Changes whenever `lf2_frame_rgba_ptr` holds a newly drawn picture. Hosts skip presenting while
+/// it stays the same; loaders built before this export simply present every frame.
+#[no_mangle]
+pub extern "C" fn lf2_frame_serial() -> u32 {
+    with_host(|host| host.app.frame_serial())
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_frame_rgba_ptr() -> *const u8 {
     with_host(|host| host.sw.as_rgba_bytes().as_ptr())

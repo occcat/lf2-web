@@ -2126,7 +2126,8 @@ function updateDrawerScopeButtons() {
         desiredBgmUrl,
         musicState: musicState(),
         masterVolPct,
-        activeSinkId
+        activeSinkId,
+        mixer: window.Module && Module.audioStatus ? Module.audioStatus() : null
       };
     },
     unlockAudio,

@@ -665,6 +665,12 @@ impl FileDef {
     }
 }
 
+/// Whether a word closes an `itr` whose `itr_end:` is missing. The original reads on until the next
+/// `itr_end:`, through whatever the file means to say in between.
+fn ends_unclosed_itr(word: &[u8]) -> bool {
+    matches!(word, b"bdy:" | b"opoint:")
+}
+
 struct DatScanner {
     tokens: Vec<Vec<u8>>, // reversed stack
 }
@@ -1488,6 +1494,10 @@ pub fn parse_dat_content_with_sounds(
                                     if st == b"itr_end:" {
                                         break;
                                     }
+                                    if ends_unclosed_itr(&st) {
+                                        scan.push_back(st);
+                                        break;
+                                    }
                                     if st == b"<frame_end>" {
                                         hit_boundary = true;
                                         break;
@@ -1555,6 +1565,10 @@ pub fn parse_dat_content_with_sounds(
                             } else {
                                 while let Some(st) = scan.next() {
                                     if st == b"itr_end:" {
+                                        break;
+                                    }
+                                    if ends_unclosed_itr(&st) {
+                                        scan.push_back(st);
                                         break;
                                     }
                                     if st == b"<frame_end>" {
@@ -1886,6 +1900,39 @@ weapon_hit_sound: data\001.wav
         // Other frames start from scratch.
         let between = file.frames.get(6).unwrap();
         assert_eq!((between.state, between.mp, between.opoint.oid), (0, 0, 0));
+    }
+
+    #[test]
+    fn an_unclosed_itr_ends_where_the_next_part_begins() {
+        let body = "bdy:\n kind: 0 x: 1 y: 2 w: 3 h: 4\n bdy_end:\n";
+        let spawn = "opoint:\n kind: 1 x: 24 y: 27 oid: 503\n opoint_end:\n";
+        let itr = "itr:\n kind: 0 x: 6 y: 16 w: 39 h: 19 dvx: 8 injury: 55\n";
+        // The sixth itr is one too many. It is left out, not what follows it.
+        for (itrs, parts) in [
+            (itr.to_string(), [body, spawn]),
+            (itr.to_string(), [spawn, body]),
+            (format!("{itr}itr_end:\n").repeat(5) + itr, [body, spawn]),
+        ] {
+            let kept = itrs.matches("itr:").count().min(5);
+            let text = format!(
+                "<frame> 48 a\n next: 49\n{itrs}{}<frame_end>\n<frame> 49 b\n next: 50\n<frame_end>\n",
+                parts.concat()
+            );
+            let file = parse_dat_content(text.as_bytes(), 500, 3);
+            let frame = file.frames.get(48).unwrap();
+            let attacks = frame.itrs(&file.frames);
+            assert_eq!(attacks.len(), kept, "{text}");
+            for it in attacks {
+                assert_eq!((it.kind, it.x, it.y, it.w, it.h), (0, 6, 16, 39, 19));
+                assert_eq!((it.dvx, it.injury), (8, 55));
+            }
+            let bodies = frame.bdys(&file.frames);
+            assert_eq!(bodies.len(), 1, "{text}");
+            assert_eq!((bodies[0].x, bodies[0].y, bodies[0].w), (1, 2, 3));
+            assert_eq!((frame.opoint.kind, frame.opoint.oid), (1, 503));
+            assert_eq!((frame.opoint.x, frame.opoint.y), (24, 27));
+            assert_eq!(file.frames.get(49).unwrap().next, 50);
+        }
     }
 
     #[test]

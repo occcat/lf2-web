@@ -15,11 +15,16 @@ use lf2_testkit::oracle::{self, CppDat, CppLfr, ExternalOracle};
 use serde_json::Value;
 use std::fs;
 
-/// Files that define a frame twice. The C++ port lost what only the first definition says, while the
-/// original keeps it, and so does this port.
-const FRAMES_CPP_LOST_PARTS_OF: [&str; 3] = [
+/// Files that define a frame twice or forget an `itr_end:`. The C++ port lost what only the first
+/// definition says, and it took whatever follows an unclosed `itr` for a part of it.
+const FRAMES_CPP_LOST_PARTS_OF: [&str; 8] = [
+    "00d2ef4999f6ff335dcf.dat", // heart0.dat of NTSD
+    "06abb76ab4281e70da80.dat", // heart3.dat of NTSD
+    "0facf1d1c91553da96f3.dat", // heart2.dat of NTSD
     "6b18dc50dc2e2cffef4f.dat", // deep.dat of ver1 to ver3
+    "7d24cbda651bec7aa63e.dat", // heart.dat of NTSD
     "d625e9267ca102273fe7.dat", // bacon.dat of NTSD, which is not in its data.txt
+    "e0815548a7e741c313a7.dat", // weapon4.dat of NTSD
     "f3d3562adde2faada7ab.dat", // etc.dat of ver3
 ];
 

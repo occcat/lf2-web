@@ -308,7 +308,10 @@ pub fn decode_wav(raw: &[u8]) -> Result<DecodedWav, WavError> {
     let data = pcm_data.ok_or(WavError::MissingChunk("data"))?;
 
     let samples_f32: Vec<f32> = match bits_per_sample {
-        8 => data.iter().map(|&b| (f32::from(b) - 128.0) / 128.0).collect(),
+        8 => data
+            .iter()
+            .map(|&b| (f32::from(b) - 128.0) / 128.0)
+            .collect(),
         16 => data
             .chunks_exact(2)
             .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0)
@@ -460,7 +463,10 @@ mod tests {
             16,
             18,
             &pcm,
-            &[(b"LIST", b"INFO\x01\x02\x03"), (b"fact", &[0xDE, 0x00, 0x00, 0x00])],
+            &[
+                (b"LIST", b"INFO\x01\x02\x03"),
+                (b"fact", &[0xDE, 0x00, 0x00, 0x00]),
+            ],
         );
         // Append trailing zero/junk bytes
         wav.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xAA]);

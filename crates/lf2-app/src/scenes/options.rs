@@ -402,7 +402,9 @@ mod tests {
         let (cs, acts_save) = ui.handle_mouse_click(580, 455, &live, Some(&mut vfs));
         assert!(cs);
         assert!(acts_save.contains(&HostAction::ChangeScene(SceneId::Title)));
-        let saved_bytes = vfs.read_file("data/control.txt").expect("saved control.txt");
+        let saved_bytes = vfs
+            .read_file("data/control.txt")
+            .expect("saved control.txt");
         let reparsed = ControlConfig::parse(&String::from_utf8_lossy(saved_bytes)).unwrap();
         assert_eq!(reparsed.action_key(0, CtrlAction::Attack), b'U' as i32);
         assert_eq!(reparsed.action_key(1, CtrlAction::Jump), 1003);

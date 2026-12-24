@@ -152,10 +152,7 @@ pub fn get_sprite_rect(file: &FileDef, pic: u32) -> Option<(usize, Rect)> {
             let row_idx = sub_idx / frames_per_row;
             let w = sheet.w;
             let h = sheet.h;
-            return Some((
-                i,
-                Rect::new(col_idx * (w + 1), row_idx * (h + 1), w, h),
-            ));
+            return Some((i, Rect::new(col_idx * (w + 1), row_idx * (h + 1), w, h)));
         }
     }
     None
@@ -312,7 +309,11 @@ pub fn smooth_sprite_edges(img: &mut RgbaImage, cell_w: u32, cell_h: u32) {
                     }
 
                     let dx: isize = if left_is_solid != center { -1 } else { 1 };
-                    let dy: isize = if above_is_solid != center { -stride } else { stride };
+                    let dy: isize = if above_is_solid != center {
+                        -stride
+                    } else {
+                        stride
+                    };
                     if solid(px[(idx + dx + dy) as usize]) == center
                         || solid(px[(idx - dx + dy) as usize]) != center
                         || solid(px[(idx + dx - dy) as usize]) != center
@@ -451,8 +452,22 @@ mod tests {
 
         let rs = RowSpanSprite::from_image(&img);
         assert_eq!(rs.row_spans(0).len(), 2);
-        assert_eq!(rs.row_spans(0)[0], RowSpan { x_offset: 2, len: 2, texel_start: 0 });
-        assert_eq!(rs.row_spans(0)[1], RowSpan { x_offset: 7, len: 1, texel_start: 2 });
+        assert_eq!(
+            rs.row_spans(0)[0],
+            RowSpan {
+                x_offset: 2,
+                len: 2,
+                texel_start: 0
+            }
+        );
+        assert_eq!(
+            rs.row_spans(0)[1],
+            RowSpan {
+                x_offset: 7,
+                len: 1,
+                texel_start: 2
+            }
+        );
         assert!(rs.row_spans(1).is_empty());
         assert_eq!(rs.row_spans(2).len(), 1);
         assert_eq!(rs.texels.len(), 4);

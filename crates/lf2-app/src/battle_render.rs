@@ -130,9 +130,7 @@ pub fn compute_world_visible_opponents(
 
     let view_x = battle_view_x(world, db, world.bg_width);
     compute_opponent_hp(
-        pairs
-            .iter()
-            .map(|(view, fidx)| (view, &db.files[*fidx])),
+        pairs.iter().map(|(view, fidx)| (view, &db.files[*fidx])),
         ally_team,
         view_x,
         0,
@@ -235,16 +233,10 @@ pub fn render_battle_world(
         if let Some(sh_tex) = shadow_tex {
             if world.is_shadow_visible(db, ObjSlot(idx as u16)) {
                 let o = &world.pool.slots[idx];
-                let (sx, sz) = vis_override.map(|(vx, _, vz)| (vx, vz)).unwrap_or((o.x, o.z));
-                renderer.draw_shadow(
-                    sh_tex,
-                    sx,
-                    sz,
-                    view_x,
-                    0,
-                    sh_w,
-                    sh_h,
-                );
+                let (sx, sz) = vis_override
+                    .map(|(vx, _, vz)| (vx, vz))
+                    .unwrap_or((o.x, o.z));
+                renderer.draw_shadow(sh_tex, sx, sz, view_x, 0, sh_w, sh_h);
             }
         }
 
@@ -292,7 +284,8 @@ pub fn render_battle_world(
         }
 
         // "1P..4P" / "Com" tag
-        if (idx < 20 || (view.team != 5 && file.obj_type == TYPE_CHARACTER)) && view.blink_time > -25
+        if (idx < 20 || (view.team != 5 && file.obj_type == TYPE_CHARACTER))
+            && view.blink_time > -25
         {
             let is_human_tag = idx < 10 && world.slots[if idx < 8 { idx } else { 0 }].is_human;
             let tag = if is_human_tag {
@@ -301,8 +294,7 @@ pub fn render_battle_world(
                 "Com".to_string()
             };
             let tag_w = (tag.len() as i32) * 9;
-            let tx = (view.x + view.gain_x - view_x - (tag_w / 2))
-                .clamp(0, (0x31a - tag_w).max(0));
+            let tx = (view.x + view.gain_x - view_x - (tag_w / 2)).clamp(0, (0x31a - tag_w).max(0));
             let ty = view.z + 3;
             let (tr, tg, tb) = match view.team {
                 1 => (150, 200, 255),
@@ -415,9 +407,32 @@ pub fn render_battle_world(
 
     // 6b. Live Battle Mode army counts & formation overlays (0x0043a860)
     if world.mode == GameMode::Battle {
-        renderer.draw_text_opaque(&world.last_battle_hud.team1_line, 10, 0x6e, 0, 0x00ff_b294, 1);
-        renderer.draw_text_opaque(&world.last_battle_hud.team2_line, 0x1c2, 0x6e, 0, 0x00ad_a6ff, 1);
-        renderer.draw_text(&world.last_battle_hud.team1_formation_line, 10, 0x85, 255, 255, 255, 1, true);
+        renderer.draw_text_opaque(
+            &world.last_battle_hud.team1_line,
+            10,
+            0x6e,
+            0,
+            0x00ff_b294,
+            1,
+        );
+        renderer.draw_text_opaque(
+            &world.last_battle_hud.team2_line,
+            0x1c2,
+            0x6e,
+            0,
+            0x00ad_a6ff,
+            1,
+        );
+        renderer.draw_text(
+            &world.last_battle_hud.team1_formation_line,
+            10,
+            0x85,
+            255,
+            255,
+            255,
+            1,
+            true,
+        );
         renderer.draw_text(
             &world.last_battle_hud.team2_formation_line,
             world.last_battle_hud.team2_formation_x,
@@ -491,7 +506,14 @@ pub fn render_battle_world(
             };
             renderer.draw_text(&ptag, 0xce, text_y, 255, 255, 255, 1, true);
             renderer.draw_text_opaque(&obj.kills.to_string(), 0x10f, text_y, 0, 0xaa_aaff, 1);
-            renderer.draw_text_opaque(&obj.total_attack.to_string(), 0x146, text_y, 0, 0xaa_aaff, 1);
+            renderer.draw_text_opaque(
+                &obj.total_attack.to_string(),
+                0x146,
+                text_y,
+                0,
+                0xaa_aaff,
+                1,
+            );
             renderer.draw_text_opaque(&obj.hp_lost.to_string(), 0x186, text_y, 0, 0xaa_f0f0, 1);
             renderer.draw_text_opaque(&obj.mp_used.to_string(), 0x1c6, text_y, 0, 0xaa_f0f0, 1);
             renderer.draw_text_opaque(
@@ -510,7 +532,11 @@ pub fn render_battle_world(
                     obj.team as i32 == world.winning_team
                 };
                 let badge = if won {
-                    if obj.hp > 0 { wa } else { wd }
+                    if obj.hp > 0 {
+                        wa
+                    } else {
+                        wd
+                    }
                 } else {
                     ld
                 };
@@ -536,7 +562,12 @@ pub fn render_battle_world(
         let tbuf = if secs < 3600 {
             format!("{:02} : {:02}", secs / 60, secs % 60)
         } else {
-            format!("{:02} : {:02} : {:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+            format!(
+                "{:02} : {:02} : {:02}",
+                secs / 3600,
+                (secs % 3600) / 60,
+                secs % 60
+            )
         };
         let time_y = if world.mode == GameMode::Battle {
             top_y + 0x70 + rows_h
@@ -615,7 +646,8 @@ pub fn render_battle_world(
     // 11. Upgraded real-time world-space F10 hitbox debug overlay
     renderer.set_hitbox_debug(cfg.hitbox_debug);
     if cfg.hitbox_debug {
-        let mut dbg_entities: Vec<(EntityRenderView, usize)> = Vec::with_capacity(active_indices.len());
+        let mut dbg_entities: Vec<(EntityRenderView, usize)> =
+            Vec::with_capacity(active_indices.len());
         for &idx in &active_indices {
             let o = &world.pool.slots[idx];
             dbg_entities.push((object_to_render_view(idx, o), o.file_idx.as_usize()));

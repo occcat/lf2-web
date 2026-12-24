@@ -27,7 +27,9 @@ fn locate_dist_dir() -> PathBuf {
 
 /// Minimal zero-dependency scanner for `dist/manifests/<edition>.json` `"files"` map entries.
 fn load_edition_db(dist_dir: &Path, ed: Edition) -> AssetDb {
-    let manifest_path = dist_dir.join("manifests").join(format!("{}.json", ed.as_str()));
+    let manifest_path = dist_dir
+        .join("manifests")
+        .join(format!("{}.json", ed.as_str()));
     let text = fs::read_to_string(&manifest_path).expect("read edition manifest");
     let files_pos = text.find("\"files\"").expect("find files key");
     let rest = &text[files_pos..];
@@ -104,7 +106,11 @@ fn five_edition_ai_battle_and_stage_rollback_determinism() {
             .filter(|r| r.id != RANDOM_ROSTER_ID)
             .map(|r| r.id)
             .collect();
-        assert!(playable.len() >= 2, "[{}] expected >= 2 playable fighters", ed.as_str());
+        assert!(
+            playable.len() >= 2,
+            "[{}] expected >= 2 playable fighters",
+            ed.as_str()
+        );
 
         // 1. 60-tick AI-vs-AI VS battle + snapshot/rollback bit-exact parity
         let mut world = WorldState::new(ed);

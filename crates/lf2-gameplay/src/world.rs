@@ -29,11 +29,11 @@ use lf2_core::{
     UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
-    LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
-    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_DIZZY, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
-    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY,
-    TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON,
-    TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS, MILK_DAT,
+    RUDOLF_DAT, STATE_BURNING, STATE_DIZZY, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
+    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
+    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
+    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef};
 
@@ -91,7 +91,9 @@ pub enum WorldEvent {
         world_x: i32,
         path: String,
     },
-    BackgroundChanged { bg_index: usize },
+    BackgroundChanged {
+        bg_index: usize,
+    },
     ReturnToMenu,
     TournamentMatchFinished {
         winner_team: i32,
@@ -1004,9 +1006,7 @@ impl WorldState {
                                 ));
                             }
                         } else {
-                            let wave = self
-                                .survival_runtime
-                                .generate_wave(db.edition, next_wave);
+                            let wave = self.survival_runtime.generate_wave(db.edition, next_wave);
                             self.stage_runtime.spawn_custom_wave(
                                 &mut self.pool,
                                 db,
@@ -1677,10 +1677,8 @@ impl WorldState {
                     } else {
                         60
                     };
-                    let sz = self.rng.next(0, 30)
-                        + self.bg_zmin
-                        + 30
-                        + self.rng.next(0, 30) * (zw / 30);
+                    let sz =
+                        self.rng.next(0, 30) + self.bg_zmin + 30 + self.rng.next(0, 30) * (zw / 30);
                     let w = &mut self.pool.slots[fs.as_usize()];
                     w.reset();
                     w.file_idx = wf_idx;
@@ -1755,7 +1753,11 @@ impl WorldState {
                 }
             } else if file.obj_type == TYPE_CHARACTER {
                 let x_min = if i < 20 {
-                    if obj.team == 5 { -300.0 } else { 0.0 }
+                    if obj.team == 5 {
+                        -300.0
+                    } else {
+                        0.0
+                    }
                 } else {
                     -100.0
                 };
@@ -1792,8 +1794,8 @@ impl WorldState {
             if pre_file.obj_type == TYPE_CHARACTER {
                 let co = self.pool.slots[i].clone;
                 if co >= 0 && (co as usize) < MAX_OBJECTS && self.pool.slots[i].hp > 0 {
-                    let master_dead = !self.pool.exists[co as usize]
-                        || self.pool.slots[co as usize].hp <= 0;
+                    let master_dead =
+                        !self.pool.exists[co as usize] || self.pool.slots[co as usize].hp <= 0;
                     if master_dead {
                         self.pool.slots[i].hp = 0;
                         self.pool.slots[i].dark_hp = 0;
@@ -1951,12 +1953,11 @@ impl WorldState {
                     && file.obj_type == TYPE_CHARACTER
                     && self.pool.slots[i].clone < 0
                     && self.pool.slots[i].hp > 0;
-                self.pool.slots[i].frame_id1 =
-                    if keep_primary_fighter && self.pool.slots[i].y < 0 {
-                        212
-                    } else {
-                        0
-                    };
+                self.pool.slots[i].frame_id1 = if keep_primary_fighter && self.pool.slots[i].y < 0 {
+                    212
+                } else {
+                    0
+                };
                 self.pool.slots[i].wait_counter = 0;
                 if !keep_primary_fighter {
                     self.pool.exists[i] = false;
@@ -2108,7 +2109,8 @@ impl WorldState {
                         }
                     }
 
-                    let mut resolved_clone_master = if obj_clone < 0 { i as i32 } else { obj_clone };
+                    let mut resolved_clone_master =
+                        if obj_clone < 0 { i as i32 } else { obj_clone };
                     // ntsd_shadow_clone_master: wind relays (id=204) only survive a few ticks;
                     // owner is a player seat, not necessarily the packed world slot index.
                     if of.obj_type == TYPE_CHARACTER
@@ -2197,10 +2199,8 @@ impl WorldState {
                             self.pool.slots[ow_idx].holder_id = 0;
                             self.pool.slots[ow_idx].frame_id1 = 0;
                             if let Some(ow_file) = db.file(ow_fidx) {
-                                let next_oob = ow_file
-                                    .frames
-                                    .get(0)
-                                    .is_some_and(|f0| f0.next >= 1000);
+                                let next_oob =
+                                    ow_file.frames.get(0).is_some_and(|f0| f0.next >= 1000);
                                 let ntsd_token = db.edition == Edition::Ntsd
                                     && (ow_file.id == BEER_DAT || ow_file.id == MILK_DAT);
                                 if next_oob || ntsd_token {
@@ -2509,7 +2509,11 @@ impl WorldState {
                         || cstate == STATE_DIZZY
                         || cstate == STATE_FIRE_RUN
                     {
-                        if self.rng.next(0, 4) == 0 { 1 } else { 0 }
+                        if self.rng.next(0, 4) == 0 {
+                            1
+                        } else {
+                            0
+                        }
                     } else {
                         7
                     };
@@ -2615,9 +2619,7 @@ impl WorldState {
                 }
             }
 
-            if self.recover_cmd == 1
-                && (self.mode != GameMode::Stage || (i < 8 && obj.team == 1))
-            {
+            if self.recover_cmd == 1 && (self.mode != GameMode::Stage || (i < 8 && obj.team == 1)) {
                 if obj.max_hp < 500 {
                     obj.max_hp = 500;
                 }
@@ -2691,9 +2693,7 @@ impl WorldState {
             let obj = &mut self.pool.slots[idx];
 
             if file.obj_type == TYPE_CHARACTER {
-                obj.z_position = obj
-                    .z_position
-                    .clamp(f64::from(bg_zmin), f64::from(bg_zmax));
+                obj.z_position = obj.z_position.clamp(f64::from(bg_zmin), f64::from(bg_zmax));
             } else {
                 obj.z_position = obj
                     .z_position
@@ -2753,7 +2753,8 @@ impl WorldState {
                     obj.x_position = f64::from(self.stage_player_x_bound);
                 }
             } else if (file.id == MILK_DAT || file.id == BEER_DAT)
-                && (obj.player_index > 0 || (self.mode == GameMode::Stage && self.is_survival_stage))
+                && (obj.player_index > 0
+                    || (self.mode == GameMode::Stage && self.is_survival_stage))
             {
                 obj.x_position = obj.x_position.clamp(10.0, d_bg_w - 10.0);
             } else if (obj.x_position < 0.0 || d_bg_w < obj.x_position) && obj.y == 0 {

@@ -444,7 +444,10 @@ mod tests {
         assert_eq!(cycle_battle_multiplier_prev(100), 300);
 
         assert_eq!(format_battle_formation(1, 1, 100), "Balanced(M)");
-        assert_eq!(format_battle_formation(3, 2, 150), "Ranged attack(L)    Defense: 1.5");
+        assert_eq!(
+            format_battle_formation(3, 2, 150),
+            "Ranged attack(L)    Defense: 1.5"
+        );
         assert_eq!(format_battle_formation(6, 0, 200), "Full    Defense: 2.0");
         assert_eq!(format_battle_formation(-1, 0, 250), "Defense: 2.5");
     }
@@ -461,7 +464,11 @@ mod tests {
         bs.apply_preset(1, 6, 2, 150, Edition::Ntsd);
         for (i, u) in bs.teams[1].units.iter().enumerate() {
             if i == 3 || i >= 8 {
-                assert_eq!(u.reserve_count, 0, "NTSD slot {i} (id {}) must be 0", u.unit_id);
+                assert_eq!(
+                    u.reserve_count, 0,
+                    "NTSD slot {i} (id {}) must be 0",
+                    u.unit_id
+                );
                 assert_eq!(u.active_cap, 0);
             } else {
                 assert_eq!(u.reserve_count, 12);

@@ -172,7 +172,8 @@ impl NativePackLoader {
                     let blob_url = format!("{base}/blobs/{}", entry.sha256.to_ascii_lowercase());
                     let fetched = self.http_get_bytes(
                         &blob_url,
-                        self.max_wire_blob_bytes.min(entry.compressed_bytes.saturating_add(64 * 1024)),
+                        self.max_wire_blob_bytes
+                            .min(entry.compressed_bytes.saturating_add(64 * 1024)),
                     )?;
                     stats.blobs_from_http += 1;
                     stats.wire_bytes_fetched += fetched.len();
@@ -183,7 +184,8 @@ impl NativePackLoader {
                 let blob_url = format!("{base}/blobs/{}", entry.sha256.to_ascii_lowercase());
                 let fetched = self.http_get_bytes(
                     &blob_url,
-                    self.max_wire_blob_bytes.min(entry.compressed_bytes.saturating_add(64 * 1024)),
+                    self.max_wire_blob_bytes
+                        .min(entry.compressed_bytes.saturating_add(64 * 1024)),
                 )?;
                 stats.blobs_from_http += 1;
                 stats.wire_bytes_fetched += fetched.len();
@@ -223,9 +225,7 @@ impl NativePackLoader {
 
     /// Loads, verifies (all 4 security guards), and decodes a content-addressed pack
     /// from a local directory (`<dir>/pack.json` + `<dir>/blobs/<sha256>`).
-    pub fn load_pack_from_dir(
-        dir: &Path,
-    ) -> Result<(Arc<MountedPack>, FetchStats), StreamError> {
+    pub fn load_pack_from_dir(dir: &Path) -> Result<(Arc<MountedPack>, FetchStats), StreamError> {
         let manifest_path = if dir.is_file() {
             dir.to_path_buf()
         } else {

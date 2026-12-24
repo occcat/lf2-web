@@ -11,7 +11,9 @@ pub mod hot_reload;
 pub mod sandbox;
 pub mod vars;
 
-pub use bridge::{ComboGateContext, EntitySnapshot, HitContext, HookArgs, HookOutcome, SimWorldBridge};
+pub use bridge::{
+    ComboGateContext, EntitySnapshot, HitContext, HookArgs, HookOutcome, SimWorldBridge,
+};
 pub use dsl::{
     BdyDef, ComboDef, CompiledSequence, EntityHeadDef, EntityKind, EntityScriptDef, FrameDef,
     HookKind, ItrDef, OpointDef, ScriptRegistry, SpriteSheetDef, StageHookKind, StagePhaseDef,
@@ -430,7 +432,8 @@ return lf2.register_stage({
     #[test]
     fn custom_character_item_projectile_and_all_10_hooks() {
         let mut sb = LuaSandbox::default();
-        sb.load_script("shadow_blade.lua", SHADOW_BLADE_LUA).unwrap();
+        sb.load_script("shadow_blade.lua", SHADOW_BLADE_LUA)
+            .unwrap();
         sb.load_script("items.lua", ITEM_AND_PROJ_LUA).unwrap();
 
         let char_def = sb.registry().get_entity("mod:shadow_blade").unwrap();
@@ -474,12 +477,30 @@ return lf2.register_stage({
         });
 
         // 1. on_asset_patch + 2. on_spawn
-        sb.call_entity_hook("mod:shadow_blade", HookKind::OnAssetPatch, 20, HookArgs::AssetPatch, &mut world)
-            .unwrap();
-        sb.call_entity_hook("mod:shadow_blade", HookKind::OnSpawn, 20, HookArgs::Spawn, &mut world)
-            .unwrap();
-        assert_eq!(world.entity_vars(20).unwrap().get_bool("patched"), Some(true));
-        assert_eq!(world.entity_vars(20).unwrap().get_int("spawned_tick"), Some(1));
+        sb.call_entity_hook(
+            "mod:shadow_blade",
+            HookKind::OnAssetPatch,
+            20,
+            HookArgs::AssetPatch,
+            &mut world,
+        )
+        .unwrap();
+        sb.call_entity_hook(
+            "mod:shadow_blade",
+            HookKind::OnSpawn,
+            20,
+            HookArgs::Spawn,
+            &mut world,
+        )
+        .unwrap();
+        assert_eq!(
+            world.entity_vars(20).unwrap().get_bool("patched"),
+            Some(true)
+        );
+        assert_eq!(
+            world.entity_vars(20).unwrap().get_int("spawned_tick"),
+            Some(1)
+        );
 
         // 3. on_frame_enter (teleport behind slot 1, spawn projectile, play sfx)
         sb.call_entity_hook(
@@ -496,13 +517,25 @@ return lf2.register_stage({
         assert_eq!(boss.facing, 0);
         assert_eq!(boss.vars.get_int("blink_count"), Some(1));
         assert_eq!(world.sfx_log.len(), 1);
-        assert_eq!(world.entities.get(&30).unwrap().entity_id, "mod:shadow_kunai");
+        assert_eq!(
+            world.entities.get(&30).unwrap().entity_id,
+            "mod:shadow_kunai"
+        );
 
         // 4. on_tick (velocity burst via self:set_vel)
-        sb.call_entity_hook("mod:shadow_blade", HookKind::OnTick, 20, HookArgs::Tick, &mut world)
-            .unwrap();
+        sb.call_entity_hook(
+            "mod:shadow_blade",
+            HookKind::OnTick,
+            20,
+            HookArgs::Tick,
+            &mut world,
+        )
+        .unwrap();
         assert_eq!(world.entity_get(20).unwrap().vx, 16.0);
-        assert_eq!(world.entity_vars(20).unwrap().get_int("blink_strike"), Some(1));
+        assert_eq!(
+            world.entity_vars(20).unwrap().get_int("blink_strike"),
+            Some(1)
+        );
 
         // 5. on_combo_gate
         let gate_ok = sb
@@ -529,19 +562,47 @@ return lf2.register_stage({
             fall: 70,
             bdefend: 30,
         };
-        sb.call_entity_hook("mod:shadow_blade", HookKind::OnHitOutgoing, 20, HookArgs::HitOutgoing(hit), &mut world)
-            .unwrap();
-        sb.call_entity_hook("mod:shadow_blade", HookKind::OnHitOutgoing, 20, HookArgs::HitOutgoing(hit), &mut world)
-            .unwrap();
+        sb.call_entity_hook(
+            "mod:shadow_blade",
+            HookKind::OnHitOutgoing,
+            20,
+            HookArgs::HitOutgoing(hit),
+            &mut world,
+        )
+        .unwrap();
+        sb.call_entity_hook(
+            "mod:shadow_blade",
+            HookKind::OnHitOutgoing,
+            20,
+            HookArgs::HitOutgoing(hit),
+            &mut world,
+        )
+        .unwrap();
         let out3 = sb
-            .call_entity_hook("mod:shadow_blade", HookKind::OnHitOutgoing, 20, HookArgs::HitOutgoing(hit), &mut world)
+            .call_entity_hook(
+                "mod:shadow_blade",
+                HookKind::OnHitOutgoing,
+                20,
+                HookArgs::HitOutgoing(hit),
+                &mut world,
+            )
             .unwrap();
-        assert_eq!(out3, HookOutcome::HitOverride { injury: Some(55), cancel: false });
+        assert_eq!(
+            out3,
+            HookOutcome::HitOverride {
+                injury: Some(55),
+                cancel: false
+            }
+        );
         assert_eq!(world.entity_get(1).unwrap().hp, 460);
         assert_eq!(world.effects.len(), 1);
 
         // 7. on_hit_incoming
-        world.entity_vars_mut(20).unwrap().set("shield", VarValue::Bool(true)).unwrap();
+        world
+            .entity_vars_mut(20)
+            .unwrap()
+            .set("shield", VarValue::Bool(true))
+            .unwrap();
         let inc = sb
             .call_entity_hook(
                 "mod:shadow_blade",
@@ -556,18 +617,30 @@ return lf2.register_stage({
                 &mut world,
             )
             .unwrap();
-        assert_eq!(inc, HookOutcome::HitOverride { injury: Some(20), cancel: false });
+        assert_eq!(
+            inc,
+            HookOutcome::HitOverride {
+                injury: Some(20),
+                cancel: false
+            }
+        );
 
         // 8. on_state_exit
         sb.call_entity_hook(
             "mod:shadow_blade",
             HookKind::OnStateExit,
             20,
-            HookArgs::StateExit { old_state: 3000, new_state: 0 },
+            HookArgs::StateExit {
+                old_state: 3000,
+                new_state: 0,
+            },
             &mut world,
         )
         .unwrap();
-        assert_eq!(world.entity_vars(20).unwrap().get_int("last_exit_state"), Some(3000));
+        assert_eq!(
+            world.entity_vars(20).unwrap().get_int("last_exit_state"),
+            Some(3000)
+        );
 
         // 9. on_weapon_break (character + item drink alias on_use)
         let wb = sb
@@ -575,7 +648,9 @@ return lf2.register_stage({
                 "mod:shadow_blade",
                 HookKind::OnWeaponBreak,
                 20,
-                HookArgs::WeaponBreak { holder_slot: Some(1) },
+                HookArgs::WeaponBreak {
+                    holder_slot: Some(1),
+                },
                 &mut world,
             )
             .unwrap();
@@ -586,17 +661,28 @@ return lf2.register_stage({
                 "mod:thunder_elixir",
                 HookKind::OnWeaponBreak,
                 25,
-                HookArgs::WeaponBreak { holder_slot: Some(1) },
+                HookArgs::WeaponBreak {
+                    holder_slot: Some(1),
+                },
                 &mut world,
             )
             .unwrap();
         assert_eq!(consumed, HookOutcome::Bool(true));
         assert_eq!(world.entity_get(1).unwrap().hp, 500);
-        assert_eq!(world.entity_vars(1).unwrap().get_int("thunder_ticks"), Some(180));
+        assert_eq!(
+            world.entity_vars(1).unwrap().get_int("thunder_ticks"),
+            Some(180)
+        );
 
         // 10. on_ai_decide
         let ai = sb
-            .call_entity_hook("mod:shadow_blade", HookKind::OnAiDecide, 20, HookArgs::AiDecide, &mut world)
+            .call_entity_hook(
+                "mod:shadow_blade",
+                HookKind::OnAiDecide,
+                20,
+                HookArgs::AiDecide,
+                &mut world,
+            )
             .unwrap();
         assert_eq!(
             ai,
@@ -608,8 +694,14 @@ return lf2.register_stage({
 
         // Homing projectile tick
         world.entities.get_mut(&30).unwrap().z = 380.0;
-        sb.call_entity_hook("mod:shadow_kunai", HookKind::OnTick, 30, HookArgs::Tick, &mut world)
-            .unwrap();
+        sb.call_entity_hook(
+            "mod:shadow_kunai",
+            HookKind::OnTick,
+            30,
+            HookArgs::Tick,
+            &mut world,
+        )
+        .unwrap();
         assert_eq!(world.entity_get(30).unwrap().vz, 2.0);
         assert_eq!(world.entity_vars(30).unwrap().get_int("age"), Some(1));
     }
@@ -617,7 +709,8 @@ return lf2.register_stage({
     #[test]
     fn stage_cutscene_sequence_and_legacy_ir_rollback_determinism() {
         let mut sb = LuaSandbox::default();
-        sb.load_script("stage_boss.lua", STAGE_CUTSCENE_LUA).unwrap();
+        sb.load_script("stage_boss.lua", STAGE_CUTSCENE_LUA)
+            .unwrap();
         sb.load_script(
             "legacy_stage.lua",
             r#"
@@ -704,8 +797,15 @@ return lf2.register_stage({
             frame: 261,
             ..EntitySnapshot::default()
         });
-        world.entity_vars_mut(20).unwrap().set("blink_count", VarValue::Int(7)).unwrap();
-        world.stage_vars_mut().set("enraged", VarValue::Bool(true)).unwrap();
+        world
+            .entity_vars_mut(20)
+            .unwrap()
+            .set("blink_count", VarValue::Int(7))
+            .unwrap();
+        world
+            .stage_vars_mut()
+            .set("enraged", VarValue::Bool(true))
+            .unwrap();
 
         let mut hot = HotReloadManager::new();
         // Queue a broken script AND a valid v2 script where frame 261 is removed and injury bumped!
@@ -721,7 +821,10 @@ return lf2.register_stage({
 
         let report = hot.apply_at_tick_boundary(&mut sb, &mut world, &[20]);
         assert_eq!(report.failed.len(), 1);
-        assert!(matches!(report.failed[0].1, SandboxError::RollbackSafetyViolation(_)));
+        assert!(matches!(
+            report.failed[0].1,
+            SandboxError::RollbackSafetyViolation(_)
+        ));
         assert_eq!(report.reloaded_ids, vec!["mod:shadow_blade".to_owned()]);
         assert_eq!(report.reset_frame_slots, vec![20]);
         assert_eq!(hot.generation(), 1);
@@ -767,7 +870,10 @@ return lf2.register_stage({
             ("new_global", "evil_global = 1"),
             ("overwrite_existing_global_lf2", "lf2 = 123"),
             ("overwrite_existing_global_math", "math = nil"),
-            ("overwrite_existing_lf2_key", "lf2.register_character = function() end"),
+            (
+                "overwrite_existing_lf2_key",
+                "lf2.register_character = function() end",
+            ),
             ("new_lf2_key", "lf2.backdoor = true"),
             ("overwrite_lf2_stage_key", "lf2.stage.sequence = nil"),
             ("overwrite_math_min", "math.min = function() return 0 end"),
@@ -824,7 +930,8 @@ return lf2.register_stage({
         );
 
         assert_eq!(
-            sb.eval_sandboxed("bom_eval.lua", "\u{feff}return 42").unwrap(),
+            sb.eval_sandboxed("bom_eval.lua", "\u{feff}return 42")
+                .unwrap(),
             HookOutcome::Int(42)
         );
 
@@ -837,8 +944,14 @@ return lf2.register_stage({
             z: 380.0,
             ..EntitySnapshot::default()
         });
-        sb.call_entity_hook("win_bom_hero", HookKind::OnTick, 0, HookArgs::Tick, &mut world)
-            .unwrap();
+        sb.call_entity_hook(
+            "win_bom_hero",
+            HookKind::OnTick,
+            0,
+            HookArgs::Tick,
+            &mut world,
+        )
+        .unwrap();
         assert_eq!(world.entity_vars(0).unwrap().get_int("v"), Some(1));
 
         let mut hrm = HotReloadManager::new();
@@ -851,8 +964,14 @@ return lf2.register_stage({
             sb.registry().get_entity("win_bom_hero").unwrap().name,
             "BOM Hero v2"
         );
-        sb.call_entity_hook("win_bom_hero", HookKind::OnTick, 0, HookArgs::Tick, &mut world)
-            .unwrap();
+        sb.call_entity_hook(
+            "win_bom_hero",
+            HookKind::OnTick,
+            0,
+            HookArgs::Tick,
+            &mut world,
+        )
+        .unwrap();
         assert_eq!(world.entity_vars(0).unwrap().get_int("v"), Some(11));
     }
 }

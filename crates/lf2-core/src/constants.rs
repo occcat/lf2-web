@@ -745,9 +745,21 @@ mod tests {
     fn virtual_key_names_and_ascii() {
         assert_eq!(VirtualKey::from_u8(0x6B), Some(VirtualKey::Add));
         assert_eq!(VirtualKey::key_name(VirtualKey::Add.as_i32()), "Keypad: +");
-        assert_eq!(VirtualKey::key_name(VirtualKey::Numpad8.as_i32()), "Keypad: 8");
-        assert_eq!(VirtualKey::vk_to_ascii(VirtualKey::A.as_i32(), false, false), Some('a'));
-        assert_eq!(VirtualKey::vk_to_ascii(VirtualKey::A.as_i32(), true, false), Some('A'));
-        assert_eq!(VirtualKey::vk_to_ascii(VirtualKey::OemPeriod.as_i32(), false, false), Some('.'));
+        assert_eq!(
+            VirtualKey::key_name(VirtualKey::Numpad8.as_i32()),
+            "Keypad: 8"
+        );
+        assert_eq!(
+            VirtualKey::vk_to_ascii(VirtualKey::A.as_i32(), false, false),
+            Some('a')
+        );
+        assert_eq!(
+            VirtualKey::vk_to_ascii(VirtualKey::A.as_i32(), true, false),
+            Some('A')
+        );
+        assert_eq!(
+            VirtualKey::vk_to_ascii(VirtualKey::OemPeriod.as_i32(), false, false),
+            Some('.')
+        );
     }
 }

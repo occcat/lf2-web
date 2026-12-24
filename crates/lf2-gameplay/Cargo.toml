@@ -9,3 +9,6 @@ lf2-core.workspace = true
 lf2-data.workspace = true
 lf2-lua.workspace = true
 lf2-net.workspace = true
+
+[lints]
+workspace = true

@@ -157,8 +157,8 @@ fn transform_wav_pcm(buf: &mut [u8], encode: bool) {
     let mut bits = 16u16;
     while off + 8 <= buf.len() {
         let id = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
-        let size = u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]])
-            as usize;
+        let size =
+            u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]) as usize;
         off += 8;
         let end = off.saturating_add(size).min(buf.len());
         if &id == b"fmt " && end - off >= 16 {
@@ -207,7 +207,10 @@ fn transform_wav_pcm(buf: &mut [u8], encode: bool) {
 /// `lf2-lua::LuaSandbox` (empty-proxy frozen `_ENV`/`lf2`, 10k hook fuel,
 /// 512 KiB GC memory cap), and dry-runs any registered `on_tick` hook against
 /// a harmless dummy bridge to catch runtime fuel/memory/sandbox attacks before mount.
-pub fn validate_untrusted_lua(logical_path: &str, lua_source: &str) -> Result<Vec<String>, StreamError> {
+pub fn validate_untrusted_lua(
+    logical_path: &str,
+    lua_source: &str,
+) -> Result<Vec<String>, StreamError> {
     let mut sb = LuaSandbox::new(SandboxConfig::default());
     let registered = sb
         .load_script(logical_path, lua_source)
@@ -311,7 +314,11 @@ impl SimWorldBridge for ValidationDummyBridge {
         0
     }
     fn deterministic_rng(&mut self, _tag: u32, range: u32) -> u32 {
-        if range <= 1 { 0 } else { 1 % range }
+        if range <= 1 {
+            0
+        } else {
+            1 % range
+        }
     }
     fn entity_get(&self, slot: u16) -> Option<lf2_lua::EntitySnapshot> {
         if slot == 0 {

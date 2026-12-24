@@ -179,9 +179,15 @@ mod tests {
 
     #[test]
     fn path_normalization_and_case_insensitive_lookup() {
-        assert_eq!(normalize_posix_path(r".\Data\LouisEX.dat"), "Data/LouisEX.dat");
+        assert_eq!(
+            normalize_posix_path(r".\Data\LouisEX.dat"),
+            "Data/LouisEX.dat"
+        );
         assert_eq!(normalize_posix_path("/./data//davis.dat"), "data/davis.dat");
-        assert_eq!(to_lower_posix_path(r"sprite\sys\LouisEX_0.BMP"), "sprite/sys/louisex_0.bmp");
+        assert_eq!(
+            to_lower_posix_path(r"sprite\sys\LouisEX_0.BMP"),
+            "sprite/sys/louisex_0.bmp"
+        );
 
         let mut vfs = MemoryVfs::new();
         vfs.mkdir_tree("data/sub/dir");

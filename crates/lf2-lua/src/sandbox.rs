@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use piccolo::{
     Callback, CallbackReturn, Closure, Context, Error as PiccoloError, Executor, ExecutorMode,
-    FromValue, Fuel, Function, Lua, MetaMethod, StashedClosure, StashedExecutor,
-    StashedTable, Table, UserData, Value,
+    FromValue, Fuel, Function, Lua, MetaMethod, StashedClosure, StashedExecutor, StashedTable,
+    Table, UserData, Value,
 };
 
 use crate::bridge::{EntitySnapshot, HookArgs, HookOutcome, SimWorldBridge};
@@ -108,18 +108,57 @@ enum BridgeValue {
 #[derive(Clone, Debug)]
 enum BridgeOp {
     GetTick,
-    Rng { tag: u32, range: u32 },
-    EntityGetField { slot: u16, field: String },
-    EntitySetField { slot: u16, field: String, value: BridgeValue },
-    EntitySetPos { slot: u16, x: f64, y: f64, z: f64 },
-    EntitySetVel { slot: u16, vx: f64, vy: f64, vz: f64 },
-    EntityVarGet { slot: u16, key: String },
-    EntityVarSet { slot: u16, key: String, value: Option<VarValue> },
-    StageGetField { field: String },
-    StageVarGet { key: String },
-    StageVarSet { key: String, value: Option<VarValue> },
-    FindTagged { tag: String },
-    FindNearestEnemy { from_slot: u16, max_dist: f64 },
+    Rng {
+        tag: u32,
+        range: u32,
+    },
+    EntityGetField {
+        slot: u16,
+        field: String,
+    },
+    EntitySetField {
+        slot: u16,
+        field: String,
+        value: BridgeValue,
+    },
+    EntitySetPos {
+        slot: u16,
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    EntitySetVel {
+        slot: u16,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+    },
+    EntityVarGet {
+        slot: u16,
+        key: String,
+    },
+    EntityVarSet {
+        slot: u16,
+        key: String,
+        value: Option<VarValue>,
+    },
+    StageGetField {
+        field: String,
+    },
+    StageVarGet {
+        key: String,
+    },
+    StageVarSet {
+        key: String,
+        value: Option<VarValue>,
+    },
+    FindTagged {
+        tag: String,
+    },
+    FindNearestEnemy {
+        from_slot: u16,
+        max_dist: f64,
+    },
     SpawnEntity(StageSpawnSpec),
     SpawnProjectile {
         owner_slot: u16,
@@ -130,12 +169,28 @@ enum BridgeOp {
         vx: f64,
         vz: f64,
     },
-    SpawnEffect { name: String, x: f64, y: f64, z: f64 },
-    PlaySfx { slot: u16, path: String },
-    PlayBgm { path: String },
-    CameraLock { min_x: i32, max_x: i32 },
+    SpawnEffect {
+        name: String,
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    PlaySfx {
+        slot: u16,
+        path: String,
+    },
+    PlayBgm {
+        path: String,
+    },
+    CameraLock {
+        min_x: i32,
+        max_x: i32,
+    },
     CameraUnlock,
-    CameraShake { amplitude: i32, duration: u32 },
+    CameraShake {
+        amplitude: i32,
+        duration: u32,
+    },
     ShowDialogue {
         speaker: String,
         portrait: String,
@@ -661,8 +716,7 @@ impl LuaSandbox {
             } else {
                 self.stage_tick_hooks.remove(&id);
             }
-            self.stage_phase_hooks
-                .retain(|(sid, _, _), _| sid != &id);
+            self.stage_phase_hooks.retain(|(sid, _, _), _| sid != &id);
             for ((phase_idx, hkind), closure) in phase_hooks {
                 self.stage_phase_hooks
                     .insert((id.clone(), phase_idx, hkind), closure);
@@ -673,7 +727,11 @@ impl LuaSandbox {
 
     /// Evaluates an arbitrary Lua expression or snippet inside the frozen `_ENV`
     /// using the hook fuel budget (useful for security tests and validation).
-    pub fn eval_sandboxed(&mut self, name: &str, source: &str) -> Result<HookOutcome, SandboxError> {
+    pub fn eval_sandboxed(
+        &mut self,
+        name: &str,
+        source: &str,
+    ) -> Result<HookOutcome, SandboxError> {
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         self.pending_op.borrow_mut().take();
         let compile_res = self.lua.try_enter(|ctx| {
@@ -727,7 +785,8 @@ impl LuaSandbox {
                 HookArgs::ComboGate(cg) => {
                     let info = Table::new(&ctx);
                     info.set(ctx, "seq", ctx.intern(cg.seq.as_bytes())).unwrap();
-                    info.set(ctx, "target_frame", cg.target_frame as i64).unwrap();
+                    info.set(ctx, "target_frame", cg.target_frame as i64)
+                        .unwrap();
                     info.set(ctx, "mp_cost", cg.mp_cost as i64).unwrap();
                     ex.restart(ctx, func, (ctx_val, self_ud, info));
                 }
@@ -745,7 +804,11 @@ impl LuaSandbox {
                     old_state,
                     new_state,
                 } => {
-                    ex.restart(ctx, func, (ctx_val, self_ud, old_state as i64, new_state as i64));
+                    ex.restart(
+                        ctx,
+                        func,
+                        (ctx_val, self_ud, old_state as i64, new_state as i64),
+                    );
                 }
                 HookArgs::WeaponBreak { holder_slot } => {
                     let holder_val = match holder_slot {
@@ -1248,7 +1311,9 @@ fn build_entity_vars_metatable<'gc>(
             let slot = ud
                 .downcast_static::<EntityVarsHandle>()
                 .map_err(|_| {
-                    PiccoloError::from_value(ctx.intern_static(b"invalid entity vars handle").into())
+                    PiccoloError::from_value(
+                        ctx.intern_static(b"invalid entity vars handle").into(),
+                    )
                 })?
                 .0;
             let key_str = String::from_utf8_lossy(key.as_bytes()).into_owned();
@@ -1266,7 +1331,9 @@ fn build_entity_vars_metatable<'gc>(
             let slot = ud
                 .downcast_static::<EntityVarsHandle>()
                 .map_err(|_| {
-                    PiccoloError::from_value(ctx.intern_static(b"invalid entity vars handle").into())
+                    PiccoloError::from_value(
+                        ctx.intern_static(b"invalid entity vars handle").into(),
+                    )
                 })?
                 .0;
             let key_str = String::from_utf8_lossy(key.as_bytes()).into_owned();
@@ -1789,11 +1856,17 @@ fn build_hook_ctx_proxy<'gc>(
 // ============================================================================
 
 trait ValueExt<'gc> {
-    fn to_string_lossy_or_err(self, ctx: Context<'gc>) -> Result<piccolo::String<'gc>, PiccoloError<'gc>>;
+    fn to_string_lossy_or_err(
+        self,
+        ctx: Context<'gc>,
+    ) -> Result<piccolo::String<'gc>, PiccoloError<'gc>>;
 }
 
 impl<'gc> ValueExt<'gc> for Value<'gc> {
-    fn to_string_lossy_or_err(self, ctx: Context<'gc>) -> Result<piccolo::String<'gc>, PiccoloError<'gc>> {
+    fn to_string_lossy_or_err(
+        self,
+        ctx: Context<'gc>,
+    ) -> Result<piccolo::String<'gc>, PiccoloError<'gc>> {
         match self {
             Value::String(s) => Ok(s),
             Value::Integer(i) => Ok(ctx.intern(i.to_string().as_bytes())),
@@ -2240,13 +2313,13 @@ fn parse_single_phase_table<'gc>(
     } else {
         false
     };
-    let has_on_check_clear =
-        if let Ok(cl) = Closure::from_value(ctx, p.get(ctx, "on_check_clear")) {
-            phase_hooks.insert((phase_idx, StageHookKind::OnCheckClear), ctx.stash(cl));
-            true
-        } else {
-            false
-        };
+    let has_on_check_clear = if let Ok(cl) = Closure::from_value(ctx, p.get(ctx, "on_check_clear"))
+    {
+        phase_hooks.insert((phase_idx, StageHookKind::OnCheckClear), ctx.stash(cl));
+        true
+    } else {
+        false
+    };
     Ok(StagePhaseDef {
         index: phase_idx,
         bound: opt_i32(p.get(ctx, "bound")).unwrap_or(0),

@@ -162,6 +162,9 @@ fn parity_all_64_ui_rle8_bmps() {
         let img = decode_bmp(&raw, false)
             .unwrap_or_else(|e| panic!("UI RLE8 BMP decode failed for {}: {e}", path.display()));
         assert!(img.width > 0 && img.height > 0);
-        assert_eq!(img.pixels.len(), (img.width as usize) * (img.height as usize));
+        assert_eq!(
+            img.pixels.len(),
+            (img.width as usize) * (img.height as usize)
+        );
     }
 }

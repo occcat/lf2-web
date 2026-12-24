@@ -340,7 +340,8 @@ impl Software794x550Renderer {
         alpha: u8,
         blend: BlendMode,
     ) {
-        let full_src = src.unwrap_or_else(|| Rect::new(0, 0, entry.width as i32, entry.height as i32));
+        let full_src =
+            src.unwrap_or_else(|| Rect::new(0, 0, entry.width as i32, entry.height as i32));
         let Some((clipped_dst, clipped_src)) = clip_blit_rect(
             dst_x,
             dst_y,
@@ -477,13 +478,7 @@ impl Software794x550Renderer {
                 } => {
                     let s = (*scale).max(1);
                     if *shadow {
-                        self.draw_text_raw(
-                            text,
-                            *x + s,
-                            *y + s,
-                            pack_rgba(10, 10, 20, 255),
-                            s,
-                        );
+                        self.draw_text_raw(text, *x + s, *y + s, pack_rgba(10, 10, 20, 255), s);
                     }
                     self.draw_text_raw(text, *x, *y, *rgba, s);
                 }

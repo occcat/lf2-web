@@ -243,7 +243,9 @@ fn parse_i32_prefix(s: &str) -> i32 {
     };
     let mut acc = 0u32;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        acc = acc.wrapping_mul(10).wrapping_add(u32::from(bytes[i] - b'0'));
+        acc = acc
+            .wrapping_mul(10)
+            .wrapping_add(u32::from(bytes[i] - b'0'));
         i += 1;
     }
     if neg {

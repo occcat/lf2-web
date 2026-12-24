@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 //! LF2 100% pure-Rust dual-mode renderer (`#![forbid(unsafe_code)]`):
 //! - Zero-dependency tolerant BMP decoder (1/4/8/16/24/32bpp `BI_RGB`, `BI_RLE8`/`BI_RLE4`,
@@ -45,7 +46,9 @@ pub use sprite::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lf2_core::{Edition, MemoryVfs, FACING_LEFT, FACING_RIGHT, TYPE_CHARACTER, TYPE_HEAVY_WEAPON};
+    use lf2_core::{
+        Edition, MemoryVfs, FACING_LEFT, FACING_RIGHT, TYPE_CHARACTER, TYPE_HEAVY_WEAPON,
+    };
     use lf2_data::{BackgroundDef, Bdy, Bpoint, FileDef, FrameDef, Itr, SpriteSheetDesc};
 
     const RED: u32 = 0x00FF_0000;
@@ -149,13 +152,13 @@ mod tests {
         };
 
         let check = |renderer: &mut Lf2Renderer,
-                         screen: &mut Software794x550Renderer,
-                         vfs: &MemoryVfs,
-                         file: &mut FileDef,
-                         obj: &mut EntityRenderView,
-                         pic: u32,
-                         offset: i32,
-                         expected: u32| {
+                     screen: &mut Software794x550Renderer,
+                     vfs: &MemoryVfs,
+                     file: &mut FileDef,
+                     obj: &mut EntityRenderView,
+                     pic: u32,
+                     offset: i32,
+                     expected: u32| {
             obj.pic_no_gain = offset;
             file.frames.get_mut(0).unwrap().pic = pic;
             for facing in [FACING_RIGHT, FACING_LEFT] {
@@ -173,24 +176,105 @@ mod tests {
             }
         };
 
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 0, RED);
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 140, GREEN); // Last valid col flush with edge
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 2, 140, RED); // Declared row outside texture
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 280, RED); // No declared alternate
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 999, 140, 0); // Invisible sentinel
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            1,
+            0,
+            RED,
+        );
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            1,
+            140,
+            GREEN,
+        ); // Last valid col flush with edge
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            2,
+            140,
+            RED,
+        ); // Declared row outside texture
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            1,
+            280,
+            RED,
+        ); // No declared alternate
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            999,
+            140,
+            0,
+        ); // Invisible sentinel
 
         assert!(renderer.release_texture(&vfs, "alt.bmp"));
         vfs.write_file("alt.bmp", make_solid_sheet_bmp(14, 15, BLUE));
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 1, 140, RED); // Partial column
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 2, 140, BLUE);
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            1,
+            140,
+            RED,
+        ); // Partial column
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            2,
+            140,
+            BLUE,
+        );
 
         renderer.clear_textures();
         assert!(vfs.unlink("alt.bmp"));
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, RED); // Missing alternate
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            0,
+            140,
+            RED,
+        ); // Missing alternate
 
         // --- Part 2: UI alias fallback & cache invalidation ---
         vfs.write_file("data/ui/alt.bmp", make_solid_sheet_bmp(15, 15, GREEN));
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, GREEN);
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            0,
+            140,
+            GREEN,
+        );
         let ui_alias = renderer.get_texture(&vfs, "data/ui/alt.bmp");
         assert!(ui_alias.is_some());
         assert_eq!(ui_alias, renderer.get_texture(&vfs, r"data\ui\alt.bmp"));
@@ -198,7 +282,16 @@ mod tests {
 
         assert!(renderer.release_texture(&vfs, "data/ui/alt.bmp"));
         vfs.write_file("alt.bmp", make_solid_sheet_bmp(15, 15, BLUE));
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, BLUE);
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            0,
+            140,
+            BLUE,
+        );
         let direct_alias = renderer.get_texture(&vfs, "alt.bmp");
         assert!(direct_alias.is_some());
         assert_eq!(direct_alias, renderer.get_texture(&vfs, "./alt.bmp"));
@@ -206,7 +299,16 @@ mod tests {
 
         renderer.clear_textures();
         assert!(vfs.unlink("alt.bmp"));
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 0, 140, GREEN);
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            0,
+            140,
+            GREEN,
+        );
 
         // --- Part 3: check_edges (8bpp & 24bpp bit-31 smoothing, toggle, near-black preservation, UI preservation) ---
         let mut edge_file = FileDef::new(11, TYPE_CHARACTER);
@@ -219,7 +321,9 @@ mod tests {
             col: 1,
             path: String::new(),
         }];
-        edge_file.frames.upsert_frame(0, FrameDef::default(), &[], &[]);
+        edge_file
+            .frames
+            .upsert_frame(0, FrameDef::default(), &[], &[]);
         let mut edge_obj = EntityRenderView {
             x: 15,
             z: 3,
@@ -233,7 +337,11 @@ mod tests {
         };
 
         for depth in [8u16, 24u16] {
-            let name = if depth == 8 { "edge8.bmp" } else { "edge24.bmp" };
+            let name = if depth == 8 {
+                "edge8.bmp"
+            } else {
+                "edge24.bmp"
+            };
             vfs.write_file(name, make_edge_sheet_bmp(depth));
             edge_file.sheets[0].path = name.into();
 
@@ -252,7 +360,18 @@ mod tests {
                     renderer.begin_frame();
                     renderer.fill_surface(BLUE);
                     if flip {
-                        renderer.draw_frame(&vfs, &edge_file, 0, edge_obj.x, 0, edge_obj.z, edge_obj.facing, 0, 0, 0);
+                        renderer.draw_frame(
+                            &vfs,
+                            &edge_file,
+                            0,
+                            edge_obj.x,
+                            0,
+                            edge_obj.z,
+                            edge_obj.facing,
+                            0,
+                            0,
+                            0,
+                        );
                     } else {
                         renderer.draw_character(&vfs, &edge_file, &edge_obj, 0, 0, 0, 0, None);
                     }
@@ -305,7 +424,10 @@ mod tests {
                 bank_rgba[o + 3] = 255;
             }
         }
-        vfs.write_file("bank.bmp", encode_bmp_24bpp_dims(79, 15, &bank_rgba).unwrap());
+        vfs.write_file(
+            "bank.bmp",
+            encode_bmp_24bpp_dims(79, 15, &bank_rgba).unwrap(),
+        );
         for i in 0..2 {
             file.sheets[i].start_idx = 280 + (i as i32) * 130;
             file.sheets[i].row = 10;
@@ -313,13 +435,49 @@ mod tests {
             file.sheets[i].path = "bank.bmp".into();
         }
         renderer.set_edition(Edition::Kate1);
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 280, 0, RED);
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 280, 140, RED);
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 290, 140, BLUE);
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            280,
+            0,
+            RED,
+        );
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            280,
+            140,
+            RED,
+        );
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            290,
+            140,
+            BLUE,
+        );
 
         vfs.write_file("unique.bmp", make_solid_sheet_bmp(79, 15, GREEN));
         file.sheets[1].path = "unique.bmp".into();
-        check(&mut renderer, &mut screen, &vfs, &mut file, &mut obj, 280, 140, GREEN);
+        check(
+            &mut renderer,
+            &mut screen,
+            &vfs,
+            &mut file,
+            &mut obj,
+            280,
+            140,
+            GREEN,
+        );
         renderer.clear_textures();
 
         // --- Part 5: Floating opponent HP bars (slot 20 outside HUD slots, #fa5458 fill) ---
@@ -350,7 +508,10 @@ mod tests {
         assert_ne!(screen.sample_rgb24(24, 13), 0xFA_5458);
 
         enemy.hp = 1;
-        assert_eq!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550)[0].width, 1);
+        assert_eq!(
+            compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550)[0].width,
+            1
+        );
         enemy.team = 1;
         assert!(compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550).is_empty());
         enemy.team = 5;
@@ -477,7 +638,16 @@ mod tests {
         let black_strips = renderer
             .commands()
             .iter()
-            .filter(|c| matches!(c, RenderCommand::FillRect { w: 0x31a, h: 13, .. }))
+            .filter(|c| {
+                matches!(
+                    c,
+                    RenderCommand::FillRect {
+                        w: 0x31a,
+                        h: 13,
+                        ..
+                    }
+                )
+            })
             .count();
         assert_eq!(black_strips, 13);
 

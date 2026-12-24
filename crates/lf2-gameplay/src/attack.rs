@@ -22,14 +22,37 @@ use lf2_data::{AssetDb, Itr, WeaponPickupMode};
 /// Deferred cross-slot side effect applied immediately after releasing `pair_mut(attacker, injured)`.
 #[derive(Copy, Clone, Debug)]
 enum CombatEffect {
-    CreditKill { slot: usize },
-    CreditAttack { slot: usize, dmg: u32 },
-    SetShaking { slot: usize, val: i32 },
-    NegatePositiveShaking { slot: usize },
-    SetVrest { target_slot: usize, source_slot: usize, val: u8 },
-    DropHeavyWeapon { weapon_slot: usize, frame_id1: u32, y_vel: f64 },
-    Despawn { slot: usize },
-    AddSpark { owner_slot: usize, spark: HitSpark },
+    CreditKill {
+        slot: usize,
+    },
+    CreditAttack {
+        slot: usize,
+        dmg: u32,
+    },
+    SetShaking {
+        slot: usize,
+        val: i32,
+    },
+    NegatePositiveShaking {
+        slot: usize,
+    },
+    SetVrest {
+        target_slot: usize,
+        source_slot: usize,
+        val: u8,
+    },
+    DropHeavyWeapon {
+        weapon_slot: usize,
+        frame_id1: u32,
+        y_vel: f64,
+    },
+    Despawn {
+        slot: usize,
+    },
+    AddSpark {
+        owner_slot: usize,
+        spark: HitSpark,
+    },
 }
 
 /// Zero-dependency stack-backed effect buffer (16 inline slots, spills to `Vec` only if exceeded).
@@ -162,7 +185,11 @@ pub fn does_attack_success(
     mode: u32,
 ) {
     let (aid, iid) = (attacker_slot.as_usize(), injured_slot.as_usize());
-    if aid == iid || aid >= MAX_OBJECTS || iid >= MAX_OBJECTS || !pool.exists[aid] || !pool.exists[iid]
+    if aid == iid
+        || aid >= MAX_OBJECTS
+        || iid >= MAX_OBJECTS
+        || !pool.exists[aid]
+        || !pool.exists[iid]
     {
         return;
     }
@@ -175,7 +202,8 @@ pub fn does_attack_success(
 
     let a_fid4 = pool.slots[aid].frame_id4 as usize;
     let i_fid4 = pool.slots[iid].frame_id4 as usize;
-    let (Some(a_f4), Some(i_f4)) = (att_file.frames.get(a_fid4), inj_file.frames.get(i_fid4)) else {
+    let (Some(a_f4), Some(i_f4)) = (att_file.frames.get(a_fid4), inj_file.frames.get(i_fid4))
+    else {
         return;
     };
     let a_itrs = a_f4.itrs(&att_file.frames);
@@ -188,8 +216,14 @@ pub fn does_attack_success(
     let i_fid1 = pool.slots[iid].frame_id1 as usize;
     let a_f1 = att_file.frames.get(a_fid1).unwrap_or(a_f4);
     let i_f1 = inj_file.frames.get(i_fid1).unwrap_or(i_f4);
-    let a_f3 = att_file.frames.get(pool.slots[aid].frame_id3 as usize).unwrap_or(a_f4);
-    let i_f3 = inj_file.frames.get(pool.slots[iid].frame_id3 as usize).unwrap_or(i_f4);
+    let a_f3 = att_file
+        .frames
+        .get(pool.slots[aid].frame_id3 as usize)
+        .unwrap_or(a_f4);
+    let i_f3 = inj_file
+        .frames
+        .get(pool.slots[iid].frame_id3 as usize)
+        .unwrap_or(i_f4);
 
     // Pre-fetch holder metadata if attacker is a held weapon (avoids extra borrows inside pair_mut)
     let holder_info = {
@@ -389,8 +423,7 @@ pub fn does_attack_success(
                 || itr.kind == ITR_CATCH_INJURED
                 || itr.kind == ITR_PICK_UP_WEAPON
                 || itr.kind == ITR_ROWING_PICK
-                || (i_f4.state == 1004
-                    && (att_file.obj_type < 1 || attacker.weapon_type < 0))
+                || (i_f4.state == 1004 && (att_file.obj_type < 1 || attacker.weapon_type < 0))
                 || hit_fail
             {
                 if attacker.successful_attacks >= 20 || hit_fail {
@@ -567,7 +600,8 @@ pub fn attack_process(
 
         let i_fid1 = pool.slots[iid].frame_id1 as usize;
         let i_fid4 = pool.slots[iid].frame_id4 as usize;
-        let (Some(inj_f1), Some(inj_f4)) = (inj_file.frames.get(i_fid1), inj_file.frames.get(i_fid4))
+        let (Some(inj_f1), Some(inj_f4)) =
+            (inj_file.frames.get(i_fid1), inj_file.frames.get(i_fid4))
         else {
             continue;
         };
@@ -609,7 +643,10 @@ pub fn attack_process(
             if h_id >= 0 && (h_id as usize) < MAX_OBJECTS && pool.exists[h_id as usize] {
                 let h = &pool.slots[h_id as usize];
                 att_holder_team_owner = Some((h_id as usize, h.team, h.owner));
-                if raw_itr.kind == ITR_WEAPON_STRENGTH && h.weapon_id == aid as i32 && h_id != injured_id {
+                if raw_itr.kind == ITR_WEAPON_STRENGTH
+                    && h.weapon_id == aid as i32
+                    && h_id != injured_id
+                {
                     if let Some(hf) = db.file(h.file_idx) {
                         let hf_id = if (h.frame_id4 as usize) < MAX_FRAMES {
                             h.frame_id4 as usize
@@ -697,9 +734,7 @@ pub fn attack_process(
         }
 
         if eff.kind == ITR_FORCEFIELD
-            && (inj_file.obj_type == TYPE_CHARACTER
-                || inj_f1.state == 1002
-                || inj_f1.state == 2000)
+            && (inj_file.obj_type == TYPE_CHARACTER || inj_f1.state == 1002 || inj_f1.state == 2000)
         {
             eff.kind = ITR_NORMAL_ATTACK;
             if inj_file.obj_type == TYPE_CHARACTER {
@@ -779,27 +814,32 @@ pub fn attack_process(
 
                 if !early_return {
                     // Compute spark position using i64 math + VisualRng
-                    let spark_owner_idx = if injured.z < attacker.z
-                        || (injured.z == attacker.z && iid < aid)
-                    {
-                        aid
-                    } else {
-                        iid
-                    };
+                    let spark_owner_idx =
+                        if injured.z < attacker.z || (injured.z == attacker.z && iid < aid) {
+                            aid
+                        } else {
+                            iid
+                        };
                     let sx = if attacker.facing == FACING_RIGHT {
-                        let raw =
-                            (i64::from(attacker.x) - i64::from(att_f1.centerx)) + i64::from(eff.w) + i64::from(eff.x);
+                        let raw = (i64::from(attacker.x) - i64::from(att_f1.centerx))
+                            + i64::from(eff.w)
+                            + i64::from(eff.x);
                         raw.min(i64::from(injured.x))
                     } else {
-                        let raw =
-                            ((i64::from(att_f1.centerx) - i64::from(eff.w)) - i64::from(eff.x)) + i64::from(attacker.x);
+                        let raw = ((i64::from(att_f1.centerx) - i64::from(eff.w))
+                            - i64::from(eff.x))
+                            + i64::from(attacker.x);
                         raw.max(i64::from(injured.x))
                     };
                     let mut sy = (i64::from(eff.h) / 2 + i64::from(attacker.y) + i64::from(eff.y))
                         - i64::from(att_f1.centery);
                     let min_y = i64::from(injured.y) - i64::from(att_f1.centery);
                     if sy < min_y || i64::from(injured.y) < sy {
-                        let clamp_y = if sy < min_y { min_y } else { i64::from(injured.y) };
+                        let clamp_y = if sy < min_y {
+                            min_y
+                        } else {
+                            i64::from(injured.y)
+                        };
                         sy = (sy + clamp_y) / 2;
                     }
                     let jx = i64::from(visual_rng.next_range(9) as i32 - 4);
@@ -850,12 +890,7 @@ fn should_defend_with_armor(
     inj_s4: u32,
     eff: &Itr,
 ) -> bool {
-    if eff.bdefend == 100
-        || matches!(
-            inj_s4,
-            8 | 11 | 12 | 13 | 14 | 16 | 18
-        )
-    {
+    if eff.bdefend == 100 || matches!(inj_s4, 8 | 11 | 12 | 13 | 14 | 16 | 18) {
         return false;
     }
     let Some(armor) = inj_traits.and_then(|t| t.super_armor) else {
@@ -1077,11 +1112,7 @@ fn apply_plain_hit(
     }
 
     // Horizontal knockback accumulation
-    if injured.fall == 80
-        && injured.x_velocity > -5.0
-        && injured.x_velocity < 5.0
-        && eff.dvx == 0
-    {
+    if injured.fall == 80 && injured.x_velocity > -5.0 && injured.x_velocity < 5.0 && eff.dvx == 0 {
         if att_f1.state == 2000 {
             injured.pic_x_gain += 5.0;
         } else {
@@ -1386,10 +1417,7 @@ fn apply_struck_projectile_reaction(
             injured.frame_id2 = 40;
             injured.frame_id3 = 40;
         } else {
-            let att_first_eff = att_f1
-                .itrs(&att_file.frames)
-                .first()
-                .map(|it| it.effect);
+            let att_first_eff = att_f1.itrs(&att_file.frames).first().map(|it| it.effect);
             if (att_file.obj_type == TYPE_CHARACTER || attacker.weapon_type < 0)
                 && att_f1.state != STATE_BURNING
                 && att_f1.state != STATE_FIRE_RUN
@@ -1671,7 +1699,9 @@ fn apply_non_zero_itr(
     }
 
     if kind == ITR_CATCH_INJURED || kind == ITR_CATCH {
-        apply_catch_grab(attacker, aid as i32, att_file, injured, iid as i32, inj_file, eff);
+        apply_catch_grab(
+            attacker, aid as i32, att_file, injured, iid as i32, inj_file, eff,
+        );
         return;
     }
 
@@ -1853,23 +1883,16 @@ fn apply_non_zero_itr(
     }
 
     if kind == ITR_FREEZE {
-        if attacker.x <= injured.x + 5
-            || (injured.x_velocity <= 0.0 && injured.pic_x_gain <= 0.0)
-        {
-            if attacker.x < injured.x - 5
-                && (injured.x_velocity < 0.0 || injured.pic_x_gain < 0.0)
+        if attacker.x <= injured.x + 5 || (injured.x_velocity <= 0.0 && injured.pic_x_gain <= 0.0) {
+            if attacker.x < injured.x - 5 && (injured.x_velocity < 0.0 || injured.pic_x_gain < 0.0)
             {
                 injured.blocked_left = true;
             }
         } else {
             injured.blocked_right = true;
         }
-        if attacker.z <= injured.z + 2
-            || (injured.z_velocity <= 0.0 && injured.z_accl <= 0.0)
-        {
-            if attacker.z < injured.z - 2
-                && (injured.z_velocity < 0.0 || injured.z_accl < 0.0)
-            {
+        if attacker.z <= injured.z + 2 || (injured.z_velocity <= 0.0 && injured.z_accl <= 0.0) {
+            if attacker.z < injured.z - 2 && (injured.z_velocity < 0.0 || injured.z_accl < 0.0) {
                 injured.blocked_up = true;
             }
         } else {
@@ -2153,10 +2176,7 @@ pub fn spawn_projectile(
 ) -> Option<ObjSlot> {
     let slot = pool.find_free_slot(10)?;
     let fidx = db.file_idx_by_id(file_id).unwrap_or(FileIdx::NONE);
-    let owner_team = pool
-        .get(owner_slot)
-        .map(|o| o.team)
-        .unwrap_or(0);
+    let owner_team = pool.get(owner_slot).map(|o| o.team).unwrap_or(0);
 
     let proj = &mut pool.slots[slot.as_usize()];
     proj.reset();

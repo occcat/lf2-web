@@ -830,10 +830,7 @@ impl DatScanner {
 
     fn read_path_token(&mut self) -> Option<Vec<u8>> {
         let out = self.next()?;
-        if out.ends_with(b":")
-            || out == b"<frame_end>"
-            || out == b"<bmp_end>"
-            || out == b"<frame>"
+        if out.ends_with(b":") || out == b"<frame_end>" || out == b"<bmp_end>" || out == b"<frame>"
         {
             self.push_back(out);
             return None;
@@ -1756,7 +1753,8 @@ weapon_hit_sound: data\001.wav
 <frame_end
 "#;
         let mut cache = SoundPathCache::new();
-        let pf = parse_dat_content_with_sounds(malformed, 11, TYPE_CHARACTER, Some(&mut cache), None);
+        let pf =
+            parse_dat_content_with_sounds(malformed, 11, TYPE_CHARACTER, Some(&mut cache), None);
 
         assert_eq!(pf.name, "MalformedMod");
         assert_eq!(pf.sheets.len(), 1);
@@ -1765,9 +1763,16 @@ weapon_hit_sound: data\001.wav
         assert_eq!(pf.attacking_itrs[1].fall, -1);
         assert_eq!(pf.attacking_itrs[1].injury, 30);
         assert_eq!(pf.weapon_hit_sound_id, 0);
-        assert_eq!(cache.len(), 1, "sound path cache deduplicates case-insensitively");
+        assert_eq!(
+            cache.len(),
+            1,
+            "sound path cache deduplicates case-insensitively"
+        );
 
-        assert!(!pf.frames.is_present(0), "<frame> transform must not corrupt frame 0");
+        assert!(
+            !pf.frames.is_present(0),
+            "<frame> transform must not corrupt frame 0"
+        );
         let f10 = pf.frames.get(10).unwrap();
         assert_eq!(f10.pic, 2);
         assert_eq!(f10.sound_id, 0);

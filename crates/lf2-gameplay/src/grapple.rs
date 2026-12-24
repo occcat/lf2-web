@@ -195,11 +195,13 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
     }
 
     if credit_kills > 0 {
-        pool.slots[owner_slot_idx].kills = pool.slots[owner_slot_idx].kills.wrapping_add(credit_kills);
+        pool.slots[owner_slot_idx].kills =
+            pool.slots[owner_slot_idx].kills.wrapping_add(credit_kills);
     }
     if credit_attack > 0 {
-        pool.slots[owner_slot_idx].total_attack =
-            pool.slots[owner_slot_idx].total_attack.wrapping_add(credit_attack);
+        pool.slots[owner_slot_idx].total_attack = pool.slots[owner_slot_idx]
+            .total_attack
+            .wrapping_add(credit_attack);
     }
 }
 
@@ -275,25 +277,26 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                 }
 
                 if !broke_out {
-                    let mut apply_chain = |obj: &mut crate::object::Object,
-                                           victim: &mut crate::object::Object,
-                                           next_act: i32| {
-                        let mut nf = next_act;
-                        if nf < 0 {
-                            obj.facing = 1 - obj.facing;
-                            nf = -nf;
-                        }
-                        obj.frame_id1 = nf as u32;
-                        if let Some(next_fr) = obj_file.frames.get(obj.frame_id1 as usize) {
-                            observer.on_frame_enter(obj_slot, obj.frame_id1);
-                            let next_vact = next_fr.cpoint.vaction;
-                            if next_vact > 0 && (next_vact as usize) < MAX_FRAMES {
-                                victim.frame_id1 = next_vact as u32;
+                    let mut apply_chain =
+                        |obj: &mut crate::object::Object,
+                         victim: &mut crate::object::Object,
+                         next_act: i32| {
+                            let mut nf = next_act;
+                            if nf < 0 {
+                                obj.facing = 1 - obj.facing;
+                                nf = -nf;
                             }
-                        }
-                        victim.wait_counter = 0;
-                        obj.wait_counter = 0;
-                    };
+                            obj.frame_id1 = nf as u32;
+                            if let Some(next_fr) = obj_file.frames.get(obj.frame_id1 as usize) {
+                                observer.on_frame_enter(obj_slot, obj.frame_id1);
+                                let next_vact = next_fr.cpoint.vaction;
+                                if next_vact > 0 && (next_vact as usize) < MAX_FRAMES {
+                                    victim.frame_id1 = next_vact as u32;
+                                }
+                            }
+                            victim.wait_counter = 0;
+                            obj.wait_counter = 0;
+                        };
 
                     if obj.click_attack
                         && obj.attack_press > 0
@@ -331,13 +334,12 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
             let clean_vx = sanitize_cpoint_param(cp.throwvx);
             let clean_vy = sanitize_cpoint_param(cp.throwvy);
             let clean_vz = sanitize_cpoint_param(cp.throwvz);
-            let clean_inj = if cp.throwinjury == CPOINT_THROWVX_SENTINEL
-                || cp.throwinjury == -842_150_451
-            {
-                0
-            } else {
-                cp.throwinjury
-            };
+            let clean_inj =
+                if cp.throwinjury == CPOINT_THROWVX_SENTINEL || cp.throwinjury == -842_150_451 {
+                    0
+                } else {
+                    cp.throwinjury
+                };
 
             let mut rudolf_copied_file_idx = None;
             {
@@ -436,20 +438,18 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
             .unwrap_or(false);
         if is_victim {
             let c_id = pool.slots[oid].cpoint_caught;
-            let catcher_valid = if c_id >= 0
-                && (c_id as usize) < MAX_OBJECTS
-                && pool.exists[c_id as usize]
-            {
-                let catcher = &pool.slots[c_id as usize];
-                catcher.cpoint_catcher == oid as i32
-                    && db
-                        .file(catcher.file_idx)
-                        .and_then(|cf| cf.frames.get(catcher.frame_id1 as usize))
-                        .map(|f| f.cpoint.kind == 1)
-                        .unwrap_or(false)
-            } else {
-                false
-            };
+            let catcher_valid =
+                if c_id >= 0 && (c_id as usize) < MAX_OBJECTS && pool.exists[c_id as usize] {
+                    let catcher = &pool.slots[c_id as usize];
+                    catcher.cpoint_catcher == oid as i32
+                        && db
+                            .file(catcher.file_idx)
+                            .and_then(|cf| cf.frames.get(catcher.frame_id1 as usize))
+                            .map(|f| f.cpoint.kind == 1)
+                            .unwrap_or(false)
+                } else {
+                    false
+                };
 
             if !catcher_valid {
                 let obj = &mut pool.slots[oid];

@@ -6,9 +6,7 @@
 use std::collections::VecDeque;
 
 use crate::audio::{AudioCancelEvent, AudioRollbackTracker};
-use crate::protocol::{
-    pack_4p_inputs, unpack_player_input, InputDatagram, DATAGRAM_BYTES,
-};
+use crate::protocol::{pack_4p_inputs, unpack_player_input, InputDatagram, DATAGRAM_BYTES};
 use crate::sim::{RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
 use crate::transport::{NetTransport, PeerId};
 
@@ -517,7 +515,11 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
 
     fn send_redundant_datagrams(&mut self, current_tick: u32) -> usize {
         let has_lo = self.config.local_players.iter().any(|&p| p < 4);
-        let has_hi = self.config.local_players.iter().any(|&p| (4..8).contains(&p));
+        let has_hi = self
+            .config
+            .local_players
+            .iter()
+            .any(|&p| (4..8).contains(&p));
         let mut sent = 0usize;
 
         let peer_acks: Vec<(PeerId, u32)> = self
@@ -528,7 +530,8 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
 
         for (peer_id, peer_ack) in peer_acks {
             let checksum_hash = self.confirmed_hash32_at(peer_ack);
-            let has_checksum = peer_ack > 0 && peer_ack <= self.confirmed_tick && checksum_hash.is_some();
+            let has_checksum =
+                peer_ack > 0 && peer_ack <= self.confirmed_tick && checksum_hash.is_some();
 
             for &(bank_hi, enabled) in &[(false, has_lo), (true, has_hi)] {
                 if !enabled {

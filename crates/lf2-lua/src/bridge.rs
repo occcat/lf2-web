@@ -105,10 +105,7 @@ pub enum HookOutcome {
         input_mask: Option<u8>,
     },
     /// Hit modification returned by `on_hit_outgoing` / `on_hit_incoming` (`{ injury = ..., cancel = ... }`).
-    HitOverride {
-        injury: Option<i32>,
-        cancel: bool,
-    },
+    HitOverride { injury: Option<i32>, cancel: bool },
 }
 
 /// Host world bridge implemented by `lf2-gameplay`'s `WorldState` (or unit-test mocks).

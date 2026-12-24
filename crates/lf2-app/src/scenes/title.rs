@@ -185,7 +185,12 @@ mod tests {
         assert!(ntsd.is_ntsd);
         assert!(!ntsd.use_slogan_bmp);
         assert_eq!(
-            TitleScene { cursor: 0, menu_bg_idx: 7 }.background_asset_path(Edition::Ntsd).as_deref(),
+            TitleScene {
+                cursor: 0,
+                menu_bg_idx: 7
+            }
+            .background_asset_path(Edition::Ntsd)
+            .as_deref(),
             Some("data/ui/MENU_BACK7.bmp")
         );
         assert_eq!(

@@ -51,7 +51,12 @@ fn dispatch_host_events(host: &mut QaHost) {
                 looping,
                 ..
             } => unsafe {
-                js_bgm_play(wma_path.as_ptr(), wma_path.len(), volume, i32::from(looping));
+                js_bgm_play(
+                    wma_path.as_ptr(),
+                    wma_path.len(),
+                    volume,
+                    i32::from(looping),
+                );
             },
             HostCallbackEvent::BgmStop => unsafe { js_bgm_stop() },
             HostCallbackEvent::BgmPause(p) => unsafe { js_bgm_pause(i32::from(p)) },
@@ -384,13 +389,7 @@ pub extern "C" fn lf2_web_online_begin(
 }
 
 #[no_mangle]
-pub extern "C" fn lf2_web_online_step(
-    frame: u32,
-    p0: u32,
-    p1: u32,
-    p2: u32,
-    p3: u32,
-) -> i32 {
+pub extern "C" fn lf2_web_online_step(frame: u32, p0: u32, p1: u32, p2: u32, p3: u32) -> i32 {
     with_host(|host| host.app.online_step(frame, [p0, p1, p2, p3]))
 }
 
@@ -478,10 +477,7 @@ pub unsafe extern "C" fn lf2_web_hot_reload_vfs(path_ptr: *const u8, path_len: u
 /// # Safety
 /// `manifest_ptr` must point to `manifest_len` valid readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn lf2_web_pack_begin(
-    manifest_ptr: *const u8,
-    manifest_len: usize,
-) -> i32 {
+pub unsafe extern "C" fn lf2_web_pack_begin(manifest_ptr: *const u8, manifest_len: usize) -> i32 {
     let Some(manifest) = (unsafe { bytes_from_raw(manifest_ptr, manifest_len) }) else {
         return -22;
     };
@@ -828,9 +824,12 @@ jump_distancez 3.0
   bdy: kind: 0 x: 5 y: 5 w: 30 h: 35 bdy_end:
 <frame_end>
 "#;
-        host.vfs.write_file("data/deep.dat", encrypt_dat(fighter_dat));
-        host.vfs.write_file("data/davis.dat", encrypt_dat(fighter_dat));
-        host.vfs.write_file("data/bandit.dat", encrypt_dat(fighter_dat));
+        host.vfs
+            .write_file("data/deep.dat", encrypt_dat(fighter_dat));
+        host.vfs
+            .write_file("data/davis.dat", encrypt_dat(fighter_dat));
+        host.vfs
+            .write_file("data/bandit.dat", encrypt_dat(fighter_dat));
         host.vfs.write_file(
             "data/hoe.dat",
             encrypt_dat(b"<bmp_begin>\nname: Hoe\nweapon_hp: 100\n<bmp_end>\n<frame> 0 i pic: 0 state: 1004 wait: 5 next: 0 centerx: 10 centery: 10 <frame_end>\n"),
@@ -843,7 +842,8 @@ jump_distancez 3.0
             "data/stage.dat",
             encrypt_dat(b"<stage>\nid: 0\n<phase> bound: 1200\n  id: 30 hp: 50 times: 1 x: 500\n<phase_end>\n<stage_end>\n"),
         );
-        host.vfs.write_file("sprite/f.bmp", make_solid_bmp(200, 80, 64, 180, 255));
+        host.vfs
+            .write_file("sprite/f.bmp", make_solid_bmp(200, 80, 64, 180, 255));
     }
 
     #[test]
@@ -878,18 +878,42 @@ jump_distancez 3.0
             target_frame: 0,
         };
         let json = host.qa_skill(&args);
-        assert!(json.contains("\"entries\":[60]"), "qa_skill must observe frame 60 entry: {json}");
-        assert!(json.contains("\"damage\":35"), "qa_skill must record 35 punch damage: {json}");
+        assert!(
+            json.contains("\"entries\":[60]"),
+            "qa_skill must observe frame 60 entry: {json}"
+        );
+        assert!(
+            json.contains("\"damage\":35"),
+            "qa_skill must record 35 punch damage: {json}"
+        );
         assert!(json.contains("\"invalid\":-1"), "no invalid frames: {json}");
-        assert!(json.contains("\"lost\":0"), "lost must serialize as 0: {json}");
+        assert!(
+            json.contains("\"lost\":0"),
+            "lost must serialize as 0: {json}"
+        );
 
         let vis = host.qa_visual_result();
-        assert!(vis.contains("\"phase\":\"ready\""), "visual must capture ready: {vis}");
-        assert!(vis.contains("\"phase\":\"action\""), "visual must capture action frame 60: {vis}");
-        assert!(vis.contains("\"phase\":\"impact\""), "visual must capture impact: {vis}");
-        assert!(vis.contains("\"phase\":\"recovery\""), "visual must capture recovery: {vis}");
+        assert!(
+            vis.contains("\"phase\":\"ready\""),
+            "visual must capture ready: {vis}"
+        );
+        assert!(
+            vis.contains("\"phase\":\"action\""),
+            "visual must capture action frame 60: {vis}"
+        );
+        assert!(
+            vis.contains("\"phase\":\"impact\""),
+            "visual must capture impact: {vis}"
+        );
+        assert!(
+            vis.contains("\"phase\":\"recovery\""),
+            "visual must capture recovery: {vis}"
+        );
 
-        let bmp = host.vfs.read_file("/frame-0.bmp").expect("/frame-0.bmp written to VFS");
+        let bmp = host
+            .vfs
+            .read_file("/frame-0.bmp")
+            .expect("/frame-0.bmp written to VFS");
         assert_eq!(&bmp[0..2], b"BM");
         let expected_row = (WINDOW_WIDTH as usize * 3).div_ceil(4) * 4;
         assert_eq!(bmp.len(), 54 + expected_row * (WINDOW_HEIGHT as usize));
@@ -897,7 +921,10 @@ jump_distancez 3.0
         host.toggle_hitbox_debug();
         assert!(host.router.input.frame_debugger_active);
         host.render_battle();
-        assert_eq!(host.sw.as_rgba_bytes().len(), (WINDOW_WIDTH * WINDOW_HEIGHT * 4) as usize);
+        assert_eq!(
+            host.sw.as_rgba_bytes().len(),
+            (WINDOW_WIDTH * WINDOW_HEIGHT * 4) as usize
+        );
     }
 
     #[test]

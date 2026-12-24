@@ -64,11 +64,7 @@ impl SceneId {
     pub const fn tracks_human_slots(self) -> bool {
         matches!(
             self,
-            Self::CharSelect
-                | Self::Loading
-                | Self::Battle
-                | Self::Tournament
-                | Self::BattleSetup
+            Self::CharSelect | Self::Loading | Self::Battle | Self::Tournament | Self::BattleSetup
         )
     }
 }
@@ -137,8 +133,13 @@ pub enum HostAction {
     SaveControlConfig(Box<ControlConfig>),
     RequestQuit,
     StartReplay(String),
-    NetStartHost { port: u16 },
-    NetConnectClient { ip: String, port: u16 },
+    NetStartHost {
+        port: u16,
+    },
+    NetConnectClient {
+        ip: String,
+        port: u16,
+    },
     NetCancelAndExit,
 }
 
@@ -202,30 +203,174 @@ pub fn step_roster_index(
 /// used when no dynamic `AssetDb` roster has been loaded yet.
 pub fn default_fallback_roster() -> Vec<RosterEntry> {
     const ENTRIES: [(u32, &str, &str, &str, &str); 24] = [
-        (RANDOM_ROSTER_ID, "Random", "data/davis.dat", "RFACE", "sprite/sys/davis_s.bmp"),
-        (11, "Davis", "data/davis.dat", "sprite/sys/davis_f.bmp", "sprite/sys/davis_s.bmp"),
-        (10, "Woody", "data/woody.dat", "sprite/sys/woody_f.bmp", "sprite/sys/woody_s.bmp"),
-        (9, "Dennis", "data/dennis.dat", "sprite/sys/dennis_f.bmp", "sprite/sys/dennis_s.bmp"),
-        (8, "Freeze", "data/freeze.dat", "sprite/sys/freeze_f.bmp", "sprite/sys/freeze_s.bmp"),
-        (7, "Firen", "data/firen.dat", "sprite/sys/firen_f.bmp", "sprite/sys/firen_s.bmp"),
-        (6, "Louis", "data/louis.dat", "sprite/sys/louis_f.bmp", "sprite/sys/louis_s.bmp"),
-        (5, "Rudolf", "data/rudolf.dat", "sprite/sys/rudolf_f.bmp", "sprite/sys/rudolf_s.bmp"),
-        (4, "Henry", "data/henry.dat", "sprite/sys/henry_f.bmp", "sprite/sys/henry_s.bmp"),
-        (2, "John", "data/john.dat", "sprite/sys/john_f.bmp", "sprite/sys/john_s.bmp"),
-        (1, "Deep", "data/deep.dat", "sprite/sys/deep_f.bmp", "sprite/sys/deep_s.bmp"),
-        (30, "Bandit", "data/bandit.dat", "sprite/sys/bandit_f.bmp", "sprite/sys/bandit_s.bmp"),
-        (31, "Hunter", "data/hunter.dat", "sprite/sys/hunter_f.bmp", "sprite/sys/hunter_s.bmp"),
-        (32, "Mark", "data/mark.dat", "sprite/sys/mark_f.bmp", "sprite/sys/mark_s.bmp"),
-        (33, "Jack", "data/jack.dat", "sprite/sys/jack_f.bmp", "sprite/sys/jack_s.bmp"),
-        (34, "Sorcerer", "data/sorcerer.dat", "sprite/sys/sorcerer_f.bmp", "sprite/sys/sorcerer_s.bmp"),
-        (35, "Monk", "data/monk.dat", "sprite/sys/monk_f.bmp", "sprite/sys/monk_s.bmp"),
-        (36, "Jan", "data/jan.dat", "sprite/sys/jan_f.bmp", "sprite/sys/jan_s.bmp"),
-        (37, "Knight", "data/knight.dat", "sprite/sys/knight_f.bmp", "sprite/sys/knight_s.bmp"),
-        (38, "Bat", "data/bat.dat", "sprite/sys/bat_f.bmp", "sprite/sys/bat_s.bmp"),
-        (39, "Justin", "data/justin.dat", "sprite/sys/justin_f.bmp", "sprite/sys/justin_s.bmp"),
-        (50, "LouisEX", "data/louisEX.dat", "sprite/sys/louisEX_f.bmp", "sprite/sys/louisEX_s.bmp"),
-        (51, "Firzen", "data/firzen.dat", "sprite/sys/firzen_f.bmp", "sprite/sys/firzen_s.bmp"),
-        (52, "Julian", "data/julian.dat", "sprite/sys/julian_f.bmp", "sprite/sys/julian_s.bmp"),
+        (
+            RANDOM_ROSTER_ID,
+            "Random",
+            "data/davis.dat",
+            "RFACE",
+            "sprite/sys/davis_s.bmp",
+        ),
+        (
+            11,
+            "Davis",
+            "data/davis.dat",
+            "sprite/sys/davis_f.bmp",
+            "sprite/sys/davis_s.bmp",
+        ),
+        (
+            10,
+            "Woody",
+            "data/woody.dat",
+            "sprite/sys/woody_f.bmp",
+            "sprite/sys/woody_s.bmp",
+        ),
+        (
+            9,
+            "Dennis",
+            "data/dennis.dat",
+            "sprite/sys/dennis_f.bmp",
+            "sprite/sys/dennis_s.bmp",
+        ),
+        (
+            8,
+            "Freeze",
+            "data/freeze.dat",
+            "sprite/sys/freeze_f.bmp",
+            "sprite/sys/freeze_s.bmp",
+        ),
+        (
+            7,
+            "Firen",
+            "data/firen.dat",
+            "sprite/sys/firen_f.bmp",
+            "sprite/sys/firen_s.bmp",
+        ),
+        (
+            6,
+            "Louis",
+            "data/louis.dat",
+            "sprite/sys/louis_f.bmp",
+            "sprite/sys/louis_s.bmp",
+        ),
+        (
+            5,
+            "Rudolf",
+            "data/rudolf.dat",
+            "sprite/sys/rudolf_f.bmp",
+            "sprite/sys/rudolf_s.bmp",
+        ),
+        (
+            4,
+            "Henry",
+            "data/henry.dat",
+            "sprite/sys/henry_f.bmp",
+            "sprite/sys/henry_s.bmp",
+        ),
+        (
+            2,
+            "John",
+            "data/john.dat",
+            "sprite/sys/john_f.bmp",
+            "sprite/sys/john_s.bmp",
+        ),
+        (
+            1,
+            "Deep",
+            "data/deep.dat",
+            "sprite/sys/deep_f.bmp",
+            "sprite/sys/deep_s.bmp",
+        ),
+        (
+            30,
+            "Bandit",
+            "data/bandit.dat",
+            "sprite/sys/bandit_f.bmp",
+            "sprite/sys/bandit_s.bmp",
+        ),
+        (
+            31,
+            "Hunter",
+            "data/hunter.dat",
+            "sprite/sys/hunter_f.bmp",
+            "sprite/sys/hunter_s.bmp",
+        ),
+        (
+            32,
+            "Mark",
+            "data/mark.dat",
+            "sprite/sys/mark_f.bmp",
+            "sprite/sys/mark_s.bmp",
+        ),
+        (
+            33,
+            "Jack",
+            "data/jack.dat",
+            "sprite/sys/jack_f.bmp",
+            "sprite/sys/jack_s.bmp",
+        ),
+        (
+            34,
+            "Sorcerer",
+            "data/sorcerer.dat",
+            "sprite/sys/sorcerer_f.bmp",
+            "sprite/sys/sorcerer_s.bmp",
+        ),
+        (
+            35,
+            "Monk",
+            "data/monk.dat",
+            "sprite/sys/monk_f.bmp",
+            "sprite/sys/monk_s.bmp",
+        ),
+        (
+            36,
+            "Jan",
+            "data/jan.dat",
+            "sprite/sys/jan_f.bmp",
+            "sprite/sys/jan_s.bmp",
+        ),
+        (
+            37,
+            "Knight",
+            "data/knight.dat",
+            "sprite/sys/knight_f.bmp",
+            "sprite/sys/knight_s.bmp",
+        ),
+        (
+            38,
+            "Bat",
+            "data/bat.dat",
+            "sprite/sys/bat_f.bmp",
+            "sprite/sys/bat_s.bmp",
+        ),
+        (
+            39,
+            "Justin",
+            "data/justin.dat",
+            "sprite/sys/justin_f.bmp",
+            "sprite/sys/justin_s.bmp",
+        ),
+        (
+            50,
+            "LouisEX",
+            "data/louisEX.dat",
+            "sprite/sys/louisEX_f.bmp",
+            "sprite/sys/louisEX_s.bmp",
+        ),
+        (
+            51,
+            "Firzen",
+            "data/firzen.dat",
+            "sprite/sys/firzen_f.bmp",
+            "sprite/sys/firzen_s.bmp",
+        ),
+        (
+            52,
+            "Julian",
+            "data/julian.dat",
+            "sprite/sys/julian_f.bmp",
+            "sprite/sys/julian_s.bmp",
+        ),
     ];
     ENTRIES
         .into_iter()

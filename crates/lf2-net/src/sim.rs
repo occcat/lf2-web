@@ -151,6 +151,7 @@ impl<Snap> SnapshotRing<Snap> {
     /// Returns the folded 32-bit state hash for `tick` if still in the ring.
     #[inline]
     pub fn hash32_at(&self, tick: u32) -> Option<u32> {
-        self.hash64_at(tick).map(|h| (h as u32) ^ ((h >> 32) as u32))
+        self.hash64_at(tick)
+            .map(|h| (h as u32) ^ ((h >> 32) as u32))
     }
 }

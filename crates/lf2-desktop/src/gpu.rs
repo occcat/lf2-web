@@ -7,7 +7,9 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use winit::window::Window;
 
-use crate::host::{GpuAtlasFrame, GpuQuadInstance, ATLAS_LAYER_SIZE, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
+use crate::host::{
+    GpuAtlasFrame, GpuQuadInstance, ATLAS_LAYER_SIZE, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH,
+};
 use crate::input::letterbox_ndc_scale;
 
 /// WGSL Shader #1: aspect-ratio-preserving `794x550` RGBA8888 framebuffer presenter.
@@ -169,8 +171,7 @@ impl DesktopGpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("lf2-desktop-device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults()
-                .using_resolution(adapter.limits()),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
@@ -627,16 +628,17 @@ impl DesktopGpu {
             self.instance_capacity = new_cap;
         }
         if !frame.quads.is_empty() {
-            self.queue.write_buffer(
-                &self.instance_buffer,
-                0,
-                bytemuck::cast_slice(frame.quads),
-            );
+            self.queue
+                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(frame.quads));
         }
     }
 
     /// Render either the 1-draw-call GPU atlas quad stream or the `794x550` software framebuffer.
-    pub fn render(&mut self, rgba_fb: &[u8], atlas: Option<GpuAtlasFrame<'_>>) -> Result<(), String> {
+    pub fn render(
+        &mut self,
+        rgba_fb: &[u8],
+        atlas: Option<GpuAtlasFrame<'_>>,
+    ) -> Result<(), String> {
         let (frame_tex, reconfigure_after) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
@@ -741,23 +743,28 @@ mod tests {
         assert!(ATLAS_SHADER_WGSL.contains("texture_2d_array<f32>"));
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        })) else {
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
             // Headless CI without GPU adapter: skip hardware shader compilation cleanly.
             return;
         };
-        let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("lf2-shader-test"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            trace: wgpu::Trace::Off,
-        })) else {
+        let Ok((device, _queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("lf2-shader-test"),
+                required_features: wgpu::Features::empty(),
+                required_limits:
+                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                trace: wgpu::Trace::Off,
+            }))
+        else {
             return;
         };
         let _fb = device.create_shader_module(wgpu::ShaderModuleDescriptor {

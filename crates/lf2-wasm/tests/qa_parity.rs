@@ -96,7 +96,10 @@ fn real_vanilla_qa_skill_visual_and_stage_smoke() {
     let mut host = QaHost::new();
     load_manifest_into_host(&dist_dir, Edition::Vanilla, &mut host, true);
     let loaded = host.qa_init(0);
-    assert!(loaded > 40, "Vanilla should load >40 .dat files, got {loaded}");
+    assert!(
+        loaded > 40,
+        "Vanilla should load >40 .dat files, got {loaded}"
+    );
 
     // 1. Davis (11) standing punch ('J') + visual BMP capture
     host.qa_visual_select("60,65");
@@ -124,14 +127,26 @@ fn real_vanilla_qa_skill_visual_and_stage_smoke() {
         target_id: 1,
         target_frame: 0,
     });
-    assert!(!res.contains("\"error\":"), "unexpected qa_skill error: {res}");
+    assert!(
+        !res.contains("\"error\":"),
+        "unexpected qa_skill error: {res}"
+    );
     assert!(res.contains("\"invalid\":-1"), "invalid frame: {res}");
     assert!(res.contains("\"lost\":0"), "participant lost: {res}");
-    assert!(!res.contains("\"damage\":0"), "Davis punch must deal damage: {res}");
+    assert!(
+        !res.contains("\"damage\":0"),
+        "Davis punch must deal damage: {res}"
+    );
 
     let vis = host.qa_visual_result();
-    assert!(vis.contains("/frame-0.bmp"), "visual capture must produce BMPs: {vis}");
-    let bmp0 = host.vfs.read_file("/frame-0.bmp").expect("read /frame-0.bmp");
+    assert!(
+        vis.contains("/frame-0.bmp"),
+        "visual capture must produce BMPs: {vis}"
+    );
+    let bmp0 = host
+        .vfs
+        .read_file("/frame-0.bmp")
+        .expect("read /frame-0.bmp");
     assert_eq!(&bmp0[0..2], b"BM");
     assert!(bmp0.len() > 1_300_000, "794x550 24bpp BMP > 1.3 MB");
     // Verify real rendered pixels (non-black pixels and >16 distinct colors across BG + sprite + HUD)
@@ -177,10 +192,22 @@ fn real_vanilla_qa_skill_visual_and_stage_smoke() {
         target_id: 1,
         target_frame: 0,
     });
-    assert!(!rudolf_copy.contains("\"error\":"), "rudolf copy error: {rudolf_copy}");
-    assert!(rudolf_copy.contains("\"invalid\":-1"), "rudolf copy invalid frame: {rudolf_copy}");
-    assert!(rudolf_copy.contains("\"lost\":0"), "rudolf copy participant lost: {rudolf_copy}");
-    assert!(rudolf_copy.contains("\"final\":1"), "rudolf copy must keep Deep (id=1): {rudolf_copy}");
+    assert!(
+        !rudolf_copy.contains("\"error\":"),
+        "rudolf copy error: {rudolf_copy}"
+    );
+    assert!(
+        rudolf_copy.contains("\"invalid\":-1"),
+        "rudolf copy invalid frame: {rudolf_copy}"
+    );
+    assert!(
+        rudolf_copy.contains("\"lost\":0"),
+        "rudolf copy participant lost: {rudolf_copy}"
+    );
+    assert!(
+        rudolf_copy.contains("\"final\":1"),
+        "rudolf copy must keep Deep (id=1): {rudolf_copy}"
+    );
     assert!(
         rudolf_copy.contains("\"spawned\":[213]") || !rudolf_copy.contains("\"damage\":0"),
         "rudolf-copied Deep D>A should spawn Energy Blast / deal damage: {rudolf_copy}"
@@ -214,16 +241,28 @@ fn real_vanilla_qa_skill_visual_and_stage_smoke() {
             target_frame: 0,
         });
         assert!(!out.contains("\"error\":"), "dennis facing={facing}: {out}");
-        assert!(out.contains("\"invalid\":-1"), "dennis facing={facing}: {out}");
+        assert!(
+            out.contains("\"invalid\":-1"),
+            "dennis facing={facing}: {out}"
+        );
         assert!(out.contains("\"lost\":0"), "dennis facing={facing}: {out}");
-        assert!(!out.contains("\"damage\":0"), "dennis D>A must hit (facing={facing}): {out}");
-        assert!(out.contains("\"spawned\":[205]"), "dennis D>A must spawn ball 205: {out}");
+        assert!(
+            !out.contains("\"damage\":0"),
+            "dennis D>A must hit (facing={facing}): {out}"
+        );
+        assert!(
+            out.contains("\"spawned\":[205]"),
+            "dennis D>A must spawn ball 205: {out}"
+        );
         let dmg_start = out.find("\"damage\":").unwrap() + 9;
         let dmg_end = out[dmg_start..].find(',').unwrap() + dmg_start;
         let dmg: i32 = out[dmg_start..dmg_end].parse().unwrap();
         dennis_dmg.push(dmg);
     }
-    assert_eq!(dennis_dmg[0], dennis_dmg[1], "facing=0 and facing=1 must deal symmetric damage");
+    assert_eq!(
+        dennis_dmg[0], dennis_dmg[1],
+        "facing=0 and facing=1 must deal symmetric damage"
+    );
 
     // 4. Vanilla Stage 1-1 assisted CPU smoke (60 ticks)
     assert!(host.qa_stage_phase_count(0) > 0);
@@ -249,7 +288,10 @@ fn real_five_edition_qa_stage_and_state_json_parity() {
         let mut host = QaHost::new();
         load_manifest_into_host(&dist_dir, ed, &mut host, false);
         let loaded = host.qa_init(ed as i32);
-        assert!(loaded >= 20, "{ed:?} should load >=20 .dat files, got {loaded}");
+        assert!(
+            loaded >= 20,
+            "{ed:?} should load >=20 .dat files, got {loaded}"
+        );
         let phases = host.qa_stage_phase_count(0);
         assert!(phases > 0, "{ed:?} stage 0 must have phases, got {phases}");
         assert_eq!(

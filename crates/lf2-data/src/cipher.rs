@@ -174,7 +174,8 @@ mod tests {
 
     #[test]
     fn transparent_zlib_and_zstd_decoding() {
-        let plain = b"<bmp_begin>\nname: Davis\n<bmp_end>\n<frame> 0 standing\n pic: 0\n<frame_end>\n";
+        let plain =
+            b"<bmp_begin>\nname: Davis\n<bmp_end>\n<frame> 0 standing\n pic: 0\n<frame_end>\n";
 
         // 1. Standard encrypted .dat
         let enc = encrypt_dat(plain);

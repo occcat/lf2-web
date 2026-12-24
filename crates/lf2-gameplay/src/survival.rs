@@ -1,9 +1,7 @@
 //! Endless Survival Mode manager & curtain transition state machine (`0x00436fc0`, `0x00437220`).
 
 use crate::object::ObjectPool;
-use lf2_core::{
-    Edition, BAT_DAT, FIRZEN_DAT, JULIAN_DAT, KNIGHT_DAT, LOUISE_EX_DAT, ObjSlot,
-};
+use lf2_core::{Edition, ObjSlot, BAT_DAT, FIRZEN_DAT, JULIAN_DAT, KNIGHT_DAT, LOUISE_EX_DAT};
 use lf2_data::{EnemySpawnIr, StageCatalog};
 
 /// Survival mode difficulty levels (`_DAT_00450c30`).

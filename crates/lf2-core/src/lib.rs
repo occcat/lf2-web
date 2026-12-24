@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 //! Core deterministic primitives, constants, PRNG, VFS, control config, and `.lfr` replay codec
 //! for the 100% pure-Rust LF2 engine.

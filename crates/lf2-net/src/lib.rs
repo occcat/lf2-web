@@ -4,6 +4,7 @@
 //! (`UdpTransport` + `WasmDatagramQueue`), and lightweight pure-Rust UDP room relay.
 
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod audio;
 pub mod protocol;
@@ -312,8 +313,16 @@ mod tests {
 
             let rep_a = peer_a.advance_tick(&[(0, p0)]);
             let rep_b = peer_b.advance_tick(&[(1, p1)]);
-            assert!(rep_a.desync.is_none(), "unexpected desync on A: {:?}", rep_a.desync);
-            assert!(rep_b.desync.is_none(), "unexpected desync on B: {:?}", rep_b.desync);
+            assert!(
+                rep_a.desync.is_none(),
+                "unexpected desync on A: {:?}",
+                rep_a.desync
+            );
+            assert!(
+                rep_b.desync.is_none(),
+                "unexpected desync on B: {:?}",
+                rep_b.desync
+            );
 
             // Simulate ~60% packet loss (never losing >5 consecutive ticks so 8-frame redundancy recovers)
             // plus out-of-order 1..=3 tick arrival jitter; final 2 ticks delivered reliably for end-of-test convergence.
@@ -349,7 +358,10 @@ mod tests {
         peer_a.flush_remote_and_reconcile();
         peer_b.flush_remote_and_reconcile();
 
-        assert!(dropped_pkts * 100 / total_pkts >= 40, "expected heavy simulated packet loss");
+        assert!(
+            dropped_pkts * 100 / total_pkts >= 40,
+            "expected heavy simulated packet loss"
+        );
         assert!(peer_a.total_rollbacks > 0 && peer_b.total_rollbacks > 0);
         assert_eq!(peer_a.sim.state_hash64(), oracle.state_hash64());
         assert_eq!(peer_b.sim.state_hash64(), oracle.state_hash64());
@@ -362,7 +374,10 @@ mod tests {
             spec_frames += 1;
             assert_eq!(sf.tick, spec_frames);
         }
-        assert!(spec_frames >= 75, "expected confirmed spectator frames, got {spec_frames}");
+        assert!(
+            spec_frames >= 75,
+            "expected confirmed spectator frames, got {spec_frames}"
+        );
     }
 
     #[test]
@@ -371,15 +386,24 @@ mod tests {
         // Timeline 1 (predicted): tick 3 P0 jump(17)+attack(1), tick 5 P1 attack(1) (mispredicted!)
         assert!(matches!(
             tracker.emit(3, 3, 0, 17),
-            AudioAction::Play { voice_id: 1, catchup_ticks: 0 }
+            AudioAction::Play {
+                voice_id: 1,
+                catchup_ticks: 0
+            }
         ));
         assert!(matches!(
             tracker.emit(3, 3, 0, 1),
-            AudioAction::Play { voice_id: 2, catchup_ticks: 0 }
+            AudioAction::Play {
+                voice_id: 2,
+                catchup_ticks: 0
+            }
         ));
         assert!(matches!(
             tracker.emit(5, 5, 1, 1),
-            AudioAction::Play { voice_id: 3, catchup_ticks: 0 }
+            AudioAction::Play {
+                voice_id: 3,
+                catchup_ticks: 0
+            }
         ));
 
         // Rollback from tick 8 back to tick 1..8:
@@ -544,7 +568,9 @@ mod tests {
             .transport
             .push_incoming(PeerId(1), bad_hash.to_bytes().to_vec());
         let rep = peer_a.advance_tick(&[(0, 0x10), (1, 0x20)]);
-        let desync = rep.desync.expect("corrupted hash must trigger DesyncReport");
+        let desync = rep
+            .desync
+            .expect("corrupted hash must trigger DesyncReport");
         assert_eq!(desync.tick, 1);
         assert_eq!(desync.peer_id, PeerId(1));
         assert_eq!(desync.remote_hash32, 0xBAD0_F00D);

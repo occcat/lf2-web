@@ -370,7 +370,8 @@ pub fn throw_weapon(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng, char
         return;
     }
     let wid = pool.slots[cid].weapon_id;
-    if wid < 0 || (wid as usize) >= MAX_OBJECTS || !pool.exists[wid as usize] || wid as usize == cid {
+    if wid < 0 || (wid as usize) >= MAX_OBJECTS || !pool.exists[wid as usize] || wid as usize == cid
+    {
         pool.slots[cid].weapon_type = 0;
         return;
     }

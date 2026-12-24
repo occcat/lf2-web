@@ -8,7 +8,12 @@ use lf2_core::{
 use lf2_data::AssetDb;
 
 /// 1:1 Lift of `0x00403270` (`global_t::teleport`).
-pub fn teleport_entity(pool: &mut ObjectPool, db: &AssetDb, teleported_slot: ObjSlot, teleport_to: u32) {
+pub fn teleport_entity(
+    pool: &mut ObjectPool,
+    db: &AssetDb,
+    teleported_slot: ObjSlot,
+    teleport_to: u32,
+) {
     let tid = teleported_slot.as_usize();
     if tid >= MAX_OBJECTS || !pool.exists[tid] {
         return;
@@ -73,7 +78,11 @@ pub fn teleport_entity(pool: &mut ObjectPool, db: &AssetDb, teleported_slot: Obj
         return;
     };
 
-    let offset = if teleport_to == TELEPORT_TO_ENEMY { 120 } else { 60 };
+    let offset = if teleport_to == TELEPORT_TO_ENEMY {
+        120
+    } else {
+        60
+    };
     obj.y = 0;
     obj.z = tz + 1;
     obj.x = if self_facing == FACING_RIGHT {

@@ -10,9 +10,7 @@ use lf2_core::{
     CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
     TYPE_CHARACTER, TYPE_CRIMINAL,
 };
-use lf2_gameplay::{
-    initiate_grapple, world_process_firzen_fusion, Object, SimObserver,
-};
+use lf2_gameplay::{initiate_grapple, world_process_firzen_fusion, Object, SimObserver};
 use lf2_render::Camera;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -711,7 +709,11 @@ impl QaHost {
                 args.edge_x
             }
         } else if bg_w >= 1600 {
-            if facing_u8 != 0 { bg_w - 360 } else { 360 }
+            if facing_u8 != 0 {
+                bg_w - 360
+            } else {
+                360
+            }
         } else {
             bg_w / 2
         };
@@ -731,7 +733,11 @@ impl QaHost {
         }
         {
             let d = &mut self.world.pool.slots[1];
-            let dx_pos = x + if facing_u8 != 0 { -args.distance } else { args.distance };
+            let dx_pos = x + if facing_u8 != 0 {
+                -args.distance
+            } else {
+                args.distance
+            };
             Self::place_obj(d, dx_pos, args.target_y, z + args.target_z, 1 - facing_u8);
         }
 
@@ -942,7 +948,12 @@ impl QaHost {
             let _ = write!(out, ",\"auxiliaryDamage\":{auxiliary_damage}");
         }
         if friendly {
-            let _ = write!(out, ",\"allyHp\":{},\"healing\":{}", d.hp, i32::from(healing));
+            let _ = write!(
+                out,
+                ",\"allyHp\":{},\"healing\":{}",
+                d.hp,
+                i32::from(healing)
+            );
         }
         if invisible {
             out.push_str(",\"invisible\":1");
@@ -997,11 +1008,9 @@ impl QaHost {
         self.world.rng.reset();
         self.world.stage_runtime.reset_hero_bag();
         let table = *self.world.rng.table();
-        self.world.rng.load_table(
-            &table,
-            seed.wrapping_mul(83),
-            seed.wrapping_mul(211),
-        );
+        self.world
+            .rng
+            .load_table(&table, seed.wrapping_mul(83), seed.wrapping_mul(211));
         self.router.char_select.difficulty = difficulty;
         self.world.difficulty = difficulty;
         self.quick_stage(character, stage + 100);
@@ -1018,7 +1027,12 @@ impl QaHost {
             .is_some_and(|f| f.id == character as u32);
         if !pid_matches
             || self.app.world.stage_runtime.current_stage_id != stage as u32
-            || (self.app.world.stage_runtime.current_phase(&db.stages).is_none()
+            || (self
+                .app
+                .world
+                .stage_runtime
+                .current_phase(&db.stages)
+                .is_none()
                 && !self.app.world.is_survival_stage)
         {
             return 0;
@@ -1057,13 +1071,10 @@ impl QaHost {
                 continue;
             };
             let bdys = frame.bdys(&file.frames);
-            let hostage = file.obj_type == TYPE_CRIMINAL
-                && !bdys.is_empty()
-                && bdys[0].kind >= 1001;
-            let fighter = file.obj_type == TYPE_CHARACTER
-                && obj.clone < 0
-                && obj.hp > 0
-                && !bdys.is_empty();
+            let hostage =
+                file.obj_type == TYPE_CRIMINAL && !bdys.is_empty() && bdys[0].kind >= 1001;
+            let fighter =
+                file.obj_type == TYPE_CHARACTER && obj.clone < 0 && obj.hp > 0 && !bdys.is_empty();
             if !hostage && (rescue_only || !fighter) {
                 continue;
             }
@@ -1084,8 +1095,8 @@ impl QaHost {
             return QaStageDodge::None;
         }
         let p = &self.world.pool.slots[0];
-        let is_katian = self.edition == Edition::Kate3
-            && db.file(p.file_idx).is_some_and(|f| f.id == 52);
+        let is_katian =
+            self.edition == Edition::Kate3 && db.file(p.file_idx).is_some_and(|f| f.id == 52);
         if !is_katian || self.world.stage_runtime.current_stage_id != 20 {
             return QaStageDodge::None;
         }

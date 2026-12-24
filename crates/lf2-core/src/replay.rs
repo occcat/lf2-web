@@ -74,11 +74,20 @@ impl fmt::Display for ReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooShort => write!(f, "replay buffer is too short"),
-            Self::InvalidCompressedSize { declared, available } => {
-                write!(f, "invalid compressed size {declared} (available {available})")
+            Self::InvalidCompressedSize {
+                declared,
+                available,
+            } => {
+                write!(
+                    f,
+                    "invalid compressed size {declared} (available {available})"
+                )
             }
             Self::InvalidBlockSize { expected, actual } => {
-                write!(f, "invalid replay block size {actual} (expected {expected})")
+                write!(
+                    f,
+                    "invalid replay block size {actual} (expected {expected})"
+                )
             }
             Self::InvalidFormat => write!(f, "unrecognized LF2 replay format"),
             Self::Io(msg) => write!(f, "replay codec I/O error: {msg}"),
@@ -489,7 +498,9 @@ pub fn compute_active_hp_sum(exists: &[bool], hps: &[i32]) -> i32 {
 }
 
 /// Packs initial state into the first `0x14B8` header bytes + trailing `0x630BB8..0x630E18` metadata.
-fn pack_authentic_header_prefix(state: &ReplayInitialState) -> [u8; AUTHENTIC_LFR_HP_CHECKSUM_OFFSET] {
+fn pack_authentic_header_prefix(
+    state: &ReplayInitialState,
+) -> [u8; AUTHENTIC_LFR_HP_CHECKSUM_OFFSET] {
     let mut buf = [0u8; AUTHENTIC_LFR_HP_CHECKSUM_OFFSET];
     write_i32_le(&mut buf, 0, state.difficulty);
     write_i32_le(&mut buf, 4, state.stage_number);
@@ -541,12 +552,29 @@ fn pack_authentic_header_prefix(state: &ReplayInitialState) -> [u8; AUTHENTIC_LF
     buf
 }
 
-fn pack_authentic_trailer(state: &ReplayInitialState) -> [u8; AUTHENTIC_LFR_BLOCK_SIZE - AUTHENTIC_LFR_UNLOCK1_OFFSET] {
+fn pack_authentic_trailer(
+    state: &ReplayInitialState,
+) -> [u8; AUTHENTIC_LFR_BLOCK_SIZE - AUTHENTIC_LFR_UNLOCK1_OFFSET] {
     const TRAILER_LEN: usize = AUTHENTIC_LFR_BLOCK_SIZE - AUTHENTIC_LFR_UNLOCK1_OFFSET;
     let mut tail = [0u8; TRAILER_LEN];
-    write_cstr(&mut tail, 0x630BC0 - AUTHENTIC_LFR_UNLOCK1_OFFSET, &state.author_name, 100);
-    write_cstr(&mut tail, 0x630C24 - AUTHENTIC_LFR_UNLOCK1_OFFSET, &state.info_text, 400);
-    write_cstr(&mut tail, 0x630DB4 - AUTHENTIC_LFR_UNLOCK1_OFFSET, &state.password_header, 100);
+    write_cstr(
+        &mut tail,
+        0x630BC0 - AUTHENTIC_LFR_UNLOCK1_OFFSET,
+        &state.author_name,
+        100,
+    );
+    write_cstr(
+        &mut tail,
+        0x630C24 - AUTHENTIC_LFR_UNLOCK1_OFFSET,
+        &state.info_text,
+        400,
+    );
+    write_cstr(
+        &mut tail,
+        0x630DB4 - AUTHENTIC_LFR_UNLOCK1_OFFSET,
+        &state.password_header,
+        100,
+    );
     tail
 }
 
@@ -1166,7 +1194,9 @@ mod tests {
                 hp_sum,
             ));
         }
-        let encoded = rec.finish_to_bytes().expect("encode streaming authentic lfr");
+        let encoded = rec
+            .finish_to_bytes()
+            .expect("encode streaming authentic lfr");
 
         // Full decode must yield exact 0x630E18 bytes and exact metadata
         let full_raw = decode_lfr_v2(&encoded).expect("decode full lfr");

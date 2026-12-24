@@ -7,8 +7,8 @@
 use crate::object::ObjectPool;
 use lf2_core::{
     Lf2Prng, ObjSlot, CRIMINAL_DAT, FACING_LEFT, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, MILK_DAT,
-    STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID,
-    STATE_LYING, STATE_SELF_DESPAWN, TYPE_CHARACTER, TYPE_CRIMINAL,
+    STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID, STATE_LYING,
+    STATE_SELF_DESPAWN, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
 use lf2_data::{AssetDb, EnemySpawnIr, PhaseIr, StageCatalog, StageIr};
 use lf2_lua::StageVars;
@@ -201,11 +201,7 @@ impl StageRuntime {
     ) -> i32 {
         let mut slot = 20usize;
         while slot < MAX_OBJECTS
-            && (pool.exists[slot]
-                || env
-                    .slot_reserved
-                    .map(|mask| mask[slot])
-                    .unwrap_or(false))
+            && (pool.exists[slot] || env.slot_reserved.map(|mask| mask[slot]).unwrap_or(false))
         {
             slot += 1;
         }
@@ -273,7 +269,11 @@ impl StageRuntime {
         obj.z_position = 300.0;
 
         let z_span = env.bg_zmax - env.bg_zmin;
-        obj.z = (if z_span > 0 { rng.next(0x114, z_span) } else { 0 }) + env.bg_zmin;
+        obj.z = (if z_span > 0 {
+            rng.next(0x114, z_span)
+        } else {
+            0
+        }) + env.bg_zmin;
 
         if entry.spawn_x == -1000 {
             if rng.next(0x116, 2) == 0 {
@@ -373,12 +373,7 @@ impl StageRuntime {
         let mut weakest_hp: i32 = MAX_RECRUIT_HP + 1;
 
         for slot in FIRST_DYNAMIC_SLOT..MAX_OBJECTS {
-            if queued_slots[slot]
-                || env
-                    .slot_reserved
-                    .map(|mask| mask[slot])
-                    .unwrap_or(false)
-            {
+            if queued_slots[slot] || env.slot_reserved.map(|mask| mask[slot]).unwrap_or(false) {
                 continue;
             }
             let obj = &pool.slots[slot];
@@ -604,7 +599,11 @@ impl StageRuntime {
             obj.dark_hp = enemy.hp;
             obj.team = 5;
             obj.facing = FACING_LEFT;
-            let base_x = if enemy.spawn_x > 0 { enemy.spawn_x } else { 600 };
+            let base_x = if enemy.spawn_x > 0 {
+                enemy.spawn_x
+            } else {
+                600
+            };
             obj.x = base_x + rng.next(0xC0 + current_slot as u32, 200);
             obj.y = 0;
             obj.z = 150 + rng.next(0xD0 + current_slot as u32, 150);
@@ -648,7 +647,8 @@ impl StageRuntime {
         // Invariant #5: boss-kill clears soldier & ambient-loop remaining_times
         if self.phase_has_boss {
             let any_boss_left = self.active_queue.iter().any(|q| {
-                q.is_boss && (q.remaining_times > 0 || Self::is_slot_alive(pool, db, q.active_obj_slot))
+                q.is_boss
+                    && (q.remaining_times > 0 || Self::is_slot_alive(pool, db, q.active_obj_slot))
             });
             if !any_boss_left {
                 for q in &mut self.active_queue {
@@ -724,9 +724,8 @@ impl StageRuntime {
 
         self.tick_active_spawns(pool, db, rng);
 
-        let players_alive = (0..10usize).any(|i| {
-            pool.exists[i] && pool.slots[i].team != 5 && pool.slots[i].hp > 0
-        });
+        let players_alive =
+            (0..10usize).any(|i| pool.exists[i] && pool.slots[i].team != 5 && pool.slots[i].hp > 0);
         if !players_alive {
             self.failed = true;
             return None;

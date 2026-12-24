@@ -108,7 +108,10 @@ id: 0 file: bg\arena.dat
 <background_end>
 "#;
         vfs.write_file("data/data.txt", data_txt.as_bytes().to_vec());
-        vfs.write_file("bg/arena.dat", encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"));
+        vfs.write_file(
+            "bg/arena.dat",
+            encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"),
+        );
 
         let fighter_dat = br#"
 <bmp_begin>
@@ -248,11 +251,47 @@ name: BatChase
         obj.mp = 200;
 
         // Tick 1: press Defend
-        object_handle_input(&mut obj, file, traits, &mut rng, &mut audio, InputState { defend: true, ..Default::default() }, true, 0);
+        object_handle_input(
+            &mut obj,
+            file,
+            traits,
+            &mut rng,
+            &mut audio,
+            InputState {
+                defend: true,
+                ..Default::default()
+            },
+            true,
+            0,
+        );
         // Tick 2: press Right
-        object_handle_input(&mut obj, file, traits, &mut rng, &mut audio, InputState { right: true, ..Default::default() }, true, 0);
+        object_handle_input(
+            &mut obj,
+            file,
+            traits,
+            &mut rng,
+            &mut audio,
+            InputState {
+                right: true,
+                ..Default::default()
+            },
+            true,
+            0,
+        );
         // Tick 3: press Attack -> triggers hit_Fa (frame 240, cost 50 MP)
-        object_handle_input(&mut obj, file, traits, &mut rng, &mut audio, InputState { attack: true, ..Default::default() }, true, 0);
+        object_handle_input(
+            &mut obj,
+            file,
+            traits,
+            &mut rng,
+            &mut audio,
+            InputState {
+                attack: true,
+                ..Default::default()
+            },
+            true,
+            0,
+        );
 
         assert_eq!(obj.frame_id1, 240);
         assert_eq!(obj.mp, 150);
@@ -395,7 +434,10 @@ name: BatChase
         pool.slots[3].frame_id1 = 9; // STATE_RUNNING
         pool.exists[3] = true;
 
-        assert_eq!(db.file(firen_idx).unwrap().frames.get(9).unwrap().state, STATE_RUNNING);
+        assert_eq!(
+            db.file(firen_idx).unwrap().frames.get(9).unwrap().state,
+            STATE_RUNNING
+        );
         world_process_firzen_fusion(&mut pool, &db, 0);
         assert_eq!(pool.slots[2].file_idx, firzen_idx);
         assert_eq!(pool.slots[2].fusion_state, 1);
@@ -427,7 +469,10 @@ name: BatChase
             object_process_hit_fa(&mut pool, &db_van, &mut rng, ObjSlot(10));
             launch_vxs[idx] = pool.slots[50].x_velocity;
         }
-        assert_eq!(launch_vxs[0], -launch_vxs[1], "Vanilla bat launch X velocity must mirror");
+        assert_eq!(
+            launch_vxs[0], -launch_vxs[1],
+            "Vanilla bat launch X velocity must mirror"
+        );
 
         // 3. Vanilla Bat relative rounding vs truncation symmetry
         let mut audio = Vec::new();
@@ -442,7 +487,11 @@ name: BatChase
         bat_l.x_velocity = -1.6;
         object_physics_tick(&mut bat_r, bat_file, None, Edition::Vanilla, &mut audio, 0);
         object_physics_tick(&mut bat_l, bat_file, None, Edition::Vanilla, &mut audio, 0);
-        assert_eq!(bat_r.x - 100, -(bat_l.x - 100), "Vanilla bat displacement rounds symmetrically");
+        assert_eq!(
+            bat_r.x - 100,
+            -(bat_l.x - 100),
+            "Vanilla bat displacement rounds symmetrically"
+        );
 
         // 4. Hoe air drag active in Vanilla, disabled in NTSD
         let db_ntsd = build_synthetic_db(Edition::Ntsd);
@@ -454,10 +503,30 @@ name: BatChase
         hv.x_velocity = 10.0;
         let mut hn = hv.clone();
         hn.file_idx = hoe_n_idx;
-        object_physics_tick(&mut hv, hoe_v_file, db_van.traits(hoe_v_idx), Edition::Vanilla, &mut audio, 0);
-        object_physics_tick(&mut hn, hoe_n_file, db_ntsd.traits(hoe_n_idx), Edition::Ntsd, &mut audio, 0);
-        assert!((hv.x_position - 8.0).abs() < 1e-9, "Vanilla Hoe applies -0.2*vx drag");
-        assert!((hn.x_position - 10.0).abs() < 1e-9, "NTSD Hoe disables drag");
+        object_physics_tick(
+            &mut hv,
+            hoe_v_file,
+            db_van.traits(hoe_v_idx),
+            Edition::Vanilla,
+            &mut audio,
+            0,
+        );
+        object_physics_tick(
+            &mut hn,
+            hoe_n_file,
+            db_ntsd.traits(hoe_n_idx),
+            Edition::Ntsd,
+            &mut audio,
+            0,
+        );
+        assert!(
+            (hv.x_position - 8.0).abs() < 1e-9,
+            "Vanilla Hoe applies -0.2*vx drag"
+        );
+        assert!(
+            (hn.x_position - 10.0).abs() < 1e-9,
+            "NTSD Hoe disables drag"
+        );
 
         // 5. Milk drinking restores HP/MP & Teleport finds nearest enemy
         let mut pool = ObjectPool::new();
@@ -479,11 +548,23 @@ name: BatChase
         pool.slots[10].holder_id = 0;
         pool.exists[10] = true;
 
-        assert_eq!(db_van.file(davis_idx).unwrap().frames.get(17).unwrap().state, STATE_DRINKING);
+        assert_eq!(
+            db_van
+                .file(davis_idx)
+                .unwrap()
+                .frames
+                .get(17)
+                .unwrap()
+                .state,
+            STATE_DRINKING
+        );
         for _ in 0..5 {
             world_process_weapons(&mut pool, &db_van, &mut rng);
         }
-        assert!(pool.slots[0].hp > 300, "Milk drinking heals HP every 5 ticks");
+        assert!(
+            pool.slots[0].hp > 300,
+            "Milk drinking heals HP every 5 ticks"
+        );
 
         // Teleport to nearest enemy (slot 1 at x=500, z=410)
         pool.slots[1].file_idx = davis_idx;
@@ -534,16 +615,49 @@ name: BatChase
         obj.hp = 500;
         obj.mp = 200;
         object_handle_input_observed(
-            &mut obj, ObjSlot(2), file, traits, &mut rng, &mut audio,
-            InputState { defend: true, ..Default::default() }, true, 0, &mut obs,
+            &mut obj,
+            ObjSlot(2),
+            file,
+            traits,
+            &mut rng,
+            &mut audio,
+            InputState {
+                defend: true,
+                ..Default::default()
+            },
+            true,
+            0,
+            &mut obs,
         );
         object_handle_input_observed(
-            &mut obj, ObjSlot(2), file, traits, &mut rng, &mut audio,
-            InputState { right: true, ..Default::default() }, true, 0, &mut obs,
+            &mut obj,
+            ObjSlot(2),
+            file,
+            traits,
+            &mut rng,
+            &mut audio,
+            InputState {
+                right: true,
+                ..Default::default()
+            },
+            true,
+            0,
+            &mut obs,
         );
         object_handle_input_observed(
-            &mut obj, ObjSlot(2), file, traits, &mut rng, &mut audio,
-            InputState { attack: true, ..Default::default() }, true, 0, &mut obs,
+            &mut obj,
+            ObjSlot(2),
+            file,
+            traits,
+            &mut rng,
+            &mut audio,
+            InputState {
+                attack: true,
+                ..Default::default()
+            },
+            true,
+            0,
+            &mut obs,
         );
         assert!(obs.enters.contains(&(2, 240)));
 
@@ -588,7 +702,10 @@ id: 0 file: bg\arena.dat
 "#
             .to_vec(),
         );
-        vfs.write_file("bg/arena.dat", encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"));
+        vfs.write_file(
+            "bg/arena.dat",
+            encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"),
+        );
 
         let fighter_dat = br#"
 <bmp_begin>
@@ -670,8 +787,19 @@ name: Fighter
 
         does_attack_success(&mut pool, &db, &mut rng, ObjSlot(0), ObjSlot(1), 0);
         assert!(pool.slots[0].successful_attacks > 0);
-        attack_process(&mut pool, &db, &mut rng, &mut vrng, &mut audio, ObjSlot(0), 0);
-        assert_eq!(pool.slots[1].frame_id1, 112, "bdefend >= 31 breaks guard into frame 112");
+        attack_process(
+            &mut pool,
+            &db,
+            &mut rng,
+            &mut vrng,
+            &mut audio,
+            ObjSlot(0),
+            0,
+        );
+        assert_eq!(
+            pool.slots[1].frame_id1, 112,
+            "bdefend >= 31 breaks guard into frame 112"
+        );
 
         // 2. SuperArmor (Julian) absorbs light hit (hp reduced, stays standing frame 0)
         //    AND negative itr.fall < 0 deals stunless DoT
@@ -695,9 +823,20 @@ name: Fighter
 
         does_attack_success(&mut pool2, &db, &mut rng, ObjSlot(0), ObjSlot(1), 0);
         assert!(pool2.slots[0].successful_attacks > 0);
-        attack_process(&mut pool2, &db, &mut rng, &mut vrng, &mut audio, ObjSlot(0), 0);
+        attack_process(
+            &mut pool2,
+            &db,
+            &mut rng,
+            &mut vrng,
+            &mut audio,
+            ObjSlot(0),
+            0,
+        );
         assert!(pool2.slots[1].hp < 500);
-        assert_eq!(pool2.slots[1].frame_id1, 0, "Stunless DoT (fall < 0) + SuperArmor keeps standing");
+        assert_eq!(
+            pool2.slots[1].frame_id1, 0,
+            "Stunless DoT (fall < 0) + SuperArmor keeps standing"
+        );
 
         // 3. cpoint y: -999 preserves victim altitude
         let mut pool3 = ObjectPool::new();
@@ -718,7 +857,10 @@ name: Fighter
         pool3.exists[1] = true;
 
         world_process_cpoint_sync(&mut pool3, &db);
-        assert_eq!(pool3.slots[1].y, -120, "cpoint y <= -500 must preserve victim altitude");
+        assert_eq!(
+            pool3.slots[1].y, -120,
+            "cpoint y <= -500 must preserve victim altitude"
+        );
 
         // 4. weaponact >= 400 despawns held weapon cleanly
         pool3.slots[0].frame_id1 = 190;
@@ -814,7 +956,10 @@ name: Fighter
         pool.slots[1].x = 12_000; // Far beyond old 3000px cap!
         pool.slots[1].z = 400;
         pool.exists[1] = true;
-        assert_eq!(ai_find_nearest_target(&pool, &db_van, ObjSlot(0)), Some(ObjSlot(1)));
+        assert_eq!(
+            ai_find_nearest_target(&pool, &db_van, ObjSlot(0)),
+            Some(ObjSlot(1))
+        );
 
         // 2. Vanilla Jan heal fallthrough: when all allies are full HP, Jan does NOT freeze;
         //    she can trigger DUA when RNG hits 0x72 % 10 == 0
@@ -835,7 +980,10 @@ name: Fighter
                 break;
             }
         }
-        assert!(jan_used_dua, "Jan must fall through heal check when no ally is injured");
+        assert!(
+            jan_used_dua,
+            "Jan must fall through heal check when no ally is injured"
+        );
 
         // 3. NTSD AI: chakra release (state 17), multi-stage stance follow-up (frame 120 -> hit_a 150),
         //    and melee approach for ID 4 (Sai) instead of Henry 170px standoff kiting!
@@ -861,7 +1009,10 @@ name: Fighter
         let released = ai_evaluate_character_special(
             &mut npool, &db_ntsd, &mut rng_n, 1, 0, 17, 0, 0, 300, 1, 2000, 0, 0,
         );
-        assert!(released && npool.slots[0].click_attack, "NTSD releases state 17 charge at MP >= 320");
+        assert!(
+            released && npool.slots[0].click_attack,
+            "NTSD releases state 17 charge at MP >= 320"
+        );
 
         // Multi-stage stance follow-up on frame 120 (state 3) -> click_attack
         npool.slots[0].frame_id1 = 120;
@@ -869,7 +1020,10 @@ name: Fighter
         let followed = ai_evaluate_character_special(
             &mut npool, &db_ntsd, &mut rng_n, 1, 0, 3, 0, 0, 300, 1, 2000, 0, 0,
         );
-        assert!(followed && npool.slots[0].click_attack, "NTSD executes multi-stage jutsu follow-up");
+        assert!(
+            followed && npool.slots[0].click_attack,
+            "NTSD executes multi-stage jutsu follow-up"
+        );
 
         // Sai at dx = 120 (< 170px Henry standoff, > 60px melee threshold) walks RIGHT to close in!
         npool.slots[0].frame_id1 = 0;
@@ -885,7 +1039,10 @@ name: Fighter
             ..Default::default()
         };
         ai_control_object(&mut npool, &db_ntsd, &mut rng_n, ObjSlot(0), &params);
-        assert!(npool.slots[0].click_right, "NTSD ID 4 approaches melee instead of 170px archer kiting");
+        assert!(
+            npool.slots[0].click_right,
+            "NTSD ID 4 approaches melee instead of 170px archer kiting"
+        );
 
         // 4. Kate edition ID 7 uses generic hit_Fa without Firen frame collision
         let db_kate = AssetDb::load_from_vfs(Edition::Kate2, &vfs, "data/data.txt", None).unwrap();
@@ -947,7 +1104,10 @@ id: 0 file: bg\arena.dat
 "#
             .to_vec(),
         );
-        vfs.write_file("bg/arena.dat", encrypt_dat(b"name: A\nwidth: 2400\nzboundary: 350 470\n"));
+        vfs.write_file(
+            "bg/arena.dat",
+            encrypt_dat(b"name: A\nwidth: 2400\nzboundary: 350 470\n"),
+        );
         vfs.write_file(
             "data/f.dat",
             encrypt_dat(b"<bmp_begin>\nname: F\n<bmp_end>\n<frame> 0 i pic: 0 state: 0 wait: 5 next: 0 centerx: 40 centery: 79 <frame_end>\n<frame> 9 r pic: 0 state: 2 wait: 5 next: 9 centerx: 40 centery: 79 <frame_end>\n"),
@@ -973,7 +1133,13 @@ id: 0
 <stage_end>
 "#;
         vfs.write_file("data/stage.dat", encrypt_dat(stage_dat));
-        let db = AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", Some("data/stage.dat")).unwrap();
+        let db = AssetDb::load_from_vfs(
+            Edition::Vanilla,
+            &vfs,
+            "data/data.txt",
+            Some("data/stage.dat"),
+        )
+        .unwrap();
 
         // 1. Difficulty HP scaling (-1 -> 1.5x) exempts CRIMINAL_DAT (300), ratio*H scaling,
         //    15-tick dwell, boss-kill soldier clear, when_clear_goto_phase -> 2!
@@ -986,13 +1152,28 @@ id: 0
 
         assert_eq!(st.active_queue.len(), 3);
         let crim_slot = st.active_queue[0].active_obj_slot as usize;
-        assert_eq!(db.file(pool.slots[crim_slot].file_idx).unwrap().id, CRIMINAL_DAT);
-        assert_eq!(pool.slots[crim_slot].hp, 100, "id 300 exempt from difficulty HP scaling");
+        assert_eq!(
+            db.file(pool.slots[crim_slot].file_idx).unwrap().id,
+            CRIMINAL_DAT
+        );
+        assert_eq!(
+            pool.slots[crim_slot].hp, 100,
+            "id 300 exempt from difficulty HP scaling"
+        );
 
         let boss_slot = st.active_queue[1].active_obj_slot as usize;
-        assert_eq!(pool.slots[boss_slot].hp, 150, "CRAZY scales regular enemy HP by 1.5x");
-        assert_eq!(st.active_queue[1].remaining_times, 5, "floor(2 * 1.5 * 2) - 1 = 5");
-        assert_eq!(st.active_queue[2].remaining_times, 49, "<soldier> sets times = 50 -> 49 remaining");
+        assert_eq!(
+            pool.slots[boss_slot].hp, 150,
+            "CRAZY scales regular enemy HP by 1.5x"
+        );
+        assert_eq!(
+            st.active_queue[1].remaining_times, 5,
+            "floor(2 * 1.5 * 2) - 1 = 5"
+        );
+        assert_eq!(
+            st.active_queue[2].remaining_times, 49,
+            "<soldier> sets times = 50 -> 49 remaining"
+        );
 
         // 15-tick minimum dwell
         for _ in 0..14 {
@@ -1004,12 +1185,18 @@ id: 0
         st.active_queue[1].remaining_times = 0;
         pool.slots[boss_slot].hp = 0;
         st.tick_active_spawns(&mut pool, &db, &mut rng);
-        assert_eq!(st.active_queue[2].remaining_times, 0, "Boss death clears soldier respawn queue");
+        assert_eq!(
+            st.active_queue[2].remaining_times, 0,
+            "Boss death clears soldier respawn queue"
+        );
 
         // when_clear_goto_phase: 2 skips phase 1 and jumps straight to phase 2!
         let (advanced, _) = st.advance_phase_and_spawn(&mut pool, &db, &mut rng);
         assert!(advanced);
-        assert_eq!(st.current_phase, 2, "when_clear_goto_phase jumps to phase 2");
+        assert_eq!(
+            st.current_phase, 2,
+            "when_clear_goto_phase jumps to phase 2"
+        );
 
         // 2. Hero-bag rollback determinism (zero static leakage!)
         let mut st_a = StageRuntime::new();
@@ -1021,14 +1208,37 @@ id: 0
         let mut ids_a = Vec::new();
         let mut ids_b = Vec::new();
         for _ in 0..12 {
-            let mut u_a = StageUnitSpawnState { id: STAGE_META_HERO_ID as i32, ..Default::default() };
-            let mut u_b = StageUnitSpawnState { id: STAGE_META_HERO_ID as i32, ..Default::default() };
-            let sa = st_a.spawn_unit(&mut pool_a, &db, &mut rng_a, &mut u_a, 0, StageSpawnEnv::default()) as usize;
-            let sb = st_b.spawn_unit(&mut pool_b, &db, &mut rng_b, &mut u_b, 0, StageSpawnEnv::default()) as usize;
+            let mut u_a = StageUnitSpawnState {
+                id: STAGE_META_HERO_ID as i32,
+                ..Default::default()
+            };
+            let mut u_b = StageUnitSpawnState {
+                id: STAGE_META_HERO_ID as i32,
+                ..Default::default()
+            };
+            let sa = st_a.spawn_unit(
+                &mut pool_a,
+                &db,
+                &mut rng_a,
+                &mut u_a,
+                0,
+                StageSpawnEnv::default(),
+            ) as usize;
+            let sb = st_b.spawn_unit(
+                &mut pool_b,
+                &db,
+                &mut rng_b,
+                &mut u_b,
+                0,
+                StageSpawnEnv::default(),
+            ) as usize;
             ids_a.push(db.file(pool_a.slots[sa].file_idx).unwrap().id);
             ids_b.push(db.file(pool_b.slots[sb].file_idx).unwrap().id);
         }
-        assert_eq!(ids_a, ids_b, "Instance-owned hero_bag is 100% rollback deterministic");
+        assert_eq!(
+            ids_a, ids_b,
+            "Instance-owned hero_bag is 100% rollback deterministic"
+        );
 
         // 3. 380-slot (20..400) dynamic eviction when pool is completely full of team-1 recruits
         let mut full_pool = ObjectPool::new();
@@ -1043,7 +1253,11 @@ id: 0
         }
         let mut st_evict = StageRuntime::new();
         st_evict.active_queue.push(StageActiveQueueSlot {
-            unit_state: StageUnitSpawnState { id: 31, hp: 100, ..Default::default() },
+            unit_state: StageUnitSpawnState {
+                id: 31,
+                hp: 100,
+                ..Default::default()
+            },
             remaining_times: 0,
             active_obj_slot: -1,
             cooldown: 0,
@@ -1052,9 +1266,17 @@ id: 0
             is_ambient_loop: false,
         });
         let evicted = st_evict.spawn_queued_unit(
-            &mut full_pool, &db, &mut rng_a, 0, 0, StageSpawnEnv::default(),
+            &mut full_pool,
+            &db,
+            &mut rng_a,
+            0,
+            0,
+            StageSpawnEnv::default(),
         );
-        assert_eq!(evicted, 250, "Must evict the weakest ordinary recruit (slot 250, max_hp=120)");
+        assert_eq!(
+            evicted, 250,
+            "Must evict the weakest ordinary recruit (slot 250, max_hp=120)"
+        );
         assert_eq!(db.file(full_pool.slots[250].file_idx).unwrap().id, 31);
     }
 
@@ -1097,9 +1319,15 @@ id: 0
         assert_eq!(battle_team1_pic_no_gain(Edition::Ntsd, 30), 140);
         assert_eq!(battle_team1_pic_no_gain(Edition::Ntsd, 31), 0);
 
-        let mut army1 = BattleArmy { team_id: 1, ..Default::default() };
+        let mut army1 = BattleArmy {
+            team_id: 1,
+            ..Default::default()
+        };
         apply_authentic_battle_preset(&mut army1, 2, 3);
-        let mut army2 = BattleArmy { team_id: 2, ..Default::default() };
+        let mut army2 = BattleArmy {
+            team_id: 2,
+            ..Default::default()
+        };
         apply_archetype_preset(&mut army2, BattleArchetype::None, 10);
         let mut bsim = BattleSkirmishRuntime::new();
         bsim.add_army(army1);
@@ -1116,7 +1344,10 @@ id: 0
         tm.shuffle_bracket(&mut rng);
         tm.autofill_randoms(&[1, 2, 33, 39, 55, 99], Edition::Ntsd, &mut rng);
         for c in &tm.contestants {
-            assert!(c.char_id == 1 || c.char_id == 2, "Must exclude 99 and NTSD summons 33/39/55");
+            assert!(
+                c.char_id == 1 || c.char_id == 2,
+                "Must exclude 99 and NTSD summons 33/39/55"
+            );
         }
         assert!(tm
             .format_replay_filename(TournamentRound::Preliminar, 2026, 1, 1, 0, 0, 0)
@@ -1157,7 +1388,10 @@ id: 0 file: bg\arena.dat
 "#
             .to_vec(),
         );
-        vfs.write_file("bg/arena.dat", encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 470\n"));
+        vfs.write_file(
+            "bg/arena.dat",
+            encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 470\n"),
+        );
 
         let fighter_dat = br#"
 <bmp_begin>
@@ -1186,7 +1420,12 @@ jump_distancez 3.0
   bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
 <frame_end>
 "#;
-        for p in ["data/firen.dat", "data/freeze.dat", "data/davis.dat", "data/firzen.dat"] {
+        for p in [
+            "data/firen.dat",
+            "data/freeze.dat",
+            "data/davis.dat",
+            "data/firzen.dat",
+        ] {
             vfs.write_file(p, encrypt_dat(fighter_dat));
         }
         vfs.write_file(
@@ -1232,28 +1471,50 @@ jump_distancez 3.0
         world.pool.slots[0].x_velocity = 500.0; // Runaway velocity test (|v| > 120 clamped!)
 
         // Tick 1: verify double firzen_fusion decrement (10 -> 8) & runaway velocity clamp
-        let mut obs = FullObs { enters: Vec::new(), spawns: Vec::new() };
+        let mut obs = FullObs {
+            enters: Vec::new(),
+            spawns: Vec::new(),
+        };
         world.step_battle_frame(&db, &FrameInput::default(), &mut obs);
-        assert_eq!(world.pool.slots[1].firen_counter, 8, "firen_counter decrements twice per tick");
-        assert_eq!(world.pool.slots[0].x_velocity, 0.0, "|v| > 120 velocity clamped to 0");
+        assert_eq!(
+            world.pool.slots[1].firen_counter, 8,
+            "firen_counter decrements twice per tick"
+        );
+        assert_eq!(
+            world.pool.slots[0].x_velocity, 0.0,
+            "|v| > 120 velocity clamped to 0"
+        );
 
         // Trigger Loop 3 opoint fanout (facing: 30 -> 3 spawns with zero-speed spread!) + QA hook #5
         world.pool.slots[0].frame_id1 = 240;
         world.pool.slots[0].wait_counter = 0;
         world.pool.slots[0].facing = FACING_LEFT;
         world.step_battle_frame(&db, &FrameInput::default(), &mut obs);
-        assert_eq!(obs.spawns.len(), 3, "QA hook #5 observes all 3 Loop-3 opoint spawns");
+        assert_eq!(
+            obs.spawns.len(),
+            3,
+            "QA hook #5 observes all 3 Loop-3 opoint spawns"
+        );
         assert!(obs.spawns.iter().all(|&(o, fid)| o == 0 && fid == 200));
         // Zero-speed left-facing spread: k=0 -> spread=-5 -> vx=+5; k=2 -> spread=+5 -> vx=-5
         let ball_vxs: Vec<f64> = (50..60)
-            .filter(|&s| world.pool.exists[s] && db.file(world.pool.slots[s].file_idx).unwrap().id == 200)
+            .filter(|&s| {
+                world.pool.exists[s] && db.file(world.pool.slots[s].file_idx).unwrap().id == 200
+            })
             .map(|s| world.pool.slots[s].x_velocity)
             .collect();
-        assert_eq!(ball_vxs, vec![5.0, 0.0, -5.0], "Loop 3 uses a2b142b mirror_zero_speed_spread");
+        assert_eq!(
+            ball_vxs,
+            vec![5.0, 0.0, -5.0],
+            "Loop 3 uses a2b142b mirror_zero_speed_spread"
+        );
 
         // F6 unlimited MP toggle in phase 0 (note input_phase alternates 0 <-> 1)
         world.pool.slots[0].mp = 100;
-        let f6_in = FrameInput { fkeys: vec![VirtualKey::F6 as u8], ..Default::default() };
+        let f6_in = FrameInput {
+            fkeys: vec![VirtualKey::F6 as u8],
+            ..Default::default()
+        };
         world.step_battle_frame(&db, &f6_in, &mut obs);
         world.step_battle_frame(&db, &f6_in, &mut obs);
         assert!(world.unlimited_mp);
@@ -1285,7 +1546,15 @@ jump_distancez 3.0
         for inp in &scripted {
             rolled_back.step_frame(&db, inp);
         }
-        assert_eq!(rolled_back.state_hash64(), hash_forward, "Rollback 64-bit hash must match bit-for-bit");
-        assert_eq!(rolled_back.state_hash32(), hash32_forward, "Rollback 32-bit hash must match bit-for-bit");
+        assert_eq!(
+            rolled_back.state_hash64(),
+            hash_forward,
+            "Rollback 64-bit hash must match bit-for-bit"
+        );
+        assert_eq!(
+            rolled_back.state_hash32(),
+            hash32_forward,
+            "Rollback 32-bit hash must match bit-for-bit"
+        );
     }
 }

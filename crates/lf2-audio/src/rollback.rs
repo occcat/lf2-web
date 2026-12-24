@@ -14,7 +14,8 @@ pub const ROLLBACK_WINDOW_TICKS: u32 = 16;
 pub const MICRO_FADE_MS: u32 = 8;
 
 /// Number of stereo frames in an 8ms micro-fade at `44,100 Hz` (`352` frames).
-pub const MICRO_FADE_FRAMES: usize = ((TARGET_SAMPLE_RATE as usize) * (MICRO_FADE_MS as usize)) / 1000;
+pub const MICRO_FADE_FRAMES: usize =
+    ((TARGET_SAMPLE_RATE as usize) * (MICRO_FADE_MS as usize)) / 1000;
 
 /// Action returned by [`AudioRollbackTracker::emit`] for each simulation sound event.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -195,7 +196,10 @@ mod tests {
 
         // Original predicted timeline ticks 10..12
         let v10 = match tracker.emit(10, 10, 0, 5) {
-            AudioRollbackAction::Play { voice_id, catchup_ticks } => {
+            AudioRollbackAction::Play {
+                voice_id,
+                catchup_ticks,
+            } => {
                 assert_eq!(catchup_ticks, 0);
                 voice_id
             }

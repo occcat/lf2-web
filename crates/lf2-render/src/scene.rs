@@ -390,7 +390,11 @@ pub fn format_battle_formation(formation: i32, ratio_mode: i32, defense: i32) ->
         if formation != -1 {
             out.push_str("    ");
         }
-        out.push_str(&format!("Defense: {}.{}", defense / 100, (defense % 100) / 10));
+        out.push_str(&format!(
+            "Defense: {}.{}",
+            defense / 100,
+            (defense % 100) / 10
+        ));
     }
     out
 }
@@ -838,7 +842,8 @@ impl Lf2Renderer {
         if frame.pic == 999 {
             return;
         }
-        let pic_sum = (i64::from(frame.pic) + i64::from(pic_offset)).clamp(0, i64::from(u32::MAX)) as u32;
+        let pic_sum =
+            (i64::from(frame.pic) + i64::from(pic_offset)).clamp(0, i64::from(u32::MAX)) as u32;
         let Some((sheet_idx, src_rect)) = get_sprite_rect(file, pic_sum) else {
             return;
         };
@@ -852,7 +857,14 @@ impl Lf2Renderer {
             world_x - camera_x - (src_rect.w - frame.centerx)
         };
         let screen_y = world_y + world_z - camera_y - frame.centery;
-        self.draw_sprite(tex, Some(src_rect), screen_x, screen_y, facing == FACING_LEFT, 255);
+        self.draw_sprite(
+            tex,
+            Some(src_rect),
+            screen_x,
+            screen_y,
+            facing == FACING_LEFT,
+            255,
+        );
     }
 
     /// Parity: `0x0040de30` (`draw_character` with Kate `+140 -> +130` bank remap, OOB fallback,
@@ -881,17 +893,12 @@ impl Lf2Renderer {
         if frame.pic != 999 {
             let mut loaded_sheet: Option<(usize, TextureId)> = None;
             let edition = self.edition;
-            let resolved = resolve_sprite_pic(
-                file,
-                frame.pic,
-                layout.pic_offset,
-                edition,
-                |sheet_idx| {
+            let resolved =
+                resolve_sprite_pic(file, frame.pic, layout.pic_offset, edition, |sheet_idx| {
                     let tex = self.cache.load_sprite_texture(vfs, file, sheet_idx)?;
                     loaded_sheet = Some((sheet_idx, tex));
                     self.cache.texture_dims(tex)
-                },
-            );
+                });
             if let Some((sheet_idx, src_rect)) = resolved {
                 let tex = match loaded_sheet {
                     Some((idx, id)) if idx == sheet_idx => Some(id),
@@ -1019,7 +1026,14 @@ impl Lf2Renderer {
         if let Some(tex) = building_tex {
             let mut x = 0;
             while x < 4000 {
-                self.draw_sprite(tex, None, (x - (camera_x * 7) / 10) + 0x1e, 0xaf, false, 255);
+                self.draw_sprite(
+                    tex,
+                    None,
+                    (x - (camera_x * 7) / 10) + 0x1e,
+                    0xaf,
+                    false,
+                    255,
+                );
                 x += 500;
             }
         }
@@ -1126,14 +1140,34 @@ impl Lf2Renderer {
                     }
                 } else {
                     if m.dark_hp_w > 0 {
-                        self.draw_rect(bar_x, m.panel_y + 0x10, m.dark_hp_w, 10, 90, 0, 0, 255, true);
+                        self.draw_rect(
+                            bar_x,
+                            m.panel_y + 0x10,
+                            m.dark_hp_w,
+                            10,
+                            90,
+                            0,
+                            0,
+                            255,
+                            true,
+                        );
                     }
                     if m.hp_w > 0 {
                         self.draw_rect(bar_x, m.panel_y + 0x10, m.hp_w, 10, 255, 40, 40, 255, true);
                     }
                     self.draw_rect(bar_x, m.panel_y + 0x24, 0x7c, 10, 10, 20, 60, 255, true);
                     if m.mp_w > 0 {
-                        self.draw_rect(bar_x, m.panel_y + 0x24, m.mp_w, 10, 40, 120, 255, 255, true);
+                        self.draw_rect(
+                            bar_x,
+                            m.panel_y + 0x24,
+                            m.mp_w,
+                            10,
+                            40,
+                            120,
+                            255,
+                            255,
+                            true,
+                        );
                     }
                 }
             }
@@ -1148,7 +1182,17 @@ impl Lf2Renderer {
             self.draw_text(&label, tx, bar.y, 255, 246, 232, 1, true);
             self.draw_rect(bar.x, bar.y + 10, 48, 6, 26, 17, 24, 220, true);
             self.draw_rect(bar.x + 1, bar.y + 11, bar.width, 4, 250, 84, 88, 255, true);
-            self.draw_rect(bar.x + 1, bar.y + 11, bar.width, 1, 255, 146, 136, 255, true);
+            self.draw_rect(
+                bar.x + 1,
+                bar.y + 11,
+                bar.width,
+                1,
+                255,
+                146,
+                136,
+                255,
+                true,
+            );
         }
     }
 

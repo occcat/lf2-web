@@ -25,12 +25,18 @@ impl fmt::Display for BmpError {
                 write!(f, "invalid BMP dimensions: {width}x{height}")
             }
             Self::UnsupportedFormat { bpp, compression } => {
-                write!(f, "unsupported BMP format: bpp={bpp}, compression={compression}")
+                write!(
+                    f,
+                    "unsupported BMP format: bpp={bpp}, compression={compression}"
+                )
             }
             Self::TruncatedData(ctx) => write!(f, "truncated BMP data ({ctx})"),
             Self::Decompression(msg) => write!(f, "compressed BMP unwrap failed: {msg}"),
             Self::InvalidBufferLength { expected, actual } => {
-                write!(f, "RGBA buffer length mismatch: expected {expected}, got {actual}")
+                write!(
+                    f,
+                    "RGBA buffer length mismatch: expected {expected}, got {actual}"
+                )
             }
         }
     }
@@ -490,7 +496,12 @@ pub fn decode_bmp(raw: &[u8], color_key_black: bool) -> Result<RgbaImage, BmpErr
                 }
             }
         }
-        _ => return Err(BmpError::UnsupportedFormat { bpp, compression: comp }),
+        _ => {
+            return Err(BmpError::UnsupportedFormat {
+                bpp,
+                compression: comp,
+            })
+        }
     }
 
     Ok(RgbaImage {
@@ -544,7 +555,7 @@ pub fn encode_bmp_24bpp_dims(width: u32, height: u32, rgba: &[u8]) -> Result<Vec
             let s = x * 4;
             out.push(row[s + 2]); // B
             out.push(row[s + 1]); // G
-            out.push(row[s]);     // R
+            out.push(row[s]); // R
         }
         if pad > 0 {
             out.resize(out.len() + pad, 0);
@@ -727,7 +738,7 @@ mod tests {
         rle[58..61].copy_from_slice(&[0, 0, 255]); // 1 = red
         rle[62..65].copy_from_slice(&[255, 0, 0]); // 2 = blue
         rle.extend_from_slice(&[2, 1, 0, 2, 0, 2, 0, 1]); // 2x red, delta? wait: 0,2 is delta! Use absolute 3+!
-        // Fix: in BI_RLE8, 0,2 is delta (dx, dy); absolute runs require n >= 3.
+                                                          // Fix: in BI_RLE8, 0,2 is delta (dx, dy); absolute runs require n >= 3.
         rle.truncate(66);
         rle.extend_from_slice(&[1, 1, 0, 3, 1, 0, 2, 0, 0, 1]); // 1x red, abs(red, black, blue) + pad, EOB
         let sz = rle.len() as u32;

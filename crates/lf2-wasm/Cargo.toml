@@ -21,3 +21,6 @@ lf2-net.workspace = true
 lf2-render.workspace = true
 lf2-audio.workspace = true
 lf2-app.workspace = true
+
+[lints]
+workspace = true

@@ -497,7 +497,11 @@ impl ObjectPool {
     #[inline]
     pub fn pair_mut(&mut self, a: ObjSlot, b: ObjSlot) -> Option<(&mut Object, &mut Object)> {
         let (ia, ib) = (a.as_usize(), b.as_usize());
-        if ia == ib || ia >= MAX_OBJECTS || ib >= MAX_OBJECTS || !self.exists[ia] || !self.exists[ib]
+        if ia == ib
+            || ia >= MAX_OBJECTS
+            || ib >= MAX_OBJECTS
+            || !self.exists[ia]
+            || !self.exists[ib]
         {
             return None;
         }

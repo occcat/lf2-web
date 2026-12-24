@@ -305,13 +305,7 @@ impl BgmController {
     }
 
     /// Authentic menu BGM cycler (`0x00402130`).
-    pub fn menu_input(
-        &mut self,
-        toggle_mode: i32,
-        left: i32,
-        right: i32,
-        rng_choice: Option<i32>,
-    ) {
+    pub fn menu_input(&mut self, toggle_mode: i32, left: i32, right: i32, rng_choice: Option<i32>) {
         if toggle_mode == 1 {
             if left == 0 && right == 0 {
                 if self.track_id != BGM_TRACK_OFF {

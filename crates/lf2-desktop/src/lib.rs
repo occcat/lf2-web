@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 //! LF2 64-bit Cross-Platform Native Desktop Host (macOS Metal / Windows DX12 / Linux Vulkan).
 //!

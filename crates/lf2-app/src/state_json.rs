@@ -701,7 +701,10 @@ pub(crate) mod tests {
         assert_eq!(actual_keys.len(), 50);
         assert_eq!(actual_keys, expected_keys);
 
-        assert_eq!(obj["activeBgName"], TestJson::Str("HK \"Coliseum\"\\ Line".into()));
+        assert_eq!(
+            obj["activeBgName"],
+            TestJson::Str("HK \"Coliseum\"\\ Line".into())
+        );
         assert_eq!(
             obj["functionUses"],
             TestJson::Arr(vec![

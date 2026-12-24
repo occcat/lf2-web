@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # 与 rust-toolchain.toml 保持一致，快速检查会核对。
+  RUST_TOOLCHAIN: '1.96.1'
+
 jobs:
   checks:
     name: 快速检查
@@ -27,7 +31,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: 核对工具链版本与 rust-toolchain.toml 一致
+        run: grep -F "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
       - name: 检查忽略规则与已跟踪文件
         run: |
           git ls-files --cached --ignored --exclude-standard > "$RUNNER_TEMP/ignored.txt"
@@ -48,8 +58,7 @@ jobs:
           npm ci --prefix relay --ignore-scripts --no-audit --no-fund
           npm test --prefix relay
       - name: 运行 Rust 工作区单元测试
-        run: |
-          cargo test --workspace
+        run: cargo test --workspace --locked
 
   wasm:
     name: 纯 Rust Wasm 与桌面端检查
@@ -67,9 +76,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+      - name: 核对 Cargo.lock
+        # 构建脚本内部的 cargo 调用不带 --locked，先在这里确认锁文件无需更新。
+        run: cargo fetch --locked --target wasm32-unknown-unknown
       - name: 编译纯 Rust Wasm（生产与 QA）并检查桌面端
         run: |
           python tools/build_engine.py --release --qa --desktop-check

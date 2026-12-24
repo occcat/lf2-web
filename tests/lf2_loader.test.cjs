@@ -523,9 +523,9 @@ test('tools/build_engine.py QA CommonJS shim (qa.cjs / qa_skills.cjs) executes c
   const { execFileSync } = require('node:child_process');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lf2-qa-shim-'));
   try {
-    const py = fs.existsSync(path.join(ROOT, '.venv/bin/python'))
-      ? path.join(ROOT, '.venv/bin/python')
-      : 'python3';
+    // Windows installers provide python.exe, and python3 there only opens the Microsoft Store.
+    const py = ['.venv/bin/python', '.venv/Scripts/python.exe'].map((file) => path.join(ROOT, file))
+      .find((file) => fs.existsSync(file)) ?? (process.platform === 'win32' ? 'python' : 'python3');
     execFileSync(py, [
       '-c',
       'import sys, pathlib; sys.path.insert(0, sys.argv[1]); import build_engine; build_engine.generate_qa_shims(pathlib.Path(sys.argv[2]))',

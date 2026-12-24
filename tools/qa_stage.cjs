@@ -20,6 +20,7 @@ const defaults = {
   assisted: false,
   cpu: true,
   waveGoal: 100,
+  audit: false,
 };
 
 function readOptions(args) {
@@ -32,6 +33,10 @@ function readOptions(args) {
     }
     if (option === '--keyboard') {
       options.cpu = false;
+      continue;
+    }
+    if (option === '--audit') {
+      options.audit = true;
       continue;
     }
     if (option === '--require-clear') {
@@ -101,6 +106,7 @@ function run(Module, character, seed, options, sections) {
   );
   assert.equal(startResult, 1, `Failed to start section ${start} with ${character.name} (${character.id})`);
 
+  if (options.audit) Module._qa_audit_begin();
   const events = [];
   const completed = [];
   const started = performance.now();
@@ -127,13 +133,25 @@ function run(Module, character, seed, options, sections) {
     character: { id: character.id, name: character.name, nameZh: character.nameZh },
     seed, start, assisted: options.assisted, difficulty: options.difficulty,
     ...snapshot, completed, missing, events, ms: Math.round(performance.now() - started),
+    ...(options.audit && { audit: JSON.parse(Module.UTF8ToString(Module._qa_audit_report())) }),
+  };
+}
+
+// One broken match must not hide the results of the others in the same batch.
+function failure(character, seed, options, error) {
+  return {
+    edition: options.edition,
+    character: { id: character.id, name: character.name, nameZh: character.nameZh },
+    seed, start: options.start, assisted: options.assisted, difficulty: options.difficulty,
+    status: error instanceof assert.AssertionError ? 'start-failed' : 'trap',
+    error: String(error?.message ?? error), ticks: 0, completed: [], missing: [], events: [],
   };
 }
 
 async function main() {
   const options = readOptions(process.argv.slice(2));
   const { open } = require('./qa_runtime.cjs');
-  const { Module, manifest } = await open(options.edition);
+  let { Module, manifest } = await open(options.edition);
   const sections = stageDefinitions(Module);
   for (const start of options.starts) {
     assert(Object.hasOwn(sections, start) || start === 50, `Missing section ${start}`);
@@ -144,7 +162,18 @@ async function main() {
     assert(character, `Unknown character ${id} in ${options.edition}`);
     for (const start of options.starts) {
       for (const seed of options.seeds) {
-        const result = run(Module, character, seed, { ...options, start }, sections);
+        let result;
+        try {
+          result = run(Module, character, seed, { ...options, start }, sections);
+        } catch (error) {
+          result = failure(character, seed, { ...options, start }, error);
+          console.log(JSON.stringify(result));
+          console.error(error);
+          process.exitCode = 1;
+          // A trap leaves the instance unusable.
+          ({ Module } = await open(options.edition));
+          continue;
+        }
         console.log(JSON.stringify(result));
         process.stderr.write(
           `${options.edition} ${character.name} #${seed} from ${start}: ${result.status} at ${result.stage}:${result.phase}, ` +

@@ -187,7 +187,7 @@ async function seats({page, album, edition, url, qa}) {
   const heroes = await join(page, [0, 1, 2, 3], [0, 1, 0, 1]); // Everybody starts in team 1.
   await addComputers(page, 0, 'battle');
   await inScene(page, 'army');
-  await page.click(397, 128 + 44 * 5 + 16);
+  await page.click(397, 486);
   await fight();
   await check('battle with 1 2 3 4', heroes);
 

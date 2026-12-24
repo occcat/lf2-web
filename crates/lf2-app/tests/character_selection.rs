@@ -426,6 +426,26 @@ fn a_match_returns_to_its_options() {
     }
 }
 
+/// The key that closes the results does not start the next match while it is still down.
+#[test]
+fn leaving_the_results_does_not_start_another_match() {
+    let mut app = versus(&[(0, 1)]);
+    press(&mut app, 0, &[Attack, Attack, Right, Attack]);
+    fight(&mut app);
+    let loser = (1..20).find(|&slot| app.world.pool.exists[slot]).unwrap();
+    app.world.pool.slots[loser].hp = 0;
+    app.world.round_counter = 144;
+    app.send_vk_down(b'J');
+    for _ in 0..30 {
+        app.step_one_tick();
+    }
+    assert_eq!(app.router.scene, SceneId::CharSelect);
+    app.send_vk_up(b'J');
+    app.step_one_tick();
+    press(&mut app, 0, &[Attack]);
+    assert_eq!(app.router.scene, SceneId::Battle);
+}
+
 #[test]
 fn the_mouse_can_do_the_same() {
     fn click(app: &mut Lf2App, (x, y): (i32, i32)) {

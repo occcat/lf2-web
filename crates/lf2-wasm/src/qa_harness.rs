@@ -1375,7 +1375,10 @@ impl QaHost {
             }
             if self.stage_run.assisted {
                 // Without F6: some enemies only stop their beam when they run out of MP.
+                // Function keys are read in every other tick. An F7 that waits for the next one
+                // could come after the match is lost, where it starts the match all over.
                 if self.world.pool.exists[0]
+                    && self.world.input_phase == 1
                     && self.world.pool.slots[0].hp < 500
                     && self.world.round_counter == 0
                     && !self.qa_stage_finale()

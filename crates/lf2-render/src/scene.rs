@@ -1,6 +1,6 @@
 //! Authentic LF2 scene renderer, camera, entity projection (`0x0040de30`), parallax
 //! backgrounds (`0x0041a250`), 8-panel top HUD (`0x0041ae60`), floating enemy HP bars,
-//! `ENDING.bmp` 13-strip curtain blind wipe, and upgraded real-time world-space `F10`
+//! `ENDING.bmp` pages behind a 13-strip curtain, and upgraded real-time world-space `F10`
 //! hitbox debug overlay (§8.2 #4).
 
 use crate::bmp::{pack_rgb24, pack_rgba};
@@ -15,6 +15,17 @@ use lf2_core::{
     WINDOW_WIDTH,
 };
 use lf2_data::{convert_rect16_to_rgb24, BackgroundDef, FileDef};
+
+/// Pages of `ENDING.bmp` and the arrow asking for the next one (`0x004246b0`). Normal and Easy show
+/// pages 0, 2, 3 and 4, the harder levels 1, 2, 3 and 4.
+const ENDING_PAGES: [Rect; 5] = [
+    Rect::new(0, 0, 402, 66),
+    Rect::new(0, 67, 402, 91),
+    Rect::new(0, 159, 402, 156),
+    Rect::new(0, 316, 419, 169),
+    Rect::new(0, 486, 419, 65),
+];
+const ENDING_ARROW: Rect = Rect::new(403, 53, 15, 13);
 
 /// 2D Camera tracker and stage boundary enforcer (`graphics/renderer.h::camera_t`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -1267,27 +1278,39 @@ impl Lf2Renderer {
         out
     }
 
-    /// Draws the authentic `ENDING.bmp` 13-strip horizontal curtain blind wipe (`app.cpp:4400-4416`).
+    /// One tick of the ending. Parity: `0x00437220`.
     ///
-    /// `wipe` progresses from `0` (fully covered by 13 black strips of height `13`) to `>= 13`
-    /// (fully revealed).
-    pub fn draw_curtain_wipe(&mut self, vfs: &MemoryVfs, wipe: i32) {
-        let end_tex = self.cache.load_texture(vfs, "ENDING.bmp", false);
-        let ex = (800 - 419) / 2;
-        let ey = (0x208 - 552) / 2;
-        if let Some(tex) = end_tex {
-            self.draw_sprite(tex, None, ex, ey, false, 255);
+    /// The original leaves the battle behind before it gets here: everything between the HUD and
+    /// the bottom row is black. Over that it centres one page of `ENDING.bmp`, 13 black strips
+    /// whose height opens and closes the page, and the arrow that asks for the next page.
+    /// `page` is `None` on the black tick before the first page.
+    pub fn draw_ending(
+        &mut self,
+        vfs: &MemoryVfs,
+        page: Option<usize>,
+        strip_height: i32,
+        arrow: bool,
+    ) {
+        self.fill_color_rect(0, 0x6d, WINDOW_WIDTH, 0x1b8, 0);
+        let Some(&Rect { x, y, w, h }) = page.and_then(|page| ENDING_PAGES.get(page)) else {
+            return;
+        };
+        let (left, top) = ((800 - w) / 2, (0x208 - h) / 2);
+
+        let sheet = self.cache.load_texture(vfs, "ENDING.bmp", false);
+        if let Some(sheet) = sheet {
+            self.blit_subrect_opaque(sheet, x, y, w, h, left, top);
         } else {
-            self.fill_color_rect(0, 0, 0x31a, 0x226, 0x10_1030);
-            self.draw_text_opaque("THE END", 340, 260, 0, 0x00FF_FFFF, 2);
+            self.draw_text_opaque("THE END", 340, 250, 0, 0x00FF_FFFF, 2);
         }
-        if wipe < 13 {
-            let strip_h = (13 - wipe).clamp(1, 13);
-            let mut sy = ey;
-            for _ in 0..13 {
-                self.fill_color_rect(0, sy, 0x31a, strip_h, 0);
-                sy += 13;
+        if strip_height > 0 {
+            for strip in 0..13 {
+                self.fill_color_rect(0, top + 13 * strip, WINDOW_WIDTH, strip_height, 0);
             }
+        }
+        if let (Some(sheet), true) = (sheet, arrow) {
+            let Rect { x, y, w: aw, h: ah } = ENDING_ARROW;
+            self.blit_subrect_opaque(sheet, x, y, aw, ah, left + w, top + h);
         }
     }
 

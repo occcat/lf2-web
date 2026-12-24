@@ -10,7 +10,7 @@
 //! 4. Floating enemy HP bars (`48×6` `#fa5458`, `18px` stacking) + 8-panel top HUD
 //! 5. Pause / Demo / F6–F9 banner / Replay HUD / Battle Mode army HUD
 //! 6. Post-round `SCORE_BOARD1..4.bmp` & Stage/Survival overlays / `"Go ->"` / `"CLEAR!"`
-//! 7. Ending 13-strip curtain wipe & bottom-right mode/difficulty status label
+//! 7. Ending pages behind a 13-strip curtain & bottom-right mode/difficulty status label
 //! 8. Real-time world-space `F10` hitbox debug overlay (`draw_hitbox_debug_overlay`)
 
 use lf2_core::{
@@ -653,9 +653,10 @@ pub fn render_battle_world(
         }
     }
 
-    // 9. Ending 13-strip curtain wipe (0x00437220)
+    // 9. Ending pages and their 13-strip curtain (0x00437220)
     if world.curtain_active {
-        renderer.draw_curtain_wipe(vfs, world.survival_runtime.curtain_wipe);
+        let view = world.survival_runtime.curtain_view();
+        renderer.draw_ending(vfs, view.page, view.strip_height, view.arrow);
     }
 
     // 10. Mode & difficulty label (0x0041b130)

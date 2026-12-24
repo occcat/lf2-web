@@ -35,6 +35,15 @@ function keyEvent(code) {
   return {code, key, windowsVirtualKeyCode, ...(pad ? {location: 3, isKeypad: true} : {})};
 }
 
+// The key with this Win32 key code: the engine and the page tell keys apart by that.
+function keyOf(code) {
+  if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) return (code >= 65 ? 'Key' : 'Digit') + String.fromCharCode(code);
+  if (code >= 96 && code <= 105) return 'Numpad' + (code - 96);
+  const found = Object.entries(KEY_CODES).find(([, value]) => value === code);
+  if (!found) throw new Error('Unknown key code ' + code);
+  return found[0];
+}
+
 // Serves the first of `roots` that has the file. `replace` maps a served path to another file.
 function serve(roots, replace = {}) {
   const server = http.createServer((request, response) => {
@@ -300,4 +309,4 @@ class Page {
   }
 }
 
-module.exports = {Browser, serve, sleep, keyEvent};
+module.exports = {Browser, serve, sleep, keyEvent, keyOf};

@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const checks = require('./page_checks.cjs');
-const {Browser, sleep, keyEvent} = require('./page_browser.cjs');
+const {Browser, sleep, keyEvent, keyOf} = require('./page_browser.cjs');
 const {SCENE, titleRow, optionRow, inScene, toModes, toPlayers, reachPhase, lockstep, step, player} = require('./page_steps.cjs');
 
 const {WIDTH, HEIGHT} = checks;
@@ -357,10 +357,10 @@ async function controls({page, album, edition, url}) {
   await page.key('Escape');
 
   // The keys of every preset do what the page says.
-  const presets = [['KeyD', 'KeyJ', 'KeyK', 'KeyL'], ['ArrowRight', 'KeyZ', 'KeyX', 'KeyC'], ['Numpad6', 'Insert', 'Home', 'Delete']];
   const [someone] = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options())).fighters');
-  for (const [preset, keys] of presets.entries()) {
+  for (let preset = 0; preset < 3; preset++) {
     const wrong = [];
+    let keys;
     for (const [i, [name, from, to]] of [['walk', 5, 11], ['attack', 60, 89], ['jump', 210, 213], ['defend', 110, 111]].entries()) {
       // A new match every time: for its first 75 ticks nobody can be hurt.
       await page.run((id, preset) => {
@@ -371,6 +371,15 @@ async function controls({page, album, edition, url}) {
       }, someone, preset);
       await sleep(250);
       await inScene(page, 'battle');
+      if (!keys) {
+        // Up, down, left, right, attack, jump, defend. The page shows left before down.
+        const all = (await game()).playerKeys[0].map(keyOf);
+        keys = all.slice(3);
+        const shown = await page.run('Array.from(document.querySelectorAll("#keyGuide kbd"), key => key.textContent)');
+        const plain = key => /^(?:Key|Digit|Numpad)(.)$/.exec(key)?.[1];
+        const order = [0, 2, 1, 3, 4, 5, 6].map(which => all[which]);
+        if (shown.length !== 7 || order.some((key, place) => plain(key) && !shown[place].endsWith(plain(key)))) wrong.push(`the page shows ${shown} for ${order}`);
+      }
       let seen = false;
       for (let attempt = 0; attempt < 8 && !seen; attempt++) {
         await page.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', ...keyEvent(keys[i])});

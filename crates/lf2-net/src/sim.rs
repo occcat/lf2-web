@@ -1,5 +1,4 @@
-//! Generic [`RollbackSim`] trait and zero-allocation-after-warmup 16-frame
-//! compact active-slot [`SnapshotRing`].
+//! Generic [`RollbackSim`] trait and the 16-frame [`SnapshotRing`], which reuses its buffers.
 
 use crate::audio::AudioRollbackTracker;
 
@@ -15,10 +14,10 @@ pub const MAX_PLAYERS: usize = 8;
 /// Deterministic simulation interface implemented by `lf2-gameplay`'s `WorldState`
 /// (or test harnesses) to plug cleanly into [`crate::GgpoSession`].
 pub trait RollbackSim {
-    /// Compact snapshot buffer type reused in-place across ticks (0 heap allocations after warmup).
+    /// Snapshot buffer, reused in place across ticks.
     type Snapshot;
 
-    /// Allocates one reusable snapshot buffer with initial active-slot capacity.
+    /// Allocates one reusable snapshot buffer.
     fn alloc_snapshot(&self) -> Self::Snapshot;
 
     /// Current deterministic simulation tick counter.
@@ -39,14 +38,13 @@ pub trait RollbackSim {
         false
     }
 
-    /// Copies only active simulation state into `dst`, reusing existing buffer capacity.
+    /// Copies into `dst` everything that [`Self::step`] reads, reusing the memory of `dst`.
     fn capture_snapshot(&self, dst: &mut Self::Snapshot);
 
     /// Restores simulation state from `src` bit-for-bit.
     fn restore_snapshot(&mut self, src: &Self::Snapshot);
 
-    /// Computes a deterministic 64-bit FNV-1a world state checksum across all active
-    /// slots, PRNG state, stage state, and POD Lua blackboards.
+    /// Deterministic checksum of the state that influences later ticks, compared between peers.
     fn state_hash64(&self) -> u64;
 
     /// Folds [`Self::state_hash64`] into a 32-bit wire checksum for [`crate::InputDatagram`].
@@ -54,34 +52,6 @@ pub trait RollbackSim {
     fn fold_hash32(&self) -> u32 {
         let h = self.state_hash64();
         (h as u32) ^ ((h >> 32) as u32)
-    }
-}
-
-/// Reusable compact active-slot snapshot container suitable for LF2's 400-slot
-/// `ObjectPool` (stores only `exists[slot] == true` objects + aux POD state).
-#[derive(Clone, Debug)]
-pub struct CompactSlotSnapshot<Obj, Aux> {
-    pub active_slots: Vec<u16>,
-    pub dense_objects: Vec<Obj>,
-    pub aux: Aux,
-}
-
-impl<Obj, Aux: Default> CompactSlotSnapshot<Obj, Aux> {
-    /// Pre-allocates active-slot vectors once during warmup so subsequent saves
-    /// perform zero heap allocations.
-    pub fn with_capacity(active_cap: usize) -> Self {
-        Self {
-            active_slots: Vec::with_capacity(active_cap),
-            dense_objects: Vec::with_capacity(active_cap),
-            aux: Aux::default(),
-        }
-    }
-
-    /// Clears stored slot slices while preserving heap capacity.
-    #[inline]
-    pub fn clear_preserving_capacity(&mut self) {
-        self.active_slots.clear();
-        self.dense_objects.clear();
     }
 }
 
@@ -93,9 +63,6 @@ struct RingSlot<Snap> {
 }
 
 /// Fixed 16-frame ring buffer storing pre-allocated [`RollbackSim::Snapshot`] slots.
-///
-/// After warmup, [`SnapshotRing::save`] and [`SnapshotRing::restore`] perform
-/// **zero per-tick heap allocations**.
 pub struct SnapshotRing<Snap> {
     slots: Vec<RingSlot<Snap>>,
 }

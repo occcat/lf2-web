@@ -85,10 +85,8 @@ cargo build -p lf2-golden -p lf2-testkit --target wasm32-unknown-unknown --locke
 需要游戏数据的 Rust 测试都标为 `#[ignore]`，CI 不会执行。改动数据解析、音画解码、脚本转译或模拟规则时，在备齐 `dist/` 的本机运行：
 
 ```bash
-cargo test --workspace --release --locked -- --ignored --skip snapshot_restores
+cargo test --workspace --release --locked -- --ignored
 ```
-
-`--skip` 排除 `lf2-golden` 中两个记录[已知缺口](gameplay-tests.md#黄金哈希)的用例。它们目前必然失败，会让 `cargo test` 停在那里，不再运行后面的 crate。补上缺口后应一并去掉这个参数。
 
 外部对照目录存放由游戏数据导出的关卡 JSON，不能入库。本机有这份目录时，再逐字段核对五版 `stage.dat`：
 
@@ -120,7 +118,7 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-data --release --loc
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
-- 改动回滚联机时，先跑 `cargo test -p lf2-net -p lf2-app --locked` 和 `cargo test -p lf2-golden --test rollback_events --locked`。前者模拟断网、延迟尖峰、单向延迟、丢包和乱序，后者核对音效与事件不重不漏。都不读时钟，数秒内完成。
+- 改动回滚联机时，先跑 `cargo test -p lf2-net -p lf2-app --locked` 和 `cargo test -p lf2-golden --test rollback_events --test rollback_state --locked`。前者模拟断网、延迟尖峰、单向延迟、丢包和乱序，后者核对音效与事件不重不漏，以及回滚后的状态与没有回滚过的一致。都不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 

@@ -287,6 +287,11 @@ impl<'a> Match<'a> {
         }
     }
 
+    /// Hash over the sounds, events, recorded input and `state_hash64` of every frame so far.
+    pub fn trace(&self) -> u64 {
+        self.trace.finish()
+    }
+
     pub fn checkpoint(&self) -> Vec<(&'static str, u64)> {
         let WorldDigest {
             world,
@@ -294,9 +299,9 @@ impl<'a> Match<'a> {
             residue,
         } = WorldDigest::of(&self.world);
         vec![
-            // Accumulated over every frame: sounds, events, recorded input and `state_hash64`.
-            // The buffers behind these are cleared each frame, so a checkpoint alone misses them.
-            ("trace", self.trace.finish()),
+            // The buffers of sounds and events are cleared each frame, so the other columns alone
+            // would miss them.
+            ("trace", self.trace()),
             ("hash64", self.world.state_hash64()),
             ("world", world),
             ("live", live),

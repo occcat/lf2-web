@@ -488,6 +488,7 @@ impl Lf2Renderer {
     /// Starts a new frame, clearing the recorded `RenderCommand` buffer.
     pub fn begin_frame(&mut self) {
         self.commands.clear();
+        self.cache.begin_frame();
     }
 
     /// Returns the unified `RenderCommand` stream recorded for the current frame.

@@ -104,7 +104,7 @@ impl Reference {
                 if sx < 0 || sy < 0 || sx >= tex_w || sy >= tex_h {
                     continue;
                 }
-                let px = entry.image.get_pixel(sx as u32, sy as u32);
+                let px = entry.pixel(sx as u32, sy as u32);
                 let alpha = mul_alpha(unpack_rgba(px).3, alpha);
                 self.write_pixel(dst.x + col, dst.y + row, px, alpha, blend);
             }

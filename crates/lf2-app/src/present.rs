@@ -78,6 +78,9 @@ impl Lf2App {
     /// Milliseconds a host may wait before it has to call [`Self::tick_with_dt_ms`] again to keep
     /// the logic on time.
     pub fn ms_until_next_step(&self) -> f64 {
+        if self.is_prewarming() {
+            return 0.0;
+        }
         let step = self.logic_step_ms().max(MIN_PICTURE_MS);
         if self.online.active {
             // Lockstep ticks run when `online_step` is called, not on this clock.
@@ -106,6 +109,7 @@ impl Lf2App {
     /// Ends one logic tick of any kind (local, lockstep online, rollback, menu).
     pub(crate) fn finish_logic_tick(&mut self) {
         self.request_redraw();
+        self.prewarm.ticked = true;
         self.present.bg_anim_due = self.in_battle()
             && self.db.as_ref().is_some_and(|db| {
                 has_layered_background(active_background(

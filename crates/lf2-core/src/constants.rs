@@ -202,6 +202,8 @@ pub const BROKEN_WEAPON_DAT: u32 = 999;
 pub const STAGE_META_HERO_ID: u32 = 1000;
 pub const STAGE_META_BANDIT_HUNTER_ID: u32 = 3000;
 pub const STAGE_META_MARK_BANDIT_HUNTER_ID: u32 = 3001;
+/// Fighters that `STAGE_META_HERO_ID` draws from, in their initial order.
+pub const STAGE_HERO_IDS: [u32; 10] = [1, 2, 4, 5, 6, 11, 9, 10, 8, 7];
 
 // ============================================================================
 // Entity / File Types & Facing

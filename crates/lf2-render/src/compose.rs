@@ -603,9 +603,38 @@ fn copy_texels(
     out: &mut Vec<u32>,
 ) {
     out.clear();
-    for y in rows {
-        let row = y * entry.width as usize;
-        out.extend(&entry.image.pixels[row + columns.start..row + columns.end]);
+    if let Some(image) = &entry.image {
+        for y in rows {
+            let row = y * entry.width as usize;
+            out.extend(&image.pixels[row + columns.start..row + columns.end]);
+        }
+        return;
+    }
+    // Color-keyed textures keep only their opaque runs.
+    out.resize(columns.len() * rows.len(), 0);
+    let Some(sprite) = &entry.row_span else {
+        return;
+    };
+    for (y, line) in rows.zip(out.chunks_exact_mut(columns.len().max(1))) {
+        // Pictures with every other pixel transparent have thousands of runs per row, so do not walk
+        // over those of the pages to the left, and copy single texels without calling `memcpy`.
+        let spans = sprite.row_spans(y);
+        let skipped = spans.partition_point(|s| usize::from(s.x_offset + s.len) <= columns.start);
+        for span in &spans[skipped..] {
+            let span_start = usize::from(span.x_offset);
+            if span_start >= columns.end {
+                break;
+            }
+            let start = span_start.max(columns.start);
+            let end = (span_start + usize::from(span.len)).min(columns.end);
+            let first = span.texel_start as usize + start - span_start;
+            if end - start == 1 {
+                line[start - columns.start] = sprite.texels[first];
+            } else {
+                line[start - columns.start..end - columns.start]
+                    .copy_from_slice(&sprite.texels[first..first + end - start]);
+            }
+        }
     }
 }
 

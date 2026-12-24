@@ -213,8 +213,21 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     } else {
       Module._lf2_web_online_catchup(0);
       clearInput();
-      check();
+      whenLoaded(check);
     }
+  }
+  // The match goes on once everybody has checked in, so do that with the battle loaded.
+  // Loading needs a visible page; a hidden one must not keep the others waiting.
+  function whenLoaded(done) {
+    const current = match, start = now();
+    const poll = () => {
+      if (match !== current) return;
+      const loading = game.getState().scene === 3;
+      if (!loading || document.hidden || now() - start > 30000) return done();
+      notice('正在加载战斗资源');
+      setTimeout(poll, 50);
+    };
+    poll();
   }
   function prepare(msg) {
     const {mode, map, difficulty} = msg.config;

@@ -4,7 +4,7 @@ use crate::frames::{CaseLog, Frame};
 use crate::plan::{Action, Case, SKILL_LIMIT, SKILL_SEQUENCE};
 use lf2_audio::{decode_and_resample_44k, get_fixed_sound_path, AudioMixer, NUM_FIXED_SOUNDS};
 use lf2_core::{Edition, MemoryVfs, MAX_OBJECTS};
-use lf2_render::{RenderCommand, Software794x550Renderer, TextureId};
+use lf2_render::{RenderCommand, Software794x550Renderer};
 use lf2_wasm::{QaHost, QaSkillArgs};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -54,6 +54,7 @@ impl Player {
     /// Plays `case` with cold texture and sound caches, as in a page that was just opened.
     pub fn run(&mut self, index: usize, case: &Case) -> (CaseLog, Vec<Frame>) {
         self.forget_decoded_assets();
+        let mut textures = self.host.app.renderer.cache.last_serial();
         let (enter_us, started) = timed(|| self.enter(case));
         let mut log = CaseLog {
             case: index,
@@ -68,7 +69,6 @@ impl Player {
 
         let mut frames = Vec::with_capacity(case.ticks);
         let mut heard = BTreeSet::new();
-        let mut textures = 0;
         for tick in 0..case.ticks {
             let (step, running) = timed(|| self.step(case, tick));
             if !running {
@@ -172,7 +172,7 @@ impl Player {
         step: f64,
         tick: usize,
         heard: &mut BTreeSet<String>,
-        textures: &mut u32,
+        textures: &mut u64,
         log: &mut CaseLog,
     ) -> Frame {
         let app = &mut self.host.app;
@@ -186,14 +186,14 @@ impl Player {
             scratch.extend_from_slice(app.sw.as_rgba_bytes());
         });
 
-        let first_texture = *textures;
-        while let Some(entry) = app.renderer.cache.get(TextureId(*textures)) {
-            // Everything on the opening screen is part of entering the match.
-            if tick > 0 {
-                log.decoded.push((tick, entry.path.clone()));
-            }
-            *textures += 1;
+        let ready = app.renderer.cache.ready_since(*textures);
+        let new_textures = ready.len();
+        // Everything on the opening screen is part of entering the match.
+        if tick > 0 {
+            let paths = ready.iter().map(|(_, entry)| (tick, entry.path.clone()));
+            log.decoded.extend(paths);
         }
+        *textures = app.renderer.cache.last_serial();
         let known_sounds = heard.len();
         let mut sound_decode = 0.0;
         for path in played_sounds(&app.audio) {
@@ -227,7 +227,7 @@ impl Player {
             raster_sprites,
             raster_overlay,
             sound_decode: sound_decode as f32,
-            new_textures: (*textures - first_texture) as f32,
+            new_textures: new_textures as f32,
             new_sounds: new_sounds as f32,
             objects: objects as f32,
             stuck_objects: stuck_objects as f32,

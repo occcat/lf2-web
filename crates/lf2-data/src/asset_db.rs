@@ -178,12 +178,19 @@ impl AssetDb {
         }
     }
 
+    /// Id of a sound path that is registered already.
+    pub fn sound_id_by_path(&self, raw_path: &str) -> Option<i32> {
+        let norm = lf2_core::to_lower_posix_path(raw_path);
+        let position = self.sound_paths.iter().position(|p| *p == norm);
+        position.map(|pos| pos as i32)
+    }
+
     /// Interns a sound path into `self.sound_paths`, returning its slot index (`0..511`).
     pub fn intern_sound_path(&mut self, raw_path: &str) -> i32 {
-        let norm = lf2_core::to_lower_posix_path(raw_path);
-        if let Some(pos) = self.sound_paths.iter().position(|p| p == &norm) {
-            return pos as i32;
+        if let Some(sound_id) = self.sound_id_by_path(raw_path) {
+            return sound_id;
         }
+        let norm = lf2_core::to_lower_posix_path(raw_path);
         if self.sound_paths.len() >= lf2_core::MAX_SOUND_SLOTS {
             return -1;
         }

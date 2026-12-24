@@ -401,8 +401,14 @@ def stage_outcome(row, goal):
 
 
 def comparable(row):
-    """Drop the wall-clock field so that two runs of the same match can be compared."""
-    return {name: value for name, value in row.items() if name != "ms"}
+    """Drop what depends on the machine or on earlier matches, so that two runs of one match can be compared.
+
+    `hash` covers what earlier matches left in empty object slots, `liveHash` does not.
+    """
+    kept = {name: value for name, value in row.items() if name != "ms"}
+    if audit := row.get("audit"):
+        kept["audit"] = {name: value for name, value in audit.items() if name != "hash"}
+    return kept
 
 
 def describe_enemies(run):

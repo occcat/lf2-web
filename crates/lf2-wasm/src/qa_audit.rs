@@ -369,13 +369,14 @@ impl QaAudit {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{{\"ticks\":{},\"peak\":{},\"peakTick\":{},\"saturatedTicks\":{},\"live\":{},\"fighters\":{fighters},\"items\":{items},\"hash\":\"{:016x}\"",
+            "{{\"ticks\":{},\"peak\":{},\"peakTick\":{},\"saturatedTicks\":{},\"live\":{},\"fighters\":{fighters},\"items\":{items},\"hash\":\"{:016x}\",\"liveHash\":\"{:016x}\"",
             self.ticks,
             self.peak,
             self.peak_tick,
             self.saturated_ticks,
             world.pool.active_count(),
-            world.state_hash64()
+            world.state_hash64(),
+            live_hash(world)
         );
         for (name, detail, tallies) in [
             ("missing", None, &self.missing),
@@ -407,6 +408,27 @@ impl QaAudit {
         let _ = write!(out, "],\"cast\":[{cast}]}}");
         out
     }
+}
+
+/// State hash that does not depend on what was played before the current match.
+///
+/// A new match frees the object slots but keeps what is in them, and `state_hash64` covers that. This
+/// one leaves the empty slots out, except for a fighter waiting there for a fusion to end. A leftover
+/// that did influence the match still shows, because it changed something else.
+fn live_hash(world: &WorldState) -> u64 {
+    let mut world = world.clone();
+    let mut kept = world.pool.exists;
+    for slot in 0..MAX_OBJECTS {
+        if world.pool.exists[slot] {
+            if let Some(partner) = world.pool.slots[slot].hidden_partner() {
+                kept[partner] = true;
+            }
+        }
+    }
+    for slot in (0..MAX_OBJECTS).filter(|&slot| !kept[slot]) {
+        world.pool.slots[slot].reset();
+    }
+    world.state_hash64()
 }
 
 /// Appends one fighter of the final scene. Fallen enemies that still hold a stage phase open have

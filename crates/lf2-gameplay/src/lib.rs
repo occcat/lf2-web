@@ -62,7 +62,7 @@ pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
 };
-pub use survival::{SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
+pub use survival::{CurtainView, SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
 pub use teleport::teleport_entity;
 pub use tournament::{
     TournamentContestant, TournamentController, TournamentDifficulty, TournamentManager,

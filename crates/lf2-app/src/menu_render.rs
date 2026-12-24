@@ -13,8 +13,8 @@ use crate::scenes::char_select::{CharSelectPhase, CharSelectScene};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{NetLobbyScene, NetLobbyState};
 use crate::scenes::options::{
-    device_box, key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON,
-    CANCEL_BUTTON, DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, RECORD_BUTTON, SAVE_BUTTON,
+    key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON, CANCEL_BUTTON,
+    DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
@@ -183,13 +183,17 @@ pub struct MenuRenderContext<'a> {
 #[inline]
 fn edition_logo_rect(edition: Edition) -> Rect {
     if edition.is_kate() {
-        Rect::new(4, 32, 489, 89)
+        // The rows above hold the original's web address.
+        Rect::new(4, 38, 489, 83)
     } else if edition.is_ntsd() {
         Rect::new(45, 42, 450, 78)
     } else {
         Rect::new(2, 41, 492, 80)
     }
 }
+
+/// The two speech balloons in `SLOGAN.bmp`. A red line in the column between them divides the cells.
+const SLOGAN_CELLS: [Rect; 2] = [Rect::new(0, 0, 298, 132), Rect::new(299, 0, 298, 132)];
 
 #[inline]
 fn edition_badge_rgb(edition: Edition) -> (u8, u8, u8) {
@@ -216,7 +220,7 @@ fn find_background_name(backgrounds: &[BackgroundDef], bg_id: i32) -> &str {
 /// Renders `SceneId::Title` (`app.cpp::render_title`).
 ///
 /// - Kate (`Edition::Kate1..=Kate3`): deep-navy `RGB(16, 32, 96)` + `SLOGAN.bmp` comic strip
-/// - Vanilla / NTSD: `RGB(18, 37, 101)` + `MENU_BACK1..13.bmp`
+/// - Vanilla / NTSD: `RGB(18, 37, 101)` + `MENU_BACK1..13.bmp`, whose black is see-through
 /// - `MENU_CLIP.bmp` edition-cropped logo + edition badge + `MENU_CLIP5.bmp` 5-row menu/cursor
 pub fn render_title(
     renderer: &mut Lf2Renderer,
@@ -241,7 +245,7 @@ pub fn render_title(
     );
 
     if let Some(back_path) = title.background_asset_path(edition) {
-        if let Some(back_tex) = renderer.load_texture(vfs, &back_path, false) {
+        if let Some(back_tex) = renderer.load_texture(vfs, &back_path, true) {
             renderer.draw_sprite(back_tex, None, 0, 0, false, 255);
         }
     }
@@ -252,7 +256,7 @@ pub fn render_title(
         let src_logo = edition_logo_rect(edition);
         let logo_x = (WINDOW_WIDTH - src_logo.w) / 2;
         let logo_y = if is_kate {
-            18
+            24
         } else if is_ntsd {
             38
         } else {
@@ -339,7 +343,10 @@ pub fn render_title(
     // Edition-specific footer & Kate V0.91 SLOGAN.bmp comic strip
     if is_kate {
         if let Some(slogan_tex) = renderer.load_texture(vfs, "data/ui/SLOGAN.bmp", true) {
-            renderer.draw_sprite(slogan_tex, None, (WINDOW_WIDTH - 597) / 2, 340, false, 255);
+            let left = (WINDOW_WIDTH - 597) / 2;
+            for cell in SLOGAN_CELLS {
+                renderer.draw_sprite(slogan_tex, Some(cell), left + cell.x, 340, false, 255);
+            }
         }
         renderer.draw_text(
             "Reinforced by: Kate Yang (Keaton, 2002-2021)",
@@ -446,6 +453,14 @@ pub fn render_title(
         );
     }
 
+    if let Some(notice) = title.notice {
+        let width = notice.len() as i32 * 8 + 24;
+        let area = Rect::new((WINDOW_WIDTH - width) / 2, 524, width, 22);
+        draw_box(renderer, area, [90, 30, 20, 235], [255, 170, 110, 255]);
+        let (x, y) = (area.x + 12, area.y + 7);
+        renderer.draw_text(notice, x, y, 255, 235, 200, 1, true);
+    }
+
     if title.about_open {
         let hint = "Enter, Esc or click to close";
         render_text_panel(renderer, about_lines(edition), hint);
@@ -470,7 +485,7 @@ pub fn render_mode_select(
         renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
         let idx = menu_bg_idx.clamp(1, 13);
         let back_path = format!("data/ui/MENU_BACK{idx}.bmp");
-        if let Some(back_tex) = renderer.load_texture(vfs, &back_path, false) {
+        if let Some(back_tex) = renderer.load_texture(vfs, &back_path, true) {
             renderer.draw_sprite(back_tex, None, 0, 0, false, 255);
         }
     }
@@ -481,7 +496,7 @@ pub fn render_mode_select(
             clip_tex,
             Some(src_logo),
             (WINDOW_WIDTH - src_logo.w) / 2,
-            if is_kate { 34 } else { 38 },
+            if is_kate { 40 } else { 38 },
             false,
             255,
         );
@@ -874,15 +889,9 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
             true,
         );
 
-        // Device selector
-        let dev_label = if player.device == 0 {
-            "KEYBOARD".to_string()
-        } else {
-            format!("GAMEPAD {}", player.device)
-        };
-        let area = device_box(p);
-        draw_box(renderer, area, [40, 65, 130, 255], [90, 130, 210, 255]);
-        renderer.draw_text(&dev_label, area.x + 20, area.y + 6, 200, 230, 255, 1, true);
+        // The original lets the player choose a gamepad here. There is no support for them, so every
+        // player uses the keyboard, whatever device a `data/control.txt` asks for.
+        renderer.draw_text("KEYBOARD", column.x + 45, 146, 170, 195, 235, 1, true);
 
         // 7 Action rows
         for (row, &action) in KEY_ROWS.iter().enumerate() {
@@ -913,16 +922,9 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         }
     }
 
-    // Bottom 5 action buttons
-    let rec_label = if options.is_auto_record_enabled() {
-        "RECORD: ON"
-    } else {
-        "RECORD: OFF"
-    };
     for (area, label, inset) in [
         (DEFAULTS_BUTTON, "DEFAULTS", 18),
         (FULLSCREEN_BUTTON, "FULLSCREEN", 30),
-        (RECORD_BUTTON, rec_label, 20),
     ] {
         draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
         let (x, y) = (area.x + inset, area.y + 8);
@@ -997,15 +999,8 @@ fn render_options_profile_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         true,
     );
 
-    let rec_label = format!(
-        "Auto Record Replays: {}",
-        if options.is_auto_record_enabled() {
-            "ENABLED"
-        } else {
-            "DISABLED"
-        }
-    );
-    renderer.draw_text(&rec_label, 150, 320, 180, 220, 255, 1, true);
+    let status = "Recording matches is not supported.";
+    renderer.draw_text(status, 150, 320, 180, 220, 255, 1, true);
 
     let area = BACK_BUTTON;
     draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
@@ -1671,25 +1666,36 @@ mod tests {
     use lf2_core::VirtualKey;
     use lf2_render::{encode_bmp_24bpp_dims, RenderCommand, Software794x550Renderer};
 
-    fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        for px in rgba.chunks_exact_mut(4) {
-            px[0] = r;
-            px[1] = g;
-            px[2] = b;
-            px[3] = 255;
-        }
+    fn make_bmp(w: u32, h: u32, colour: impl Fn(u32, u32) -> (u8, u8, u8)) -> Vec<u8> {
+        let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+        let rgba: Vec<u8> = pixels
+            .flat_map(|(x, y)| {
+                let (r, g, b) = colour(x, y);
+                [r, g, b, 255]
+            })
+            .collect();
         encode_bmp_24bpp_dims(w, h, &rgba).unwrap()
+    }
+
+    fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+        make_bmp(w, h, |_, _| (r, g, b))
     }
 
     #[test]
     fn renders_kate_slogan_vs_vanilla_menuback_title_accurately() {
         let mut vfs = MemoryVfs::new();
-        vfs.write_file("data/ui/SLOGAN.bmp", make_solid_bmp(597, 132, 240, 200, 40));
-        vfs.write_file(
-            "data/ui/MENU_BACK1.bmp",
-            make_solid_bmp(794, 550, 30, 80, 140),
-        );
+        // Yellow balloons with the red divider of the real file between them.
+        let slogan = make_bmp(597, 132, |x, _| match x {
+            298 => (255, 0, 0),
+            _ => (240, 200, 40),
+        });
+        vfs.write_file("data/ui/SLOGAN.bmp", slogan);
+        // The wallpapers are black where the picture ends.
+        let wallpaper = make_bmp(794, 550, |x, _| match x {
+            0..400 => (30, 80, 140),
+            _ => (0, 0, 0),
+        });
+        vfs.write_file("data/ui/MENU_BACK1.bmp", wallpaper);
 
         let roster = default_fallback_roster();
         let loading = LoadingRenderState::new();
@@ -1711,16 +1717,23 @@ mod tests {
         renderer.render_to_software(&mut sw);
         assert_eq!(sw.sample_rgb24(5, 5), 0x10_2060); // deep navy RGB(16,32,96)
         assert_eq!(sw.sample_rgb24(200, 360), 0xF0_C828); // SLOGAN.bmp yellow strip
+        assert_eq!(sw.sample_rgb24(395, 360), 0xF0_C828);
+        assert_eq!(sw.sample_rgb24(396, 360), 0x10_2060); // not the divider
+        assert_eq!(sw.sample_rgb24(397, 360), 0xF0_C828);
 
-        // Vanilla title: MENU_BACK1.bmp fills screen instead of SLOGAN.bmp
-        let router_vanilla = MenuRouter::new(Edition::Vanilla, true);
-        assert!(render_non_battle_scene(
-            &router_vanilla,
-            &mut renderer,
-            &ctx
-        ));
-        renderer.render_to_software(&mut sw);
-        assert_eq!(sw.sample_rgb24(5, 5), 0x1E_508C); // MENU_BACK1 RGB(30,80,140)
+        // Vanilla has MENU_BACK1.bmp instead of SLOGAN.bmp, see-through where it is black.
+        let mut router_vanilla = MenuRouter::new(Edition::Vanilla, true);
+        for scene in [SceneId::Title, SceneId::ModeSelect] {
+            router_vanilla.scene = scene;
+            assert!(render_non_battle_scene(
+                &router_vanilla,
+                &mut renderer,
+                &ctx
+            ));
+            renderer.render_to_software(&mut sw);
+            assert_eq!(sw.sample_rgb24(5, 5), 0x1E_508C); // MENU_BACK1 RGB(30,80,140)
+            assert_eq!(sw.sample_rgb24(780, 5), 0x12_2565); // RGB(18,37,101) below it
+        }
     }
 
     #[test]

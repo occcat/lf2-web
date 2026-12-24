@@ -52,7 +52,7 @@ pub enum RenderCommand {
         alpha: u8,
         blend: BlendMode,
     },
-    /// Draws 8×8 bitmap text with optional drop shadow.
+    /// Draws text with the built-in 8×10 font and optional drop shadow.
     DrawText {
         text: String,
         x: i32,
@@ -61,7 +61,7 @@ pub enum RenderCommand {
         scale: i32,
         shadow: bool,
     },
-    /// Draws 8×8 bitmap text on an opaque BGR background box (`0x00401290`).
+    /// Draws text with the built-in 8×10 font on an opaque BGR background box (`0x00401290`).
     DrawTextOpaque {
         text: String,
         x: i32,

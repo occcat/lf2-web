@@ -171,13 +171,15 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 ## 手动检查
 
-在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查忽略规则、Python/Node 脚本、合成资源清单、联机中继、本地 HTTP 服务以及 `cargo test --workspace`。勾选 `build_wasm` 后，额外构建纯 Rust 生产/QA Wasm 并执行 64 位桌面端编译检查。推送、PR 和定时任务都不会触发 CI。
+在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查忽略规则、Python/Node 脚本、合成资源清单、联机中继、本地 HTTP 服务、Rust 排版与 clippy，并运行包括桌面端在内的全部 Rust 测试。勾选 `build_wasm` 会额外构建纯 Rust 生产/QA Wasm，勾选 `os_matrix` 会在 macOS 和 Windows 上重复快速检查。各输入项的耗时见[手动 CI](docs/testing.md#手动-ci)。推送、PR 和定时任务都不会触发 CI。
 
 ```bash
 python -m compileall -q tools tests
 python -m unittest discover -s tests -v
 node --test tests/*.test.cjs
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 详见[分级测试计划](docs/testing.md)与[贡献流程](docs/workflow.md)。[反馈问题](https://github.com/occcat/lf2-web/issues/new)时请附版本参数、浏览器、复现步骤和错误信息，隐去本机路径，不要上传游戏文件。

@@ -1751,8 +1751,10 @@ impl Lf2App {
                         let (l, r) = lf2_audio::compute_ear_volumes(world_x, self.world.camera_x);
                         if l > 0 || r > 0 {
                             let sid = sound_id as u32;
-                            if let Some(p) = self.audio.sound_path(sid).map(str::to_owned) {
-                                let _ = self.audio.load_sound_from_vfs(&self.vfs, sid, &p);
+                            if !self.audio.has_sample(sid) {
+                                if let Some(p) = self.audio.sound_path(sid).map(str::to_owned) {
+                                    let _ = self.audio.load_sound_from_vfs(&self.vfs, sid, &p);
+                                }
                             }
                             let _ = self.audio.play_sound_with_voice(
                                 sid,

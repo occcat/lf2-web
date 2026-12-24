@@ -14,11 +14,12 @@ pub use lf2_app::battle_render::{
     BattleRenderConfig,
 };
 pub use lf2_app::{HostCallbackEvent, Lf2App};
+use lf2_audio::{AudioCommand, RealtimeMixer, STREAM_ABI_VERSION};
 pub use lf2_core::Edition;
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
 use std::alloc::{alloc, dealloc, Layout};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_char;
 #[cfg(feature = "qa")]
 use std::ffi::CStr;
@@ -251,6 +252,175 @@ pub extern "C" fn lf2_audio_mix_f32(frames: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn lf2_audio_buf_ptr() -> *const f32 {
     with_host(|host| host.app.audio_mix_buf.as_ptr())
+}
+
+// =============================================================================
+// Audio-Thread Mixer Exports (`lf2_audio::stream`, driven by web/lf2_loader.js)
+//
+// The same binary is instantiated twice. The page instance records voice commands through
+// `lf2_audio_stream_*`; the instance inside the AudioWorklet replays them through
+// `lf2_audio_rt_*` and never creates `QA_HOST`.
+// =============================================================================
+
+/// Command layout version. The loader keeps mixing on the main thread when it does not match.
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_abi() -> i32 {
+    STREAM_ABI_VERSION
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_begin() {
+    with_host(|host| host.app.audio_stream_begin());
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_end() {
+    with_host(|host| host.app.audio_stream_end());
+}
+
+/// Encodes the pending commands and returns the number of `i32` words at `lf2_audio_stream_ptr`.
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_drain() -> i32 {
+    with_host(|host| {
+        let words = host.app.audio_stream_words();
+        STREAM_WORDS_PTR.set(words.as_ptr());
+        words.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_ptr() -> *const i32 {
+    STREAM_WORDS_PTR.get()
+}
+
+/// Number of `i16` values still held here for `sound_id`, or 0 if its PCM was already handed over.
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_sample_len(sound_id: u32) -> i32 {
+    with_host(|host| {
+        host.app
+            .audio
+            .pending_sample(sound_id)
+            .map_or(0, <[i16]>::len) as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_sample_ptr(sound_id: u32) -> *const i16 {
+    with_host(|host| {
+        host.app
+            .audio
+            .pending_sample(sound_id)
+            .map_or(ptr::null(), <[i16]>::as_ptr)
+    })
+}
+
+/// Frees the PCM of `sound_id` after the loader has copied it out.
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_sample_release(sound_id: u32) {
+    with_host(|host| host.app.audio.take_sample(sound_id));
+}
+
+/// Tells the page instance how many frames the audio thread has played since the last call.
+#[no_mangle]
+pub extern "C" fn lf2_audio_stream_advance(frames: i32) {
+    with_host(|host| host.app.audio.advance_stream(frames.max(0) as usize));
+}
+
+/// Moves voices forward while no audio device consumes them, so they do not pile up.
+#[no_mangle]
+pub extern "C" fn lf2_audio_skip(frames: i32) {
+    with_host(|host| host.app.audio.advance_voices(frames.max(0) as usize));
+}
+
+/// PCM handed to `lf2_audio_rt_sample_append` in one call, in `i16` values.
+const RT_SCRATCH_SAMPLES: usize = 64 * 1024;
+
+struct RealtimeState {
+    mixer: RealtimeMixer,
+    pcm_in: Vec<i16>,
+    out: Vec<f32>,
+}
+
+thread_local! {
+    static STREAM_WORDS_PTR: Cell<*const i32> = const { Cell::new(ptr::null()) };
+    static REALTIME: RefCell<RealtimeState> = RefCell::new(RealtimeState {
+        mixer: RealtimeMixer::new(),
+        pcm_in: vec![0; RT_SCRATCH_SAMPLES],
+        out: vec![0.0; 256],
+    });
+}
+
+fn with_realtime<R>(f: impl FnOnce(&mut RealtimeState) -> R) -> R {
+    REALTIME.with(|cell| f(&mut cell.borrow_mut()))
+}
+
+/// Applies one encoded command recorded `late_ms` milliseconds ago. Returns 0 if it is unknown.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn lf2_audio_rt_command(
+    op: i32,
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+    e: i32,
+    f: i32,
+    g: i32,
+    late_ms: u32,
+) -> i32 {
+    let Some(command) = AudioCommand::decode([op, a, b, c, d, e, f, g]) else {
+        return 0;
+    };
+    with_realtime(|rt| rt.mixer.apply(command, late_ms));
+    1
+}
+
+/// Starts receiving a sample. Returns 1 if a voice is playing it right now.
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_sample_begin(sound_id: u32, frames: u32) -> i32 {
+    with_realtime(|rt| i32::from(rt.mixer.begin_sample(sound_id, frames as usize)))
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_scratch_ptr() -> *mut i16 {
+    with_realtime(|rt| rt.pcm_in.as_mut_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_scratch_len() -> i32 {
+    RT_SCRATCH_SAMPLES as i32
+}
+
+/// Appends the first `count` values of the scratch buffer to `sound_id`.
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_sample_append(sound_id: u32, count: u32) -> i32 {
+    with_realtime(|rt| {
+        let count = (count as usize).min(rt.pcm_in.len());
+        i32::from(rt.mixer.append_sample(sound_id, &rt.pcm_in[..count]))
+    })
+}
+
+/// Renders `frames` interleaved stereo frames and returns a pointer to them.
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_render(frames: u32) -> *const f32 {
+    with_realtime(|rt| {
+        let len = (frames as usize).min(8192) * 2;
+        if rt.out.len() < len {
+            rt.out.resize(len, 0.0);
+        }
+        rt.mixer.render(&mut rt.out[..len]);
+        rt.out.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_active() -> u32 {
+    with_realtime(|rt| rt.mixer.active_channel_count())
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_audio_rt_late_dropped() -> u32 {
+    with_realtime(|rt| rt.mixer.late_dropped())
 }
 
 // =============================================================================

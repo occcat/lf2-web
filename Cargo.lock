@@ -1283,6 +1283,7 @@ version = "0.1.0"
 dependencies = [
  "lf2-core",
  "lf2-data",
+ "lf2-testkit",
 ]
 
 [[package]]
@@ -1314,6 +1315,7 @@ dependencies = [
  "flate2",
  "lf2-core",
  "lf2-lua",
+ "lf2-testkit",
  "ruzstd",
  "serde_json",
 ]
@@ -1376,6 +1378,7 @@ version = "0.1.0"
 dependencies = [
  "lf2-core",
  "lf2-data",
+ "lf2-testkit",
 ]
 
 [[package]]
@@ -1416,6 +1419,7 @@ dependencies = [
  "lf2-net",
  "lf2-render",
  "lf2-stream",
+ "lf2-testkit",
 ]
 
 [[package]]

@@ -10,4 +10,14 @@
 //! Helpers panic with a descriptive message instead of returning errors, because a missing or
 //! malformed fixture is always a test failure.
 
+pub mod dist;
+pub mod manifest;
 pub mod synthetic;
+
+/// Reads a directory path from an environment variable, treating an empty value as unset.
+#[cfg(not(target_arch = "wasm32"))]
+fn env_dir(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(Into::into)
+}

@@ -3,33 +3,15 @@
 //! Run via: `cargo test --workspace --release -- --ignored`
 
 use lf2_core::{
-    decode_lfr_v2, encode_lfr_v2, fnv1a64, Edition, MemoryVfs, ReplayFormat, ReplayPlayer,
+    decode_lfr_v2, encode_lfr_v2, fnv1a64, Edition, ReplayFormat, ReplayPlayer,
     AUTHENTIC_LFR_BLOCK_SIZE,
 };
-use lf2_data::{decrypt_dat, parse_dat_content, parse_stage_dat_bytes, AssetDb};
+use lf2_data::{decrypt_dat, parse_dat_content, parse_stage_dat_bytes};
+use lf2_testkit::dist::DistDir;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-fn locate_dist_dir() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("LF2_DIST_DIR") {
-        let p = PathBuf::from(env_dir);
-        if p.join("cas").is_dir() && p.join("manifests").is_dir() {
-            return p;
-        }
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in manifest_dir.ancestors() {
-        let candidate = ancestor.join("dist");
-        if candidate.join("cas").is_dir() && candidate.join("manifests").is_dir() {
-            return candidate;
-        }
-    }
-    panic!(
-        "Could not locate dist/ directory with cas/ and manifests/ (set LF2_DIST_DIR to override)"
-    );
-}
 
 fn oracle_path(rel: &str) -> Option<PathBuf> {
     let base = Path::new(
@@ -42,14 +24,7 @@ fn oracle_path(rel: &str) -> Option<PathBuf> {
 #[test]
 #[ignore = "requires local dist/cas/ real game assets"]
 fn parity_all_380_dat_files_against_cpp_oracle() {
-    let cas_dir = locate_dist_dir().join("cas");
-    let mut dats: Vec<PathBuf> = fs::read_dir(&cas_dir)
-        .expect("read dist/cas")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("dat"))
-        .collect();
-    dats.sort();
+    let dats = DistDir::locate().cas_files("dat");
     assert_eq!(dats.len(), 380, "expected 380 .dat files in dist/cas/");
 
     type DatOracleRow = (usize, u64, usize, i32, u64);
@@ -113,14 +88,7 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
 #[test]
 #[ignore = "requires local dist/cas/ real game assets"]
 fn parity_all_80_lfr_files_streaming_and_roundtrip() {
-    let cas_dir = locate_dist_dir().join("cas");
-    let mut lfrs: Vec<PathBuf> = fs::read_dir(&cas_dir)
-        .expect("read dist/cas")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("lfr"))
-        .collect();
-    lfrs.sort();
+    let lfrs = DistDir::locate().cas_files("lfr");
     assert_eq!(lfrs.len(), 80, "expected 80 .lfr files in dist/cas/");
 
     let oracle_rows: Option<HashMap<String, (usize, u64)>> =
@@ -180,7 +148,7 @@ fn parity_all_80_lfr_files_streaming_and_roundtrip() {
 #[test]
 #[ignore = "requires local dist/manifests/ real game assets"]
 fn parity_five_edition_stage_dat_zero_field_diffs() {
-    let dist_dir = locate_dist_dir();
+    let dist = DistDir::locate();
     let editions = [
         Edition::Vanilla,
         Edition::Kate1,
@@ -195,18 +163,7 @@ fn parity_five_edition_stage_dat_zero_field_diffs() {
 
     for ed in editions {
         let ed_name = ed.as_str();
-        let manifest_path = dist_dir.join("manifests").join(format!("{ed_name}.json"));
-        let manifest: Value =
-            serde_json::from_str(&fs::read_to_string(&manifest_path).expect("read manifest"))
-                .expect("parse manifest json");
-        let files = manifest["files"].as_object().expect("files object");
-        let stage_url = files
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("data/stage.dat"))
-            .map(|(_, v)| v["url"].as_str().unwrap())
-            .expect("data/stage.dat in manifest");
-
-        let raw = fs::read(dist_dir.join(stage_url)).expect("read stage.dat");
+        let raw = dist.read_logical(ed, "data/stage.dat");
         let dec = decrypt_dat(&raw);
         let catalog = parse_stage_dat_bytes(&dec);
 
@@ -343,27 +300,11 @@ fn parity_five_edition_stage_dat_zero_field_diffs() {
 #[test]
 #[ignore = "requires local dist/manifests/ real game assets"]
 fn full_five_edition_asset_db_load_and_repairs() {
-    let dist_dir = locate_dist_dir();
+    let dist = DistDir::locate();
 
     for ed in Edition::ALL {
         let ed_name = ed.as_str();
-        let manifest_path = dist_dir.join("manifests").join(format!("{ed_name}.json"));
-        let manifest: Value =
-            serde_json::from_str(&fs::read_to_string(&manifest_path).expect("read manifest"))
-                .expect("parse manifest");
-        let files = manifest["files"].as_object().expect("files map");
-
-        let mut vfs = MemoryVfs::new();
-        for (logical_path, meta) in files {
-            if logical_path.ends_with(".dat") || logical_path.ends_with(".txt") {
-                let url = meta["url"].as_str().unwrap();
-                let bytes = fs::read(dist_dir.join(url)).expect("read cas file");
-                vfs.write_file(logical_path, bytes);
-            }
-        }
-
-        let db = AssetDb::load_from_vfs(ed, &vfs, "data/data.txt", Some("data/stage.dat"))
-            .unwrap_or_else(|e| panic!("[{ed_name}] AssetDb::load_from_vfs failed: {e}"));
+        let db = dist.load_edition_db(ed);
 
         assert!(!db.files.is_empty(), "[{ed_name}] loaded files non-empty");
         assert!(

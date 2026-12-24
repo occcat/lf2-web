@@ -62,7 +62,7 @@ pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
 };
-pub use survival::{SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
+pub use survival::{CurtainView, SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
 pub use teleport::teleport_entity;
 pub use tournament::{
     TournamentContestant, TournamentController, TournamentDifficulty, TournamentManager,
@@ -1297,8 +1297,12 @@ jump_distancez 3.0
   pic: 1 state: 7 wait: 5 next: 0 centerx: 40 centery: 79 hit_Fa: 240
   bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
 <frame_end>
-<frame> 240 fan_cast
-  pic: 2 state: 3 wait: 2 next: 0 mp: 20 centerx: 40 centery: 79
+<frame> 240 fan_windup
+  pic: 2 state: 3 wait: 0 next: 241 mp: 20 centerx: 40 centery: 79
+  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
+<frame_end>
+<frame> 241 fan_cast
+  pic: 2 state: 3 wait: 2 next: 0 centerx: 40 centery: 79
   opoint: kind: 1 x: 50 y: 40 action: 0 dvx: 0 dvy: 0 oid: 200 facing: 30 opoint_end:
   bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:
 <frame_end>

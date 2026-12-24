@@ -5,6 +5,7 @@ const {pathToFileURL} = require('node:url');
 const checks = require('./page_checks.cjs');
 const {Browser, sleep, keyEvent, keyOf} = require('./page_browser.cjs');
 const {SCENE, titleRow, optionRow, inScene, toModes, toPlayers, reachPhase, lockstep, step, player} = require('./page_steps.cjs');
+const {keyProblems, running} = require('./page_seat_scenes.cjs');
 
 const {WIDTH, HEIGHT} = checks;
 
@@ -540,6 +541,23 @@ async function online({page, album, edition, url, browser}) {
     await sleep(1500);
     await pageShot(page, album, 'online match');
     await pageShot(guest, album, 'online match on a phone');
+    const now = () => Promise.all([page, guest].map(who => who.run(() => {
+      const {masterVol, onlineFrame, paused} = window.__lf2KateWeb.getState();
+      return {volume: masterVol, slider: Number(document.getElementById('volSlider').value), onlineFrame, paused};
+    })));
+    const [before, other] = await now();
+    for (const key of ['F11', 'F11', 'F11', 'F12', 'F1', 'F5']) await page.key(key);
+    const [after, same] = await now();
+    await pageShot(page, album, 'volume keys during the match', [
+      after.volume !== before.volume - 10 && `the volume went from ${before.volume} to ${after.volume}`,
+      after.slider !== after.volume && `the slider shows ${after.slider} at a volume of ${after.volume}`,
+      same.volume !== other.volume && 'the other player hears it too',
+      (after.paused || after.onlineFrame <= before.onlineFrame) && 'the match does not go on',
+      await page.run('!document.getElementById("functionPanel").hidden') && 'the function keys cover the match',
+    ]);
+    await page.clickOn('#functionToggle');
+    await pageShot(page, album, 'function keys during the match');
+    await page.clickOn('#closeFunctions');
     await page.clickOn('#onlineToggle');
     await pageShot(page, album, 'window during the match');
     await page.clickOn('#netBack');
@@ -644,8 +662,20 @@ async function netplay({page, album, url, browser}) {
     await over(120000);
     await told('challenge lost', /挑战结束/);
 
+    // Both use the keys of the first player on their own machine. They need fighters that can be told apart, and nobody to disturb them.
+    await choose(page, 'net-mode', 0);
+    await guest.until('document.getElementById("net-team-1")', 'the choice of teams', 5000);
+    await choose(guest, 'net-team-1', 2);
+    const ids = await page.run('[0, 1].map(i => Number(document.getElementById("net-fighter-0").options[i].value))');
+    await choose(page, 'net-fighter-0', ids[0]);
+    await choose(guest, 'net-fighter-1', ids[1]);
     await begin();
     await sleep(500);
+    speed = 1;
+    for (const [seat, [side, who]] of both.entries()) {
+      await pageShot(who, album, `keys of the ${side}`, await keyProblems(who, {0: ids[seat]}, running));
+    }
+    speed = 3;
     const volume = () => page.run('window.__lf2KateWeb.getState().masterVol');
     const before = await volume();
     await page.key('F11');

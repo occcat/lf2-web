@@ -496,3 +496,57 @@ fn drawing_moves_between_gpu_and_cpu_without_a_new_picture() {
         assert_eq!(app.frame_serial(), serial);
     }
 }
+
+#[test]
+fn ending_turns_one_page_per_press_and_leads_to_the_menu() {
+    const PAGES: [u8; 5] = [60, 90, 120, 150, 180];
+    // Every page is a flat grey, everything outside the pages is red.
+    let sheet: Vec<u8> = (0..552u32)
+        .flat_map(|y| (0..419u32).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let page = [66, 158, 315, 485, 551].iter().position(|&end| y < end);
+            match page {
+                Some(page) if page > 2 || x < 402 => [PAGES[page], PAGES[page], PAGES[page], 255],
+                _ => [255, 0, 0, 255],
+            }
+        })
+        .collect();
+    let mut app = battle();
+    let bmp = encode_bmp_24bpp_dims(419, 552, &sheet).unwrap();
+    app.vfs.write_file("ENDING.bmp", bmp);
+    app.world.curtain_active = true;
+    app.world.survival_runtime.reset();
+
+    let shown = |app: &Lf2App| {
+        let rgb = app.sw.sample_rgb24(397, 239);
+        PAGES
+            .iter()
+            .position(|&grey| rgb == u32::from_be_bytes([0, grey, grey, grey]))
+    };
+    let wait = |app: &mut Lf2App, ticks: usize| {
+        for _ in 0..ticks {
+            app.tick_with_dt_ms(STEP_MS);
+        }
+    };
+
+    // The attack key stays down from the battle on and does not turn a page by itself.
+    app.send_vk_down(b'J');
+    wait(&mut app, 100);
+    assert_eq!(shown(&app), Some(0));
+    for page in [2, 3, 4] {
+        app.send_vk_up(b'J');
+        wait(&mut app, 2);
+        app.send_vk_down(b'J');
+        wait(&mut app, 100);
+        assert_eq!(shown(&app), Some(page));
+        assert!(app.in_battle() && app.world.curtain_active);
+    }
+    app.send_vk_up(b'J');
+    wait(&mut app, 2);
+    tap(&mut app, VirtualKey::Space);
+    wait(&mut app, 12);
+    assert!(app.in_battle(), "the last page closes first");
+    wait(&mut app, 1);
+    assert!(!app.in_battle() && !app.world.curtain_active);
+    assert_eq!(app.router.scene, SceneId::Title);
+}

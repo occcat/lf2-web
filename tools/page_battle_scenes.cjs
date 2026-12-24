@@ -2,7 +2,10 @@
 const checks = require('./page_checks.cjs');
 const objects = require('./page_objects.cjs');
 
-const {SCENE, MODES, inScene, modeRow, optionRow, toModes, toPlayers, reachPhase, player, lockstep, step} = require('./page_steps.cjs');
+const {
+  SCENE, MODES, inScene, modeRow, optionRow, toModes, toPlayers, reachPhase, player, lockstep, step, holdClock, play, inMatch,
+} = require('./page_steps.cjs');
+const {keyProblems, stopped} = require('./page_seat_scenes.cjs');
 
 const {WIDTH, HEIGHT} = checks;
 const COMPUTER = 1 << 24;
@@ -23,21 +26,6 @@ const DRINKING = 17;
 const MUSIC_BOX = {ver3: 31};
 const PANEL = {width: 198, height: 54, face: [9, 7], bar: 57, health: 16};
 
-// Stops the clock of the page. From then on the game only moves with `play`.
-const holdClock = page => page.run(async () => {
-  const real = window.requestAnimationFrame;
-  window.__clock = Math.floor(performance.now());
-  // The game catches up with this time in its next frames. Once that is over nothing moves by itself.
-  await new Promise(done => {
-    let frames = 0;
-    window.requestAnimationFrame = callback => real(() => {
-      callback(window.__clock);
-      if (++frames === 3) done();
-    });
-  });
-  window.__play = count => { for (let i = 0; i < count; i++) Module._lf2_frame_tick(window.__clock += 33); };
-});
-const play = (page, ticks) => page.run(ticks => window.__play(ticks), ticks);
 // Until the match is decided or left. Returns what is wrong if it never is.
 // Computers can stand around a fighter who never moves without hitting, so `walk` takes a few steps now and then:
 // with the keys of both the first players, because in a tournament the only person can have the second seat.
@@ -69,14 +57,6 @@ const press = (page, ...keys) => page.run(keys => {
     window.__play(2);
   }
 }, keys);
-const inMatch = async page => {
-  for (let i = 0; i < 600; i++) {
-    if ((await page.state()).scene === SCENE.battle) return;
-    await play(page, 1);
-    await page.frames(1);
-  }
-  throw new Error('The match did not begin');
-};
 
 // Pictures of the background alone, one for every state of its animation.
 function emptyScene({activeBgId, cameraX}, data) {
@@ -261,25 +241,33 @@ async function fights({page, album, data, url}) {
   album.add('after F4', (await page.picture()).image, [(await page.state()).scene === SCENE.battle && 'F4 does not leave the match']);
 }
 
-// Fighters that turn into somebody else: the panel has to follow. Frames with these states do it (0x0040d620).
-const turnsInto = (id, state) => (state > 8000 && state < 9000 ? state - 8000 : state === 9995 ? 50 : null);
+// Fighters that turn into somebody else: the panel has to follow.
 async function changes({page, album, data, url}) {
   await page.start(url);
   await page.run('Module._lf2_web_unlock_lf2net()');
   const {fighters} = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()))');
   await holdClock(page);
   for (const id of fighters) {
-    const targets = new Map([...data.object(id).frames].map(([frame, {state}]) => [turnsInto(id, state), frame]).filter(([to]) => to !== null && to !== id));
+    const targets = objects.changesOf(id, data.object(id).frames, other => data.objects.some(object => object.id === other && object.type === 0));
     for (const [to, frame] of targets) {
-      await page.run((id, other) => window.__lf2KateWeb.quickVs(id, other, 0), id, fighters.find(other => other !== id));
-      await inMatch(page);
-      await play(page, 80);
-      await page.run(frame => window.__lf2KateWeb.triggerP1Frame(frame), frame);
-      await play(page, 12);
+      const turn = async () => {
+        await page.run((id, other) => window.__lf2KateWeb.quickVs(id, other, 0), id, fighters.find(other => other !== id));
+        await inMatch(page);
+        await play(page, 80);
+        await page.run(frame => window.__lf2KateWeb.triggerP1Frame(frame), frame);
+        await play(page, 12);
+      };
+      await turn();
       const now = await watch(page, data, count => play(page, count));
+      let keys = await keyProblems(page, {0: null}, stopped(page));
+      // The computer can keep somebody on the ground, and some never let go of who they have caught.
+      for (let i = 0; i < 3 && keys.length; i++) {
+        await turn();
+        keys = await keyProblems(page, {0: null}, stopped(page));
+      }
       const [first, second] = now.state.fighters;
       album.add(`${data.object(id).name} ${id} turns into ${to}`, now.image, [first?.id !== to && `it is ${first?.id}`, ...now.findings,
-        ...panelProblems(now.image, data, [first, second])], now.notes);
+        ...panelProblems(now.image, data, [first, second]), ...keys], now.notes);
     }
   }
 }
@@ -650,7 +638,7 @@ async function others({page, album, data, edition, url, qa}) {
   await reachPhase(page, 1);
   await page.click(280 + 30 * 3 + 10, 293);
   await inScene(page, 'army');
-  await page.click(397, 128 + 44 * 5 + 16);
+  await page.click(397, 486);
   await inScene(page, 'battle');
   await holdClock(page);
   await play(page, 90);

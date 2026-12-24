@@ -21,6 +21,7 @@ pub struct Totals {
     pub pictures: usize,
     pub gpu_pictures: usize,
     pub failed: Vec<String>,
+    pub unfinished: Vec<String>,
 }
 
 impl Totals {
@@ -49,6 +50,7 @@ impl Totals {
         self.probes += outcome.probes;
         self.ticks += outcome.ticks;
         self.pictures += outcome.pictures;
+        self.unfinished.extend(outcome.unfinished);
         self.gpu_pictures += outcome.gpu_pictures;
     }
 }
@@ -270,6 +272,7 @@ pub fn summary(totals: &Totals, seconds: f32) -> Value {
         "gpu_pictures": totals.gpu_pictures,
         "findings": kinds,
         "failed": totals.failed,
+        "unfinished": totals.unfinished,
         "seconds": seconds,
     })
 }

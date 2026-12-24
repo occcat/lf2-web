@@ -3,7 +3,7 @@
 use crate::check::{Checker, Site};
 use crate::picture::{contact_sheet, Picture};
 use crate::script::{Scene, Script};
-use crate::session::{arena, Session};
+use crate::session::Session;
 use crate::{Args, Result, EXTENSIONS};
 use lf2_core::{MAX_OBJECTS, WINDOW_HEIGHT, WINDOW_WIDTH};
 use lf2_render::Software794x550Renderer;
@@ -27,7 +27,7 @@ pub fn show(args: &Args) -> Result<()> {
     session.open(&scene)?;
     let mut checker = Checker::new(session.db.clone());
     let mut screen = Software794x550Renderer::new();
-    let bg = arena(&session.db).clone();
+    let bg = session.background().clone();
     let mut tiles = Vec::new();
     for tick in 0..=to {
         if tick > 0 {

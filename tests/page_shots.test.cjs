@@ -3,6 +3,7 @@ const test = require('node:test');
 const zlib = require('node:zlib');
 const checks = require('../tools/page_checks.cjs');
 const {keyEvent, keyOf} = require('../tools/page_browser.cjs');
+const {followers} = require('../tools/page_seat_scenes.cjs');
 
 const {picture, encodePng, decodePng, decodeBmp, blit, fill, parseBackground, composeBackground, compare} = checks;
 
@@ -141,4 +142,12 @@ test('a key found by its code is pressed with that code', () => {
     assert.equal(keyEvent(keyOf(code)).windowsVirtualKeyCode, code);
   }
   assert.throws(() => keyOf(1000), /1000/);
+});
+
+test('only who turns with every press follows the keys', () => {
+  const presses = ['left', 'right', 'left'];
+  assert.deepEqual(followers(presses, [[1, 0, 1, 1], [0, 1, 0, 1], [1, 0, 0, 1]]), [0]);
+  assert.deepEqual(followers(presses, [[1, 1], [0, 0], [1, 1]]), [0, 1]);
+  assert.deepEqual(followers(presses, [[0], [0], [0]]), []);
+  assert.deepEqual(followers(presses, [[], [], []]), []);
 });

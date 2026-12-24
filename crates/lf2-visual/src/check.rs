@@ -4,8 +4,8 @@ use crate::cells::{Cell, Cells};
 use crate::expect::{self, Absent, Body, Common, Departure, Expected, Part};
 use lf2_app::{render_battle_world, BattleRenderConfig, Lf2App};
 use lf2_core::{
-    to_lower_posix_path, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS, STATE_CATCHING, STATE_LYING,
-    TYPE_ATTACK, TYPE_CHARACTER,
+    to_lower_posix_path, BEER_DAT, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS, MILK_DAT,
+    STATE_CATCHING, STATE_LYING, TYPE_ATTACK, TYPE_CHARACTER,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef, FrameDef};
 use lf2_gameplay::{Object, WorldState};
@@ -24,6 +24,8 @@ const MIN_OVERLAP: f32 = 0.1;
 const MIN_JUMP: f32 = 30.0;
 /// Farther than any walk, run or throw moves a fighter in a tick.
 const TELEPORT: i32 = 80;
+/// Survival stages keep drinks this far inside the arena, even in the hand of a fighter outside.
+const DRINK_MARGIN: i32 = 10;
 /// Smallest solid rectangle that no longer passes for a small spark or a beam segment.
 const MIN_BLOCK: u32 = 400;
 const MIN_SPILL: u32 = 6;
@@ -146,8 +148,9 @@ struct Picture {
 #[derive(Clone, Copy, Default)]
 struct Track {
     last: Option<Picture>,
-    /// Frame it was in at the last look.
+    /// Frame it was in and where it stood at the last look.
     frame: Option<u32>,
+    x: i32,
     /// For how long it has had no picture in the same frame.
     unseen: i32,
 }
@@ -301,7 +304,8 @@ impl Checker {
         }
         for (slot, track) in self.tracks.iter_mut().enumerate() {
             if app.world.pool.exists[slot] {
-                track.frame = Some(app.world.pool.slots[slot].frame_id1);
+                let object = &app.world.pool.slots[slot];
+                (track.frame, track.x) = (Some(object.frame_id1), object.x);
             } else {
                 *track = Track::default();
             }
@@ -541,12 +545,18 @@ impl Checker {
     }
 
     /// Whether what depends on the pose of a fighter had the time to follow. It is placed before the
-    /// fighter changes its frame, and before the edges of the arena push the fighter back.
+    /// fighter changes its frame, before the edges of the arena or of a part of a stage push the
+    /// fighter back, and before a new stage puts it at the start.
     fn settled(&self, world: &WorldState, slot: usize) -> bool {
         let object = &world.pool.slots[slot];
-        self.tracks[slot].frame == Some(object.frame_id1)
-            && object.x > 0
-            && object.x < world.bg_width
+        let end = match world.stage_player_x_bound {
+            0 => world.bg_width,
+            bound => bound.min(world.bg_width),
+        };
+        let track = &self.tracks[slot];
+        track.frame == Some(object.frame_id1)
+            && (object.x - track.x).abs() <= TELEPORT
+            && (1..end).contains(&object.x)
     }
 
     fn check_grip(&mut self, world: &WorldState, slot: usize, site: &dyn Fn(usize) -> Site) {
@@ -560,8 +570,13 @@ impl Checker {
             .and_then(|holder_slot| {
                 let holder = &world.pool.slots[holder_slot];
                 let (holder_file, held_by) = frame_of(&db, holder)?;
-                let (_, held) = frame_of(&db, item)?;
+                let (item_file, held) = frame_of(&db, item)?;
                 if held_by.wpoint.kind != 1 || !self.settled(world, holder_slot) {
+                    return None;
+                }
+                if [MILK_DAT, BEER_DAT].contains(&item_file.id)
+                    && [DRINK_MARGIN, world.bg_width - DRINK_MARGIN].contains(&item.x)
+                {
                     return None;
                 }
                 let hand = anchor(

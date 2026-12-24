@@ -27,9 +27,13 @@ async function menus({page, album, edition, url}) {
 
   await page.click(...titleRow(edition, 4));
   await sleep(300);
-  const website = await page.run('document.getElementById("kateModal").open');
-  album.add('official website', await page.screenshot(), [website !== KATE.has(edition) && `the page's window is ${website ? 'open' : 'closed'}`]);
-  if (website) await page.clickOn('#btnCloseModal');
+  const about = await page.run(`(() => {
+    const parts = [...document.querySelectorAll('#kateModal [data-about]')].filter(part => part.offsetHeight);
+    return parts.map(part => part.dataset.about).join();
+  })()`);
+  const family = KATE.has(edition) ? 'kate' : edition;
+  album.add('official website', await page.screenshot(), [about !== family && `the page's window tells about "${about}"`]);
+  if (about) await page.clickOn('#btnCloseModal');
 
   await page.click(...titleRow(edition, 1));
   await sleep(300);
@@ -69,8 +73,6 @@ async function options({page, album, edition, url}) {
   for (let player = 0; player < 4; player++) {
     await page.hover(column(player), 122);
     await album.game(page, `player ${player + 1} name hovered`);
-    await page.hover(column(player), 157);
-    await album.game(page, `player ${player + 1} device hovered`);
   }
   for (let row = 0; row < 7; row++) {
     await page.hover(...key(0, row));
@@ -79,16 +81,14 @@ async function options({page, album, edition, url}) {
   await click('waiting for a key', ...key(0, 0));
   await page.key('KeyT');
   await album.game(page, 'key changed to T');
-  await click('player 2 device clicked', column(1), 157);
   await click('editing a name', column(0), 122);
   for (const letter of 'WWWWWWWWWWWW') await page.key('Key' + letter, {hold: 40, after: 45});
   await album.game(page, 'longest name typed');
   await page.key('Enter');
-  for (const [name, x] of [['defaults', 125], ['fullscreen', 280], ['record', 455], ['save', 597], ['cancel', 707]]) {
+  for (const [name, x] of [['defaults', 125], ['fullscreen', 280], ['save', 597], ['cancel', 707]]) {
     await page.hover(x, 456);
     await album.game(page, `${name} hovered`);
   }
-  await click('record clicked', 455, 456);
   await click('defaults restored', 125, 456);
   const left = async (name, up) => {
     await sleep(200);
@@ -109,6 +109,15 @@ async function options({page, album, edition, url}) {
   await album.game(page, 'recording info');
   await page.click(395, 456);
   await left('after going back', 84);
+
+  // The next visit starts with the saved keys, unless they were damaged or a preset was chosen since.
+  await page.start(url);
+  await left('visited again', 84);
+  await page.run(name => localStorage.setItem(name, '0 104 98'), 'lf2_controls_' + edition);
+  await page.start(url);
+  await left('visited again with damaged keys', 87);
+  await page.start(url);
+  await left('visited again after that', 87);
 }
 
 // Goes all the way through the character selection with real keys.
@@ -239,14 +248,13 @@ async function modes({page, album, edition, url}) {
   await reachPhase(page, 1);
   await page.click(280 + 30 * 3 + 10, 293);
   await inScene(page, 'army');
-  for (let row = 0; row < 6; row++) {
-    await page.hover(397, 128 + 44 * row + 16);
-    await album.game(page, `battle: setup row ${row}`);
+  for (const row of ['team', 'formation', 'size', 'defense', 'background', 'ok']) {
+    await album.game(page, `battle: ${row}`);
+    await page.key('ArrowDown');
   }
-  for (let column = 0; column < 11; column++) {
-    for (const y of [440, 480]) await page.click(70 + 62 * column, y);
-  }
-  await album.game(page, 'battle: units added');
+  // The second team: opens its panel, then takes the large size and the ranged attack.
+  for (const [x, y] of [[570, 441], [215, 194], [215, 330]]) await page.click(x, y);
+  await album.game(page, 'battle: panel of the second team');
 }
 
 // Rectangles that show something other than the background: the panels, objects and the label at the bottom.
@@ -319,4 +327,7 @@ async function backgrounds({page, album, data, url, only}) {
   }
 }
 
-module.exports = {menus, options, players, modes, backgrounds, ...require('./page_web_scenes.cjs'), ...require('./page_battle_scenes.cjs')};
+module.exports = {
+  menus, options, players, modes, backgrounds,
+  ...require('./page_web_scenes.cjs'), ...require('./page_battle_scenes.cjs'), seats: require('./page_seat_scenes.cjs').seats,
+};

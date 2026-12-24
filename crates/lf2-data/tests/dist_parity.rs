@@ -291,7 +291,7 @@ fn full_five_edition_asset_db_load_and_repairs() {
 }
 
 /// Objects and frames whose pictures `docs/original-parity.md` lists as corrected.
-const CORRECTED: [(u32, &[usize]); 8] = [
+const CORRECTED: [(u32, &[usize]); 9] = [
     (18, &[2]),
     (24, &[50, 51]),
     (25, &[19]),
@@ -299,6 +299,7 @@ const CORRECTED: [(u32, &[usize]); 8] = [
     (34, &[50, 51]),
     (50, &[16, 17, 18, 19]),
     (57, &[35, 52, 53, 54, 200, 201]),
+    (58, &[200, 201, 202]),
     (100, &[36]),
 ];
 

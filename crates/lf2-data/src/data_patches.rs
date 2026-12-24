@@ -17,12 +17,16 @@ enum Change {
     HeldItem(u32, u32),
     /// The point of the picture that stands on the ground, where the data forgot it.
     CenterX(i32, i32),
+    /// The same point, where all of it belongs to another picture.
+    Center((i32, i32), (i32, i32)),
+    /// Place and size of the body, and of the obstacle a frozen body is to others.
+    Body([i32; 4], [i32; 4]),
     /// The same point for a borrowed picture. The body and the hand stay where they were, so that
     /// nothing but the picture moves. Only for frames without attacks and other points.
     Anchor((i32, i32), (i32, i32)),
 }
 
-use Change::{Anchor, CenterX, HeldItem, Next, Picture};
+use Change::{Anchor, Body, Center, CenterX, HeldItem, Next, Picture};
 
 struct Patch {
     object: u32,
@@ -38,7 +42,11 @@ const fn patch(object: u32, frame: usize, changes: &'static [Change]) -> Patch {
     }
 }
 
-const NTSD: [Patch; 19] = [
+/// Deidara's bird in all its other frames: the point under it, high in the air, and its body.
+const BIRD: (i32, i32) = (85, 200);
+const BIRD_BODY: [i32; 4] = [42, 15, 115, 125];
+
+const NTSD: [Patch; 22] = [
     // The masked ninja swings a weapon into frame 21, which does not exist. Nobody can see or hit
     // him there until he presses a key. The rest of the swing waits in 22 and 23.
     patch(32, 20, &[Next(21, 22)]),
@@ -69,6 +77,23 @@ const NTSD: [Patch; 19] = [
     patch(57, 201, &[CenterX(0, 44)]),
     // Neji's weapon blinks while he stands. One frame of four hides it the way his moves do.
     patch(18, 2, &[HeldItem(105, 21)]),
+    // A frozen bird sinks into the ground. These frames were copied from a fighter a quarter of its
+    // size. With the body of its other frames it can be hit the way it always can, by jumping.
+    patch(
+        58,
+        200,
+        &[Center((39, 79), BIRD), Body([10, 9, 55, 68], BIRD_BODY)],
+    ),
+    patch(
+        58,
+        201,
+        &[Center((39, 79), BIRD), Body([8, 6, 67, 73], BIRD_BODY)],
+    ),
+    patch(
+        58,
+        202,
+        &[Center((39, 79), BIRD), Body([8, 6, 67, 73], BIRD_BODY)],
+    ),
 ];
 
 /// Lee holds light weapons in frame 36, turned backwards. The explosive tag alone has none and is
@@ -77,6 +102,9 @@ const TAG: u32 = 100;
 const TAG_HELD: usize = 35;
 const TAG_HELD_BACKWARDS: usize = 36;
 const TAG_PICTURE: Change = Picture(35, 14);
+
+/// `itr` kind of a body that others cannot walk through.
+const OBSTACLE: u32 = 14;
 
 /// Corrects what the data gets wrong. Runs after everything else that changes frames.
 pub fn correct_pictures(edition: Edition, file: &mut FileDef) {
@@ -114,6 +142,16 @@ impl Change {
             }
             HeldItem(from, _) => frame.wpoint.weaponact == from,
             CenterX(from, _) => frame.centerx == from,
+            Center(from, _) => (frame.centerx, frame.centery) == from,
+            Body(from, _) => {
+                let bdys = frame.bdys(frames);
+                let itrs = frame.itrs(frames);
+                !bdys.is_empty()
+                    && bdys.iter().all(|b| [b.x, b.y, b.w, b.h] == from)
+                    && itrs
+                        .iter()
+                        .all(|i| i.kind == OBSTACLE && [i.x, i.y, i.w, i.h] == from)
+            }
             Anchor(from, _) => {
                 (frame.centerx, frame.centery) == from
                     && frame.itr_range.is_empty()
@@ -131,6 +169,17 @@ impl Change {
             Next(_, to) => frame.next = to,
             HeldItem(_, to) => frame.wpoint.weaponact = to,
             CenterX(_, to) => frame.centerx = to,
+            Center(_, to) => (frame.centerx, frame.centery) = to,
+            Body(_, to) => {
+                let bdys = frame.bdy_range.start as usize..frame.bdy_range.end as usize;
+                let itrs = frame.itr_range.start as usize..frame.itr_range.end as usize;
+                for bdy in &mut frames.bdys[bdys] {
+                    [bdy.x, bdy.y, bdy.w, bdy.h] = to;
+                }
+                for itr in &mut frames.itrs[itrs] {
+                    [itr.x, itr.y, itr.w, itr.h] = to;
+                }
+            }
             Anchor(from, to) => {
                 let (dx, dy) = (to.0 - from.0, to.1 - from.1);
                 (frame.centerx, frame.centery) = to;
@@ -164,6 +213,7 @@ mod tests {
                 },
                 ..Default::default()
             };
+            let mut body = [10, 20, 30, 60];
             for change in patch.changes {
                 match *change {
                     Picture(from, _) => frame.pic = from,
@@ -175,23 +225,29 @@ mod tests {
                     }
                     HeldItem(from, _) => frame.wpoint.weaponact = from,
                     CenterX(from, _) => frame.centerx = from,
-                    Anchor(from, _) => (frame.centerx, frame.centery) = from,
+                    Center(from, _) | Anchor(from, _) => (frame.centerx, frame.centery) = from,
+                    Body(from, _) => body = from,
                 }
             }
-            add(&mut file, patch.frame, frame);
+            add_with_body(&mut file, patch.frame, frame, body);
         }
         file
     }
 
     fn add(file: &mut FileDef, id: usize, frame: FrameDef) {
-        let body = Bdy {
-            x: 10,
-            y: 20,
-            w: 30,
-            h: 60,
-            ..Default::default()
-        };
-        file.frames.upsert_frame(id, frame, &[], &[body]);
+        add_with_body(file, id, frame, [10, 20, 30, 60]);
+    }
+
+    fn add_with_body(file: &mut FileDef, id: usize, frame: FrameDef, body: [i32; 4]) {
+        let [x, y, w, h] = body;
+        let kind = 0;
+        file.frames
+            .upsert_frame(id, frame, &[], &[Bdy { kind, x, y, w, h }]);
+    }
+
+    fn first_body(file: &FileDef, id: usize) -> [i32; 4] {
+        let body = &file.frames.bdys(id)[0];
+        [body.x, body.y, body.w, body.h]
     }
 
     fn corrected(mut file: FileDef) -> FileDef {
@@ -224,6 +280,8 @@ mod tests {
                     Next(_, to) => frame.next == to,
                     HeldItem(_, to) => frame.wpoint.weaponact == to,
                     CenterX(_, to) => frame.centerx == to,
+                    Center(_, to) => (frame.centerx, frame.centery) == to,
+                    Body(_, to) => first_body(&after, id) == to,
                     Anchor(_, to) => {
                         assert_eq!(reach(&after, id), reach(&before, id), "{object}:{id}");
                         (frame.centerx, frame.centery) == to
@@ -242,13 +300,16 @@ mod tests {
             let (object, id) = (patch.object, patch.frame);
             for change in patch.changes {
                 let mut file = as_shipped(object);
+                let first = file.frames.get(id).unwrap().bdy_range.start as usize;
+                file.frames.bdys[first].w += i32::from(matches!(change, Body(..)));
                 let frame = file.frames.get_mut(id).unwrap();
                 match change {
+                    Body(..) => {}
                     Picture(..) => frame.pic += 1000,
                     Next(..) => frame.next = 999,
                     HeldItem(..) => frame.wpoint.weaponact = 35,
                     CenterX(..) => frame.centerx = 40,
-                    Anchor(..) => frame.centery -= 1,
+                    Center(..) | Anchor(..) => frame.centery -= 1,
                 }
                 let before = (frame.clone(), file.frames.bdys(id).to_vec());
                 let file = corrected(file);
@@ -297,6 +358,35 @@ mod tests {
         file.frames
             .upsert_frame(54, frame, &[Itr::default()], &[Bdy::default()]);
         assert_eq!(corrected(file).frames.get(54).unwrap().pic, 99);
+    }
+
+    #[test]
+    fn a_frozen_bird_is_an_obstacle_where_its_body_is() {
+        let frozen = |kind| {
+            let mut file = as_shipped(58);
+            let frame = file.frames.get(201).unwrap().clone();
+            let body = file.frames.bdys(201).to_vec();
+            let [x, y, w, h] = [8, 6, 67, 73];
+            let obstacle = Itr {
+                kind,
+                x,
+                y,
+                w,
+                h,
+                ..Default::default()
+            };
+            file.frames.upsert_frame(201, frame, &[obstacle], &body);
+            corrected(file)
+        };
+        let file = frozen(OBSTACLE);
+        let itr = &file.frames.itrs(201)[0];
+        assert_eq!([itr.x, itr.y, itr.w, itr.h], BIRD_BODY);
+        assert_eq!(first_body(&file, 201), BIRD_BODY);
+
+        // Anything else in that place is not what the patch knows.
+        let file = frozen(0);
+        assert_eq!(first_body(&file, 201), [8, 6, 67, 73]);
+        assert_eq!(file.frames.get(201).unwrap().centery, 79);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::check::{merge, Findings, Site};
 use crate::expect::cell_of;
 use crate::explore::{FrameKey, MoveKey, Outcome, Seen, Tried};
-use crate::moves::{arrived, is_skipped};
+use crate::moves::{arrived, is_skipped, IDLE};
 use lf2_core::{MemoryVfs, MAX_FRAMES, TYPE_CHARACTER};
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use lf2_render::TextureCache;
@@ -202,7 +202,11 @@ pub fn failed_moves(db: &AssetDb, totals: &Totals) -> Value {
     let is_reached = |id: u32, target: u32| {
         let file = db.file_by_id(id).map(|(_, file)| file);
         let mut seen = totals.seen.range((id, 0)..(id + 1, 0));
-        file.is_some_and(|file| seen.any(|(&(_, frame), _)| arrived(file, target, frame)))
+        // Everyone stands and jumps, so that says nothing about a command.
+        let tells = |frame| frame == target || !IDLE.contains(&frame);
+        file.is_some_and(|file| {
+            seen.any(|(&(_, frame), _)| tells(frame) && arrived(file, target, frame))
+        })
     };
     let failed = totals
         .moves

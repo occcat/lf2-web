@@ -12,6 +12,8 @@ use lf2_gameplay::WorldState;
 const TAKING_OFF: [u32; 2] = [210, 211];
 const CROUCH: u32 = 215;
 const FALLING: [u32; 2] = [182, 188];
+/// Where `next: 999` leads, on the ground and in the air.
+pub const IDLE: [u32; 2] = [0, 212];
 
 /// Keys to press, counted in ticks from where the plan starts.
 #[derive(Clone, Debug)]
@@ -30,10 +32,12 @@ pub fn is_skipped(frame: &FrameDef) -> bool {
     frame.wait == 0
 }
 
-/// Whether being in `frame` shows that a command led to `target`.
+/// Whether being in `frame` right after a command shows that it led to `target`. No edition has a
+/// command that leads from standing or jumping to a skipped frame with `next: 999`.
 pub fn arrived(file: &FileDef, target: u32, frame: u32) -> bool {
     let entry = file.frames.get(target as usize);
-    frame == target || entry.is_some_and(|it| is_skipped(it) && it.next.unsigned_abs() == frame)
+    let follows = |next: u32| next == frame || next == 999 && IDLE.contains(&frame);
+    frame == target || entry.is_some_and(|it| is_skipped(it) && follows(it.next.unsigned_abs()))
 }
 
 fn tap(at: u32, key: Key) -> [(u32, Key, bool); 2] {
@@ -250,20 +254,23 @@ mod tests {
 
     #[test]
     fn a_command_to_a_frame_without_a_wait_shows_in_the_next_one() {
-        let file = |wait| {
+        let file = |wait, next| {
             let mut file = FileDef::new(1, 0);
             let frame = FrameDef {
                 wait,
-                next: -241,
+                next,
                 ..FrameDef::default()
             };
             file.frames.upsert_frame(240, frame, &[], &[]);
             file
         };
-        let (skipped, drawn) = (file(0), file(1));
+        let (skipped, drawn) = (file(0, -241), file(1, -241));
         assert!(arrived(&skipped, 240, 240) && arrived(&skipped, 240, 241));
         assert!(arrived(&drawn, 240, 240) && !arrived(&drawn, 240, 241));
         assert!(!arrived(&skipped, 240, 0));
         assert!(!arrived(&skipped, 399, 241));
+        let (stop, slow_stop) = (file(0, 999), file(1, 999));
+        assert!(arrived(&stop, 240, 0) && arrived(&stop, 240, 212));
+        assert!(!arrived(&stop, 240, 1) && !arrived(&slow_stop, 240, 0));
     }
 }

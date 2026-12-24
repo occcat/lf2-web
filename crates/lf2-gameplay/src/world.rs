@@ -1508,8 +1508,9 @@ impl WorldState {
                         obj.shaking = 10;
                         (obj.x, obj.y, obj.z, obj.team)
                     };
+                    let marker_entry = etc_entry.filter(|(_, f)| f.frames.is_present(6));
                     if let (Some(ms), Some((ef_idx, ef_def))) =
-                        (self.pool.find_free_slot(50), etc_entry)
+                        (self.pool.find_free_slot(50), marker_entry)
                     {
                         let m = &mut self.pool.slots[ms.as_usize()];
                         m.reset();
@@ -1661,6 +1662,7 @@ impl WorldState {
                                     | GameMode::TwoOnTwo
                                     | GameMode::Battle
                             )))
+                    && fp.frames.is_present(0)
                 {
                     cands.push(lf2_core::FileIdx(idx as u16));
                 }
@@ -1860,6 +1862,9 @@ impl WorldState {
                         };
                         let fid = self.rng.next(0, 4) as u32;
                         let face = self.rng.next(0, 2) as u8;
+                        if !pf_def.frames.is_present(fid as i32) {
+                            continue;
+                        }
 
                         let sh = &mut self.pool.slots[s.as_usize()];
                         sh.reset();
@@ -2354,6 +2359,9 @@ impl WorldState {
                             }
                             _ => 0,
                         };
+                        if !bw_def.frames.is_present(fid as i32) {
+                            continue;
+                        }
                         let sh = &mut self.pool.slots[s.as_usize()];
                         sh.reset();
                         sh.file_idx = bw_idx;
@@ -2406,18 +2414,21 @@ impl WorldState {
                     if let (Some(ms), Some((ef_idx, ef_def))) =
                         (self.pool.find_free_slot(50), etc_entry)
                     {
-                        let m = &mut self.pool.slots[ms.as_usize()];
-                        m.reset();
-                        m.file_idx = ef_idx;
-                        m.weapon_hp = ef_def.weapon_hp;
-                        m.x = ox;
-                        m.y = 0;
-                        m.z = oz;
-                        m.frame_id1 = (cmd - 100) as u32;
-                        m.x_position = f64::from(ox);
-                        m.y_position = 0.0;
-                        m.z_position = f64::from(oz);
-                        self.pool.exists[ms.as_usize()] = true;
+                        let marker = cmd - 100;
+                        if ef_def.frames.is_present(marker) {
+                            let m = &mut self.pool.slots[ms.as_usize()];
+                            m.reset();
+                            m.file_idx = ef_idx;
+                            m.weapon_hp = ef_def.weapon_hp;
+                            m.x = ox;
+                            m.y = 0;
+                            m.z = oz;
+                            m.frame_id1 = marker as u32;
+                            m.x_position = f64::from(ox);
+                            m.y_position = 0.0;
+                            m.z_position = f64::from(oz);
+                            self.pool.exists[ms.as_usize()] = true;
+                        }
 
                         for t in 0..MAX_OBJECTS {
                             if self.pool.exists[t]
@@ -2489,6 +2500,9 @@ impl WorldState {
                             } else {
                                 135
                             };
+                            if !bw_def.frames.is_present(fid as i32) {
+                                continue;
+                            }
                             let sh = &mut self.pool.slots[s.as_usize()];
                             sh.reset();
                             sh.file_idx = bw_idx;
@@ -2529,7 +2543,15 @@ impl WorldState {
                                 let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let yp = oyp - f64::from(self.rng.next(0xcc, 29));
                                 let vx = (f64::from(self.rng.next(0xce, 11)) - 5.0) + ovx;
-                                let fid = (self.rng.next(0xcf, 2) + 140) as u32;
+                                // NTSD only defines 140, the one frame the original ever picks
+                                // (0x0041bc90 rolls over a range of 1).
+                                let roll = self.rng.next(0xcf, 2) + 140;
+                                let Some(fid) = [roll, 140]
+                                    .into_iter()
+                                    .find(|&f| bw_def.frames.is_present(f))
+                                else {
+                                    continue;
+                                };
                                 let sm = &mut self.pool.slots[s.as_usize()];
                                 sm.reset();
                                 sm.file_idx = bw_idx;
@@ -2542,7 +2564,7 @@ impl WorldState {
                                 sm.z_position = ozp;
                                 sm.y_velocity = -1.0;
                                 sm.x_velocity = vx;
-                                sm.frame_id1 = fid;
+                                sm.frame_id1 = fid as u32;
                                 self.pool.exists[s.as_usize()] = true;
                             }
                         }
@@ -2565,6 +2587,7 @@ impl WorldState {
                 && wf.id < 200
                 && !(db.edition == Edition::Ntsd && (wf.id == MILK_DAT || wf.id == BEER_DAT))
                 && (wf.id != MILK_DAT || self.rng.next(0, 2) != 0)
+                && wf.frames.is_present(0)
             {
                 let Some(s) = self.pool.find_free_slot(50) else {
                     break;

@@ -21,6 +21,9 @@ use lf2_data::{AssetDb, FileDef, FileTraits, FrameDef};
 const HEAVY_WEAPON_TYPE: i32 = TYPE_HEAVY_WEAPON as i32;
 
 /// 1:1 Lift of `0x00406a20` (`object_spawn_opoint`): spawns an object in free slot `50..400`.
+///
+/// Every caller passes a frame hard-coded for the vanilla file, so a file that does not define it
+/// spawns nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn object_spawn_opoint(
     pool: &mut ObjectPool,
@@ -39,6 +42,9 @@ pub fn object_spawn_opoint(
 ) -> Option<ObjSlot> {
     let slot = pool.find_free_slot(50)?;
     let (fidx, file) = db.file_by_id(file_id)?;
+    if !file.frames.is_present(frame_id as i32) {
+        return None;
+    }
 
     let obj = &mut pool.slots[slot.as_usize()];
     obj.reset();

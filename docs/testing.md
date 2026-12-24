@@ -5,18 +5,18 @@
 | 级别 | 适用改动 | 验证内容 | 时间、计算、下载与人工成本 |
 | --- | --- | --- | --- |
 | L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、`cargo fmt` 排版、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
-| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`（含[黄金哈希](gameplay-tests.md#黄金哈希)的原生比对）、Python `unittest`、Node `*.test.cjs`、联机中继合成测试。[手动 CI](#手动-ci) 默认覆盖本级除 wasm32 clippy 以外的项目 | 依赖已编译时约 `1–2 分钟`，其中[回滚状态用例](#联机回归)占半分钟，`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
-| L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 导入导出、产物同步以及原生与 Wasm 的黄金哈希一致。CI 需开启 `build_wasm`，同时补上 wasm32 clippy | 依赖已编译时约 `20 秒`（冷启动约 1–1.5 分钟），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
+| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`（含[黄金哈希](gameplay-tests.md#黄金哈希)的原生比对）、Python `unittest`、Node `*.test.cjs`、联机中继合成测试。[检查脚本](#全量检查)的 `checks` 与 `desktop` 覆盖本级除 wasm32 clippy 以外的项目 | 依赖已编译时约 `1–2 分钟`，其中[回滚状态用例](#联机回归)占半分钟，`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
+| L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 导入导出、产物同步以及原生与 Wasm 的黄金哈希一致。对应[检查脚本](#全量检查)的 `wasm`，同时补上 wasm32 clippy | 依赖已编译时约 `20 秒`（冷启动约 1–1.5 分钟），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
 | L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | [真实资源测试](#真实资源测试)、无头招式、闯关、视觉抽样与四协议联机回归，按改动抽查相关的版本与角色 | 真实资源测试编译后约 1–2 分钟，单局招式或闯关数秒到数分钟；高 CPU，需本机 `dist/`，低人工 |
 | L3 `ego-browser` 与真机联调 | 版本切换、实际资源、输入、音频、渲染、场景 | 启动本地服务并使用 `ego-browser` 实测完整交互路径 | `8–15 分钟`，中内存，仅访问本机回环零外网下载，中人工观察与截图复核 |
 | 全角色普查 | 判定、切帧、生成对象、关卡或角色数据的大范围改动，发布前 | [qa_sweep.py](gameplay-tests.md#一次跑完全部角色) 跑遍五版全部角色的招式与关卡，列出报错、停滞、残留和重放不一致的线索，需要人工对照数据判断。不检查声音和画面观感 | 五版全量在 8 核 16 线程上约 `7 分钟`，占满 CPU，可限定版本与角色。需本机 `dist/`，中人工 |
 | 性能专项 | 渲染、解码、混音、模拟热点，编译配置 | 用[基准](../crates/lf2-bench/README.md)比较单个热点，用[压测工具](gameplay-tests.md#流畅度压测)找出整局里最慢的帧。只测快慢，不判断对错，不能代替上面各级 | 基准每个用例约 `0.2 秒`；压测抽样几十秒，全量计划在 8 个物理核上每种构建 `8–20 分钟`，占满 CPU。真实画面需本机 `dist/`，低人工 |
 
-全角色普查与压测适合放到[可选的远程执行机](#重负载放到另一台机器)。
+L1 与 L2 可以用[一个脚本](#全量检查)跑完。全量检查、全角色普查与压测适合放到[可选的远程执行机](#重负载放到另一台机器)。
 
 ## L0 与 L1
 
-从仓库根目录运行。首次安装见 [README](../README.md#安装)。快速测试需要 Python 3.12、Node.js 24 与 Rust 工具链，Rust 版本、组件和 Wasm 目标由 [rust-toolchain.toml](../rust-toolchain.toml) 固定，`rustup` 会按需安装。合成测试用的位图、合成 PE 二进制与数据索引全部在临时目录生成，不读取本地游戏资源。
+从仓库根目录运行。下面列出单条命令，便于只跑与改动有关的部分，全部运行时用[检查脚本](#全量检查)。首次安装见 [README](../README.md#安装)。快速测试需要 Python 3.12、Node.js 24 与 Rust 工具链，Rust 版本、组件和 Wasm 目标由 [rust-toolchain.toml](../rust-toolchain.toml) 固定，`rustup` 会按需安装。合成测试用的位图、合成 PE 二进制与数据索引全部在临时目录生成，不读取本地游戏资源。
 
 ```bash
 git diff --cached --check
@@ -37,7 +37,7 @@ cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --features qa --locked 
 cargo test --workspace --locked
 ```
 
-第二条命令应无输出，第三条应列出所有探测路径，`cargo fmt` 应零差异，三遍 `cargo clippy` 应零告警。两遍 wasm32 检查覆盖原生目标编译不到的 FFI 代码。规则集见根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.lints]`，测试代码的例外见 [clippy.toml](../clippy.toml)。只改光栅代码时，可先用 `cargo test -p lf2-render --test raster_reference --locked` 对照逐像素参考实现，再跑全部测试。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
+第二条命令应无输出，第三条应列出所有探测路径（`target` 或 `dist` 是符号链接时 git 会报错，改用检查脚本的 `ignore` 步骤），`cargo fmt` 应零差异，三遍 `cargo clippy` 应零告警。两遍 wasm32 检查覆盖原生目标编译不到的 FFI 代码。规则集见根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.lints]`，测试代码的例外见 [clippy.toml](../clippy.toml)。只改光栅代码时，可先用 `cargo test -p lf2-render --test raster_reference --locked` 对照逐像素参考实现，再跑全部测试。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
 
 在 Linux 上编译 `lf2-desktop` 需先安装 ALSA 开发库，Ubuntu 的包名是 `libasound2-dev`。
 
@@ -112,9 +112,10 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 
 ### 重负载放到另一台机器
 
-全角色普查和流畅度压测会占满 CPU 几分钟到几十分钟。开发机同时在编译或跑其他任务时，压测的耗时不可信，编译也会被拖慢。手边有空闲的多核机器时，可把它当作可选的远程执行机：
+全量检查、全角色普查和流畅度压测会占满 CPU 几分钟到几十分钟。开发机同时在编译或跑其他任务时，压测的耗时不可信，编译也会被拖慢。手边有空闲的多核机器时，可把它当作可选的远程执行机：
 
 - 按[普查的远程步骤](gameplay-tests.md#放到另一台机器上跑)克隆仓库、传送 `cas/` 与 `manifests/`，再运行同样的命令。逐帧结果与平台无关，发现的问题可以拿回本机重放。
+- 全量检查见[在远程执行机上运行](#在远程执行机上运行)。
 - 同一台机器一次只跑一项。压测期间不要编译，也不要跑普查。
 - 没有这样的机器时，在本机用 `--editions`、`--characters` 和 `--stride` 抽样，并把 `--jobs` 或 `--threads` 调低。
 - 机器地址、口令和含角色名称的完整输出都不提交，PR 中只写脱敏统计。
@@ -254,17 +255,64 @@ node relay/qa-wasm.mjs --long
 
 第一项对每版四种配置逐帧比较两端。第二项让真实 HTTP、WS、TCP 和 UDP 连接加入同一个房间，中途换新实例重放。第三项加速中继时钟，覆盖跨包重放与持续轮询。这些测试不测图像、声音或真实网络手感。
 
+## 全量检查
+
+[tools/full_check.py](../tools/full_check.py) 收录 L1 与 L2 的全部命令，在 Windows、macOS 和 Linux 上用法相同。[手动 CI](#手动-ci) 的三个作业也调用它，步骤只在脚本里维护，单元测试会拒绝在工作流里另写检查命令。
+
+```bash
+python -m pip install -r requirements.txt
+# 依次运行快速检查、桌面端和 Wasm 三个作业
+python tools/full_check.py
+# 只运行一个作业，或者只运行某些步骤，名字用 --list 查看
+python tools/full_check.py checks
+python tools/full_check.py rust-test golden
+# 完整输出写入日志，控制台只显示进度，摘要在每一步后刷新
+python tools/full_check.py --log target/check.log --summary target/check.txt
+```
+
+- 某一步失败后仍运行其余步骤，最后汇总耗时、用例数和关键输出，有失败时退出码为 1。Wasm 构建失败时跳过产物校验与黄金哈希，避免拿旧产物得出结论。
+- 在 8 核 16 线程的机器上，依赖已编译、切换到另一个分支时约 3.5 分钟，几乎没有改动时约 1 分钟。机器繁忙时可能慢十倍以上，不要与其他编译同时运行。
+- 单个步骤默认最长 30 分钟，超时会连同子进程一起结束，用 `--step-minutes` 调整。
+- 运行期间不要修改文件。脚本检查的是工作区当前内容，有未提交改动时会在摘要里标明。
+- 没有安装 `wasm-opt` 时只打印警告，检查照常进行。
+- 不包括 L0 的暂存差异检查、[真实资源测试](#真实资源测试)、L2.5 与 L3。
+
+### 谁来运行
+
+CI 只由用户本人触发。代理不得运行 `gh workflow run` 或 `gh run rerun`，也不得通过 API 等其他方式触发。
+
+- **合并前**：代理用检查脚本在[远程执行机](#在远程执行机上运行)或本机完成 L1 与 L2 的全量验证，开发时只跑 L0 和与改动直接相关的用例。检查的提交就是准备合并的提交，之后又改了代码要重新检查，只改文档时补跑 L0。
+- **合并时**：分支落后于 `main` 但没有冲突时直接合并，不必先合入 `main` 重测。出现冲突时才合入最新 `main`，解决后重新测试。
+- **合并后**：对 `main` 再跑一次全量检查，确认合并后的整体结果。失败时先修复 `main`，再合并其他分支。
+- **需要 CI 时**：向用户说明原因、分支和要勾选的[输入项](#手动-ci)，由用户触发。常见情形是需要 Linux 上的结果，或者手边缺少 Windows 或 macOS。
+
+### 覆盖的系统
+
+代理的检查在 Windows 与 macOS 上进行，**Linux 只有用户触发 CI 时才覆盖**。改动音频后端、窗口、文件路径、网络或依赖时，在 PR 中写明没有在 Linux 上验证。工作流本身的改动也只能由用户下次触发时确认，合并前核对 YAML 结构，并确认脚本能在各平台运行。
+
+### 在远程执行机上运行
+
+执行机上可以放一个共用的排队入口，所有分支共用一份检出和编译输出，增量检查很快。入口脚本、主机名和目录由维护执行机的人保管，不写进仓库。使用方法：
+
+1. 推送工作分支，把分支名或提交号交给入口，需要时再附上作业或步骤名。入口立即返回，在后台排队，检出后调用上面的检查脚本。
+2. 结果以 `<分支>-<提交>` 命名。`.txt` 是摘要，第一行为结论，依次可能是排队中、进行中、全部通过、未通过或未完成。`.log` 是完整输出。
+3. 未通过时先看摘要末尾摘录的关键输出，不够再到 `.log` 里搜索步骤名。未完成表示没有得出结论，例如排队超时或分支没有推送，按摘要里的原因处理后重新提交。
+
+同一时间只运行一个全量检查，压测计时期间也会等待。占用以共享目录中的 `BUSY-*.txt` 标记为准，不要删除别人的标记，除非确认对方已经结束。
+
 ## 手动 CI
 
-[工作流](../.github/workflows/ci.yml)只有 `workflow_dispatch` 触发器，推送、PR 和定时任务都不会启动它。L2.5 与 L3 只在本机进行。
+[工作流](../.github/workflows/ci.yml)只由[用户本人触发](#谁来运行)，推送、PR 和定时任务都不会启动它。工作流负责准备环境，检查步骤全部来自[检查脚本](#全量检查)。L2.5 与 L3 不在 CI 中进行。
 
 | 输入项 | 默认 | 作用 | 作业耗时（冷缓存 / 热缓存） |
 | --- | --- | --- | --- |
-| 无需开启 | 始终运行 | 快速检查：工具链版本、忽略规则、Python、网页脚本、联机中继和除 `lf2-desktop` 外的 Rust 测试，其中包括黄金哈希 | 约 2.5 分钟 / 80–145 秒 |
-| `lint` | 开 | 在快速检查中运行 `cargo fmt` 与 clippy，同时控制桌面端和 Wasm 作业里的 clippy | 已计入各作业 |
-| `desktop` | 开 | 安装 `libasound2-dev`，对 `lf2-desktop` 运行 clippy 与测试，与快速检查并行 | 约 2.5 分钟 / 40–90 秒 |
-| `build_wasm` | 关 | 运行两遍 wasm32 clippy 与 L2 全部步骤，含原生与 Wasm 的黄金哈希对拍，与快速检查并行 | 约 2 分钟 / 50–95 秒 |
+| 无需开启 | 始终运行 | 脚本的 `checks`：工具链版本、忽略规则、Python、网页脚本、联机中继和除 `lf2-desktop` 外的 Rust 测试，其中包括黄金哈希 | 约 2.5 分钟 / 80–145 秒 |
+| `lint` | 开 | 各作业中的 `cargo fmt` 与 clippy，关闭时传入 `--no-lint` | 已计入各作业 |
+| `desktop` | 开 | 脚本的 `desktop`：对 `lf2-desktop` 运行 clippy 与测试，与快速检查并行 | 约 2.5 分钟 / 40–90 秒 |
+| `build_wasm` | 关 | 脚本的 `wasm`：两遍 wasm32 clippy 与 L2 全部步骤，含原生与 Wasm 的黄金哈希对拍，与快速检查并行 | 约 2 分钟 / 50–95 秒 |
 | `os_matrix` | 关 | 快速检查与桌面端检查在 macOS 与 Windows 上也各跑一遍，Wasm 作业仍只用 Linux | 快速检查约 3.5 分钟，桌面端冷缓存约 2–4 分钟、热缓存约 1–1.5 分钟，三个系统并行，macOS 运行器有时要排队 |
+
+在 Actions 页面选择 **Run workflow**，或由用户在终端运行：
 
 ```bash
 # 默认：快速检查、lint 与桌面端
@@ -277,23 +325,12 @@ gh workflow run ci.yml --ref main -f os_matrix=true
 gh workflow run ci.yml --ref main -f lint=false -f desktop=false
 ```
 
-用 `gh run watch` 跟踪进度，用 `gh run view <运行编号> --log-failed` 查看失败日志。三个作业互相独立，快速检查中的各项也互相独立，前一项失败后仍会执行其余项目。macOS 作业排队满 15 分钟仍未分到运行器时会被 GitHub 取消，一个步骤都没有执行，用 `gh run rerun <运行编号> --failed` 只重跑这一项。
+用 `gh run view <运行编号> --log-failed` 查看失败日志，每个作业的日志末尾有汇总。三个作业互相独立，各作业内的步骤在前一项失败后仍会执行。macOS 作业排队满 15 分钟仍未分到运行器时会被 GitHub 取消，一个步骤都没有执行，请用户用 `gh run rerun <运行编号> --failed` 只重跑这一项。
 
-本地用 `--workspace` 一次检查全部 crate。CI 把 `lf2-desktop` 拆到独立作业，两个作业合起来的覆盖范围与本地相同。L0 的暂存差异检查只适用于本地。
+本地用 `--workspace` 一次检查全部 crate。脚本把 `lf2-desktop` 拆成单独的作业，因为它在 Linux 上需要额外的系统库。两者合起来的覆盖范围相同。
 
-工具链版本同时写在 `rust-toolchain.toml` 和工作流的 `RUST_TOOLCHAIN`，升级时一起修改，快速检查会核对两处是否一致。所有 action 按完整提交固定。Rust、pip 和 npm 依赖均有缓存，工作区自身的 crate 每次重新编译。
+工具链版本同时写在 `rust-toolchain.toml` 和工作流的 `RUST_TOOLCHAIN`，升级时一起修改，检查脚本会核对两处是否一致。所有 action 按完整提交固定。Rust、pip 和 npm 依赖均有缓存，工作区自身的 crate 每次重新编译。
 
 GitHub 按分支隔离缓存，工作分支能读取 `main` 的缓存。一次运行的 Rust 缓存合计约 1 GB，开启 `os_matrix` 时约 2 GB，仓库总额度默认为 10 GB，因此 Rust 缓存只由 `main` 写入，工作分支只读，首次运行就能恢复 `main` 的依赖。改动 `Cargo.lock`、任一 `Cargo.toml` 或工具链的分支会从 `main` 的旧缓存部分恢复，每次重编变化的依赖，合并后在 `main` 上运行一次即可更新。macOS 与 Windows 的缓存需在 `main` 上开启 `os_matrix` 才会写入。依赖每变化一次，`main` 就多留一份旧缓存，总量接近额度时由 GitHub 从最久未使用的开始淘汰，不必手动清理。
-
-### 用 CI 分担验证
-
-- **合并前**：L1 与 L2 的全量验证可以交给工作分支上的手动 CI，本机只跑 L0 和与改动直接相关的用例。CI 验证的提交就是准备合并的提交，之后又改了代码要重新触发，只改文档时补跑 L0。L2.5、L3、全角色普查与性能专项仍在本机或[远程执行机](#重负载放到另一台机器)完成。
-- **合并时**：分支落后于 `main` 但没有冲突时直接合并，不必先合入 `main` 重测。出现冲突时才合入最新 `main`，解决后重新测试。
-- **合并后**：在 `main` 上运行一次下面第二条命令，检查合并后的整体结果，同时更新供各分支使用的缓存。失败时先修复 `main`，再合并其他分支。
-
-```bash
-gh workflow run ci.yml --ref "$BRANCH" -f build_wasm=true
-gh workflow run ci.yml --ref main -f build_wasm=true
-```
 
 PR 或 MR 中按级别注明执行环境、步骤、实际结果、失败原因与修复后的复测情况。明确列出跳过的项目和原因，结论只覆盖已经验证的行为。

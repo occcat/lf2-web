@@ -4,7 +4,7 @@
 
 **在同一个浏览器标签页或 64 位原生客户端里，畅玩《小朋友齐打交 2》原版、凯特三种模式和 NTSD 2.4。**
 
-[简介](#简介) · [特性](#特性) · [安装](#安装) · [快速上手](#快速上手) · [好友联机](docs/online.md) · [资源准备](docs/resources.md) · [手动检查](#手动检查)
+[简介](#简介) · [特性](#特性) · [安装](#安装) · [快速上手](#快速上手) · [好友联机](docs/online.md) · [资源准备](docs/resources.md) · [检查改动](#检查改动)
 
 </div>
 
@@ -33,7 +33,7 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 - **GPU 渲染**。默认由显卡绘制并放大画面，全屏和高分屏上像素边缘清晰，画面内容与 CPU 绘制逐像素相同。显卡不可用或出错时自动改用 CPU，对局不中断。可在左侧练习工具中关闭，桌面端用 `--render cpu`。降级规则与排查方法见[渲染路径](docs/rendering.md)。
 - **本地练习与调试**。提供第一关和预设对战入口，可恢复体力与魔力，或打开碰撞框观察攻击范围。
 - **键盘与低延迟音频**。P1 有三套键位预设。音效在 `AudioWorklet` 的音频线程内混音，主线程只发送播放命令，页面卡顿时声音不会中断。浏览器不支持时自动退回主线程混音，再退回 `ScriptProcessorNode`。支持主音量调节、试音与音频输出设备切换。
-- **黄金哈希护栏**。固定的合成对局与画面留有摘要，运行 Rust 测试时逐项比对，用来发现意外的规则或画面变化。手动 CI 还可核对原生与 Wasm 的结果是否一致。用法见[战斗回归](docs/gameplay-tests.md#黄金哈希)。
+- **黄金哈希护栏**。固定的合成对局与画面留有摘要，运行 Rust 测试时逐项比对，用来发现意外的规则或画面变化。全量检查还会核对原生与 Wasm 的结果是否一致。用法见[战斗回归](docs/gameplay-tests.md#黄金哈希)。
 
 ## 安装
 
@@ -176,18 +176,16 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 引擎编排构建和资产打包分别由 [build_engine.py](tools/build_engine.py) 与 [build_assets.py](tools/build_assets.py) 负责。请保留源码中的修改，`dist/` 的内容会在下次构建时更新。
 
-## 手动检查
-
-在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**。默认检查忽略规则、Python/Node 脚本、合成资源清单、联机中继、本地 HTTP 服务、Rust 排版与 clippy，并运行包括桌面端在内的全部 Rust 测试。勾选 `build_wasm` 会额外构建纯 Rust 生产/QA Wasm，并核对原生与 Wasm 的模拟和画面是否一致，勾选 `os_matrix` 会在 macOS 和 Windows 上重复快速检查与桌面端检查。各输入项的耗时见[手动 CI](docs/testing.md#手动-ci)。推送、PR 和定时任务都不会触发 CI。
+## 检查改动
 
 ```bash
-python -m compileall -q tools tests
-python -m unittest discover -s tests -v
-node --test tests/*.test.cjs
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+python -m pip install -r requirements.txt
+python tools/full_check.py
 ```
+
+脚本依次检查忽略规则、Python 与 Node 脚本、联机中继、Rust 排版与 clippy，运行包括桌面端在内的全部 Rust 测试，再构建生产与 QA 两版 Wasm，核对原生与 Wasm 的模拟和画面是否一致。这些检查不需要游戏资源。加上作业名或步骤名可以只跑一部分，见[全量检查](docs/testing.md#全量检查)。
+
+仓库所有者可在 [GitHub Actions](https://github.com/occcat/lf2-web/actions/workflows/ci.yml) 选择 **Run workflow**，在 Linux 上运行同一套步骤，勾选 `os_matrix` 会加上 macOS 与 Windows。各输入项见[手动 CI](docs/testing.md#手动-ci)。推送、PR 和定时任务都不会触发 CI。
 
 详见[分级测试计划](docs/testing.md)与[贡献流程](docs/workflow.md)。[反馈问题](https://github.com/occcat/lf2-web/issues/new)时请附版本参数、浏览器、复现步骤和错误信息，隐去本机路径，不要上传游戏文件。
 

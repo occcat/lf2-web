@@ -82,6 +82,25 @@ class DataCheckTests(unittest.TestCase):
         """, [self.SHEET])
         self.assertEqual(self.issues({3: lonely}, 3), [("unknown-object", 0, "opoint.oid", 7)])
 
+    def test_stage_fighters_must_appear_in_a_defined_frame(self):
+        objects = {4: {"type": 0, "file": "henry.dat", "frames": {0: {}, 9: {}}},
+                   150: {"type": 2, "file": "stone.dat", "frames": {0: {}}},
+                   300: {"type": 5, "file": "criminal.dat", "frames": {2: {}}}}
+        text = """<stage> id: 21
+<phase> bound: 900
+ id: 4 hp: 50 act: 9
+ id: 4 hp: 50
+<phase_end>
+<phase> bound: 900
+ id: 150 act: 70
+ id: 300 hp: 9 act: 3 y: 0
+ id: 4 hp: 1200 act: 247 join: 3000 <boss>
+<phase_end>
+<stage_end>
+"""
+        found = [(i["id"], i["stage"], i["phase"], i["target"]) for i in qa_sweep.check_stages(text, objects)]
+        self.assertEqual(found, [(300, 21, 1, 3), (4, 21, 1, 247)])
+
     def test_sheets_are_checked_against_the_real_bitmap(self):
         obj = object_file(qa_sweep.ATTACK, """
             <frame> 0 a

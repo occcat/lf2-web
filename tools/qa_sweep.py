@@ -30,6 +30,7 @@ CAMPAIGN_FIGHTERS = {
 }
 SHEET = re.compile(r"\bfile\((-?\d+)-(-?\d+)\):\s*(\S+)\s+w:\s*(\d+)\s+h:\s*(\d+)\s+row:\s*(\d+)\s+col:\s*(\d+)")
 STAGE_ID = re.compile(r"<stage>\s*id:\s*(\d+)")
+STAGE_SPAWN = re.compile(r"\bid:\s*(\d+)[^\n]*?\bact:\s*(\d+)")
 FIGHTER, LIGHT, HEAVY, ATTACK, THROWN, CRIMINAL, DRINK = range(7)
 ITEM_TYPES = (LIGHT, HEAVY, THROWN, DRINK)
 FINDING_KINDS = ("missing", "unmapped", "parked", "frozen", "values")
@@ -70,6 +71,23 @@ def sheet_for(sheets, pic):
         if sheet["start"] <= pic < sheet["start"] + sheet["row"] * sheet["col"]:
             return sheet
     return None
+
+
+def check_stages(text, objects):
+    """Report stage entries that put a fighter or a criminal straight into an undefined frame.
+
+    Weapons are left out: they drop from the sky in a frame of their own and ignore `act`.
+    """
+    for section in text.split("<stage>")[1:]:
+        if not (number := STAGE_ID.match("<stage>" + section)):
+            continue
+        for phase, body in enumerate(section.split("<phase>")[1:]):
+            for spawn in STAGE_SPAWN.finditer(body):
+                oid, action = map(int, spawn.groups())
+                obj = objects.get(oid)
+                if obj and obj["type"] in (FIGHTER, CRIMINAL) and action not in obj["frames"]:
+                    yield {"id": oid, "type": obj["type"], "file": obj["file"], "issue": "undefined-stage-spawn",
+                           "stage": int(number[1]), "phase": phase, "field": "act", "target_id": oid, "target": action}
 
 
 def bitmap_size(raw):
@@ -147,6 +165,7 @@ def check_data(root, edition, manifest):
                 entry = files.get(path)
                 sizes[path] = bitmap_size((root / entry["url"]).read_bytes()) if entry else None
             issues.extend(check_sheet(oid, obj, sheet, sizes[path]))
+    issues.extend(check_stages(read_asset(files, root, "data/stage.dat", family), objects))
     return issues
 
 

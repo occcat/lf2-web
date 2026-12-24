@@ -202,10 +202,11 @@ function buildTestWasm() {
   ]);
   addFn('lf2_audio_buf_ptr', 8, [], [...i32Const(512)]);
 
-  // All 23 lf2_web_* + lf2_web_set_mouse
+  // All 24 lf2_web_* + lf2_web_set_mouse
   addFn('lf2_web_unlock_lf2net', 0, [], []);
   addFn('lf2_web_toggle_hitbox_debug', 0, [], []);
   addFn('lf2_web_set_sprite_smoothing', 1, [], []);
+  addFn('lf2_web_set_ground_blend', 1, [], []);
   addFn('lf2_web_set_clean_bgm', 1, [], []);
   addFn('lf2_web_set_edition_index', 1, [], []);
   addFn('lf2_web_reload_edition', 8, [], [...i32Const(1)]);
@@ -300,7 +301,7 @@ function buildTestWasm() {
   ]);
 }
 
-test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 23 exports, input, audio, canvas2d, and env imports', async () => {
+test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, input, audio, canvas2d, and env imports', async () => {
   const wasmBytes = buildTestWasm();
   const listeners = new Map();
   const canvasListeners = new Map();
@@ -428,10 +429,11 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 23 exports, i
   // Staged file was flushed to Wasm VFS
   assert.equal(Buffer.from(Module.FS.readFile('/data/staged.txt')).toString('utf8'), 'staged-ok');
 
-  // Verify all 23 _lf2_web_* + _main + _lf2_web_set_mouse are bound
+  // Verify all 24 _lf2_web_* + _main + _lf2_web_set_mouse are bound
   const expectedExports = [
     '_main', '_lf2_web_set_mouse',
     '_lf2_web_unlock_lf2net', '_lf2_web_toggle_hitbox_debug', '_lf2_web_set_sprite_smoothing',
+    '_lf2_web_set_ground_blend',
     '_lf2_web_set_clean_bgm', '_lf2_web_set_edition_index', '_lf2_web_reload_edition',
     '_lf2_web_set_p1_preset', '_lf2_web_set_master_volume', '_lf2_web_test_sound',
     '_lf2_web_refill_mp', '_lf2_web_trigger_p1_frame', '_lf2_web_send_vk',

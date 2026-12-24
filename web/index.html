@@ -429,6 +429,7 @@
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
   <defs>
+    <g id="i-blend"><rect x="3" y="3" width="12" height="12" rx="2"/><rect x="9" y="9" width="12" height="12" rx="2"/></g>
     <path id="i-edge" d="M3 20h5v-5h5v-5h5V5 M3 13a10 10 0 0 1 10-10"/>
     <g id="i-panel"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></g>
     <g id="i-game"><path d="M7 6h10c3 0 4 4 5 11 .4 3-2.5 4-4.3 1.8L15.5 16h-7l-2.2 2.8C4.5 21 1.6 20 2 17 3 10 4 6 7 6Z"/><path d="M6 11h4m-2-2v4m7-1h.2m2.5-2.2h.2"/></g>
@@ -487,6 +488,7 @@
       <button id="btnRefillMp" title="恢复所有角色的体力与魔力"><svg class="icon i-heart" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg>满血满蓝</button>
       <button id="btnUnlock" title="解锁当前版本所有隐藏角色"><svg class="icon i-unlock" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-unlock"/></svg><span>解锁隐藏角色</span></button>
       <button id="btnSmoothing" class="active" aria-pressed="true" title="平滑角色和特效的斜向边缘，关闭后保留原始像素"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edge"/></svg>平滑轮廓<i class="switch"></i></button>
+      <button id="btnGroundBlend" class="active" aria-pressed="true" title="让地面底色与地面贴图一致，消除地上的矩形色块。关闭后为原版画面"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-blend"/></svg>消除地面色块<i class="switch"></i></button>
       <button id="btnHitbox" aria-pressed="false" title="显示帧号、攻击框与受击框"><svg class="icon i-scan" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scan"/></svg>碰撞框透视<i class="switch"></i></button>
     </section>
   </div>
@@ -1585,7 +1587,7 @@ function icon(name) {
 
   function setLoading(loading) {
     if (loading) showFunctions(false);
-    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnRefillMp, #btnCastUltimate')
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnRefillMp, #btnCastUltimate')
       .forEach(button => { button.disabled = loading; });
   }
   setLoading(true);
@@ -1713,6 +1715,9 @@ function icon(name) {
         let enabled = true;
         try { enabled = localStorage.getItem('lf2_smoothing') !== 'off'; } catch (_) {}
         applySmoothing(enabled);
+        let groundEnabled = true;
+        try { groundEnabled = localStorage.getItem('lf2_ground_blend') !== 'off'; } catch (_) {}
+        applyGroundBlend(groundEnabled);
       }
       resolveMount();
       mountingPromise = null;
@@ -2001,6 +2006,25 @@ function updateDrawerScopeButtons() {
     const enabled = !smoothing.classList.contains('active');
     applySmoothing(enabled);
     try { localStorage.setItem('lf2_smoothing', enabled ? 'on' : 'off'); } catch (_) {}
+    canvas.focus();
+  });
+
+  const groundBlend = document.getElementById('btnGroundBlend');
+  function applyGroundBlend(enabled) {
+    if (!Module._lf2_web_set_ground_blend) {
+      groundBlend.disabled = true;
+      groundBlend.title = '请重新构建 Wasm 以消除地面色块';
+      enabled = false;
+    } else {
+      Module._lf2_web_set_ground_blend(enabled ? 1 : 0);
+    }
+    groundBlend.classList.toggle('active', enabled);
+    groundBlend.setAttribute('aria-pressed', String(enabled));
+  }
+  groundBlend.addEventListener('click', () => {
+    const enabled = !groundBlend.classList.contains('active');
+    applyGroundBlend(enabled);
+    try { localStorage.setItem('lf2_ground_blend', enabled ? 'on' : 'off'); } catch (_) {}
     canvas.focus();
   });
 

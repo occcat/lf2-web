@@ -254,7 +254,7 @@ pub extern "C" fn lf2_audio_buf_ptr() -> *const f32 {
 }
 
 // =============================================================================
-// All 24 Web Bridge Exports (`WEB_EXPORTS` in web/lf2_loader.js)
+// All 25 Web Bridge Exports (`WEB_EXPORTS` in web/lf2_loader.js)
 // =============================================================================
 
 #[no_mangle]
@@ -272,6 +272,11 @@ pub extern "C" fn lf2_web_toggle_hitbox_debug() {
 #[no_mangle]
 pub extern "C" fn lf2_web_set_sprite_smoothing(enabled: i32) {
     with_host(|host| host.app.set_sprite_smoothing(enabled != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_set_ground_blend(enabled: i32) {
+    with_host(|host| host.app.set_ground_blend(enabled != 0));
 }
 
 #[no_mangle]

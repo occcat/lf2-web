@@ -2,7 +2,7 @@
 // Usage: node tools/page_shots.cjs suite[,suite] --out dir [--editions ver1,ntsd] [--dist dir] [--assets dir]
 //        [--jobs 5] [--only 1,7] [--qa target/qa/qa.wasm]
 // `--assets` is where cas/ and manifests/ are, if not in --dist. `--only` limits the maps of `backgrounds`.
-// The suites are in page_scenes.cjs. Findings are printed and never fail the command.
+// The suites are in page_scenes.cjs and page_web_scenes.cjs. Findings are printed and never fail the command.
 const fs = require('node:fs');
 const path = require('node:path');
 const {parseArgs} = require('node:util');

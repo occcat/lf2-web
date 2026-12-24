@@ -1,0 +1,544 @@
+// The scenes that belong to the page around the game: loading, layout, ways of drawing, online rooms.
+const fs = require('node:fs');
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+const checks = require('./page_checks.cjs');
+const {Browser, sleep, keyEvent} = require('./page_browser.cjs');
+const {SCENE, titleRow, optionRow, inScene, toModes, toPlayers, reachPhase, lockstep, step, player} = require('./page_steps.cjs');
+
+const {WIDTH, HEIGHT} = checks;
+
+// Runs inside the page: what is cut off, covered or outside the window. `top` is the open dialog, if any.
+function layoutProblems() {
+  const found = [];
+  const name = element => element.id ? '#' + element.id : (element.className?.baseVal ?? element.className ?? '') + ' ' + element.tagName.toLowerCase()
+    + ' ' + (element.textContent || '').trim().slice(0, 20);
+  const seen = element => element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  if (document.documentElement.scrollWidth > innerWidth + 1) found.push(`the page is ${document.documentElement.scrollWidth} wide in a window of ${innerWidth}`);
+  const top = document.querySelector('dialog[open]') || document.body;
+  const canvas = document.getElementById('canvas').getBoundingClientRect();
+  if (Math.abs(canvas.width / canvas.height - 794 / 550) > 0.01) found.push(`the game is stretched to ${canvas.width}x${canvas.height}`);
+  if (canvas.left < -1 || canvas.right > innerWidth + 1) found.push(`the game reaches outside the window: ${canvas.left}..${canvas.right}`);
+  for (const element of top.querySelectorAll('button, select, input, output, summary')) {
+    if (!seen(element) || element.inert || element.closest('[inert]')) continue;
+    if (document.fullscreenElement && !document.fullscreenElement.contains(element)) continue;
+    const box = element.getBoundingClientRect();
+    if (!box.width || !box.height || box.bottom < 0 || box.top > innerHeight) continue;
+    const scroller = element.closest('.nav-scroll, #charList, #drawerSheet, #drawerParsed, dialog, #sidebar, #functionPanel');
+    if (scroller) {
+      const inside = scroller.getBoundingClientRect();
+      if (box.top + box.height / 2 < inside.top || box.top + box.height / 2 > inside.bottom) continue; // Scrolled away.
+      if (inside.right <= 0 || inside.left >= innerWidth) continue; // A closed drawer.
+    }
+    if (box.left < -1 || box.right > innerWidth + 1) {
+      found.push(`${name(element)} reaches outside the window: ${Math.round(box.left)}..${Math.round(box.right)}`);
+      continue;
+    }
+    const at = document.elementFromPoint(box.left + box.width / 2, Math.min(innerHeight - 1, box.top + box.height / 2));
+    const over = at?.closest('#scrim, #moveDrawer, #sidebar, #functionPanel, #audioSinkPopover');
+    if (over && !over.contains(element)) continue; // Something the player has opened on top.
+    if (at && at !== element && !element.contains(at) && !at.contains(element) && !at.closest('label')?.contains(element)) {
+      found.push(`${name(element)} is covered by ${name(at)}`);
+    }
+  }
+  const texts = document.createTreeWalker(top, NodeFilter.SHOW_TEXT);
+  for (let node; (node = texts.nextNode());) {
+    const element = node.parentElement;
+    if (!node.data.trim() || !element || element.closest('svg, script, style, option, #charList') || !seen(element)) continue;
+    const style = getComputedStyle(element);
+    if (style.overflowX !== 'visible' && style.textOverflow !== 'ellipsis' && element.scrollWidth > element.clientWidth + 1 && element.clientWidth) {
+      found.push(`the text "${node.data.trim().slice(0, 30)}" of ${name(element)} is cut off: ${element.scrollWidth} in ${element.clientWidth}`);
+    }
+  }
+  return [...new Set(found)];
+}
+
+const pageShot = async (page, album, name, findings = [], notes = {}) => {
+  await sleep(250); // Transitions of the page.
+  album.add(name, await page.screenshot(), [...findings, ...await page.run(layoutProblems)], notes);
+};
+
+// Runs `task` in a browser of its own whose screen has `ratio` pixels for one of the page.
+async function withRatio(browser, ratio, task) {
+  const profile = fs.mkdtempSync(path.join(browser.profile, '..', '.profile-'));
+  const own = await Browser.launch(profile, {args: ['--force-device-scale-factor=' + ratio]});
+  try {
+    await task(await own.open());
+  } finally {
+    await own.close();
+    fs.rmSync(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+  }
+}
+
+async function boot({page, album, edition, url, browser}) {
+  // A slow connection, from the first paint to the title.
+  const heavy = name => name.startsWith('/cas/');
+  let served = 0;
+  await page.intercept(name => name.startsWith('/manifests/') ? {wait: 700} : heavy(name) ? {wait: 40 + served++ % 5 * 20} : undefined);
+  await page.go(url);
+  await page.until('document.getElementById("bootOverlay")', 'the page');
+  for (let i = 0, last = ''; i < 60; i++) {
+    const now = await page.run('[document.getElementById("bootTitle").textContent, document.getElementById("bootBar").style.width.slice(0, 1), window.__lf2KateWeb?.isReady()].join("|")').catch(() => last);
+    if (now !== last && i % 2 === 0) await pageShot(page, album, `loading ${i}: ${now.split('|')[0]}`);
+    last = now;
+    if (now.endsWith('true')) break;
+    await sleep(120);
+  }
+  await page.intercept(null);
+  await page.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
+
+  // Another edition, over the title of this one.
+  const other = edition === 'ntsd' ? 'vanilla' : 'ntsd';
+  await page.intercept(name => heavy(name) ? {wait: 60} : undefined);
+  await page.run(`document.querySelector('[data-family="${other}"]').click()`);
+  await sleep(500);
+  await pageShot(page, album, `changing to ${other}`);
+  await page.intercept(null);
+  await page.until('window.__lf2KateWeb?.isReady()', 'the other edition', 180000);
+  await pageShot(page, album, `changed to ${other}`, [await page.run('window.__lf2KateWeb.getEdition()') !== other && 'another edition is shown']);
+
+  // Everything that can be missing.
+  for (const [what, rule] of Object.entries({
+    'the engine is missing': name => name.endsWith('.wasm') ? 404 : undefined,
+    'the manifest is missing': name => name.startsWith('/manifests/') ? 404 : undefined,
+    'one file is missing': (() => { let bad; return name => heavy(name) && (bad ??= name) === name ? 404 : undefined; })(),
+    'no file arrives': name => heavy(name) ? 'fail' : undefined,
+  })) {
+    const broken = await browser.open();
+    await broken.size(1280, 800);
+    await broken.intercept(rule);
+    await broken.go(url);
+    const told = await broken.until('/出错|失败|error/i.test(document.getElementById("bootTitle")?.textContent + document.getElementById("bootSub")?.textContent) || window.__lf2KateWeb?.isReady()', 'a message', 15000).catch(() => false);
+    const text = await broken.run('document.getElementById("bootTitle").textContent + " / " + document.getElementById("bootSub").textContent');
+    await pageShot(broken, album, what, [!told && `no message: ${text}`], {text});
+    await broken.close();
+  }
+}
+
+const SIZES = [
+  [1920, 1080], [2560, 1440], [1366, 768], [1121, 800], [1119, 800], [1024, 600], [846, 700], [844, 390, 'touch'],
+  [768, 1024, 'touch'], [661, 900], [541, 900], [414, 896, 'touch'], [360, 640, 'touch'], [320, 568, 'touch'],
+];
+
+async function layout({page, album, edition, url, browser}) {
+  await page.start(url);
+  const close = () => page.run(() => {
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+    document.body.click();
+    if (!document.getElementById('functionPanel').hidden) document.getElementById('closeFunctions').click();
+  });
+  for (const [width, height, touch] of SIZES) {
+    await page.size(width, height, {touch: !!touch});
+    const place = `${width}x${height}${touch ? ' touch' : ''}`;
+    await pageShot(page, album, place);
+    for (const [what, open] of Object.entries({
+      'function keys': '#functionToggle', 'online window': '#onlineToggle', 'moves': '#btnDrawer', 'menu': '#expandNav',
+    })) {
+      const shown = await page.run(`document.querySelector('${open}').checkVisibility()`);
+      if (!shown) continue;
+      try { await page.clickOn(open); } catch (error) { album.fail(`${place} ${what}`, error.message); continue; }
+      await pageShot(page, album, `${place} ${what}`);
+      await close();
+      if (['#btnDrawer', '#expandNav'].includes(open)) {
+        await page.run(() => {
+          const shut = [...document.querySelectorAll('#closeDrawer, #collapseNav, #scrim')].find(button => {
+            const box = button.getBoundingClientRect();
+            return button.checkVisibility() && box.left >= 0 && box.right <= innerWidth && box.width;
+          });
+          shut?.click();
+        });
+      }
+      await sleep(250);
+    }
+  }
+  if (edition === 'vanilla') {
+    await Promise.all([1.25, 1.5, 2, 3].map(ratio => withRatio(browser, ratio, async dense => {
+      await dense.size(1280, 800, {ratio: 0});
+      await dense.start(url);
+      await sleep(300);
+      const drawn = await dense.run('Module.renderStatus()');
+      const box = await dense.run('document.getElementById("canvas").getBoundingClientRect().width');
+      await pageShot(dense, album, `pixel ratio ${ratio}`, [
+        Math.abs(drawn.size[0] - box * ratio) > 1 && `drawn ${drawn.size[0]} wide for ${box * ratio} pixels`,
+      ]);
+    })));
+  }
+}
+
+// The panels beside the game, the shortcuts and the full screen.
+async function panels({page, album, edition, url}) {
+  await page.start(url);
+  await page.clickOn('#btnAudioSink');
+  await pageShot(page, album, 'sound settings');
+  await page.clickOn('#btnCloseSinkPopover');
+  if (edition.startsWith('ver')) {
+    await page.clickOn('#btnEasterEgg');
+    await pageShot(page, album, 'about the editions');
+    await page.clickOn('#btnCloseModal');
+  }
+  await page.run('document.getElementById("moveDrawer").getBoundingClientRect().right > innerWidth && document.getElementById("btnDrawer").click()');
+  await page.clickOn('#tabSheet');
+  await pageShot(page, album, 'edition guide');
+  await page.clickOn('#tabParsed');
+
+  // Every shortcut has to end up in a match.
+  for (const id of await page.run('[...document.querySelectorAll("#quickActionGroup button")].map(button => button.id)')) {
+    if (await page.run(`!document.getElementById(${JSON.stringify(id)})`)) continue; // The edition has changed.
+    await page.clickOn('#' + id);
+    const started = await page.until('window.__lf2KateWeb.getState().scene === 4', 'a match', 40000).catch(() => false);
+    await sleep(3000); // The fighters blink for 75 ticks at first.
+    await pageShot(page, album, `shortcut ${id}`, [!started && 'no match has started'], {shown: await page.run('window.__lf2KateWeb.getEdition()')});
+  }
+  await page.clickOn('#btnHitbox');
+  await page.frames(10);
+  await pageShot(page, album, 'hit boxes on');
+  await page.clickOn('#btnHitbox');
+  await page.clickOn('#fullscreen');
+  await sleep(500);
+  const full = await page.run('!!document.fullscreenElement || document.body.className');
+  await pageShot(page, album, 'full screen', [!full && 'nothing has changed']);
+}
+
+// The page rounds the corners of the picture.
+const CORNERS = [[0, 0, 16, 16], [WIDTH - 16, 0, WIDTH, 16], [0, HEIGHT - 16, 16, HEIGHT], [WIDTH - 16, HEIGHT - 16, WIDTH, HEIGHT]];
+
+// The programs for the graphics card are built in the background and take over at a new picture.
+async function onPath(page, wanted) {
+  for (let i = 0; i < 60 && (await page.run('Module.renderStatus().path')) !== wanted; i++) {
+    await page.run('window.__step?.(1)');
+    await page.frames(3);
+  }
+  await page.frames(3);
+}
+
+// The three ways of putting a picture on the screen, on pictures that stand still.
+async function paths({page, album, data, url, browser}) {
+  const compareModes = async (page, name, enlarged = false) => {
+    let engine = null;
+    for (const [mode, wanted] of [['auto', 'gpu-compose'], ['scale', 'gpu-scale'], ['cpu', 'canvas2d']]) {
+      await page.run(`Module.setRenderMode('${mode}')`);
+      await onPath(page, wanted);
+      const status = await page.run('Module.renderStatus()');
+      const {wrong, image} = await page.picture();
+      if (engine && checks.compare(image, engine).count) album.fail(`${name} ${mode}`, 'the picture has changed in between');
+      engine = image;
+      const shot = await page.canvasShot();
+      const shown = checks.decodePng(shot);
+      const {count, box} = enlarged ? checks.compareEnlarged(shown, engine, {ignore: CORNERS}) : checks.compare(shown, engine, {ignore: CORNERS});
+      album.add(`${name} ${mode}`, shot, [
+        status.path !== wanted && `drawn by ${status.path}: ${status.reason}`,
+        mode === 'auto' && wrong !== 0 && `${wrong} pixels differ between GPU and CPU`,
+        count && `${count} pixels differ from the picture of the engine, in ${box}`,
+      ]);
+    }
+    await page.run('Module.setRenderMode("auto")');
+  };
+  // Four fighters who have already begun to fight, and their weapons.
+  const fight = async (page, map) => {
+    const ids = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options())).fighters');
+    await lockstep(page, map.id, ids.slice(0, 4).map((id, i) => player(id, 1 + i % 2)));
+    for (let i = 0; i < 6; i++) await step(page, 25, [8, 16, 8 | 32, 4][i % 4], [32, 8, 4, 8][i % 4], 16, 32);
+  };
+  const busiest = [...data.backgrounds].sort((a, b) => b.layers.length - a.layers.length);
+
+  // Of this height the page shows the game at exactly its own size.
+  await page.size(1400, HEIGHT + 219);
+  await page.start(url);
+  const box = await page.run('(b => [b.left, b.top, b.width, b.height])(document.getElementById("canvas").getBoundingClientRect())');
+  if (box[2] !== WIDTH || box[3] !== HEIGHT || box[0] % 1 || box[1] % 1) album.fail('size', `the game is at ${box}, not at 1:1`);
+  await compareModes(page, 'title');
+  for (const map of new Set([busiest[0], busiest[Math.floor(busiest.length / 2)], busiest.at(-1)])) {
+    await fight(page, map);
+    await compareModes(page, map.name);
+  }
+
+  await withRatio(browser, 2, async dense => {
+    await dense.size(1400, HEIGHT + 219, {ratio: 0});
+    await dense.start(url);
+    await compareModes(dense, 'title at twice the size', true);
+    await fight(dense, busiest[0]);
+    const size = await dense.run('Module.renderStatus().size');
+    if (size[0] !== 2 * WIDTH) album.fail('twice the size', `drawn ${size} instead of twice the size`);
+    await compareModes(dense, 'at twice the size', true);
+    for (const button of ['btnSmoothing', 'btnGroundBlend', 'btnSubtick']) {
+      const before = checks.decodePng(await dense.canvasShot());
+      await dense.run(`document.getElementById('${button}').click()`);
+      await step(dense, 1);
+      await dense.frames(3);
+      const after = await dense.canvasShot();
+      const changed = checks.compare(checks.decodePng(after), before).count;
+      const {wrong} = await dense.picture();
+      album.add(`${button} ${await dense.run(`document.getElementById('${button}').getAttribute('aria-pressed')`)}`, after,
+        [wrong !== 0 && `${wrong} pixels differ between GPU and CPU`], {changed});
+    }
+    await compareModes(dense, 'with the switches the other way', true);
+  });
+}
+
+// The controls around the game: move list, function keys, key presets, and what can happen to the graphics card.
+async function controls({page, album, edition, url}) {
+  await page.start(url);
+  const game = () => page.state();
+
+  // Every fighter in the list of moves, opened.
+  await page.size(1280, 1600);
+  const list = await page.run(async () => {
+    const all = [...document.querySelectorAll('#charList > details')];
+    for (const entry of all) entry.open = true;
+    await new Promise(done => setTimeout(done, 1500));
+    for (const image of document.images) image.loading = 'eager';
+    await Promise.all([...document.images].filter(image => image.checkVisibility()).map(image => image.decode().catch(() => {})));
+    return {
+      fighters: all.length,
+      broken: [...document.querySelectorAll('#charList img')].filter(image => !image.naturalWidth).map(image => image.getAttribute('src')),
+      empty: all.filter(entry => entry.innerText.trim().split('\n').length < 3).map(entry => entry.innerText.trim().slice(0, 30)),
+    };
+  });
+  await pageShot(page, album, 'all moves', [!list.fighters && 'no fighter is listed', list.broken.length && `broken pictures: ${list.broken}`,
+    list.empty.length && `nothing listed for ${list.empty}`], {fighters: list.fighters});
+  for (const [name, text] of [['found', edition === 'ntsd' ? '鸣人' : '跳'], ['not found', '没有这个角色']]) {
+    await page.run(text => {
+      const search = document.getElementById('charSearch');
+      search.value = text;
+      search.dispatchEvent(new Event('input', {bubbles: true}));
+    }, text);
+    await pageShot(page, album, `search ${name}`);
+  }
+  await page.run('document.getElementById("charSearch").value = ""; document.getElementById("charSearch").dispatchEvent(new Event("input", {bubbles: true}))');
+  await page.size(1280, 800);
+
+  // From the menus into a match, with the loading screen, and the function keys there.
+  await toPlayers(page, edition, 'vs');
+  await page.key('KeyJ');
+  await page.key('KeyJ');
+  await page.key('KeyK');
+  await reachPhase(page, 1);
+  await page.click(280 + 30 * 3 + 10, 293);
+  await reachPhase(page, 2);
+  // The loading screen may be gone after a few frames, so the page itself has to catch it.
+  await page.run(loading => {
+    window.__loading = [];
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [794, 550];
+    const look = () => {
+      const {scene} = window.__lf2KateWeb.getState();
+      if (scene === loading) {
+        const bytes = new Uint8ClampedArray(Module.memory.buffer, Module._lf2_frame_rgba_ptr(), 794 * 550 * 4).slice();
+        for (let i = 3; i < bytes.length; i += 4) bytes[i] = 255;
+        canvas.getContext('2d').putImageData(new ImageData(bytes, 794), 0, 0);
+        window.__loading.push(canvas.toDataURL('image/png').split(',')[1]);
+      }
+      if (scene !== 4) requestAnimationFrame(look);
+    };
+    look();
+  }, SCENE.loading);
+  await page.click(...optionRow(0));
+  await inScene(page, 'battle');
+  const caught = await page.run('__loading.filter((_, i, all) => i === 0 || i === all.length >> 1 || i === all.length - 1)');
+  if (!caught.length) album.fail('loading', 'the loading screen was never there');
+  caught.forEach((data, i) => album.add(`loading ${i}`, Buffer.from(data, 'base64')));
+  await sleep(3000);
+  await album.game(page, 'match from the menus');
+  await pageShot(page, album, 'chosen players');
+  await page.clickOn('#btnScopeSelected');
+  await pageShot(page, album, 'moves of the chosen players');
+  await page.clickOn('#functionToggle');
+  await pageShot(page, album, 'function keys in a match');
+  const press = n => page.run(n => document.querySelectorAll('#functionGrid button')[n - 1].click(), n);
+  await press(1);
+  await sleep(200);
+  await pageShot(page, album, 'function keys while paused', [!(await game()).paused && 'the match is not paused']);
+  for (const n of [3, 4]) {
+    await press(n);
+    await pageShot(page, album, `F${n} asks again`);
+    await sleep(100);
+  }
+  await press(1);
+  await page.key('Escape');
+
+  // The keys of every preset do what the page says.
+  const presets = [['KeyD', 'KeyJ', 'KeyK', 'KeyL'], ['ArrowRight', 'KeyZ', 'KeyX', 'KeyC'], ['Numpad6', 'Insert', 'Home', 'Delete']];
+  const [someone] = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options())).fighters');
+  for (const [preset, keys] of presets.entries()) {
+    const wrong = [];
+    for (const [i, [name, from, to]] of [['walk', 5, 11], ['attack', 60, 89], ['jump', 210, 213], ['defend', 110, 111]].entries()) {
+      // A new match every time: for its first 75 ticks nobody can be hurt.
+      await page.run((id, preset) => {
+        const select = document.getElementById('keyPresetSelect');
+        select.value = preset;
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+        window.__lf2KateWeb.quickVs(id, id, 0);
+      }, someone, preset);
+      await sleep(250);
+      await inScene(page, 'battle');
+      let seen = false;
+      for (let attempt = 0; attempt < 8 && !seen; attempt++) {
+        await page.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', ...keyEvent(keys[i])});
+        for (let look = 0; look < 4 && !seen; look++) {
+          await sleep(35);
+          const {frame} = (await game()).fighters[0];
+          seen = frame >= from && frame <= to;
+        }
+        await page.send('Input.dispatchKeyEvent', {type: 'keyUp', ...keyEvent(keys[i])});
+        await sleep(120);
+      }
+      if (!seen) wrong.push(`${keys[i]} does not ${name}`);
+    }
+    await pageShot(page, album, `keys of preset ${preset}`, wrong);
+  }
+  for (const key of ['F11', 'F12']) {
+    await page.key(key);
+    await album.game(page, `volume after ${key}`);
+    await pageShot(page, album, `page after ${key}`);
+  }
+}
+
+// A match that only moves when told to, and everything that can happen to the picture meanwhile.
+async function accidents({page, album, url, browser}) {
+  // At its own size the picture has to be the same to the last pixel.
+  await page.size(1400, HEIGHT + 219);
+  await page.start(url);
+  const layerFits = () => page.run(() => {
+    const [canvas, layer] = [document.getElementById('canvas'), document.getElementById('canvas').nextElementSibling]
+      .map(element => element.getBoundingClientRect());
+    const apart = Math.max(...['left', 'top', 'width', 'height'].map(side => Math.abs(canvas[side] - layer[side])));
+    return apart > 1 && `the picture is ${apart} pixels away from its frame`;
+  });
+  const [fighter] = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options())).fighters');
+  await lockstep(page, 99, [player(fighter, 1), player(fighter, 2)]);
+  await step(page, 120, 8, 4);
+  const intact = async (name, wanted) => {
+    await onPath(page, wanted);
+    const shot = await page.canvasShot();
+    const {count, box} = checks.compare(checks.decodePng(shot), (await page.picture()).image, {ignore: CORNERS});
+    const path = await page.run('Module.renderStatus().path');
+    album.add(name, shot, [path !== wanted && `drawn by ${path} instead of ${wanted}`,
+      count && `${count} pixels differ from the picture of the engine, in ${box}`, wanted !== 'canvas2d' && await layerFits()]);
+  };
+  await intact('before the accidents', 'gpu-compose');
+  for (let i = 0; i < 20; i++) {
+    await page.run('document.getElementById("btnGpu").click()');
+    await page.frames(1 + i % 3);
+  }
+  await intact('switched 20 times', 'gpu-compose');
+  for (let i = 0; i < 2; i++) {
+    await page.run('document.getElementById("btnSmoothing").click()');
+    await page.frames(1);
+    const {wrong} = await page.picture();
+    if (wrong) album.fail(`smoothing switched ${i + 1} times`, `${wrong} pixels differ between GPU and CPU`);
+  }
+  await intact('smoothing switched off and on', 'gpu-compose');
+  await page.run('window.__gone = document.getElementById("canvas").nextElementSibling.getContext("webgl2").getExtension("WEBGL_lose_context"); __gone.loseContext()');
+  await sleep(300);
+  await intact('graphics card gone', 'canvas2d');
+  await page.run('__gone.restoreContext()');
+  await intact('graphics card back', 'gpu-compose');
+  const other = await browser.open({context: page.context});
+  const visible = () => page.run('document.visibilityState');
+  await sleep(1500);
+  const hidden = await visible();
+  await other.close();
+  await browser.send('Target.activateTarget', {targetId: page.target});
+  await page.until('document.visibilityState === "visible"', 'the first tab', 5000);
+  if (hidden !== 'hidden') album.fail('another tab', `the page is ${hidden} behind another tab, so nothing was tested`);
+  await intact('back from another tab', 'gpu-compose');
+  for (let width = 1600; width >= 700; width -= 60) {
+    await page.size(width, 500 + Math.round(width / 4));
+    const apart = await page.frames(2).then(layerFits);
+    if (apart) album.fail(`window ${width} wide`, apart);
+  }
+  await page.size(1400, HEIGHT + 219);
+  await sleep(300);
+  await intact('after changing the size of the window', 'gpu-compose');
+}
+
+async function online({page, album, edition, url, browser}) {
+  const {listen} = await import(pathToFileURL(path.resolve(__dirname, '../relay/server.mjs')));
+  const relay = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  const others = [];
+  const text = (who, selector) => who.run(`document.querySelector('${selector}')?.textContent.trim() || ''`);
+  const enter = async (who, name, code) => {
+    await who.run((name, server, code) => {
+      if (!document.getElementById('onlineModal').open) window.__lf2OpenOnline();
+      document.getElementById('netName').value = name;
+      document.getElementById('netServer').value = server;
+      document.getElementById('netCode').value = code || '';
+    }, name, `ws://127.0.0.1:${relay.port}/ws`, code);
+    await who.clickOn(code ? '#netJoin' : '#netCreate');
+  };
+  const inLobby = who => who.until('document.getElementById("netReady")', 'the room', 60000);
+  try {
+    await page.start(url);
+    await page.clickOn('#onlineToggle');
+    await pageShot(page, album, 'first window');
+    await page.clickOn('#netJoin');
+    await pageShot(page, album, 'no room number');
+    await enter(page, '房主', '000000');
+    await page.until('document.getElementById("netNotice").dataset.error === "true"', 'an answer', 15000);
+    await pageShot(page, album, 'unknown room');
+    await page.run('document.getElementById("netServer").value = "http://nowhere"; document.getElementById("netCreate").click()');
+    await pageShot(page, album, 'wrong address');
+    await enter(page, '名字最长的房主一二三四五六七八九');
+    await inLobby(page);
+    await pageShot(page, album, 'room of one');
+    const code = await text(page, '#netCopy strong');
+
+    const outdated = await browser.open();
+    others.push(outdated);
+    await outdated.start(url);
+    await outdated.run(`const real = window.fetch; window.fetch = (what, ...rest) => String(what).includes('lf2_kate.wasm') ? Promise.resolve(new Response('older')) : real(what, ...rest)`);
+    await enter(outdated, '旧版本', code);
+    await outdated.until('document.getElementById("netNotice").dataset.error === "true"', 'an answer', 30000);
+    await pageShot(outdated, album, 'another version', [await text(outdated, '#netReady') && 'let in all the same'], {text: await text(outdated, '#netNotice')});
+
+    const guest = await browser.open();
+    others.push(guest);
+    await guest.size(390, 844, {touch: true});
+    await guest.start(url);
+    await enter(guest, '手机上的客人', code);
+    await inLobby(guest);
+    await pageShot(guest, album, 'room of two on a phone');
+    for (let i = 0; i < 6; i++) {
+      await page.clickOn('#netBot');
+      await page.until(`document.querySelectorAll('.seat').length === ${3 + i}`, 'the computer player', 5000);
+    }
+    await pageShot(page, album, 'full room');
+    await pageShot(guest, album, 'full room on a phone');
+    for (let mode = 1; mode <= 2; mode++) {
+      await page.run(mode => {
+        const select = document.getElementById('net-mode');
+        select.value = mode;
+        select.dispatchEvent(new Event('change'));
+      }, mode);
+      await page.until(`document.getElementById('net-mode').value === '${mode}'`, 'the rules', 5000);
+      await sleep(300);
+      await pageShot(page, album, `rules of mode ${mode}`);
+    }
+    await page.run(`const select = document.getElementById('net-mode'); select.value = 0; select.dispatchEvent(new Event('change'))`);
+    await sleep(400);
+    await guest.clickOn('#netReady');
+    await page.clickOn('#netReady');
+    await page.until('!document.getElementById("netStart").disabled', 'everybody to be ready', 8000);
+    await pageShot(page, album, 'everybody is ready');
+    await page.clickOn('#netStart');
+    for (const who of [page, guest]) await who.until('!document.getElementById("onlineModal").open && window.__lf2KateWeb.getState().scene === 4', 'the match', 60000);
+    await sleep(1500);
+    await pageShot(page, album, 'online match');
+    await pageShot(guest, album, 'online match on a phone');
+    await page.clickOn('#onlineToggle');
+    await pageShot(page, album, 'window during the match');
+    await page.clickOn('#netBack');
+    await guest.close();
+    others.splice(others.indexOf(guest), 1);
+    await page.until('/重连/.test(document.getElementById("netTitle").textContent)', 'the pause', 30000);
+    await pageShot(page, album, 'the other one is gone');
+    await relay.close();
+    await page.until('/重试|重连|无法/.test(document.getElementById("netNotice").textContent)', 'the reconnection', 20000);
+    await pageShot(page, album, 'the relay is gone', [], {text: await text(page, '#netNotice')});
+  } finally {
+    for (const other of others) await other.close();
+    await Promise.race([relay.close().catch(() => {}), sleep(1000)]);
+  }
+}
+
+module.exports = {boot, layout, panels, paths, controls, accidents, online};

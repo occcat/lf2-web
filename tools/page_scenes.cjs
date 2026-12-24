@@ -294,4 +294,4 @@ async function backgrounds({page, album, data, url, only}) {
   }
 }
 
-module.exports = {menus, options, players, modes, backgrounds};
+module.exports = {menus, options, players, modes, backgrounds, ...require('./page_web_scenes.cjs')};

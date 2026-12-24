@@ -209,6 +209,14 @@ async function stallTest(ms = 500, midway = () => {}) {
 
 大批量改动判定、变身、招式表或闯关时，参考[战斗回归步骤](gameplay-tests.md)追加沙包与闯关验证。先按版本抽查，再并行跑完整矩阵，留出数分钟至数十分钟 CPU 时间。无头引擎不检查画面与声音，保留上面的浏览器检查。
 
+改动选人、开战流程，或按槽位区分真人与电脑的代码时，先跑下面的用例，数秒完成，不需要游戏资源：
+
+```bash
+cargo test -p lf2-app --locked --test match_start
+```
+
+它从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。黄金场景直接指定槽位，发现不了这类改动。移植版的槽位规则与原版不同，注释里以 `Original:` 开头的是原版的结果。
+
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。

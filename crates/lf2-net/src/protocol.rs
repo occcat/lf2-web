@@ -1,6 +1,7 @@
 //! Exact 48-byte unreliable redundant input datagram codec (`InputDatagram`)
 //! carrying 8 frames × 4 players of bitpacked inputs to survive 7 consecutive
-//! lost packets (87.5% burst loss) with zero retransmission stalls.
+//! lost packets (87.5% burst loss) with zero retransmission stalls. After longer
+//! bursts the session waits and sends the missing ticks again (see `session`).
 
 use crate::sim::MAX_ROLLBACK_FRAMES;
 
@@ -22,6 +23,7 @@ pub const FLAG_PING: u8 = 1 << 6;
 /// - `[1]`     `flags`        : `u8` (`bit0..3` sender_id, `bit4` has_checksum, `bit5` bank_hi, `bit6` ping)
 /// - `[2..4]`  `seq`          : `u16` monotonic datagram sequence counter
 /// - `[4..8]`  `current_tick` : `u32` tick of `inputs[0]` (`inputs[i]` is `current_tick - i`)
+///   and the newest tick of the sender, unless it is sending again what got lost earlier
 /// - `[8..12]` `ack_tick`     : `u32` highest contiguous tick received from remote peer
 /// - `[12..44]``inputs`       : `[u32; 8]` last 8 frames × 4P bitpacked inputs (1 B/player)
 /// - `[44..48]``state_hash32` : `u32` folded 64-bit deterministic state hash at `ack_tick`

@@ -55,11 +55,15 @@ fn real_assets_match_golden() {
                 let (dist, recorded) = (&dist, &recorded);
                 scope.spawn(move || {
                     let fingerprint = fingerprint(dist, edition);
-                    let known = recorded.contains(&fingerprint_line(edition, fingerprint));
+                    // By line, because Git may check the file out with CRLF line endings.
+                    let known = recorded
+                        .lines()
+                        .any(|line| line == fingerprint_line(edition, fingerprint).trim_end());
                     if !known && !common::blessing() {
-                        eprintln!(
-                            "SKIPPED {}: dist/ has other data files (fingerprint {fingerprint:016x}) than the recorded run",
-                            edition.as_str()
+                        lf2_testkit::report_skipped(
+                            "dist",
+                            &format!("golden hashes of {}", edition.as_str()),
+                            &format!("other data files than the recorded run, fingerprint {fingerprint:016x}"),
                         );
                         return None;
                     }

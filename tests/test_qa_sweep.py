@@ -1,0 +1,302 @@
+"""Check planning, scheduling and summarizing of the full sweep with synthetic data."""
+from argparse import Namespace
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import qa_sweep
+from move_guide import parse_frames
+
+
+def object_file(kind, text, sheets=()):
+    return {"type": kind, "file": "data/x.dat", "frames": parse_frames(text), "sheets": list(sheets)}
+
+
+def options(output, **changes):
+    values = dict(output=Path(output), steps=list(qa_sweep.STEPS), shards=2, seeds=[1, 2], sandbox_seeds=[1],
+                  budget=100, stall=40, campaign_budget=500, wave_goal=3, repeats=1, verify=5)
+    return Namespace(**{**values, **changes})
+
+
+def audit(**changes):
+    empty = {name: [] for name in (*qa_sweep.FINDING_KINDS, "residue")}
+    return {"peak": 5, "live": 3, "saturatedTicks": 0, **empty, **changes}
+
+
+def stage_row(cid, start, seed, status="section-goal", **changes):
+    row = {"edition": "vanilla", "character": {"id": cid, "name": "N"}, "seed": seed, "start": start,
+           "status": status, "ticks": 90, "stage": 1, "phase": 0, "completed": [start],
+           "events": [{"tick": 30, "fromStage": start, "stage": start + 1}], "ms": 12, "audit": audit()}
+    return {**row, **changes}
+
+
+class DataCheckTests(unittest.TestCase):
+    SHEET = {"start": 0, "path": "sprite/a.bmp", "w": 10, "h": 10, "row": 2, "col": 2}
+
+    def issues(self, objects, oid):
+        return [(i["issue"], i["frame"], i["field"], i["target"])
+                for i in qa_sweep.check_object(oid, objects[oid], objects)]
+
+    def test_reports_unguarded_jumps_and_spawns_only(self):
+        fighter = object_file(qa_sweep.FIGHTER, """
+            <frame> 0 standing
+              pic: 0 state: 0 next: 999 hit_a: 77
+              opoint: kind: 1 oid: 200 action: 5 opoint_end:
+            <frame_end>
+            <frame> 1 punch
+              pic: 999 state: 3 next: -8
+              cpoint: kind: 1 aaction: 9 taction: -1 cpoint_end:
+              itr: kind: 1 catchingact: 6 6 itr_end:
+            <frame_end>
+            <frame> 2 gone
+              pic: 4 state: 3 next: 1000
+            <frame_end>
+        """, [self.SHEET])
+        ball = object_file(qa_sweep.ATTACK, """
+            <frame> 0 fly
+              pic: 0 state: 3000 next: 0 hit_a: 50 hit_j: 49 hit_Fa: 7 hit_d: 20
+            <frame_end>
+        """, [self.SHEET])
+        objects = {1: fighter, 200: ball}
+        self.assertEqual(self.issues(objects, 1), [
+            ("undefined-spawn", 0, "opoint.action", 5),
+            ("undefined-frame", 1, "next", 8),
+            ("undefined-frame", 1, "cpoint.aaction", 9),
+            ("undefined-frame", 1, "itr.catchingact", 6),
+            ("unmapped-pic", 2, "pic", 4),
+        ])
+        # Only the frame reached when its energy runs out is a jump on an attack object.
+        self.assertEqual(self.issues(objects, 200), [("undefined-frame", 0, "hit_d", 20)])
+
+    def test_unknown_spawned_object_is_reported(self):
+        lonely = object_file(qa_sweep.CRIMINAL, """
+            <frame> 0 a
+              pic: 0 next: 0
+              opoint: kind: 1 oid: 7 action: 0 opoint_end:
+            <frame_end>
+        """, [self.SHEET])
+        self.assertEqual(self.issues({3: lonely}, 3), [("unknown-object", 0, "opoint.oid", 7)])
+
+    def test_stage_fighters_must_appear_in_a_defined_frame(self):
+        objects = {4: {"type": 0, "file": "henry.dat", "frames": {0: {}, 9: {}}},
+                   150: {"type": 2, "file": "stone.dat", "frames": {0: {}}},
+                   300: {"type": 5, "file": "criminal.dat", "frames": {2: {}}}}
+        text = """<stage> id: 21
+<phase> bound: 900
+ id: 4 hp: 50 act: 9
+ id: 4 hp: 50
+<phase_end>
+<phase> bound: 900
+ id: 150 act: 70
+ id: 300 hp: 9 act: 3 y: 0
+ id: 4 hp: 1200 act: 247 join: 3000 <boss>
+<phase_end>
+<stage_end>
+"""
+        found = [(i["id"], i["stage"], i["phase"], i["target"]) for i in qa_sweep.check_stages(text, objects)]
+        self.assertEqual(found, [(300, 21, 1, 3), (4, 21, 1, 247)])
+
+    def test_sheets_are_checked_against_the_real_bitmap(self):
+        obj = object_file(qa_sweep.ATTACK, """
+            <frame> 0 a
+              pic: 1 next: 0
+            <frame_end>
+            <frame> 1 b
+              pic: 3 next: 0
+            <frame_end>
+        """, [self.SHEET])
+        check = lambda size: [(i["issue"], i.get("pics")) for i in qa_sweep.check_sheet(5, obj, self.SHEET, size)]
+        self.assertEqual(check((21, 21)), [])
+        self.assertEqual(check((21, 12)), [("cell-outside-bitmap", [3])])
+        self.assertEqual(check(None), [("missing-bitmap", None)])
+
+    def test_bitmap_and_sheet_headers(self):
+        header = b"BM" + bytes(16) + struct.pack("<ii", 21, -40)
+        self.assertEqual(qa_sweep.bitmap_size(header), (21, 40))
+        self.assertIsNone(qa_sweep.bitmap_size(b"PNG"))
+        self.assertEqual(
+            qa_sweep.parse_sheets("file(0-3): Sprite\\A.bmp  w: 10  h: 10  row: 2  col: 2"), [self.SHEET])
+
+
+class PlanTests(unittest.TestCase):
+    def test_chapters_ignore_survival_and_count_sections(self):
+        text = "<stage> id: 0 #1-1\n<stage> id: 1\n<stage>\n id: 10\n<stage> id: 50"
+        sections = qa_sweep.stage_sections(text)
+        self.assertEqual(sections, [0, 1, 10, 50])
+        self.assertEqual(qa_sweep.chapters(sections), {0: 2, 10: 1})
+
+    def test_everyone_starts_at_the_beginning_and_later_starts_rotate(self):
+        starts = list(qa_sweep.stage_starts([1, 2, 3], 0, [10, 20], [7, 8]))
+        self.assertEqual([(cid, start) for cid, start, seeds in starts if seeds == [7, 8]], [(1, 0), (2, 0), (3, 0)])
+        self.assertEqual([row for row in starts if row[1]], [(1, 10, [7]), (2, 20, [7]), (3, 10, [8])])
+        self.assertEqual(list(qa_sweep.stage_starts([1], 0, [], [7])), [(1, 0, [7])])
+
+    def test_plan_covers_every_character_in_every_step(self):
+        cast = [1, 2, 52]
+        with tempfile.TemporaryDirectory() as temp:
+            tasks = qa_sweep.plan_tasks(options(temp), "vanilla", cast, [0, 1, 10, 50])
+        by_step = {step: [t for t in tasks if t.step == step] for step in qa_sweep.STEPS}
+        self.assertEqual(sorted(cid for t in by_step["anomaly"] for cid in t.characters), cast)
+        self.assertEqual({(t.characters[0], t.commands[0][7]) for t in by_step["stage"]},
+                         {(cid, start) for cid in cast for start in ("0", "10")})
+        self.assertEqual([t.characters for t in by_step["survival"]], [(52,)])
+        self.assertEqual(len(by_step["repeat"]), 1)
+        self.assertEqual(len({t.name for t in tasks}), len(tasks))
+        # The follow-up scripts read the first pass, so they must stay in one ordered task.
+        self.assertEqual([Path(c[1]).name for c in by_step["sandbox"][0].commands],
+                         ["qa_skills.cjs", "qa_confirm.cjs", "qa_geometry.cjs"])
+
+    def test_steps_can_be_limited(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tasks = qa_sweep.plan_tasks(options(temp, steps=["anomaly"]), "ntsd", [2], [0])
+        self.assertEqual({t.step for t in tasks}, {"anomaly"})
+
+
+class RunTests(unittest.TestCase):
+    def task(self, name, code, **changes):
+        return qa_sweep.Task(name, "vanilla", "stage", [[sys.executable, "-c", code]], **changes)
+
+    def test_failures_do_not_stop_the_rest_and_workers_are_limited(self):
+        lock = threading.Lock()
+        active, peak = 0, 0
+
+        def runner(task):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if task.name == "bad":
+                    raise RuntimeError("boom")
+                return {"name": task.name, "code": 0}
+            finally:
+                with lock:
+                    active -= 1
+
+        tasks = [self.task(name, "") for name in ("a", "bad", "b", "c")]
+        results = {r["name"]: r for r in qa_sweep.run_all(tasks, 2, runner)}
+        self.assertEqual({name: r["code"] for name, r in results.items()}, {"a": 0, "bad": -1, "b": 0, "c": 0})
+        self.assertIn("boom", results["bad"]["reason"])
+        self.assertLessEqual(peak, 2)
+
+    def test_output_is_utf8_and_finished_tasks_are_resumed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            target = out / "row.jsonl"
+            code = "import sys; sys.stdout.buffer.write('凯特\\n'.encode('utf-8'))"
+            task = self.task("ok", code, outputs=[target], stdout=target)
+            first = qa_sweep.run_task(task, out, 60)
+            self.assertEqual(first["code"], 0)
+            self.assertEqual(target.read_text(encoding="utf-8").strip(), "凯特")
+            self.assertTrue(qa_sweep.run_task(task, out, 60)["resumed"])
+            self.assertEqual(target.read_text(encoding="utf-8").strip(), "凯特")
+
+    def test_failed_task_is_retried_without_stale_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            target = out / "row.jsonl"
+            task = self.task("bad", "print('partial'); raise SystemExit(3)", outputs=[target], stdout=target)
+            for _ in range(2):
+                self.assertEqual(qa_sweep.run_task(task, out, 60)["code"], 3)
+                self.assertEqual(target.read_text(encoding="utf-8").split(), ["partial"])
+
+    def test_timeout_is_recorded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = qa_sweep.run_task(self.task("slow", "import time; time.sleep(30)"), Path(temp), 0.2)
+        self.assertEqual((result["code"], result["reason"]), (-1, "timeout"))
+
+
+class SummaryTests(unittest.TestCase):
+    def write(self, path, rows):
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    def summarize(self, out):
+        tasks = [{"name": "vanilla.sandbox", "code": 0}]
+        return qa_sweep.summarize_edition(out, "vanilla", [1, 2], {0: 2, 10: 1}, tasks)
+
+    def test_findings_are_merged_across_sandbox_and_stage(self):
+        stone = {"id": 150, "frame": 100, "type": 2, "objects": 2, "ticks": 50, "shadowTicks": 40,
+                 "longest": 30, "firstTick": 4, "origins": {"spawn:313:172": 2}}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            case = {"edition": "vanilla", "character": 1, "index": 0, "case_id": "c", "seed": 1, "held": 1}
+            corpse = {"team": 5, "hp": 0, "join": 0, "reserve": 0, "frame": 240}
+            totals = {"runs": 4, "verified": 1, "peak": 9}
+            self.write(out / "vanilla.anomaly-0.jsonl", [
+                {**case, "report": audit(missing=[stone])},
+                {**case, "trap": "unreachable"},
+                {**case, "diverged": [{}, {}]},
+                {"edition": "vanilla", "summary": {"1": totals}},
+            ])
+            self.write(out / "vanilla.stage-2-0.stage.jsonl", [
+                {"edition": "vanilla", "sections": {}},
+                stage_row(2, 0, 1, audit=audit(peak=77, missing=[{**stone, "longest": 60}])),
+                stage_row(2, 0, 2, status="stalled", events=[], completed=[],
+                          enemySample=[{"id": 30, "hp": 5, "frame": 7}],
+                          audit=audit(cast=[{**corpse, "id": 33, "join": 100}, {**corpse, "id": 34},
+                                            {**corpse, "id": 35, "join": 100, "team": 1}])),
+            ])
+            result = self.summarize(out)
+            markdown = qa_sweep.render_markdown(
+                {"tasks": [{"name": "t", "code": 1, "reason": "x|y"}], "editions": {"vanilla": result},
+                 "data": {"vanilla": [{"issue": "unmapped-pic"}]}}, {"vanilla": {1: "Deep"}})
+        finding, = result["findings"]
+        self.assertEqual((finding["objects"], finding["longest"], finding["runs"]), (4, 60, 2))
+        self.assertEqual(finding["characters"], [1, 2])
+        self.assertEqual(result["peak"], {"sandbox": 9, "stage": 77})
+        self.assertEqual(len(result["traps"]), 1)
+        self.assertEqual(len(result["determinism"]["diverged"]), 1)
+        self.assertEqual([run["seed"] for run in result["motionless"]], [2])
+        self.assertEqual(result["motionless"][0]["enemies"], [{"id": 30, "hp": 5, "frame": 7}])
+        self.assertEqual([enemy["id"] for enemy in result["motionless"][0]["fallen"]], [33])
+        self.assertTrue(result["coverage"][1]["sandbox"])
+        json.dumps(result)
+        for text in ("Deep (1)", "spawn:313:172×4", "x\\|y", "unmapped-pic 1",
+                     "30@7 hp5，33@240 倒地待加入"):
+            self.assertIn(text, markdown)
+
+    def test_repeated_stage_ignores_wall_clock_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            self.write(out / "vanilla.stage-1-0.stage.jsonl", [stage_row(1, 0, 1), stage_row(1, 0, 2)])
+            self.write(out / "vanilla.repeat-1.stage.jsonl", [stage_row(1, 0, 1, ms=99), stage_row(1, 0, 2, ticks=91)])
+            result = self.summarize(out)
+        self.assertEqual(result["determinism"]["stage"], 2)
+        self.assertEqual(result["determinism"]["diverged"], [{"character": 1, "start": 0, "seed": 2}])
+        self.assertEqual(result["stage_runs"], 2)
+
+    def test_truncated_line_is_skipped(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "rows.jsonl"
+            path.write_text('{"a": 1}\n{"a": ', encoding="utf-8")
+            self.assertEqual(list(qa_sweep.read_rows(path)), [{"a": 1}])
+        self.assertEqual(list(qa_sweep.read_rows(path)), [])
+
+
+class OptionTests(unittest.TestCase):
+    def test_linked_assets_resolve_to_the_real_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            real, link = Path(temp) / "real", Path(temp) / "link"
+            (real / "manifests").mkdir(parents=True)
+            link.mkdir()
+            try:
+                (link / "manifests").symlink_to(real / "manifests", target_is_directory=True)
+            except OSError:
+                self.skipTest("symbolic links are not available")
+            parsed = qa_sweep.read_options([str(link), str(Path(temp) / "out"), "--editions", "ntsd,vanilla"])
+            self.assertEqual(parsed.dist, real.resolve())
+            self.assertEqual(parsed.editions, ["ntsd", "vanilla"])
+
+    def test_character_filter_keeps_roster_order(self):
+        manifest = {"characters": [{"id": 9}, {"id": 1}, {"id": 5}]}
+        self.assertEqual(qa_sweep.select_characters(manifest, None), [9, 1, 5])
+        self.assertEqual(qa_sweep.select_characters(manifest, [1, 9, 77]), [9, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

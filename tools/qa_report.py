@@ -102,6 +102,19 @@ def summarize(edition, plan, root, writer):
     }
 
 
+def write_report(plans, results):
+    """Write cases.csv and skills.json for the given (edition, plan) pairs and return the statistics."""
+    with (results / "cases.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["版本", "序号", "用例", "角色编号", "入口", "起始帧", "目标帧", "轻按次数",
+                         "长按次数", "首轮扣血次数", "定点扣血次数", "定点复测次数", "治疗次数",
+                         "治疗复测次数", "补测站位扣血次数", "配套对象验证次数", "执行异常"])
+        report = {ed: summarize(ed, plan, results, writer) for ed, plan in plans}
+    summary = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    (results / "skills.json").write_text(summary, encoding="utf-8")
+    return report
+
+
 def main():
     use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -109,14 +122,7 @@ def main():
     parser.add_argument("results", type=Path)
     args = parser.parse_args()
     plans = json.loads(args.matrix.read_text(encoding="utf-8"))
-    with (args.results / "cases.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(["版本", "序号", "用例", "角色编号", "入口", "起始帧", "目标帧", "轻按次数",
-                         "长按次数", "首轮扣血次数", "定点扣血次数", "定点复测次数", "治疗次数",
-                         "治疗复测次数", "补测站位扣血次数", "配套对象验证次数", "执行异常"])
-        report = {ed: summarize(ed, plan, args.results, writer) for ed, plan in plans.items()}
-    summary = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-    (args.results / "skills.json").write_text(summary, encoding="utf-8")
+    report = write_report(plans.items(), args.results)
     if any(row["errors"] for row in report.values()):
         raise SystemExit("存在执行异常，请检查 skills.json 与 cases.csv")
     print("已核对全部首轮记录，请对照 skills.json 中的补测结果与未确认清单。")

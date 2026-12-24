@@ -168,7 +168,10 @@ pub fn compute_online_hash(
     add(&mut h, active_bg_id as u32);
     add(&mut h, world.stage_camera_bound as u32);
     add(&mut h, world.stage_player_x_bound as u32);
-    add(&mut h, u32::from(world.stage_go_indicator));
+    add(&mut h, u32::from(world.stage_exit_open));
+    add(&mut h, world.stage_banner_counter as u32);
+    add(&mut h, world.stage_shutter as u32);
+    add(&mut h, world.stage_fade as u32);
     add(&mut h, world.battle_elapsed);
     add(&mut h, world.input_phase as u32);
     add(&mut h, world.counter_12 as u32);
@@ -193,9 +196,8 @@ pub fn compute_online_hash(
         add(&mut h, sr.current_phase);
         add(&mut h, sr.phase_ticks);
         add(&mut h, u32::from(sr.cleared));
-        add(&mut h, u32::from(sr.failed));
         add(&mut h, u32::from(sr.phase_spawned));
-        add(&mut h, u32::from(sr.phase_has_boss));
+        add(&mut h, u32::from(sr.phase_clear));
         add(&mut h, sr.hero_bag_cursor as u32);
         for &hb in &sr.hero_bag {
             add(&mut h, hb);
@@ -203,9 +205,10 @@ pub fn compute_online_hash(
         add(&mut h, sr.active_queue.len() as u32);
         for q in &sr.active_queue {
             add(&mut h, q.unit_state.id as u32);
-            add(&mut h, q.remaining_times);
-            add(&mut h, q.active_obj_slot as u32);
-            add(&mut h, q.cooldown as u32);
+            add(&mut h, q.unit_state.spawned_count as u32);
+            for slot in q.slots() {
+                add(&mut h, slot as u32);
+            }
         }
         add(&mut h, world.survival_runtime.current_wave);
     }

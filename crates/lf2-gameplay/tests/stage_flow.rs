@@ -1,0 +1,357 @@
+//! How a match in stage mode goes on, by the rules of `0x00437860` and `0x00436FC0`. The
+//! `original_parity` example compares the same rules with the original tick by tick.
+
+use lf2_core::{Edition, GameMode, MemoryVfs};
+use lf2_data::{encrypt_dat, AssetDb};
+use lf2_gameplay::{FrameInput, InputState, WorldEvent, WorldState};
+
+const FIGHTER: u32 = 1;
+const ENEMY: usize = 20;
+const STICK: u32 = 100;
+const WIDTH: i32 = 3000;
+
+/// Two stages in the first chapter, one in the second, and the last chapter.
+const STAGES: &str = "
+<stage> id: 0
+<phase> bound: 900
+  id: 30 hp: 50 x: 700
+<phase_end>
+<phase> bound: 900
+  id: 30 hp: 0 x: 700
+<phase_end>
+<phase> bound: 1200
+  id: 30 hp: 50 x: 700
+<phase_end>
+<stage_end>
+<stage> id: 1
+<phase> bound: 5000 music: bgm\\boss.wma
+  id: 30 hp: 50 x: 700
+<phase_end>
+<stage_end>
+<stage> id: 10
+<phase> bound: 900 id: 30 hp: 50 x: 700 <phase_end>
+<stage_end>
+<stage> id: 40
+<phase> bound: 900 id: 30 hp: 50 x: 700 <phase_end>
+<stage_end>
+<stage> id: 50
+<phase> bound: 1500 id: 30 hp: 50 x: 700 <phase_end>
+<phase> bound: 1500 when_clear_goto_phase: 0 id: 30 hp: 50 x: 700 <phase_end>
+<stage_end>
+";
+
+fn synthetic_db() -> AssetDb {
+    let mut vfs = MemoryVfs::new();
+    let backgrounds: String = (0..6)
+        .map(|n| format!("id: {n} file: bg\\{n}.dat\n"))
+        .collect();
+    let list = format!(
+        "<object>\nid: 1 type: 0 file: data\\f.dat\nid: 30 type: 0 file: data\\f.dat\n\
+         id: 100 type: 1 file: data\\stick.dat\n<object_end>\n\
+         <background>\n{backgrounds}<background_end>\n"
+    );
+    vfs.write_file("data/data.txt", list.into_bytes());
+    for n in 0..6 {
+        let background = format!("name: {n}\nwidth: {WIDTH}\nzboundary: 350 450\n");
+        vfs.write_file(&format!("bg/{n}.dat"), encrypt_dat(background.as_bytes()));
+    }
+    let frames: String = [(0, 0), (9, 2), (12, 1), (16, 2)]
+        .map(|(frame, state)| {
+            format!(
+                "<frame> {frame} f pic: 0 state: {state} wait: 3 next: {frame} \
+                 centerx: 40 centery: 79 <frame_end>\n"
+            )
+        })
+        .concat();
+    let object = format!("<bmp_begin>\nname: X\n<bmp_end>\n{frames}");
+    for file in ["data/f.dat", "data/stick.dat"] {
+        vfs.write_file(file, encrypt_dat(object.as_bytes()));
+    }
+    vfs.write_file("data/stage.dat", encrypt_dat(STAGES.as_bytes()));
+    AssetDb::load_from_vfs(
+        Edition::Vanilla,
+        &vfs,
+        "data/data.txt",
+        Some("data/stage.dat"),
+    )
+    .expect("synthetic db")
+}
+
+struct Match {
+    db: AssetDb,
+    world: WorldState,
+}
+
+impl Match {
+    /// One player in the first slot.
+    fn start(stage: u32) -> Self {
+        let db = synthetic_db();
+        let mut world = WorldState::new(Edition::Vanilla);
+        world.set_background(&db.backgrounds[1], 1);
+        assert!(world.spawn_fighter(&db, 0, FIGHTER, 1, 300, 400, true));
+        (world.slots[0].joined, world.slots[0].is_human) = (true, true);
+        world.start_stage(stage);
+        Self { db, world }
+    }
+
+    fn tick(&mut self) {
+        self.world.step_frame(&self.db, &FrameInput::default());
+    }
+
+    fn ticks(&mut self, count: usize) {
+        (0..count).for_each(|_| self.tick());
+    }
+
+    /// Runs until `done` and returns the ticks it took.
+    fn until(&mut self, done: impl Fn(&WorldState) -> bool) -> usize {
+        (0..2000)
+            .find(|_| {
+                let done = done(&self.world);
+                if !done {
+                    self.tick();
+                }
+                done
+            })
+            .expect("the stage goes on")
+    }
+
+    /// The enemies are gone, as they are once their bodies have faded.
+    fn win(&mut self) {
+        for slot in ENEMY..400 {
+            if self.world.pool.slots[slot].team == 5 {
+                self.world.pool.exists[slot] = false;
+            }
+        }
+    }
+
+    /// Wins phase after phase until the stage or its chapter is over.
+    fn win_stage(&mut self) {
+        while !self.world.stage_exit_open && !self.world.stage_runtime.cleared {
+            self.win();
+            self.tick();
+        }
+    }
+
+    fn move_to(&mut self, slot: usize, x: i32) {
+        let object = &mut self.world.pool.slots[slot];
+        (object.x, object.x_position) = (x, f64::from(x));
+    }
+
+    fn place(&self) -> (u32, i32) {
+        let stage = &self.world.stage_runtime;
+        let phase = if stage.phase_spawned {
+            stage.current_phase as i32
+        } else {
+            -1
+        };
+        (stage.current_stage_id, phase)
+    }
+}
+
+#[test]
+fn the_first_units_come_on_with_the_first_tick() {
+    let mut game = Match::start(0);
+    assert_eq!(game.place(), (0, -1));
+    game.tick();
+    assert_eq!(game.place(), (0, 0));
+    assert!(game.world.pool.exists[ENEMY]);
+    assert_eq!(game.world.stage_player_x_bound, 900);
+    assert_eq!(game.world.stage_camera_bound, 900 - 794);
+    let titled = game.until(|world| !world.stage_overlay.title);
+    assert_eq!(titled, 70);
+}
+
+#[test]
+fn a_phase_lasts_until_no_enemy_exists_whatever_their_hp() {
+    let mut game = Match::start(0);
+    game.tick();
+    game.world.pool.slots[ENEMY].hp = 0;
+    game.ticks(200);
+    assert_eq!(game.place(), (0, 0), "the body is still there");
+
+    game.win();
+    game.tick();
+    assert_eq!(game.place(), (0, 0));
+    assert!(game.world.stage_runtime.phase_clear);
+    game.tick();
+    assert_eq!(game.place(), (0, 1), "a tick later, and nobody walked");
+    game.ticks(300);
+    assert_eq!(game.place(), (0, 1), "0 HP from the start times a scene");
+}
+
+/// The arrow only appears when the players have to go somewhere.
+#[test]
+fn the_arrow_blinks_when_the_bound_moves() {
+    let mut game = Match::start(0);
+    game.ticks(100);
+    let mut lit = [0; 3];
+    for phase in 0..3 {
+        game.win();
+        for _ in 0..100 {
+            game.tick();
+            lit[phase] += usize::from(game.world.stage_overlay.go);
+        }
+    }
+    assert_eq!(lit, [0, 30, 50], "0 -> 1 keeps the bound");
+    assert!(game.world.stage_exit_open);
+}
+
+#[test]
+fn everybody_alive_has_to_walk_out_on_the_right() {
+    let mut game = Match::start(0);
+    let db = synthetic_db();
+    for slot in 1..4 {
+        assert!(game
+            .world
+            .spawn_fighter(&db, slot, FIGHTER, 1, 300, 400, false));
+        game.world.pool.slots[slot].hp = 100;
+    }
+    game.world.pool.slots[3].hp = 0;
+    game.win_stage();
+    assert_eq!(game.world.stage_player_x_bound, 0, "the way is free");
+    for x in [1199, 1200] {
+        for slot in 0..3 {
+            game.move_to(slot, if slot == 1 { x } else { 1300 });
+        }
+        // The computer's fighters would walk on by themselves.
+        game.world.step_stage(&db);
+        assert_eq!(game.world.stage_shutter > 0, x == 1200, "{x}");
+    }
+
+    let mut heights = Vec::new();
+    while game.world.stage_overlay.shutter > 0 {
+        heights.push(game.world.stage_overlay.shutter);
+        assert_eq!(game.place().0, u32::from(heights.len() >= 10));
+        game.tick();
+    }
+    assert_eq!(heights[..3], [4, 8, 12]);
+    assert_eq!(heights[8..12], [38, 43, 43, 38]);
+    assert_eq!(heights.len(), 20);
+    assert_eq!(game.place(), (1, 0), "a bound beyond the background");
+}
+
+#[test]
+fn the_next_stage_starts_at_the_left_with_some_hp_back() {
+    let mut game = Match::start(0);
+    game.tick();
+    let db = synthetic_db();
+    let [fighter, stick] = [FIGHTER, STICK].map(|id| db.file_idx_by_id(id).unwrap());
+    // Slots 30 to 32: clones of the player. 33: a recruit. 34 and 35: a stick, and one in a hand.
+    for slot in 30..36 {
+        let object = &mut game.world.pool.slots[slot];
+        object.reset();
+        object.team = 1;
+        object.file_idx = if slot < 34 { fighter } else { stick };
+        object.clone = if slot < 33 { 0 } else { -1 };
+        object.weapon_type = if slot == 35 { -1 } else { 0 };
+        game.world.pool.exists[slot] = true;
+    }
+    game.world.world_events.clear();
+    game.world.difficulty = 1;
+    game.world.stage_runtime.enter_stage(0);
+    game.world.stage_runtime.phase_spawned = true;
+    game.world.stage_runtime.current_phase = 2;
+    game.world.stage_runtime.bound = 1200;
+    game.world.stage_banner_counter = 0;
+    game.win();
+    let player = &mut game.world.pool.slots[0];
+    (player.hp, player.dark_hp, player.mp, player.frame_id1) = (20, 90, 3, 9);
+    for slot in [0, 30, 31, 32, 33] {
+        game.move_to(slot, 1250);
+    }
+    while game.place().0 == 0 {
+        game.world.step_stage(&db);
+    }
+
+    let player = &game.world.pool.slots[0];
+    let vitals = (player.hp, player.dark_hp, player.mp, player.frame_id1);
+    assert_eq!(vitals, (240, 240, 500, 0), "150 HP on Normal");
+    assert!((50..80).contains(&player.x) && (350..450).contains(&player.z));
+    let here: Vec<usize> = (30..36).filter(|&n| game.world.pool.exists[n]).collect();
+    assert_eq!(here, [30, 31, 33, 35]);
+    assert!((50..80).contains(&game.world.pool.slots[33].x));
+
+    game.world.step_stage(&db);
+    let music = WorldEvent::BgmPlay("bgm\\boss.wma".into());
+    let events = &game.world.world_events;
+    assert!(events.contains(&music), "{events:?}");
+}
+
+/// Goes from the last stage of a chapter to "STAGE CLEAR!".
+fn clear_chapter(stage: u32) -> Match {
+    let mut game = Match::start(stage);
+    game.ticks(100);
+    game.world.pool.slots[0].hp = 100;
+    game.win_stage();
+    game
+}
+
+#[test]
+fn a_chapter_ends_with_a_key_and_the_next_one_begins_afresh() {
+    let mut game = clear_chapter(1);
+    assert!(game.world.stage_overlay.stage_clear);
+    let shown = game.until(|world| !world.stage_overlay.stage_clear);
+    assert_eq!(shown, 90);
+    game.ticks(300);
+    assert_eq!(game.world.round_counter, 144, "it waits");
+    assert_eq!(game.place().0, 1);
+
+    let mut input = FrameInput::default();
+    input.slot_inputs[0] = Some(InputState {
+        attack: true,
+        ..Default::default()
+    });
+    game.world.step_frame(&game.db, &input);
+    let dark = game.until(|world| world.stage_overlay.blackout);
+    let next = game.until(|world| world.stage_runtime.current_stage_id == 10);
+    assert_eq!(dark + next, 20);
+    let events = &game.world.world_events;
+    assert!(events.contains(&WorldEvent::BackgroundChanged { bg_index: 2 }));
+    assert!(events.contains(&WorldEvent::BgmStageDefault(2)));
+    let player = &game.world.pool.slots[0];
+    assert_eq!((player.hp, player.mp, player.blink_time), (500, 500, 75));
+    game.tick();
+    assert_eq!(game.place(), (10, 0));
+    assert!(game.world.stage_overlay.title);
+}
+
+#[test]
+fn computers_go_on_by_themselves() {
+    let mut game = clear_chapter(1);
+    game.world.slots[0].is_human = false;
+    let ticks = game.until(|world| world.stage_runtime.current_stage_id == 10);
+    assert_eq!(ticks, 144 + 20);
+}
+
+#[test]
+fn the_last_chapter_leads_to_the_ending() {
+    let mut game = clear_chapter(40);
+    game.world.slots[0].is_human = false;
+    game.until(|world| world.curtain_active);
+    assert!(game.world.stage_runtime.cleared);
+}
+
+#[test]
+fn survival_revives_the_fallen_and_heals_nobody() {
+    let mut game = Match::start(50);
+    let db = synthetic_db();
+    assert!(game.world.spawn_fighter(&db, 1, FIGHTER, 1, 500, 400, true));
+    game.tick();
+    for (slot, hp) in [(0, 0), (1, 70)] {
+        let fighter = &mut game.world.pool.slots[slot];
+        (fighter.hp, fighter.dark_hp) = (hp, 0);
+    }
+    for (wave, phase) in [(2, 1), (3, 0), (4, 1)] {
+        game.win();
+        game.world.step_stage(&db);
+        game.world.step_stage(&db);
+        assert_eq!(game.place(), (50, phase));
+        assert_eq!(game.world.survival_runtime.current_wave, wave);
+    }
+    let vitals = [0, 1].map(|slot| {
+        let fighter = &game.world.pool.slots[slot];
+        (fighter.hp, fighter.dark_hp, fighter.x)
+    });
+    assert_eq!(vitals, [(5, 5, 100), (70, 0, 500)]);
+    assert_eq!(game.world.mode, GameMode::Stage);
+}

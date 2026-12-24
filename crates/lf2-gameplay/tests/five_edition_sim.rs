@@ -61,7 +61,8 @@ fn five_edition_ai_battle_and_stage_rollback_determinism() {
             stage_world.set_background(bg, 0);
         }
         assert!(stage_world.spawn_fighter(&db, 0, playable[0], 1, 200, 400, false));
-        stage_world.start_stage(&db, 0);
+        stage_world.start_stage(0);
+        stage_world.step_frame(&db, &idle);
         assert!(
             !stage_world.stage_runtime.active_queue.is_empty(),
             "[{}] Stage 1-1 must spawn enemies",

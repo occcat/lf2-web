@@ -142,21 +142,20 @@ fn every_phase_brings_its_own_bound() {
     stage.set_bg_bounds(3000, 350, 470);
     stage.start_stage(0, &mut pool, &db, &mut rng);
     let facing = |pool: &ObjectPool, stage: &StageRuntime, entry: usize| {
-        let slot = stage.active_queue[entry].active_obj_slot;
-        pool.slots[usize::try_from(slot).unwrap()].facing
+        let slot = stage.active_queue[entry].slots().next().unwrap();
+        pool.slots[slot].facing
     };
     assert_eq!(facing(&pool, &stage, 1), FACING_LEFT);
 
     // The second unit of an entry goes by the same phase.
-    let first = stage.active_queue[0].active_obj_slot as usize;
+    let first = stage.active_queue[0].slots().next().unwrap();
     pool.exists[first] = false;
-    while stage.active_queue[0].remaining_times > 0 {
-        stage.tick_active_spawns(&mut pool, &db, &mut rng);
-    }
-    let second = &pool.slots[stage.active_queue[0].active_obj_slot as usize];
+    stage.tick_active_spawns(&mut pool, &db, &mut rng);
+    assert_eq!(stage.active_queue[0].unit_state.spawned_count, 2);
+    let second = &pool.slots[stage.active_queue[0].slots().next().unwrap()];
     assert_eq!(second.facing == FACING_LEFT, second.x > 1000 - SCREEN);
 
-    stage.advance_phase_and_spawn(&mut pool, &db, &mut rng);
+    stage.enter_next_phase(&mut pool, &db, &mut rng);
     assert_eq!(facing(&pool, &stage, 0), FACING_RIGHT);
 }
 

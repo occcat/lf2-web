@@ -2,7 +2,7 @@
 
 use crate::frames::{CaseLog, Frame};
 use crate::plan::{Action, Case, SKILL_LIMIT, SKILL_SEQUENCE};
-use lf2_audio::{decode_and_resample_44k, get_fixed_sound_path, AudioMixer, NUM_FIXED_SOUNDS};
+use lf2_audio::{decode_wav, get_fixed_sound_path, AudioMixer, NUM_FIXED_SOUNDS};
 use lf2_core::{Edition, MemoryVfs, MAX_OBJECTS};
 use lf2_render::{RenderCommand, Software794x550Renderer};
 use lf2_wasm::{QaHost, QaSkillArgs};
@@ -199,7 +199,7 @@ impl Player {
         for path in played_sounds(&app.audio) {
             if !heard.contains(&path) {
                 if let Some(raw) = app.vfs.read_file(&path) {
-                    sound_decode += timed(|| black_box(decode_and_resample_44k(raw)).is_ok()).0;
+                    sound_decode += timed(|| black_box(decode_wav(raw)).is_ok()).0;
                 }
                 if tick > 0 {
                     log.decoded.push((tick, path.clone()));

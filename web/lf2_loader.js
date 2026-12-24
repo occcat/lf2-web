@@ -557,7 +557,7 @@
   // Add ?audio=ring or ?audio=script to the page URL to start further down the list.
 
   // Must match crates/lf2-audio/src/stream.rs (checked by its loader_constants_match test).
-  var AUDIO_ABI = 1;
+  var AUDIO_ABI = 2;
   var COMMAND_WORDS = 8;
   var OP_RESET = 0;
   var OP_LOAD_SAMPLE = 2;
@@ -647,19 +647,20 @@
         if (up.off >= up.pcm.length) this.uploads.splice(this.uploads.indexOf(up), 1);
       }
 
-      beginUpload(id, pcm) {
+      beginUpload(id, rate, channels, pcm) {
         this.uploads = this.uploads.filter((u) => u.id !== id);
-        const playing = this.engine.lf2_audio_rt_sample_begin(id, pcm.length >> 1);
-        const up = { id, pcm, off: 0 };
+        const playing = this.engine.lf2_audio_rt_sample_begin(id, rate, channels, pcm.length);
+        const up = { id, pcm, off: 0, valuesPerFrame: (rate * channels) / K.MIX_RATE };
         this.uploads.push(up);
         while (playing && up.off < pcm.length) this.copyChunk(up);
       }
 
-      // Large samples keep loading while they play: a chunk holds 0.7 s and each quantum copies two.
+      // Large samples keep loading while they play: a chunk holds at least 0.7 s and each quantum
+      // copies two. `cursor` counts 44.1 kHz frames, the PCM keeps the rate of its file.
       prepareVoice(id, cursor) {
         const up = this.uploads.find((u) => u.id === id);
         if (!up) return;
-        do { this.copyChunk(up); } while (up.off < up.pcm.length && (up.off >> 1) <= cursor + K.MIX_RATE / 2);
+        do { this.copyChunk(up); } while (up.off < up.pcm.length && up.off <= (cursor + K.MIX_RATE / 2) * up.valuesPerFrame);
         const at = this.uploads.indexOf(up);
         if (at > 0) { this.uploads.splice(at, 1); this.uploads.unshift(up); }
       }
@@ -672,7 +673,7 @@
           const op = w[i];
           if (op === K.OP_LOAD_SAMPLE) {
             const pcm = batch.pcm[nextPcm++];
-            if (pcm) this.beginUpload(w[i + 1], pcm);
+            if (pcm) this.beginUpload(w[i + 1], w[i + 2], w[i + 3], pcm);
             continue;
           }
           if (op === K.OP_PLAY) this.prepareVoice(w[i + 1], w[i + 7]);

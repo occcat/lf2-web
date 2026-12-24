@@ -402,15 +402,7 @@ mod tests {
         }
         let (mut sender, renderer) = sfx_channel(44_100);
         let mut game = lf2_audio::AudioMixer::new();
-        game.insert_sample(
-            1,
-            lf2_audio::ResampledStereo {
-                src_sample_rate: 44_100,
-                src_channels: 2,
-                src_bits: 16,
-                stereo_i16: vec![16_384; 2_000],
-            },
-        );
+        game.insert_sample(1, lf2_audio::PcmSample::new(44_100, 2, vec![16_384; 2_000]));
         game.begin_stream();
         game.play_sound(1, false, lf2_audio::MIX_MAX_VOLUME, 100, 100);
         let commands = game.take_stream_commands(false);

@@ -6,10 +6,9 @@ use crate::bgm::BgmController;
 use crate::rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES,
 };
+use crate::sample::PcmSample;
 use crate::stream::{AudioCommand, StreamRecorder, VoiceStart};
-use crate::wav::{
-    decode_and_resample_44k, ResampledStereo, WavBuild, WavError, TARGET_SAMPLE_RATE,
-};
+use crate::wav::{decode_wav, WavError, TARGET_SAMPLE_RATE};
 use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
 use std::collections::{BTreeSet, HashMap};
 
@@ -147,8 +146,8 @@ pub struct AudioMixer {
     pub(crate) master_volume: i32,
     camera_x: i32,
 
-    /// Loaded `44,100 Hz` stereo samples keyed by sound ID (`0..512` items, `600..617` fixed, `700..704` UI).
-    pub(crate) samples: HashMap<u32, ResampledStereo>,
+    /// Loaded samples keyed by sound ID (`0..512` items, `600..617` fixed, `700..704` UI).
+    pub(crate) samples: HashMap<u32, PcmSample>,
     /// Sound path lookup table for item sounds (`0..512`), typically populated from `AssetDb::sound_paths`.
     sound_paths: Vec<String>,
     /// Item sound IDs whose path is a Kate WAV-as-BGM track, so the audio thread never compares paths.
@@ -331,17 +330,17 @@ impl AudioMixer {
 
     /// Decodes a WAV blob from memory (raw, Zstd, zlib, or `DP1\0`) and stores it at `sound_id`.
     pub fn load_sound_from_memory(&mut self, sound_id: u32, data: &[u8]) -> Result<(), WavError> {
-        let resampled = decode_and_resample_44k(data)?;
-        self.insert_sample(sound_id, resampled);
+        let sample = decode_wav(data)?;
+        self.insert_sample(sound_id, sample);
         Ok(())
     }
 
-    /// Inserts a pre-decoded `44.1 kHz` stereo sample directly (useful for streaming & tests).
+    /// Inserts a decoded sample directly (useful for streaming & tests).
     ///
     /// Every decoded sound passes through here exactly when it becomes playable, which makes this
     /// the place to hand samples on to another consumer such as an audio thread.
-    pub fn insert_sample(&mut self, sound_id: u32, sample: ResampledStereo) {
-        self.record_sample(sound_id, sample.frame_count());
+    pub fn insert_sample(&mut self, sound_id: u32, sample: PcmSample) {
+        self.record_sample(sound_id, &sample);
         self.samples.insert(sound_id, sample);
     }
 
@@ -355,19 +354,10 @@ impl AudioMixer {
 
     /// Decodes an item sound unless that has happened already. Returns whether it can be played.
     pub fn ensure_item_sound(&mut self, vfs: &MemoryVfs, sound_id: u32) -> bool {
-        if let Some(build) = self.begin_item_sound(vfs, sound_id) {
-            self.insert_sample(sound_id, build.finish());
-        }
         self.has_sample(sound_id)
-    }
-
-    /// Starts decoding an item sound in steps. The caller hands the finished sample to
-    /// [`Self::insert_sample`]. `None` if it is decoded already or cannot be.
-    pub fn begin_item_sound(&self, vfs: &MemoryVfs, sound_id: u32) -> Option<WavBuild> {
-        if self.has_sample(sound_id) {
-            return None;
-        }
-        WavBuild::new(self.item_sound_bytes(vfs, sound_id)?).ok()
+            || self
+                .item_sound_bytes(vfs, sound_id)
+                .is_some_and(|bytes| self.load_sound_from_memory(sound_id, bytes).is_ok())
     }
 
     /// The WAV file of an item sound.
@@ -826,9 +816,11 @@ impl AudioMixer {
             let vol_scale = ((ch.volume as f32) / (MIX_MAX_VOLUME as f32)) * master_scale;
             let gain_l = vol_scale * (ch.left_gain as f32) * 0.01 * INV_I16;
             let gain_r = vol_scale * (ch.right_gain as f32) * 0.01 * INV_I16;
-            let pcm = &sample.stereo_i16;
+            let gain = [gain_l, gain_r];
 
-            for f in 0..out_frames {
+            // Each round runs up to the end of the block, of the sample or of the fade.
+            let mut done = 0;
+            while done < out_frames {
                 if ch.frame_cursor >= total_frames {
                     if ch.looping {
                         ch.frame_cursor = 0;
@@ -837,22 +829,26 @@ impl AudioMixer {
                         break;
                     }
                 }
-                let fade = if ch.fade_total > 0 {
-                    if ch.fade_step >= ch.fade_total {
+                let mut run = (out_frames - done).min(total_frames - ch.frame_cursor);
+                if ch.fade_total > 0 {
+                    run = run.min(ch.fade_total.saturating_sub(ch.fade_step));
+                    if run == 0 {
                         ch.active = false;
                         break;
                     }
-                    let g = cosine_fade_gain(ch.fade_step, ch.fade_total);
-                    ch.fade_step += 1;
-                    g
+                }
+                let out = &mut out_interleaved_stereo[done * 2..(done + run) * 2];
+                if ch.fade_total > 0 {
+                    let (step, total) = (ch.fade_step, ch.fade_total);
+                    sample.mix_into(ch.frame_cursor, out, gain, |i| {
+                        cosine_fade_gain(step + i, total)
+                    });
+                    ch.fade_step += run;
                 } else {
-                    1.0
-                };
-
-                let src_idx = ch.frame_cursor * 2;
-                out_interleaved_stereo[f * 2] += f32::from(pcm[src_idx]) * gain_l * fade;
-                out_interleaved_stereo[f * 2 + 1] += f32::from(pcm[src_idx + 1]) * gain_r * fade;
-                ch.frame_cursor += 1;
+                    sample.mix_into(ch.frame_cursor, out, gain, |_| 1.0);
+                }
+                ch.frame_cursor += run;
+                done += run;
             }
 
             if ch.active && ch.frame_cursor >= total_frames && !ch.looping {

@@ -29,26 +29,20 @@ pub use rollback::{
 };
 pub use sample::PcmSample;
 pub use stream::{
-    AudioCommand, RealtimeMixer, VoiceStart, COMMAND_WORDS, LATE_LIMIT_MS, STREAM_ABI_VERSION,
-    UI_LATE_LIMIT_MS,
+    AudioCommand, RealtimeMixer, SampleFormat, VoiceStart, COMMAND_WORDS, LATE_LIMIT_MS,
+    STREAM_ABI_VERSION, UI_LATE_LIMIT_MS,
 };
 pub use wav::{
-    build_pcm_wav, decode_and_resample_44k, decode_wav, decode_wav_delta_pcm, encode_dp1_wav,
-    encode_wav_delta_pcm, resample_to_stereo_f32, resample_to_stereo_i16, unwrap_wav_blob,
-    DecodedWav, ResampledStereo, WavBuild, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
+    build_pcm_wav, decode_wav, decode_wav_delta_pcm, encode_dp1_wav, encode_wav_delta_pcm,
+    unwrap_wav_blob, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn constant_stereo_sample(frames: usize, value: i16) -> ResampledStereo {
-        ResampledStereo {
-            src_sample_rate: TARGET_SAMPLE_RATE,
-            src_channels: 2,
-            src_bits: 16,
-            stereo_i16: vec![value; frames * 2],
-        }
+    fn constant_stereo_sample(frames: usize, value: i16) -> PcmSample {
+        PcmSample::new(TARGET_SAMPLE_RATE, 2, vec![value; frames * 2])
     }
 
     #[test]

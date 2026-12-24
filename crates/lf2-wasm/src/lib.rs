@@ -17,7 +17,7 @@ pub use lf2_app::battle_render::{
     BattleRenderConfig,
 };
 pub use lf2_app::{HostCallbackEvent, Lf2App};
-use lf2_audio::{AudioCommand, RealtimeMixer, STREAM_ABI_VERSION};
+use lf2_audio::{AudioCommand, RealtimeMixer, SampleFormat, STREAM_ABI_VERSION};
 pub use lf2_core::Edition;
 use lf2_render::compose::{COMPOSE_ABI, COMPOSE_GLSL, QUADS_PER_ROW, WORDS_PER_ROW};
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
@@ -478,10 +478,20 @@ pub extern "C" fn lf2_audio_rt_command(
     1
 }
 
-/// Starts receiving a sample. Returns 1 if a voice is playing it right now.
+/// Starts receiving a sample of `values` `i16` values. Returns 1 if a voice is playing it right now.
 #[no_mangle]
-pub extern "C" fn lf2_audio_rt_sample_begin(sound_id: u32, frames: u32) -> i32 {
-    with_realtime(|rt| i32::from(rt.mixer.begin_sample(sound_id, frames as usize)))
+pub extern "C" fn lf2_audio_rt_sample_begin(
+    sound_id: u32,
+    rate: u32,
+    channels: u32,
+    values: u32,
+) -> i32 {
+    let format = SampleFormat {
+        rate,
+        channels: channels as u16,
+        values: values as usize,
+    };
+    with_realtime(|rt| i32::from(rt.mixer.begin_sample(sound_id, format)))
 }
 
 #[no_mangle]

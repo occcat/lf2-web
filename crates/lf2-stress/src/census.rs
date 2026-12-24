@@ -5,7 +5,7 @@
 
 use crate::drive::timed;
 use crate::{Result, MATCH_EXTENSIONS};
-use lf2_audio::decode_and_resample_44k;
+use lf2_audio::decode_wav;
 use lf2_core::{Edition, MemoryVfs};
 use lf2_data::AssetDb;
 use lf2_render::{decode_bmp, smooth_sprite_edges, RowSpanSprite, TextureCache};
@@ -106,7 +106,7 @@ fn measure(db: &AssetDb, vfs: &MemoryVfs) -> Vec<Value> {
     for path in &db.sound_paths {
         let decode = || {
             vfs.read_file(path)
-                .is_some_and(|raw| black_box(decode_and_resample_44k(raw)).is_ok())
+                .is_some_and(|raw| black_box(decode_wav(raw)).is_ok())
         };
         if let Some(us) = decode_time(decode) {
             push("sound", String::new(), path, us, Value::Null);

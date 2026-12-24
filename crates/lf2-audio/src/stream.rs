@@ -14,11 +14,11 @@
 use crate::mixer::{
     get_fixed_sound_path, AudioMixer, FIXED_SOUND_BASE, MAX_CHANNELS, UI_SOUND_BASE, UI_SOUND_PATHS,
 };
-use crate::wav::{ResampledStereo, TARGET_SAMPLE_RATE};
+use crate::sample::PcmSample;
 use std::collections::HashMap;
 
 /// Bumped whenever the command layout or its meaning changes. `web/lf2_loader.js` compares it.
-pub const STREAM_ABI_VERSION: i32 = 1;
+pub const STREAM_ABI_VERSION: i32 = 2;
 
 /// Every command occupies this many `i32` words: the opcode plus seven arguments.
 pub const COMMAND_WORDS: usize = 8;
@@ -57,6 +57,25 @@ impl VoiceStart {
     }
 }
 
+/// What the audio thread has to know about a sample before its PCM arrives.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SampleFormat {
+    pub rate: u32,
+    pub channels: u16,
+    /// Number of `i16` values, counting both channels.
+    pub values: usize,
+}
+
+impl From<&PcmSample> for SampleFormat {
+    fn from(sample: &PcmSample) -> Self {
+        Self {
+            rate: sample.rate(),
+            channels: sample.channels(),
+            values: sample.pcm().len(),
+        }
+    }
+}
+
 /// One operation on the audio-thread mixer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AudioCommand {
@@ -70,7 +89,7 @@ pub enum AudioCommand {
     /// New PCM for `sound_id` is available. The PCM itself travels next to the command.
     LoadSample {
         sound_id: u32,
-        frames: usize,
+        format: SampleFormat,
     },
     ClearItemSounds,
     Play(VoiceStart),
@@ -104,8 +123,14 @@ impl AudioCommand {
             Self::KateTrack { sound_id, kate } => {
                 w[..3].copy_from_slice(&[1, sound_id as i32, i32::from(kate)]);
             }
-            Self::LoadSample { sound_id, frames } => {
-                w[..3].copy_from_slice(&[OP_LOAD_SAMPLE, sound_id as i32, frames as i32]);
+            Self::LoadSample { sound_id, format } => {
+                w[..5].copy_from_slice(&[
+                    OP_LOAD_SAMPLE,
+                    sound_id as i32,
+                    format.rate as i32,
+                    i32::from(format.channels),
+                    format.values as i32,
+                ]);
             }
             Self::ClearItemSounds => w[0] = OP_CLEAR_ITEM_SOUNDS,
             Self::Play(v) => {
@@ -142,7 +167,11 @@ impl AudioCommand {
             },
             OP_LOAD_SAMPLE => Self::LoadSample {
                 sound_id: id,
-                frames: w[2].max(0) as usize,
+                format: SampleFormat {
+                    rate: w[2] as u32,
+                    channels: w[3] as u16,
+                    values: w[4].max(0) as usize,
+                },
             },
             OP_CLEAR_ITEM_SOUNDS => Self::ClearItemSounds,
             OP_PLAY => Self::Play(VoiceStart {
@@ -204,12 +233,13 @@ impl AudioMixer {
         }
     }
 
-    pub(crate) fn record_sample(&mut self, sound_id: u32, frames: usize) {
+    pub(crate) fn record_sample(&mut self, sound_id: u32, sample: &PcmSample) {
         if let Some(stream) = &mut self.stream {
             stream.remote_frames.remove(&sound_id);
-            stream
-                .commands
-                .push(AudioCommand::LoadSample { sound_id, frames });
+            stream.commands.push(AudioCommand::LoadSample {
+                sound_id,
+                format: sample.into(),
+            });
         }
     }
 
@@ -226,7 +256,7 @@ impl AudioMixer {
     pub fn sample_frames(&self, sound_id: u32) -> Option<usize> {
         self.samples
             .get(&sound_id)
-            .map(ResampledStereo::frame_count)
+            .map(PcmSample::frame_count)
             .or_else(|| self.stream.as_ref()?.remote_frames.get(&sound_id).copied())
     }
 
@@ -256,12 +286,16 @@ impl AudioMixer {
                     kate: true,
                 }),
         );
-        let mut ids: Vec<u32> = self.samples.keys().copied().collect();
-        ids.sort_unstable();
-        commands.extend(ids.into_iter().map(|sound_id| AudioCommand::LoadSample {
-            sound_id,
-            frames: self.sample_frames(sound_id).unwrap_or(0),
-        }));
+        let mut samples: Vec<(&u32, &PcmSample)> = self.samples.iter().collect();
+        samples.sort_unstable_by_key(|&(&id, _)| id);
+        commands.extend(
+            samples
+                .into_iter()
+                .map(|(&sound_id, sample)| AudioCommand::LoadSample {
+                    sound_id,
+                    format: sample.into(),
+                }),
+        );
         for (index, ch) in self.channels.iter().enumerate() {
             if !ch.active {
                 continue;
@@ -344,14 +378,14 @@ impl AudioMixer {
         &stream.words
     }
 
-    /// PCM that still has to be copied to the audio thread (interleaved stereo).
+    /// PCM that still has to be copied to the audio thread.
     pub fn pending_sample(&self, sound_id: u32) -> Option<&[i16]> {
         self.stream.as_ref()?;
-        self.samples.get(&sound_id).map(|s| s.stereo_i16.as_slice())
+        self.samples.get(&sound_id).map(PcmSample::pcm)
     }
 
     /// Hands a sample's PCM over to the audio thread and keeps only its length here.
-    pub fn take_sample(&mut self, sound_id: u32) -> Option<ResampledStereo> {
+    pub fn take_sample(&mut self, sound_id: u32) -> Option<PcmSample> {
         let stream = self.stream.as_mut()?;
         let sample = self.samples.remove(&sound_id)?;
         stream.remote_frames.insert(sound_id, sample.frame_count());
@@ -451,8 +485,8 @@ impl RealtimeMixer {
                 };
             }
             AudioCommand::KateTrack { sound_id, kate } => m.set_kate_track(sound_id, kate),
-            AudioCommand::LoadSample { sound_id, frames } => {
-                self.begin_sample(sound_id, frames);
+            AudioCommand::LoadSample { sound_id, format } => {
+                self.begin_sample(sound_id, format);
             }
             AudioCommand::ClearItemSounds => m.clear_item_sounds(),
             AudioCommand::Play(voice) => {
@@ -479,39 +513,28 @@ impl RealtimeMixer {
     ///
     /// Returns true if a voice is currently playing `sound_id`, in which case the caller must
     /// deliver the whole sample before the next render or that voice ends early.
-    pub fn begin_sample(&mut self, sound_id: u32, frames: usize) -> bool {
-        self.insert_sample(
-            sound_id,
-            ResampledStereo {
-                src_sample_rate: TARGET_SAMPLE_RATE,
-                src_channels: 2,
-                src_bits: 16,
-                stereo_i16: Vec::with_capacity(frames * 2),
-            },
-        );
+    pub fn begin_sample(&mut self, sound_id: u32, format: SampleFormat) -> bool {
+        let pcm = Vec::with_capacity(format.values);
+        self.insert_sample(sound_id, PcmSample::new(format.rate, format.channels, pcm));
         self.mixer
             .channels
             .iter()
             .any(|c| c.active && c.sound_id == sound_id)
     }
 
-    /// Appends interleaved PCM. A voice may start as soon as the first part has arrived, as long as
-    /// the remaining parts are delivered faster than real time.
+    /// Appends PCM in the format of the sample. A voice may start as soon as the first part has
+    /// arrived, as long as the remaining parts are delivered faster than real time.
     pub fn append_sample(&mut self, sound_id: u32, pcm: &[i16]) -> bool {
         let Some(sample) = self.mixer.samples.get_mut(&sound_id) else {
             return false;
         };
-        sample.stereo_i16.extend_from_slice(pcm);
+        sample.extend(pcm);
         true
     }
 
     /// Stores a complete sample and returns the one it replaced, so that a native audio callback
     /// can free it elsewhere.
-    pub fn insert_sample(
-        &mut self,
-        sound_id: u32,
-        sample: ResampledStereo,
-    ) -> Option<ResampledStereo> {
+    pub fn insert_sample(&mut self, sound_id: u32, sample: PcmSample) -> Option<PcmSample> {
         self.mixer.samples.insert(sound_id, sample)
     }
 

@@ -42,15 +42,22 @@ const fn patch(object: u32, frame: usize, changes: &'static [Change]) -> Patch {
     }
 }
 
+/// As the frame that follows: standing, or falling while in the air.
+const IDLE: i32 = 999;
+
 /// Deidara's bird in all its other frames: the point under it, high in the air, and its body.
 const BIRD: (i32, i32) = (85, 200);
 const BIRD_BODY: [i32; 4] = [42, 15, 115, 125];
 
-const NTSD: [Patch; 22] = [
+const NTSD: [Patch; 24] = [
     // The masked ninja swings a weapon into frame 21, which does not exist. Nobody can see or hit
     // him there until he presses a key. The rest of the swing waits in 22 and 23.
     patch(32, 20, &[Next(21, 22)]),
     patch(32, 23, &[Picture(26, 53)]),
+    // Sasori ends both swings of a weapon in the air in frame 53, which does not exist. He is gone
+    // until he presses a direction when he hits someone just as he leaves the ground.
+    patch(6, 30, &[Next(53, IDLE)]),
+    patch(6, 40, &[Next(53, IDLE)]),
     // The transformed Kakuzu throws in the air with pictures beyond the end of his sheet.
     patch(57, 52, &[Picture(97, 67), Anchor((41, 68), (42, 87))]),
     patch(57, 53, &[Picture(98, 68), Anchor((35, 63), (42, 87))]),
@@ -138,7 +145,8 @@ impl Change {
         match self {
             Picture(from, _) => frame.pic == from,
             Next(from, to) => {
-                frame.next == from && !frames.is_present(from) && frames.is_present(to)
+                let leads_on = to == IDLE || frames.is_present(to);
+                frame.next == from && !frames.is_present(from) && leads_on
             }
             HeldItem(from, _) => frame.wpoint.weaponact == from,
             CenterX(from, _) => frame.centerx == from,
@@ -219,7 +227,7 @@ mod tests {
                     Picture(from, _) => frame.pic = from,
                     Next(from, to) => {
                         frame.next = from;
-                        if !file.frames.is_present(to) {
+                        if to != IDLE && !file.frames.is_present(to) {
                             add(&mut file, to as usize, FrameDef::default());
                         }
                     }
@@ -306,7 +314,7 @@ mod tests {
                 match change {
                     Body(..) => {}
                     Picture(..) => frame.pic += 1000,
-                    Next(..) => frame.next = 999,
+                    Next(..) => frame.next = 1,
                     HeldItem(..) => frame.wpoint.weaponact = 35,
                     CenterX(..) => frame.centerx = 40,
                     Center(..) | Anchor(..) => frame.centery -= 1,
@@ -340,6 +348,9 @@ mod tests {
         let mut file = as_shipped(32);
         add(&mut file, 21, FrameDef::default());
         assert_eq!(corrected(file).frames.get(20).unwrap().next, 21);
+        let mut file = as_shipped(6);
+        add(&mut file, 53, FrameDef::default());
+        assert_eq!(corrected(file).frames.get(30).unwrap().next, 53);
 
         // The rest of the swing is missing.
         let mut file = parse_dat_content(b"<bmp_begin>\n<bmp_end>\n", 32, 0);

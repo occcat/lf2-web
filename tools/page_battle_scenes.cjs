@@ -261,15 +261,14 @@ async function fights({page, album, data, url}) {
   album.add('after F4', (await page.picture()).image, [(await page.state()).scene === SCENE.battle && 'F4 does not leave the match']);
 }
 
-// Fighters that turn into somebody else: the panel has to follow. Frames with these states do it (0x0040d620).
-const turnsInto = (id, state) => (state > 8000 && state < 9000 ? state - 8000 : state === 9995 ? 50 : null);
+// Fighters that turn into somebody else: the panel has to follow.
 async function changes({page, album, data, url}) {
   await page.start(url);
   await page.run('Module._lf2_web_unlock_lf2net()');
   const {fighters} = await page.run('JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()))');
   await holdClock(page);
   for (const id of fighters) {
-    const targets = new Map([...data.object(id).frames].map(([frame, {state}]) => [turnsInto(id, state), frame]).filter(([to]) => to !== null && to !== id));
+    const targets = objects.changesOf(id, data.object(id).frames, other => data.objects.some(object => object.id === other && object.type === 0));
     for (const [to, frame] of targets) {
       await page.run((id, other) => window.__lf2KateWeb.quickVs(id, other, 0), id, fighters.find(other => other !== id));
       await inMatch(page);

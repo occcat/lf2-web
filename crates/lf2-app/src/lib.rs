@@ -76,6 +76,9 @@ pub struct MenuRouter {
     pub is_web: bool,
     pub p1_preset: i32,
     pub control_cfg: ControlConfig,
+    /// What the player saved on the controls screen, by [`Edition::as_index`]. In an edition
+    /// without any, preset 2 stands for the `data/control.txt` of the edition.
+    saved_controls: [Option<ControlConfig>; 5],
     pub input: InputState,
     pub visual_rng: VisualRng,
     pub title: TitleScene,
@@ -102,6 +105,7 @@ impl MenuRouter {
             is_web,
             p1_preset: 0,
             control_cfg: ControlConfig::authentic_defaults(),
+            saved_controls: Default::default(),
             input: InputState::new(),
             visual_rng: VisualRng::new(0x1F20_2026),
             title: TitleScene::new(),
@@ -118,9 +122,24 @@ impl MenuRouter {
     /// Applies one of the 3 non-overlapping 4P web presets and syncs Options UI.
     pub fn apply_p1_key_preset(&mut self, preset_id: i32, vfs: Option<&MemoryVfs>) {
         self.p1_preset = preset_id;
-        self.control_cfg.apply_web_preset(preset_id, vfs);
+        match self.saved_controls() {
+            Some(saved) if !matches!(preset_id, 0 | 1) => self.control_cfg = saved.clone(),
+            _ => self.control_cfg.apply_web_preset(preset_id, vfs),
+        }
         self.options.cfg = self.control_cfg.clone();
         self.input.reset();
+    }
+
+    /// What the player saved on the controls screen in the current edition.
+    pub fn saved_controls(&self) -> Option<&ControlConfig> {
+        self.saved_controls[self.edition.as_index() as usize].as_ref()
+    }
+
+    /// Plays with `cfg` from now on. Preset 2 stands for it in the current edition.
+    pub fn save_controls(&mut self, cfg: ControlConfig) {
+        self.saved_controls[self.edition.as_index() as usize] = Some(cfg.clone());
+        self.control_cfg = cfg;
+        self.p1_preset = 2;
     }
 
     /// Transitions directly to `next_scene`, running standard enter hooks and clearing battle F-key latches.
@@ -276,11 +295,7 @@ impl MenuRouter {
                     }
                     self.change_scene(SceneId::Loading, vfs);
                 }
-                HostAction::SaveControlConfig(cfg) => {
-                    self.control_cfg = (**cfg).clone();
-                    // The saved file is what preset 2 loads.
-                    self.p1_preset = 2;
-                }
+                HostAction::SaveControlConfig(cfg) => self.save_controls((**cfg).clone()),
                 _ => {}
             }
         }
@@ -340,13 +355,24 @@ mod tests {
             [104, 98, 100, 102, 101, 96, 107]
         );
 
-        // Keys saved on the controls screen are used at once and belong to preset 2.
+        // Keys saved on the controls screen are used at once and belong to preset 2 of this edition.
         router.apply_p1_key_preset(1, Some(&vfs));
+        let own_guard = file.players[3].keys[CtrlAction::Defend as usize];
         file.players[3].keys[CtrlAction::Defend as usize] = b'Q' as i32;
         let save = HostAction::SaveControlConfig(Box::new(file));
         router.apply_internal_actions(&[save], &[], None, None);
         assert_eq!(state(&router).player_keys[3][6], b'Q' as i32);
         assert_eq!(state(&router).p1_preset, 2);
+        for (edition, preset, guard) in [
+            (Edition::Vanilla, 0, b'U' as i32),
+            (Edition::Vanilla, 2, b'Q' as i32),
+            (Edition::Ntsd, 2, own_guard),
+            (Edition::Vanilla, 2, b'Q' as i32),
+        ] {
+            router.edition = edition;
+            router.apply_p1_key_preset(preset, Some(&vfs));
+            assert_eq!(state(&router).player_keys[3][6], guard);
+        }
     }
 
     #[test]

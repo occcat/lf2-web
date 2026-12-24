@@ -10,6 +10,7 @@ fn main() -> std::process::ExitCode {
     use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
     use lf2_desktop::notice::NoticeHost;
+    use lf2_desktop::saved_controls;
     use lf2_net::UdpRoomRelay;
 
     let cfg = match CliConfig::parse_env() {
@@ -60,6 +61,12 @@ fn main() -> std::process::ExitCode {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             host.app_mut().set_ground_blend(!cfg.no_ground_blend);
             host.app_mut().set_subtick_interpolation(cfg.interpolate);
+            // Automated runs do not depend on what the user changed.
+            if !cfg.headless {
+                if let Some(dir) = saved_controls::default_dir() {
+                    host.keep_controls_in(dir);
+                }
+            }
             for pack_src in &cfg.mount_packs {
                 host.mount_pack_async(pack_src);
             }

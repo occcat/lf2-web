@@ -65,7 +65,13 @@ function checkControls(a, b) {
   assert.equal(b._lf2_web_online_input(), 8);
   b._lf2_web_online_clear_input();
   tap(27);
-  for (let vk = 112; vk <= 121; vk++) tap(vk);
+  const [volume, other] = [a, b].map(m => state(m).masterVol);
+  for (let vk = 112; vk <= 122; vk++) tap(vk);
+  assert.equal(state(a).masterVol, volume - 5, 'F11 turns this client down');
+  assert.equal(state(b).masterVol, other);
+  tap(123);
+  assert.equal(state(a).masterVol, volume);
+  assert.equal(a._lf2_web_online_input(), 0);
   a._lf2_web_quick_stage(11, 0);
   a._lf2_web_quick_vs(8, 11, 2);
   a._lf2_web_unlock_lf2net();

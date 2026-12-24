@@ -18,6 +18,8 @@ pub struct Scope {
     pub crowds: u32,
     /// Opponents each fighter meets; all of them if zero.
     pub opponents: usize,
+    /// Play the fighters by keys. Without it, only matches that play by themselves are left.
+    pub duels: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -63,7 +65,7 @@ pub fn jobs(edition: Edition, db: &AssetDb, chosen: &[u32], scope: Scope) -> Vec
     let mut jobs = Vec::new();
     let mut add = |scene: Scene, thorough: bool| jobs.push(Job { scene, thorough });
     for (i, &p1) in roster.iter().enumerate() {
-        if !chosen.is_empty() && !chosen.contains(&p1) {
+        if !scope.duels || !chosen.is_empty() && !chosen.contains(&p1) {
             continue;
         }
         let others = roster.iter().cycle().skip(i + 1).take(roster.len());
@@ -132,6 +134,10 @@ pub fn jobs(edition: Edition, db: &AssetDb, chosen: &[u32], scope: Scope) -> Vec
     if chosen.is_empty() {
         for seed in 1..=scope.crowds {
             add(Scene::crowd(edition, seed), false);
+        }
+        // Scenes, hostages and bosses' entrances exist nowhere else.
+        for (&stage, &p1) in db.stages.stages.keys().zip(roster.iter().cycle()) {
+            add(Scene::stage(edition, stage, p1), false);
         }
     }
     jobs

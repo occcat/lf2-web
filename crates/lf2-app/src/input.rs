@@ -233,6 +233,33 @@ impl InputState {
         self.volume_level / 10
     }
 
+    /// Handles the keys that change nothing but this computer: its volume (`F11`, `F12`) and what
+    /// its screen shows (`F10`, once `"ABC"` has unlocked it).
+    ///
+    /// These also work during an online match, where no other key may get past the player's buttons.
+    pub fn on_device_key(&mut self, vk: u8) -> KeyDownOutcome {
+        let mut outcome = KeyDownOutcome::default();
+
+        // Developer Frame Debugger toggle (requires A-B-C dev mode unlocked)
+        if self.cheat_dev_mode && vk == VirtualKey::F10.as_u8() {
+            self.frame_debugger_active = !self.frame_debugger_active;
+            outcome.toggled_frame_debugger = true;
+        }
+
+        // Authentic F11 / F12 volume control (0x004028A0)
+        if vk == VirtualKey::F11.as_u8() {
+            self.volume_level = (self.volume_level - VOLUME_STEP).max(VOLUME_MIN);
+            self.volume_display_timer = VOLUME_DISPLAY_TICKS;
+            outcome.volume_changed = Some(self.volume_level);
+        } else if vk == VirtualKey::F12.as_u8() {
+            self.volume_level = (self.volume_level + VOLUME_STEP).min(VOLUME_MAX);
+            self.volume_display_timer = VOLUME_DISPLAY_TICKS;
+            outcome.volume_changed = Some(self.volume_level);
+        }
+
+        outcome
+    }
+
     /// Handles a key-down event for Win32 VK `vk` (parity: `0x0043B3D0`).
     ///
     /// - Sets `<33ms` sub-tick latch so a press+release before the next 30 Hz tick is never lost.
@@ -248,7 +275,7 @@ impl InputState {
         self.key_pending_up[idx] = false;
         self.key_states[idx] = KEY_DOWN;
 
-        let mut outcome = KeyDownOutcome::default();
+        let mut outcome = self.on_device_key(vk);
 
         // Secret Cheat Code 1: "lf2.net"
         let is_period = vk == VirtualKey::OemPeriod.as_u8() || vk == b'.';
@@ -475,23 +502,6 @@ impl InputState {
         if in_battle && vk >= f1 && vk <= f9 {
             self.fkey_latched[(vk - f1) as usize] = true;
             outcome.fkey_latched = Some(vk);
-        }
-
-        // Developer Frame Debugger toggle (requires A-B-C dev mode unlocked)
-        if self.cheat_dev_mode && vk == VirtualKey::F10.as_u8() {
-            self.frame_debugger_active = !self.frame_debugger_active;
-            outcome.toggled_frame_debugger = true;
-        }
-
-        // Authentic F11 / F12 volume control (0x004028A0)
-        if vk == VirtualKey::F11.as_u8() {
-            self.volume_level = (self.volume_level - VOLUME_STEP).max(VOLUME_MIN);
-            self.volume_display_timer = VOLUME_DISPLAY_TICKS;
-            outcome.volume_changed = Some(self.volume_level);
-        } else if vk == VirtualKey::F12.as_u8() {
-            self.volume_level = (self.volume_level + VOLUME_STEP).min(VOLUME_MAX);
-            self.volume_display_timer = VOLUME_DISPLAY_TICKS;
-            outcome.volume_changed = Some(self.volume_level);
         }
 
         outcome

@@ -1251,16 +1251,13 @@ pub fn object_frame_advance(
         obj.can_hit_flag -= 1;
     }
 
-    // External frame entry resets wait_counter = 0 without entry-tick increment
-    let mut entered_external_frame = false;
+    // A frame set from outside (a command, a hit, a catch, an opoint) counts this tick towards its
+    // `wait`, unlike one reached through `next` below. Its own opoint therefore never fires.
     if obj.frame_id1 != obj.frame_id2 && (obj.frame_id1 as usize) < MAX_FRAMES {
         trigger_frame_sound(audio, obj, file, obj.frame_id1);
         obj.wait_counter = 0;
-        entered_external_frame = true;
     }
-    if !entered_external_frame {
-        obj.wait_counter += 1;
-    }
+    obj.wait_counter += 1;
 
     let cur_state = file
         .frames

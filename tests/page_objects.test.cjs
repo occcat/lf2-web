@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {picture, blit, WIDTH, HEIGHT} = require('../tools/page_checks.cjs');
-const {parseObject, canVanish, spritePoints, findSprite, somethingThere, possiblePlaces} = require('../tools/page_objects.cjs');
+const {parseObject, canVanish, spritePoints, findSprite, somethingThere, possiblePlaces, changesOf} = require('../tools/page_objects.cjs');
 
 const TEXT = `<bmp_begin>
 name: Stone
@@ -92,4 +92,11 @@ test('an empty place, something else in it, and a place at the edge of the scree
 test('fighters with a move that hides them are known by its frames', () => {
   assert.equal(canVanish(stone), false);
   assert.equal(canVanish(parseObject('<bmp_begin>\n<bmp_end>\n<frame> 257 disappear\n next: 1280 \n<frame_end>')), true);
+});
+
+test('fighters that turn into another fighter are found in every edition', () => {
+  const frames = new Map([[10, {state: 0}], [128, {state: 4038}], [145, {state: 8009}], [340, {state: 4038}],
+    [346, {state: 4223}], [350, {state: 9995}], [360, {state: 8011}], [399, {state: 9997}]]);
+  // 223 is a snake and no fighter, and nobody turns into himself.
+  assert.deepEqual([...changesOf(11, frames, id => id !== 223)], [[38, 340], [9, 145], [50, 350]]);
 });

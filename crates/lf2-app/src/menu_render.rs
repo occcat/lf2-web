@@ -13,8 +13,8 @@ use crate::scenes::char_select::{CharSelectPhase, CharSelectScene};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{NetLobbyScene, NetLobbyState};
 use crate::scenes::options::{
-    device_box, key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON,
-    CANCEL_BUTTON, DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, RECORD_BUTTON, SAVE_BUTTON,
+    key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON, CANCEL_BUTTON,
+    DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
@@ -454,6 +454,14 @@ pub fn render_title(
         );
     }
 
+    if let Some(notice) = title.notice {
+        let width = notice.len() as i32 * 8 + 24;
+        let area = Rect::new((WINDOW_WIDTH - width) / 2, 524, width, 22);
+        draw_box(renderer, area, [90, 30, 20, 235], [255, 170, 110, 255]);
+        let (x, y) = (area.x + 12, area.y + 7);
+        renderer.draw_text(notice, x, y, 255, 235, 200, 1, true);
+    }
+
     if title.about_open {
         let hint = "Enter, Esc or click to close";
         render_text_panel(renderer, about_lines(edition), hint);
@@ -881,15 +889,9 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
             true,
         );
 
-        // Device selector
-        let dev_label = if player.device == 0 {
-            "KEYBOARD".to_string()
-        } else {
-            format!("GAMEPAD {}", player.device)
-        };
-        let area = device_box(p);
-        draw_box(renderer, area, [40, 65, 130, 255], [90, 130, 210, 255]);
-        renderer.draw_text(&dev_label, area.x + 20, area.y + 6, 200, 230, 255, 1, true);
+        // The original lets the player choose a gamepad here. There is no support for them, so every
+        // player uses the keyboard, whatever device a `data/control.txt` asks for.
+        renderer.draw_text("KEYBOARD", column.x + 45, 146, 170, 195, 235, 1, true);
 
         // 7 Action rows
         for (row, &action) in KEY_ROWS.iter().enumerate() {
@@ -920,16 +922,9 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         }
     }
 
-    // Bottom 5 action buttons
-    let rec_label = if options.is_auto_record_enabled() {
-        "RECORD: ON"
-    } else {
-        "RECORD: OFF"
-    };
     for (area, label, inset) in [
         (DEFAULTS_BUTTON, "DEFAULTS", 18),
         (FULLSCREEN_BUTTON, "FULLSCREEN", 30),
-        (RECORD_BUTTON, rec_label, 20),
     ] {
         draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
         let (x, y) = (area.x + inset, area.y + 8);
@@ -1004,15 +999,8 @@ fn render_options_profile_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         true,
     );
 
-    let rec_label = format!(
-        "Auto Record Replays: {}",
-        if options.is_auto_record_enabled() {
-            "ENABLED"
-        } else {
-            "DISABLED"
-        }
-    );
-    renderer.draw_text(&rec_label, 150, 320, 180, 220, 255, 1, true);
+    let status = "Recording matches is not supported.";
+    renderer.draw_text(status, 150, 320, 180, 220, 255, 1, true);
 
     let area = BACK_BUTTON;
     draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);

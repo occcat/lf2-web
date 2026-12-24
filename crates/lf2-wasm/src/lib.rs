@@ -1273,8 +1273,10 @@ jump_distancez 3.0
             report.contains("\"origins\":{\"spawn:11:240\":"),
             "the caster's frame must be named as the source: {report}"
         );
+        // Weapons count as `items`; `residue` lists projectiles only. The caster throws 100 balls,
+        // and the last one is still in the air when the run ends.
         assert!(
-            report.contains("\"residue\":[]"),
+            report.contains(",\"items\":1,"),
             "nothing may stay behind on an undefined frame: {report}"
         );
     }
@@ -1292,6 +1294,10 @@ jump_distancez 3.0
         assert!(
             report.contains("\"unmapped\":[{\"id\":200,\"frame\":0,\"type\":3,\"pic\":7,"),
             "a file without sheets cannot show pic 7: {report}"
+        );
+        assert!(
+            report.contains("\"residue\":[{\"id\":200,\"frame\":0,\"type\":3,\"count\":"),
+            "balls that loop on one frame are still alive at the end: {report}"
         );
     }
 

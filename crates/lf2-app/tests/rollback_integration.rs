@@ -3,17 +3,22 @@
 //!    bridge (`rollback_begin` / `rollback_push_datagram` / `rollback_pop_datagram`) under
 //!    3-frame latency + packet drops -> bit-identical `state_hash64` & `desync == false`.
 //! 2. Two full `Lf2App` instances over real OS loopback UDP routed through `UdpRoomRelay`.
-//! 3. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
+//! 3. Eight `Lf2App` instances, one per seat: every fighter obeys its player, none the AI.
+//! 4. A match starts identically whatever either player did before.
+//! 5. `120/240Hz` sub-tick visual interpolation & 2-frame smoothing on `>8px` rollback
 //!    correction without altering integer simulation coordinates or `state_hash64`.
 
 use std::collections::VecDeque;
 
-use lf2_app::Lf2App;
+use lf2_app::rollback::RollbackTransport;
+use lf2_app::{HostCallbackEvent, Lf2App, RollbackMatchSession};
+use lf2_audio::ResampledStereo;
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
+use lf2_gameplay::{AudioEvent, RollbackAudioTrigger, WorldState};
 use lf2_net::{
-    encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, MAX_ROLLBACK_FRAMES,
-    RELAY_CMD_ACK, RELAY_CMD_JOIN,
+    encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, DATAGRAM_BYTES,
+    MAX_ROLLBACK_FRAMES, RELAY_CMD_ACK, RELAY_CMD_JOIN,
 };
 use lf2_testkit::wait::poll_until;
 
@@ -26,6 +31,7 @@ id: 10 type: 0 file: data\woody.dat
 <object_end>
 <background>
 id: 0 file: bg\arena.dat
+id: 7 file: bg\arena.dat
 <background_end>
 "#;
     let fighter_dat = br#"
@@ -178,6 +184,278 @@ fn two_lf2_apps_converge_bit_identically_under_latency_and_packet_loss() {
     let _ = VirtualKey::Return;
 }
 
+/// Two apps in one match, connected by a wire that delivers `latency` rounds after the next one
+/// or not at all.
+struct Duel {
+    apps: [Lf2App; 2],
+    connected: bool,
+    latency: u32,
+    round: u32,
+    /// When it arrives, where, and what.
+    wire: Vec<(u32, usize, Vec<u8>)>,
+}
+
+impl Duel {
+    fn new() -> Self {
+        let apps = [0, 1].map(|slot| {
+            let mut app = build_app_with_fighters();
+            assert!(app.rollback_begin(0, 99, 1, 0xCAFE_BABE, slot, 0b11));
+            app
+        });
+        Self {
+            apps,
+            connected: true,
+            latency: 0,
+            round: 0,
+            wire: Vec::new(),
+        }
+    }
+
+    fn round(&mut self) {
+        self.round += 1;
+        self.deliver(self.round);
+        for app in &mut self.apps {
+            app.step_one_tick();
+        }
+        let mut buf = [0u8; 64];
+        for from in 0..2 {
+            while self.apps[from].rollback_pop_datagram(&mut buf) > 0 {
+                if self.connected {
+                    let due = self.round + 1 + self.latency;
+                    let bytes = buf[..DATAGRAM_BYTES].to_vec();
+                    self.wire.push((due, 1 - from, bytes));
+                }
+            }
+        }
+    }
+
+    fn deliver(&mut self, due: u32) {
+        let (arrived, waiting) = self.wire.drain(..).partition(|(at, ..)| *at <= due);
+        self.wire = waiting;
+        for (_, to, bytes) in arrived {
+            let app = &mut self.apps[to];
+            let active = app.is_rollback_active();
+            assert_eq!(app.rollback_push_datagram(&bytes) == 1, active);
+        }
+    }
+
+    fn rounds(&mut self, n: u32) {
+        for _ in 0..n {
+            self.round();
+        }
+    }
+
+    fn session(&self, slot: usize) -> &RollbackMatchSession {
+        self.apps[slot].rollback.as_ref().unwrap()
+    }
+
+    fn stats(&self, slot: usize) -> serde_json::Value {
+        serde_json::from_str(&self.apps[slot].rollback_stats_json()).unwrap()
+    }
+
+    /// Takes in what is still on the wire and compares the fights at the same tick.
+    fn assert_same_fight(&mut self) {
+        self.deliver(u32::MAX);
+        let worlds = [0, 1].map(|slot| {
+            let session = &mut self.apps[slot].rollback.as_mut().unwrap().session;
+            session.flush_remote_and_reconcile();
+            assert_eq!(session.last_desync, None);
+            let world = &session.sim.world;
+            (world.tick_count, world.state_hash64())
+        });
+        assert_eq!(worlds[0], worlds[1]);
+    }
+}
+
+#[test]
+fn an_outage_pauses_the_match_and_keeps_taps_for_when_it_goes_on() {
+    let mut duel = Duel::new();
+    duel.apps[1].send_vk_down(b'A');
+    duel.rounds(30);
+    duel.connected = false;
+    duel.rounds(MAX_ROLLBACK_FRAMES as u32 + 1);
+    let frozen = duel.apps.each_ref().map(|app| app.world.state_hash64());
+    assert_eq!(
+        duel.session(0).notice(),
+        None,
+        "a short wait needs no words"
+    );
+
+    // Both players act while nothing moves: one taps attack, the other lets go of the key.
+    duel.apps[0].send_vk_down(b'J');
+    duel.apps[0].send_vk_up(b'J');
+    duel.apps[1].send_vk_up(b'A');
+    duel.rounds(20);
+    for (slot, &before) in frozen.iter().enumerate() {
+        assert_eq!(duel.apps[slot].world.state_hash64(), before);
+        assert_eq!(duel.stats(slot)["stalledTicks"], 21);
+        assert_eq!(duel.stats(slot)["desync"], false);
+        let (text, _) = duel.session(slot).notice().unwrap();
+        assert_eq!(text, format!("Waiting for player {}...", 2 - slot));
+    }
+
+    duel.connected = true;
+    let mut punched = [false; 2];
+    for _ in 0..40 {
+        duel.round();
+        for (seen, app) in punched.iter_mut().zip(&duel.apps) {
+            // Either of the two punches, picked at random.
+            *seen |= matches!(app.world.pool.slots[0].frame_id1, 60 | 65);
+        }
+    }
+    assert_eq!(punched, [true; 2], "the tap must reach both screens");
+    for slot in 0..2 {
+        assert_eq!(duel.stats(slot)["stalledTicks"], 0);
+        assert_eq!(duel.session(slot).notice(), None);
+        let (tick, confirmed) = (
+            duel.stats(slot)["tick"].as_u64().unwrap(),
+            duel.stats(slot)["confirmedTick"].as_u64().unwrap(),
+        );
+        assert!(tick > 60 && confirmed + 1 >= tick, "{confirmed} / {tick}");
+    }
+    assert_eq!(duel.session(0).pressed, 0, "the tap was used");
+    duel.assert_same_fight();
+}
+
+#[test]
+fn a_desync_is_shown_and_stays_on_screen() {
+    let mut duel = Duel::new();
+    duel.rounds(10);
+    let sim = &mut duel.apps[1].rollback.as_mut().unwrap().session.sim;
+    sim.world.pool.slots[0].hp -= 1;
+    duel.rounds(20);
+    for slot in 0..2 {
+        assert_eq!(duel.stats(slot)["desync"], true);
+        let (text, _) = duel.session(slot).notice().unwrap();
+        assert!(text.starts_with(&format!("Out of sync with player {}", 2 - slot)));
+    }
+    // The text is really drawn: the same picture without it differs.
+    let app = &mut duel.apps[0];
+    app.render();
+    let with_notice = app.sw.as_rgba_bytes().to_vec();
+    app.rollback.as_mut().unwrap().session.last_desync = None;
+    app.render();
+    assert_ne!(app.sw.as_rgba_bytes(), with_notice);
+}
+
+/// Changes both simulations alike.
+fn edit_worlds(duel: &mut Duel, edit: impl Fn(&mut WorldState)) {
+    for app in &mut duel.apps {
+        edit(&mut app.rollback.as_mut().unwrap().session.sim.world);
+    }
+}
+
+#[test]
+fn leaving_the_results_ends_the_match_for_both_players() {
+    for (leaver, last_words_lost) in [(0, false), (1, false), (0, true), (1, true)] {
+        let mut duel = Duel::new();
+        duel.latency = 4;
+        // The second player has lost. Nobody touches a key until the results are up.
+        edit_worlds(&mut duel, |world| {
+            world.pool.slots[1].hp = 0;
+            world.round_counter = 130;
+        });
+        duel.rounds(40);
+        for app in &mut duel.apps {
+            assert!(app.is_rollback_active());
+            app.host_events.clear();
+        }
+
+        // The other side learns about this only after it has run past that tick.
+        duel.apps[leaver].send_vk_down(b'J');
+        duel.apps[leaver].send_vk_up(b'J');
+        let mut closed_after = [None; 2];
+        for round in 0..60 {
+            duel.round();
+            for (app, closed) in duel.apps.iter().zip(&mut closed_after) {
+                if closed.is_none() && !app.is_rollback_active() {
+                    *closed = Some(round);
+                    // The first to go cannot say goodbye.
+                    duel.connected &= !last_words_lost;
+                    if last_words_lost {
+                        duel.wire.clear();
+                    }
+                }
+            }
+        }
+        for (slot, app) in duel.apps.iter().enumerate() {
+            let closed = closed_after[slot].expect("both sides return to the menu");
+            assert!(closed < 50, "player {slot} waited {closed} rounds");
+            assert!(!app.in_battle());
+            let menu_music = app.host_events.iter().filter(|event| {
+                matches!(event, HostCallbackEvent::BgmPlay { wma_path, .. } if wma_path.contains("main"))
+            });
+            assert_eq!(menu_music.count(), 1);
+        }
+    }
+}
+
+#[test]
+fn the_arena_on_screen_is_the_one_the_fight_is_in() {
+    let mut duel = Duel::new();
+    duel.rounds(5);
+    let before = duel.apps[0].active_bg_id;
+    for (index, id) in [(1, 7), (0, 0), (1, 7)] {
+        edit_worlds(&mut duel, |world| world.bg_index = index);
+        duel.round();
+        for app in &duel.apps {
+            assert_ne!(app.active_bg_id, before);
+            assert_eq!(app.active_bg_id, id);
+        }
+    }
+}
+
+#[test]
+fn sounds_that_serve_as_music_wait_until_their_tick_is_confirmed() {
+    const TRACK: u32 = 40;
+    const PUNCH: u32 = 41;
+    let mut duel = Duel::new();
+    duel.rounds(10);
+    duel.connected = false;
+    duel.rounds(2);
+    let app = &mut duel.apps[0];
+    for (id, path) in [(TRACK, "data/m_theme.wav"), (PUNCH, "data/001.wav")] {
+        app.audio.register_sound_path(id, path);
+        app.audio.insert_sample(
+            id,
+            ResampledStereo {
+                src_sample_rate: 44_100,
+                src_channels: 2,
+                src_bits: 16,
+                stereo_i16: vec![1; 88_200 * 4],
+            },
+        );
+    }
+    assert!(app.audio.is_kate_music_track_id(TRACK) && !app.audio.is_kate_music_track_id(PUNCH));
+    app.host_events.clear();
+    let tick = app.world.tick_count as u32 + 1;
+    let sounds = [(TRACK, 900), (PUNCH, 901)].map(|(sound, voice_id)| RollbackAudioTrigger {
+        tick,
+        voice_id,
+        catchup_ticks: 0,
+        event: AudioEvent::ItemSound {
+            world_x: 300,
+            sound_id: sound as i32,
+        },
+    });
+    let sim = &mut app.rollback.as_mut().unwrap().session.sim;
+    sim.emitted_audio.extend(sounds);
+
+    let music_stops = |duel: &Duel| {
+        let events = duel.apps[0].host_events.iter();
+        events
+            .filter(|event| matches!(event, HostCallbackEvent::BgmStop))
+            .count()
+    };
+    duel.rounds(3);
+    assert_eq!(duel.apps[0].audio.active_channel_count(), 1, "the punch");
+    assert_eq!(music_stops(&duel), 0);
+    duel.connected = true;
+    duel.rounds(4);
+    assert_eq!(duel.apps[0].audio.active_channel_count(), 2);
+    assert_eq!(music_stops(&duel), 1);
+}
+
 /// Processes incoming datagrams until the remote inputs up to `tick` have arrived.
 fn wait_until_confirmed(app: &mut Lf2App, tick: u32) {
     let session = &mut app.rollback.as_mut().unwrap().session;
@@ -255,6 +533,119 @@ fn two_lf2_apps_converge_over_live_udp_room_relay() {
         "Live UDP room relay rollback peers must converge bit-for-bit"
     );
     drop(relay_handle);
+}
+
+/// The original game has four human seats at most, a rollback match has eight.
+#[test]
+fn every_seat_of_an_eight_player_rollback_match_obeys_its_player() {
+    const SEATS: usize = 8;
+    const TICKS: u32 = 60;
+    /// Ticks a datagram travels, so that every change of input arrives late and causes a rollback.
+    const LATENCY: u32 = 3;
+    /// Seat 0 starts walking at this tick, every other seat one tick after the seat before it.
+    const FIRST_STEP: u32 = 20;
+    let walks_right = |seat: usize| !seat.is_multiple_of(3);
+    let positions = |app: &Lf2App| -> [i32; SEATS] {
+        let world = &app.rollback.as_ref().unwrap().session.sim.world;
+        std::array::from_fn(|seat| {
+            assert!(world.pool.exists[seat]);
+            assert_eq!(world.pool.slots[seat].owner, seat as i32);
+            world.pool.slots[seat].x
+        })
+    };
+
+    let mut peers: Vec<Lf2App> = (0..SEATS)
+        .map(|seat| {
+            let mut app = build_app_with_fighters();
+            assert!(app.rollback_begin(0, 99, 1, 0x5EED, seat as i32, 0xFF));
+            app
+        })
+        .collect();
+    let start = positions(&peers[0]);
+
+    let mut wire: VecDeque<(u32, PeerId, Vec<u8>)> = VecDeque::new();
+    for tick in 1..=TICKS {
+        while wire.front().is_some_and(|&(arrival, ..)| arrival <= tick) {
+            let (_, to, packet) = wire.pop_front().unwrap();
+            assert_eq!(peers[to.0 as usize].rollback_push_datagram(&packet), 1);
+        }
+        for (seat, app) in peers.iter_mut().enumerate() {
+            if tick == FIRST_STEP + seat as u32 {
+                app.send_vk_down(if walks_right(seat) { b'D' } else { b'A' });
+            }
+            app.step_one_tick();
+            let transport = &mut app.rollback.as_mut().unwrap().session.transport;
+            let RollbackTransport::Wasm(queue) = transport else {
+                unreachable!("rollback_begin uses the datagram queue");
+            };
+            while let Some((to, packet)) = queue.pop_outgoing() {
+                wire.push_back((tick + LATENCY, to, packet));
+            }
+        }
+        if tick == FIRST_STEP - 1 {
+            for app in &peers {
+                assert_eq!(
+                    positions(app),
+                    start,
+                    "a fighter moved before its player did"
+                );
+            }
+        }
+    }
+    for (_, to, packet) in wire {
+        assert_eq!(peers[to.0 as usize].rollback_push_datagram(&packet), 1);
+    }
+
+    for app in &mut peers {
+        let session = &mut app.rollback.as_mut().unwrap().session;
+        session.flush_remote_and_reconcile();
+        assert_eq!(session.confirmed_tick(), TICKS);
+        assert_eq!(session.last_desync, None);
+        assert!(session.total_rollbacks > 0);
+    }
+    let end = positions(&peers[0]);
+    for seat in 0..SEATS {
+        let walked = end[seat] - start[seat];
+        let forward = if walks_right(seat) { walked } else { -walked };
+        assert!(
+            forward > 50,
+            "seat {seat} should have walked the other way or further than {walked} px"
+        );
+    }
+    let hash = |app: &Lf2App| {
+        let session = &app.rollback.as_ref().unwrap().session;
+        session.sim.world.state_hash64()
+    };
+    for app in &peers {
+        assert_eq!(positions(app), end);
+        assert_eq!(hash(app), hash(&peers[0]));
+    }
+}
+
+/// Whatever a player did before joining must not show up in the shared match.
+#[test]
+fn a_rollback_match_starts_the_same_after_a_local_game() {
+    let mut fresh = build_app_with_fighters();
+    let mut used = build_app_with_fighters();
+    used.unlock_lf2net();
+    used.quick_vs(11, 10, 99);
+    used.send_vk_down(b'D');
+    for _ in 0..200 {
+        used.step_one_tick();
+    }
+    used.world.pool.slots[6].click_attack = true;
+    let unlocked = used.world.cheat_herofighter;
+    assert!(unlocked);
+
+    for (seat, app) in [&mut fresh, &mut used].into_iter().enumerate() {
+        assert!(app.rollback_begin(0, 99, 1, 0xF00D, seat as i32, 0b11));
+    }
+    let start = |app: &Lf2App| app.rollback.as_ref().unwrap().session.sim.world.clone();
+    assert_eq!(start(&used).pool, start(&fresh).pool);
+    assert_eq!(start(&used).state_hash64(), start(&fresh).state_hash64());
+
+    used.rollback_end();
+    assert_eq!(used.world.cheat_herofighter, unlocked);
 }
 
 #[test]

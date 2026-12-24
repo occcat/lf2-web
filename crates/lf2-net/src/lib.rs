@@ -25,13 +25,10 @@ pub use relay::{
     RELAY_CMD_LEAVE, RELAY_CTRL_MAGIC,
 };
 pub use session::{
-    DesyncReport, GgpoSession, RemotePeerConfig, SessionConfig, SpectatorFeed, SpectatorFrame,
-    TickReport,
+    DesyncCause, DesyncReport, GgpoSession, RemotePeerConfig, SessionConfig, SpectatorFeed,
+    SpectatorFrame, StallReport, TickReport,
 };
-pub use sim::{
-    CompactSlotSnapshot, RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES,
-    SNAPSHOT_RING_LEN,
-};
+pub use sim::{RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES, SNAPSHOT_RING_LEN};
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::UdpTransport;
 pub use transport::{NetError, NetTransport, PeerId, WasmDatagramQueue};
@@ -53,6 +50,7 @@ mod tests {
         frame: u32,
     }
 
+    #[derive(Clone)]
     struct MiniLf2Sim {
         tick: u32,
         rng_state: u32,
@@ -88,17 +86,11 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct MiniAux {
-        tick: u32,
-        rng_state: u32,
-    }
-
     impl RollbackSim for MiniLf2Sim {
-        type Snapshot = CompactSlotSnapshot<Fighter, MiniAux>;
+        type Snapshot = Self;
 
         fn alloc_snapshot(&self) -> Self::Snapshot {
-            CompactSlotSnapshot::with_capacity(self.player_count)
+            self.clone()
         }
 
         fn tick(&self) -> u32 {
@@ -161,23 +153,11 @@ mod tests {
         }
 
         fn capture_snapshot(&self, dst: &mut Self::Snapshot) {
-            dst.clear_preserving_capacity();
-            dst.aux = MiniAux {
-                tick: self.tick,
-                rng_state: self.rng_state,
-            };
-            for i in 0..self.player_count {
-                dst.active_slots.push(i as u16);
-                dst.dense_objects.push(self.fighters[i]);
-            }
+            dst.clone_from(self);
         }
 
         fn restore_snapshot(&mut self, src: &Self::Snapshot) {
-            self.tick = src.aux.tick;
-            self.rng_state = src.aux.rng_state;
-            for (idx, &slot) in src.active_slots.iter().enumerate() {
-                self.fighters[slot as usize] = src.dense_objects[idx];
-            }
+            self.clone_from(src);
         }
 
         fn state_hash64(&self) -> u64 {
@@ -327,24 +307,33 @@ mod tests {
 
             // Simulate ~60% packet loss (never losing >5 consecutive ticks so 8-frame redundancy recovers)
             // plus out-of-order 1..=3 tick arrival jitter; final 2 ticks delivered reliably for end-of-test convergence.
+            // One draw per tick and direction, so the pattern does not depend on how many datagrams are sent.
+            let lost = tick < 78 && tick % 4 != 0 && next_pct() < 60;
+            let delay = if lost || tick >= 78 {
+                0
+            } else {
+                1 + (next_pct() % 3)
+            };
             while let Some((_to, pkt)) = peer_a.transport.pop_outgoing() {
                 total_pkts += 1;
-                let force_keep = tick >= 78 || (tick % 4 == 0);
-                if force_keep || next_pct() >= 60 {
-                    let delay = if tick >= 78 { 0 } else { 1 + (next_pct() % 3) };
-                    in_flight_a_to_b.push((tick + delay, pkt));
-                } else {
+                if lost {
                     dropped_pkts += 1;
+                } else {
+                    in_flight_a_to_b.push((tick + delay, pkt));
                 }
             }
+            let lost = tick < 78 && tick % 4 != 1 && next_pct() < 60;
+            let delay = if lost || tick >= 78 {
+                0
+            } else {
+                1 + (next_pct() % 3)
+            };
             while let Some((_to, pkt)) = peer_b.transport.pop_outgoing() {
                 total_pkts += 1;
-                let force_keep = tick >= 78 || (tick % 4 == 1);
-                if force_keep || next_pct() >= 60 {
-                    let delay = if tick >= 78 { 0 } else { 1 + (next_pct() % 3) };
-                    in_flight_b_to_a.push((tick + delay, pkt));
-                } else {
+                if lost {
                     dropped_pkts += 1;
+                } else {
+                    in_flight_b_to_a.push((tick + delay, pkt));
                 }
             }
         }
@@ -547,6 +536,12 @@ mod tests {
             .expect("corrupted hash must trigger DesyncReport");
         assert_eq!(desync.tick, 1);
         assert_eq!(desync.peer_id, PeerId(1));
-        assert_eq!(desync.remote_hash32, 0xBAD0_F00D);
+        assert!(matches!(
+            desync.cause,
+            DesyncCause::StateHash {
+                remote: 0xBAD0_F00D,
+                ..
+            }
+        ));
     }
 }

@@ -26,6 +26,7 @@ node crates/lf2-bench/wasm.cjs before.wasm after.wasm raster
 | `assets/` | 位图解码、边缘平滑、行程编译、解压、校验、音效解码 | 否 |
 | `audio/`、`lua/`、`net/` | 混音、脚本执行、联机数据包 | 否 |
 | `sim/<版本>/` | 八人对战的单帧模拟 | 是 |
+| `rollback/<版本>/` | 再打 600 帧后存一次快照、恢复一次、算一次状态哈希，以及完整的 8 帧回滚 | 是 |
 
 真实资源从最近一层祖先目录的 `dist/` 读取，也可用 `LF2_DIST_DIR` 指定。找不到时跳过相关用例。
 

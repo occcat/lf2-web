@@ -7,6 +7,7 @@
 pub mod bgm;
 pub mod mixer;
 pub mod rollback;
+pub mod stream;
 pub mod wav;
 
 pub use bgm::{
@@ -24,6 +25,10 @@ pub use mixer::{
 pub use rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES, MICRO_FADE_MS,
     ROLLBACK_WINDOW_TICKS,
+};
+pub use stream::{
+    AudioCommand, RealtimeMixer, VoiceStart, COMMAND_WORDS, LATE_LIMIT_MS, STREAM_ABI_VERSION,
+    UI_LATE_LIMIT_MS,
 };
 pub use wav::{
     build_pcm_wav, decode_and_resample_44k, decode_wav, decode_wav_delta_pcm, encode_dp1_wav,

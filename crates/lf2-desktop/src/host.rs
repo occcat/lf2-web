@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use bytemuck::{Pod, Zeroable};
 use lf2_core::constants::{Edition, TICK_STEP_BATTLE_MS, WINDOW_HEIGHT, WINDOW_WIDTH};
 
+use crate::sfx::SfxSender;
+
 /// Logical framebuffer width (`794 px`).
 pub const FB_WIDTH: u32 = WINDOW_WIDTH as u32;
 /// Logical framebuffer height (`550 px`).
@@ -99,6 +101,12 @@ pub trait DesktopEngineHost: 'static {
 
     /// Mix `out_stereo_f32.len() / 2` stereo frames into `out_stereo_f32` (interleaved L, R).
     fn mix_audio(&mut self, out_stereo_f32: &mut [f32]);
+
+    /// Sends pending sound-effect commands to the mixer in the audio callback. Hosts that return
+    /// false are mixed on the event loop through [`Self::mix_audio`] instead.
+    fn stream_sfx(&mut self, _sfx: &mut SfxSender) -> bool {
+        false
+    }
 
     /// Drain the next pending BGM command, if any.
     fn take_bgm_command(&mut self) -> Option<BgmCommand>;

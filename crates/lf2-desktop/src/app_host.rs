@@ -16,6 +16,7 @@ use lf2_core::vfs::MemoryVfs;
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::sfx::SfxSender;
 
 /// Production 64-bit native host wrapping [`Lf2App`].
 pub struct AppDesktopHost {
@@ -173,6 +174,19 @@ impl DesktopEngineHost for AppDesktopHost {
         } else {
             self.app.audio.mix_f32(out_stereo_f32);
         }
+    }
+
+    fn stream_sfx(&mut self, sfx: &mut SfxSender) -> bool {
+        if !self.app.audio.is_streaming() {
+            self.app.audio_stream_begin();
+        }
+        self.app.audio.advance_stream(sfx.take_played_frames());
+        let commands = self.app.audio_stream_commands();
+        sfx.send(commands, &mut self.app.audio);
+        if !sfx.is_open() {
+            self.app.audio_stream_end();
+        }
+        sfx.is_open()
     }
 
     fn take_bgm_command(&mut self) -> Option<BgmCommand> {

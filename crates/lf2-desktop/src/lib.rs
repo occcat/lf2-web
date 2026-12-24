@@ -14,6 +14,7 @@ pub mod app_host;
 pub mod bgm;
 pub mod cli;
 pub mod host;
+pub mod sfx;
 
 pub use app_host::{mount_assets_into_vfs, AppDesktopHost};
 

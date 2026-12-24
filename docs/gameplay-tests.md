@@ -71,11 +71,20 @@ done
 cargo test -p lf2-gameplay --release --locked --test missing_frame_census -- --ignored --nocapture
 ```
 
-五版同时运行。每版让全部可选角色分组进行八人电脑对战，再打前四个大关的开头，编译完成后约需一分钟。资源默认取上级目录中的 `dist/`，也可用 `LF2_DIST_DIR` 指定。
+五版同时运行，包含两项。第一项让全部可选角色分组进行八人电脑对战，再打前四个大关的开头，编译完成后约需一分钟。第二项逐条重放数据里每个指向未定义帧的 `next`、`opoint` 和关卡 `act`，以及引擎在受击、投掷、落地时写入的固定帧号，数秒完成。资源默认取上级目录中的 `dist/`，也可用 `LF2_DIST_DIR` 指定。
 
-输出列出每种对象停在哪个未定义帧、累计多少帧、其中多少帧有影子，以及单个对象的最长停留。最长停留超过 150 帧即失败。被抛到空中的石头会在未定义帧上停留几十帧，落地后恢复，被拿在手里的武器也会短暂经过未定义帧，这两种都属正常。
+输出列出每种对象停在哪个未定义帧、累计多少帧、其中多少帧有影子，以及单个对象的最长停留。最长停留超过 150 帧即失败。被抛到空中的石头会在未定义帧上停留几十帧，落地后恢复，被拿在手里的武器也会短暂经过未定义帧，这两种都属正常。重放结果中，`Recovered` 表示回到已定义的帧，`Removed` 表示对象被清除，`Unused` 表示这条引用没有触发，`Stuck` 即失败。关卡里的人物只允许 `Recovered`，否则该阶段无法通过。
 
-合成数据用例 `cargo test -p lf2-gameplay --locked --test undefined_frame` 不需要资源，覆盖下落、落地、清除、手持武器、燃烧烟雾、飞行物受击和人物恢复。
+合成数据用例 `cargo test -p lf2-gameplay --locked --test undefined_frame` 不需要资源，覆盖下落、落地、清除、手持武器、燃烧烟雾、武器与飞行物受击、人物恢复和关卡首领出生。
+
+四个关卡的首领出生在未定义帧上，修改关卡生成或人物切帧后用下面的命令确认仍能过关：
+
+```bash
+node tools/qa_stage.cjs --edition ntsd --fighters 50 --start 1 --seeds 1,2 --budget 14000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver1 --fighters 51 --start 22 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 47 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition ver2 --fighters 52 --start 31 --seeds 1,2 --budget 30000 --assisted --stop-after 1 --require-clear
+```
 
 ## 闯关
 

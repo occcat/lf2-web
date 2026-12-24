@@ -1346,8 +1346,7 @@ impl Lf2App {
     fn leave_match(&mut self) {
         let ended = self.world.survival_runtime.is_curtain_finished();
         let next = match self.router.char_select.selected_mode {
-            GameMode::Vs => SceneId::CharSelect,
-            GameMode::Stage if !ended => SceneId::CharSelect,
+            GameMode::Vs | GameMode::Stage if !ended => SceneId::CharSelect,
             _ => SceneId::Title,
         };
         self.leave_battle(next);

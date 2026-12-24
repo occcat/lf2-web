@@ -48,6 +48,24 @@ cargo run --release -p lf2-gameplay --example original_parity -- show <目录> v
 
 场景名是「角色编号:起始帧:摆位」。`.scenes` 是文本，可以手写一行来摆自己的场景，格式见 `scenes.py` 开头。
 
+### 先确认起始帧
+
+场景可以把角色放在任意一帧，包括对局里不会出现的帧。**从摆位得出「某招失效」之前，先确认玩家真的会从这一帧开始**：
+
+```bash
+cargo run --release -p lf2-gameplay --example original_parity -- reach ntsd 6:121 6:232 6:240
+```
+
+| 输出 | 含义 |
+| --- | --- |
+| `standing 0 -[defend+up+attack]-> 240` | 能切入，后面是从站立到这一帧的按键 |
+| 末尾带 `(only by next)` | 对局会经过，但只由前一帧的 `next` 走到。摆位等于从外部切入，首帧的计时与对局不同，应改从更早的帧开始 |
+| `never reached` | 没有按键、`next`、抓取或命中通向它，摆位的结果与对局无关 |
+
+`compare` 会列出起始帧属于后两种的场景，`.tsv` 的 `start` 列也有标注。检查只看数据里的指向，不看蓝量、状态和时机，所以「走不到」是确定的，「能走到」还要用真实按键复核。
+
+两种误判都发生过：NTSD 6 号的 121 帧没有任何入口，直接摆上去按前加攻击，会得出「投掷失效」；它的抓取投掷其实是防+上+攻，由 `next` 走到投掷帧 232，一直有效。
+
 ### 防止退步的用例
 
 `original_parity` 示例自带一个 `#[ignore]` 用例，核对每个版本与原版完全一致的场景数没有减少。把 `<目录>` 里的 `<版本>.scenes` 与 `<版本>.trace` 放进 `LF2_ORACLE_DIR/original-parity/` 后运行：
@@ -69,8 +87,6 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 | 角色处于命中停顿时不触发 `opoint`，打人和挨打都算。飞行物和武器不受限制 | `0x0041BC90` | 同上 |
 
 `cargo test -p lf2-gameplay --locked --test original_timing` 用合成数据逐条固定，不需要资源。自己写测试数据时，不要让角色直接从带 `opoint` 的帧起手，先经过一个 `wait: 0` 的空帧。
-
-第一条有一个容易误认为缺陷的结果：NTSD 6 号角色抓住对手后按前加攻击，对手只会落地，不会被扔出去。它的投掷帧 232 是 `wait: 0`，按键切入时当帧就过去了，投掷来不及执行。同一份数据放进 2.0a 的战斗循环也是如此。
 
 ## 比较什么
 

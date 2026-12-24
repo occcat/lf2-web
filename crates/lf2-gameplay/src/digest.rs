@@ -342,7 +342,7 @@ digest_structs! {
     }
     StageRuntime {
         active_queue, current_stage_id, current_phase, phase_ticks, cleared, failed, phase_spawned,
-        phase_has_boss, difficulty, human_players, bg_width, bg_zmin, bg_zmax, hero_bag,
+        phase_has_boss, difficulty, human_players, bound, bg_zmin, bg_zmax, hero_bag,
         hero_bag_cursor, vars, input_locked,
     }
     SurvivalRuntime {

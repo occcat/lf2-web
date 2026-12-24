@@ -582,18 +582,14 @@ fn stages_with_strangers_and_silence_are_found() {
     }
 }
 
-/// How many differences from the original nobody has settled yet, next to those in [`kept`]. They
-/// come from a typo in the files, a `wait:` without a space behind it. The missing sheets are left
-/// out by the packing script.
+/// How many differences from the original nobody has settled yet, next to those in [`kept`]. The
+/// missing sheets are left out by the packing script.
 const KNOWN: [(Edition, &[(&str, usize)]); 5] = [
     (Edition::Vanilla, &[]),
     (Edition::Kate1, &[]),
     (Edition::Kate2, &[]),
     (Edition::Kate3, &[]),
-    (
-        Edition::Ntsd,
-        &[("read-differently", 4), ("missing-sheet", 2)],
-    ),
+    (Edition::Ntsd, &[("missing-sheet", 2)]),
 ];
 
 #[test]

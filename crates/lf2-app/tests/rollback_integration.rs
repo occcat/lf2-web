@@ -321,6 +321,38 @@ fn an_outage_pauses_the_match_and_keeps_taps_for_when_it_goes_on() {
 }
 
 #[test]
+fn volume_keys_change_this_computer_only() {
+    let mut duel = Duel::new();
+    duel.rounds(30);
+    let cheat = duel.apps[0].world.cheat_lf2net;
+    let keys = [VirtualKey::F11, VirtualKey::F11, VirtualKey::F12].map(VirtualKey::as_u8);
+    let forbidden = VirtualKey::F1.as_u8()..=VirtualKey::F9.as_u8();
+    let typed = [
+        b'L',
+        b'F',
+        b'2',
+        VirtualKey::OemPeriod.as_u8(),
+        b'N',
+        b'E',
+        b'T',
+    ];
+    for key in keys.into_iter().chain(forbidden).chain(typed) {
+        duel.apps[0].send_vk_down(key);
+        duel.round();
+        duel.apps[0].send_vk_up(key);
+    }
+    assert_eq!(duel.apps[0].master_volume_pct(), 95);
+    assert_eq!(duel.apps[0].audio.bgm.volume(), 95);
+    assert_eq!(duel.apps[1].master_volume_pct(), 100);
+    assert!(duel.apps[0].router.input.volume_display_timer > 0);
+    assert!(!duel.apps[0].world.battle_paused);
+    assert_eq!(duel.apps[0].world.cheat_lf2net, cheat);
+    duel.rounds(100);
+    assert_eq!(duel.apps[0].router.input.volume_display_timer, 0);
+    duel.assert_same_fight();
+}
+
+#[test]
 fn a_desync_is_shown_and_stays_on_screen() {
     let mut duel = Duel::new();
     duel.rounds(10);

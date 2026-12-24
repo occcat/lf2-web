@@ -446,6 +446,14 @@ pub fn render_title(
         );
     }
 
+    if let Some(notice) = title.notice {
+        let width = notice.len() as i32 * 8 + 24;
+        let area = Rect::new((WINDOW_WIDTH - width) / 2, 524, width, 22);
+        draw_box(renderer, area, [90, 30, 20, 235], [255, 170, 110, 255]);
+        let (x, y) = (area.x + 12, area.y + 7);
+        renderer.draw_text(notice, x, y, 255, 235, 200, 1, true);
+    }
+
     if title.about_open {
         let hint = "Enter, Esc or click to close";
         render_text_panel(renderer, about_lines(edition), hint);

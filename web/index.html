@@ -216,7 +216,7 @@
   #canvasFrame.expanded #functionControls { position: absolute; right: 51px; top: 14px; }
   #canvasFrame.expanded #functionToggle { background: #15151bcc; border: 1px solid #ffffff26; }
   #canvasFrame.expanded #functionPanel { right: -37px; }
-  @media (min-width: 661px), (max-width: 349px), (orientation: landscape) {
+  @media (min-width: 661px), (max-width: 374px), (orientation: landscape) {
     @container (max-width: 610px) {
       #functionToggle span { display: none; }
       #functionToggle { padding: 0 5px; }
@@ -311,7 +311,10 @@
   }
   @media(max-width: 660px) {
     :root { --pad: 14px; }
-    header { height: auto; padding: 10px 12px; flex-wrap: wrap; }
+    header { height: auto; padding: 10px 12px; flex-wrap: wrap; position: relative; }
+    /* 面板对齐顶栏而不是按钮，按钮位置变动时也不会超出窗口。 */
+    header #functionControls { position: static; }
+    header #functionPanel { top: 47px; right: 12px; }
     #kateSubRow:not(.hidden) { display: contents; }
     #kateSubRow .divider { display: none; }
     #modePills { order: 1; width: 100%; margin-top: 6px; }
@@ -321,6 +324,9 @@
     .controls { flex-wrap: wrap; gap: 14px; }
     #keyGuide { order: 1; width: 100%; gap: 10px; }
     #engineTelemetry { gap: 10px; }
+  }
+  @media(max-width: 339px) {
+    header > .i-game { display: none; }
   }
   @media(max-height: 720px) {
     .nav-scroll { padding-top: 0; }

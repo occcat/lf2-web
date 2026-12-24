@@ -120,6 +120,10 @@ impl Cell {
         same_shape((&self.image, self.rect), (&other.image, other.rect))
     }
 
+    fn is_in_bitmap(&self) -> bool {
+        overlap(&self.image, self.rect) != Overlap::Outside
+    }
+
     /// DirectDraw refuses to copy from outside a surface, even if only a part of it is.
     fn drawn_by_original(&self) -> bool {
         overlap(&self.image, self.rect) == Overlap::Inside
@@ -542,7 +546,7 @@ impl ObjectAudit<'_> {
                         frames.push(id);
                     }
                     (None, Some(_)) => wrong.push(id),
-                    (Some(_), None) => lost.push(id),
+                    (Some(port), None) if port.is_in_bitmap() => lost.push(id),
                     _ => {}
                 }
             }
@@ -685,7 +689,8 @@ pub fn picture_offsets(db: &AssetDb, id: u32) -> BTreeSet<i32> {
     if (30..=36).contains(&id) {
         offsets.insert(140);
     }
-    if (30..=39).contains(&id) {
+    // 38 is no kind of soldier.
+    if (30..=39).contains(&id) && id != 38 {
         offsets.insert(match (db.edition, id) {
             (lf2_core::Edition::Ntsd, 30) => 140,
             (lf2_core::Edition::Ntsd, _) => 0,

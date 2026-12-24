@@ -7,6 +7,7 @@
 
 mod bitmap;
 mod finding;
+mod kept;
 mod objects;
 mod original;
 mod placement;
@@ -46,6 +47,7 @@ fn audit(db: &AssetDb, vfs: &MemoryVfs, shipped: &Shipped) -> (Totals, Vec<Findi
     scenes::check_stages(db, shipped.music.as_ref(), &mut findings);
     scenes::check_sounds(db, &objects, &shipped.files, &mut findings);
     ui::check(&bitmaps, &mut findings);
+    kept::mark(db.edition, &mut findings);
     findings.sort_by_key(|f| (f.cause, f.severity, f.known.is_some()));
     let frames = || db.files.iter().flat_map(|file| &file.frames.frames);
     let totals = Totals {

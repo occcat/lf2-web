@@ -25,6 +25,7 @@ pub struct AppDesktopHost {
     title: String,
     mounted_files: usize,
     pending_bgm: VecDeque<BgmCommand>,
+    fullscreen_toggle: bool,
 }
 
 impl AppDesktopHost {
@@ -50,6 +51,7 @@ impl AppDesktopHost {
             title,
             mounted_files,
             pending_bgm: VecDeque::new(),
+            fullscreen_toggle: false,
         };
         host.drain_app_events();
         Ok(host)
@@ -123,9 +125,9 @@ impl AppDesktopHost {
                     self.pending_bgm
                         .push_back(BgmCommand::SetVolume(v.clamp(0, 100) as u8));
                 }
+                HostCallbackEvent::ToggleFullscreen => self.fullscreen_toggle ^= true,
                 HostCallbackEvent::ShowKateModal
                 | HostCallbackEvent::OpenOnline
-                | HostCallbackEvent::ToggleFullscreen
                 | HostCallbackEvent::QuitRequested => {}
             }
         }
@@ -150,6 +152,10 @@ impl DesktopEngineHost for AppDesktopHost {
         let keep = self.app.tick_with_dt_ms(dt_ms);
         self.drain_app_events();
         keep
+    }
+
+    fn take_fullscreen_toggle(&mut self) -> bool {
+        std::mem::take(&mut self.fullscreen_toggle)
     }
 
     fn ms_until_next_step(&self) -> f64 {
@@ -388,6 +394,8 @@ fn mount_raw_directory(root: &Path, vfs: &mut MemoryVfs) -> Result<usize, String
 mod tests {
     use super::*;
     use crate::host::FB_BYTE_LEN;
+    use lf2_app::scenes::options::FULLSCREEN_BUTTON;
+    use lf2_app::SceneId;
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
@@ -401,5 +409,18 @@ mod tests {
         let mut pcm = [1.0f32; 256];
         host.mix_audio(&mut pcm);
         assert!(pcm.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn the_fullscreen_button_of_the_control_settings_reaches_the_window() {
+        let mut host =
+            AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Vanilla)
+                .expect("graceful startup without assets");
+        host.app.router.change_scene(SceneId::Options, None);
+        assert!(!host.take_fullscreen_toggle());
+        host.on_mouse(FULLSCREEN_BUTTON.x, FULLSCREEN_BUTTON.y, 1);
+        assert!(host.tick(33.0));
+        assert!(host.take_fullscreen_toggle());
+        assert!(!host.take_fullscreen_toggle(), "reported once");
     }
 }

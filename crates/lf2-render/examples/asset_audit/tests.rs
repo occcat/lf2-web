@@ -185,6 +185,12 @@ fn recoloured_sheets_are_looked_up_like_in_the_original() {
     let findings = files.audit();
     let only = of(&findings, "shifted-only-in-port");
     assert_eq!(only.len(), 1, "{findings:?}");
+    assert_eq!(only[0].known, Some("docs/original-parity.md"));
+
+    // The usual picture is not in the bitmap either.
+    files.vfs.write_file("a.bmp", sheet(2, 1, 0, &[]));
+    let findings = files.audit();
+    assert_eq!(of(&findings, "shifted-only-in-port").len(), 0);
 }
 
 #[test]
@@ -251,6 +257,19 @@ fn numbers_the_original_reads_differently_are_found() {
         of(&findings, "word-without-number")[0].detail["word"],
         "hit_a:"
     );
+}
+
+#[test]
+fn differences_kept_on_purpose_are_told_apart() {
+    let nameless =
+        "<frame> 332\n pic: 2 state: 3 wait: 1 next: 0 centerx: 10 centery: 16\n<frame_end>\n";
+    let frames = frame(0, 0, 332, "") + nameless;
+    let mut findings = Files::new().object(4, 0, FIGHTER, &frames).audit();
+    // The original edition has no such exception.
+    assert_eq!(of(&findings, "read-differently")[0].known, None);
+    kept::mark(Edition::Kate1, &mut findings);
+    let read = of(&findings, "read-differently");
+    assert_eq!(read[0].known, Some("docs/original-parity.md"));
 }
 
 #[test]
@@ -563,28 +582,19 @@ fn stages_with_strangers_and_silence_are_found() {
     }
 }
 
-/// How many differences from the original are known. All of them come from typos in the files: some
-/// the port repairs, like a frame without a name. In others it loses something, like the first of
-/// two definitions of the same frame. The missing sheets are left out by the packing script.
+/// How many differences from the original nobody has settled yet, next to those in [`kept`]. They
+/// come from typos in the files: a frame that is defined twice, a missing `itr_end:`, a `wait:`
+/// without a space behind it. The missing sheets are left out by the packing script.
 const KNOWN: [(Edition, &[(&str, usize)]); 5] = [
     (Edition::Vanilla, &[]),
-    (
-        Edition::Kate1,
-        &[("read-differently", 6), ("frame-only-in-port", 2)],
-    ),
-    (
-        Edition::Kate2,
-        &[("read-differently", 7), ("frame-only-in-port", 2)],
-    ),
-    (
-        Edition::Kate3,
-        &[("read-differently", 7), ("frame-only-in-port", 2)],
-    ),
+    (Edition::Kate1, &[("read-differently", 1)]),
+    (Edition::Kate2, &[("read-differently", 1)]),
+    (Edition::Kate3, &[("read-differently", 2)]),
     (
         Edition::Ntsd,
         &[
-            ("read-differently", 19),
-            ("frame-only-in-port", 7),
+            ("read-differently", 9),
+            ("frame-only-in-port", 5),
             ("missing-sheet", 2),
         ],
     ),
@@ -601,7 +611,8 @@ fn the_real_files_have_no_new_flaws() {
     for (edition, known) in KNOWN {
         let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
         let ours = |f: &&Finding| {
-            f.cause == Cause::Port && f.severity != Severity::Low || f.issue.starts_with("missing-")
+            let settled = f.known.is_some() || f.severity == Severity::Low;
+            f.cause == Cause::Port && !settled || f.issue.starts_with("missing-")
         };
         for finding in results[&edition].1.iter().filter(ours) {
             *counts.entry(finding.issue).or_default() += 1;
@@ -616,6 +627,23 @@ fn the_real_files_have_no_new_flaws() {
                     "{}: {count} {issue}, not {limit}",
                     edition.as_str()
                 ));
+            }
+        }
+    }
+    // Whatever is written down as kept has to be there still.
+    for (editions, object, frames) in kept::FRAMES {
+        for (edition, frame) in editions
+            .iter()
+            .flat_map(|e| frames.iter().map(move |f| (e, *f)))
+        {
+            let place = (Some(i64::from(object)), Some(i64::from(frame)));
+            let found = results[edition].1.iter().any(|f| {
+                ["read-differently", "frame-only-in-port"].contains(&f.issue)
+                    && (f.number("object"), f.number("frame")) == place
+            });
+            if !found {
+                let edition = edition.as_str();
+                wrong.push(format!("{edition}: {object}:{frame} is no exception"));
             }
         }
     }

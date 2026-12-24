@@ -1,5 +1,8 @@
-//! `taction` may lead straight to a throw frame whose `vaction` is a falling frame, so the victim has
-//! left its caught frame by the time the throw runs. `0x00418C30` throws it all the same.
+//! A victim may have left its caught frame by the time the throw runs. `0x00418C30` throws it all the
+//! same. In play that takes a third fighter who knocks the victim away on that very tick.
+//!
+//! Here `taction` leads straight to a throw frame whose `vaction` is a falling frame. NTSD's object 6
+//! has such a pair, 121 and 232, but nothing ever leads to its frame 121.
 
 use lf2_core::{Edition, GameMode, MemoryVfs, FACING_RIGHT};
 use lf2_data::{encrypt_dat, AssetDb};
@@ -142,8 +145,7 @@ fn throw_by_key(wait: u32) -> (Object, Object) {
 
 /// The throw runs a tick after the key, before the frame moves on. The key's own tick counts towards
 /// the `wait` of the throw frame (`0x0040D960`), so with `wait: 0` that frame is already over by
-/// then: the victim is let go and lands unhurt. The one such move, 121 to 232 of NTSD's object 6,
-/// ends the same way when the original's battle loop plays it.
+/// then: the victim is let go and lands unhurt, as in the original's battle loop.
 #[test]
 fn the_throw_key_flings_a_held_victim_unless_the_throw_frame_has_no_wait() {
     let (thrower, flung) = throw_by_key(1);

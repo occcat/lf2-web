@@ -377,6 +377,24 @@ fn a_match_has_the_difficulty_that_the_bracket_shows() {
     assert_eq!(app.world.difficulty, chosen);
 }
 
+/// Lines connect every two rows, so these have to meet.
+#[test]
+fn the_table_shows_who_plays_against_whom() {
+    for (mode, in_match) in [(GameMode::OneOnOne, 2), (GameMode::TwoOnTwo, 4)] {
+        for draw in 1..=4 {
+            let mut app = championship(mode, &[0], draw);
+            let rows: Vec<i32> = (texts(&mut app).iter())
+                .filter_map(|text| text.strip_prefix("Slot ")?.split(' ').next()?.parse().ok())
+                .map(|number: i32| number - 1)
+                .collect();
+            assert!(next_match(&mut app));
+            let m = app.world.tournament_active_match.as_ref().unwrap();
+            let playing = [&m.team1_slots[..], &m.team2_slots[..]].concat();
+            assert!(rows.chunks(in_match).any(|together| together == playing));
+        }
+    }
+}
+
 #[test]
 fn f4_leaves_the_championship() {
     let mut app = championship(GameMode::OneOnOne, &[0], 1);

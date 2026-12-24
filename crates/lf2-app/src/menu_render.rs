@@ -1098,7 +1098,9 @@ pub fn render_tournament(
 
     let count = mgr.contestants.len().min(8);
     for i in 0..count {
-        let c = &mgr.contestants[i];
+        // Whoever has been drawn for this place, so that the lines show who plays against whom.
+        let slot = mgr.seed_order[i] as usize;
+        let c = &mgr.contestants[slot];
         let ry = row_y(i as i32);
         let sel = st == TournamentState::Select && tournament.cursor == i as i32;
 
@@ -1143,12 +1145,12 @@ pub fn render_tournament(
         } else {
             roster_entry.map(|e| e.name.as_str()).unwrap_or(&c.name)
         };
-        let ctrl = match mgr.human_number(i) {
+        let ctrl = match mgr.human_number(slot) {
             Some(number) => format!("HUMAN {number}"),
             None => "CPU".into(),
         };
         renderer.draw_text(
-            &format!("Slot {}  {}  {}", i + 1, ctrl, cname),
+            &format!("Slot {}  {}  {}", slot + 1, ctrl, cname),
             140,
             ry + 18,
             255,

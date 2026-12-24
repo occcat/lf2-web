@@ -45,6 +45,8 @@ use lf2_net::{PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQ
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 use lf2_stream::{MountedPack, PendingMountQueue, StreamError};
 
+const MENU_MUSIC: &str = "bgm/main.wma";
+
 /// Host-side callback event emitted by [`Lf2App`] for the Web JS bridge or 64-bit Desktop host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCallbackEvent {
@@ -356,7 +358,7 @@ impl Lf2App {
         // Step 6 & 7: Enter Title scene, start menu BGM if interactive, and render initial frame
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
         if enter_title_with_bgm {
-            self.audio.bgm.play("bgm/main.wma");
+            self.audio.bgm.play(MENU_MUSIC);
             self.flush_bgm_commands();
             self.render();
         } else {
@@ -1374,14 +1376,49 @@ impl Lf2App {
     }
 
     pub fn return_to_menu(&mut self) {
+        self.close_match();
+        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.audio.bgm.play(MENU_MUSIC);
+        self.flush_bgm_commands();
+    }
+
+    fn close_match(&mut self) {
         self.cancel_prewarm();
         self.world.reset_match();
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
         self.request_redraw();
-        self.audio.bgm.play("bgm/main.wma");
+    }
+
+    /// Where the players go once their match is over (`0x0041bc90`).
+    fn leave_finished_match(&mut self) {
+        match self.world.mode {
+            GameMode::Battle => self.return_to_battle_setup(),
+            _ => self.return_to_menu(),
+        }
+    }
+
+    /// Back to the setup page, ready for the same fight again. Leaders that were drawn at random
+    /// stay the same ones. The music of the match goes on.
+    fn return_to_battle_setup(&mut self) {
+        self.close_match();
+        for (seat, &drawn) in self
+            .router
+            .char_select
+            .slots
+            .iter_mut()
+            .zip(&self.round_roster)
+        {
+            if seat.joined {
+                seat.roster_idx = drawn;
+            }
+        }
+        // The key that closed the score board must not start the next match.
+        self.reset_input();
+        self.router.scene = SceneId::BattleSetup;
+        let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
+        self.router.battle_setup.resume(mouse);
         self.flush_bgm_commands();
     }
 
@@ -2149,12 +2186,12 @@ impl Lf2App {
 
         let events = std::mem::take(&mut self.world.world_events);
         if self.apply_world_events(events, suppress_audio) {
-            self.return_to_menu();
+            self.leave_finished_match();
         }
         Some(rec)
     }
 
-    /// Does what the simulation asked of its host. Returns whether to go back to the menu.
+    /// Does what the simulation asked of its host. Returns whether the match is over.
     fn apply_world_events(&mut self, events: Vec<WorldEvent>, suppress_audio: bool) -> bool {
         let mut should_return = false;
         let mut extra_sfx = false;
@@ -2324,6 +2361,13 @@ impl Lf2App {
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
+                }
+                // The setup page may still have the music of the last match.
+                HostAction::ChangeScene(SceneId::ModeSelect)
+                    if self.audio.bgm.wma_path() != MENU_MUSIC =>
+                {
+                    self.audio.bgm.play(MENU_MUSIC);
+                    self.flush_bgm_commands();
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 HostAction::EnterNetLobby => {

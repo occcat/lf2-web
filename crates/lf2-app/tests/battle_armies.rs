@@ -1,5 +1,6 @@
 //! Battle mode from the setup page into the match: who comes in, where, and when it is over.
 
+use lf2_app::scenes::battle_setup::ROW_FIGHT;
 use lf2_app::{CharSlotUi, Lf2App, SceneId, BATTLE_UNIT_IDS};
 use lf2_core::{
     CtrlAction, Edition, GameMode, VirtualKey, FACING_RIGHT, MAX_OBJECTS, WINDOW_WIDTH,
@@ -62,8 +63,7 @@ fn press(app: &mut Lf2App, vk: u8) {
 /// Presses "Fight!", the last row.
 fn fight(app: &mut Lf2App) {
     press(app, VirtualKey::Up.as_u8());
-    let attack = app.router.control_cfg.players[0].keys[CtrlAction::Attack as usize];
-    press(app, attack as u8);
+    press(app, attack_key(app));
     assert_eq!(app.router.scene, SceneId::Battle);
 }
 
@@ -234,6 +234,62 @@ fn a_battle_without_troops_lasts_as_long_as_the_leaders() {
     second_army_falls(&mut app);
     ticks(&mut app, 3);
     assert_eq!(app.world.winning_team, 1);
+}
+
+fn attack_key(app: &Lf2App) -> u8 {
+    app.router.control_cfg.players[0].keys[CtrlAction::Attack as usize] as u8
+}
+
+/// A match leads back to the page it was set up on (`0x0041bc90`).
+#[test]
+fn after_a_battle_the_setup_page_is_as_it_was_left() {
+    let mut app = setup_page();
+    app.router.char_select.slots[4].roster_idx = 0;
+    let setup = &mut app.router.battle_setup;
+    setup.apply_preset(0, 3, 1, 100, Edition::Vanilla);
+    setup.apply_preset(1, 5, 2, 250, Edition::Vanilla);
+    setup.adjust_unit_count(1, 0, 3, Edition::Vanilla);
+    let armies = setup.teams.clone();
+    fight(&mut app);
+    ticks(&mut app, 5);
+    let at_start = (reserve(&app), [1, 2].map(|army| units_on_field(&app, army)));
+    let drawn = app.round_roster[4];
+    assert_ne!(drawn, 0);
+
+    app.world.battle_hud_ctx.reserve_counts[11..].fill(0);
+    app.world.battle_hud_ctx.team2_kills_or_deaths = 7;
+    while app.world.round_counter < 144 {
+        second_army_falls(&mut app);
+        app.step_one_tick();
+    }
+    let attack = attack_key(&app);
+    app.send_vk_down(attack);
+    ticks(&mut app, 10);
+    // Still held, the key does not start the next match.
+    assert_eq!(app.router.scene, SceneId::BattleSetup);
+    assert_eq!(app.router.battle_setup.cursor, ROW_FIGHT);
+    assert_eq!(app.router.battle_setup.teams, armies);
+    assert_eq!(app.router.char_select.slots[4].roster_idx, drawn);
+    assert!(app.router.char_select.slots[0].joined);
+    assert_eq!(app.audio.bgm.wma_path(), "bgm/stage1.wma");
+
+    app.send_vk_up(attack);
+    app.step_one_tick();
+    press(&mut app, attack);
+    assert_eq!(app.router.scene, SceneId::Battle);
+    ticks(&mut app, 5);
+    let again = (reserve(&app), [1, 2].map(|army| units_on_field(&app, army)));
+    assert_eq!(again, at_start);
+    let hud = &app.world.battle_hud_ctx;
+    assert_eq!((hud.team2_kills_or_deaths, hud.battle_over), (0, 0));
+
+    // F4 gives up a match and leads to the same page. From there, it is one step to the menu.
+    press(&mut app, VirtualKey::F4.as_u8());
+    ticks(&mut app, 2);
+    assert_eq!(app.router.scene, SceneId::BattleSetup);
+    press(&mut app, VirtualKey::Escape.as_u8());
+    assert_eq!(app.router.scene, SceneId::ModeSelect);
+    assert_eq!(app.audio.bgm.wma_path(), "bgm/main.wma");
 }
 
 /// The leader of the first army hits `victim`, who has `hp` left. Returns the damage.

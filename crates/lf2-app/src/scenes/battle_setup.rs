@@ -311,6 +311,13 @@ impl BattleSetupScene {
         self.last_mouse = (-1, -1);
     }
 
+    /// Shows the page again after a match, as it was left (`0x00438B40`, state 202): "Fight!" starts
+    /// the next one. A mouse that has not moved since does not choose another row.
+    pub fn resume(&mut self, mouse: (i16, i16)) {
+        self.cursor = ROW_FIGHT;
+        self.last_mouse = mouse;
+    }
+
     /// Applies one of the 7 formations (`0..=6`) with ratio (`0..=2`, `scale = r + 1`) and
     /// defense (`100..=300`) for team `0` or `1`, without the units that NTSD does not have.
     pub fn apply_preset(

@@ -65,19 +65,60 @@ function play(game, line, write) {
   }
 }
 
+const ENTRY = 0xe0;
+const BIRTH = [0x10, 0x14, 0x18, 0x30c, 0x314, 0x310, 0x354, 0x304, 0x74];
+
+/** Brings on a phase of a stage: the slot of each entry, the state, the rest of each object. */
+function enterPhase(game, heroes, line, write) {
+  const { x, bytes, view, fresh, buffer } = game;
+  const [, bound, difficulty, random, arena, ticks, entries] = line.split('\t');
+  const ints = s => s.split(',').map(Number);
+  bytes.set(fresh, x.globals_begin());
+  x.reset(...ints(arena));
+  const bag = x.phase(+bound, +difficulty, ...ints(random));
+  heroes.forEach((id, i) => view.setInt32(bag + 4 * i, id, true));
+  const put = values => {
+    const out = Buffer.alloc(4 * values.length);
+    values.forEach((v, i) => out.writeInt32LE(v, 4 * i));
+    write(out);
+  };
+  put(entries.split(';').filter(Boolean).map(entry => {
+    bytes.fill(0, buffer, buffer + ENTRY);
+    ints(entry).forEach((v, i) => view.setInt32(buffer + 0xac + 4 * i, v, true));
+    return x.enter(buffer);
+  }));
+  const state = () => {
+    const size = x.snapshot(buffer + 4);
+    view.setUint16(buffer, size / 96, true); view.setUint16(buffer + 2, x.random_count(), true);
+    write(Buffer.from(bytes.slice(buffer, buffer + 4 + size)));
+    return size / 96;
+  };
+  const count = state();
+  for (let i = 0; i < count; i++) {
+    const object = x.object(view.getUint16(buffer + 4 + 96 * i, true));
+    put(BIRTH.map(at => view.getInt32(object + at, true)));
+  }
+  for (let t = 0; t < +ticks; t++) { x.tick(); state(); }
+}
+
 const [wasmPath, dir, ...editions] = process.argv.slice(2);
 if (!editions.length) { console.error('usage: run.cjs <original.wasm> <dir> <edition>...'); process.exit(2); }
 const wasm = new WebAssembly.Module(fs.readFileSync(wasmPath));
 for (const edition of editions) {
   const at = ext => path.join(dir, `${edition}.${ext}`);
   const game = load(wasm, at('image'));
-  const out = fs.openSync(at('trace'), 'w');
-  let chunks = [], size = 0, scenes = 0;
-  const flush = () => { fs.writeSync(out, Buffer.concat(chunks)); chunks = []; size = 0; };
-  for (const line of fs.readFileSync(at('scenes'), 'utf8').split('\n')) if (line) {
-    play(game, line, b => { chunks.push(b); size += b.length; if (size > 1 << 24) flush(); });
-    scenes++;
-  }
-  flush(); fs.closeSync(out);
-  console.log(`${edition}: ${game.files.size} objects, ${scenes} scenes`);
+  const record = (to, lines, play) => {
+    const out = fs.openSync(at(to), 'w');
+    let chunks = [], size = 0;
+    const flush = () => { fs.writeSync(out, Buffer.concat(chunks)); chunks = []; size = 0; };
+    for (const line of lines) play(line, b => { chunks.push(b); size += b.length; if (size > 1 << 24) flush(); });
+    flush(); fs.closeSync(out);
+    return lines.length;
+  };
+  const read = from => fs.readFileSync(at(from), 'utf8').split('\n').filter(Boolean);
+  const [bag, ...phases] = read('stages');
+  const heroes = bag.split('\t').slice(1).map(Number);
+  const entered = record('stage-trace', phases, (line, write) => enterPhase(game, heroes, line, write));
+  const scenes = fs.existsSync(at('scenes')) ? record('trace', read('scenes'), (line, write) => play(game, line, write)) : 0;
+  console.log(`${edition}: ${game.files.size} objects, ${entered} phases, ${scenes} scenes`);
 }

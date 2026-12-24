@@ -20,7 +20,7 @@ pub struct Scene {
     keys: Vec<[i32; 3]>,
 }
 
-fn numbers<const N: usize>(list: &str) -> Vec<[i32; N]> {
+pub fn numbers<const N: usize>(list: &str) -> Vec<[i32; N]> {
     list.split(';')
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
@@ -154,7 +154,7 @@ pub struct Tick {
 }
 
 impl Tick {
-    fn of(world: &WorldState, db: &AssetDb) -> Self {
+    pub fn of(world: &WorldState, db: &AssetDb) -> Self {
         let objects = (0..MAX_OBJECTS).filter(|&i| world.pool.exists[i]).map(|i| {
             let o = &world.pool.slots[i];
             Entry {

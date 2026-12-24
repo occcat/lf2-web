@@ -188,6 +188,7 @@ impl CharSelectScene {
     /// Goes back to the options after a match, with everybody still in their seats.
     pub fn resume(&mut self) {
         self.phase = CharSelectPhase::MatchOptions;
+        self.option = MatchOption::Fight;
         self.last_mouse = (-1, -1);
     }
 

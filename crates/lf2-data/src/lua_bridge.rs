@@ -198,7 +198,7 @@ pub fn entity_script_to_file_def(
                 dvx: lo.dvx,
                 dvy: lo.dvy,
                 oid,
-                facing: lo.facing.max(0) as u32,
+                facing: lo.facing,
             };
         }
 

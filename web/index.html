@@ -2303,6 +2303,14 @@ function updateDrawerScopeButtons() {
     }
   }, 300);
 
+  function showEngineFailure(err) {
+    const missing = /HTTP (\d+)/.exec(err?.message);
+    const reason = missing ? `服务器没有提供引擎文件（HTTP ${missing[1]}）` : `引擎文件下载或启动失败${err ? `（${err.message}）` : ''}`;
+    document.getElementById('scene').textContent = '加载失败';
+    bootTitle.textContent = '游戏引擎加载失败';
+    bootSub.textContent = reason + '。请检查网络，然后刷新页面重试。';
+  }
+
   const BUILD_VER = '20261223p';
   window.Module = {
     canvas,
@@ -2312,6 +2320,7 @@ function updateDrawerScopeButtons() {
     locateFile: (path, prefix) => (prefix || '') + path + '?v=' + BUILD_VER,
     print: (t) => console.log('[LF2]', t),
     printErr: (t) => console.warn('[LF2:err]', t),
+    onAbort: showEngineFailure,
     onRuntimeInitialized: () => {
       const params = new URLSearchParams(location.search);
       const urlMode = params.get('ed') || params.get('mode');
@@ -2328,6 +2337,6 @@ function updateDrawerScopeButtons() {
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261223p"></script>
+<script src="lf2_kate.js?v=20261223p" onerror="Module.onAbort()"></script>
 </body>
 </html>

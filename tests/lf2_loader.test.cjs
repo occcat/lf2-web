@@ -567,6 +567,23 @@ test('tools/build_engine.py QA CommonJS shim (qa.cjs / qa_skills.cjs) executes c
   }
 });
 
+test('tells the page when the engine cannot be downloaded', async () => {
+  const failures = [];
+  const load = (fetch) => {
+    const sandbox = {
+      console, TextEncoder, TextDecoder, WebAssembly, fetch, addEventListener() {},
+      document: { currentScript: { src: 'http://127.0.0.1/lf2_kate.js' }, getElementById: () => null, addEventListener() {} },
+      Module: { noInitialRun: true, printErr() {}, onAbort: (err) => failures.push(err.message) },
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(LOADER_SRC, sandbox, { filename: 'web/lf2_loader.js' });
+    return sandbox.Module.ready;
+  };
+  await assert.rejects(load(async () => ({ ok: false, status: 404 })), /HTTP 404/);
+  await assert.rejects(load(async () => { throw new TypeError('Failed to fetch'); }), /Failed to fetch/);
+  assert.deepEqual(failures, ['HTTP 404 loading http://127.0.0.1/lf2_kate.wasm', 'Failed to fetch']);
+});
+
 async function startFrameLoop(wasmOptions) {
   const listeners = new Map();
   const canvasListeners = new Map();

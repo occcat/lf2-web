@@ -575,7 +575,7 @@ pub fn object_process_hit_fa(
         {
             let t = &pool.slots[tid as usize];
             db.file(t.file_idx)
-                .and_then(|tf| tf.frames.get(t.frame_id1 as usize))
+                .and_then(|tf| tf.frames.get_or_blank(t.frame_id1 as usize))
                 .map(|fr| {
                     t.hp > 0
                         && fr.state != STATE_LYING
@@ -603,7 +603,7 @@ pub fn object_process_hit_fa(
                     && cand.team != team
                     && Some(cand.team) != deflected_team
                 {
-                    let Some(cfr) = cf.frames.get(cand.frame_id1 as usize) else {
+                    let Some(cfr) = cf.frames.get_or_blank(cand.frame_id1 as usize) else {
                         continue;
                     };
                     if (cfr.state == STATE_LYING || cand.blink_time.abs() > 2) && best_slot != -1 {
@@ -1129,7 +1129,7 @@ pub fn object_combo_dja_observed<O: SimObserver>(
         }
     }
     if obj.click_dja == 3 {
-        let Some(cur) = file.frames.get(obj.frame_id1 as usize) else {
+        let Some(cur) = file.frames.get_or_blank(obj.frame_id1 as usize) else {
             return;
         };
         let target = cur.hit_ja as i32;
@@ -1262,12 +1262,11 @@ pub fn object_frame_advance(
         .map(|f| f.state)
         .unwrap_or(0);
 
-    // Airborne 212 strictly gated on TYPE_CHARACTER && frames[212].present
-    if file.obj_type == TYPE_CHARACTER
-        && cur_state == STATE_STANDING
-        && file.frames.is_present(212)
-        && obj.y < 0
-    {
+    // Airborne 212 strictly gated on TYPE_CHARACTER && frames[212].present. An undefined frame takes
+    // the original's ungated rule, which applies to every type.
+    let may_enter_212 = (file.obj_type == TYPE_CHARACTER && file.frames.is_present(212))
+        || !file.frames.is_present(obj.frame_id1 as i32);
+    if cur_state == STATE_STANDING && obj.y < 0 && may_enter_212 {
         obj.frame_id1 = 212;
     }
 
@@ -1308,7 +1307,7 @@ pub fn object_frame_advance(
         .frames
         .get(obj.frame_id1 as usize)
         .map(|f| (f.wait as i32, f.next))
-        .unwrap_or((1, 0));
+        .unwrap_or((0, 0));
 
     if obj.wait_counter > cur_wait {
         obj.wait_counter = 0;
@@ -1447,7 +1446,7 @@ pub fn object_physics_tick(
     if obj.weapon_type < 0 {
         return;
     }
-    let Some(cur) = file.frames.get(obj.frame_id1 as usize) else {
+    let Some(cur) = file.frames.get_or_blank(obj.frame_id1 as usize) else {
         return;
     };
     if cur.cpoint.kind == 2 {
@@ -1575,7 +1574,7 @@ pub fn object_physics_tick(
                 obj.frame_id1 = 205;
             }
         }
-    } else if let Some(cur_fr) = file.frames.get(obj.frame_id1 as usize) {
+    } else if let Some(cur_fr) = file.frames.get_or_blank(obj.frame_id1 as usize) {
         if cur_fr.cpoint.kind != 2 {
             let ftype = file.obj_type;
             if ftype == TYPE_CHARACTER {
@@ -2111,7 +2110,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
     let wtype = obj.weapon_type;
     let state_now = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| f.state)
         .unwrap_or(u32::MAX);
 
@@ -2217,7 +2216,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
 
     let state_now = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| f.state)
         .unwrap_or(u32::MAX);
     if obj.weapon_type == HEAVY_WEAPON_TYPE
@@ -2293,7 +2292,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
 
     let state_now = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| f.state)
         .unwrap_or(u32::MAX);
     if state_now == STATE_JUMPING && obj.y < 0 {
@@ -2324,7 +2323,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
 
     let state_now = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| f.state)
         .unwrap_or(u32::MAX);
     if state_now == STATE_RUNNING && wtype != HEAVY_WEAPON_TYPE {
@@ -2362,7 +2361,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
                 if !match_running {
                     obj.frame_id1 = 85;
                     observer.on_frame_enter(slot, 85);
-                } else if let Some(f85) = file.frames.get(85) {
+                } else if let Some(f85) = file.frames.get_or_blank(85) {
                     if f85.mp <= obj.mp {
                         obj.mp -= f85.mp;
                         obj.mp_used = obj.mp_used.wrapping_add(f85.mp as u32);
@@ -2412,7 +2411,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
 
     let state_now = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| f.state)
         .unwrap_or(u32::MAX);
     if state_now == STATE_RUNNING && obj.weapon_type == HEAVY_WEAPON_TYPE {
@@ -2518,7 +2517,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
 
     let state_now = file
         .frames
-        .get(obj.frame_id1 as usize)
+        .get_or_blank(obj.frame_id1 as usize)
         .map(|f| f.state)
         .unwrap_or(u32::MAX);
     if state_now == STATE_DASHING {
@@ -2550,7 +2549,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
             if wt == 0 {
                 if !match_running {
                     obj.frame_id1 = 90;
-                } else if let Some(f90) = file.frames.get(90) {
+                } else if let Some(f90) = file.frames.get_or_blank(90) {
                     if f90.mp <= obj.mp {
                         obj.mp -= f90.mp;
                         obj.mp_used = obj.mp_used.wrapping_add(f90.mp as u32);
@@ -2690,7 +2689,7 @@ pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2P
         };
         let fid1 = pool.slots[i].frame_id1;
         pool.slots[i].frame_id4 = fid1;
-        if let Some(f1) = file.frames.get(fid1 as usize) {
+        if let Some(f1) = file.frames.get_or_blank(fid1 as usize) {
             if f1.itrs(&file.frames).is_empty() {
                 pool.slots[i].arest = 0;
             } else if f1.state == 1001 {
@@ -2698,7 +2697,7 @@ pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2P
                 if hid >= 0 && (hid as usize) < MAX_OBJECTS {
                     let h = &pool.slots[hid as usize];
                     if let Some(hf) = db.file(h.file_idx) {
-                        if let Some(hf1) = hf.frames.get(h.frame_id1 as usize) {
+                        if let Some(hf1) = hf.frames.get_or_blank(h.frame_id1 as usize) {
                             if hf1.wpoint.attacking == 0 {
                                 pool.slots[i].arest = 0;
                             }

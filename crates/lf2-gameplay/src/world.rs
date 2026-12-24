@@ -2446,7 +2446,10 @@ impl WorldState {
             // Ice shatter (fixed sound 15) & Fire smoke FX comparing frame_id3 vs frame_id1
             let pf = self.pool.slots[i].frame_id3 as usize;
             let cf_id = self.pool.slots[i].frame_id1 as usize;
-            if let (Some(pfr), Some(cfr)) = (file.frames.get(pf), file.frames.get(cf_id)) {
+            if let (Some(pfr), Some(cfr)) = (
+                file.frames.get_or_blank(pf),
+                file.frames.get_or_blank(cf_id),
+            ) {
                 let pstate = pfr.state;
                 let cstate = cfr.state;
                 let (ox, oy, oz, oxp, oyp, ozp, opxg, ovx) = {

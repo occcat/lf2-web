@@ -224,8 +224,9 @@ fn no_sound_of_a_crowded_fight_is_lost_or_heard_twice() {
         let team = 1 + seat as u32 % 2;
         assert!(world.spawn_fighter(&db, seat, id, team, 520 + seat as i32, 385, false));
     }
-    for fighter in &mut world.pool.slots[..8] {
-        fighter.hp = 5000;
+    let fighters: Vec<usize> = world.starters().collect();
+    for slot in fighters {
+        world.pool.slots[slot].hp = 5000;
     }
     check(&world, &db, 150);
 }

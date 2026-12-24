@@ -63,7 +63,25 @@ impl Default for CorpseTimers {
     }
 }
 
-/// Player slot metadata (`0..8`) used by input dispatch, Stage, Tournament, and Camera.
+/// Seats of a match, for humans and computers together.
+const SEATS: usize = 8;
+/// The computer of seat 0 fights in this object slot, the others follow.
+const FIRST_COMPUTER_SLOT: usize = 10;
+
+/// The object slot of the fighter who starts the match from `seat`.
+///
+/// This is the rule of the original (`0x00429730`), and `Object::owner` of these fighters is the same
+/// number. Its code tells humans from computers by it: a slot below 10 is a human.
+pub const fn starting_slot(seat: usize, is_human: bool) -> usize {
+    if is_human {
+        seat
+    } else {
+        seat + FIRST_COMPUTER_SLOT
+    }
+}
+
+/// What the player chose for a seat, used by input dispatch, Stage, Tournament, and Camera. See
+/// [`starting_slot`] for where its fighter is.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PlayerSlotConfig {
     pub joined: bool,
@@ -75,7 +93,7 @@ pub struct PlayerSlotConfig {
 /// Pure-data per-tick host input snapshot fed into `WorldState::step_battle_frame`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FrameInput {
-    /// Live human inputs for slots `0..8` (`Some` overrides slot when joined human).
+    /// Live inputs of the humans in seats `0..8`.
     pub slot_inputs: [Option<InputState>; 8],
     /// Lets humans play in all eight seats, as in a rollback match. Otherwise the last four belong
     /// to the AI whatever their configuration says, because the original game has four players.
@@ -422,24 +440,25 @@ impl WorldState {
             .set_bg_bounds(bg.width, bg.zboundary_min, bg.zboundary_max);
     }
 
-    /// Spawns a primary fighter into slot `0..8` (or any free slot) and updates `slots[slot]`.
+    /// Spawns the fighter of a seat into its [`starting_slot`] and fills in `slots[seat]`.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_fighter(
         &mut self,
         db: &AssetDb,
-        slot: usize,
+        seat: usize,
         char_id: u32,
         team: u32,
         x: i32,
         z: i32,
         is_human: bool,
     ) -> bool {
-        if slot >= MAX_OBJECTS {
+        if seat >= SEATS {
             return false;
         }
         let Some((fidx, file)) = db.file_by_id(char_id) else {
             return false;
         };
+        let slot = starting_slot(seat, is_human);
         let obj = &mut self.pool.slots[slot];
         obj.reset();
         obj.file_idx = fidx;
@@ -458,14 +477,12 @@ impl WorldState {
         self.pool.exists[slot] = true;
         self.pool.clear_vrest_for_slot(ObjSlot(slot as u16));
 
-        if slot < 8 {
-            self.slots[slot] = PlayerSlotConfig {
-                joined: true,
-                is_human,
-                char_id,
-                team,
-            };
-        }
+        self.slots[seat] = PlayerSlotConfig {
+            joined: true,
+            is_human,
+            char_id,
+            team,
+        };
         true
     }
 
@@ -668,31 +685,46 @@ impl WorldState {
     }
 
     /// The seat of the fighter in `slot`, for the slots of those who started the match.
-    ///
-    /// The original keeps player N in slot N and computer N in slot N + 10, so there the slot tells
-    /// the seat. Here fighters fill the slots from the front. With empty seats in between the two
-    /// numbers differ, so never look up `slots` or place something on screen by the slot.
     pub fn seat_in_slot(&self, slot: usize) -> Option<usize> {
-        let seat = usize::try_from(self.pool.slots[slot].owner).ok()?;
-        (slot < 8 && seat < 8).then_some(seat)
+        if slot < SEATS {
+            return Some(slot);
+        }
+        // Lua scripts also put objects into these slots.
+        slot.checked_sub(FIRST_COMPUTER_SLOT)
+            .filter(|&seat| seat < SEATS && self.slots[seat].joined && !self.slots[seat].is_human)
     }
 
     /// Same, but only if a human plays the seat.
     pub fn human_seat_in_slot(&self, slot: usize) -> Option<usize> {
-        self.seat_in_slot(slot)
-            .filter(|&seat| self.slots[seat].joined && self.slots[seat].is_human)
+        (slot < SEATS && self.slots[slot].joined && self.slots[slot].is_human).then_some(slot)
     }
 
-    /// Whether a human plays the seat that `Object::owner` names.
-    fn is_human_seat(&self, owner: i32, input: &FrameInput) -> bool {
-        let seats = if input.eight_humans { 8 } else { 4 };
-        usize::try_from(owner)
-            .is_ok_and(|seat| seat < seats && self.slots[seat].joined && self.slots[seat].is_human)
+    /// The object slots of everyone who started the match and is still there, humans first.
+    pub fn starters(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..FIRST_COMPUTER_SLOT + SEATS)
+            .filter(|&slot| self.pool.exists[slot] && self.seat_in_slot(slot).is_some())
+    }
+
+    /// A free slot for an object that a Lua script creates. The slot of a computer stays reserved
+    /// while it is fused into Firzen, because it comes back there.
+    pub(crate) fn free_slot_for_script(&self) -> Option<ObjSlot> {
+        (FIRST_COMPUTER_SLOT..MAX_OBJECTS)
+            .find(|&slot| !self.pool.exists[slot] && self.seat_in_slot(slot).is_none())
+            .map(|slot| ObjSlot(slot as u16))
+    }
+
+    /// Whether the fighter in `slot` obeys a player.
+    fn is_played(&self, slot: usize, input: &FrameInput) -> bool {
+        let seats = if input.eight_humans { SEATS } else { 4 };
+        slot < seats && self.human_seat_in_slot(slot).is_some()
     }
 
     /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
-    /// latches human inputs for `0..8`, runs AI on joined CPU slots in `0..8`, and runs
-    /// `ai_tick_observed` / `object_process_hit_fa` across `10..400`.
+    /// latches human inputs for `0..8` and runs `ai_tick_observed` / `object_process_hit_fa` across
+    /// `10..400`.
+    ///
+    /// The original never runs the AI below slot 10. The port does if no human plays the seat there.
+    /// No match starts that way, but the QA tools hand over a player's fighter like this.
     #[allow(clippy::too_many_arguments)]
     fn slot_dispatch_inputs_and_ai_observed<O: SimObserver>(
         &mut self,
@@ -709,18 +741,14 @@ impl WorldState {
                 if !self.pool.exists[i] {
                     continue;
                 }
-                let owner_u = self.pool.slots[i].owner;
-
-                if self.is_human_seat(owner_u, input)
-                    && (input.net_active || self.mode != GameMode::Demo)
-                {
+                if self.is_played(i, input) && (input.net_active || self.mode != GameMode::Demo) {
                     let obj = &mut self.pool.slots[i];
                     obj.latch_holding_from_click();
                     if clear_mode == 0 {
                         let inp = if self.stage_runtime.input_locked {
                             InputState::default()
                         } else {
-                            input.slot_inputs[owner_u as usize].unwrap_or_default()
+                            input.slot_inputs[i].unwrap_or_default()
                         };
                         obj.click_up = inp.up;
                         obj.click_down = inp.down;
@@ -732,9 +760,7 @@ impl WorldState {
                         local_rec.inputs[i] = inp.to_packed_byte();
                     }
                 } else if !input.net_active
-                    && owner_u >= 0
-                    && (owner_u as usize) < 8
-                    && self.slots[owner_u as usize].joined
+                    && self.slots[i].joined
                     && db.file(self.pool.slots[i].file_idx).is_some()
                 {
                     ai_tick_observed(
@@ -1404,15 +1430,11 @@ impl WorldState {
                 let t1_len = active_match.team1_slots.len();
                 let mut survivor_hps = Vec::with_capacity(win_len);
                 for k in 0..win_len {
-                    let expected_owner = if winner_team == 1 { k } else { t1_len + k } as i32;
-                    let mut hp_val = 100i32;
-                    for o in 0..8usize {
-                        if self.pool.exists[o] && self.pool.slots[o].owner == expected_owner {
-                            hp_val = self.pool.slots[o].hp.max(1);
-                            break;
-                        }
-                    }
-                    survivor_hps.push(hp_val);
+                    let seat = if winner_team == 1 { k } else { t1_len + k };
+                    let slot = self
+                        .starters()
+                        .find(|&slot| self.seat_in_slot(slot) == Some(seat));
+                    survivor_hps.push(slot.map_or(100, |slot| self.pool.slots[slot].hp.max(1)));
                 }
                 self.tournament_mgr.complete_human_match(
                     &mut active_match,
@@ -2059,7 +2081,7 @@ impl WorldState {
 
             if !(0..=399).contains(&curr_f) {
                 // protect_living_primary_fighter_curr_f_oob_p6
-                let keep_primary_fighter = i < 8
+                let keep_primary_fighter = self.seat_in_slot(i).is_some()
                     && file.obj_type == TYPE_CHARACTER
                     && self.pool.slots[i].clone < 0
                     && self.pool.slots[i].hp > 0;
@@ -2482,11 +2504,10 @@ impl WorldState {
                 }
                 self.pool.exists[i] = false;
                 continue;
-            } else if i < 8
+            } else if self.is_played(i, input)
                 && self.pool.slots[i].hp > 0
                 && file.obj_type == TYPE_CHARACTER
                 && self.mode != GameMode::Demo
-                && self.is_human_seat(self.pool.slots[i].owner, input)
             {
                 // human_only_team_order_commands_p6: D-J-D-J (100 Come!), D-D-D-D (102 Stay!), D-A-D-A (104 Move!)
                 let hist = self.pool.slots[i].input_history;

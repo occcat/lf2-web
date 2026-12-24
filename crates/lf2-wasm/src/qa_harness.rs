@@ -235,9 +235,10 @@ impl QaHost {
     // QA Combat Helpers (1:1 port of tests/qa_combat.inc)
     // =========================================================================
 
-    pub fn qa_duel(&mut self, player: i32, target: i32, seat: i32, depth: i32) {
+    /// Starts a match of two human seats, the first against `seat`. Without key presses both stand
+    /// still, unlike a computer. Random fighters and a random arena if `player` is negative.
+    fn start_duel(&mut self, player: i32, target: i32, seat: usize) {
         let random = player < 0;
-        let seat_idx = seat.clamp(0, 7) as usize;
         self.app.ensure_ui_sounds_loaded();
         self.app.unlock_lf2net();
 
@@ -262,7 +263,7 @@ impl QaHost {
             team: 1,
             ..Default::default()
         };
-        self.app.router.char_select.slots[seat_idx] = lf2_app::CharSlotUi {
+        self.app.router.char_select.slots[seat] = lf2_app::CharSlotUi {
             joined: true,
             is_human: true,
             is_ready: true,
@@ -273,11 +274,15 @@ impl QaHost {
         self.app.router.char_select.selected_mode = lf2_core::GameMode::Vs;
         self.app.router.char_select.selected_bg_id = if random { -1 } else { 2 };
         self.app.enter_battle_from_loading(false);
+    }
 
-        if self.app.world.pool.exists[0] && self.app.world.pool.exists[1] {
+    pub fn qa_duel(&mut self, player: i32, target: i32, seat: i32, depth: i32) {
+        let seat = seat.clamp(0, 7) as usize;
+        self.start_duel(player, target, seat);
+        if self.app.world.pool.exists[0] && self.app.world.pool.exists[seat] {
             let az = self.app.world.pool.slots[0].z;
             self.app.world.pool.slots[0].blink_time = 0;
-            let b = &mut self.app.world.pool.slots[1];
+            let b = &mut self.app.world.pool.slots[seat];
             b.z = az + depth;
             b.z_position = f64::from(b.z);
             b.blink_time = 0;
@@ -301,8 +306,9 @@ impl QaHost {
     }
 
     pub fn qa_p2_multi_clone(&mut self) {
-        if self.app.world.pool.exists[1] {
-            let fighter = &mut self.app.world.pool.slots[1];
+        let second = self.app.world.starters().nth(1);
+        if let Some(slot) = second {
+            let fighter = &mut self.app.world.pool.slots[slot];
             fighter.frame_id1 = 271;
             fighter.wait_counter = 0;
         }
@@ -659,11 +665,7 @@ impl QaHost {
         if second.is_none() {
             return r#"{"error":"dummy-roster"}"#.to_string();
         }
-        self.quick_vs(args.from, other, 2);
-        // Set dummy slot 1 as human (stationary, no AI interference!)
-        self.world.slots[1].joined = true;
-        self.world.slots[1].is_human = true;
-        self.world.slots[1].team = 2;
+        self.start_duel(args.from, other, 1);
 
         if !self.setup_form(args.kind, args.from, args.id, args.trigger, args.partner) {
             return r#"{"error":"form"}"#.to_string();

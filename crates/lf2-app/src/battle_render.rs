@@ -89,10 +89,7 @@ pub fn battle_view_x(world: &WorldState, db: &AssetDb, bg_width: i32) -> i32 {
             };
             if file.id != 435
                 || (fx.frame_id1 as usize) >= MAX_FRAMES
-                || fx.owner < 0
-                || (fx.owner as usize) >= 8
-                || !world.slots[fx.owner as usize].joined
-                || !world.slots[fx.owner as usize].is_human
+                || !usize::try_from(fx.owner).is_ok_and(|o| world.human_seat_in_slot(o).is_some())
             {
                 continue;
             }
@@ -144,11 +141,10 @@ fn collect_visible_opponents(
         .local_slot
         .and_then(|s| (s < MAX_OBJECTS && world.pool.exists[s]).then_some(world.pool.slots[s].team))
         .or_else(|| {
-            (0..8usize)
-                .find(|&s| world.pool.exists[s] && world.slots[s].joined && world.slots[s].is_human)
-                .map(|s| world.pool.slots[s].team)
+            // The first human, or in a demo the first computer.
+            let mut fighters = world.starters();
+            fighters.next().map(|s| world.pool.slots[s].team)
         })
-        .or_else(|| world.pool.exists[0].then_some(world.pool.slots[0].team))
         .unwrap_or(1);
 
     let mut pairs: Vec<(EntityRenderView, usize)> = Vec::with_capacity(32);
@@ -364,11 +360,11 @@ pub fn render_battle_world(
         let mut fallback_small = [""; 8];
 
         for p in 0..8usize {
-            if let Some(seat) = world.seat_in_slot(p).filter(|_| world.pool.exists[p]) {
+            if world.pool.exists[p] {
                 if let Some(f) = db.file(world.pool.slots[p].file_idx) {
-                    primary_views[seat] = object_to_render_view(p, &world.pool.slots[p]);
-                    primary_valid[seat] = true;
-                    primary_small[seat] = f.small.as_str();
+                    primary_views[p] = object_to_render_view(p, &world.pool.slots[p]);
+                    primary_valid[p] = true;
+                    primary_small[p] = f.small.as_str();
                 }
             }
             let fp = p + 10;

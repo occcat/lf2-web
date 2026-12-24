@@ -34,9 +34,9 @@ use std::sync::Arc;
 
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
-    step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
-    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, SurvivalDifficulty, WorldEvent,
-    WorldLuaBridge, WorldRollbackSim, WorldState,
+    starting_slot, step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot,
+    NoopObserver, PlayerSlotConfig, RollbackAudioTrigger, SimObserver, SurvivalDifficulty,
+    WorldEvent, WorldLuaBridge, WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -742,21 +742,21 @@ impl Lf2App {
         if self.online.active {
             return;
         }
-        for i in 0..8usize {
-            if self.world.pool.exists[i] {
-                let o = &mut self.world.pool.slots[i];
-                if o.hp > 0 && o.hp < 500 {
-                    o.hp = 500;
-                    o.dark_hp = 500;
-                }
-                o.mp = 500;
+        let fighters: Vec<usize> = self.world.starters().collect();
+        for slot in fighters {
+            let o = &mut self.world.pool.slots[slot];
+            if o.hp > 0 && o.hp < 500 {
+                o.hp = 500;
+                o.dark_hp = 500;
             }
+            o.mp = 500;
         }
         self.play_ui_sound(UiSoundId::Join);
         self.request_redraw();
     }
 
-    /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`).
+    /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`). If the first
+    /// player does not take part, it is the next one who does.
     pub fn trigger_p1_frame(&mut self, frame_id: i32, facing: i32) -> i32 {
         if self.online.active {
             return 0;
@@ -764,14 +764,18 @@ impl Lf2App {
         let Some(db) = self.db.as_ref() else {
             return 0;
         };
-        if !self.world.pool.exists[0] {
+        let Some(slot) = self
+            .world
+            .starters()
+            .find(|&slot| self.world.human_seat_in_slot(slot).is_some())
+        else {
             return 0;
-        }
-        let fidx = self.world.pool.slots[0].file_idx;
+        };
+        let fidx = self.world.pool.slots[slot].file_idx;
         let Some(file) = db.file(fidx) else {
             return 0;
         };
-        let o = &self.world.pool.slots[0];
+        let o = &self.world.pool.slots[slot];
         let actively_caught = (o.frame_id1 as usize) < MAX_FRAMES
             && file
                 .frames
@@ -843,7 +847,7 @@ impl Lf2App {
             }
         }
 
-        let o = &mut self.world.pool.slots[0];
+        let o = &mut self.world.pool.slots[slot];
         o.mp = 500;
         if o.hp < 200 {
             o.hp = 500;
@@ -1175,12 +1179,13 @@ impl Lf2App {
                 FACING_LEFT
             };
 
-            let obj = &mut self.world.pool.slots[num_fighters];
+            let slot = starting_slot(i, ui_slot.is_human);
+            let obj = &mut self.world.pool.slots[slot];
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
             obj.team = ui_slot.team.max(0) as u32;
-            obj.owner = i as i32;
+            obj.owner = slot as i32;
             obj.hp = 500;
             obj.dark_hp = 500;
             obj.max_hp = 500;
@@ -1195,7 +1200,7 @@ impl Lf2App {
             obj.facing = facing;
             obj.frame_id1 = 0;
 
-            self.world.pool.exists[num_fighters] = true;
+            self.world.pool.exists[slot] = true;
             self.world.slots[i] = PlayerSlotConfig {
                 joined: true,
                 is_human: ui_slot.is_human,
@@ -2444,10 +2449,7 @@ impl Lf2App {
 
             snap.active_objects = self.world.pool.exists.iter().filter(|&&e| e).count();
 
-            for i in 0..8usize {
-                if !self.world.pool.exists[i] {
-                    continue;
-                }
+            for i in self.world.starters() {
                 let o = &self.world.pool.slots[i];
                 let Some(f) = db.file(o.file_idx) else {
                     continue;

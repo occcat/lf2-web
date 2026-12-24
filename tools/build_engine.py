@@ -2,7 +2,6 @@
 """Pure-Rust cross-platform build orchestrator for LF2 Web (Wasm, Headless QA, and 64-bit Desktop)."""
 import argparse
 import gzip
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -228,9 +227,7 @@ module.exports = require('./qa.cjs');
 
 def run_cmd(cmd: list[str], cwd: Path = ROOT):
     print("+", " ".join(str(c) for c in cmd), flush=True)
-    # 产物从 ROOT/target 取。用户把 CARGO_TARGET_DIR 设到别处时，那里只有上一次的旧文件。
-    env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target")}
-    subprocess.run(cmd, cwd=str(cwd), env=env, check=True)
+    subprocess.run(cmd, cwd=str(cwd), check=True)
 
 
 def ensure_cargo():

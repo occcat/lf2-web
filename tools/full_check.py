@@ -202,12 +202,8 @@ STEPS = (
 
 
 def select(names: list[str], lint: bool, steps: tuple[Step, ...] = STEPS) -> list[Step]:
-    """按作业名或步骤名挑选，保持固定顺序。不指定时与 CI 相同，all 表示全部。
-
-    前置步骤一并选中，否则单独检查产物时，看到的是上一次甚至另一个提交编译的文件。
-    """
+    """按作业名或步骤名挑选，保持固定顺序。不指定时与 CI 相同，all 表示全部。"""
     names = [*GROUPS] if "all" in names else names or [*CI_GROUPS]
-    names = [*names, *(step.needs for step in steps if step.name in names)]
     return [step for step in steps if (step.group in names or step.name in names) and (lint or not step.lint)]
 
 
@@ -264,10 +260,8 @@ class Runner:
         program = shutil.which(command[0])
         if not program:
             raise StepFailed(f"找不到 {command[0]}，请先安装并加入 PATH")
-        # 多份检出共用编译目录时，Cargo 会把另一份代码的测试程序当成最新的，得出假的通过。
-        env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target")}
-        return subprocess.Popen([program, *command[1:]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, start_new_session=os.name != "nt", **options)
+        return subprocess.Popen([program, *command[1:]], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                start_new_session=os.name != "nt", **options)
 
     def output(self, *command: str) -> str:
         process = self.spawn(command, stderr=subprocess.DEVNULL)

@@ -55,7 +55,7 @@ python tools/build_engine.py --release --qa
 python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3
 ```
 
-- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。资源可以共用，[编译目录不行](testing.md#编译目录不能跨检出共用)。
+- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。
 - 首次运行时 `rustup` 会自动安装仓库固定的工具链。`wasm-opt` 可以不装，结果相同，只是稍慢。矩阵和普查脚本只用 Python 标准库，Node.js 24 或更新版本均可。
 - 进程数留出一两个线程给系统。机器上同时有人测量流畅度时先错开，满载会让对方的计时失真。
 - 看结果先读 `summary.md`，再用其中的命令在任一台机器上重放单局。逐帧结果与平台无关，不同系统上的同一局应当逐字段一致，可用来核对两边的代码和资源是否相同。
@@ -241,7 +241,7 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑：
 
 - 每 8 帧做一次最深的回滚，每一帧都会被重放。恢复后的状态必须与整体克隆逐字段相同，空槽位里的残留也算在内，因为引擎会读其中一部分。
-- 每帧打乱 `state_hash64` 不覆盖的内容，战局、音效和事件必须不变。某个字段既不进哈希又影响了战局时，这里会失败，前提是场景用到了它。空槽位的 13 个哈希字段中，这批场景只用到 `click_attack` 和 `click_jump`，其余靠阅读代码确认，见 `hash_vacant_slot`。弗里森合体期间，哈希还包含搭档空槽位里的 `owner`，分离后靠它找回控制者。
+- 每帧打乱 `state_hash64` 不覆盖的内容，战局、音效和事件必须不变。某个字段既不进哈希又影响了战局时，这里会失败，前提是场景用到了它。空槽位的 13 个哈希字段中，这批场景只用到 `click_attack` 和 `click_jump`，其余靠阅读代码确认，见 `hash_vacant_slot`。弗里森合体期间，哈希还包含搭档空槽位里的 `owner`，分离后搭档的伤害与击杀仍按它统计。
 
 `WorldState` 新增字段后，`WorldState::copy_from`（快照）和 `crates/lf2-gameplay/src/digest.rs`（哈希与上表各项摘要）在补上它之前都无法编译。它内部的结构新增字段时只有后者需要补。只交给画面和声音、模拟不再读回的字段在 `digest.rs` 中标 `#[output]`。
 

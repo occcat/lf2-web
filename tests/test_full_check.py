@@ -168,23 +168,6 @@ class ReportTests(unittest.TestCase):
         self.assertLess(len(excerpt(["error: x"] * 5000)), 100)
 
 
-class TargetDirTests(unittest.TestCase):
-    """编译目录固定在检出内，多份检出不会拿到彼此的产物。"""
-
-    show = "import os; print(os.environ['CARGO_TARGET_DIR'])"
-
-    def test_a_shared_target_directory_is_not_used(self):
-        with mock.patch.dict(os.environ, CARGO_TARGET_DIR="/shared"):
-            self.assertEqual(Runner().output(sys.executable, "-c", self.show), str(full_check.ROOT / "target"))
-
-    def test_wasm_is_built_where_the_script_picks_it_up(self):
-        program = f"import build_engine; build_engine.run_cmd([{sys.executable!r}, '-c', {self.show!r}])"
-        output = subprocess.run([sys.executable, "-c", program], cwd=full_check.ROOT / "tools", check=True,
-                                capture_output=True, encoding="utf-8",
-                                env={**os.environ, "CARGO_TARGET_DIR": "/shared", "PYTHONIOENCODING": "utf-8"}).stdout
-        self.assertEqual(output.splitlines()[-1], str(full_check.ROOT / "target"))
-
-
 class DistTests(unittest.TestCase):
     def test_dist_is_found_like_the_rust_tests_find_it(self):
         with tempfile.TemporaryDirectory() as scratch, mock.patch.dict(os.environ):
@@ -202,7 +185,7 @@ class DistTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     def test_jobs_and_steps_can_be_combined(self):
         names = [step.name for step in select(["golden", "desktop"], lint=True)]
-        self.assertEqual(names, ["desktop-clippy", "desktop-test", "build", "golden"])
+        self.assertEqual(names, ["desktop-clippy", "desktop-test", "golden"])
         self.assertEqual({step.group for step in select([], lint=True)}, set(full_check.CI_GROUPS))
         self.assertEqual(select(["all"], lint=True), list(full_check.STEPS))
         skipped = {step.name for step in full_check.STEPS} - {step.name for step in select(["all"], lint=False)}

@@ -523,7 +523,7 @@ fn draw_battle(studio: &mut Studio<'_>, frame: u32) {
     let fighters: Vec<EntityRenderView> = views
         .iter()
         .map(|(entity, _)| *entity)
-        .filter(|entity| entity.slot < 8)
+        .filter(|entity| world.seat_in_slot(entity.slot.into()).is_some())
         .collect();
     draw_panels(studio, &fighters, world.counter_12);
 }

@@ -1077,9 +1077,10 @@
       if (button.lastChild.textContent !== label) button.lastChild.textContent = label;
       if (n in pressed) button.setAttribute('aria-pressed', String(!!pressed[n]));
     });
-    unlockFunctions.hidden = !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
+    unlockFunctions.hidden = functionButtons[0].inert || !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
     let hint = '点击或使用快捷键 · 音量 ' + masterVolPct + '%';
-    if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';
+    if (functionButtons[0].inert) hint = '联机时可用 F10–F12 · 音量 ' + masterVolPct + '%';
+    else if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';
     else if (st.functionUnlocked == null) hint = '请更新引擎补丁并重新构建 Wasm 以使用 F1–F9';
     else if (!st.inBattle) hint = '进入战斗后可使用 F1–F9';
     else if (st.playback) hint = '回放中可用 F6 切换战斗信息';
@@ -1100,7 +1101,7 @@
   }
 
   function runFunction(n) {
-    if (functionControls.inert) return false;
+    if (functionButtons[n - 1].inert) return;
     const game = window.__lf2KateWeb;
     if (!game?.isReady()) return;
     const st = game.getState();
@@ -1471,6 +1472,58 @@ function icon(name) {
   }
   renderKeys();
 
+  // 键位记在浏览器里。内置方案各版本通用，游戏内保存的按键每个版本一份，各记各的。
+  // 浏览器不让存的时候，只在这次打开期间有效。
+  const keySettings = new Map();
+
+  function readKeySetting(name) {
+    if (!keySettings.has(name)) {
+      let value = null;
+      try { value = localStorage.getItem(name); } catch (_) {}
+      keySettings.set(name, value);
+    }
+    return keySettings.get(name);
+  }
+
+  function writeKeySetting(name, value) {
+    keySettings.set(name, value);
+    try {
+      if (value === null) localStorage.removeItem(name);
+      else localStorage.setItem(name, value);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function storedPreset(editionKey) {
+    if (readKeySetting('lf2_own_keys_' + editionKey) === 'on') return 2;
+    return readKeySetting('lf2_key_preset') === '1' ? 1 : 0;
+  }
+
+  function storePreset(editionKey, preset) {
+    if (preset === 2) return writeKeySetting('lf2_own_keys_' + editionKey, 'on');
+    writeKeySetting('lf2_own_keys_' + editionKey, null);
+    return writeKeySetting('lf2_key_preset', String(preset));
+  }
+
+  // 在游戏内的控制设置点了保存。返回 false 时引擎会告诉玩家没有存下来。
+  window.__lf2ControlsSaved = (editionIndex, text) => {
+    const editionKey = Object.keys(EDITION_INDEX).find(key => EDITION_INDEX[key] === editionIndex);
+    const stored = writeKeySetting('lf2_controls_' + editionKey, text);
+    return storePreset(editionKey, 2) && stored;
+  };
+
+  // 版本加载完后恢复它的键位。存下的内容坏了就丢掉，改用内置方案，引擎会在标题页说明。
+  function restoreKeys(editionKey) {
+    const text = readKeySetting('lf2_controls_' + editionKey);
+    if (text !== null && !Module.restoreControls(text)) {
+      writeKeySetting('lf2_controls_' + editionKey, null);
+      writeKeySetting('lf2_own_keys_' + editionKey, null);
+    }
+    Module._lf2_web_set_p1_preset(storedPreset(editionKey));
+  }
+
   // 换版本、换方案、在游戏内改键都会改变键位，所以一律以引擎报告的为准。
   function syncKeys(st) {
     if (!st?.playerKeys) return;
@@ -1741,8 +1794,7 @@ function icon(name) {
         if (Module._lf2_web_set_edition_index) Module._lf2_web_set_edition_index(edIdx);
         Module._lf2_web_reload_edition();
       }
-      const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
-      if (Module._lf2_web_set_p1_preset) Module._lf2_web_set_p1_preset(preset);
+      restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
 
@@ -1997,7 +2049,9 @@ function updateDrawerScopeButtons() {
   document.getElementById('keyPresetSelect').addEventListener('change', (e) => {
     const val = parseInt(e.target.value, 10);
     if (engineStarted) Module._lf2_web_set_p1_preset(val);
-    syncKeys(window.__lf2KateWeb.getState());
+    const state = window.__lf2KateWeb.getState();
+    if (!engineStarted || state.p1Preset === val) storePreset(activeEdition, val); // 联机对局中不能换。
+    syncKeys(state);
     canvas.focus();
   });
 

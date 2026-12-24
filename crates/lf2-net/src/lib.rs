@@ -488,6 +488,16 @@ mod tests {
         assert_eq!(from, PeerId(0));
         assert_eq!(InputDatagram::decode(&recv_buf[..len]), Some(pkt));
         assert_eq!(relay.packets_forwarded, 1);
+
+        // One from another version gets through too, for peer B to notice
+        pkt.magic_ver = 0x51;
+        peer_a.send_datagram(PeerId(1), &pkt.to_bytes()).unwrap();
+        let (_, len) = poll_until("the relay to forward another version", || {
+            relay.poll_once();
+            peer_b.recv_datagram(&mut recv_buf)
+        });
+        assert_eq!(recv_buf[..len], pkt.to_bytes());
+        assert_eq!(InputDatagram::decode(&recv_buf[..len]), None);
     }
 
     #[test]

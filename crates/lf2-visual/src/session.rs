@@ -2,7 +2,7 @@
 
 use crate::script::{Key, Scene, Script};
 use lf2_app::{CharSlotUi, InputState, Lf2App, SceneId};
-use lf2_core::{Edition, GameMode, MemoryVfs, ObjSlot, FACING_LEFT, FACING_RIGHT};
+use lf2_core::{Edition, GameMode, MemoryVfs, ObjSlot, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::WorldState;
 use std::sync::Arc;
@@ -16,11 +16,23 @@ const OPENING_TICKS: u32 = 80;
 const ITEM_HEIGHT: i32 = -60;
 /// The band fighters can walk in has to leave room for moves that change depth.
 const MIN_DEPTH: i32 = 60;
+/// How long a part of a stage may take. Scenes have ended by then, and enemies that are still
+/// alive have shown what they do.
+const STAGE_PART_TICKS: u32 = 1500;
+const DETOUR_TICKS: u64 = 40;
+const JUMP_PRESS_TICKS: u64 = 3;
+/// Added to the number of a stage where a menu entry is expected.
+const STAGE_CHOICE: i32 = 100;
+/// The slots stages put their enemies in.
+const FIRST_ENEMY: usize = 10;
+const ENEMY_TEAM: u32 = 5;
 
 pub struct Session {
     pub app: Lf2App,
     pub db: Arc<AssetDb>,
     held: [[bool; 7]; PLAYERS],
+    /// The stage being played.
+    stage: Option<u32>,
 }
 
 /// Everything the next tick depends on.
@@ -65,17 +77,33 @@ impl Session {
             app,
             db,
             held: Default::default(),
+            stage: None,
         }
+    }
+
+    /// Where the match takes place.
+    pub fn background(&self) -> &BackgroundDef {
+        let played = self.db.backgrounds.get(self.app.world.bg_index);
+        let played = played.filter(|_| self.stage.is_some());
+        played.unwrap_or_else(|| arena(&self.db))
     }
 
     /// Starts the match of `scene` and lets the opening pass.
     pub fn open(&mut self, scene: &Scene) -> Result<(), String> {
         let app = &mut self.app;
         app.reset_input();
+        // Nothing an earlier match left behind may show up in this one.
+        app.world = WorldState::new(scene.edition);
         app.unlock_lf2net();
         self.held = Default::default();
+        self.stage = scene.stage;
         app.router.char_select.slots = [CharSlotUi::default(); 8];
-        app.world.rng.reset();
+        app.router.char_select.selected_bg_id = arena(&self.db).id;
+        if let Some(stage) = scene.stage {
+            app.quick_stage(scene.p1 as i32, stage as i32 + STAGE_CHOICE);
+            app.world.unlimited_mp = true;
+            return Ok(());
+        }
         let mut fighters = vec![(scene.p1, 1), (scene.p2, 2)];
         fighters.extend(scene.ally.map(|id| (id, 1)));
         if let Some(seed) = scene.crowd {
@@ -98,7 +126,6 @@ impl Session {
             };
         }
         app.router.char_select.selected_mode = GameMode::Vs;
-        app.router.char_select.selected_bg_id = arena(&self.db).id;
         app.enter_battle_from_loading(false);
         // Moves must not end early for lack of mana.
         app.world.unlimited_mp = true;
@@ -183,11 +210,52 @@ impl Session {
     }
 
     pub fn step(&mut self) {
+        if self.stage.is_some() {
+            self.move_on();
+        }
         self.app.step_one_tick();
     }
 
+    /// Keeps the fighter alive, walks it to the next part of the stage and ends parts that drag on.
+    fn move_on(&mut self) {
+        let crossing = self.app.world.stage_go_indicator;
+        self.app.world.slots[0].is_human = crossing;
+        // Turning up and down gets it around stones and boxes, a jump out from between them. The jump
+        // also ends moves that go on for as long as there is mana.
+        let ticks = self.app.world.tick_count;
+        let turn = ticks / DETOUR_TICKS % 3;
+        let leap = turn == 0 && ticks % DETOUR_TICKS < JUMP_PRESS_TICKS;
+        let keys = [
+            (Key::Right, crossing),
+            (Key::Up, crossing && turn == 1),
+            (Key::Down, crossing && turn == 2),
+            (Key::Jump, crossing && leap),
+        ];
+        for (key, down) in keys {
+            if self.is_held(0, key) != down {
+                self.set_key(0, key, down);
+            }
+        }
+        let world = &mut self.app.world;
+        let fighter = &mut world.pool.slots[0];
+        fighter.hp = fighter.max_hp;
+        if world.stage_runtime.phase_ticks < STAGE_PART_TICKS {
+            return;
+        }
+        for waiting in &mut world.stage_runtime.active_queue {
+            waiting.remaining_times = 0;
+        }
+        for slot in FIRST_ENEMY..MAX_OBJECTS {
+            if world.pool.slots[slot].team == ENEMY_TEAM {
+                world.pool.exists[slot] = false;
+            }
+        }
+    }
+
     pub fn in_battle(&self) -> bool {
-        self.app.in_battle()
+        let stage = &self.app.world.stage_runtime;
+        let left = |id| stage.current_stage_id != id || stage.cleared;
+        self.app.in_battle() && !self.stage.is_some_and(left)
     }
 
     pub fn save(&self) -> Snapshot {

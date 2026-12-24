@@ -3,12 +3,13 @@
 //! The largest sprite sheets hold 3.2 million pixels, far too much work for one frame. A BMP with
 //! uncompressed rows can be cut into horizontal strips that are BMPs themselves, so every strip
 //! goes through the ordinary decode, smoothing and span code and only the strip has to exist as a
-//! full picture. Strips end on sprite cell boundaries, where smoothing never looks across.
+//! full picture. Smoothing looks at the row above and below, so strips are decoded with one extra
+//! row on either side.
 
 use crate::bmp::{decode_bmp, BmpError, RgbaImage};
-use crate::sprite::{smooth_sprite_edges, RowSpan, RowSpanSprite};
+use crate::sprite::{smooth_sheet_rows, RowSpan, RowSpanSprite};
 
-/// Pixels per strip, unless a single row of sprite cells is larger.
+/// Pixels per strip, unless a single row is larger.
 const STRIP_PIXELS: usize = 64 * 1024;
 
 /// Decoded pixels in the only form the rasterizer needs for that kind of texture.
@@ -81,16 +82,19 @@ impl TextureBuild {
             let image = decode_bmp(raw, self.color_key)?;
             *budget -= image.pixels.len() as i64;
             self.set_size(image.width as usize, image.height as usize);
-            self.append(image);
+            self.append(image, 0, self.height);
             return Ok(true);
         };
         loop {
-            let end = (self.next_row + self.rows_per_strip()).min(self.height);
-            self.cut_strip(raw, layout, end);
+            let rows = (STRIP_PIXELS / self.width.max(1)).max(1);
+            let end = (self.next_row + rows).min(self.height);
+            let context = usize::from(self.cell.is_some());
+            let from = self.next_row.saturating_sub(context);
+            self.cut_strip(raw, layout, from, (end + context).min(self.height));
             let strip = decode_bmp(&self.strip, self.color_key)?;
-            *budget -= strip.pixels.len() as i64;
+            *budget -= ((end - self.next_row) * self.width) as i64;
+            self.append(strip, from, end);
             self.next_row = end;
-            self.append(strip);
             if end == self.height {
                 return Ok(true);
             }
@@ -121,27 +125,15 @@ impl TextureBuild {
         (*w, *h) = (width as u32, height as u32);
     }
 
-    /// Whole rows of cells including the gutter below them, so that smoothing a strip visits
-    /// exactly the cells it would visit in the full sheet.
-    fn rows_per_strip(&self) -> usize {
-        let unit = self.cell.map_or(1, |(_, h)| h as usize + 1);
-        let units = STRIP_PIXELS / (self.width * unit).max(1);
-        unit * units.max(1)
-    }
-
-    /// Writes rows `next_row..end` of `raw` into `self.strip` as a BMP of their own.
-    fn cut_strip(&mut self, raw: &[u8], layout: RowLayout, end: usize) {
+    /// Writes rows `start..end` of `raw` into `self.strip` as a BMP of their own.
+    fn cut_strip(&mut self, raw: &[u8], layout: RowLayout, start: usize, end: usize) {
         let RowLayout {
             data_off,
             stride,
             top_down,
         } = layout;
-        let rows = (end - self.next_row) as i32;
-        let first = if top_down {
-            self.next_row
-        } else {
-            self.height - end
-        };
+        let rows = (end - start) as i32;
+        let first = if top_down { start } else { self.height - end };
         // Truncated files yield a short strip, which the decoder rejects like the full file.
         let from = (data_off + first * stride).min(raw.len());
         let to = (from + rows as usize * stride).min(raw.len());
@@ -152,10 +144,14 @@ impl TextureBuild {
         self.strip.extend_from_slice(&raw[from..to]);
     }
 
-    fn append(&mut self, mut strip: RgbaImage) {
+    /// Adds rows `next_row..end`. `strip` starts at row `from` and may go beyond both.
+    fn append(&mut self, mut strip: RgbaImage, from: usize, end: usize) {
         if let Some((w, h)) = self.cell {
-            smooth_sprite_edges(&mut strip, w, h);
+            smooth_sheet_rows(&mut strip, w, h, from, self.height);
         }
+        strip.pixels.truncate((end - from) * self.width);
+        strip.pixels.drain(..(self.next_row - from) * self.width);
+        strip.height = (end - self.next_row) as u32;
         match &mut self.pixels {
             TexturePixels::Full(image) if image.pixels.is_empty() => {
                 image.pixels = strip.pixels;
@@ -268,6 +264,7 @@ fn read_u32(raw: &[u8], at: usize) -> Option<u32> {
 mod tests {
     use super::*;
     use crate::bmp::{encode_bmp_24bpp_dims, encode_bmp_8bpp};
+    use crate::sprite::smooth_sprite_edges;
 
     /// Deterministic blobs on black, so that smoothing has plenty of diagonal corners to work on.
     fn picture(w: usize, h: usize) -> Vec<u32> {
@@ -336,7 +333,7 @@ mod tests {
         while !build.step(&raw, &mut 1).unwrap() {
             steps += 1;
         }
-        assert_eq!(steps, 7, "one row of 80 pixel cells per step");
+        assert_eq!(steps, 7, "81 rows per step");
     }
 
     #[test]

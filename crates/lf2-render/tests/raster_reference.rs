@@ -1,11 +1,11 @@
-//! Compares the software rasterizer with a naive per-pixel reference on random frames.
+//! Compares the software rasterizer and the edge smoothing with naive per-pixel references.
 //!
 //! The reference is the rasterizer as it was before the span fast paths. It spells out what every
 //! command means for each single pixel, so any optimisation has to reproduce it exactly.
 
 use lf2_render::{
-    clip_blit_rect, glyph_8x8, pack_rgba, unpack_rgba, BlendMode, Rect, RenderCommand, RgbaImage,
-    Software794x550Renderer, TextureCache, TextureEntry, TextureId,
+    clip_blit_rect, glyph_8x8, pack_rgba, smooth_sprite_edges, unpack_rgba, BlendMode, Rect,
+    RenderCommand, RgbaImage, Software794x550Renderer, TextureCache, TextureEntry, TextureId,
 };
 
 struct Reference {
@@ -401,4 +401,80 @@ fn random_frames_match_the_per_pixel_reference() {
             }
         }
     }
+}
+
+/// Edge smoothing spelled out per pixel, reading the neighbours in place.
+fn smooth_reference(img: &mut RgbaImage, cell_w: i32, cell_h: i32) {
+    for px in &mut img.pixels {
+        let rgb = *px & 0x00FF_FFFF;
+        *px = if rgb == 0 { 0 } else { 0xFF00_0000 | rgb };
+    }
+    let (w, h) = (img.width as i32, img.height as i32);
+    if cell_w < 3 || cell_h < 3 {
+        return;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let (col, row) = (x % (cell_w + 1), y % (cell_h + 1));
+            let inside = |pos: i32, cell: i32, at: i32, limit: i32| {
+                pos > 0 && pos < cell - 1 && at - pos + cell <= limit
+            };
+            if !inside(col, cell_w, x, w) || !inside(row, cell_h, y, h) {
+                continue;
+            }
+            let at = |dx: i32, dy: i32| img.get_pixel((x + dx) as u32, (y + dy) as u32);
+            let differs = |dx, dy| (at(dx, dy) ^ at(0, 0)) >> 31 != 0;
+            if differs(-1, 0) == differs(1, 0) || differs(0, -1) == differs(0, 1) {
+                continue;
+            }
+            let dx = if differs(-1, 0) { -1 } else { 1 };
+            let dy = if differs(0, -1) { -1 } else { 1 };
+            if !differs(dx, dy) || differs(-dx, dy) || differs(dx, -dy) || differs(-dx, -dy) {
+                continue;
+            }
+            let smoothed = if at(0, 0) >> 31 != 0 {
+                0xDF00_0000 | (at(0, 0) & 0x00FF_FFFF)
+            } else {
+                let (r1, g1, b1, _) = unpack_rgba(at(dx, 0));
+                let (r2, g2, b2, _) = unpack_rgba(at(0, dy));
+                pack_rgba(r1.midpoint(r2), g1.midpoint(g2), b1.midpoint(b2), 0x20)
+            };
+            img.set_pixel(x as u32, y as u32, smoothed);
+        }
+    }
+}
+
+#[test]
+fn edge_smoothing_matches_the_per_pixel_reference() {
+    let mut rng = Rng(0xED6E);
+    let mut smoothed_pixels = 0;
+    for round in 0..300 {
+        let (w, h) = (rng.range(1, 200), rng.range(1, 60));
+        let mut img = RgbaImage::new_filled(w as u32, h as u32, 0);
+        // Slanted blocks give the staircase edges that get smoothed, single pixels all the
+        // irregular cases.
+        for _ in 0..rng.range(1, 60) {
+            let (x0, y0) = (rng.range(0, w), rng.range(0, h));
+            let (bw, bh) = (rng.pick(&[1, 1, 2, 5, 30]), rng.pick(&[1, 1, 2, 5, 30]));
+            let slant = rng.range(-1, 2);
+            let any = rng.next() as u32;
+            let px = rng.pick(&[0, 0xFF04_0404, any]);
+            for y in y0..(y0 + bh).min(h) {
+                let left = x0 + slant * (y - y0);
+                for x in left.max(0)..(left + bw).min(w) {
+                    img.set_pixel(x as u32, y as u32, px);
+                }
+            }
+        }
+        let (cell_w, cell_h) = (rng.range(0, 90), rng.range(0, 40));
+        let mut expected = img.clone();
+        smooth_reference(&mut expected, cell_w, cell_h);
+        smooth_sprite_edges(&mut img, cell_w as u32, cell_h as u32);
+        assert!(
+            img == expected,
+            "round {round}: {w}x{h}, cell {cell_w}x{cell_h}"
+        );
+        smoothed_pixels += img.pixels.iter().filter(|&&px| px >> 24 == 0xDF).count();
+    }
+    assert!(smoothed_pixels > 1000, "only {smoothed_pixels} corners");
 }

@@ -12,6 +12,7 @@
 
 pub mod dist;
 pub mod manifest;
+pub mod oracle;
 pub mod synthetic;
 
 /// Reads a directory path from an environment variable, treating an empty value as unset.

@@ -11,6 +11,7 @@ pub mod ai;
 pub mod attack;
 pub mod battle;
 pub mod broadphase;
+pub mod digest;
 pub mod entity;
 pub mod events;
 pub mod grapple;
@@ -57,9 +58,7 @@ pub use grapple::{
 };
 pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
 pub use object::{Object, ObjectPool};
-pub use rollback_sim::{
-    RollbackAudioTrigger, WorldAuxSnapshot, WorldCompactSnapshot, WorldRollbackSim,
-};
+pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
 };

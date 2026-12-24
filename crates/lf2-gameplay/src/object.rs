@@ -386,7 +386,7 @@ impl Object {
 
 /// Fixed 400-slot entity pool preserving original LF2 slot index semantics (`0..8` fighters,
 /// `0..20` replay checksums, `10..400` projectiles, `20..400` stage/opoint, `50..400` hit_Fa).
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct ObjectPool {
     pub exists: [bool; MAX_OBJECTS],
     pub spawned_this_tick: [bool; MAX_OBJECTS],
@@ -412,15 +412,21 @@ impl Clone for ObjectPool {
         }
     }
 
-    /// Zero-allocation in-place copy for rollback snapshot restoration.
+    /// Copies in place, including what is left in unoccupied slots, without allocating.
     fn clone_from(&mut self, source: &Self) {
-        self.exists = source.exists;
-        self.spawned_this_tick = source.spawned_this_tick;
-        self.active_attackers.clone_from(&source.active_attackers);
-        self.active_targets.clone_from(&source.active_targets);
-        for (dst, src) in self.slots.iter_mut().zip(source.slots.iter()) {
-            dst.clone_from(src);
-        }
+        // No `..`, so that a new field cannot be forgotten here.
+        let Self {
+            exists,
+            spawned_this_tick,
+            active_attackers,
+            active_targets,
+            slots,
+        } = source;
+        self.exists = *exists;
+        self.spawned_this_tick = *spawned_this_tick;
+        self.active_attackers.clone_from(active_attackers);
+        self.active_targets.clone_from(active_targets);
+        self.slots.clone_from_slice(&slots[..]);
     }
 }
 

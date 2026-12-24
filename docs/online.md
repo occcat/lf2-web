@@ -74,7 +74,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 
 ## 确定性回滚联机（`lf2-net`）
 
-除上述兼容房间中继外，纯 Rust 引擎已内置 `lf2-net` 零本地输入延迟 GGPO 确定性回滚联机（`<= 5 ms` 非链路开销、48 字节 8 帧冗余数据报可容忍连续 7 包丢包、8 帧回滚重算、紧凑活跃槽位零分配快照环、`AudioRollbackTracker` 去重与 8 ms 余弦微淡出、以及 120/240Hz 子帧视觉插值与 >8 px 纠偏 2 帧平滑）：
+除上述兼容房间中继外，纯 Rust 引擎已内置 `lf2-net` 零本地输入延迟 GGPO 确定性回滚联机（`<= 5 ms` 非链路开销、48 字节 8 帧冗余数据报可容忍连续 7 包丢包、8 帧回滚重算、完整保存世界状态的 16 帧快照环、`AudioRollbackTracker` 去重与 8 ms 余弦微淡出、以及 120/240Hz 子帧视觉插值与 >8 px 纠偏 2 帧平滑）：
 
 - **64 位桌面端（直连 UDP 或轻量纯 Rust UDP 中继）**：
   - 启动轻量纯 Rust 中继：`lf2-desktop --net-relay 0.0.0.0:19999`
@@ -82,6 +82,8 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
   - 客机加入：`lf2-desktop --assets dist --edition vanilla --net-connect <host_ip>:19991`
 - **网页端（WebRTC `RTCDataChannel` / `WebTransport`）**：
   - 通过 `Module.rollback.begin({ mode, map, diff, seed, localSlot, playerMask })` 启动回滚会话，调用 `Module.rollback.attachDataChannel(dc)`（配置 `{ ordered: false, maxRetransmits: 0 }`）或 `Module.rollback.attachWebTransport(wt)` 透传 48 字节不可靠数据报，用 `Module.rollback.stats()` 读取实时回滚深度、确认帧、已等待帧数（`stalledTicks`）与不同步状态。
+
+回滚对战最多 8 人，八个席位都可以由真人控制。开局时各端丢弃本地残留的战局和解锁状态，从相同的世界开始。双方必须使用同一版本的引擎：模拟规则或 `state_hash64` 的算法不同时，首次对账就会判为不同步。
 
 ### 断线与延迟尖峰
 

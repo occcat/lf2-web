@@ -25,7 +25,7 @@ use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch, TournamentState};
 use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
 use lf2_core::{
-    fnv1a64, Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
+    Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
     UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
@@ -55,6 +55,9 @@ pub struct PlayerSlotConfig {
 pub struct FrameInput {
     /// Live human inputs for slots `0..8` (`Some` overrides slot when joined human).
     pub slot_inputs: [Option<InputState>; 8],
+    /// Lets humans play in all eight seats, as in a rollback match. Otherwise the last four belong
+    /// to the AI whatever their configuration says, because the original game has four players.
+    pub eight_humans: bool,
     /// Optional 8-slot packed input bytes for replay playback or lockstep net sync.
     pub playback_inputs: Option<[u8; 8]>,
     /// Optional replay function/unlock flags applied in phase 0 during playback.
@@ -256,6 +259,84 @@ impl WorldState {
         }
     }
 
+    /// Makes this world identical to `source`, what is left in unoccupied object slots included.
+    ///
+    /// Same result as `clone`, but it reuses the memory of the object pool. A rollback match copies
+    /// its world several times per frame.
+    pub fn copy_from(&mut self, source: &Self) {
+        macro_rules! copy {
+            ($($field:ident),+ $(,)?) => {
+                // No `..`, so that a new field does not compile until it is listed below.
+                let Self { $($field),+ } = source;
+                $(self.$field.clone_from($field);)+
+            };
+        }
+        copy!(
+            pool,
+            rng,
+            visual_rng,
+            edition,
+            mode,
+            difficulty,
+            slots,
+            bg_width,
+            bg_zmin,
+            bg_zmax,
+            bg_index,
+            camera_x,
+            camera_vx,
+            replay_panning,
+            replay_cam_x,
+            replay_cam_vx,
+            input_phase,
+            pause_req,
+            pause_next,
+            pause_state,
+            battle_paused,
+            fast_forward,
+            fkey_state,
+            unlimited_mp,
+            sky_weapon_cmd,
+            recover_cmd,
+            f6_uses,
+            f7_uses,
+            f8_uses,
+            f9_uses,
+            cheat_lf2net,
+            cheat_herofighter,
+            shake,
+            counter_12,
+            counter_3,
+            round_counter,
+            winning_team,
+            battle_elapsed,
+            tick_count,
+            hud_visible,
+            stage_camera_bound,
+            stage_player_x_bound,
+            stage_go_indicator,
+            stage_go_blink,
+            stage_banner_timer,
+            stage_clear_timer,
+            is_survival_stage,
+            curtain_active,
+            stage_runtime,
+            survival_runtime,
+            lua_camera_lock,
+            lua_shake_amp,
+            lua_shake_timer,
+            active_dialogue,
+            battle_runtime,
+            battle_hud_ctx,
+            last_battle_hud,
+            battle_troop_death_counted,
+            tournament_mgr,
+            tournament_active_match,
+            audio_events,
+            world_events,
+        );
+    }
+
     /// Resets battle simulation state for a fresh match (preserving edition & cheats).
     pub fn reset_match(&mut self) {
         self.pool.clear();
@@ -431,65 +512,10 @@ impl WorldState {
         sum
     }
 
-    /// Deterministic 64-bit FNV-1a snapshot hash for rollback desync detection & parity tests.
+    /// Hash of everything that influences the rest of the match, for detecting that the two sides of
+    /// a rollback match have drifted apart. Equal states hash the same on every platform.
     pub fn state_hash64(&self) -> u64 {
-        let mut buf = Vec::with_capacity(256);
-        let push_i32 = |b: &mut Vec<u8>, v: i32| b.extend_from_slice(&v.to_le_bytes());
-        let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
-        let push_u64 = |b: &mut Vec<u8>, v: u64| b.extend_from_slice(&v.to_le_bytes());
-
-        push_u64(&mut buf, self.tick_count);
-        push_i32(&mut buf, self.rng.index_i() as i32);
-        push_i32(&mut buf, self.camera_x);
-        push_i32(&mut buf, self.camera_vx);
-        push_i32(&mut buf, self.shake);
-        push_i32(&mut buf, self.counter_12);
-        push_i32(&mut buf, self.counter_3);
-        push_i32(&mut buf, self.round_counter);
-        push_i32(&mut buf, self.winning_team);
-        push_u32(&mut buf, self.stage_runtime.current_stage_id);
-        push_u32(&mut buf, self.stage_runtime.current_phase);
-        push_u32(&mut buf, self.stage_runtime.phase_ticks);
-        push_i32(&mut buf, self.stage_runtime.hero_bag_cursor);
-        for &h in &self.stage_runtime.hero_bag {
-            push_u32(&mut buf, h);
-        }
-        push_u64(&mut buf, self.stage_runtime.vars.state_hash64());
-
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
-            let o = &self.pool.slots[i];
-            push_u32(&mut buf, i as u32);
-            push_u32(&mut buf, u32::from(o.file_idx.0));
-            push_i32(&mut buf, o.x);
-            push_i32(&mut buf, o.y);
-            push_i32(&mut buf, o.z);
-            push_u64(&mut buf, o.x_position.to_bits());
-            push_u64(&mut buf, o.y_position.to_bits());
-            push_u64(&mut buf, o.z_position.to_bits());
-            push_u64(&mut buf, o.x_velocity.to_bits());
-            push_u64(&mut buf, o.y_velocity.to_bits());
-            push_u64(&mut buf, o.z_velocity.to_bits());
-            push_i32(&mut buf, o.hp);
-            push_i32(&mut buf, o.dark_hp);
-            push_i32(&mut buf, o.mp);
-            push_u32(&mut buf, o.frame_id1);
-            push_u32(&mut buf, o.team);
-            push_u32(&mut buf, u32::from(o.facing));
-            push_i32(&mut buf, o.blink_time);
-            push_i32(&mut buf, o.wait_counter);
-            push_i32(&mut buf, o.weapon_type);
-            push_i32(&mut buf, o.weapon_id);
-            push_i32(&mut buf, o.cpoint_catcher);
-            push_i32(&mut buf, o.cpoint_caught);
-            push_i32(&mut buf, o.fusion_state);
-            push_i32(&mut buf, o.firen_counter as i32);
-            push_i32(&mut buf, o.transformed_to_id);
-            push_u64(&mut buf, o.vars.state_hash64());
-        }
-        fnv1a64(&buf)
+        crate::digest::hash_simulation(self)
     }
 
     /// Folded 32-bit state checksum (`(h ^ (h >> 32)) as u32`) for `lf2-net` datagrams.
@@ -615,6 +641,13 @@ impl WorldState {
         }
     }
 
+    /// Whether a human plays the seat that `Object::owner` names.
+    fn is_human_seat(&self, owner: i32, input: &FrameInput) -> bool {
+        let seats = if input.eight_humans { 8 } else { 4 };
+        usize::try_from(owner)
+            .is_ok_and(|seat| seat < seats && self.slots[seat].joined && self.slots[seat].is_human)
+    }
+
     /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
     /// latches human inputs for `0..8`, runs AI on joined CPU slots in `0..8`, and runs
     /// `ai_tick_observed` / `object_process_hit_fa` across `10..400`.
@@ -635,12 +668,10 @@ impl WorldState {
                     continue;
                 }
                 let owner_u = self.pool.slots[i].owner;
-                let is_human_slot = owner_u >= 0
-                    && (owner_u as usize) < 4
-                    && self.slots[owner_u as usize].joined
-                    && self.slots[owner_u as usize].is_human;
 
-                if is_human_slot && (input.net_active || self.mode != GameMode::Demo) {
+                if self.is_human_seat(owner_u, input)
+                    && (input.net_active || self.mode != GameMode::Demo)
+                {
                     let obj = &mut self.pool.slots[i];
                     obj.latch_holding_from_click();
                     if clear_mode == 0 {
@@ -889,7 +920,7 @@ impl WorldState {
         self.step_mid_frame_combat(db, unlock_chars, observer);
 
         // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
-        self.step_loop_3(db, observer);
+        self.step_loop_3(db, input, observer);
 
         // 10. F8 sky weapon rain
         if self.sky_weapon_cmd == 1 {
@@ -1776,7 +1807,7 @@ impl WorldState {
         world_average_velocities(&mut self.pool);
     }
 
-    fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, observer: &mut O) {
+    fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
         let mut spawned_this_tick = [false; MAX_OBJECTS];
         let broken_entry = db.file_by_id(BROKEN_WEAPON_DAT);
         let etc_entry = db.file_by_id(ETC_DAT);
@@ -2384,10 +2415,7 @@ impl WorldState {
                 && self.pool.slots[i].hp > 0
                 && file.obj_type == TYPE_CHARACTER
                 && self.mode != GameMode::Demo
-                && self.pool.slots[i].owner >= 0
-                && (self.pool.slots[i].owner as usize) < 4
-                && self.slots[self.pool.slots[i].owner as usize].joined
-                && self.slots[self.pool.slots[i].owner as usize].is_human
+                && self.is_human_seat(self.pool.slots[i].owner, input)
             {
                 // human_only_team_order_commands_p6: D-J-D-J (100 Come!), D-D-D-D (102 Stay!), D-A-D-A (104 Move!)
                 let hist = self.pool.slots[i].input_history;

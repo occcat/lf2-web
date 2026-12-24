@@ -261,19 +261,6 @@ impl EntityVars {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-
-    /// Deterministic 64-bit FNV-1a checksum across all POD bytes (for rollback desync detection).
-    #[inline]
-    pub fn state_hash64(&self) -> u64 {
-        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
-        for i in 0..ENTITY_VARS_CAPACITY {
-            h ^= ((self.keys[i] as u64) << 32) | (self.vals[i] as u64);
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-            h ^= self.kinds[i] as u64;
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-        }
-        h
-    }
 }
 
 /// Rollback-safe per-stage Lua blackboard (`64 B`, `Copy`, zero heap allocations).

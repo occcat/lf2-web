@@ -1643,16 +1643,19 @@ impl Lf2App {
         self.router.char_select.difficulty = difficulty;
         self.router.input.reset();
 
-        self.world.rng.reset();
+        // Every peer has to start from the same world, whatever was played on it before. A reset
+        // match keeps leftovers in the object slots, and the engine reads some of them.
+        self.world = WorldState::new(self.edition);
         let tbl = *self.world.rng.table();
         self.world
             .rng
             .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
-        self.world.stage_runtime.reset_hero_bag();
-        self.world.survival_runtime.reset();
 
         self.audio.stop_all();
         self.enter_battle_from_loading(false);
+        // Local unlocks do not count either. Lockstep matches use the same settings.
+        self.world.cheat_lf2net = true;
+        self.world.cheat_herofighter = false;
 
         let sim_world = self.world.clone();
         let sim = WorldRollbackSim::new(sim_world, Arc::new(db_cloned));
@@ -1918,6 +1921,8 @@ impl Lf2App {
         self.visual_interp.enabled = rb.saved_interp;
         self.visual_interp.reset();
         self.router.input.reset();
+        self.world.cheat_lf2net = self.router.input.cheat_lf2net;
+        self.world.cheat_herofighter = self.router.input.cheat_herofighter;
         self.world.rng.reset();
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
         self.render();

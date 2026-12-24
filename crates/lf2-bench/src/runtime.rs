@@ -3,9 +3,14 @@
 use crate::Case;
 use lf2_app::Lf2App;
 use lf2_audio::{AudioMixer, ResampledStereo};
+use lf2_gameplay::WorldRollbackSim;
 use lf2_lua::{LuaSandbox, SandboxConfig};
-use lf2_net::{InputDatagram, MAX_ROLLBACK_FRAMES};
+use lf2_net::{
+    AudioRollbackTracker, InputDatagram, RollbackSim, SnapshotRing, MAX_PLAYERS,
+    MAX_ROLLBACK_FRAMES, SNAPSHOT_RING_LEN,
+};
 use std::hint::black_box;
+use std::sync::Arc;
 
 /// Frames per block of the WebAudio path.
 const MIX_FRAMES: usize = 512;
@@ -73,5 +78,81 @@ pub fn edition_tick_case(mut app: Lf2App) -> Case {
         }
         app.step_one_tick();
         ticks += 1;
+    })
+}
+
+/// Ticks fought before the rollback cases start, so that slots have been used and freed again.
+const ROLLBACK_WARMUP: u32 = 600;
+
+/// Buttons held by every human at `tick`. Any fixed pattern will do.
+fn rollback_inputs(tick: u32) -> [u8; MAX_PLAYERS] {
+    [(tick * 37) as u8 & 0xFE; MAX_PLAYERS]
+}
+
+/// The parts of a rollback, and the whole of the deepest one, in the match `app` is in.
+pub fn edition_rollback_cases(app: &Lf2App) -> Vec<Case> {
+    assert!(app.in_battle());
+    let db = Arc::new(app.db.clone().expect("a match has data"));
+    let mut fought = WorldRollbackSim::new(app.world.clone(), Arc::clone(&db));
+    let mut audio = AudioRollbackTracker::new();
+    for _ in 0..ROLLBACK_WARMUP {
+        let tick = fought.tick() + 1;
+        fought.step(&rollback_inputs(tick), tick, &mut audio);
+    }
+    let world = fought.world;
+    let sim = move || WorldRollbackSim::new(world.clone(), Arc::clone(&db));
+    let name = |case: &str| format!("rollback/{}/{case}", app.edition.as_str());
+
+    // A session cycles through a ring of snapshots, so the next buffer is rarely still cached.
+    let snapshots = |sim: &WorldRollbackSim| -> Vec<_> {
+        (0..SNAPSHOT_RING_LEN)
+            .map(|_| {
+                let mut snapshot = sim.alloc_snapshot();
+                sim.capture_snapshot(&mut snapshot);
+                snapshot
+            })
+            .collect()
+    };
+    let saved = sim();
+    let mut buffers = snapshots(&saved);
+    let mut restored = sim();
+    let sources = snapshots(&restored);
+    let hashed = sim();
+    vec![
+        Case::new(name("save"), move || {
+            buffers.rotate_left(1);
+            saved.capture_snapshot(black_box(&mut buffers[0]));
+        }),
+        Case::new(name("restore"), {
+            let mut next = 0;
+            move || {
+                next = (next + 1) % sources.len();
+                restored.restore_snapshot(black_box(&sources[next]));
+            }
+        }),
+        Case::new(name("hash"), move || {
+            black_box(black_box(&hashed).state_hash64());
+        }),
+        deepest_rollback_case(name("8-frames"), sim()),
+    ]
+}
+
+/// What a session does when the oldest input it still accepts turns out to be mispredicted.
+fn deepest_rollback_case(name: String, mut sim: WorldRollbackSim) -> Case {
+    let mut audio = AudioRollbackTracker::new();
+    let mut ring = SnapshotRing::new_for(&sim);
+    ring.save(&sim);
+    let base = sim.tick();
+    let live = base + MAX_ROLLBACK_FRAMES as u32;
+    Case::new(name, move || {
+        assert!(ring.restore(base, &mut sim));
+        audio.begin_rollback(base + 1);
+        for tick in base + 1..=live {
+            sim.step(&rollback_inputs(tick), live, &mut audio);
+            black_box(ring.save(&sim));
+        }
+        audio.finish_rollback(live);
+        sim.emitted_audio.clear();
+        black_box(sim.take_confirmed_events(live));
     })
 }

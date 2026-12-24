@@ -15,9 +15,9 @@ const WIND: u32 = 202;
 const SKULL: u32 = 203;
 /// Defined by none of the objects below.
 const UNDEFINED: u32 = 100;
-/// Fighter frames that throw a stone / a ball onto `UNDEFINED`.
+/// Fighter frames whose `next` throws a stone / a ball onto `UNDEFINED`.
 const THROWS_STONE: u32 = 60;
-const THROWS_BALL: u32 = 61;
+const THROWS_BALL: u32 = 62;
 const BURNING: u32 = 203;
 const PUNCH: u32 = 65;
 /// Fighter frame whose `next` is `UNDEFINED`.
@@ -57,30 +57,33 @@ id: 0 file: bg\arena.dat
          jump_height -16.0\njump_distance 8.0\njump_distancez 3.0\n<bmp_end>\n",
     );
     let body = "bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:";
-    let mut frame = |id: u32, state: u32, next: i32, extra: &str| {
+    let mut frame = |id: u32, state: u32, wait: u32, next: i32, extra: &str| {
         fighter.push_str(&format!(
-            "<frame> {id} f pic: {id} state: {state} wait: 3 next: {next} \
+            "<frame> {id} f pic: {id} state: {state} wait: {wait} next: {next} \
              centerx: 40 centery: 79 {extra} {body} <frame_end>\n"
         ));
     };
-    (0..4).for_each(|id| frame(id, 0, 999, ""));
-    (5..9).for_each(|id| frame(id, 1, 999, ""));
+    (0..4).for_each(|id| frame(id, 0, 3, 999, ""));
+    (5..9).for_each(|id| frame(id, 1, 3, 999, ""));
     let throw = |oid, y| {
         format!("opoint: kind: 1 x: 60 y: {y} action: {UNDEFINED} dvx: 0 dvy: 0 oid: {oid} facing: 0 opoint_end:")
     };
-    frame(THROWS_STONE, 3, 999, &throw(STONE, 19));
-    frame(THROWS_BALL, 3, 999, &throw(BALL, 40));
+    frame(THROWS_STONE, 3, 0, THROWS_STONE as i32 + 1, "");
+    frame(THROWS_STONE + 1, 3, 3, 999, &throw(STONE, 19));
+    frame(THROWS_BALL, 3, 0, THROWS_BALL as i32 + 1, "");
+    frame(THROWS_BALL + 1, 3, 3, 999, &throw(BALL, 40));
     frame(
         PUNCH,
+        3,
         3,
         999,
         "itr: kind: 0 x: 40 y: 15 w: 60 h: 50 dvx: 6 fall: 70 injury: 30 itr_end:",
     );
-    frame(DEAD_END, 3, UNDEFINED as i32, "");
-    frame(BURNING, 18, 203, "");
-    frame(212, 4, 0, "");
-    frame(215, 6, 999, "");
-    frame(219, 6, 999, "");
+    frame(DEAD_END, 3, 3, UNDEFINED as i32, "");
+    frame(BURNING, 18, 3, 203, "");
+    frame(212, 4, 3, 0, "");
+    frame(215, 6, 3, 999, "");
+    frame(219, 6, 3, 999, "");
     vfs.write_file("data/fighter.dat", encrypt_dat(fighter.as_bytes()));
 
     vfs.write_file(

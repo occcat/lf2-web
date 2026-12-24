@@ -3,7 +3,7 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, FACING_RIGHT};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, InputState, WorldState};
+use lf2_gameplay::{FrameInput, InputState, Object, WorldState};
 
 const FIGHTER: u32 = 1;
 const STANDING: u32 = 0;
@@ -11,7 +11,8 @@ const CAUGHT: u32 = 130;
 const HOLD: u32 = 121;
 const THROW: u32 = 232;
 
-fn synthetic_db() -> AssetDb {
+/// `wait` is that of the throw frame.
+fn synthetic_db(wait: u32) -> AssetDb {
     let mut fighter = String::from("<bmp_begin>\nname: Fighter\n<bmp_end>\n");
     let mut frame = |id: u32, state: u32, wait: u32, next: u32, extra: &str| {
         fighter.push_str(&format!(
@@ -31,7 +32,7 @@ fn synthetic_db() -> AssetDb {
     frame(
         THROW,
         9,
-        0,
+        wait,
         999,
         "cpoint: kind: 1 x: 150 y: 53 vaction: 181 throwvx: 60 throwvy: 30 throwinjury: 30 cpoint_end:",
     );
@@ -81,7 +82,7 @@ fn step(world: &mut WorldState, db: &AssetDb) {
 
 #[test]
 fn a_direct_throw_flings_the_victim_and_hurts_it_on_landing() {
-    let db = synthetic_db();
+    let db = synthetic_db(0);
     let mut world = thrown_next(&db);
     step(&mut world, &db);
     let victim = &world.pool.slots[1];
@@ -101,7 +102,7 @@ fn a_direct_throw_flings_the_victim_and_hurts_it_on_landing() {
 
 #[test]
 fn a_victim_no_longer_linked_is_not_thrown() {
-    let db = synthetic_db();
+    let db = synthetic_db(0);
     let mut world = thrown_next(&db);
     world.pool.slots[1].cpoint_caught = -1;
     for _ in 0..40 {
@@ -112,10 +113,9 @@ fn a_victim_no_longer_linked_is_not_thrown() {
     assert_eq!(world.pool.slots[0].cpoint_catcher, -1);
 }
 
-/// The whole sequence from the hold, with the throw key pressed.
-#[test]
-fn the_throw_key_flings_a_held_victim() {
-    let db = synthetic_db();
+/// The whole sequence from the hold, with the throw key pressed. Returns the thrower and the victim.
+fn throw_by_key(wait: u32) -> (Object, Object) {
+    let db = synthetic_db(wait);
     let mut world = thrown_next(&db);
     let catcher = &mut world.pool.slots[0];
     (catcher.frame_id1, catcher.frame_id4) = (HOLD, HOLD);
@@ -137,6 +137,20 @@ fn the_throw_key_flings_a_held_victim() {
     for _ in 0..40 {
         step(&mut world, &db);
     }
-    assert_eq!(world.pool.slots[1].hp, 470);
-    assert!(world.pool.slots[0].frame_id1 <= STANDING + 1);
+    (world.pool.slots[0], world.pool.slots[1])
+}
+
+/// The throw runs a tick after the key, before the frame moves on. The key's own tick counts towards
+/// the `wait` of the throw frame (`0x0040D960`), so with `wait: 0` that frame is already over by
+/// then: the victim is let go and lands unhurt. The one such move, 121 to 232 of NTSD's object 6,
+/// ends the same way when the original's battle loop plays it.
+#[test]
+fn the_throw_key_flings_a_held_victim_unless_the_throw_frame_has_no_wait() {
+    let (thrower, flung) = throw_by_key(1);
+    assert_eq!((flung.hp, flung.x), (470, 339));
+    assert!(thrower.frame_id1 <= STANDING + 1);
+
+    let (thrower, dropped) = throw_by_key(0);
+    assert_eq!((dropped.hp, dropped.x), (500, 590));
+    assert!(thrower.frame_id1 <= STANDING + 1);
 }

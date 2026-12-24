@@ -789,7 +789,9 @@ pub fn render_loading(
         let r = ((col >> 16) & 0xFF) as u8;
         let g = ((col >> 8) & 0xFF) as u8;
         let b = (col & 0xFF) as u8;
-        renderer.draw_text(&loading.filename, 0x260, 0x3c, r, g, b, 1, true);
+        // Long names of the Kate editions start further to the left.
+        let x = (WINDOW_WIDTH - 8 - loading.filename.len() as i32 * 8).clamp(0, 0x260);
+        renderer.draw_text(&loading.filename, x, 0x3c, r, g, b, 1, true);
     }
 
     if let Some(cursor_tex) = renderer.load_texture(vfs, "LF2_CURSOR2.bmp", true) {
@@ -1850,6 +1852,27 @@ mod tests {
         let choosing = draw(&scene);
         assert_eq!(places(&choosing, "CM3"), []);
         assert_eq!(places(&choosing, "CMA"), cards(3..8, 0, 26));
+    }
+
+    #[test]
+    fn long_names_stay_on_the_loading_screen() {
+        for name in ["  5% a.bmp", " 45% davisxp_powergeyser.bmp"] {
+            let mut loading = LoadingRenderState::new();
+            loading.set_filename(name);
+            let (renderer, _) = drawn(|r, vfs| render_loading(r, vfs, &loading, 0, 0));
+            let x = renderer
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, x, .. } if text == name => Some(*x),
+                    _ => None,
+                });
+            let x = x.expect("the name is drawn");
+            assert!(
+                x <= 0x260 && x + name.len() as i32 * 8 <= WINDOW_WIDTH,
+                "{x}"
+            );
+        }
     }
 
     #[test]

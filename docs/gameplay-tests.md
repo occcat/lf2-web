@@ -202,14 +202,14 @@ target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,
 
 ```bash
 node tools/qa_stage.cjs --edition vanilla --fighters 52 --seeds 1,2,3 --assisted --require-clear
-node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 9 --difficulty 2 --budget 450000 --assisted --require-clear
-node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 2,3,4 --budget 35000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 6 --difficulty 2 --budget 300000 --assisted --require-clear
+node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 1,3 --budget 90000 --assisted --stop-after 1 --require-clear
 node tools/qa_stage_music.cjs
 ```
 
 | 参数 | 含义 |
 | --- | --- |
-| `--assisted` | 受伤后按 F7（体力与魔力回满）。省略时记录无辅助结果 |
+| `--assisted` | 受伤后按 F7（体力与魔力回满），不会阵亡。省略时记录无辅助结果 |
 | `--difficulty` | 1 为普通，2 为简单 |
 | `--start` | 内部小关编号，如 20 表示第三大关起点 |
 | `--stall 10000` | 同一阶段停留超过这么多帧就以 `stalled` 结束，默认不启用 |

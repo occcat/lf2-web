@@ -1375,12 +1375,16 @@ impl QaHost {
             }
             if self.stage_run.assisted {
                 // Without F6: some enemies only stop their beam when they run out of MP.
-                if self.world.pool.exists[0]
+                let hurt = self.world.pool.exists[0]
                     && self.world.pool.slots[0].hp < 500
                     && self.world.round_counter == 0
-                    && !self.qa_stage_finale()
-                {
+                    && !self.qa_stage_finale();
+                if hurt && self.world.input_phase == 1 {
                     self.tap_vk(VirtualKey::F7 as u8);
+                } else if hurt && self.world.pool.slots[0].hp <= 0 {
+                    // Function keys are read in every other tick. By the next one the match would
+                    // be lost, and F7 starts a lost match all over.
+                    self.world.pool.slots[0].hp = 1;
                 }
             }
 

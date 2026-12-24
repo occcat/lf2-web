@@ -687,9 +687,10 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
     seats[4] = seats[1];
     seats[1].joined = false;
     local.enter_battle_from_loading(false);
-    let mut labels = player_labels(&mut local);
-    labels[..3].sort();
-    assert_eq!(labels, ["1P", "3P", "Com", "P1", "P3", "Com"]);
+    // Tags in drawing order: the computer starts as far back as the first player. Sorting them
+    // would hide a computer that has traded labels with a human.
+    let labels = player_labels(&mut local);
+    assert_eq!(labels, ["1P", "Com", "3P", "P1", "P3", "Com"]);
     assert_eq!(players_in_state(&local), ["P1", "P3"]);
 }
 

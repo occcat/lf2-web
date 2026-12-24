@@ -182,6 +182,11 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         if self._audio.is_silent() {
             return;
         }
+        if let Some(sfx) = self._audio.sfx_mut() {
+            if self.host.stream_sfx(sfx) {
+                return;
+            }
+        }
         let needed_frames = self
             .audio_sink
             .lock()

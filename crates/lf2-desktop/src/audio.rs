@@ -1,8 +1,9 @@
 //! Low-latency `128`-frame `cpal` audio driver (CoreAudio / WASAPI / ALSA) with graceful
 //! silent-mode fallback on headless CI or remote sessions without active audio hardware.
 //!
-//! Uses a decoupled stereo PCM ring buffer (`AudioSink`) so the simulation/Lua host stays
-//! single-threaded on the main event loop with zero mutex contention against `wgpu` rendering.
+//! Sound effects are mixed inside the callback from a lock-free command queue ([`crate::sfx`]).
+//! BGM, and the PCM ring of hosts without a command stream, sit behind a mutex that the callback
+//! only ever tries to take: contention costs one block of music, never a sound effect.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +12,7 @@ use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
 
 use crate::bgm::BgmPlayer;
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::sfx::{sfx_channel, SfxRenderer, SfxSender};
 
 /// Target low-latency audio buffer size in stereo frames (`128 / 44100 ≈ 2.90 ms`).
 pub const TARGET_AUDIO_BUFFER_FRAMES: u32 = 128;
@@ -29,7 +31,6 @@ pub struct AudioSink {
     read_pos: usize,
     write_pos: usize,
     avail_frames: usize,
-    scratch: Vec<f32>,
 }
 
 impl AudioSink {
@@ -40,7 +41,6 @@ impl AudioSink {
             read_pos: 0,
             write_pos: 0,
             avail_frames: 0,
-            scratch: Vec::with_capacity(TARGET_AUDIO_BUFFER_FRAMES as usize * 2),
         }
     }
 
@@ -104,20 +104,46 @@ impl AudioSink {
             *s = s.clamp(-1.0, 1.0);
         }
     }
+}
+
+/// Everything the `cpal` callback owns.
+struct CallbackMixer {
+    sfx: SfxRenderer,
+    sink: Arc<Mutex<AudioSink>>,
+    stereo: Vec<f32>,
+    sfx_buf: Vec<f32>,
+}
+
+impl CallbackMixer {
+    fn new(sfx: SfxRenderer, sink: Arc<Mutex<AudioSink>>) -> Self {
+        let len = TARGET_AUDIO_BUFFER_FRAMES as usize * 2;
+        Self {
+            sfx,
+            sink,
+            stereo: vec![0.0; len],
+            sfx_buf: vec![0.0; len],
+        }
+    }
 
     fn render_channels_f32(&mut self, out: &mut [f32], channels: usize) {
-        if channels == 2 {
-            self.render_stereo_f32(out);
-            return;
-        }
         let ch = channels.max(1);
         let frames = out.len() / ch;
         let needed = frames * 2;
-        if self.scratch.len() < needed {
-            self.scratch.resize(needed, 0.0);
+        if self.stereo.len() < needed {
+            self.stereo.resize(needed, 0.0);
+            self.sfx_buf.resize(needed, 0.0);
         }
-        let mut stereo = std::mem::take(&mut self.scratch);
-        self.render_stereo_f32(&mut stereo[..needed]);
+        let stereo = &mut self.stereo[..needed];
+        let sfx = &mut self.sfx_buf[..needed];
+        self.sfx.render(sfx);
+        if let Ok(mut sink) = self.sink.try_lock() {
+            sink.render_stereo_f32(stereo);
+        } else {
+            stereo.fill(0.0);
+        }
+        for (s, x) in stereo.iter_mut().zip(sfx.iter()) {
+            *s = (*s + *x).clamp(-1.0, 1.0);
+        }
         for f in 0..frames {
             let l = stereo[f * 2];
             let r = stereo[f * 2 + 1];
@@ -132,7 +158,6 @@ impl AudioSink {
                 }
             }
         }
-        self.scratch = stereo;
     }
 }
 
@@ -176,6 +201,7 @@ impl<H: DesktopEngineHost> SharedAudioState<H> {
 /// Live desktop audio output handle (or silent fallback when no endpoint is available).
 pub struct DesktopAudio {
     _stream: Option<Stream>,
+    sfx: Option<SfxSender>,
     sample_rate: u32,
     channels: u16,
     silent_fallback: bool,
@@ -198,6 +224,7 @@ impl DesktopAudio {
     fn silent() -> Self {
         Self {
             _stream: None,
+            sfx: None,
             sample_rate: 44_100,
             channels: 2,
             silent_fallback: true,
@@ -206,6 +233,11 @@ impl DesktopAudio {
 
     pub fn is_silent(&self) -> bool {
         self.silent_fallback
+    }
+
+    /// Command queue of the mixer inside the callback, while the callback is consuming it.
+    pub fn sfx_mut(&mut self) -> Option<&mut SfxSender> {
+        self.sfx.as_mut().filter(|sfx| sfx.is_open())
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -244,14 +276,19 @@ impl DesktopAudio {
             buffer_size: BufferSize::Default,
         };
 
-        let stream = build_typed_stream(&device, sample_format, preferred_cfg, Arc::clone(&sink))
-            .or_else(|_| build_typed_stream(&device, sample_format, fallback_cfg, sink))?;
+        let open = |config| {
+            let (sender, renderer) = sfx_channel(sample_rate);
+            let mixer = CallbackMixer::new(renderer, Arc::clone(&sink));
+            build_typed_stream(&device, sample_format, config, mixer).map(|stream| (stream, sender))
+        };
+        let (stream, sfx) = open(preferred_cfg).or_else(|_| open(fallback_cfg))?;
         stream
             .play()
             .map_err(|e| format!("audio stream play failed: {e}"))?;
 
         Ok(Self {
             _stream: Some(stream),
+            sfx: Some(sfx),
             sample_rate,
             channels,
             silent_fallback: false,
@@ -263,7 +300,7 @@ fn build_typed_stream(
     device: &cpal::Device,
     sample_format: SampleFormat,
     config: StreamConfig,
-    sink: Arc<Mutex<AudioSink>>,
+    mut mixer: CallbackMixer,
 ) -> Result<Stream, String> {
     let ch = config.channels as usize;
     let err_fn = |err| eprintln!("[lf2-desktop] audio stream error: {err}");
@@ -272,13 +309,7 @@ fn build_typed_stream(
         SampleFormat::F32 => device
             .build_output_stream(
                 config,
-                move |data: &mut [f32], _| {
-                    if let Ok(mut guard) = sink.try_lock() {
-                        guard.render_channels_f32(data, ch);
-                    } else {
-                        data.fill(0.0);
-                    }
-                },
+                move |data: &mut [f32], _| mixer.render_channels_f32(data, ch),
                 err_fn,
                 None,
             )
@@ -293,11 +324,7 @@ fn build_typed_stream(
                             tmp.resize(data.len(), 0.0);
                         }
                         let buf = &mut tmp[..data.len()];
-                        if let Ok(mut guard) = sink.try_lock() {
-                            guard.render_channels_f32(buf, ch);
-                        } else {
-                            buf.fill(0.0);
-                        }
+                        mixer.render_channels_f32(buf, ch);
                         for (dst, &src) in data.iter_mut().zip(buf.iter()) {
                             *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                         }
@@ -317,11 +344,7 @@ fn build_typed_stream(
                             tmp.resize(data.len(), 0.0);
                         }
                         let buf = &mut tmp[..data.len()];
-                        if let Ok(mut guard) = sink.try_lock() {
-                            guard.render_channels_f32(buf, ch);
-                        } else {
-                            buf.fill(0.0);
-                        }
+                        mixer.render_channels_f32(buf, ch);
                         for (dst, &src) in data.iter_mut().zip(buf.iter()) {
                             let u = ((src.clamp(-1.0, 1.0) * 0.5) + 0.5) * u16::MAX as f32;
                             *dst = u as u16;
@@ -365,6 +388,45 @@ mod tests {
         state.render_stereo_f32(&mut out);
         assert!(out.iter().all(|&s| (-1.0..=1.0).contains(&s)));
         assert!(out.iter().any(|&s| s.abs() > 0.5));
+    }
+
+    #[test]
+    fn sound_effects_survive_a_held_bgm_lock() {
+        let sink = Arc::new(Mutex::new(AudioSink::new(BgmPlayer::new(
+            PathBuf::from("."),
+            Edition::Vanilla,
+            44_100,
+        ))));
+        if let Ok(mut s) = sink.lock() {
+            s.push_sfx_stereo(&[0.25; 512]);
+        }
+        let (mut sender, renderer) = sfx_channel(44_100);
+        let mut game = lf2_audio::AudioMixer::new();
+        game.insert_sample(
+            1,
+            lf2_audio::ResampledStereo {
+                src_sample_rate: 44_100,
+                src_channels: 2,
+                src_bits: 16,
+                stereo_i16: vec![16_384; 2_000],
+            },
+        );
+        game.begin_stream();
+        game.play_sound(1, false, lf2_audio::MIX_MAX_VOLUME, 100, 100);
+        let commands = game.take_stream_commands(false);
+        sender.send(commands, &mut game);
+
+        let mut callback = CallbackMixer::new(renderer, Arc::clone(&sink));
+        let mut quad = [0.0f32; 128 * 4];
+        {
+            // The event loop decodes an MP3 while holding the lock.
+            let _busy = sink.lock();
+            callback.render_channels_f32(&mut quad, 4);
+        }
+        assert_eq!(quad[..4], [0.5, 0.5, 0.0, 0.0]);
+        let mut stereo = [0.0f32; 256];
+        callback.render_channels_f32(&mut stereo, 2);
+        assert_eq!(stereo[0], 0.75, "ring and command stream add up");
     }
 
     #[test]

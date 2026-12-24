@@ -8,6 +8,7 @@ license.workspace = true
 lf2-core.workspace = true
 lf2-data.workspace = true
 lf2-app.workspace = true
+lf2-audio.workspace = true
 lf2-stream.workspace = true
 lf2-net.workspace = true
 bytemuck = { version = "1", features = ["derive"] }

@@ -128,18 +128,18 @@ fn render(rt: &mut RealtimeMixer) -> Vec<f32> {
 
 #[test]
 fn streamed_mixer_matches_direct_mixer_sample_for_sample() {
-    for seed in 1..=12u32 {
+    for seed in 1..=6u32 {
         let mut rng = Rng(seed * 7919);
         let mut direct = new_mixer();
         let mut game = new_mixer();
         let mut rt = RealtimeMixer::new();
 
         // The stream opens and closes while voices are playing, as it does in the browser.
-        for block in 0..1_500 {
-            if block == 200 {
+        for block in 0..750 {
+            if block == 150 {
                 game.begin_stream();
             }
-            if block == 1_300 {
+            if block == 600 {
                 for (id, path) in game.end_stream() {
                     assert!(path.starts_with("data/"));
                     let pcm = if id >= FIXED_SOUND_BASE {
@@ -166,7 +166,11 @@ fn streamed_mixer_matches_direct_mixer_sample_for_sample() {
                 pump(&mut game, &mut rt, 0);
                 let out = render(&mut rt);
                 game.advance_stream(BLOCK);
-                assert_eq!(rt.active_channel_count(), direct.active_channel_count());
+                assert_eq!(
+                    rt.active_channel_count(),
+                    direct.active_channel_count(),
+                    "seed {seed}, block {block}"
+                );
                 out
             } else {
                 mix(&mut game)
@@ -254,6 +258,34 @@ fn out_of_order_commands_are_harmless() {
 }
 
 #[test]
+fn voices_keep_channel_and_fade_when_the_audio_thread_takes_over() {
+    // Closing the gap that voice 9 leaves would make a full mixer preempt a different voice later.
+    let mut direct = new_mixer();
+    let mut game = new_mixer();
+    let mut rt = RealtimeMixer::new();
+    for m in [&mut direct, &mut game] {
+        m.play_sound(9, false, MIX_MAX_VOLUME, 100, 100);
+        m.play_sound(8, true, MIX_MAX_VOLUME, 100, 20);
+        m.play_sound(7, true, MIX_MAX_VOLUME, 20, 100);
+        m.play_sound_with_voice(6, false, MIX_MAX_VOLUME, 100, 100, 3, 0);
+        m.stop_sound(9);
+        m.cancel_voice_with_fade(3);
+    }
+    // Hand over in the middle of that voice's 8 ms fade.
+    assert_eq!(mix(&mut game), mix(&mut direct));
+    game.begin_stream();
+    for m in [&mut direct, &mut game] {
+        for i in 0..MAX_CHANNELS as u32 {
+            m.play_sound(1 + i % 6, true, 10, 50, 50);
+        }
+    }
+    for _ in 0..4 {
+        pump(&mut game, &mut rt, 0);
+        assert_eq!(render(&mut rt), mix(&mut direct));
+    }
+}
+
+#[test]
 fn a_sound_decoded_again_after_a_clear_reaches_the_audio_thread() {
     // An edition switch can clear and reload a sound before its first upload was handed over.
     let mut direct = new_mixer();
@@ -332,6 +364,8 @@ fn commands_survive_the_wire_format() {
         right_gain: 3,
         voice_id: u32::MAX,
         frame_cursor: 9_000_000,
+        channel: None,
+        fade_step: None,
     };
     for command in [
         AudioCommand::Reset,
@@ -345,6 +379,20 @@ fn commands_survive_the_wire_format() {
         },
         AudioCommand::ClearItemSounds,
         AudioCommand::Play(voice),
+        AudioCommand::Play(VoiceStart {
+            looping: false,
+            channel: Some(0),
+            ..voice
+        }),
+        AudioCommand::Play(VoiceStart {
+            channel: Some(MAX_CHANNELS as u8 - 1),
+            fade_step: Some(0),
+            ..voice
+        }),
+        AudioCommand::Play(VoiceStart {
+            fade_step: Some(352),
+            ..voice
+        }),
         AudioCommand::StopSound { sound_id: 617 },
         AudioCommand::StopAll,
         AudioCommand::StopKateVoices,

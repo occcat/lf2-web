@@ -41,6 +41,20 @@ pub struct VoiceStart {
     pub right_gain: i32,
     pub voice_id: u32,
     pub frame_cursor: usize,
+    /// Set only for voices handed over while playing. Preemption picks channels by index, so they
+    /// must keep theirs. New voices leave the choice to [`AudioMixer::start_voice`].
+    pub channel: Option<u8>,
+    /// Frames already spent in the 8 ms micro-fade of a voice handed over while fading out.
+    pub fade_step: Option<u16>,
+}
+
+impl VoiceStart {
+    /// Bit 0: looping. Bits 1..8: channel + 1. Bits 8..: fade step + 1. Zero means "not set".
+    fn flags(&self) -> i32 {
+        i32::from(self.looping)
+            | self.channel.map_or(0, |ch| (i32::from(ch) + 1) << 1)
+            | self.fade_step.map_or(0, |step| (i32::from(step) + 1) << 8)
+    }
 }
 
 /// One operation on the audio-thread mixer.
@@ -98,7 +112,7 @@ impl AudioCommand {
                 w = [
                     OP_PLAY,
                     v.sound_id as i32,
-                    i32::from(v.looping),
+                    v.flags(),
                     v.volume,
                     v.left_gain,
                     v.right_gain,
@@ -133,12 +147,16 @@ impl AudioCommand {
             OP_CLEAR_ITEM_SOUNDS => Self::ClearItemSounds,
             OP_PLAY => Self::Play(VoiceStart {
                 sound_id: id,
-                looping: w[2] != 0,
+                looping: w[2] & 1 != 0,
                 volume: w[3],
                 left_gain: w[4],
                 right_gain: w[5],
                 voice_id: w[6] as u32,
                 frame_cursor: w[7].max(0) as usize,
+                channel: u8::try_from(((w[2] >> 1) & 0x7F) - 1)
+                    .ok()
+                    .filter(|&ch| usize::from(ch) < MAX_CHANNELS),
+                fade_step: u16::try_from((w[2] >> 8) - 1).ok(),
             }),
             5 => Self::StopSound { sound_id: id },
             6 => Self::StopAll,
@@ -244,10 +262,8 @@ impl AudioMixer {
             sound_id,
             frames: self.sample_frames(sound_id).unwrap_or(0),
         }));
-        // A voice inside its 8 ms micro-fade is already inaudible by the time the snapshot lands.
-        for ch in self.channels.iter_mut().filter(|c| c.active) {
-            if ch.fade_total > 0 {
-                ch.active = false;
+        for (index, ch) in self.channels.iter().enumerate() {
+            if !ch.active {
                 continue;
             }
             commands.push(AudioCommand::Play(VoiceStart {
@@ -258,6 +274,8 @@ impl AudioMixer {
                 right_gain: ch.right_gain,
                 voice_id: ch.voice_id,
                 frame_cursor: ch.frame_cursor,
+                channel: Some(index as u8),
+                fade_step: (ch.fade_total > 0).then_some(ch.fade_step as u16),
             }));
         }
         self.stream = Some(Box::new(StreamRecorder {

@@ -436,6 +436,8 @@ impl AudioMixer {
             right_gain: right_gain.clamp(0, 100),
             voice_id,
             frame_cursor,
+            channel: None,
+            fade_step: None,
         }))
     }
 
@@ -445,7 +447,10 @@ impl AudioMixer {
     /// channel allocation cannot differ between the two paths.
     pub(crate) fn start_voice(&mut self, start: VoiceStart) -> usize {
         self.record(AudioCommand::Play(start));
-        let mut chosen: Option<usize> = self.channels.iter().position(|c| !c.active);
+        let mut chosen = start
+            .channel
+            .map(usize::from)
+            .or_else(|| self.channels.iter().position(|c| !c.active));
         if chosen.is_none() {
             // Kate WAV-as-BGM channels are immune to SFX preemption!
             for i in 0..MAX_CHANNELS {
@@ -465,8 +470,8 @@ impl AudioMixer {
             left_gain: start.left_gain,
             right_gain: start.right_gain,
             voice_id: start.voice_id,
-            fade_step: 0,
-            fade_total: 0,
+            fade_step: start.fade_step.map_or(0, usize::from),
+            fade_total: start.fade_step.map_or(0, |_| MICRO_FADE_FRAMES),
         };
         ch_idx
     }

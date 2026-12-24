@@ -29,6 +29,8 @@ use lf2_render::{
 pub struct BattleRenderConfig {
     pub hitbox_debug: bool,
     pub local_slot: Option<usize>,
+    /// The match lets humans play in all eight seats, see `FrameInput::eight_humans`.
+    pub eight_humans: bool,
     pub replay_playback: bool,
     pub replay_total_frames: i32,
     pub replay_cur_frame: i32,
@@ -48,6 +50,15 @@ impl BattleRenderConfig {
             .find(|&&(s, _, _, _)| s == slot)
             .map(|&(_, vx, vy, vz)| (vx, vy, vz))
     }
+}
+
+/// The human seat that controls the fighter in `slot` of a match for eight humans.
+///
+/// Fighters fill the slots from the front, so with empty seats in between the two numbers differ.
+fn seat_of_eight(world: &WorldState, slot: usize) -> Option<usize> {
+    let seat = usize::try_from(world.pool.slots[slot].owner).ok()?;
+    let player = world.slots.get(seat)?;
+    (slot < 8 && player.joined && player.is_human).then_some(seat)
 }
 
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
@@ -319,16 +330,16 @@ pub fn render_battle_world(
             }
         }
 
-        // "1P..4P" / "Com" tag
+        // "1P..4P" ("1P..8P" with eight humans) / "Com" tag
         if (idx < 20 || (view.team != 5 && file.obj_type == TYPE_CHARACTER))
             && view.blink_time > -25
         {
-            let is_human_tag = idx < 10 && world.slots[if idx < 8 { idx } else { 0 }].is_human;
-            let tag = if is_human_tag {
-                format!("{}P", idx + 1)
+            let player = if cfg.eight_humans {
+                seat_of_eight(world, idx)
             } else {
-                "Com".to_string()
+                (idx < 10 && world.slots[if idx < 8 { idx } else { 0 }].is_human).then_some(idx)
             };
+            let tag = player.map_or_else(|| "Com".to_string(), |p| format!("{}P", p + 1));
             let tag_w = (tag.len() as i32) * 9;
             let tx = (view.x + view.gain_x - view_x - (tag_w / 2)).clamp(0, (0x31a - tag_w).max(0));
             let ty = view.z + 3;
@@ -528,12 +539,12 @@ pub fn render_battle_world(
                 }
             }
             let text_y = row_y + 0x0f;
-            let is_human_summary = oi < 4 && world.slots[oi].joined && world.slots[oi].is_human;
-            let ptag = if is_human_summary {
-                format!("P{}", oi + 1)
+            let player = if cfg.eight_humans {
+                seat_of_eight(world, oi)
             } else {
-                "Com".to_string()
+                (oi < 4 && world.slots[oi].joined && world.slots[oi].is_human).then_some(oi)
             };
+            let ptag = player.map_or_else(|| "Com".to_string(), |p| format!("P{}", p + 1));
             renderer.draw_text(&ptag, 0xce, text_y, 255, 255, 255, 1, true);
             renderer.draw_text_opaque(&obj.kills.to_string(), 0x10f, text_y, 0, 0xaa_aaff, 1);
             renderer.draw_text_opaque(

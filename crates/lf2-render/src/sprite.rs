@@ -363,25 +363,6 @@ pub struct RowSpan {
     pub texel_start: u32,
 }
 
-/// How much of a pixel a texel covers.
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Coverage {
-    None,
-    Partial,
-    Full,
-}
-
-impl Coverage {
-    #[inline]
-    fn of(px: u32) -> Self {
-        match px >> 24 {
-            0 => Self::None,
-            255 => Self::Full,
-            _ => Self::Partial,
-        }
-    }
-}
-
 /// Memory-compact non-transparent row-span compiled sprite (eliminates 72%–85% black pixels
 /// and skips transparent runs in zero branches during software rasterization).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,19 +390,21 @@ impl RowSpanSprite {
             let row = &img.pixels[y * w..(y + 1) * w];
             let mut x = 0usize;
             while x < w {
-                let kind = Coverage::of(row[x]);
-                let len = row[x..]
-                    .iter()
-                    .position(|&px| Coverage::of(px) != kind)
-                    .unwrap_or(w - x)
-                    .min(usize::from(u16::MAX));
-                if kind != Coverage::None {
+                let rest = &row[x..];
+                let alpha = rest[0] >> 24;
+                let end = match alpha {
+                    0 => rest.iter().position(|px| px >> 24 != 0),
+                    255 => rest.iter().position(|px| px >> 24 != 255),
+                    _ => rest.iter().position(|px| matches!(px >> 24, 0 | 255)),
+                };
+                let len = end.unwrap_or(rest.len()).min(usize::from(u16::MAX));
+                if alpha != 0 {
                     spans.push(RowSpan {
                         x_offset: x as u16,
                         len: len as u16,
                         texel_start: texels.len() as u32,
                     });
-                    texels.extend_from_slice(&row[x..x + len]);
+                    texels.extend_from_slice(&rest[..len]);
                 }
                 x += len;
             }
@@ -448,7 +431,7 @@ impl RowSpanSprite {
     /// Whether the texels of `span` are opaque. Runs never mix both kinds, so one texel decides.
     #[inline]
     pub fn is_opaque(&self, span: &RowSpan) -> bool {
-        Coverage::of(self.texels[span.texel_start as usize]) == Coverage::Full
+        self.texels[span.texel_start as usize] >> 24 == 255
     }
 
     /// Total heap bytes consumed by this compiled sprite representation.

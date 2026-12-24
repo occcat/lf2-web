@@ -1,0 +1,617 @@
+"""Sweep every character of every edition through the headless QA tools and summarize the findings.
+
+Example: python tools/qa_sweep.py dist runs/sweep --editions vanilla,ver3 --jobs 4
+"""
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import time
+
+from console import use_utf8_output
+from move_guide import parse_frames, read_asset, repair_move_frames
+from qa_moves import EDITIONS, OBJECT, build_edition
+from qa_report import write_report
+
+
+TOOLS = Path(__file__).resolve().parent
+STEPS = ("data", "sandbox", "anomaly", "stage", "campaign", "survival", "repeat", "extras")
+SURVIVAL_START = 50
+# Fighters that usually survive long enough to show the later sections and the ending.
+CAMPAIGN_FIGHTERS = {
+    "vanilla": (52, 51), "ver1": (51, 60), "ver2": (52, 60), "ver3": (52, 60), "ntsd": (50, 9),
+}
+SHEET = re.compile(r"\bfile\((-?\d+)-(-?\d+)\):\s*(\S+)\s+w:\s*(\d+)\s+h:\s*(\d+)\s+row:\s*(\d+)\s+col:\s*(\d+)")
+STAGE_ID = re.compile(r"<stage>\s*id:\s*(\d+)")
+FIGHTER, LIGHT, HEAVY, ATTACK, THROWN, CRIMINAL, DRINK = range(7)
+ITEM_TYPES = (LIGHT, HEAVY, THROWN, DRINK)
+FINDING_KINDS = ("missing", "unmapped", "parked", "frozen", "values")
+
+
+# --- Static data check -------------------------------------------------------------------------
+
+def frame_references(frame, kind):
+    """Yield (field, target frame) for every jump the engine takes without checking its target.
+
+    Fighter inputs are left out because the engine refuses undefined ones, and qa_confirm.cjs covers them.
+    On attack objects hit_a, hit_j and hit_Fa are a drain, a depth speed and a chase mode, not frames.
+    """
+    yield "next", frame.get("next", 0)
+    if kind == ATTACK:
+        yield "hit_d", frame.get("hit_d", 0)
+    if kind != FIGHTER:
+        return
+    for catch in frame.get("cpoint", []):
+        if catch.get("kind") == 1:
+            for name in ("aaction", "jaction", "taction"):
+                yield f"cpoint.{name}", catch.get(name, 0)
+    for hit in frame.get("itr", []):
+        if hit.get("kind") in (1, 3):
+            yield "itr.catchingact", hit.get("catchingact", 0)
+
+
+def dangling(value, frames):
+    """Return the undefined target of a jump, or None for sentinels and valid frames."""
+    target = abs(value)
+    if target in (0, 999) or target >= 400 or target in frames:
+        return None
+    return target
+
+
+def sheet_for(sheets, pic):
+    for sheet in sheets:
+        if sheet["start"] <= pic < sheet["start"] + sheet["row"] * sheet["col"]:
+            return sheet
+    return None
+
+
+def bitmap_size(raw):
+    if len(raw) < 26 or raw[:2] != b"BM":
+        return None
+    width, height = struct.unpack_from("<ii", raw, 18)
+    return width, abs(height)
+
+
+def parse_sheets(text):
+    return [
+        {"start": int(start), "path": path.replace("\\", "/").lower(),
+         "w": int(w), "h": int(h), "row": int(row), "col": int(col)}
+        for start, _, path, w, h, row, col in SHEET.findall(text)
+    ]
+
+
+def check_object(oid, obj, objects):
+    """List every frame that points at undefined data. `objects` maps ids to parsed files."""
+    frames, sheets = obj["frames"], obj["sheets"]
+    for fid, frame in sorted(frames.items()):
+        where = {"id": oid, "type": obj["type"], "file": obj["file"], "frame": fid}
+        for name, value in frame_references(frame, obj["type"]):
+            if (target := dangling(value, frames)) is not None:
+                yield {**where, "issue": "undefined-frame", "field": name, "target_id": oid, "target": target}
+        for spawn in frame.get("opoint", []):
+            child = objects.get(spawn.get("oid", 0))
+            if spawn.get("kind", 0) <= 0 or spawn.get("oid", 0) <= 0:
+                continue
+            action = spawn.get("action", 0)
+            if child is None:
+                yield {**where, "issue": "unknown-object", "field": "opoint.oid", "target": spawn["oid"]}
+            elif action not in child["frames"]:
+                yield {**where, "issue": "undefined-spawn", "field": "opoint.action",
+                       "target_id": spawn["oid"], "target": action}
+        pic = frame.get("pic", 0)
+        if pic != 999 and sheet_for(sheets, pic) is None:
+            yield {**where, "issue": "unmapped-pic", "field": "pic", "target": pic}
+
+
+def check_sheet(oid, obj, sheet, size):
+    """Report a sheet whose bitmap is absent or too small for the cells that frames really use."""
+    where = {"id": oid, "type": obj["type"], "file": obj["file"], "sheet": sheet["path"]}
+    if size is None:
+        yield {**where, "issue": "missing-bitmap"}
+        return
+    used = {frame["pic"] - sheet["start"] for frame in obj["frames"].values()
+            if sheet_for(obj["sheets"], frame.get("pic", 0)) is sheet and "pic" in frame}
+    outside = sorted(cell + sheet["start"] for cell in used
+                     if (cell % sheet["row"]) * (sheet["w"] + 1) + sheet["w"] > size[0]
+                     or (cell // sheet["row"]) * (sheet["h"] + 1) + sheet["h"] > size[1])
+    if outside:
+        yield {**where, "issue": "cell-outside-bitmap", "bitmap": list(size), "pics": outside}
+
+
+def check_data(root, edition, manifest):
+    """Static companion of the runtime audit: every dangling reference in the edition's files."""
+    files, family = manifest["files"], manifest["family"]
+    objects = {}
+    text = read_asset(files, root, "data/data.txt", family).partition("<object_end>")[0]
+    for number, ftype, path in OBJECT.findall(text):
+        body = read_asset(files, root, path, family)
+        frames = parse_frames(body)
+        if int(ftype) == FIGHTER:
+            repair_move_frames(family, int(number), frames, kate_bandit=edition in ("ver2", "ver3"))
+        objects[int(number)] = {"type": int(ftype), "file": path.replace("\\", "/"), "frames": frames,
+                                "sheets": parse_sheets(body.partition("<bmp_end>")[0])}
+    issues = []
+    sizes = {}
+    for oid, obj in objects.items():
+        issues.extend(check_object(oid, obj, objects))
+        for sheet in obj["sheets"]:
+            path = sheet["path"]
+            if path not in sizes:
+                entry = files.get(path)
+                sizes[path] = bitmap_size((root / entry["url"]).read_bytes()) if entry else None
+            issues.extend(check_sheet(oid, obj, sheet, sizes[path]))
+    return issues
+
+
+# --- Planning ----------------------------------------------------------------------------------
+
+@dataclass
+class Task:
+    """Commands that run in order in one worker. A failing command ends its own task only."""
+    name: str
+    edition: str
+    step: str
+    commands: list
+    outputs: list = field(default_factory=list)
+    characters: tuple = ()
+    stdout: Path | None = None
+
+
+def stage_sections(text):
+    return sorted({int(number) for number in STAGE_ID.findall(text)})
+
+
+def chapters(sections):
+    """Group section ids into big stages: {first section: number of sections}."""
+    groups = Counter(section // 10 for section in sections if section // 10 != SURVIVAL_START // 10)
+    return {min(s for s in sections if s // 10 == big): count for big, count in sorted(groups.items())}
+
+
+def chunks(items, count):
+    """Split items into at most `count` interleaved, non-empty groups."""
+    count = max(1, min(count, len(items)))
+    return [items[i::count] for i in range(count)]
+
+
+def stage_starts(characters, first, others):
+    """Everyone attempts the first big stage. The later ones rotate through the whole roster."""
+    return {cid: [first, others[i % len(others)]] if others else [first]
+            for i, cid in enumerate(characters)}
+
+
+def numbers(values):
+    return ",".join(map(str, values))
+
+
+def plan_tasks(options, edition, characters, sections):
+    """Build the independent tasks of one edition. Everything is written below `options.output`."""
+    out = options.output
+    matrix = out / f"{edition}.matrix.json"
+    big = chapters(sections)
+    first, *others = big
+    node = ["node"]
+    tasks = []
+
+    def add(step, name, commands, outputs, chars=(), stdout=None):
+        if step in options.steps:
+            tasks.append(Task(f"{edition}.{name}", edition, step, commands, outputs, tuple(chars), stdout))
+
+    base = out / edition
+    first_pass, confirm, extra = (Path(f"{base}{suffix}") for suffix in (".jsonl", ".confirm.jsonl", ".extra.jsonl"))
+    sandbox = [
+        [*node, TOOLS / "qa_skills.cjs", matrix, edition, first_pass],
+        [*node, TOOLS / "qa_confirm.cjs", matrix, edition, first_pass, confirm],
+        [*node, TOOLS / "qa_geometry.cjs", matrix, edition, first_pass, extra],
+    ]
+    outputs = [first_pass, confirm, extra]
+    if edition == "ntsd":
+        partners = out / "ntsd.partners.jsonl"
+        sandbox.append([*node, TOOLS / "qa_partners.cjs", matrix, partners])
+        outputs.append(partners)
+    add("sandbox", "sandbox", sandbox, outputs, characters)
+
+    for number, group in enumerate(chunks(characters, options.shards)):
+        target = out / f"{edition}.anomaly-{number}.jsonl"
+        add("anomaly", f"anomaly-{number}", [[
+            *node, TOOLS / "qa_anomaly.cjs", matrix, edition, target, "--characters", numbers(group),
+            "--seeds", numbers(options.sandbox_seeds), "--verify", str(options.verify),
+        ]], [target], group)
+
+    def stage_task(step, name, cid, start, seeds, budget, *flags):
+        target = out / f"{edition}.{name}.stage.jsonl"
+        command = [*node, TOOLS / "qa_stage.cjs", "--edition", edition, "--fighters", str(cid),
+                   "--start", str(start), "--seeds", numbers(seeds), "--budget", str(budget),
+                   "--assisted", "--audit", *map(str, flags)]
+        add(step, name, [command], [target], [cid], target)
+
+    for cid, starts in stage_starts(characters, first, others).items():
+        for start in starts:
+            stage_task("stage", f"stage-{cid}-{start}", cid, start, options.seeds, options.budget,
+                       "--stop-after", big[start])
+    strong = [cid for cid in CAMPAIGN_FIGHTERS.get(edition, ()) if cid in characters]
+    for cid in strong:
+        stage_task("campaign", f"campaign-{cid}", cid, first, options.seeds[:1], options.campaign_budget)
+    if SURVIVAL_START in sections:
+        for cid in strong[:1]:
+            stage_task("survival", f"survival-{cid}", cid, SURVIVAL_START, options.seeds[:1],
+                       options.campaign_budget, "--difficulty", 2, "--wave-goal", options.wave_goal)
+    # The same match in a second process must end in the same state, wherever it is in the batch.
+    for cid in characters[::max(1, len(characters) // max(1, options.repeats))][:options.repeats]:
+        stage_task("repeat", f"repeat-{cid}", cid, first, options.seeds[-1:], options.budget,
+                   "--stop-after", big[first])
+    if edition == "ver3" and "extras" in options.steps:
+        target = out / "ver3.music.jsonl"
+        add("extras", "music", [[*node, TOOLS / "qa_stage_music.cjs"]], [target], stdout=target)
+    return tasks
+
+
+# --- Running -----------------------------------------------------------------------------------
+
+def run_task(task, output, timeout):
+    """Run one task. The marker file is written last, so an interrupted task is repeated on resume."""
+    marker = output / "tasks" / f"{task.name}.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    if marker.is_file():
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        if previous["code"] == 0:
+            return {**previous, "resumed": True}
+    for path in task.outputs:
+        path.unlink(missing_ok=True)
+    started = time.monotonic()
+    code, reason = 0, ""
+    with (marker.parent / f"{task.name}.log").open("w", encoding="utf-8") as log:
+        for command in task.commands:
+            log.write("+ " + " ".join(map(str, command)) + "\n")
+            log.flush()
+            stdout = task.stdout.open("a", encoding="utf-8") if task.stdout else log
+            try:
+                code = subprocess.run(list(map(str, command)), stdout=stdout, stderr=log,
+                                      timeout=timeout, check=False).returncode
+            except subprocess.TimeoutExpired:
+                code, reason = -1, "timeout"
+            except OSError as error:
+                code, reason = -1, str(error)
+            finally:
+                if task.stdout:
+                    stdout.close()
+            if code:
+                break
+    result = {"name": task.name, "edition": task.edition, "step": task.step, "code": code, "reason": reason,
+              "characters": list(task.characters), "seconds": round(time.monotonic() - started, 1)}
+    marker.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return result
+
+
+def run_all(tasks, jobs, runner, report=lambda *_: None):
+    """Run every task with at most `jobs` workers. One failure never stops the others."""
+    results = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = {pool.submit(runner, task): task for task in tasks}
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                task = pending.pop(future)
+                try:
+                    result = future.result()
+                except Exception as error:  # noqa: BLE001 - the sweep must outlive a broken task
+                    result = {"name": task.name, "edition": task.edition, "step": task.step, "code": -1,
+                              "reason": repr(error), "characters": list(task.characters), "seconds": 0}
+                results.append(result)
+                report(result, len(results), len(tasks))
+    return results
+
+
+# --- Summary -----------------------------------------------------------------------------------
+
+def read_rows(path):
+    """Read JSON lines, tolerating a last line cut short by a timeout."""
+    if not path.is_file():
+        return
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
+def merge_finding(table, kind, item, source):
+    """Fold one audit entry into a table keyed by kind, object and frame (or field)."""
+    key = (kind, item["id"], item.get("frame", item.get("field")))
+    entry = table.setdefault(key, {
+        "kind": kind, "id": item["id"], "frame": item.get("frame"), "field": item.get("field"),
+        "type": item.get("type"), "detail": item.get("pic", item.get("state", item.get("extreme"))),
+        "objects": 0, "ticks": 0, "shadowTicks": 0, "longest": 0, "runs": 0,
+        "origins": Counter(), "sources": [], "characters": set(),
+    })
+    for name in ("objects", "ticks", "shadowTicks"):
+        entry[name] += item.get(name, 0)
+    entry["longest"] = max(entry["longest"], item.get("longest", item.get("ticks", 0)))
+    if kind == "values" and abs(item["extreme"]) > abs(entry["detail"]):
+        entry["detail"] = item["extreme"]
+    entry["runs"] += 1
+    entry["origins"].update(item.get("origins", {}))
+    entry["characters"].add(source["character"])
+    if len(entry["sources"]) < 5:
+        entry["sources"].append(source)
+
+
+def collect_report(table, report, source):
+    for kind in FINDING_KINDS:
+        for item in report.get(kind, []):
+            merge_finding(table, kind, item, source)
+
+
+def stage_outcome(row, goal):
+    """Condense one stage run. `goal` is the number of sections that were asked for."""
+    events = row["events"]
+    longest = 0
+    previous = 0
+    for tick in [event["tick"] for event in events] + [row["ticks"]]:
+        longest = max(longest, tick - previous)
+        previous = tick
+    return {
+        "character": row["character"]["id"], "seed": row["seed"], "start": row["start"],
+        "status": row["status"], "ticks": row["ticks"], "stage": row.get("stage"), "phase": row.get("phase"),
+        "transitions": len(events), "sections": len(row["completed"]), "goal": goal,
+        "longest_phase": longest, "stalled": not events and row["ticks"] > 0,
+        "peak": row.get("audit", {}).get("peak"), "live": row.get("audit", {}).get("live"),
+        "enemies": row.get("enemySample", []) if row["status"] == "tick-budget" else [],
+    }
+
+
+def comparable(row):
+    """Drop the wall-clock field so that two runs of the same match can be compared."""
+    return {name: value for name, value in row.items() if name != "ms"}
+
+
+def summarize_edition(output, edition, characters, big, tasks):
+    findings, coverage = {}, {cid: {"sandbox": False, "anomaly": 0, "stages": []} for cid in characters}
+    stages, traps, diverged, peak = [], [], [], {"sandbox": 0, "stage": 0}
+    sandbox_runs = verified = compared = 0
+
+    for path in sorted(output.glob(f"{edition}.anomaly-*.jsonl")):
+        for row in read_rows(path):
+            if "summary" in row:
+                for cid, total in row["summary"].items():
+                    coverage[int(cid)]["anomaly"] += total["runs"]
+                    sandbox_runs += total["runs"]
+                    verified += total["verified"]
+                    peak["sandbox"] = max(peak["sandbox"], total["peak"])
+                continue
+            source = {name: row[name] for name in ("character", "case_id", "seed", "held")}
+            if "trap" in row:
+                traps.append({**source, "error": row["trap"]})
+            elif "diverged" in row:
+                diverged.append(source)
+            elif "report" in row:
+                collect_report(findings, row["report"], source)
+
+    first_runs = {}
+    # Repeated matches go last, once every match they are compared with is known.
+    paths = output.glob(f"{edition}.*.stage.jsonl")
+    for path in sorted(paths, key=lambda p: (".repeat-" in p.name, p.name)):
+        repeated = ".repeat-" in path.name
+        for row in read_rows(path):
+            if "status" not in row:
+                continue
+            key = (row["character"]["id"], row["start"], row["seed"])
+            if repeated:
+                compared += key in first_runs
+                if key in first_runs and first_runs[key] != comparable(row):
+                    diverged.append({"character": key[0], "start": key[1], "seed": key[2]})
+                continue
+            if ".stage-" in path.name:
+                first_runs[key] = comparable(row)
+            source = {"character": key[0], "start": key[1], "seed": key[2]}
+            if row["status"] == "trap":
+                traps.append({**source, "error": row["error"]})
+            goal = 1 if row["start"] == SURVIVAL_START else big.get(row["start"], 0)
+            outcome = {**stage_outcome(row, goal), "run": path.name.split(".")[1].partition("-")[0]}
+            stages.append(outcome)
+            coverage[key[0]]["stages"].append(outcome)
+            if audit := row.get("audit"):
+                peak["stage"] = max(peak["stage"], audit["peak"])
+                collect_report(findings, audit, source)
+
+    finished = {task["name"]: task["code"] == 0 for task in tasks}
+    for entry in coverage.values():
+        entry["sandbox"] = finished.get(f"{edition}.sandbox", False)
+    ordered = sorted(findings.values(), key=lambda f: (FINDING_KINDS.index(f["kind"]), -f["ticks"]))
+    return {
+        "characters": len(characters), "sandbox_runs": sandbox_runs, "stage_runs": len(stages),
+        "stage_status": Counter(run["status"] for run in stages), "peak": peak,
+        "determinism": {"sandbox": verified, "stage": compared, "diverged": diverged},
+        "stalled": [run for run in stages if run["stalled"]], "traps": traps,
+        "findings": [{**f, "characters": sorted(f["characters"])} for f in ordered],
+        "coverage": coverage,
+    }
+
+
+def cell(value):
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def table(header, rows):
+    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
+    lines += ["| " + " | ".join(map(cell, row)) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def render_markdown(summary, names):
+    """Write the readable report. `names` maps edition and id to a display name."""
+    failed = [task for task in summary["tasks"] if task["code"]]
+    lines = ["# 全角色普查汇总", "", f"任务 {len(summary['tasks'])} 个，失败 {len(failed)} 个。", ""]
+    if failed:
+        lines += [table(("任务", "退出码", "原因"), [(t["name"], t["code"], t["reason"]) for t in failed]), ""]
+    for edition, result in summary["editions"].items():
+        def name(cid, edition=edition):
+            return f"{names.get(edition, {}).get(cid, '')} ({cid})".strip()
+
+        determinism = result["determinism"]
+        lines += [f"## {edition}", ""]
+        if skills := summary.get("skills", {}).get(edition):
+            lines.append(f"- 招式矩阵 {skills['skills']} 例、基础动作 {skills['basic']} 例，首轮 {skills['runs']} 局，"
+                         f"执行异常 {sum(skills['errors'].values())} 次，待核对的伤害候选 {len(skills['unconfirmed'])} 例。")
+        lines += [
+            f"- 角色 {result['characters']} 个，沙包审计 {result['sandbox_runs']} 局，闯关 {result['stage_runs']} 局。",
+            f"- 闯关结果：{'，'.join(f'{k} {v}' for k, v in sorted(result['stage_status'].items())) or '无'}。",
+            f"- 对象池峰值：沙包 {result['peak']['sandbox']}，闯关 {result['peak']['stage']}（上限 400）。",
+            f"- 重复运行核对：沙包 {determinism['sandbox']} 局，闯关 {determinism['stage']} 局，"
+            f"不一致 {len(determinism['diverged'])} 局。",
+            f"- 执行中断 {len(result['traps'])} 局，预算内没有任何阶段迁移 {len(result['stalled'])} 局。", "",
+        ]
+        if result["findings"]:
+            lines += [table(
+                ("类型", "对象", "帧或字段", "细节", "对象数", "累计帧", "带影子帧", "最长", "局数", "来源", "首个用例"),
+                [(f["kind"], f["id"], f["frame"] if f["frame"] is not None else f["field"], f["detail"],
+                  f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"],
+                  " ".join(f"{k}×{v}" for k, v in Counter(f["origins"]).most_common(4)),
+                  json.dumps(f["sources"][0], ensure_ascii=False)) for f in result["findings"]]), ""]
+        rows = []
+        for cid, entry in result["coverage"].items():
+            runs = entry["stages"]
+            best = Counter()
+            for run in runs:
+                best[run["start"]] = max(best[run["start"]], run["sections"])
+            rows.append((name(cid), "是" if entry["sandbox"] else "否", entry["anomaly"], len(runs),
+                         " ".join(f"{start}:{done}" for start, done in sorted(best.items())),
+                         " ".join(f"{k}×{v}" for k, v in Counter(r["status"] for r in runs).items())))
+        lines += [table(("角色", "招式矩阵", "审计局数", "闯关局数", "起点:通过小关", "结果"), rows), ""]
+    if summary.get("data"):
+        lines += ["## 数据静态检查", ""]
+        for edition, issues in summary["data"].items():
+            counts = Counter(issue["issue"] for issue in issues)
+            lines.append(f"- {edition}：" + ("，".join(f"{k} {v}" for k, v in sorted(counts.items())) or "无"))
+        lines.append("")
+    return "\n".join(lines)
+
+
+# --- Command line ------------------------------------------------------------------------------
+
+def integers(text):
+    try:
+        values = [int(item) for item in text.split(",")]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"需要逗号分隔的整数：{text}") from error
+    return values
+
+
+def choices(allowed):
+    def parse(text):
+        values = text.split(",")
+        if unknown := [value for value in values if value not in allowed]:
+            raise argparse.ArgumentTypeError(f"未知取值 {','.join(unknown)}，可选 {','.join(allowed)}")
+        return values
+    return parse
+
+
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("需要正整数")
+    return value
+
+
+def read_options(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dist", type=Path, help="local asset build with cas/ and manifests/")
+    parser.add_argument("output", type=Path, help="result directory; rerun with the same one to resume")
+    parser.add_argument("--editions", type=choices(EDITIONS), default=list(EDITIONS))
+    parser.add_argument("--steps", type=choices(STEPS), default=list(STEPS))
+    parser.add_argument("--characters", type=integers, help="only these ids, where the edition has them")
+    parser.add_argument("--jobs", type=positive, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--shards", type=positive, default=4, help="anomaly processes per edition")
+    parser.add_argument("--seeds", type=integers, default=[1, 2], help="stage seeds")
+    parser.add_argument("--sandbox-seeds", type=integers, default=[1])
+    parser.add_argument("--budget", type=positive, default=30000, help="ticks per big-stage run")
+    parser.add_argument("--campaign-budget", type=positive, default=250000)
+    parser.add_argument("--wave-goal", type=positive, default=100)
+    parser.add_argument("--repeats", type=int, default=3, help="stage runs per edition repeated for determinism")
+    parser.add_argument("--verify", type=int, default=20, help="repeat every n-th sandbox run, 0 to disable")
+    parser.add_argument("--timeout", type=positive, default=7200, help="seconds per command")
+    parser.add_argument("--summary-only", action="store_true", help="rebuild the report from existing results")
+    options = parser.parse_args(argv)
+    # Linked asset directories are common in extra worktrees; the asset reader wants the real one.
+    options.dist = (options.dist / "manifests").resolve().parent
+    options.output = options.output.resolve()
+    return options
+
+
+def select_characters(manifest, wanted):
+    ids = [character["id"] for character in manifest["characters"]]
+    return [cid for cid in ids if wanted is None or cid in wanted]
+
+
+def write_matrix(options, edition, manifest):
+    """Resolve the moves of one edition. Separate files keep every worker from parsing all editions."""
+    path = options.output / f"{edition}.matrix.json"
+    if not path.is_file():
+        partial = path.with_suffix(".tmp")
+        partial.write_text(json.dumps({edition: build_edition(options.dist, edition, manifest)}, ensure_ascii=False),
+                           encoding="utf-8")
+        partial.replace(path)
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def main(argv=None):
+    use_utf8_output()
+    options = read_options(argv)
+    options.output.mkdir(parents=True, exist_ok=True)
+    manifests, characters, sections = {}, {}, {}
+    for edition in options.editions:
+        manifest = json.loads((options.dist / "manifests" / f"{edition}.json").read_text(encoding="utf-8"))
+        manifests[edition] = manifest
+        characters[edition] = select_characters(manifest, options.characters)
+        sections[edition] = stage_sections(
+            read_asset(manifest["files"], options.dist, "data/stage.dat", manifest["family"]))
+
+    if not options.summary_only:
+        for edition in options.editions:
+            write_matrix(options, edition, manifests[edition])
+    tasks = [task for edition in options.editions if characters[edition]
+             for task in plan_tasks(options, edition, characters[edition], sections[edition])]
+    if options.summary_only:
+        markers = (options.output / "tasks" / f"{task.name}.json" for task in tasks)
+        results = [json.loads(path.read_text(encoding="utf-8")) for path in markers if path.is_file()]
+    else:
+        def progress(result, done, total):
+            state = "ok" if result["code"] == 0 else f"failed ({result['code']}) {result['reason']}"
+            print(f"[{done}/{total}] {result['name']} {state} {result['seconds']}s", flush=True)
+
+        results = run_all(tasks, options.jobs, lambda task: run_task(task, options.output, options.timeout), progress)
+
+    finished = {result["edition"] for result in results if result["step"] == "sandbox" and result["code"] == 0}
+    plans = ((edition, json.loads((options.output / f"{edition}.matrix.json").read_text(encoding="utf-8"))[edition])
+             for edition in options.editions if edition in finished)
+    summary = {
+        "skills": write_report(plans, options.output) if finished else {},
+        "tasks": sorted(results, key=lambda result: result["name"]),
+        "editions": {edition: summarize_edition(options.output, edition, characters[edition],
+                                                chapters(sections[edition]), results)
+                     for edition in options.editions},
+        "data": {edition: check_data(options.dist, edition, manifests[edition])
+                 for edition in options.editions} if "data" in options.steps else {},
+    }
+    write_json(options.output / "summary.json", summary)
+    names = {edition: {c["id"]: c["name"] for c in manifest["characters"]}
+             for edition, manifest in manifests.items()}
+    (options.output / "summary.md").write_text(render_markdown(summary, names), encoding="utf-8")
+    print(options.output / "summary.md")
+    broken = [result for result in results if result["code"]]
+    traps = [trap for result in summary["editions"].values() for trap in result["traps"]]
+    return 1 if broken or traps else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

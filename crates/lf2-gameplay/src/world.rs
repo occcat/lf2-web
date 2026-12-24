@@ -91,7 +91,7 @@ pub struct FrameInput {
     pub net_active: bool,
     /// Function/secret key triggers pressed this tick (`VirtualKey::F1..F9 as u8`, `0xFE`, `0xFF`).
     pub fkeys: Vec<u8>,
-    /// True when Space / Enter / Attack / Jump is pressed during Survival/Stage end curtain.
+    /// True on the tick Space / Enter / Attack / Jump goes down, to turn a page of the ending.
     pub curtain_action_pressed: bool,
 }
 
@@ -919,7 +919,9 @@ impl WorldState {
             let mut action = input.curtain_action_pressed;
             if !action {
                 for p in 0..8usize {
-                    if self.pool.slots[p].click_attack {
+                    let slot = &self.pool.slots[p];
+                    // A new press only, so holding the key does not skip through the pages.
+                    if slot.click_attack && !slot.holding_attack {
                         action = true;
                         break;
                     }

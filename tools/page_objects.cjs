@@ -98,4 +98,19 @@ function possiblePlaces({x, y, z, facing}, frame, width, camera, {near = 200, fa
   return places;
 }
 
-module.exports = {NOT_DRAWN, PANELS_BOTTOM, parseObject, canVanish, spritePoints, findSprite, somethingThere, possiblePlaces};
+// Frames with these states turn a fighter into somebody else (0x0040d620). NTSD has its own, from 4000 on.
+const turnsInto = state => (state > 4000 && state < 5000 ? state - 4000 : state > 8000 && state < 9000 ? state - 8000
+  : state === 9995 ? 50 : null);
+
+// The others a fighter can turn into: their ids, each with a frame that does it. Some helpers of a move turn into
+// something that is not a fighter, which is left to the check of the moves.
+function changesOf(id, frames, isFighter) {
+  const targets = new Map();
+  for (const [frame, {state}] of frames) {
+    const to = turnsInto(state);
+    if (to !== null && to !== id && isFighter(to)) targets.set(to, frame);
+  }
+  return targets;
+}
+
+module.exports = {NOT_DRAWN, PANELS_BOTTOM, parseObject, canVanish, spritePoints, findSprite, somethingThere, possiblePlaces, changesOf};

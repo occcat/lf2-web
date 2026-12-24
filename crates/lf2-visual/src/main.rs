@@ -219,7 +219,7 @@ fn write(
     for (name, value) in [
         ("findings", report::findings(db, totals)),
         ("coverage", report::coverage(db, totals)),
-        ("moves", report::failed_moves(totals)),
+        ("moves", report::failed_moves(db, totals)),
         ("frames", report::first_sites(totals, looks, covered)),
         ("summary", summary.clone()),
     ] {

@@ -24,6 +24,18 @@ pub struct Plan {
     pub leads: Vec<usize>,
 }
 
+/// Whether a frame entered by a command or a hit is over in the same tick: that tick counts towards
+/// its `wait`, so without one it is never drawn.
+pub fn is_skipped(frame: &FrameDef) -> bool {
+    frame.wait == 0
+}
+
+/// Whether being in `frame` shows that a command led to `target`.
+pub fn arrived(file: &FileDef, target: u32, frame: u32) -> bool {
+    let entry = file.frames.get(target as usize);
+    frame == target || entry.is_some_and(|it| is_skipped(it) && it.next.unsigned_abs() == frame)
+}
+
 fn tap(at: u32, key: Key) -> [(u32, Key, bool); 2] {
     [(at, key, true), (at + 2, key, false)]
 }
@@ -230,4 +242,28 @@ pub fn plans(world: &WorldState, file: &FileDef, player: u8) -> Vec<Plan> {
         plans.push(action("steer down", hold(0, Down, 20)));
     }
     plans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_to_a_frame_without_a_wait_shows_in_the_next_one() {
+        let file = |wait| {
+            let mut file = FileDef::default();
+            let frame = FrameDef {
+                wait,
+                next: -241,
+                ..FrameDef::default()
+            };
+            file.frames.upsert_frame(240, frame, &[], &[]);
+            file
+        };
+        let (skipped, drawn) = (file(0), file(1));
+        assert!(arrived(&skipped, 240, 240) && arrived(&skipped, 240, 241));
+        assert!(arrived(&drawn, 240, 240) && !arrived(&drawn, 240, 241));
+        assert!(!arrived(&skipped, 240, 0));
+        assert!(!arrived(&skipped, 399, 241));
+    }
 }

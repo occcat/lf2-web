@@ -8,7 +8,7 @@ use crate::album::{Album, Rank};
 use crate::cases::Cases;
 use crate::check::{Checker, Findings, Kind, Site, Subject};
 use crate::expect::Common;
-use crate::moves::{plans, Plan};
+use crate::moves::{arrived, plans, Plan};
 use crate::plan::{fusion_partner, Job};
 use crate::script::{Key, KeyEvent, Scene, Script};
 use crate::session::{arena, Session, Snapshot};
@@ -316,8 +316,7 @@ impl<'a> Explorer<'a> {
             if !self.advance() {
                 break;
             }
-            let frame = self.session.app.world.pool.slots[usize::from(player)].frame_id1;
-            if reached.is_none() && plan.target == Some(frame) && elapsed <= last_key + 2 {
+            if reached.is_none() && elapsed <= last_key + 2 && self.has_arrived(player, plan) {
                 reached = Some(self.site(usize::from(player)));
             }
             found |= self.fresh;
@@ -332,6 +331,13 @@ impl<'a> Explorer<'a> {
             }
         }
         reached
+    }
+
+    fn has_arrived(&self, player: u8, plan: &Plan) -> bool {
+        let fighter = &self.session.app.world.pool.slots[usize::from(player)];
+        let file = self.session.db.file(fighter.file_idx);
+        file.zip(plan.target)
+            .is_some_and(|(file, target)| arrived(file, target, fighter.frame_id1))
     }
 
     /// Whether a fighter is frozen that has not been seen to break the ice yet.

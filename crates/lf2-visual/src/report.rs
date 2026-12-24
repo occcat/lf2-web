@@ -3,6 +3,7 @@
 use crate::check::{merge, Findings, Site};
 use crate::expect::cell_of;
 use crate::explore::{FrameKey, MoveKey, Outcome, Seen, Tried};
+use crate::moves::{arrived, is_skipped};
 use lf2_core::{MemoryVfs, MAX_FRAMES, TYPE_CHARACTER};
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use lf2_render::TextureCache;
@@ -163,9 +164,19 @@ pub fn coverage(db: &AssetDb, totals: &Totals) -> Value {
             .copied()
             .filter(|frame| !is_seen(frame))
             .collect();
-        let open: BTreeMap<String, &String> = missing
+        let open: BTreeMap<String, String> = missing
             .iter()
-            .filter_map(|&frame| Some((frame.to_string(), leads.get(&(file.id, frame))?)))
+            .filter_map(|&frame| {
+                let lead = leads.get(&(file.id, frame))?;
+                let entered = !lead.ends_with(" next");
+                let skipped = file.frames.get(frame as usize).is_some_and(is_skipped);
+                let note = if entered && skipped {
+                    "，当帧就过去"
+                } else {
+                    ""
+                };
+                Some((frame.to_string(), format!("{lead}{note}")))
+            })
             .collect();
         let one_sided = all.iter().filter(|&&frame| {
             let seen = totals.seen.get(&(file.id, frame));
@@ -187,8 +198,12 @@ pub fn coverage(db: &AssetDb, totals: &Totals) -> Value {
 }
 
 /// Commands no match got to work, unless another command leads to the same frame.
-pub fn failed_moves(totals: &Totals) -> Value {
-    let reached: BTreeSet<(u32, u32)> = totals.seen.keys().copied().collect();
+pub fn failed_moves(db: &AssetDb, totals: &Totals) -> Value {
+    let is_reached = |id: u32, target: u32| {
+        let file = db.file_by_id(id).map(|(_, file)| file);
+        let mut seen = totals.seen.range((id, 0)..(id + 1, 0));
+        file.is_some_and(|file| seen.any(|(&(_, frame), _)| arrived(file, target, frame)))
+    };
     let failed = totals
         .moves
         .iter()
@@ -199,7 +214,7 @@ pub fn failed_moves(totals: &Totals) -> Value {
             "frame": frame,
             "command": name,
             "target": tried.target,
-            "target_seen": reached.contains(&(*file, tried.target)),
+            "target_seen": is_reached(*file, tried.target),
         })
     };
     failed.map(row).collect()

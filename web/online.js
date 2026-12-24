@@ -29,7 +29,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     message.textContent = text;
   }
   function lock(active) {
-    for (const node of document.querySelectorAll('#familyPills,#modePills,#quickActionGroup,#functionGrid button:nth-child(-n+9),#unlockFunctions,#btnUnlock,#btnRefillMp,#btnCastUltimate')) {
+    for (const node of document.querySelectorAll('#familyPills,#modePills,#quickActionGroup,#functionGrid button:nth-child(-n+9),#btnUnlock,#btnRefillMp,#btnCastUltimate')) {
       node.inert = active;
       node.classList.toggle('net-locked', active);
     }

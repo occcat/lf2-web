@@ -1077,7 +1077,7 @@
       if (button.lastChild.textContent !== label) button.lastChild.textContent = label;
       if (n in pressed) button.setAttribute('aria-pressed', String(!!pressed[n]));
     });
-    unlockFunctions.hidden = !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
+    unlockFunctions.hidden = functionButtons[0].inert || !st.inBattle || st.playback || st.functionLocked || st.functionUnlocked !== false;
     let hint = '点击或使用快捷键 · 音量 ' + masterVolPct + '%';
     if (functionButtons[0].inert) hint = '联机时可用 F10–F12 · 音量 ' + masterVolPct + '%';
     else if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';

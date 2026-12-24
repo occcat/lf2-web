@@ -11,6 +11,7 @@ pub mod cipher;
 pub mod dat_loader;
 pub mod data_txt;
 pub mod lua_bridge;
+pub mod prewarm;
 pub mod ruleset;
 pub mod stage_dat;
 
@@ -48,6 +49,7 @@ pub use dat_loader::{
 };
 pub use data_txt::{BackgroundEntry, DataTxt, DefaultArenaInfo, ObjectEntry};
 pub use lua_bridge::{entity_script_to_file_def, stage_ir_to_lua_source, stage_script_to_stage_ir};
+pub use prewarm::{stage_chain, PrewarmSeeds, PrewarmSet};
 pub use ruleset::{
     AiArchetype, AiProfile, ArmorPiercingSpec, ClonePolicy, ConsumableDrinkSpec, EditionRuleset,
     EnergyConvertibleSpec, FileTraits, HomingProfile, HomingSteeringMode, MpRegenProfile,

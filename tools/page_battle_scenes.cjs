@@ -3,7 +3,7 @@ const checks = require('./page_checks.cjs');
 const objects = require('./page_objects.cjs');
 
 const {
-  SCENE, MODES, inScene, modeRow, optionRow, toModes, toPlayers, reachPhase, player, lockstep, step, holdClock, play, inMatch,
+  SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, lockIn, addComputers, player, lockstep, step, holdClock, play, inMatch,
 } = require('./page_steps.cjs');
 const {keyProblems, stopped} = require('./page_seat_scenes.cjs');
 
@@ -378,11 +378,9 @@ async function items({page, album, data, edition, url, qa}) {
   for (let match = 0; match < 6; match++) {
     await page.start(url);
     await toPlayers(page, edition, 'vs');
-    for (const key of ['KeyJ', 'KeyJ', 'KeyK']) await page.key(key);
-    await reachPhase(page, 1);
-    await page.click(280 + 30 * 7 + 10, 293);
-    await reachPhase(page, 2);
-    await page.click(...optionRow(0));
+    await lockIn(page, 'vs');
+    await addComputers(page, 7, 'vs');
+    await page.click(...option('fight'));
     await inScene(page, 'battle');
     await holdClock(page);
     for (let round = 0; round < 40; round++) {
@@ -634,9 +632,8 @@ async function others({page, album, data, edition, url, qa}) {
 
   await page.start(url);
   await toPlayers(page, edition, 'battle');
-  for (const key of ['KeyJ', 'KeyJ', 'KeyK']) await page.key(key);
-  await reachPhase(page, 1);
-  await page.click(280 + 30 * 3 + 10, 293);
+  await lockIn(page, 'battle');
+  await addComputers(page, 3, 'battle');
   await inScene(page, 'army');
   await page.click(397, 486);
   await inScene(page, 'battle');

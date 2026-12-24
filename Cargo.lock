@@ -1291,6 +1291,7 @@ dependencies = [
 name = "lf2-bench"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "lf2-app",
  "lf2-audio",
  "lf2-core",
@@ -1299,6 +1300,7 @@ dependencies = [
  "lf2-lua",
  "lf2-net",
  "lf2-render",
+ "lf2-stream",
  "lf2-testkit",
 ]
 
@@ -1401,6 +1403,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ureq",
+]
+
+[[package]]
+name = "lf2-stress"
+version = "0.1.0"
+dependencies = [
+ "lf2-app",
+ "lf2-audio",
+ "lf2-core",
+ "lf2-data",
+ "lf2-render",
+ "lf2-testkit",
+ "lf2-wasm",
+ "serde_json",
 ]
 
 [[package]]

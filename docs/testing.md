@@ -5,8 +5,8 @@
 | 级别 | 适用改动 | 验证内容 | 时间、计算、下载与人工成本 |
 | --- | --- | --- | --- |
 | L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、`cargo fmt` 排版、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
-| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`、Python `unittest`、Node `*.test.cjs`、联机中继合成测试 | 增量 `3–10 秒`（冷启动约 30–50 秒），`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
-| L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 体积、导入导出与产物同步 | 增量 `2–5 秒`（全量 LTO 约 12–25 秒），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
+| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`、Python `unittest`、Node `*.test.cjs`、联机中继合成测试。[手动 CI](#手动-ci) 默认覆盖本级除 wasm32 clippy 以外的项目 | 增量 `3–10 秒`（冷启动约 30–50 秒），`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
+| L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 体积、导入导出与产物同步。CI 需开启 `build_wasm`，同时补上 wasm32 clippy | 增量 `2–5 秒`（全量 LTO 约 12–25 秒），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
 | L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | 无头招式、闯关、视觉抽样与四协议联机回归 | 原生多核秒级；Node Wasm 全量矩阵数分钟，高 CPU，需本机 `dist/`，低人工 |
 | L3 `ego-browser` 与真机联调 | 版本切换、实际资源、输入、音频、渲染、场景 | 启动本地服务并使用 `ego-browser` 实测完整交互路径 | `8–15 分钟`，中内存，仅访问本机回环零外网下载，中人工观察与截图复核 |
 
@@ -34,6 +34,8 @@ cargo test --workspace --locked
 ```
 
 第二条命令应无输出，第三条应列出所有探测路径，`cargo fmt` 应零差异，三遍 `cargo clippy` 应零告警。两遍 wasm32 检查覆盖原生目标编译不到的 FFI 代码。规则集见根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.lints]`，测试代码的例外见 [clippy.toml](../clippy.toml)。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
+
+在 Linux 上编译 `lf2-desktop` 需先安装 ALSA 开发库，Ubuntu 的包名是 `libasound2-dev`。
 
 ## L2
 
@@ -90,12 +92,31 @@ node relay/qa-wasm.mjs --long
 
 ## 手动 CI
 
-[工作流](../.github/workflows/ci.yml)只有 `workflow_dispatch` 触发器。默认执行忽略规则检查、L1 与 `cargo test --workspace`；`build_wasm=true` 时在快速检查通过后执行纯 Rust L2（Wasm 生产/QA 与桌面端检查）。L3 只在本机进行。
+[工作流](../.github/workflows/ci.yml)只有 `workflow_dispatch` 触发器，推送、PR 和定时任务都不会启动它。L2.5 与 L3 只在本机进行。
+
+| 输入项 | 默认 | 作用 | 作业耗时（冷缓存 / 热缓存） |
+| --- | --- | --- | --- |
+| 无需开启 | 始终运行 | 快速检查：工具链版本、忽略规则、Python、网页脚本、联机中继和除 `lf2-desktop` 外的 Rust 测试 | 约 80 秒 / 50 秒 |
+| `lint` | 开 | 在快速检查中运行 `cargo fmt` 与 clippy，同时控制桌面端和 Wasm 作业里的 clippy | 已计入各作业 |
+| `desktop` | 开 | 安装 `libasound2-dev`，对 `lf2-desktop` 运行 clippy 与测试，与快速检查并行 | 约 110 秒 / 45–70 秒 |
+| `build_wasm` | 关 | 快速检查通过后运行两遍 wasm32 clippy 与 L2 全部步骤 | 约 105 秒 / 50 秒 |
+| `os_matrix` | 关 | 快速检查在 macOS 与 Windows 上也各跑一遍，桌面端与 Wasm 作业仍只用 Linux。任一系统失败都会跳过 Wasm 作业 | 冷缓存 macOS 约 110 秒、Windows 约 130 秒，三个系统并行 |
 
 ```bash
+# 默认：快速检查、lint 与桌面端
 gh workflow run ci.yml --ref main
-# 如需额外编译纯 Rust Wasm 与桌面端检查，改用这一条
+# 改动 Wasm ABI、加载器、渲染或构建脚本时追加 L2
 gh workflow run ci.yml --ref main -f build_wasm=true
+# 改动网络、文件路径等平台相关代码，或升级工具链时追加多平台
+gh workflow run ci.yml --ref main -f os_matrix=true
+# 只看测试结果，跳过 lint 与桌面端
+gh workflow run ci.yml --ref main -f lint=false -f desktop=false
 ```
+
+用 `gh run watch` 跟踪进度，用 `gh run view <运行编号> --log-failed` 查看失败日志。快速检查中的各项互相独立，前一项失败后仍会执行其余项目。
+
+本地用 `--workspace` 一次检查全部 crate。CI 把 `lf2-desktop` 拆到独立作业，两个作业合起来的覆盖范围与本地相同。L0 的暂存差异检查只适用于本地。
+
+工具链版本同时写在 `rust-toolchain.toml` 和工作流的 `RUST_TOOLCHAIN`，升级时一起修改，快速检查会核对两处是否一致。所有 action 按完整提交固定。Rust、pip 和 npm 依赖均有缓存，工作区自身的 crate 每次重新编译。GitHub 按分支隔离缓存，工作分支只能复用自己和 `main` 的缓存，合并依赖变更后在 `main` 上运行一次即可供后续分支复用。
 
 PR 或 MR 中按级别注明执行环境、步骤、实际结果、失败原因与修复后的复测情况。明确列出跳过的项目和原因，结论只覆盖已经验证的行为。

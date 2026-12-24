@@ -212,7 +212,7 @@ python tools/stress_host.py fetch 上一条命令打印的地址 上一条命令
 
 ## 黄金哈希
 
-`crates/lf2-golden` 让合成角色在五版规则下跑固定的对战、闯关、生存和军团场景，另渲染一组固定画面，把摘要与 `crates/lf2-golden/golden/*.txt` 比对。全程不需要游戏资源，用来发现引擎改动带来的意外变化，以及原生与 Wasm 之间的差异。
+`crates/lf2-golden` 让合成角色在五版规则下跑固定的对战、闯关、生存和军团场景，另渲染一组固定画面，并让 Lua 脚本输出遍历顺序、文本、数学函数和燃料消耗，把摘要与 `crates/lf2-golden/golden/*.txt` 比对。全程不需要游戏资源，用来发现引擎改动带来的意外变化，以及原生与 Wasm 之间的差异。
 
 ```bash
 cargo test -p lf2-golden --locked
@@ -232,6 +232,7 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 | `live` | 在场对象的全部字段 |
 | `residue` | 空槽位里的残留数据和对象池的临时列表 |
 | `pixels` | 软件渲染的整张画面 |
+| `lua/` 开头的场景 | 每一项是同名脚本表达式的结果，见 `crates/lf2-golden/src/lua.rs`。原生与 Wasm 不一致，说明沙箱里还有[随平台变化的功能](online.md#脚本的结果由什么决定) |
 
 画面不一致时，用 `LF2_GOLDEN_DUMP=<目录> cargo test -p lf2-golden --test golden frames` 导出 BMP，在改动前后各导出一次再对照。
 

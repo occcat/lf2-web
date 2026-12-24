@@ -19,6 +19,11 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 
 /// Default for [`TextureCache::set_memory_cap`].
+///
+/// Measured over all stage chapters and hundreds of line-ups of the five editions, a battle needs
+/// at most 136 MB (an NTSD stage) and a typical match 6 to 25 MB. The cap fits the largest battle
+/// plus what a few earlier matches left behind, so a rematch or a change of fighters stays quick.
+/// A battle that does need more still gets it: only textures it does not use are evicted.
 pub const DEFAULT_TEXTURE_MEMORY_CAP: usize = 192 * 1024 * 1024;
 
 /// Stored decoded texture data backing a `TextureId`.

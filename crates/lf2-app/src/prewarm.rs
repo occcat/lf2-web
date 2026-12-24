@@ -39,8 +39,8 @@ const DEFAULT_ARENA_TEXTURES: [&str; 3] = ["BACK99_1.bmp", "BACK99_2.bmp", "BACK
 const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
 
 /// Work done per frame while a battle is running: sheets to rebuild after switching edge
-/// smoothing, and the music of the next stage phase.
-const BACKGROUND_PIXELS_PER_FRAME: i64 = 128 * 1024;
+/// smoothing, and the music of the next stage phase. About a millisecond in the browser.
+const BACKGROUND_PIXELS_PER_FRAME: i64 = 256 * 1024;
 
 /// Stage phases whose music is ready: the running one and the next. One chapter can have a dozen
 /// tracks of up to 25 MB each, and a fighter may bring a jukebox with twice as many. Decoding all
@@ -49,10 +49,10 @@ const MUSIC_PHASES: usize = 2;
 
 /// What a byte of WAV data costs to decode, in decoded pixels. Only an estimate for the progress
 /// shown, since it depends on the sample rate.
-const PIXELS_PER_WAV_BYTE: u64 = 4;
+const PIXELS_PER_WAV_BYTE: u64 = 12;
 
-/// What a frame of finished sound costs, in decoded pixels.
-const PIXELS_PER_SOUND_FRAME: i64 = 2;
+/// What a frame of finished sound costs, in decoded pixels. Measured with the Wasm build.
+const PIXELS_PER_SOUND_FRAME: i64 = 6;
 
 /// Work allowed per Loading frame. The engine has no clock of its own, so the amount follows the
 /// time between frames: more as long as frames come quickly, less once they are late.

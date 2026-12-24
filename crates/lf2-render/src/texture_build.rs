@@ -159,8 +159,23 @@ impl TextureBuild {
                 image.pixels.reserve_exact(rest);
             }
             TexturePixels::Full(image) => image.pixels.extend_from_slice(&strip.pixels),
-            TexturePixels::Spans(sprite) => sprite.append(RowSpanSprite::from_image(&strip)),
+            TexturePixels::Spans(sprite) => {
+                let below = RowSpanSprite::from_image(&strip);
+                let done = end as f64 / self.height as f64;
+                make_room(&mut sprite.spans, below.spans.len(), done);
+                make_room(&mut sprite.texels, below.texels.len(), done);
+                sprite.append(below);
+            }
         }
+    }
+}
+
+/// Makes room for `more` items, and for as many as the finished texture will have if the rest of it
+/// is like the part that is `done`. Large sheets hold megabytes, too much to move at every doubling.
+fn make_room<T>(items: &mut Vec<T>, more: usize, done: f64) {
+    if items.capacity() - items.len() < more {
+        let expected = (items.len() + more) as f64 / done * 1.05;
+        items.reserve_exact(more.max(expected as usize - items.len()));
     }
 }
 

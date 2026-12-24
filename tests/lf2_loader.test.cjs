@@ -215,6 +215,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
   addFn('lf2_web_reload_edition', 8, [], [...i32Const(1)]);
   addFn('lf2_web_set_p1_preset', 1, [], []);
   addFn('lf2_web_set_master_volume', 1, [], []);
+  addFn('lf2_web_set_random_seed', 1, [], []);
   addFn('lf2_web_test_sound', 8, [], [...i32Const(42)]);
   addFn('lf2_web_refill_mp', 0, [], []);
   addFn('lf2_web_trigger_p1_frame', 6, [], [...i32Const(1)]);
@@ -438,7 +439,7 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
     '_lf2_web_unlock_lf2net', '_lf2_web_toggle_hitbox_debug', '_lf2_web_set_sprite_smoothing',
     '_lf2_web_set_ground_blend', '_lf2_web_set_subtick_interpolation',
     '_lf2_web_set_clean_bgm', '_lf2_web_set_edition_index', '_lf2_web_reload_edition',
-    '_lf2_web_set_p1_preset', '_lf2_web_set_master_volume', '_lf2_web_test_sound',
+    '_lf2_web_set_p1_preset', '_lf2_web_set_master_volume', '_lf2_web_set_random_seed', '_lf2_web_test_sound',
     '_lf2_web_refill_mp', '_lf2_web_trigger_p1_frame', '_lf2_web_send_vk',
     '_lf2_web_quick_vs', '_lf2_web_quick_stage', '_lf2_web_get_state_json',
     '_lf2_web_online_options', '_lf2_web_online_begin', '_lf2_web_online_step',

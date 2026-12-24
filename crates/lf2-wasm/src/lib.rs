@@ -591,6 +591,12 @@ pub extern "C" fn lf2_web_set_master_volume(pct: i32) {
     with_host(|host| host.app.set_master_volume_pct(pct));
 }
 
+/// Before `main`, or the first picture behind the menus is the same on every visit.
+#[no_mangle]
+pub extern "C" fn lf2_web_set_random_seed(seed: u32) {
+    with_host(|host| host.app.set_random_seed(seed));
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_web_test_sound() -> i32 {
     with_host(|host| host.app.test_sound())

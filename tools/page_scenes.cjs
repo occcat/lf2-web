@@ -248,14 +248,13 @@ async function modes({page, album, edition, url}) {
   await reachPhase(page, 1);
   await page.click(280 + 30 * 3 + 10, 293);
   await inScene(page, 'army');
-  for (let row = 0; row < 6; row++) {
-    await page.hover(397, 128 + 44 * row + 16);
-    await album.game(page, `battle: setup row ${row}`);
+  for (const row of ['team', 'formation', 'size', 'defense', 'background', 'ok']) {
+    await album.game(page, `battle: ${row}`);
+    await page.key('ArrowDown');
   }
-  for (let column = 0; column < 11; column++) {
-    for (const y of [440, 480]) await page.click(70 + 62 * column, y);
-  }
-  await album.game(page, 'battle: units added');
+  // The second team: opens its panel, then takes the large size and the ranged attack.
+  for (const [x, y] of [[570, 441], [215, 194], [215, 330]]) await page.click(x, y);
+  await album.game(page, 'battle: panel of the second team');
 }
 
 // Rectangles that show something other than the background: the panels, objects and the label at the bottom.

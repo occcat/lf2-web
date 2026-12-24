@@ -527,25 +527,18 @@ pub fn render_battle_world(
                 .human_seat_in_slot(oi)
                 .map_or_else(|| "Com".to_string(), |p| format!("P{}", p + 1));
             renderer.draw_text(&ptag, 0xce, text_y, 255, 255, 255, 1, true);
-            renderer.draw_text_opaque(&obj.kills.to_string(), 0x10f, text_y, 0, 0xaa_aaff, 1);
-            renderer.draw_text_opaque(
-                &obj.total_attack.to_string(),
-                0x146,
-                text_y,
-                0,
-                0xaa_aaff,
-                1,
-            );
-            renderer.draw_text_opaque(&obj.hp_lost.to_string(), 0x186, text_y, 0, 0xaa_f0f0, 1);
-            renderer.draw_text_opaque(&obj.mp_used.to_string(), 0x1c6, text_y, 0, 0xaa_f0f0, 1);
-            renderer.draw_text_opaque(
-                &obj.get_weapon_counter.to_string(),
-                0x206,
-                text_y,
-                0,
-                0xaa_f5aa,
-                1,
-            );
+            for (count, x, color) in [
+                (obj.kills, 0x10f, 0xaa_aaff),
+                (obj.total_attack, 0x146, 0xaa_aaff),
+                (obj.hp_lost, 0x186, 0xaa_f0f0),
+                (obj.mp_used, 0x1c6, 0xaa_f0f0),
+                (obj.get_weapon_counter, 0x206, 0xaa_f5aa),
+            ] {
+                // The original prints them with `%d`. Moves that give HP or MP back can bring a
+                // total below zero.
+                let count = (count as i32).to_string();
+                renderer.draw_text_opaque(&count, x, text_y, 0, color, 1);
+            }
 
             if world.mode == GameMode::Stage || world.winning_team >= 0 {
                 let won = if world.mode == GameMode::Stage {
@@ -690,4 +683,43 @@ pub fn render_battle_world(
     }
 
     opponents
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_render::RenderCommand;
+
+    #[test]
+    fn totals_below_zero_keep_their_sign_on_the_score_board() {
+        let mut world = WorldState::new(Edition::Vanilla);
+        world.round_counter = 150;
+        world.pool.exists[0] = true;
+        let fighter = &mut world.pool.slots[0];
+        fighter.kills = 2;
+        fighter.total_attack = 340;
+        fighter.hp_lost = -12i32 as u32;
+        fighter.mp_used = -88i32 as u32;
+        fighter.get_weapon_counter = 1;
+
+        let mut renderer = Lf2Renderer::new();
+        renderer.begin_frame();
+        render_battle_world(
+            &world,
+            &AssetDb::empty(Edition::Vanilla),
+            &MemoryVfs::new(),
+            None,
+            &mut renderer,
+            &BattleRenderConfig::default(),
+        );
+        let columns = [0x10f, 0x146, 0x186, 0x1c6, 0x206].map(|column| {
+            let commands = renderer.commands().iter();
+            let mut texts = commands.filter_map(|command| match command {
+                RenderCommand::DrawTextOpaque { text, x, .. } if *x == column => Some(text),
+                _ => None,
+            });
+            texts.next().expect("every column has a number").as_str()
+        });
+        assert_eq!(columns, ["2", "340", "-12", "-88", "1"]);
+    }
 }

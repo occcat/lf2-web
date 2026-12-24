@@ -712,18 +712,20 @@ pub fn render_char_select(
         let stage = char_select.selected_mode == GameMode::Stage;
         let arena = MatchOption::Arena.area();
         let chosen = char_select.option.area();
-        let mut draw = |cell, x, y, keyed| {
-            if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", keyed) {
+        if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", true) {
+            let mut draw = |cell: Rect, x, y| {
+                // Black is see-through in this sheet, but only the edge of the panel is meant to be.
+                renderer.fill_color_rect(x, y, cell.w, cell.h, 0);
                 renderer.draw_sprite(sheet, Some(cell), x, y, false, 255);
+            };
+            draw(OPTIONS_CELL, 3, 3);
+            if stage {
+                draw(STAGE_ROW_CELL, arena.x, arena.y);
             }
-        };
-        draw(OPTIONS_CELL, 3, 3, false);
-        draw(OPTIONS_EDGE_CELL, 3, 0x9f, true);
-        if stage {
-            draw(STAGE_ROW_CELL, arena.x, arena.y, false);
+            let cell = chosen_option_cell(char_select.option, stage);
+            draw(cell, chosen.x, chosen.y);
+            renderer.draw_sprite(sheet, Some(OPTIONS_EDGE_CELL), 3, 0x9f, false, 255);
         }
-        let cell = chosen_option_cell(char_select.option, stage);
-        draw(cell, chosen.x, chosen.y, false);
         const VALUE: [u8; 3] = [0x9b, 0x9b, 0xff];
         let name = char_select.arena_name(backgrounds);
         // The number of a stage stands in the middle of its field.
@@ -1945,7 +1947,8 @@ mod tests {
                 let panel = Rect::new(3, 3, OPTIONS_CELL.w, OPTIONS_CELL.h);
                 assert_eq!(cells[0], (panel.x, panel.y));
                 let row = option.area();
-                assert_eq!(cells.last(), Some(&(row.x, row.y)));
+                assert_eq!(cells[cells.len() - 2], (row.x, row.y));
+                assert_eq!(cells.last(), Some(&(panel.x, panel.y + panel.h)));
                 let cell = chosen_option_cell(option, mode == GameMode::Stage);
                 assert_eq!((cell.w, cell.h), (row.w, row.h));
                 assert!(row.x > panel.x && row.x + row.w < panel.x + panel.w);

@@ -4,20 +4,21 @@
 
 | 级别 | 适用改动 | 验证内容 | 时间、计算、下载与人工成本 |
 | --- | --- | --- | --- |
-| L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
-| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo test --workspace`、Python `unittest`、Node `*.test.cjs`、联机中继合成测试 | 增量 `3–10 秒`（冷启动约 30–50 秒），`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
+| L0 静态检查 | 文档、忽略规则、所有提交 | 暂存差异、相对链接、文件范围、`cargo fmt` 排版、语法与工作流校验 | `< 3 秒`，极低 CPU，零下载，零人工 |
+| L1 快速与单元测试 | Rust 核心 Crate、脚本、网页加载器、打包、服务器、中继、CI | `cargo clippy`（原生与 wasm32）、`cargo test --workspace`、Python `unittest`、Node `*.test.cjs`、联机中继合成测试 | 增量 `3–10 秒`（冷启动约 30–50 秒），`< 600 MiB` 内存，首次安装纯 Rust/Python/Node 依赖联网，零人工 |
 | L2 跨端产物构建校验 | Wasm ABI、加载器、渲染/音频后端、构建编排脚本 | `python tools/build_engine.py --release --qa --desktop-check`，验证 Wasm 体积、导入导出与产物同步 | 增量 `2–5 秒`（全量 LTO 约 12–25 秒），`< 700 MiB` 内存，首次安装 `wasm32-unknown-unknown` 约 30 MiB，零人工 |
 | L2.5 本地全资产与战斗矩阵 | 玩法、AI、关卡、数据解析或联机协议改动 | 无头招式、闯关、视觉抽样与四协议联机回归 | 原生多核秒级；Node Wasm 全量矩阵数分钟，高 CPU，需本机 `dist/`，低人工 |
 | L3 `ego-browser` 与真机联调 | 版本切换、实际资源、输入、音频、渲染、场景 | 启动本地服务并使用 `ego-browser` 实测完整交互路径 | `8–15 分钟`，中内存，仅访问本机回环零外网下载，中人工观察与截图复核 |
 
 ## L0 与 L1
 
-从仓库根目录运行。首次安装见 [README](../README.md#安装)。快速测试需要 Python 3.12、Node.js 24 与 Rust 工具链。合成测试用的位图、合成 PE 二进制与数据索引全部在临时目录生成，不读取本地游戏资源。
+从仓库根目录运行。首次安装见 [README](../README.md#安装)。快速测试需要 Python 3.12、Node.js 24 与 Rust 工具链，Rust 版本、组件和 Wasm 目标由 [rust-toolchain.toml](../rust-toolchain.toml) 固定，`rustup` 会按需安装。合成测试用的位图、合成 PE 二进制与数据索引全部在临时目录生成，不读取本地游戏资源。
 
 ```bash
 git diff --cached --check
 git ls-files --cached --ignored --exclude-standard
 git check-ignore .worktree/probe resources/ dist/ target/ .env
+cargo fmt --all -- --check
 python -m compileall -q tools tests
 python -m unittest discover -s tests -v
 node --test tests/*.test.cjs
@@ -26,14 +27,17 @@ node --check web/online.js
 for script in relay/*.mjs tests/qa_*.cjs tools/qa_*.cjs; do node --check "$script"; done
 npm ci --prefix relay --ignore-scripts --no-audit --no-fund
 npm test --prefix relay
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --locked -- -D warnings
+cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --features qa --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
-第二条命令应无输出，第三条应列出所有探测路径。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
+第二条命令应无输出，第三条应列出所有探测路径，`cargo fmt` 应零差异，三遍 `cargo clippy` 应零告警。两遍 wasm32 检查覆盖原生目标编译不到的 FFI 代码。规则集见根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.lints]`，测试代码的例外见 [clippy.toml](../clippy.toml)。修改工作流后可用 `actionlint .github/workflows/ci.yml` 检查语法和表达式。修改文档后检查页内锚点、相对链接和示例命令。
 
 ## L2
 
-确认已安装 `rustup target add wasm32-unknown-unknown`（可选安装 `wasm-opt`）后执行以下命令：
+`wasm32-unknown-unknown` 目标由 `rust-toolchain.toml` 声明，未经 `rustup` 管理的环境需自行安装。可选安装 `wasm-opt`，然后执行以下命令：
 
 ```bash
 python tools/build_engine.py --release --qa --desktop-check

@@ -10,8 +10,8 @@ pub mod title;
 pub mod tournament;
 
 use crate::scenes::options::OptionsSubstate;
-use lf2_core::{ControlConfig, GameMode, UiSoundId, RANDOM_ROSTER_ID};
-use lf2_data::RosterEntry;
+use lf2_core::{ControlConfig, GameMode, Lf2Prng, UiSoundId, RANDOM_ROSTER_ID};
+use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 
 /// The 10 canonical LF2 application scenes (`0..=9`), matching `app_t::scene_t` and `state_json.scene`.
 #[repr(u8)]
@@ -147,6 +147,21 @@ pub enum HostAction {
 #[inline]
 pub const fn is_roster_entry_selectable(char_id: u32, lf2net_unlocked: bool) -> bool {
     char_id == RANDOM_ROSTER_ID || lf2net_unlocked || (char_id >= 1 && char_id <= 29)
+}
+
+/// The arena that "Random" stands for: any but the templates for people who make their own, or the
+/// built-in one.
+///
+/// The original never draws the last three of the list (`0x00429730`), which are the templates in
+/// all editions but NTSD. That one has no templates, and three proper arenas at the end.
+pub fn random_arena<'a>(rng: &mut Lf2Prng, db: &'a AssetDb) -> &'a BackgroundDef {
+    let arenas = || {
+        db.backgrounds
+            .iter()
+            .filter(|bg| !db.is_template_arena(bg.id))
+    };
+    let pick = rng.next(0xda, arenas().count() as i32 + 1);
+    arenas().nth(pick as usize).unwrap_or(&db.default_arena)
 }
 
 /// Authentic LF2 difficulty display strings (`2=Easy, 1=Normal, 0=Difficult, -1=CRAZY!`).
@@ -382,4 +397,60 @@ pub fn default_fallback_roster() -> Vec<RosterEntry> {
             head_s: hs.into(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_core::Edition;
+    use lf2_data::DataTxt;
+    use lf2_testkit::dist::DistDir;
+    use std::collections::BTreeSet;
+
+    fn drawn(db: &AssetDb) -> BTreeSet<i32> {
+        let mut rng = Lf2Prng::new();
+        (0..2000).map(|_| random_arena(&mut rng, db).id).collect()
+    }
+
+    #[test]
+    fn random_never_stands_for_a_template() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        assert_eq!(drawn(&db), [99].into());
+        db.manifest = DataTxt::parse(
+            r"<background>
+            id: 10 file: bg\sys\lf\bg.dat
+            id: 11 file: bg\template\1\bg.dat
+            id: 12 file: BG/Template/2/bg.dat
+            id: 13 file: bg\sys\template.dat
+            <background_end>",
+            None,
+        )
+        .unwrap();
+        db.backgrounds = (10..14)
+            .map(|id| BackgroundDef {
+                id,
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(drawn(&db), [10, 13, 99].into());
+    }
+
+    /// The original draws from all but the last three and then swaps one of these for the built-in
+    /// arena. Without NTSD, which has no templates, that is the same choice.
+    #[test]
+    #[ignore = "needs local dist/ with all five editions (or LF2_DIST_DIR)"]
+    fn random_arenas_of_the_real_editions() {
+        let dist = DistDir::locate();
+        for edition in Edition::ALL {
+            let db = dist.load_edition_db(edition);
+            let mut ids: BTreeSet<i32> = db.backgrounds.iter().map(|bg| bg.id).collect();
+            if edition != Edition::Ntsd {
+                for bg in db.backgrounds.iter().rev().take(3) {
+                    ids.remove(&bg.id);
+                }
+            }
+            ids.insert(99);
+            assert_eq!(drawn(&db), ids, "{edition:?}");
+        }
+    }
 }

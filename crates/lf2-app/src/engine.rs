@@ -16,7 +16,8 @@ use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
-    default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
+    default_fallback_roster, random_arena, tournament::ReplayTimestamp, CharSlotUi, HostAction,
+    SceneId,
 };
 use crate::state_json::{
     build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
@@ -1108,13 +1109,7 @@ impl Lf2App {
             selected_bg_id
         };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
-            let pool_count = (db.backgrounds.len() + 1) as i32;
-            let pick = self.world.rng.next(0xda, pool_count).max(0) as usize;
-            chosen_bg_id = if pick < db.backgrounds.len() {
-                db.backgrounds[pick].id
-            } else {
-                99
-            };
+            chosen_bg_id = random_arena(&mut self.world.rng, &db).id;
         }
         self.round_bg_id = chosen_bg_id;
 

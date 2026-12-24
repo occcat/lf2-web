@@ -10,7 +10,7 @@
 //! The search is generous: it ignores mana, states and timing. "Never reached" is therefore certain,
 //! while a way only means that the data points there.
 
-use lf2_core::{MAX_FRAMES, STATE_RUDOLF_TRANSFORM_COMMIT};
+use lf2_core::{MAX_FRAMES, STATE_RUDOLF_TRANSFORM_COMMIT, STATE_TRANSFORM_BASE};
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use std::{collections::BTreeSet, fmt::Write, ops::RangeInclusive};
 
@@ -45,19 +45,23 @@ const ENGINE: &[RangeInclusive<usize>] = &[
 const RESHAPED: usize = 245;
 const FUSED: usize = 290;
 
+/// Ways that let the frame go on instead of entering it from outside.
+const NEXT: &str = "next";
+const TRANSFORMED: &str = "transformed";
+
 /// How a frame is entered: from which frame, or from outside when `None`, and by what.
 type Step = (Option<usize>, &'static str);
 
 pub struct Reach {
     steps: [Option<Step>; MAX_FRAMES],
-    /// Entered by something other than `next`.
+    /// Entered by something other than `next` and a transformation.
     outside: [bool; MAX_FRAMES],
 }
 
 /// The ways out of a frame that its own data names. `next` comes first and costs no key.
 fn exits(file: &FileDef, frame: &FrameDef) -> Vec<(i64, &'static str)> {
     let mut exits = vec![
-        (i64::from(frame.next), "next"),
+        (i64::from(frame.next), NEXT),
         (i64::from(frame.hit_a), "attack"),
         (i64::from(frame.hit_d), "defend"),
         (i64::from(frame.hit_j), "jump"),
@@ -95,11 +99,18 @@ fn exits(file: &FileDef, frame: &FrameDef) -> Vec<(i64, &'static str)> {
     exits
 }
 
-/// What other objects do to this one: creating it on a frame, holding it on a frame.
+/// What other objects do to this one: creating it on a frame, holding it on a frame. They may also
+/// turn into it, which leaves them on the frame of the same number.
 fn entries(db: &AssetDb, file: &FileDef) -> Vec<(i64, &'static str)> {
     let mut entries = Vec::new();
     for other in &db.files {
-        for frame in &other.frames.frames {
+        for at in 0..MAX_FRAMES {
+            let Some(frame) = other.frames.get(at) else {
+                continue;
+            };
+            if frame.state == STATE_TRANSFORM_BASE + file.id {
+                entries.push((at as i64, TRANSFORMED));
+            }
             if frame.opoint.kind > 0 && frame.opoint.oid == file.id {
                 entries.push((i64::from(frame.opoint.action), "created"));
             }
@@ -124,7 +135,7 @@ impl Reach {
         let mut offer = |open: &mut BTreeSet<_>, to: i64, cost: u32, step: Step| {
             let to = to.unsigned_abs() as usize;
             if to < MAX_FRAMES && file.frames.is_present(to as i32) {
-                outside[to] |= step.1 != "next";
+                outside[to] |= step.1 != NEXT && step.1 != TRANSFORMED;
                 if cost < best[to] {
                     (best[to], steps[to]) = (cost, Some(step));
                     open.insert((cost, to));
@@ -158,7 +169,7 @@ impl Reach {
             for (to, how) in exits(file, file.frames.get(at).unwrap()) {
                 // 0 means "none" for a command, and standing is reached anyway.
                 if to != 0 {
-                    let key = u32::from(how != "next");
+                    let key = u32::from(how != NEXT);
                     offer(&mut open, to, cost + key, (Some(at), how));
                 }
             }
@@ -188,13 +199,13 @@ impl Reach {
         let (mut way, mut last) = (format!("{how} {start}"), start);
         let mut skipped = false;
         for (frame, how) in path.into_iter().rev() {
-            if how != "next" {
+            if how != NEXT {
                 if skipped {
                     write!(way, " ... {last}").unwrap();
                 }
                 write!(way, " -[{how}]-> {frame}").unwrap();
             }
-            (skipped, last) = (how == "next", frame);
+            (skipped, last) = (how == NEXT, frame);
         }
         if skipped {
             write!(way, " ... {last}").unwrap();
@@ -256,11 +267,17 @@ mod tests {
             ),
             frame(232, "next: 999"),
             frame(290, "next: 999"),
+            frame(260, "next: 261"),
+            frame(261, "next: 999"),
         ]
         .concat();
+        let shape = "<bmp_begin>\nname: Shape\n<bmp_end>\n\
+            <frame> 260 f pic: 0 state: 4001 wait: 1 next: 999 <frame_end>\n";
         let mut vfs = MemoryVfs::new();
-        let index = b"<object>\nid: 1 type: 0 file: data\\fighter.dat\n<object_end>\n".to_vec();
-        vfs.write_file("data/data.txt", index);
+        let index = b"<object>\nid: 1 type: 0 file: data\\fighter.dat\n\
+            id: 2 type: 0 file: data\\shape.dat\n<object_end>\n";
+        vfs.write_file("data/data.txt", index.to_vec());
+        vfs.write_file("data/shape.dat", encrypt_dat(shape.as_bytes()));
         vfs.write_file("data/fighter.dat", encrypt_dat(fighter.as_bytes()));
         let db = AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", None).unwrap();
 
@@ -269,6 +286,9 @@ mod tests {
         assert_eq!(reach.way(251).as_deref(), Some(way));
         assert_eq!(reach.doubt(250), None);
         assert_eq!(reach.doubt(251), Some("only by next"));
+        // Another object goes on as this one, with the frame of the same number.
+        assert_eq!(reach.way(261).as_deref(), Some("transformed 260 ... 261"));
+        assert_eq!(reach.doubt(260), Some("only by next"));
         // As in NTSD's object 6: a hold that nothing leads to, and the throw it alone points to.
         assert_eq!(reach.doubt(121), Some("never reached"));
         assert_eq!(reach.doubt(232), Some("never reached"));

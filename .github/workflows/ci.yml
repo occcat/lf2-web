@@ -3,6 +3,11 @@ name: 手动检查
 on:
   workflow_dispatch:
     inputs:
+      lint:
+        description: 检查 rustfmt 排版与 clippy 告警
+        type: boolean
+        default: true
+        required: false
       build_wasm:
         description: 额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查
         type: boolean
@@ -52,18 +57,30 @@ jobs:
           for path in .worktree/probe resources/ dist/ target/ .env; do
             git check-ignore -q "$path"
           done
-      - name: 检查 Python、网页脚本、资源清单与联机中继
+      # 以下各项互相独立，前一项失败后仍继续，一次触发就能看到全部问题。
+      - name: 检查 Python 工具与资源清单
+        if: ${{ !cancelled() }}
         run: |
           python -m pip install -r requirements.txt
           python -m compileall -q tools tests
           python -m unittest discover -s tests -v
+      - name: 检查网页脚本与联机中继
+        if: ${{ !cancelled() }}
+        run: |
           node --test tests/*.test.cjs
           node --check web/lf2_loader.js
           node --check web/online.js
           for script in relay/*.mjs tests/qa_*.cjs tools/qa_*.cjs; do node --check "$script"; done
           npm ci --prefix relay --ignore-scripts --no-audit --no-fund
           npm test --prefix relay
+      - name: 检查 Rust 排版
+        if: ${{ !cancelled() && inputs.lint }}
+        run: cargo fmt --all -- --check
+      - name: 检查 Rust 工作区 clippy
+        if: ${{ !cancelled() && inputs.lint }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: 运行 Rust 工作区单元测试
+        if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
 
   wasm:
@@ -91,6 +108,11 @@ jobs:
       - name: 核对 Cargo.lock
         # 构建脚本内部的 cargo 调用不带 --locked，先在这里确认锁文件无需更新。
         run: cargo fetch --locked --target wasm32-unknown-unknown
+      - name: 检查 wasm32 目标 clippy（生产与 QA）
+        if: inputs.lint
+        run: |
+          cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p lf2-wasm --target wasm32-unknown-unknown --features qa --locked -- -D warnings
       - name: 编译纯 Rust Wasm（生产与 QA）并检查桌面端
         run: |
           python tools/build_engine.py --release --qa --desktop-check

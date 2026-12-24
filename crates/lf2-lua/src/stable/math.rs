@@ -229,7 +229,16 @@ pub fn pow(x: f64, y: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    //! Nothing here asks the system's math library, whose answers differ between platforms, most
+    //! of all where the C standard leaves them open. Expected values are either prescribed by that
+    //! standard (C17 annex F.10, which Lua's `math` inherits) or were computed with 60 digits by
+    //! mpmath.
+
     use super::*;
+
+    type Unary = fn(f64) -> f64;
+    /// Arguments and results.
+    type Cases = &'static [(f64, f64)];
 
     /// Numbers of every magnitude and sign, the same in every run.
     fn samples(range: f64) -> impl Iterator<Item = f64> {
@@ -237,102 +246,364 @@ mod tests {
         (0..40_000).map(move |i| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let unit = (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
-            unit * range * f64::powi(0.5, i % 24)
+            unit * range / f64::from(1u32 << (i % 24))
         })
     }
 
-    /// Largest difference, relative to the result or to `floor` if that is larger.
-    fn worst(
-        range: f64,
-        floor: f64,
-        ours: impl Fn(f64) -> f64,
-        reference: impl Fn(f64) -> f64,
-    ) -> f64 {
-        samples(range)
-            .map(|x| {
-                let (a, b) = (ours(x), reference(x));
-                (a - b).abs() / b.abs().max(floor)
-            })
-            .fold(0.0, f64::max)
-    }
-
+    /// The point of this module: every platform gets the same bits. Whoever changes a function on
+    /// purpose has to renew its digest, and the online version along with it.
     #[test]
-    fn results_agree_with_the_system_library() {
-        assert!(worst(40.0, 1e-3, sin, f64::sin) < 1e-15);
-        assert!(worst(40.0, 1e-3, cos, f64::cos) < 1e-15);
-        assert!(worst(9e5, 1e-3, sin, f64::sin) < 1e-13);
-        assert!(worst(1.5, 1e-300, tan, f64::tan) < 1e-15);
-        assert!(worst(50.0, 1e-300, atan, f64::atan) < 1e-15);
-        assert!(worst(1.0, 1e-300, asin, f64::asin) < 1e-15);
-        assert!(worst(1.0, 1e-3, acos, f64::acos) < 1e-15);
-        assert!(worst(700.0, 1e-300, exp, f64::exp) < 1e-15);
-        assert!(worst(1e6, 1e-300, |x| ln(x.abs()), |x| x.abs().ln()) < 1e-15);
-        assert!(worst(3.0, 1e-300, |x| atan2(x, -0.7), |x| x.atan2(-0.7)) < 1e-15);
-        assert!(worst(90.0, 1e-300, |x| pow(x.abs(), 2.7), |x| x.abs().powf(2.7)) < 1e-13);
-        assert!(worst(90.0, 1e-300, |x| pow(1.01, x), |x| 1.01f64.powf(x)) < 1e-13);
-        for n in [-7, -2, -1, 2, 3, 9, 40] {
-            let power = f64::from(n);
-            assert!(worst(9.0, 1e-300, |x| pow(x, power), |x| x.powf(power)) < 1e-14);
+    fn every_platform_gets_the_same_bits() {
+        let functions: [(&str, f64, Unary, u64); 13] = [
+            ("sin", 40.0, sin, 0x381f_6592_ce6d_04a7),
+            ("cos", 40.0, cos, 0x34d1_dadd_124f_28cd),
+            ("sin, large", 9e8, sin, 0x0446_b797_6801_70ce),
+            ("tan", 1.5, tan, 0x8a56_f850_fa11_3448),
+            ("atan", 50.0, atan, 0xbc17_755c_f4e5_21b9),
+            ("asin", 1.0, asin, 0x8c21_2633_278d_9499),
+            ("acos", 1.0, acos, 0x1c3c_4e49_1423_642e),
+            ("exp", 700.0, exp, 0x584a_6ca8_1bba_28ea),
+            ("ln", 1e6, |x| ln(x.abs()), 0x7864_922e_25c2_0b1b),
+            ("atan2", 3.0, |x| atan2(x, -0.7), 0x5802_a4f6_a614_16b6),
+            (
+                "pow, base",
+                90.0,
+                |x| pow(x.abs(), 2.7),
+                0x09ef_07a9_c898_17e7,
+            ),
+            (
+                "pow, exponent",
+                90.0,
+                |x| pow(1.01, x),
+                0xe75d_c684_a9bc_1158,
+            ),
+            ("pow, whole", 9.0, |x| pow(x, -7.0), 0xd992_965f_478c_8cec),
+        ];
+        for (name, range, f, digest) in functions {
+            let bits = samples(range).fold(0u64, |hash, x| {
+                (hash.rotate_left(5) ^ f(x).to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95)
+            });
+            assert_eq!(bits, digest, "{name}: {bits:#018x}");
         }
     }
 
     #[test]
-    fn special_values_match_the_standard() {
-        let odd = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            0.5,
-            -0.5,
-            2.0,
-            -2.0,
-            3.0,
-            -3.0,
-            1e300,
-            -1e300,
-            5e-324,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-        ];
-        let same = |a: f64, b: f64| {
-            a.is_nan() && b.is_nan()
-                || a == b && a.is_sign_negative() == b.is_sign_negative()
-                || a != 0.0 && b != 0.0 && (a / b - 1.0).abs() < 1e-13
-        };
-        type Pair = (&'static str, fn(f64) -> f64, fn(f64) -> f64);
-        let functions: [Pair; 6] = [
-            ("atan", atan, f64::atan),
-            ("asin", asin, f64::asin),
-            ("acos", acos, f64::acos),
-            ("exp", exp, f64::exp),
-            ("ln", ln, f64::ln),
+    fn results_are_exact_to_the_last_digits() {
+        let functions: [(&str, Unary, Cases); 8] = [
             (
                 "sin",
-                |x| sin(x.clamp(-3.0, 3.0)),
-                |x| x.clamp(-3.0, 3.0).sin(),
+                sin,
+                &[
+                    (1e-09, 1e-09),
+                    (0.3, 0.29552020666133955),
+                    (1.6, 0.9995736030415051),
+                    (3.1, 0.04158066243329049),
+                    (-20.5, -0.9968297942787993),
+                    (40.0, 0.7451131604793488),
+                    (899999.5, 0.7323779200220972),
+                ],
+            ),
+            (
+                "cos",
+                cos,
+                &[
+                    (1e-09, 1.0),
+                    (0.3, 0.955336489125606),
+                    (1.6, -0.029199522301288815),
+                    (3.1, -0.9991351502732795),
+                    (-20.5, -0.07956356727854007),
+                    (40.0, -0.6669380616522619),
+                    (899999.5, -0.6808983641220667),
+                ],
+            ),
+            (
+                "tan",
+                tan,
+                &[
+                    (1e-09, 1e-09),
+                    (0.3, 0.30933624960962325),
+                    (1.5, 14.101419947171719),
+                    (-1.2, -2.5721516221263188),
+                    (1.6, -34.232532735557314),
+                    (40.0, -1.117214930923896),
+                ],
+            ),
+            (
+                "atan",
+                atan,
+                &[
+                    (2e-09, 2e-09),
+                    (0.3, 0.2914567944778671),
+                    (0.99, 0.7803730800666359),
+                    (1.01, 0.7903732467283023),
+                    (-7.5, -1.4382447944982226),
+                    (1000000.0, 1.5707953267948966),
+                ],
+            ),
+            (
+                "asin",
+                asin,
+                &[
+                    (2e-09, 2e-09),
+                    (0.3, 0.3046926540153975),
+                    (-0.7, -0.775397496610753),
+                    (0.99, 1.4292568534704693),
+                    (0.999999, 1.5693821131146521),
+                ],
+            ),
+            (
+                "acos",
+                acos,
+                &[
+                    (2e-09, 1.5707963247948966),
+                    (0.3, 1.2661036727794992),
+                    (-0.7, 2.3461938234056494),
+                    (0.99, 0.1415394733244273),
+                    (0.999999, 0.0014142136802445852),
+                ],
+            ),
+            (
+                "exp",
+                exp,
+                &[
+                    (-700.0, 9.85967654375977e-305),
+                    (-3.3, 0.036883167401240015),
+                    (-1e-09, 0.999999999),
+                    (0.3, 1.3498588075760032),
+                    (12.5, 268337.2865208745),
+                    (700.0, 1.0142320547350045e+304),
+                ],
+            ),
+            (
+                "ln",
+                ln,
+                &[
+                    (5e-324, -744.4400719213812),
+                    (1e-300, -690.7755278982137),
+                    (0.3, -1.2039728043259361),
+                    (0.999999, -1.000000500029089e-06),
+                    (1.4, 0.3364722366212129),
+                    (1.42, 0.35065687161316933),
+                    (1000000.0, 13.815510557964274),
+                    (1e+300, 690.7755278982137),
+                ],
             ),
         ];
-        for a in odd {
-            for (name, ours, reference) in functions {
-                assert!(same(ours(a), reference(a)), "{name}({a}) = {}", ours(a));
-            }
-            for b in odd {
-                assert!(
-                    same(atan2(a, b), a.atan2(b)),
-                    "atan2({a}, {b}) = {}",
-                    atan2(a, b)
-                );
-                assert!(same(pow(a, b), a.powf(b)), "{a} ^ {b} = {}", pow(a, b));
+        let assert_close = |what: String, result: f64, exact: f64, error: f64| {
+            let off = ((result - exact) / exact).abs();
+            assert!(off < error, "{what} is {result}, not {exact}");
+        };
+        for (name, f, cases) in functions {
+            for &(x, exact) in cases {
+                assert_close(format!("{name}({x})"), f(x), exact, 1e-15);
             }
         }
+        for (y, x, exact) in [
+            (1e-9, -0.7, 3.1415926521612216),
+            (0.3, -0.7, 2.7367008673047097),
+            (-3.0, -0.7, -1.800028260071892),
+            (2.0, 3.0, 0.5880026035475675),
+            (-5.0, 1e-3, -1.5705963267975633),
+        ] {
+            assert_close(format!("atan2({y}, {x})"), atan2(y, x), exact, 1e-15);
+        }
+        for (x, y, exact) in [
+            (0.1, 2.7, 0.001995262314968879),
+            (90.0, 2.7, 188996.94122039006),
+            (1e-300, 0.3, 1.0000000000000076e-90),
+            (1.01, 90.0, 2.4486326746484814),
+            (1.01, -1234.5, 4.6266224975608015e-06),
+            (-9.0, -7.0, -2.0907515812876897e-07),
+            (-1.7, 9.0, -118.58787649699997),
+            (3.0, 40.0, 1.2157665459056929e+19),
+            (-1.5, 101.0, -6.098417663028229e+17),
+        ] {
+            assert_close(format!("{x} ^ {y}"), pow(x, y), exact, 1e-13);
+        }
+    }
+
+    /// Equal, down to the sign of a zero.
+    fn assert_is(what: String, result: f64, expected: f64) {
+        let same = result == expected && result.is_sign_negative() == expected.is_sign_negative();
+        assert!(
+            same || result.is_nan() && expected.is_nan(),
+            "{what} is {result}, not {expected}"
+        );
+    }
+
+    const INF: f64 = f64::INFINITY;
+    const NAN: f64 = f64::NAN;
+    /// The smallest number above zero.
+    const TINY: f64 = f64::from_bits(1);
+
+    #[test]
+    fn special_arguments_follow_the_standard() {
+        let functions: [(&str, Unary, Cases); 8] = [
+            (
+                "sin",
+                sin,
+                &[(0.0, 0.0), (-0.0, -0.0), (TINY, TINY), (INF, NAN)],
+            ),
+            ("cos", cos, &[(0.0, 1.0), (TINY, 1.0), (-INF, NAN)]),
+            (
+                "tan",
+                tan,
+                &[(0.0, 0.0), (-0.0, -0.0), (TINY, TINY), (INF, NAN)],
+            ),
+            (
+                "atan",
+                atan,
+                &[
+                    (-0.0, -0.0),
+                    (TINY, TINY),
+                    (INF, FRAC_PI_2),
+                    (-INF, -FRAC_PI_2),
+                ],
+            ),
+            (
+                "asin",
+                asin,
+                &[
+                    (-0.0, -0.0),
+                    (TINY, TINY),
+                    (1.0, FRAC_PI_2),
+                    (1.5, NAN),
+                    (INF, NAN),
+                ],
+            ),
+            (
+                "acos",
+                acos,
+                &[
+                    (1.0, 0.0),
+                    (0.0, FRAC_PI_2),
+                    (-1.0, PI),
+                    (-1.5, NAN),
+                    (INF, NAN),
+                ],
+            ),
+            (
+                "exp",
+                exp,
+                &[
+                    (-0.0, 1.0),
+                    (INF, INF),
+                    (-INF, 0.0),
+                    (1e300, INF),
+                    (-1e300, 0.0),
+                ],
+            ),
+            (
+                "ln",
+                ln,
+                &[
+                    (1.0, 0.0),
+                    (0.0, -INF),
+                    (-0.0, -INF),
+                    (INF, INF),
+                    (-1.0, NAN),
+                    (-INF, NAN),
+                ],
+            ),
+        ];
+        for (name, f, cases) in functions {
+            for &(x, expected) in cases {
+                assert_is(format!("{name}({x})"), f(x), expected);
+            }
+            assert_is(format!("{name}(nan)"), f(NAN), NAN);
+        }
+        // Too large to be reduced exactly, but still an angle.
         for f in [sin, cos, tan] {
-            assert!(f(f64::INFINITY).is_nan() && f(f64::NAN).is_nan());
             assert!(f(1e300).is_finite());
         }
-        assert_eq!(pow(4.0, 0.5), 2.0);
-        assert_eq!(pow(2.0, 10.0), 1024.0);
-        assert_eq!(pow(2.0, 60.0), 1_152_921_504_606_846_976.0);
+    }
+
+    #[test]
+    fn special_angles_follow_the_standard() {
+        for (y, x, expected) in [
+            (0.0, 0.0, 0.0),
+            (0.0, 3.0, 0.0),
+            (0.0, INF, 0.0),
+            (0.0, -0.0, PI),
+            (0.0, -3.0, PI),
+            (0.0, -INF, PI),
+            (2.0, 0.0, FRAC_PI_2),
+            (2.0, -0.0, FRAC_PI_2),
+            (2.0, INF, 0.0),
+            (2.0, -INF, PI),
+            (INF, 2.0, FRAC_PI_2),
+            (INF, -2.0, FRAC_PI_2),
+            (INF, INF, FRAC_PI_4),
+            (INF, -INF, 3.0 * FRAC_PI_4),
+            (1e300, 1e-300, FRAC_PI_2),
+            (1e-300, 1e300, 0.0),
+            (TINY, 1.0, TINY),
+            (TINY, -2.0, PI),
+            // The standard says nothing about this one, and Windows answers TINY. The angle is
+            // TINY / 2 - TINY^3 / 24, a little less than halfway from 0 to TINY, so 0 is the
+            // nearest number, which IEEE 754 (9.2) recommends as the result.
+            (TINY, 2.0, 0.0),
+            (TINY, 3.0, 0.0),
+        ] {
+            assert_is(format!("atan2({y}, {x})"), atan2(y, x), expected);
+            assert_is(format!("atan2(-{y}, {x})"), atan2(-y, x), -expected);
+        }
+        for x in [0.0, 1.0, INF, NAN] {
+            assert_is(format!("atan2(nan, {x})"), atan2(NAN, x), NAN);
+            assert_is(format!("atan2({x}, nan)"), atan2(x, NAN), NAN);
+        }
+    }
+
+    #[test]
+    fn special_powers_follow_the_standard() {
+        for x in [0.0, -0.0, 1.0, -2.0, TINY, INF, -INF, NAN] {
+            assert_is(format!("{x} ^ 0"), pow(x, 0.0), 1.0);
+            assert_is(format!("{x} ^ -0"), pow(x, -0.0), 1.0);
+            assert_is(format!("1 ^ {x}"), pow(1.0, x), 1.0);
+        }
+        for (x, y, expected) in [
+            (0.0, 3.0, 0.0),
+            (-0.0, 3.0, -0.0),
+            (-0.0, 2.0, 0.0),
+            (-0.0, 0.5, 0.0),
+            (0.0, INF, 0.0),
+            (0.0, -3.0, INF),
+            (-0.0, -3.0, -INF),
+            (-0.0, -2.0, INF),
+            (-0.0, -0.5, INF),
+            (0.0, -INF, INF),
+            (-1.0, INF, 1.0),
+            (-1.0, -INF, 1.0),
+            (0.5, INF, 0.0),
+            (-0.5, -INF, INF),
+            (-2.0, INF, INF),
+            (2.0, -INF, 0.0),
+            (INF, 0.5, INF),
+            (INF, -0.5, 0.0),
+            (-INF, 3.0, -INF),
+            (-INF, 2.0, INF),
+            (-INF, 0.5, INF),
+            (-INF, -3.0, -0.0),
+            (-INF, -2.0, 0.0),
+            (-2.0, 0.5, NAN),
+            (-2.0, -1.5, NAN),
+            (NAN, 2.0, NAN),
+            (2.0, NAN, NAN),
+            // Beyond the largest and below the smallest number.
+            (1e300, 2.0, INF),
+            (-1e300, 3.0, -INF),
+            (1e300, -2.0, 0.0),
+            (-1e300, -3.0, -0.0),
+            (TINY, 2.0, 0.0),
+            (TINY, -1.0, INF),
+            // Exact results.
+            (4.0, 0.5, 2.0),
+            (2.0, 10.0, 1024.0),
+            (2.0, 60.0, 1_152_921_504_606_846_976.0),
+            (-3.0, 3.0, -27.0),
+            (2.0, -1.0, 0.5),
+        ] {
+            assert_is(format!("{x} ^ {y}"), pow(x, y), expected);
+        }
     }
 }

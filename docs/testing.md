@@ -37,6 +37,8 @@ cargo test --workspace --locked
 
 在 Linux 上编译 `lf2-desktop` 需先安装 ALSA 开发库，Ubuntu 的包名是 `libasound2-dev`。
 
+Python 脚本读写文本、与子进程交换文本时都要显式指定 `encoding="utf-8"`，命令行入口先调用 [tools/console.py](../tools/console.py) 的 `use_utf8_output()`，避免在 Windows 旧代码页下输出中文时崩溃。设置 `PYTHONIOENCODING=cp1252` 后运行单元测试，可在任何系统上模拟这种控制台。
+
 ## L2
 
 `wasm32-unknown-unknown` 目标由 `rust-toolchain.toml` 声明，未经 `rustup` 管理的环境需自行安装。可选安装 `wasm-opt`，然后执行以下命令：

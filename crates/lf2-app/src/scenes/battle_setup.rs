@@ -7,6 +7,7 @@
 use crate::input::InputState;
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, Edition, UiSoundId, VirtualKey};
+use lf2_render::Rect;
 
 /// Canonical 11 Battle Mode troop/item file IDs (`0x00438B40` / `0x0043A860`).
 pub const BATTLE_UNIT_IDS: [i32; 11] = [30, 31, 32, 33, 34, 35, 36, 37, 39, 122, 123];
@@ -16,6 +17,108 @@ pub const BATTLE_MULTIPLIER_MAX: i32 = 300;
 pub const BATTLE_MULTIPLIER_STEP: i32 = 50;
 
 pub const RATIO_NAMES: [&str; 3] = ["S", "M", "L"];
+
+/// The rows of [`BattleSetupScene::cursor`].
+pub const ROW_TEAM: i32 = 0;
+pub const ROW_FORMATION: i32 = 1;
+pub const ROW_RATIO: i32 = 2;
+pub const ROW_DEFENSE: i32 = 3;
+pub const ROW_ARENA: i32 = 4;
+pub const ROW_FIGHT: i32 = 5;
+
+/// Where everything on the page is, in window coordinates. The numbers are the original's
+/// (`0x00438B40`), which has no row for the arena on this page.
+pub mod layout {
+    use lf2_render::Rect;
+
+    /// `BATTLEMODE.bmp`, in the middle of the window.
+    pub const PAGE: (i32, i32) = (44, 33);
+    /// From something of the first team to the same thing of the second one.
+    pub const TEAM_PITCH: i32 = 0x15b;
+
+    const TEAM: Rect = Rect::new(7, 21, 343, 34);
+    const DEFENSE: Rect = Rect::new(0x50, 0x96, 0xd0, 0x19);
+    const DEFAULT_SETTING: Rect = Rect::new(0x2b, 0x18c, 0x110, 0x19);
+    const ARENA: Rect = Rect::new(0x0c, 0x1b7, 0xb8, 0x1c);
+    const FIGHT: Rect = Rect::new(0x12d, 0x1b9, 0x6a, 0x18);
+
+    const fn on_page(r: Rect, team: usize) -> Rect {
+        let x = PAGE.0 + r.x + team as i32 * TEAM_PITCH;
+        Rect::new(x, PAGE.1 + r.y, r.w, r.h)
+    }
+
+    pub const fn team(team: usize) -> Rect {
+        on_page(TEAM, team)
+    }
+
+    pub const fn defense(team: usize) -> Rect {
+        on_page(DEFENSE, team)
+    }
+
+    /// Opens the panel with the formations.
+    pub const fn default_setting(team: usize) -> Rect {
+        on_page(DEFAULT_SETTING, team)
+    }
+
+    pub const fn arena() -> Rect {
+        on_page(ARENA, 0)
+    }
+
+    pub const fn fight() -> Rect {
+        on_page(FIGHT, 0)
+    }
+
+    /// Top left corner of a unit's picture: six in the first line, five in the second.
+    pub const fn unit(team: usize, unit: usize) -> (i32, i32) {
+        let (column, x, y) = if unit < 6 {
+            (unit, 0x27, 0xd7)
+        } else {
+            (unit - 6, 0x27 + 0x18, 0x132)
+        };
+        let x = x + column as i32 * 0x30 + team as i32 * TEAM_PITCH;
+        (PAGE.0 + x, PAGE.1 + y)
+    }
+
+    /// Parts of `BATTLETROOPS.bmp` to put below each other. Left out is the line with OK and
+    /// Cancel: choosing takes effect at once.
+    pub const PANEL_CELLS: [Rect; 2] = [Rect::new(0, 0, 251, 362), Rect::new(0, 400, 251, 12)];
+
+    /// The panel, over the half of the other team. The original moves the page down by 27 pixels
+    /// while it is open. Here both stay where they are.
+    pub const fn panel(team: usize) -> Rect {
+        let h = PANEL_CELLS[0].h + PANEL_CELLS[1].h;
+        Rect::new(0x19a - team as i32 * 0x113, 0x41 - 27, 251, h)
+    }
+
+    /// Lines of the panel: no army, small, middle, large, full, then the five kinds of army.
+    pub const PANEL_LINES: usize = 10;
+    pub const PANEL_ZERO: usize = 0;
+    pub const PANEL_FULL: usize = 4;
+
+    pub const fn panel_line(team: usize, line: usize) -> Rect {
+        let panel = panel(team);
+        let y = line as i32 * 0x16 + if line < 5 { 0x4f } else { 0x7f };
+        Rect::new(panel.x + 0x2c, panel.y + y, 0xa5, 0x17)
+    }
+
+    /// Line of an army size, `0..=2`.
+    pub const fn size_line(ratio_mode: i32) -> usize {
+        ratio_mode as usize + 1
+    }
+
+    /// Line of a formation, `0..=6`.
+    pub const fn formation_line(formation: i32) -> usize {
+        match formation {
+            0 => PANEL_ZERO,
+            6 => PANEL_FULL,
+            _ => formation as usize + 4,
+        }
+    }
+}
+
+const fn contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
 
 /// Returns `true` for slots forbidden as army troops in NTSD (`3 -> id 33`, `8..=10 -> ids 39, 122, 123`).
 #[inline]
@@ -144,6 +247,8 @@ pub struct BattleSetupScene {
     pub editing_team: usize,
     /// Focused unit slot `0..11`.
     pub unit_cursor: usize,
+    /// Ticks shown, for the blinking frame around the chosen row.
+    pub ticks: u32,
     last_mouse: (i16, i16),
 }
 
@@ -161,6 +266,7 @@ impl BattleSetupScene {
             cursor: 0,
             editing_team: 0,
             unit_cursor: 0,
+            ticks: 0,
             last_mouse: (-1, -1),
         }
     }
@@ -312,21 +418,66 @@ impl BattleSetupScene {
         out
     }
 
-    /// Returns the 6 displayed rows for the currently edited team.
-    pub fn row_labels(&self, arena_label: &str) -> [String; 6] {
-        let team = &self.teams[self.editing_team.min(1)];
-        let ratio_str = RATIO_NAMES[team.ratio_mode.clamp(0, 2) as usize];
-        [
-            format!("Editing Team: {}", self.editing_team + 1),
-            format!(
-                "Formation: {}",
-                format_battle_formation(team.formation, team.ratio_mode, 100)
-            ),
-            format!("Ratio: {ratio_str}"),
-            format!("Defense: {}", format_battle_multiplier(team.defense)),
-            format!("Arena: {arena_label}"),
-            "Fight!".into(),
-        ]
+    /// Whether the panel with the formations covers the half of the other team.
+    pub const fn panel_open(&self) -> bool {
+        matches!(self.cursor, ROW_FORMATION | ROW_RATIO)
+    }
+
+    /// The row at a point of the page, with the team it belongs to.
+    fn row_at(x: i32, y: i32) -> Option<(i32, Option<usize>)> {
+        for team in 0..2 {
+            for (row, area) in [
+                (ROW_TEAM, layout::team(team)),
+                (ROW_FORMATION, layout::default_setting(team)),
+                (ROW_DEFENSE, layout::defense(team)),
+            ] {
+                if contains(area, x, y) {
+                    return Some((row, Some(team)));
+                }
+            }
+        }
+        if contains(layout::arena(), x, y) {
+            return Some((ROW_ARENA, None));
+        }
+        contains(layout::fight(), x, y).then_some((ROW_FIGHT, None))
+    }
+
+    /// Handles a click and returns the row that it was for.
+    fn click(
+        &mut self,
+        x: i32,
+        y: i32,
+        edition: Edition,
+        on_cycle_arena: &mut impl FnMut(i32),
+    ) -> Option<i32> {
+        let team = self.editing_team.min(1);
+        if self.panel_open() && contains(layout::panel(team), x, y) {
+            let line = (0..layout::PANEL_LINES)
+                .find(|&line| contains(layout::panel_line(team, line), x, y))?;
+            let ratio = self.teams[team].ratio_mode;
+            let formation = self.teams[team].formation.max(0);
+            let (row, formation, ratio) = match line {
+                layout::PANEL_ZERO => (ROW_FORMATION, 0, ratio),
+                layout::PANEL_FULL => (ROW_FORMATION, 6, ratio),
+                1..=3 => (ROW_RATIO, formation, line as i32 - 1),
+                _ => (ROW_FORMATION, line as i32 - 4, ratio),
+            };
+            self.cursor = row;
+            self.apply_preset(team, formation, ratio, self.teams[team].defense, edition);
+            return Some(row);
+        }
+        let (row, team) = Self::row_at(x, y)?;
+        self.cursor = row;
+        self.editing_team = team.unwrap_or(self.editing_team);
+        match row {
+            ROW_DEFENSE => {
+                let defense = &mut self.teams[self.editing_team].defense;
+                *defense = cycle_battle_multiplier_next(*defense);
+            }
+            ROW_ARENA => on_cycle_arena(1),
+            _ => {}
+        }
+        Some(row)
     }
 
     /// Steps the Battle Mode Setup scene by one tick.
@@ -342,6 +493,7 @@ impl BattleSetupScene {
         F: FnMut(i32),
     {
         let mut actions = Vec::new();
+        self.ticks = self.ticks.wrapping_add(1);
         let trig = input.poll_menu_input_for_slots(ctrl, slots);
         let k_up = trig.up || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Up);
         let k_down = trig.down || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Down);
@@ -359,16 +511,15 @@ impl BattleSetupScene {
         let mx = input.mouse_x as i32;
         let my = input.mouse_y as i32;
         let lclick = input.is_mouse_lbutton_just_pressed();
-        let mut hovered_row: Option<i32> = None;
-        if (210..=584).contains(&mx) {
-            for i in 0..6 {
-                let ry = 128 + i * 44;
-                if my >= ry && my <= ry + 32 {
-                    hovered_row = Some(i);
-                    if mouse_moved || lclick {
-                        self.cursor = i;
-                    }
-                    break;
+        let clicked = lclick
+            .then(|| self.click(mx, my, edition, &mut on_cycle_arena))
+            .flatten();
+        if mouse_moved && !lclick && !self.panel_open() {
+            if let Some((row, team)) = Self::row_at(mx, my) {
+                // Its panel would cover what the mouse is moving to.
+                if row != ROW_FORMATION {
+                    self.cursor = row;
+                    self.editing_team = team.unwrap_or(self.editing_team);
                 }
             }
         }
@@ -386,40 +537,35 @@ impl BattleSetupScene {
         let cur_ratio = self.teams[team_idx].ratio_mode;
         let cur_def = self.teams[team_idx].defense;
 
-        let clicked_option_row = matches!(hovered_row, Some(r) if r < 5) && lclick;
-        if k_left || k_right || clicked_option_row {
-            let dir = if (k_left && !k_right && !clicked_option_row)
-                || (clicked_option_row && mx < 320)
-            {
-                -1
-            } else {
-                1
-            };
+        if k_left || k_right {
+            let dir = if k_left && !k_right { -1 } else { 1 };
             match self.cursor {
-                0 => self.editing_team = 1 - team_idx,
-                1 => {
+                ROW_TEAM => self.editing_team = 1 - team_idx,
+                ROW_FORMATION => {
                     let next_form = (cur_form.max(0) + dir).rem_euclid(7);
                     self.apply_preset(team_idx, next_form, cur_ratio, cur_def, edition);
                 }
-                2 => {
+                ROW_RATIO => {
                     let next_ratio = (cur_ratio + dir).rem_euclid(3);
                     self.apply_preset(team_idx, cur_form.max(0), next_ratio, cur_def, edition);
                 }
-                3 => {
+                ROW_DEFENSE => {
                     self.teams[team_idx].defense = if dir > 0 {
                         cycle_battle_multiplier_next(cur_def)
                     } else {
                         cycle_battle_multiplier_prev(cur_def)
                     };
                 }
-                4 => on_cycle_arena(dir),
+                ROW_ARENA => on_cycle_arena(dir),
                 _ => {}
             }
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
-        let clicked_fight = hovered_row == Some(5) && lclick;
-        if (k_attack && self.cursor == 5) || clicked_fight {
+        if clicked.is_some_and(|row| row != ROW_FIGHT) {
+            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+        }
+        if (k_attack && self.cursor == ROW_FIGHT) || clicked == Some(ROW_FIGHT) {
             actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
             actions.push(HostAction::ChangeScene(SceneId::Loading));
             return actions;
@@ -450,6 +596,82 @@ mod tests {
         );
         assert_eq!(format_battle_formation(6, 0, 200), "Full    Defense: 2.0");
         assert_eq!(format_battle_formation(-1, 0, 250), "Defense: 2.5");
+    }
+
+    /// Clicks in the middle of `area` and returns what the scene asks for.
+    fn click(scene: &mut BattleSetupScene, area: Rect, arenas: &mut Vec<i32>) -> Vec<HostAction> {
+        let mut input = InputState::new();
+        input.mouse_x = (area.x + area.w / 2) as i16;
+        input.mouse_y = (area.y + area.h / 2) as i16;
+        input.mouse_lbutton = true;
+        input.mouse_lbutton_pressed_since_update = true;
+        scene.update(
+            Edition::Vanilla,
+            &mut input,
+            &ControlConfig::default(),
+            &[CharSlotUi::default(); 8],
+            |dir| arenas.push(dir),
+        )
+    }
+
+    #[test]
+    fn everything_on_the_page_can_be_clicked() {
+        let mut scene = BattleSetupScene::new();
+        scene.enter(Edition::Vanilla);
+        let mut arenas = Vec::new();
+        let mut click = |scene: &mut _, area| click(scene, area, &mut arenas);
+
+        click(&mut scene, layout::team(1));
+        assert_eq!((scene.cursor, scene.editing_team), (ROW_TEAM, 1));
+        click(&mut scene, layout::defense(0));
+        assert_eq!((scene.cursor, scene.editing_team), (ROW_DEFENSE, 0));
+        assert_eq!([scene.teams[0].defense, scene.teams[1].defense], [150, 100]);
+
+        // The panel lies over the first team and takes the clicks there.
+        click(&mut scene, layout::default_setting(1));
+        assert!(scene.panel_open());
+        click(&mut scene, layout::panel_line(1, layout::size_line(2)));
+        click(&mut scene, layout::panel_line(1, layout::formation_line(5)));
+        assert_eq!(
+            (scene.teams[1].formation, scene.teams[1].ratio_mode),
+            (5, 2)
+        );
+        click(&mut scene, layout::panel_line(1, layout::PANEL_FULL));
+        assert_eq!(
+            (scene.teams[1].formation, scene.teams[1].ratio_mode),
+            (6, 2)
+        );
+        click(&mut scene, layout::panel_line(1, layout::PANEL_ZERO));
+        assert_eq!((scene.teams[1].formation, scene.editing_team), (0, 1));
+        assert_eq!(scene.teams[0].defense, 150);
+
+        click(&mut scene, layout::arena());
+        assert!(!scene.panel_open());
+        let actions = click(&mut scene, layout::fight());
+        assert!(actions.contains(&HostAction::ChangeScene(SceneId::Loading)));
+        assert_eq!(arenas, [1]);
+    }
+
+    #[test]
+    fn nothing_on_the_page_overlaps() {
+        let mut areas = vec![layout::arena(), layout::fight()];
+        for team in 0..2 {
+            areas.extend([layout::team(team), layout::defense(team)]);
+            areas.push(layout::default_setting(team));
+            for unit in 0..BATTLE_UNIT_IDS.len() {
+                let (x, y) = layout::unit(team, unit);
+                // The picture and the two counts below it.
+                areas.push(Rect::new(x, y, 40, 0x50));
+            }
+        }
+        for (i, a) in areas.iter().enumerate() {
+            assert!(a.x >= 0 && a.x + a.w <= 794 && a.y >= 0 && a.y + a.h <= 550);
+            for b in &areas[i + 1..] {
+                let apart =
+                    a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]

@@ -16,7 +16,8 @@ pub struct CliConfig {
     pub assets_dir: PathBuf,
     /// Selected edition (`vanilla`, `ver1`, `ver2`, `ver3`, `ntsd`).
     pub edition: Edition,
-    /// Initial window scale multiplier (`1` = `794x550`, `2` = `1588x1100`).
+    /// Initial window scale multiplier (`1` = `794x550`, `2` = `1588x1100`), lowered if the window
+    /// would not fit on the screen.
     pub scale: u32,
     /// Let the CPU draw the picture even if the graphics card could.
     pub cpu_drawing: bool,
@@ -201,7 +202,7 @@ impl CliConfig {
            --frames <N>           Exit cleanly after running N frames\n\
            --assets <DIR>         Asset/script root directory (default: ./dist or .)\n\
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
-           --scale <1..4>         Initial window integer scale (default: 1)\n\
+           --scale <1..4>         Initial window scale (default: 1), lower if the screen is too small\n\
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
            --no-ground-blend      Keep the original ground fill colour (visible tile blocks)\n\

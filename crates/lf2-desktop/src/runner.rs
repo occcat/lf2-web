@@ -320,6 +320,50 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
     }
 }
 
+/// The scale to open the window with: `requested` unless the screen is too small for it.
+fn start_scale(event_loop: &ActiveEventLoop, requested: u32) -> f64 {
+    let requested = requested.clamp(1, 4);
+    let monitor = event_loop
+        .primary_monitor()
+        .or_else(|| event_loop.available_monitors().next());
+    let Some(monitor) = monitor else {
+        return f64::from(requested);
+    };
+    let screen = monitor.size();
+    let ui_scale = monitor.scale_factor();
+    let scale = fitting_scale(requested, (screen.width, screen.height), ui_scale);
+    if scale < f64::from(requested) {
+        let px = |px: u32| (f64::from(px * requested) * ui_scale).round();
+        eprintln!(
+            "[lf2-desktop] --scale {requested} needs {}x{} pixels at a display scaling of {:.0}%, the screen has {}x{}. Using {scale:.2}",
+            px(FB_WIDTH),
+            px(FB_HEIGHT),
+            ui_scale * 100.0,
+            screen.width,
+            screen.height
+        );
+    }
+    scale
+}
+
+/// Logical height kept free for the title bar.
+const TITLE_BAR_HEIGHT: f64 = 32.0;
+
+/// The largest whole scale up to `requested` with which the window fits on a screen of `screen`
+/// physical pixels, where the system enlarges everything by `ui_scale`. If not even 1 fits, the
+/// fraction that does.
+fn fitting_scale(requested: u32, screen: (u32, u32), ui_scale: f64) -> f64 {
+    let width = f64::from(screen.0) / ui_scale;
+    let height = f64::from(screen.1) / ui_scale - TITLE_BAR_HEIGHT;
+    let fits = (width / f64::from(FB_WIDTH)).min(height / f64::from(FB_HEIGHT));
+    if fits >= 1.0 {
+        fits.floor().min(f64::from(requested))
+    } else {
+        // The window has a minimum size, and some virtual screens claim to have none.
+        fits.max(0.5)
+    }
+}
+
 impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -327,10 +371,11 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         }
         let title = self.host.window_title().to_string();
 
-        let scale = self.cfg.scale.clamp(1, 4);
+        let scale = start_scale(event_loop, self.cfg.scale);
+        let size = |px: u32| f64::from(px) * scale;
         let mut attrs = Window::default_attributes()
             .with_title(title)
-            .with_inner_size(LogicalSize::new(FB_WIDTH * scale, FB_HEIGHT * scale))
+            .with_inner_size(LogicalSize::new(size(FB_WIDTH), size(FB_HEIGHT)))
             .with_min_inner_size(LogicalSize::new(FB_WIDTH / 2, FB_HEIGHT / 2));
         if self.cfg.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -495,5 +540,23 @@ mod tests {
             a.fb_hash_hex, b.fb_hash_hex,
             "deterministic framebuffer hash"
         );
+    }
+
+    #[test]
+    fn a_window_larger_than_the_screen_is_scaled_down() {
+        let uhd = (3840, 2160);
+        assert_eq!(fitting_scale(1, uhd, 2.0), 1.0);
+        assert_eq!(fitting_scale(2, uhd, 2.0), 1.0, "3176x2200 is too high");
+        assert_eq!(fitting_scale(4, uhd, 2.0), 1.0);
+        assert_eq!(fitting_scale(2, uhd, 1.0), 2.0, "what fits stays as it is");
+        assert_eq!(fitting_scale(4, uhd, 1.0), 3.0);
+        assert_eq!(fitting_scale(3, (2560, 1440), 1.0), 2.0);
+        // The title bar needs room as well.
+        assert_eq!(fitting_scale(2, (1600, 1131), 1.0), 1.0);
+        assert_eq!(fitting_scale(2, (1600, 1132), 1.0), 2.0);
+        // Full HD enlarged to 200% has no room even for the original size.
+        let scale = fitting_scale(1, (1920, 1080), 2.0);
+        assert!((0.9..0.93).contains(&scale), "{scale}");
+        assert_eq!(fitting_scale(1, (0, 0), 1.0), 0.5);
     }
 }

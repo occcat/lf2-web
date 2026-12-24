@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from console import use_utf8_output
 from move_guide import COMMANDS, catch_commands, parse_frames, read_asset, repair_move_frames
 from move_names import skill_name
 
@@ -485,6 +486,7 @@ def build_matrix(root):
 
 
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dist", type=Path)
     parser.add_argument("output", type=Path)

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,7 +111,7 @@ class WebTests(unittest.TestCase):
         self.dist = self.root / "dist"
         self.resources = self.root / "inputs"
         (self.root / "tools").mkdir()
-        for script in ("build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "refresh_guides.py"):
+        for script in ("console.py", "build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "refresh_guides.py"):
             shutil.copy(ROOT / "tools" / script, self.root / "tools")
 
     def test_web_scripts(self):
@@ -182,7 +183,7 @@ class WebTests(unittest.TestCase):
         assert.ok(functionWarning(9, {...battle, stageMode:true}));
         assert.equal(functionWarning(9, battle), '');
         """
-        subprocess.run(["node"], input="\n".join(rules) + checks, text=True, check=True, timeout=10)
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
     def build_assets(self, *extra_args, env_override=None):
         env = {
@@ -266,7 +267,10 @@ class WebTests(unittest.TestCase):
         # Re-derive from CAS alone. A missing input must not partially update other editions.
         before = {p: p.read_bytes() for p in manifests.glob("*.json")}
         cmd = [sys.executable, self.root / "tools/refresh_guides.py", self.dist]
-        subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+        # A legacy Windows code page cannot represent the Chinese progress messages.
+        legacy = {**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
+        result = subprocess.run(cmd, env=legacy, capture_output=True, encoding="utf-8", check=True, timeout=30)
+        self.assertEqual(result.stdout.count("已更新"), len(before))
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         bad = manifests / "ver3.json"
         changed = json.loads(before[bad])
@@ -371,6 +375,17 @@ class WebTests(unittest.TestCase):
         self.assertEqual(fb_report["compressionMode"], "none")
         self.assertEqual(fb_report["compressionFallback"], "zstandard_not_installed")
 
+    def test_server_binds_loopback_without_name_lookup(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import server
+        finally:
+            sys.path.pop(0)
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse lookup")):
+            with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as httpd:
+                self.assertEqual(httpd.server_address, ("127.0.0.1", httpd.server_port))
+                self.assertNotEqual(httpd.server_port, 0)
+
     def test_local_server(self):
         (self.dist / "cas").mkdir(parents=True)
         (self.dist / "index.html").write_bytes(b"index")
@@ -379,7 +394,7 @@ class WebTests(unittest.TestCase):
         local = build_opener(ProxyHandler({}))
         with subprocess.Popen(
             [sys.executable, self.root / "tools/server.py", "0"],
-            stdout=subprocess.PIPE, text=True,
+            stdout=subprocess.PIPE, encoding="utf-8",
         ) as server:
             try:
                 url = server.stdout.readline().strip().split()[-1]

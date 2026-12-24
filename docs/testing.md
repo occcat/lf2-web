@@ -37,6 +37,8 @@ cargo test --workspace --locked
 
 在 Linux 上编译 `lf2-desktop` 需先安装 ALSA 开发库，Ubuntu 的包名是 `libasound2-dev`。
 
+Python 脚本读写文本、与子进程交换文本时都要显式指定 `encoding="utf-8"`，命令行入口先调用 [tools/console.py](../tools/console.py) 的 `use_utf8_output()`，避免在 Windows 旧代码页下输出中文时崩溃。设置 `PYTHONIOENCODING=cp1252` 后运行单元测试，可在任何系统上模拟这种控制台。
+
 ## L2
 
 `wasm32-unknown-unknown` 目标由 `rust-toolchain.toml` 声明，未经 `rustup` 管理的环境需自行安装。可选安装 `wasm-opt`，然后执行以下命令：
@@ -100,7 +102,7 @@ node relay/qa-wasm.mjs --long
 | `lint` | 开 | 在快速检查中运行 `cargo fmt` 与 clippy，同时控制桌面端和 Wasm 作业里的 clippy | 已计入各作业 |
 | `desktop` | 开 | 安装 `libasound2-dev`，对 `lf2-desktop` 运行 clippy 与测试，与快速检查并行 | 约 110 秒 / 45–70 秒 |
 | `build_wasm` | 关 | 快速检查通过后运行两遍 wasm32 clippy 与 L2 全部步骤 | 约 105 秒 / 50 秒 |
-| `os_matrix` | 关 | 快速检查在 macOS 与 Windows 上也各跑一遍，桌面端与 Wasm 作业仍只用 Linux。任一系统失败都会跳过 Wasm 作业 | 冷缓存 macOS 约 110 秒、Windows 约 130 秒，三个系统并行 |
+| `os_matrix` | 关 | 快速检查在 macOS 与 Windows 上也各跑一遍，桌面端与 Wasm 作业仍只用 Linux。任一系统失败都会跳过 Wasm 作业 | 冷缓存 macOS 约 110 秒、Windows 约 170 秒，三个系统并行 |
 
 ```bash
 # 默认：快速检查、lint 与桌面端

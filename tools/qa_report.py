@@ -5,6 +5,8 @@ import csv
 import json
 from pathlib import Path
 
+from console import use_utf8_output
+
 
 def read_rows(path):
     with path.open(encoding="utf-8") as stream:
@@ -101,6 +103,7 @@ def summarize(edition, plan, root, writer):
 
 
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("matrix", type=Path)
     parser.add_argument("results", type=Path)

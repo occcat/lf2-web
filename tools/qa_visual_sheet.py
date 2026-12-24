@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from console import use_utf8_output
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -52,6 +53,7 @@ def draw_page(directory, rows, heading, columns, width, height, full):
 
 
 def run():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
@@ -63,7 +65,7 @@ def run():
     args = parser.parse_args()
     if args.rows < 1 or args.columns < 1:
         parser.error("Rows and columns must be positive.")
-    data = json.loads((args.input / "index.json").read_text())
+    data = json.loads((args.input / "index.json").read_text(encoding="utf-8"))
     rows = capture_rows(data, set(args.fighter), args.timeline)
     if not rows:
         parser.error("No matching captures.")

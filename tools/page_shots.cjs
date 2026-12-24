@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {parseArgs} = require('node:util');
 const checks = require('./page_checks.cjs');
+const {parseObject, spritePoints} = require('./page_objects.cjs');
 const {Browser, serve} = require('./page_browser.cjs');
 
 const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
@@ -21,6 +22,10 @@ class GameData {
     const list = this.read('data/data.txt').toString('latin1');
     this.backgrounds = [...list.matchAll(/id:\s*(\d+)\s+file:\s*(bg\S+)/g)]
       .map(([, id, file]) => ({id: Number(id), ...checks.parseBackground(checks.decodeData(this.read(file), 'layer'))}));
+    this.objects = [...list.matchAll(/id:\s*(\d+)\s+type:\s*(\d+)\s+file:\s*(\S+)/g)]
+      .map(([, id, type, file]) => ({id: Number(id), type: Number(type), file}));
+    this.parsed = new Map();
+    this.sprites = new Map();
   }
 
   normal(name) { return name.replaceAll('\\', '/').toLowerCase(); }
@@ -37,6 +42,21 @@ class GameData {
       this.images.set(key, bytes && checks.decodeBmp(bytes, keyed));
     }
     return this.images.get(key);
+  }
+
+  object(id) {
+    if (!this.parsed.has(id)) {
+      const file = this.objects.find(object => object.id === id)?.file;
+      const bytes = file && this.read(file);
+      this.parsed.set(id, bytes ? parseObject(checks.decodeData(bytes, '<frame>')) : null);
+    }
+    return this.parsed.get(id);
+  }
+
+  sprite(id, picture) {
+    const key = id + ':' + picture;
+    if (!this.sprites.has(key)) this.sprites.set(key, spritePoints(this.object(id), picture, path => this.image(path, true)));
+    return this.sprites.get(key);
   }
 }
 
@@ -57,6 +77,9 @@ class Album {
   fail(name, message) {
     this.shots.push({suite: this.suite, edition: this.edition, name, file: null, findings: [message]});
   }
+
+  // Something to know that is no mistake of the game.
+  note(name, note) { this.shots.push({suite: this.suite, edition: this.edition, name, file: null, findings: [], note}); }
 
   // The game's own picture, together with the checks that every one of them has to pass.
   async game(page, name, findings = [], notes = {}) {

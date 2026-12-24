@@ -2,7 +2,7 @@
 
 [分级测试计划](testing.md) · [本地资源](resources.md)
 
-手动 CI 运行合成单元测试与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
+手动 CI 运行合成单元测试、黄金哈希比对与跨端编译检查。需要游戏数据的实战在本机完成。纯 Rust 引擎通过 `lf2-wasm --features qa` 输出统一的 `target/qa/qa.wasm` 及 CommonJS 加载器（`target/qa/qa.cjs` 与 `target/qa/qa_skills.cjs`），在 Node.js 中逐次调用真实仿真与软件渲染函数，省去浏览器定时与音频设备。技能观测点通过泛型 `SimObserver` 零开销挂载，仅在 `--features qa` 构建中启用。
 
 ## 准备
 
@@ -13,6 +13,52 @@ python tools/build_engine.py --release --qa
 run=$(mktemp -d)
 python tools/qa_moves.py dist "$run/matrix.json"
 ```
+
+## 一次跑完全部角色
+
+[qa_sweep.py](../tools/qa_sweep.py) 从清单与关卡表解析所选版本的全部角色和关卡，自行生成矩阵，再把后面几节的命令拆成独立任务并行执行，无需逐个角色手写命令。一个任务失败、超时或触发 Wasm 陷阱时，其余任务照常继续，最后以非零退出码提示。用同一输出目录重跑会跳过已成功的任务。
+
+```bash
+python tools/qa_sweep.py dist "$run/sweep" --editions vanilla,ver3 --jobs 2
+python tools/qa_sweep.py dist "$run/sweep" --editions ntsd --characters 1,3 --steps anomaly,stage --seeds 1,2,3
+python tools/qa_sweep.py dist "$run/sweep" --summary-only
+```
+
+| 步骤 | 内容 |
+| --- | --- |
+| `data` | 不启动引擎，静态核对帧跳转、生成对象、关卡出生帧、贴图编号与位图尺寸 |
+| `sandbox` | 按“招式与配套对象”一节的完整流程处理整版矩阵 |
+| `anomaly` | 每招跑一局并多空转 300 帧，审计对象与贴图，按 `--verify` 间隔重放同一局 |
+| `stage` | 每个角色都用全部种子从第一大关打起，其余大关的起点与种子轮流分配，每个起点都有多名角色覆盖 |
+| `campaign`、`survival` | 由高伤害角色连续闯关，并跑生存模式的百波循环 |
+| `repeat` | 在另一个进程里重跑部分闯关局，结果必须逐字段一致 |
+| `extras` | 2xPlus 音乐盒出口 |
+
+- 汇总写入输出目录的 `summary.md` 与 `summary.json`，招式统计另有 `skills.json` 和 `cases.csv`。每个任务的命令和报错保存在 `tasks/`，可直接复制命令单独复现。
+- 审计记录对象池峰值、停在未定义帧的对象、贴图表外的 `pic`、长期静止的攻击类对象、长时间不换帧的人物、越界的血量与坐标，以及结束时的残留，并注明是哪个父对象的哪一帧生成的。它只列出线索，隐身帧和常驻特效也会出现，需要对照数据或画面判断。`cast` 是结束时的人物清单，主角与关卡敌人排在前面，停住的局先看它。单局可用 `qa_anomaly.cjs` 或 `qa_stage.cjs --audit` 重放。
+- `stalled` 表示同一阶段停留超过 `--stall` 帧，`tick-budget` 表示用完了 `--budget`。两者都不等于卡关：电脑控制的主角不会攻击血量为零、等待加入的敌人，2xPlus 第一大关有 28 个阶段，也往往需要更大的预算。先看汇总中停住的位置和剩余敌人，再判断原因。
+- `not-selectable` 表示引擎没有把这个角色放进选人名单，例如模板和只能被召唤的傀儡，玩家无法用它闯关。它们只参与沙包、异常审计和目检。
+- `--jobs` 默认不超过 4。单个进程通常不到 100 MB 内存，主要消耗 CPU，机器繁忙时先调低。无限 MP 下鲁道夫的分身会继续分身，占满对象池，单局比其他角色慢几十倍，属于正常现象。
+
+### 放到另一台机器上跑
+
+五版全量首轮约 21 万局招式、6 百多局闯关，在 8 核 16 线程的桌面机上以 14 个进程约需 7 分钟，适合放到空闲的多核机器上。各步可重复执行，换用新提交时从拉取代码开始。以下为 Windows 的 PowerShell 写法，其他系统把目录联接换成 `ln -s`。
+
+```powershell
+git clone 仓库地址 lf2-web-qa
+cd lf2-web-qa
+git switch 待测分支
+mkdir dist
+cmd /c mklink /J dist\cas 资源目录\cas
+cmd /c mklink /J dist\manifests 资源目录\manifests
+python tools/build_engine.py --release --qa
+python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3
+```
+
+- 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。
+- 首次运行时 `rustup` 会自动安装仓库固定的工具链。`wasm-opt` 可以不装，结果相同，只是稍慢。矩阵和普查脚本只用 Python 标准库，Node.js 24 或更新版本均可。
+- 进程数留出一两个线程给系统。机器上同时有人测量流畅度时先错开，满载会让对方的计时失真。
+- 看结果先读 `summary.md`，再用其中的命令在任一台机器上重放单局。逐帧结果与平台无关，不同系统上的同一局应当逐字段一致，可用来核对两边的代码和资源是否相同。
 
 ## 分身、幻术、天照与再战
 
@@ -102,7 +148,9 @@ node tools/qa_stage_music.cjs
 | `--assisted` | 开局 F6，受伤后按 F7。省略时记录无辅助结果 |
 | `--difficulty` | 1 为普通，2 为简单 |
 | `--start` | 内部小关编号，如 20 表示第三大关起点 |
+| `--stall 10000` | 同一阶段停留超过这么多帧就以 `stalled` 结束，默认不启用 |
 | `--stop-after 1` | 观察到一次小关迁移后停止。分段和完整剧情分开统计 |
+| `--audit` | 结果附带整局的对象池水位与异常审计 |
 | `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
 
 主线由引擎 AI 和普通键位操作推进。仅看到敌人数量归零不足以证明过关，需保留阶段迁移与终局记录。2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后的出口。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
@@ -118,12 +166,12 @@ run=target/stress && mkdir -p "$run"
 python tools/build_engine.py --release --qa
 python tools/qa_moves.py dist "$run/matrix.json"
 cargo build --release -p lf2-stress
-CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p lf2-stress --target-dir "$run/o3"
+cargo build --profile desktop -p lf2-stress
 target/release/lf2-stress plan --matrix "$run/matrix.json" --out "$run/plan.json" --stage-ticks 400 --brawl-ticks 600
-target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-z" --label "原生 z" --threads 8
-"$run/o3/release/lf2-stress" run --plan "$run/plan.json" --out "$run/native-o3" --label "原生 O3" --threads 8
-node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm-z" --label "Wasm z" --threads 8
-target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-z" "$run/native-o3" "$run/wasm-z"
+target/release/lf2-stress run --plan "$run/plan.json" --out "$run/native-release" --label "原生 release" --threads 8
+target/desktop/lf2-stress run --plan "$run/plan.json" --out "$run/native-desktop" --label "原生 desktop" --threads 8
+node tools/stress_wasm.cjs --plan "$run/plan.json" --out "$run/wasm" --label "Wasm" --threads 8
+target/release/lf2-stress report --plan "$run/plan.json" --out "$run/report.md" "$run/native-release" "$run/native-desktop" "$run/wasm"
 target/release/lf2-stress census --out "$run/census.jsonl"
 ```
 

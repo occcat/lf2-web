@@ -14,7 +14,7 @@ on:
         default: true
         required: false
       build_wasm:
-        description: 快速检查通过后，额外编译纯 Rust Wasm（生产与 QA）并执行 64 位桌面端编译检查，约 1–2 分钟
+        description: 在独立的 Linux 作业中编译纯 Rust Wasm（生产与 QA）、对拍黄金哈希并检查桌面端编译，与快速检查并行，约 2 分钟
         type: boolean
         default: false
         required: false
@@ -64,7 +64,11 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       # 只缓存第三方依赖的下载与编译产物，工作区自身的 crate 每次重新编译。
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # 只由 main 写入，其他分支从 main 恢复，避免每个分支各存一份挤掉 main 的缓存。
+      # v2.9.3 的缓存键不含根 Cargo.toml，只改 [profile] 时缓存不会更新，因此固定到修复后的提交。
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 之后，2026-11-14
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: 核对工具链版本与 rust-toolchain.toml 一致
         run: grep -F "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
       - name: 检查忽略规则与已跟踪文件
@@ -88,7 +92,7 @@ jobs:
           node --test tests/*.test.cjs
           node --check web/lf2_loader.js
           node --check web/online.js
-          for script in relay/*.mjs tests/qa_*.cjs tools/qa_*.cjs; do node --check "$script"; done
+          for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
           npm ci --prefix relay --ignore-scripts --no-audit --no-fund
           npm test --prefix relay
       - name: 检查 Rust 排版
@@ -120,7 +124,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 之后，2026-11-14
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: 检查桌面端 clippy
         if: inputs.lint
         run: cargo clippy -p lf2-desktop --all-targets --locked -- -D warnings
@@ -130,7 +136,6 @@ jobs:
 
   wasm:
     name: 纯 Rust Wasm 与桌面端检查
-    needs: checks
     if: inputs.build_wasm
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -154,7 +159,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.9.3 之后，2026-11-14
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: 核对 Cargo.lock
         # 构建脚本内部的 cargo 调用不带 --locked，先在这里确认锁文件无需更新。
         run: cargo fetch --locked --target wasm32-unknown-unknown
@@ -182,3 +189,5 @@ jobs:
             }
           '
           git diff --exit-code
+      - name: 对拍原生与 Wasm 的黄金哈希
+        run: node tools/qa_golden.cjs

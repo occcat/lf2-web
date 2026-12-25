@@ -1768,6 +1768,9 @@ impl WorldState {
     /// The original has no such rule, and neither have the other editions here. In NTSD some clones
     /// call on more clones, Naruto's above all. With full MP each, they would fill the arena long
     /// after whoever started it has fallen. See `docs/original-parity.md`.
+    ///
+    /// The master may be an object that brought the character on, such as the wind (204) that brings
+    /// some of Naruto's clones. Leaving those out would let the arena fill all the same.
     fn falls_with_master(&self, edition: Edition, slot: usize) -> bool {
         let clone = &self.pool.slots[slot];
         let Ok(master) = usize::try_from(clone.clone) else {

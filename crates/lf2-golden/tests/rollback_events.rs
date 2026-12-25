@@ -8,7 +8,8 @@ use lf2_gameplay::{AudioEvent, FrameInput, InputState, WorldEvent, WorldRollback
 use lf2_golden::assets::synthetic_db;
 use lf2_golden::pad::Pad;
 use lf2_net::{
-    GgpoSession, PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue,
+    GameIdentity, GgpoSession, PeerId, RemotePeerConfig, SessionConfig, TickReport,
+    WasmDatagramQueue,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -111,6 +112,7 @@ fn check_seed(world: &WorldState, db: &Arc<AssetDb>, rounds: u32, seed: u32) -> 
                     player_slots: vec![1 - slot],
                 }],
                 spectator_delay_frames: 0,
+                game: GameIdentity::default(),
             },
         ),
         pad: Pad::new(u64::from(seed) * 2 + slot as u64),

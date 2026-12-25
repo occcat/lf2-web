@@ -6,9 +6,9 @@
 //! way however slow the machine is.
 
 use lf2_net::{
-    AudioRollbackTracker, DesyncCause, DesyncReport, GgpoSession, InputDatagram, PeerId,
-    RemotePeerConfig, RollbackSim, SessionConfig, StallReport, WasmDatagramQueue, MAX_PLAYERS,
-    MAX_ROLLBACK_FRAMES,
+    AudioRollbackTracker, DesyncCause, DesyncReport, GameIdentity, GgpoSession, InputDatagram,
+    PeerId, RemotePeerConfig, RollbackSim, SessionConfig, StallReport, WasmDatagramQueue,
+    MAX_PLAYERS, MAX_ROLLBACK_FRAMES,
 };
 
 const WINDOW: u32 = MAX_ROLLBACK_FRAMES as u32;
@@ -103,6 +103,15 @@ impl Match {
     }
 
     fn starting_at(first_tick: u32, slots: &[&[usize]]) -> Self {
+        Self::of(first_tick, slots, |_| GameIdentity::default())
+    }
+
+    /// `game(peer)` is what that peer plays by.
+    fn playing_by(slots: &[&[usize]], game: impl Fn(usize) -> GameIdentity) -> Self {
+        Self::of(0, slots, game)
+    }
+
+    fn of(first_tick: u32, slots: &[&[usize]], game: impl Fn(usize) -> GameIdentity) -> Self {
         let peers = (0..slots.len())
             .map(|local| {
                 let remote_peers = (0..slots.len())
@@ -121,6 +130,7 @@ impl Match {
                         local_players: slots[local].to_vec(),
                         remote_peers,
                         spectator_delay_frames: 0,
+                        game: game(local),
                     },
                 )
             })
@@ -485,6 +495,67 @@ fn peers_with_another_version_refuse_each_other() {
                 })
             );
         }
+    }
+}
+
+const GAME: GameIdentity = GameIdentity {
+    edition: 0,
+    engine: 0x1234_5678,
+    data: 0x9ABC_DEF0,
+};
+
+/// A match whose second player plays by `other`, after 30 rounds. The first datagrams of both get
+/// lost.
+fn match_with(other: GameIdentity) -> Match {
+    let games = [GAME, other];
+    let mut fight = Match::playing_by(TWO, |peer| games[peer]);
+    for round in 0..30 {
+        for p in 0..2 {
+            fight.peers[p].advance_tick(&[(p, 0x10)]);
+            while let Some((PeerId(to), bytes)) = fight.peers[p].transport.pop_outgoing() {
+                if round > 10 {
+                    let to = &mut fight.peers[to as usize].transport;
+                    to.push_incoming(PeerId(p as u8), bytes);
+                }
+            }
+        }
+    }
+    fight
+}
+
+#[test]
+fn peers_with_other_sources_or_data_refuse_each_other() {
+    let engine = GameIdentity {
+        engine: GAME.engine + 1,
+        ..GAME
+    };
+    let data = GameIdentity {
+        data: GAME.data + 1,
+        ..GAME
+    };
+    // If both differ, the version is what the players have to look at first.
+    let both = GameIdentity {
+        engine: engine.engine,
+        ..data
+    };
+    for (other, cause) in [
+        (engine, DesyncCause::OtherEngine),
+        (data, DesyncCause::OtherData),
+        (both, DesyncCause::OtherEngine),
+    ] {
+        for (p, session) in match_with(other).peers.iter().enumerate() {
+            assert_eq!(session.confirmed_tick(), 0, "no input may be taken over");
+            let expected = DesyncReport {
+                tick: 1,
+                peer_id: PeerId(1 - p as u8),
+                cause,
+            };
+            assert_eq!(session.last_desync, Some(expected));
+        }
+    }
+    for session in &match_with(GAME).peers {
+        assert_eq!(session.last_desync, None);
+        assert!(session.confirmed_tick() > 10);
     }
 }
 

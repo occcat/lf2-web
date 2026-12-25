@@ -20,6 +20,7 @@
 use std::collections::VecDeque;
 
 use crate::audio::{AudioCancelEvent, AudioRollbackTracker};
+use crate::identity::GameIdentity;
 use crate::protocol::{pack_4p_inputs, unpack_player_input, InputDatagram, DATAGRAM_BYTES};
 use crate::sim::{RollbackSim, SnapshotRing, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
 use crate::transport::{NetTransport, PeerId};
@@ -52,6 +53,8 @@ pub struct SessionConfig {
     pub remote_peers: Vec<RemotePeerConfig>,
     /// Delay in ticks applied before releasing confirmed frames to spectators (default: `2`).
     pub spectator_delay_frames: u32,
+    /// What we play by. Nothing is taken over from a peer that plays by something else.
+    pub game: GameIdentity,
 }
 
 /// The peers no longer play the same match, and nothing in this protocol can bring them back
@@ -73,6 +76,10 @@ pub enum DesyncCause {
     RollbackOutOfReach,
     /// The peer runs a version of the game with another [`InputDatagram::MAGIC_VER`].
     OtherVersion { remote: u8 },
+    /// The peer's version speaks the same protocol, but its simulation was built from other sources.
+    OtherEngine,
+    /// The peer has other gameplay data.
+    OtherData,
 }
 
 /// [`GgpoSession::advance_tick`] did not run a tick because a peer's inputs are missing.
@@ -243,7 +250,8 @@ struct Received {
     packets: usize,
     /// Earliest tick that already ran with a wrong prediction, and the peer whose input it was.
     earliest_mispredict: Option<(u32, PeerId)>,
-    other_version: Option<DesyncReport>,
+    /// A peer that cannot take part in this match.
+    misfit: Option<DesyncReport>,
 }
 
 /// What arrived since the last call and what it changed about ticks that already ran.
@@ -322,6 +330,11 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         }
     }
 
+    /// What we play by.
+    pub fn game(&self) -> GameIdentity {
+        self.config.game
+    }
+
     /// Highest tick confirmed across all peers.
     #[inline]
     pub fn confirmed_tick(&self) -> u32 {
@@ -342,21 +355,28 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
     fn poll_network(&mut self) -> Received {
         let mut packets_received = 0usize;
         let mut earliest_mispredict: Option<(u32, PeerId)> = None;
-        let mut other_version = None;
+        let mut misfit = None;
         let current_tick = self.sim.tick();
 
         while let Some((from_peer, len)) = self.transport.recv_datagram(&mut self.rx_buf) {
             let data = &self.rx_buf[..len];
-            let Some(pkt) = InputDatagram::decode(data) else {
+            let decoded = InputDatagram::decode(data);
+            let conflict = match &decoded {
+                // A peer only has a hash for us after it has found that we fit.
+                Some(pkt) if pkt.has_checksum() => None,
+                Some(pkt) => self.config.game.conflict_with(pkt.state_hash32),
+                None => {
+                    InputDatagram::version(data).map(|remote| DesyncCause::OtherVersion { remote })
+                }
+            };
+            let Some(pkt) = decoded.filter(|_| conflict.is_none()) else {
                 // Once the match is under way this can only be a stray.
                 let silent = |peer: &&RemotePeerState| peer.peer_id == from_peer && !peer.heard;
-                if let (Some(remote), Some(peer)) =
-                    (InputDatagram::version(data), self.peers.iter().find(silent))
-                {
-                    other_version = Some(DesyncReport {
+                if let (Some(cause), Some(peer)) = (conflict, self.peers.iter().find(silent)) {
+                    misfit = Some(DesyncReport {
                         tick: peer.contiguous_tick + 1,
                         peer_id: from_peer,
-                        cause: DesyncCause::OtherVersion { remote },
+                        cause,
                     });
                 }
                 continue;
@@ -424,7 +444,7 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         Received {
             packets: packets_received,
             earliest_mispredict,
-            other_version,
+            misfit,
         }
     }
 
@@ -487,7 +507,7 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         self.update_confirmed_and_spectator(live_tick);
         let desync = out_of_reach
             .or(self.check_remote_hashes())
-            .or(received.other_version);
+            .or(received.misfit);
         if desync.is_some() {
             self.last_desync = desync;
         }
@@ -703,7 +723,7 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
             current_tick: newest,
             ack_tick,
             inputs,
-            state_hash32: checksum_hash.unwrap_or(0),
+            state_hash32: checksum_hash.unwrap_or(self.config.game.short()),
         }
         .encode(&mut self.tx_buf);
         self.transport.send_datagram(to, &self.tx_buf).is_ok()

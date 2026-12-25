@@ -687,7 +687,9 @@ async function netplay({page, album, url, browser}) {
     await guest.run('window.__lf2OpenOnline()');
     await guest.clickOn('#netLeave');
     await page.until('/离开/.test(document.getElementById("netNotice").textContent)', 'the news', 10000);
-    await pageShot(page, album, 'the guest has left, host');
+    await sleep(500); // The keys that were still on their way must not change what it says.
+    const news = await textOf(page, '#netNotice');
+    await pageShot(page, album, 'the guest has left, host', [!/离开/.test(news) && `the notice is: ${news}`], {text: news});
     await guest.until('document.getElementById("netCreate")', 'the first window', 10000);
     await pageShot(guest, album, 'the guest has left, guest');
 

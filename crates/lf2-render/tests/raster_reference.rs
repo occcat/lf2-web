@@ -5,7 +5,7 @@
 
 use lf2_render::compose::{self_test_scene, ATLAS_LAYERS};
 use lf2_render::{
-    clip_blit_rect, glyph_8x8, pack_rgba, smooth_sprite_edges, unpack_rgba, BlendMode,
+    clip_blit_rect, glyph_8x10, pack_rgba, smooth_sprite_edges, unpack_rgba, BlendMode,
     FrameComposer, Rect, ReferenceGpu, RenderCommand, RgbaImage, Software794x550Renderer,
     TextureCache, TextureEntry, TextureId,
 };
@@ -119,7 +119,7 @@ impl Reference {
                 top += 10 * scale;
                 continue;
             }
-            for (row, bits) in (0..).zip(glyph_8x8(ch)) {
+            for (row, bits) in (0..).zip(glyph_8x10(ch)) {
                 for col in (0..8).filter(|col| bits & (0x80 >> col) != 0) {
                     let (px, py) = (left + col * scale, top + row * scale);
                     self.fill_rect(px, py, scale, scale, rgba, BlendMode::Alpha);
@@ -192,7 +192,7 @@ impl Reference {
                 let ink = |bgr: u32| bgr & 0x00FF_FFFF | 0xFF00_0000;
                 let width = text.len() as i32 * 8 * scale;
                 let (paper, pen) = (ink(*bg_bgr), ink(*fg_bgr));
-                self.fill_rect(*x, *y, width, 8 * scale, paper, BlendMode::Opaque);
+                self.fill_rect(*x, *y, width, 10 * scale, paper, BlendMode::Opaque);
                 self.text(text, *x, *y, pen, scale);
             }
         }

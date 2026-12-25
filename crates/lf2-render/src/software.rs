@@ -8,7 +8,7 @@
 use crate::bmp::{encode_bmp_24bpp_dims, pack_rgb24, pack_rgba, BmpError};
 use crate::cache::{TextureCache, TextureEntry};
 use crate::command::{BlendMode, RenderCommand};
-use crate::font8x8::glyph_8x8;
+use crate::font8x10::{glyph_8x10, GLYPH_ROWS};
 use crate::sprite::{clip_blit_rect, Rect};
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use std::ops::Range;
@@ -142,7 +142,7 @@ pub(crate) fn outline(
     .filter(move |&(_, _, part_w, part_h)| w > 0 && h > 0 && part_w > 0 && part_h > 0)
 }
 
-/// Every character of `text` with the position of its 8x8 cell, enlarged `scale` times.
+/// Every character of `text` with the position of its 8x10 cell, enlarged `scale` times.
 pub(crate) fn glyph_cells(
     text: &str,
     x: i32,
@@ -487,7 +487,7 @@ impl Software794x550Renderer {
     fn draw_text_raw(&mut self, text: &str, x: i32, y: i32, rgba: u32, scale: i32) {
         let s = scale.max(1);
         for (ch, cur_x, cur_y) in glyph_cells(text, x, y, s) {
-            for (row, &bits) in (0..).zip(glyph_8x8(ch)) {
+            for (row, &bits) in (0..).zip(glyph_8x10(ch)) {
                 // Bit 7 is the leftmost column. Fill each run of set bits at once.
                 let mut bits = bits;
                 while bits != 0 {
@@ -571,7 +571,7 @@ impl Software794x550Renderer {
                         *x,
                         *y,
                         (text.len() as i32) * 8 * s,
-                        8 * s,
+                        GLYPH_ROWS as i32 * s,
                         pack_bgr(*bg_bgr),
                         BlendMode::Opaque,
                     );

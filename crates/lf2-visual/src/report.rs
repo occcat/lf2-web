@@ -3,6 +3,7 @@
 use crate::check::{merge, Findings, Site};
 use crate::expect::cell_of;
 use crate::explore::{FrameKey, MoveKey, Outcome, Seen, Tried};
+use crate::moves::{arrived, is_skipped, IDLE};
 use lf2_core::{MemoryVfs, MAX_FRAMES, TYPE_CHARACTER};
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use lf2_render::TextureCache;
@@ -61,6 +62,7 @@ fn site(site: &Site) -> Value {
         "script": site.script,
         "tick": site.tick,
         "slot": site.slot,
+        "command": site.command,
     })
 }
 
@@ -78,6 +80,9 @@ pub fn findings(db: &AssetDb, totals: &Totals) -> Value {
             "other": subject.other,
             "ticks": finding.ticks,
             "worst": finding.worst,
+            "lasts": finding.lasts,
+            "recurs": finding.recurs,
+            "brief": finding.is_brief(),
             "detail": finding.detail,
             "site": site(&finding.site),
         })
@@ -159,9 +164,19 @@ pub fn coverage(db: &AssetDb, totals: &Totals) -> Value {
             .copied()
             .filter(|frame| !is_seen(frame))
             .collect();
-        let open: BTreeMap<String, &String> = missing
+        let open: BTreeMap<String, String> = missing
             .iter()
-            .filter_map(|&frame| Some((frame.to_string(), leads.get(&(file.id, frame))?)))
+            .filter_map(|&frame| {
+                let lead = leads.get(&(file.id, frame))?;
+                let entered = !lead.ends_with(" next");
+                let skipped = file.frames.get(frame as usize).is_some_and(is_skipped);
+                let note = if entered && skipped {
+                    "，当帧就过去"
+                } else {
+                    ""
+                };
+                Some((frame.to_string(), format!("{lead}{note}")))
+            })
             .collect();
         let one_sided = all.iter().filter(|&&frame| {
             let seen = totals.seen.get(&(file.id, frame));
@@ -183,8 +198,16 @@ pub fn coverage(db: &AssetDb, totals: &Totals) -> Value {
 }
 
 /// Commands no match got to work, unless another command leads to the same frame.
-pub fn failed_moves(totals: &Totals) -> Value {
-    let reached: BTreeSet<(u32, u32)> = totals.seen.keys().copied().collect();
+pub fn failed_moves(db: &AssetDb, totals: &Totals) -> Value {
+    let is_reached = |id: u32, target: u32| {
+        let file = db.file_by_id(id).map(|(_, file)| file);
+        let mut seen = totals.seen.range((id, 0)..(id + 1, 0));
+        // Everyone stands and jumps, so that says nothing about a command.
+        let tells = |frame| frame == target || !IDLE.contains(&frame);
+        file.is_some_and(|file| {
+            seen.any(|(&(_, frame), _)| tells(frame) && arrived(file, target, frame))
+        })
+    };
     let failed = totals
         .moves
         .iter()
@@ -195,7 +218,7 @@ pub fn failed_moves(totals: &Totals) -> Value {
             "frame": frame,
             "command": name,
             "target": tried.target,
-            "target_seen": reached.contains(&(*file, tried.target)),
+            "target_seen": is_reached(*file, tried.target),
         })
     };
     failed.map(row).collect()
@@ -259,8 +282,13 @@ pub fn first_sites(totals: &Totals, looks: &Looks, covered: &BTreeSet<FrameKey>)
 
 pub fn summary(totals: &Totals, seconds: f32) -> Value {
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-    for subject in totals.findings.keys() {
-        *kinds.entry(format!("{:?}", subject.kind)).or_default() += 1;
+    let mut lasting = kinds.clone();
+    for (subject, finding) in &totals.findings {
+        let kind = format!("{:?}", subject.kind);
+        if !finding.is_brief() {
+            *lasting.entry(kind.clone()).or_default() += 1;
+        }
+        *kinds.entry(kind).or_default() += 1;
     }
     json!({
         "matches": totals.jobs,
@@ -271,6 +299,7 @@ pub fn summary(totals: &Totals, seconds: f32) -> Value {
         "pictures": totals.pictures,
         "gpu_pictures": totals.gpu_pictures,
         "findings": kinds,
+        "lasting": lasting,
         "failed": totals.failed,
         "unfinished": totals.unfinished,
         "seconds": seconds,

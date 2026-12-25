@@ -10,7 +10,8 @@ use lf2_core::{
 use lf2_data::{AssetDb, BackgroundDef, FileDef, FrameDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{Rect, RenderCommand, TextureCache, TextureId};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Standing, walking, running and guarding: the feet belong on the ground.
@@ -29,6 +30,10 @@ const DRINK_MARGIN: i32 = 10;
 /// Smallest solid rectangle that no longer passes for a small spark or a beam segment.
 const MIN_BLOCK: u32 = 400;
 const MIN_SPILL: u32 = 6;
+/// A fault that lasts longer than a tenth of a second is seen.
+const BRIEF: u32 = 3;
+/// So is one that keeps coming back: more often than this in [`Spell::recent`].
+const RARE: u32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -81,6 +86,15 @@ impl Kind {
             Self::Departure(departure) => departure.describe(),
         }
     }
+
+    /// Faults that look alike count as one that goes on. To the player an object without a picture
+    /// is gone, for whatever reason.
+    fn alike(self) -> Self {
+        match self {
+            Self::NoSheet | Self::NoCell | Self::Undefined | Self::ShadowOnly => Self::Blank,
+            other => other,
+        }
+    }
 }
 
 /// What a finding is about: an object file, its frame, and a second frame or file.
@@ -99,6 +113,8 @@ pub struct Site {
     pub script: String,
     pub tick: u32,
     pub slot: usize,
+    /// What the fighter was made to do: player, object, frame and name of the command.
+    pub command: String,
 }
 
 #[derive(Clone, Debug)]
@@ -107,21 +123,37 @@ pub struct Finding {
     /// Size of the worst case, in pixels for distances.
     pub worst: i32,
     pub detail: String,
+    /// The most ticks in a row, over all frames that had a part in it. A jump lasts until the
+    /// picture is back where it was. What still goes on when a match is left may last longer.
+    pub lasts: u32,
+    /// The most ticks out of 64, for what comes and goes.
+    pub recurs: u32,
+    /// The last tick of the longest case.
     pub site: Site,
+}
+
+impl Finding {
+    /// Whether it is over before anybody notices.
+    pub fn is_brief(&self) -> bool {
+        self.lasts <= BRIEF && self.recurs <= RARE
+    }
 }
 
 pub type Findings = BTreeMap<Subject, Finding>;
 
-/// Adds `more` to `all`, keeping the worst case of each finding.
+/// Adds `more` to `all`, keeping the worst and the longest case of each finding.
 pub fn merge(all: &mut Findings, more: Findings) {
     for (subject, finding) in more {
         match all.get_mut(&subject) {
             Some(known) => {
-                let ticks = known.ticks + finding.ticks;
+                known.ticks += finding.ticks;
+                known.recurs = known.recurs.max(finding.recurs);
                 if finding.worst > known.worst {
-                    *known = finding;
+                    (known.worst, known.detail) = (finding.worst, finding.detail);
                 }
-                known.ticks = ticks;
+                if finding.lasts > known.lasts {
+                    (known.lasts, known.site) = (finding.lasts, finding.site);
+                }
             }
             None => {
                 all.insert(subject, finding);
@@ -145,14 +177,70 @@ struct Picture {
     centre: (f32, f32),
 }
 
+impl Picture {
+    /// Where the centre is, seen from the object and in the direction it faces.
+    fn offset(&self) -> (f32, f32) {
+        let ahead = self.centre.0 - self.at.0 as f32;
+        let ahead = if self.facing == FACING_LEFT {
+            -ahead
+        } else {
+            ahead
+        };
+        (ahead, self.centre.1 - self.at.1 as f32)
+    }
+}
+
+/// A picture that jumped away and has not come back yet.
+#[derive(Clone, Copy)]
+struct Displaced {
+    subject: Subject,
+    from: (f32, f32),
+    to: (f32, f32),
+}
+
+impl Displaced {
+    fn is_back(&self, now: &Picture) -> bool {
+        let at = now.offset();
+        let apart = |other: (f32, f32)| (at.0 - other.0).hypot(at.1 - other.1);
+        apart(self.from) < apart(self.to)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Track {
     last: Option<Picture>,
     /// Frame it was in and where it stood at the last look.
     frame: Option<u32>,
     x: i32,
-    /// For how long it has had no picture in the same frame.
-    unseen: i32,
+    displaced: Option<Displaced>,
+}
+
+/// A fault of one object as it goes on from tick to tick.
+#[derive(Default)]
+struct Spell {
+    tick: u32,
+    lasts: u32,
+    /// In which of the last 64 ticks it was there, the latest in the lowest bit.
+    recent: u64,
+    /// All that was found since it began.
+    subjects: Vec<Subject>,
+}
+
+impl Spell {
+    fn go_on(&mut self, tick: u32, subject: Subject) {
+        let gap = tick - self.tick;
+        if gap > 0 {
+            self.recent = self.recent.checked_shl(gap).unwrap_or(0) | 1;
+            self.lasts = if gap == 1 { self.lasts + 1 } else { 1 };
+        }
+        if gap > 1 {
+            self.subjects.clear();
+        }
+        if !self.subjects.contains(&subject) {
+            self.subjects.push(subject);
+        }
+        self.tick = tick;
+    }
 }
 
 pub struct Checker {
@@ -160,6 +248,10 @@ pub struct Checker {
     sheets: HashSet<String>,
     cells: Cells,
     tracks: Vec<Track>,
+    /// Counts the looks, from 1 so that the first one follows none.
+    tick: u32,
+    /// By slot, object file and kind.
+    spells: HashMap<(usize, u32, Kind), Spell>,
     pub findings: Findings,
 }
 
@@ -225,6 +317,8 @@ impl Checker {
             db,
             cells: Cells::default(),
             tracks: vec![Track::default(); MAX_OBJECTS],
+            tick: 0,
+            spells: HashMap::new(),
             findings: Findings::new(),
         }
     }
@@ -232,29 +326,54 @@ impl Checker {
     /// Forgets the previous tick, because the next one does not follow it.
     pub fn cut(&mut self) {
         self.tracks.fill(Track::default());
+        self.spells.clear();
     }
 
     pub fn report(
         &mut self,
         subject: Subject,
+        slot: usize,
         worst: i32,
         detail: impl FnOnce() -> String,
-        site: impl FnOnce() -> Site,
+        site: &dyn Fn(usize) -> Site,
     ) {
-        if let Some(known) = self.findings.get_mut(&subject) {
-            known.ticks += 1;
-            if worst > known.worst {
-                (known.worst, known.detail, known.site) = (worst, detail(), site());
+        match self.findings.entry(subject) {
+            Entry::Occupied(mut known) => {
+                let known = known.get_mut();
+                known.ticks += 1;
+                if worst > known.worst {
+                    (known.worst, known.detail) = (worst, detail());
+                }
             }
-            return;
+            Entry::Vacant(new) => {
+                new.insert(Finding {
+                    ticks: 1,
+                    worst,
+                    detail: detail(),
+                    lasts: 0,
+                    recurs: 0,
+                    site: site(slot),
+                });
+            }
         }
-        let finding = Finding {
-            ticks: 1,
-            worst,
-            detail: detail(),
-            site: site(),
-        };
-        self.findings.insert(subject, finding);
+        self.go_on(subject, slot, site);
+    }
+
+    /// Notes that a fault is there in this tick, for every frame that has a part in it.
+    fn go_on(&mut self, subject: Subject, slot: usize, site: &dyn Fn(usize) -> Site) {
+        let key = (slot, subject.file, subject.kind.alike());
+        let spell = self.spells.entry(key).or_default();
+        spell.go_on(self.tick, subject);
+        let recurs = spell.recent.count_ones();
+        for subject in &spell.subjects {
+            let Some(finding) = self.findings.get_mut(subject) else {
+                continue;
+            };
+            finding.recurs = finding.recurs.max(recurs);
+            if spell.lasts > finding.lasts {
+                (finding.lasts, finding.site) = (spell.lasts, site(slot));
+            }
+        }
     }
 
     /// Records the current picture without panels and checks it. `site` tells where an object is
@@ -265,6 +384,7 @@ impl Checker {
         bg: &BackgroundDef,
         site: &dyn Fn(usize) -> Site,
     ) -> Expected {
+        self.tick += 1;
         let db = self.db.clone();
         let panels = std::mem::replace(&mut app.world.hud_visible, false);
         let config = BattleRenderConfig::default();
@@ -300,7 +420,7 @@ impl Checker {
                 frame: object.frame_id1,
                 other: 0,
             };
-            self.report(subject, 0, String::new, || site(*slot));
+            self.report(subject, *slot, 0, String::new, site);
         }
         for (slot, track) in self.tracks.iter_mut().enumerate() {
             if app.world.pool.exists[slot] {
@@ -395,7 +515,7 @@ impl Checker {
         let wanted = describe(wanted.map(|draw| &draw.command));
         let found = describe(found);
         let detail = format!("应为 {wanted}；实际 {found}");
-        self.report(subject, 0, || detail, || site(slot));
+        self.report(subject, slot, 0, || detail, site);
     }
 
     fn look_at(
@@ -418,13 +538,6 @@ impl Checker {
             let mut draws = expected.draws.iter();
             draws.any(|draw| draw.slot == slot && draw.part == Part::Shadow)
         };
-        let track = &mut self.tracks[slot];
-        track.unseen = if track.frame == Some(object.frame_id1) {
-            track.unseen + 1
-        } else {
-            1
-        };
-        let unseen = track.unseen;
         let body = match body {
             Ok(body) => body,
             Err(absent) => {
@@ -436,13 +549,13 @@ impl Checker {
                     Absent::Empty if shadow() => Kind::ShadowOnly,
                     Absent::Empty => return,
                 };
-                self.tracks[slot].last = None;
+                (self.tracks[slot].last, self.tracks[slot].displaced) = (None, None);
                 let pic = || {
                     let frame = file.frames.get(object.frame_id1 as usize);
                     let pic = frame.map_or(0, |frame| frame.pic as i32);
                     format!("图号 {pic} + {}", object.pic_no_gain)
                 };
-                self.report(subject(kind, 0), unseen, pic, || site(slot));
+                self.report(subject(kind, 0), slot, 0, pic, site);
                 return;
             }
         };
@@ -453,7 +566,7 @@ impl Checker {
             format!("{path} {:?}", body.cell)
         };
         if cell.outside {
-            self.report(subject(Kind::Outside, 0), 0, describe, || site(slot));
+            self.report(subject(Kind::Outside, 0), slot, 0, describe, site);
         }
         if cell.solid == 0 {
             let kind = if shadow() {
@@ -461,18 +574,18 @@ impl Checker {
             } else {
                 Kind::Blank
             };
-            self.report(subject(kind, 1), unseen, describe, || site(slot));
-            self.tracks[slot].last = None;
+            self.report(subject(kind, 1), slot, 0, describe, site);
+            (self.tracks[slot].last, self.tracks[slot].displaced) = (None, None);
             return;
         }
         if cell.block && cell.solid >= MIN_BLOCK {
             let size = cell.solid as i32;
-            self.report(subject(Kind::Block, 0), size, describe, || site(slot));
+            self.report(subject(Kind::Block, 0), slot, size, describe, site);
         }
         let spill = cell.spill.into_iter().max().unwrap_or(0);
         if spill >= MIN_SPILL {
             let sides = || format!("{} 左上右下 {:?}", describe(), cell.spill);
-            self.report(subject(Kind::Spill, 0), spill as i32, sides, || site(slot));
+            self.report(subject(Kind::Spill, 0), slot, spill as i32, sides, site);
         }
 
         let frame = file.frames.get(object.frame_id1 as usize);
@@ -482,7 +595,7 @@ impl Checker {
             let above = frame.centery - (cell.bounds.y + cell.bounds.h);
             if above.abs() > FEET_TOLERANCE {
                 let detail = || format!("脚底高于地面 {above} 像素；{}", describe());
-                self.report(subject(Kind::Feet, 0), above.abs(), detail, || site(slot));
+                self.report(subject(Kind::Feet, 0), slot, above.abs(), detail, site);
             }
         }
 
@@ -491,6 +604,13 @@ impl Checker {
         let before = self.tracks[slot].last.replace(now);
         if let Some(before) = before.filter(|before| before.file == now.file) {
             self.check_motion(file, slot, &before, &now, site);
+        }
+        if let Some(displaced) = self.tracks[slot].displaced {
+            if now.held || displaced.subject.file != file.id || displaced.is_back(&now) {
+                self.tracks[slot].displaced = None;
+            } else {
+                self.go_on(displaced.subject, slot, site);
+            }
         }
     }
 
@@ -521,7 +641,7 @@ impl Checker {
             if file.obj_type == TYPE_CHARACTER && !flies {
                 let size = moved.0.abs().max(moved.1.abs());
                 let detail = || format!("一帧内移动 {moved:?}");
-                self.report(subject(Kind::Teleport), size, detail, || site(slot));
+                self.report(subject(Kind::Teleport), slot, size, detail, site);
             }
             return;
         }
@@ -540,7 +660,14 @@ impl Checker {
         };
         if jump >= MIN_JUMP && overlap(followed, before.bounds) < MIN_OVERLAP {
             let detail = || format!("画面中心相对位置移动 ({:.0}, {:.0})", along.0, along.1);
-            self.report(subject(Kind::Jump), jump as i32, detail, || site(slot));
+            // It moved away from somewhere else than the one before.
+            self.spells.remove(&(slot, file.id, Kind::Jump));
+            self.report(subject(Kind::Jump), slot, jump as i32, detail, site);
+            self.tracks[slot].displaced = Some(Displaced {
+                subject: subject(Kind::Jump),
+                from: before.offset(),
+                to: now.offset(),
+            });
         }
     }
 
@@ -596,7 +723,7 @@ impl Checker {
                 other: db.file(item.file_idx).map_or(0, |file| file.id),
             };
             let detail = || format!("物品帧 {}，离手 {gap} 像素", item.frame_id1);
-            self.report(subject, gap, detail, || site(slot));
+            self.report(subject, slot, gap, detail, site);
         }
     }
 
@@ -646,7 +773,131 @@ impl Checker {
                 other: db.file(victim.file_idx).map_or(0, |file| file.id),
             };
             let detail = || format!("被抓者帧 {}，错开 {gap} 像素", victim.frame_id1);
-            self.report(subject, gap, detail, || site(slot));
+            self.report(subject, slot, gap, detail, site);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_core::Edition;
+    use lf2_testkit::synthetic::build_synthetic_db;
+
+    fn at(frame: u32, kind: Kind) -> Subject {
+        let (file, other) = (7, 0);
+        Subject {
+            kind,
+            file,
+            frame,
+            other,
+        }
+    }
+
+    fn site(tick: u32) -> Site {
+        Site {
+            scene: String::new(),
+            script: String::new(),
+            tick,
+            slot: 0,
+            command: String::new(),
+        }
+    }
+
+    /// Plays `ticks` ticks with the fault that `fault` tells for each of them.
+    fn watch(ticks: u32, fault: impl Fn(u32) -> Option<Subject>) -> Findings {
+        let mut checker = Checker::new(Arc::new(build_synthetic_db(Edition::Ntsd)));
+        for tick in 1..=ticks {
+            checker.tick = tick;
+            if let Some(subject) = fault(tick) {
+                checker.report(subject, 0, 0, String::new, &|_| site(tick));
+            }
+        }
+        checker.findings
+    }
+
+    #[test]
+    fn a_fighter_without_a_picture_is_gone_through_all_its_frames() {
+        // Three frames of a throw, each for another reason.
+        let findings = watch(40, |tick| match tick {
+            10..=16 => Some(at(52, Kind::NoCell)),
+            17..=22 => Some(at(53, Kind::Blank)),
+            23..=28 => Some(at(54, Kind::Undefined)),
+            _ => None,
+        });
+        assert_eq!(findings.len(), 3);
+        for (subject, finding) in &findings {
+            assert_eq!(finding.lasts, 19, "{subject:?}");
+            assert_eq!(finding.site.tick, 28, "{subject:?}");
+            assert!(!finding.is_brief());
+        }
+        assert_eq!(findings[&at(52, Kind::NoCell)].ticks, 7);
+    }
+
+    #[test]
+    fn what_blinks_is_told_from_what_happens_once() {
+        let blinks = watch(200, |tick| {
+            (tick % 16 < 3).then_some(at(105, Kind::Undefined))
+        });
+        let blinks = &blinks[&at(105, Kind::Undefined)];
+        assert_eq!((blinks.lasts, blinks.recurs), (3, 12));
+        assert!(!blinks.is_brief());
+
+        let once = watch(200, |tick| {
+            (100..103).contains(&tick).then_some(at(9, Kind::Blank))
+        });
+        let once = &once[&at(9, Kind::Blank)];
+        assert_eq!((once.lasts, once.recurs, once.site.tick), (3, 3, 102));
+        assert!(once.is_brief());
+    }
+
+    #[test]
+    fn the_longest_and_the_worst_case_are_kept() {
+        let finding = |worst, lasts, recurs, tick| Finding {
+            ticks: 5,
+            worst,
+            detail: worst.to_string(),
+            lasts,
+            recurs,
+            site: site(tick),
+        };
+        let subject = at(1, Kind::Grip);
+        let mut all = Findings::from([(subject, finding(40, 2, 9, 11))]);
+        merge(&mut all, Findings::from([(subject, finding(3, 50, 4, 22))]));
+        let known = &all[&subject];
+        assert_eq!((known.ticks, known.recurs), (10, 9));
+        assert_eq!((known.worst, known.detail.as_str()), (40, "40"));
+        assert_eq!((known.lasts, known.site.tick), (50, 22));
+    }
+
+    #[test]
+    fn a_picture_is_displaced_until_it_is_back() {
+        let picture = |facing, (x, y): (f32, f32)| Picture {
+            file: 0,
+            frame: 0,
+            facing,
+            held: false,
+            lies: false,
+            speed: (0.0, 0.0),
+            at: (100, 400),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+            centre: (x, y),
+        };
+        let flying = picture(FACING_RIGHT, (110.0, 280.0));
+        let sunk = picture(FACING_RIGHT, (145.0, 400.0));
+        let displaced = Displaced {
+            subject: at(200, Kind::Jump),
+            from: flying.offset(),
+            to: sunk.offset(),
+        };
+        assert!(!displaced.is_back(&sunk));
+        assert!(!displaced.is_back(&picture(FACING_LEFT, (55.0, 400.0))));
+        assert!(displaced.is_back(&picture(FACING_LEFT, (90.0, 280.0))));
+        assert!(displaced.is_back(&flying));
     }
 }

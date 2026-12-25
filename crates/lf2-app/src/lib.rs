@@ -14,6 +14,7 @@ pub mod present;
 pub mod prewarm;
 pub mod rollback;
 pub mod scenes;
+mod stage_hud;
 pub mod state_json;
 pub mod stream_mount;
 
@@ -36,10 +37,10 @@ pub use menu_render::{
     RecordingNotifyState,
 };
 pub use scenes::battle_setup::{
-    calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,
-    format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot,
-    is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup, BattleUnitSlot,
-    BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP, BATTLE_UNIT_IDS,
+    cycle_battle_multiplier_next, cycle_battle_multiplier_prev, format_battle_formation,
+    format_battle_multiplier, is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup,
+    BattleUnitSlot, BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
+    BATTLE_UNIT_IDS,
 };
 pub use scenes::char_select::{CharSelectPhase, CharSelectScene};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
@@ -49,11 +50,7 @@ pub use scenes::net_lobby::{
 pub use scenes::options::{OptionsSubstate, OptionsUi};
 pub use scenes::replay_browser::ReplayBrowserScene;
 pub use scenes::title::{TitleLayout, TitleScene, TITLE_ITEMS, TITLE_ITEM_COUNT};
-pub use scenes::tournament::{
-    ReplayTimestamp, TournamentContestant, TournamentController, TournamentDifficulty,
-    TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound, TournamentScene,
-    TournamentState,
-};
+pub use scenes::tournament::TournamentScene;
 pub use scenes::{
     cycle_difficulty_value, default_fallback_roster, difficulty_name, is_roster_entry_selectable,
     step_roster_index, CharSlotUi, HostAction, SceneId,
@@ -64,8 +61,9 @@ pub use state_json::{
 };
 pub use stream_mount::PackStagingSession;
 
-use lf2_core::{ControlConfig, Edition, GameMode, Lf2Prng, MemoryVfs, VisualRng};
+use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, VisualRng};
 use lf2_data::{BackgroundDef, RosterEntry};
+use lf2_gameplay::{TournamentMatchType, WorldState};
 
 /// Cohesive non-battle scene router tying together all menu scenes, [`InputState`],
 /// [`ControlConfig`], and [`StateJsonSnapshot`] generation.
@@ -191,9 +189,8 @@ impl MenuRouter {
         &mut self,
         roster: &[RosterEntry],
         backgrounds: &[BackgroundDef],
-        prng: &mut Lf2Prng,
+        world: &mut WorldState,
         vfs: Option<&MemoryVfs>,
-        ts: ReplayTimestamp,
     ) -> Vec<HostAction> {
         let actions = match self.scene {
             SceneId::Title => self.title.update(
@@ -222,14 +219,24 @@ impl MenuRouter {
                 self.options
                     .update(&mut self.input, &self.control_cfg, &self.char_select.slots)
             }
-            SceneId::Tournament => self.tournament.update(
-                &mut self.input,
-                &self.control_cfg,
-                roster,
-                &mut self.char_select.slots,
-                prng,
-                ts,
-            ),
+            SceneId::Tournament => {
+                let actions = self.tournament.update(
+                    &mut self.input,
+                    &self.control_cfg,
+                    roster,
+                    &mut self.char_select.slots,
+                    world,
+                );
+                if actions.contains(&HostAction::ChangeScene(SceneId::Loading)) {
+                    let mgr = &world.tournament_mgr;
+                    self.char_select.selected_mode = match mgr.match_type {
+                        TournamentMatchType::OneOnOne => GameMode::OneOnOne,
+                        TournamentMatchType::TwoOnTwo => GameMode::TwoOnTwo,
+                    };
+                    self.char_select.difficulty = mgr.difficulty as i32;
+                }
+                actions
+            }
             SceneId::BattleSetup => {
                 let slots_copy = self.char_select.slots;
                 let cs = &mut self.char_select;
@@ -255,7 +262,7 @@ impl MenuRouter {
             SceneId::Loading | SceneId::Battle => Vec::new(),
         };
 
-        self.apply_internal_actions(&actions, roster, Some(prng), vfs);
+        self.apply_internal_actions(&actions, roster, Some(world), vfs);
         self.input.end_tick();
         actions
     }
@@ -264,7 +271,7 @@ impl MenuRouter {
         &mut self,
         actions: &[HostAction],
         roster: &[RosterEntry],
-        mut prng: Option<&mut Lf2Prng>,
+        mut world: Option<&mut WorldState>,
         vfs: Option<&MemoryVfs>,
     ) {
         for act in actions {
@@ -276,7 +283,9 @@ impl MenuRouter {
                 }
                 HostAction::EnterTournament(mode) => {
                     let p1 = self.control_cfg.players[0].name.clone();
-                    self.tournament.enter(*mode, roster, &p1);
+                    if let Some(world) = world.as_deref_mut() {
+                        self.tournament.enter(*mode, roster, &p1, world);
+                    }
                     self.scene = SceneId::Tournament;
                     self.input.clear_fkey_latches();
                 }
@@ -290,8 +299,8 @@ impl MenuRouter {
                     self.input.clear_fkey_latches();
                 }
                 HostAction::StartDemoBattle => {
-                    if let Some(p) = prng.as_deref_mut() {
-                        self.char_select.setup_demo_slots(roster, p);
+                    if let Some(world) = world.as_deref_mut() {
+                        self.char_select.setup_demo_slots(roster, &mut world.rng);
                     }
                     self.change_scene(SceneId::Loading, vfs);
                 }
@@ -379,21 +388,21 @@ mod tests {
     fn menu_router_walks_title_mode_select_char_select_to_battle_setup_and_serializes_json() {
         let roster = default_fallback_roster();
         let bgs = vec![];
-        let mut prng = Lf2Prng::new();
+        let mut world = WorldState::new(Edition::Kate1);
         let mut router = MenuRouter::new(Edition::Kate1, true);
         router.apply_p1_key_preset(0, None);
 
         // Title -> ModeSelect (Enter on row 0)
         router.on_key_down(VirtualKey::Return.as_u8(), false, false);
         router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.scene, SceneId::ModeSelect);
 
         // Move to Battle Mode (index 4 in VISIBLE_MODES) and confirm -> CharSelect
         router.mode_select.cursor = 4;
         router.on_key_down(VirtualKey::Return.as_u8(), false, false);
         router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.scene, SceneId::CharSelect);
         assert_eq!(router.char_select.selected_mode, GameMode::Battle);
 
@@ -401,15 +410,15 @@ mod tests {
         for &vk in b"JJK" {
             router.on_key_down(vk, false, false);
             router.on_key_up(vk);
-            router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+            router.tick_menu(&roster, &bgs, &mut world, None);
         }
         // One tick to transition from countdown==0 -> CpuCount
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.char_select.phase, CharSelectPhase::CpuCount);
 
         router.on_key_down(VirtualKey::Return.as_u8(), false, false);
         router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.scene, SceneId::BattleSetup);
 
         let snap = router.build_base_state_snapshot(&roster);
@@ -418,7 +427,7 @@ mod tests {
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 52);
+        assert_eq!(obj.len(), 53);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

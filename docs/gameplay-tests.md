@@ -164,16 +164,23 @@ target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,v
 
 | 文件 | 内容 |
 | --- | --- |
-| `summary.json` | 局数、逻辑帧数、见到的帧数，每类发现的数目，中途出错的局，以及 `unfinished`：时限内没有打完的关卡停在第几小节。生存关没有尽头，总在其中 |
-| `findings.json` | 每类发现按对象与帧汇总：次数、最严重的一次，以及复现用的场景、按键、逻辑帧和槽位 |
-| `coverage.json` | 每个对象定义了多少帧、见到多少、哪些没见到。`open` 是数据里有路可走却没走到的帧。基本动作由引擎切换，不在 `open` 里，要看 `missing` 中小于 235 的编号 |
-| `moves.json` | 没能触发的指令。`target_seen` 表示目标帧已从别处走到 |
+| `summary.json` | 局数、逻辑帧数、见到的帧数，每类发现的数目（`findings`）和其中不是一闪而过的数目（`lasting`），中途出错的局，以及 `unfinished`：时限内没有打完的关卡停在第几小节。生存关没有尽头，总在其中 |
+| `findings.json` | 每类发现按对象与帧汇总：次数、最严重的一次、持续多久，以及持续最久那一次的场景、按键、指令、逻辑帧和槽位。字段见下 |
+| `coverage.json` | 每个对象定义了多少帧、见到多少、哪些没见到。`open` 是数据里有路可走却没走到的帧；注明「当帧就过去」的是 `wait: 0` 的起手帧，按规则本来就画不出来，不算漏。基本动作由引擎切换，不在 `open` 里，要看 `missing` 中小于 235 的编号 |
+| `moves.json` | 没能触发的指令。目标帧的 `wait` 是 0 时，看到它的下一帧就算触发了；它的 `next` 是 999 时，看到人物马上回到站立或空中的帧就算。`target_seen` 表示目标帧已从别处走到 |
 | `frames.json` | 每帧第一次出现的位置和画面指纹 `look`。`covered` 表示每次都被别的画面盖住大半，总览图里看不清 |
 | `sheets/` | 每帧一格的总览图，画面取自实战，优先选没有被盖住的。标签是帧号与状态，`/2` 表示缩小一半 |
 
 `run` 的 `--known` 接受以前的 `frames.json`，画面指纹相同的帧不再放进总览图。同一次运行里，后面的版本也会跳过前面版本已有的画面，改动之后只需看有变化的部分。
 
-照抄一条发现里的字段就能重放那一段。`--size 0` 画整个屏幕，输出里还有每个对象的位置：
+`findings.json` 里与持续时间有关的字段：
+
+- `lasts`：连续出现的最多帧数。没有画面的几类合在一起算，中途换了帧也算同一次，所以「人消失 19 帧」不会拆成三段。`Jump` 算到画面回到原处为止；一去不回的是姿势本来就变了，数值会很大。一段试完时还没结束的，只记到试完为止，实际可能更久。
+- `recurs`：64 帧里最多有几帧出现，用来找出反复闪烁的。
+- `brief`：`lasts` 不超过 3 且 `recurs` 不超过 6，也就是不到十分之一秒、又不反复。只有这种可以不看图。
+- `site.command`：当时让人物做什么。`P1 7:0 D>A` 是玩家 1 的 7 号人物在 0 帧按「防前攻」；`site.tick` 是最后一帧，往前数 `lasts` 帧就是开头。
+
+照抄一条发现里的字段就能重放那一段。`--size 0` 画整个屏幕，`--follow yes` 让镜头跟着 `--slot` 的对象，它在镜头外时要用。输出里还有每个对象的位置：
 
 ```bash
 target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,1:1A-' --from 50 --to 70 --every 2 --slot 50 --size 200 --out target/visual/show.png
@@ -187,9 +194,9 @@ target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,
 | --- | --- |
 | `Mismatch`、`Gpu`、`NoSheet` | 移植版或资源包的错误，应当为零 |
 | `Grip`、`Catch` | 手持物或被抓者离开了该在的位置。应当为零，招式在同一帧里又挪动了持有者时会有零星几条，只差几个像素 |
-| `NoCell`、`Undefined`、`Blank`、`ShadowOnly` | 没有画面。多数是数据如此，用来隐身或结束特效；持续很久的要对照数据和原图 |
+| `NoCell`、`Undefined`、`Blank`、`ShadowOnly` | 没有画面。多数是数据如此，用来隐身或结束特效；`brief` 不是 `true` 的都要重放，对照数据和原图 |
 | `Block`、`Spill`、`Outside`、`Feet` | 原图的格子没有抠空、画过了界、比图大或脚离地。取图矩形由 `Mismatch` 保证，这几类说的是素材本身 |
-| `Jump`、`Teleport` | 画面或位置突然移动。瞬移招式和被击飞属于正常 |
+| `Jump`、`Teleport` | 画面或位置突然移动。瞬移招式和被击飞属于正常；`Jump` 过后不久又跳回来的，多半是中间几帧的中心点写错了 |
 | `Departure(…)` | 移植版有意与原版不同的地方，列出来供查阅 |
 
 [真实资源测试](testing.md#真实资源测试)每版跑四局八名电脑的混战和一个关卡，要求 `Mismatch` 与 `Gpu` 为零，改渲染时能立刻发现画错。
@@ -202,14 +209,14 @@ target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,
 
 ```bash
 node tools/qa_stage.cjs --edition vanilla --fighters 52 --seeds 1,2,3 --assisted --require-clear
-node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 9 --difficulty 2 --budget 450000 --assisted --require-clear
-node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 2,3,4 --budget 35000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 6 --difficulty 2 --budget 300000 --assisted --require-clear
+node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 1,3 --budget 90000 --assisted --stop-after 1 --require-clear
 node tools/qa_stage_music.cjs
 ```
 
 | 参数 | 含义 |
 | --- | --- |
-| `--assisted` | 开局 F6（无限魔力），受伤后按 F7（回满）。省略时记录无辅助结果 |
+| `--assisted` | 受伤后按 F7（体力与魔力回满），不会阵亡。省略时记录无辅助结果 |
 | `--difficulty` | 1 为普通，2 为简单 |
 | `--start` | 内部小关编号，如 20 表示第三大关起点 |
 | `--stall 10000` | 同一阶段停留超过这么多帧就以 `stalled` 结束，默认不启用 |
@@ -217,9 +224,18 @@ node tools/qa_stage_music.cjs
 | `--audit` | 结果附带整局的对象池水位与异常审计 |
 | `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
 
-`--assisted` 的结果不代表普通对局。魔力不再限制出招，分身、召唤和弹幕会一直叠加，对象数远高于正常水平。对象位占满、敌人生不出来这类问题只在开着它时出现的，要去掉它再跑一遍，并注明是否只在无限魔力下复现。
+`--assisted` 的结果不代表普通对局。它不开 F6：有些敌人的光束要等魔力耗尽才停，无限魔力会让这种关卡永远打不完。
 
-主线由引擎 AI 和普通键位操作推进。仅看到敌人数量归零不足以证明过关，需保留阶段迁移与终局记录。2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后的出口。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
+主线由引擎 AI 和普通键位操作推进，过关流程与[原版一致](original-parity.md#关卡的进程)：
+
+- 清空一小关后要走出右边，夹具会替玩家按住右键，被挡住时跳跃、绕行。一大关结束时再按一次键。
+- 僵持约 1000 帧后，夹具从引擎 AI 手里接过角色。AI 不打躺着的目标，也够不到藏在空中的，夹具会轮换出拳、招式、跑步攻击和跳跃攻击。
+- `enemySample` 列出场上仍然存在的全部敌方人物，体力为 0 的也在内，因为决定推进的是「存在」。
+- 状态 `finale` 出现在凯特三版的三个特殊小节：最后由一个体力为 0 的人物打倒所有玩家并给出成绩，这就是正常结局。
+
+`stalled` 只说明停留得久。看 `enemySample` 里的体力有没有变化，区分「还在打」和「打不到」。仅看到敌人数量归零也不足以证明过关，需保留阶段迁移与终局记录。
+
+2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后走出去。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
 
 ## 流畅度压测
 

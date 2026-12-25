@@ -39,6 +39,9 @@ pub struct Object {
     pub frame_id2: u32,
     pub frame_id3: u32,
     pub frame_id4: u32,
+    /// Frame that the walking cycle chose on this tick (`u32::MAX` = none). Only passes from the input
+    /// of an object to its frame advance within the same tick.
+    pub walk_frame: u32,
     pub facing: u8,
 
     pub cpoint_hurt: i32,
@@ -204,6 +207,7 @@ impl Object {
             frame_id2: 0,
             frame_id3: 0,
             frame_id4: 0,
+            walk_frame: u32::MAX,
             facing: 0,
             cpoint_hurt: 0,
             wait_counter: 0,

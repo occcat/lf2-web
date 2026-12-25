@@ -184,6 +184,8 @@ fn scramble_unhashed_state(
         .map(|partner| (partner, world.pool.slots[partner].owner))
         .collect();
     for (slot, object) in world.pool.slots.iter_mut().enumerate() {
+        // The walking cycle and the frames that a fighter without input is on.
+        object.walk_frame = noise.next_range(20);
         if world.pool.exists[slot] {
             scramble_sparks(object, noise);
         // Slots just vacated, as others still refer to them, and to save time a few of the rest.

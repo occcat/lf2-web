@@ -1498,7 +1498,14 @@ jump_distancez 3.0
         let snap = host.qa_stage_advance(25, 0);
         assert!(snap.contains("\"ticks\":25"), "stage advance ticks: {snap}");
         assert!(snap.contains("\"stage\":0"), "stage id 0: {snap}");
-        assert!(snap.contains("\"f6\":1"), "assisted mode taps F6: {snap}");
+        assert!(
+            snap.contains("\"fastForward\":true"),
+            "a match taps F5: {snap}"
+        );
+        assert!(
+            snap.contains("\"f6\":0"),
+            "even an assisted one leaves MP limited: {snap}"
+        );
 
         let st = host.build_state_json();
         assert!(st.contains("\"stageMode\":true"));

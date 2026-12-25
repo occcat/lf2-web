@@ -20,9 +20,10 @@ use crate::grapple::{
 };
 use crate::object::ObjectPool;
 use crate::stage::StageRuntime;
+use crate::stage_flow::StageOverlay;
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
-use crate::tournament::{TournamentManager, TournamentMatch, TournamentState};
+use crate::tournament::{TournamentManager, TournamentMatch};
 use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
 use lf2_core::{
     Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
@@ -41,16 +42,19 @@ use lf2_data::{AssetDb, BackgroundDef};
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
 pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 
-/// Stage mode: for how many ticks a dead enemy that still has to change sides or come back may be
-/// kept from lying down. After that it is treated as lying.
+/// Stage mode: for how many ticks a dead enemy may be kept from lying down. After that it is treated
+/// as lying, which removes it or lets it change sides or come back.
 ///
-/// This is a safeguard of the port, not a rule of the original. There such an enemy leaves the fight
-/// only from a lying frame, so the stage hangs in 2.0a too when attacks keep the body in the air for
-/// good. Kate's editions have attacks that do. Whether the executables they shipped with differ could
-/// not be checked.
+/// This is a safeguard of the port, not a rule of the original. There a phase ends only when no enemy
+/// exists any more, and a dead one disappears only from a lying frame, so the stage hangs in 2.0a too
+/// when attacks hold the body for good, when a computer's fighter never lets go of it, or when such
+/// bodies fill all slots and the next enemies cannot come. Kate's editions have moves that hold
+/// bodies, and NTSD's paper bombs leave a helper without HP behind that plays an endless frame.
+/// Whether the executables they shipped with differ could not be checked.
 ///
-/// The limit leaves ordinary fights alone. Among 26560 such bodies in 2960 matches of all editions,
-/// the longest that one was kept up and still came down by itself was 1087 ticks.
+/// The limit leaves ordinary fights alone. In 560 runs through the stages of all editions 25526
+/// bodies lay down by themselves, all but 14 of them within 600 ticks. The limit ended 188 others, 187
+/// of them in Kate's second and third edition, where Katian holds on to bodies.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].
@@ -91,7 +95,7 @@ pub struct FrameInput {
     pub net_active: bool,
     /// Function/secret key triggers pressed this tick (`VirtualKey::F1..F9 as u8`, `0xFE`, `0xFF`).
     pub fkeys: Vec<u8>,
-    /// True when Space / Enter / Attack / Jump is pressed during Survival/Stage end curtain.
+    /// True on the tick Space / Enter / Attack / Jump goes down, to turn a page of the ending.
     pub curtain_action_pressed: bool,
 }
 
@@ -120,10 +124,8 @@ pub enum WorldEvent {
         bg_index: usize,
     },
     ReturnToMenu,
-    TournamentMatchFinished {
-        winner_team: i32,
-        survivor_hps: Vec<i32>,
-    },
+    /// The result is in `WorldState::tournament_mgr`.
+    TournamentMatchFinished,
 }
 
 /// Complete, self-contained deterministic LF2 simulation state (zero mutable statics).
@@ -179,10 +181,17 @@ pub struct WorldState {
     // Stage & Survival director state
     pub stage_camera_bound: i32,
     pub stage_player_x_bound: i32,
-    pub stage_go_indicator: bool,
-    pub stage_go_blink: i32,
-    pub stage_banner_timer: i32,
-    pub stage_clear_timer: i32,
+    /// `DAT_00450bac`: the stage is won, and its right side is open.
+    pub stage_exit_open: bool,
+    /// `DAT_00450b9c`: runs down for the title of the stage and for the arrow, see `stage_flow`.
+    pub stage_banner_counter: i32,
+    /// `DAT_00450ba4`: ticks since the shutters began to close, `0` while there are none.
+    pub stage_shutter: i32,
+    /// Ticks since somebody pressed a key after "STAGE CLEAR!", else `0`. The next chapter follows
+    /// once the screen has gone dark.
+    pub stage_fade: i32,
+    /// Follows from the fields above and is only drawn.
+    pub stage_overlay: StageOverlay,
     pub is_survival_stage: bool,
     pub curtain_active: bool,
     pub stage_runtime: StageRuntime,
@@ -198,9 +207,12 @@ pub struct WorldState {
     pub battle_runtime: BattleSkirmishRuntime,
     pub battle_hud_ctx: BattleHudContext,
     pub last_battle_hud: BattleHudResult,
-    pub battle_troop_death_counted: [bool; MAX_OBJECTS],
+    /// Slots with members of the two armies in battle mode who are dead, so that nobody is counted
+    /// twice.
+    pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub tournament_mgr: TournamentManager,
+    /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
 
     // Per-tick deterministic output event buffers (drained/cleared each tick)
@@ -259,10 +271,11 @@ impl WorldState {
             hud_visible: true,
             stage_camera_bound: 0,
             stage_player_x_bound: 0,
-            stage_go_indicator: false,
-            stage_go_blink: 0,
-            stage_banner_timer: 0,
-            stage_clear_timer: 0,
+            stage_exit_open: false,
+            stage_banner_counter: 0,
+            stage_shutter: 0,
+            stage_fade: 0,
+            stage_overlay: StageOverlay::default(),
             is_survival_stage: false,
             curtain_active: false,
             stage_runtime: StageRuntime::new(),
@@ -274,7 +287,7 @@ impl WorldState {
             battle_runtime: BattleSkirmishRuntime::new(),
             battle_hud_ctx: BattleHudContext::default(),
             last_battle_hud: BattleHudResult::default(),
-            battle_troop_death_counted: [false; MAX_OBJECTS],
+            army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
@@ -338,10 +351,11 @@ impl WorldState {
             hud_visible,
             stage_camera_bound,
             stage_player_x_bound,
-            stage_go_indicator,
-            stage_go_blink,
-            stage_banner_timer,
-            stage_clear_timer,
+            stage_exit_open,
+            stage_banner_counter,
+            stage_shutter,
+            stage_fade,
+            stage_overlay,
             is_survival_stage,
             curtain_active,
             stage_runtime,
@@ -353,7 +367,7 @@ impl WorldState {
             battle_runtime,
             battle_hud_ctx,
             last_battle_hud,
-            battle_troop_death_counted,
+            army_fallen,
             corpse_timers,
             tournament_mgr,
             tournament_active_match,
@@ -394,10 +408,11 @@ impl WorldState {
         self.replay_cam_vx = 0;
         self.stage_camera_bound = 0;
         self.stage_player_x_bound = 0;
-        self.stage_go_indicator = false;
-        self.stage_go_blink = 0;
-        self.stage_banner_timer = 0;
-        self.stage_clear_timer = 0;
+        self.stage_exit_open = false;
+        self.stage_banner_counter = 0;
+        self.stage_shutter = 0;
+        self.stage_fade = 0;
+        self.stage_overlay = StageOverlay::default();
         self.is_survival_stage = false;
         self.curtain_active = false;
         self.lua_camera_lock = None;
@@ -406,7 +421,9 @@ impl WorldState {
         self.active_dialogue = None;
         self.stage_runtime.vars.clear();
         self.stage_runtime.input_locked = false;
-        self.battle_troop_death_counted = [false; MAX_OBJECTS];
+        self.battle_hud_ctx = BattleHudContext::default();
+        self.last_battle_hud = BattleHudResult::default();
+        self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
         self.audio_events.clear();
         self.world_events.clear();
@@ -467,34 +484,6 @@ impl WorldState {
             };
         }
         true
-    }
-
-    /// Starts a Stage (or Survival Stage 50) and updates bounds + initial BGM event.
-    pub fn start_stage(&mut self, db: &AssetDb, stage_id: u32) {
-        self.mode = GameMode::Stage;
-        self.is_survival_stage = stage_id == 50;
-        self.stage_runtime.set_difficulty(self.difficulty);
-        let humans = self
-            .slots
-            .iter()
-            .filter(|s| s.joined && s.is_human)
-            .count()
-            .max(1) as i32;
-        self.stage_runtime.set_human_player_count(humans);
-        self.stage_runtime
-            .set_bg_bounds(self.bg_width, self.bg_zmin, self.bg_zmax);
-
-        if let Some(music) =
-            self.stage_runtime
-                .start_stage(stage_id, &mut self.pool, db, &mut self.rng)
-        {
-            self.world_events.push(WorldEvent::BgmPlay(music));
-        }
-        if let Some(p0) = self.stage_runtime.current_phase(&db.stages) {
-            self.stage_player_x_bound = if p0.bound > 0 { p0.bound } else { 0 };
-            self.stage_camera_bound = if p0.bound > 794 { p0.bound - 794 } else { 0 };
-        }
-        self.stage_banner_timer = 70;
     }
 
     #[inline]
@@ -828,7 +817,7 @@ impl WorldState {
             } else {
                 stage_w
             },
-            stage_last_phase: i32::from(self.stage_go_indicator),
+            stage_last_phase: i32::from(self.stage_exit_open),
             random_game: self.mode == GameMode::Demo,
             unlock_chars,
         };
@@ -919,7 +908,9 @@ impl WorldState {
             let mut action = input.curtain_action_pressed;
             if !action {
                 for p in 0..8usize {
-                    if self.pool.slots[p].click_attack {
+                    let slot = &self.pool.slots[p];
+                    // A new press only, so holding the key does not skip through the pages.
+                    if slot.click_attack && !slot.holding_attack {
                         action = true;
                         break;
                     }
@@ -944,11 +935,20 @@ impl WorldState {
         }
 
         if self.round_counter >= 144 {
+            // Without a player nobody would press the key that leads to the next chapter.
+            let mut leave = self.mode == GameMode::Stage
+                && self.stage_runtime.cleared
+                && !self.slots.iter().any(|seat| seat.joined && seat.is_human);
             for i in 0..8usize {
                 if self.pool.slots[i].click_attack || self.pool.slots[i].click_jump {
-                    self.round_counter = 350;
+                    leave = true;
                     break;
                 }
+            }
+            if leave && self.mode == GameMode::Stage && self.stage_runtime.cleared {
+                self.stage_fade = 1;
+            } else if leave {
+                self.round_counter = 350;
             }
         }
 
@@ -959,7 +959,11 @@ impl WorldState {
         self.step_loop_2(db);
 
         // 8. Mid-frame combat & sky weapon drop
-        self.step_mid_frame_combat(db, unlock_chars, observer);
+        if self.mode == GameMode::Battle {
+            self.step_battle_combat(db, unlock_chars, observer);
+        } else {
+            self.step_mid_frame_combat(db, unlock_chars, observer);
+        }
 
         // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
         self.step_loop_3(db, input, observer);
@@ -988,22 +992,12 @@ impl WorldState {
         // 12. Camera & stage bounds enforcement (0x0041b5d0)
         self.apply_camera_and_stage_bounds(db);
 
-        local_rec
-    }
-
-    fn collect_stage_player_slots(&self, db: &AssetDb) -> Vec<ObjSlot> {
-        let mut players = Vec::new();
-        for i in 0..20usize {
-            if self.pool.exists[i]
-                && self.pool.slots[i].team != 5
-                && db
-                    .file(self.pool.slots[i].file_idx)
-                    .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
-            {
-                players.push(ObjSlot(i as u16));
-            }
+        // 13. Stage phases, banners and the way to the next stage (0x00437860)
+        if self.mode == GameMode::Stage {
+            self.step_stage(db);
         }
-        players
+
+        local_rec
     }
 
     fn step_mode_progression(&mut self, db: &AssetDb) {
@@ -1027,220 +1021,12 @@ impl WorldState {
                 }
             }
 
-            if any_player_alive && self.round_counter == 0 {
-                if self.stage_banner_timer > 0 {
-                    self.stage_banner_timer -= 1;
-                }
-                if self.stage_clear_timer > 0 {
-                    self.stage_clear_timer -= 1;
-                }
-                self.stage_go_blink = (self.stage_go_blink + 1) % 20;
-
-                self.stage_runtime
-                    .tick_active_spawns(&mut self.pool, db, &mut self.rng);
-                let enemies_alive = self.stage_runtime.has_pending_required_enemies(db)
-                    || StageRuntime::any_live_stage_enemies(&self.pool, db);
-
-                if !enemies_alive {
-                    let cur_sid = self.stage_runtime.current_stage_id;
-                    let cur_phase_idx = self.stage_runtime.current_phase as usize;
-                    let cur_stage = db.stages.get(cur_sid);
-                    let goto_p = cur_stage
-                        .and_then(|st| st.phases.get(cur_phase_idx))
-                        .map(|p| p.when_clear_goto_phase)
-                        .unwrap_or(-1);
-                    let next_phase_idx = if goto_p >= 0
-                        && cur_stage.is_some_and(|st| (goto_p as usize) < st.phases.len())
-                    {
-                        goto_p as usize
-                    } else {
-                        cur_phase_idx + 1
-                    };
-                    let has_next_phase =
-                        cur_stage.is_some_and(|st| next_phase_idx < st.phases.len());
-
-                    if self.is_survival_stage {
-                        let players = self.collect_stage_player_slots(db);
-                        self.survival_runtime
-                            .apply_wave_clear_vitals(&mut self.pool, &players);
-                        self.survival_runtime.advance_wave();
-                        let next_wave = self.survival_runtime.current_wave;
-                        if has_next_phase {
-                            let (_, music) = self.stage_runtime.advance_phase_and_spawn(
-                                &mut self.pool,
-                                db,
-                                &mut self.rng,
-                            );
-                            if let Some(m) = music {
-                                self.world_events.push(WorldEvent::BgmPlay(m));
-                            } else {
-                                self.world_events.push(WorldEvent::BgmPlay(
-                                    SurvivalRuntime::get_milestone_bgm(next_wave),
-                                ));
-                            }
-                        } else {
-                            let wave = self.survival_runtime.generate_wave(db.edition, next_wave);
-                            self.stage_runtime.spawn_custom_wave(
-                                &mut self.pool,
-                                db,
-                                &mut self.rng,
-                                &wave.spawns,
-                            );
-                            self.world_events.push(WorldEvent::BgmPlay(wave.bgm));
-                        }
-                        self.stage_banner_timer = 70;
-                    } else if has_next_phase {
-                        let cur_phase = &cur_stage.unwrap().phases[cur_phase_idx];
-                        let next_phase = &cur_stage.unwrap().phases[next_phase_idx];
-                        let mut player_crossed = next_phase_idx <= cur_phase_idx
-                            || cur_phase.bound <= 0
-                            || next_phase.bound <= cur_phase.bound;
-                        if !player_crossed {
-                            for i in 0..20usize {
-                                if self.pool.exists[i]
-                                    && self.pool.slots[i].team != 5
-                                    && self.pool.slots[i].hp > 0
-                                    && self.pool.slots[i].x >= cur_phase.bound - 120
-                                {
-                                    player_crossed = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if !player_crossed {
-                            self.stage_player_x_bound = 0;
-                            self.stage_camera_bound = if next_phase.bound > 794 {
-                                next_phase.bound - 794
-                            } else {
-                                0
-                            };
-                            self.stage_go_indicator = true;
-                        } else {
-                            let next_bound = next_phase.bound;
-                            self.stage_go_indicator = false;
-                            let (_, music) = self.stage_runtime.advance_phase_and_spawn(
-                                &mut self.pool,
-                                db,
-                                &mut self.rng,
-                            );
-                            if let Some(m) = music {
-                                self.world_events.push(WorldEvent::BgmPlay(m));
-                            }
-                            self.stage_player_x_bound = if next_bound > 0 { next_bound } else { 0 };
-                            self.stage_camera_bound = if next_bound > 794 {
-                                next_bound - 794
-                            } else {
-                                0
-                            };
-                        }
-                    } else {
-                        // Invariant #9: cross-major stage progression (1-1->1-2 or 1-5->2-1)
-                        let mut next_sid = cur_sid + 1;
-                        if db.stages.get(next_sid).is_none() {
-                            let next_major = ((cur_sid / 10) + 1) * 10;
-                            if next_major < 50 && db.stages.get(next_major).is_some() {
-                                next_sid = next_major;
-                            }
-                        }
-                        if db.stages.get(next_sid).is_some() {
-                            self.stage_clear_timer = 70;
-                            self.stage_go_indicator = false;
-                            let players = self.collect_stage_player_slots(db);
-                            self.survival_runtime
-                                .apply_wave_clear_vitals(&mut self.pool, &players);
-                            for &pslot in &players {
-                                let x = 50 + self.rng.next(0x10d, 30);
-                                let pl = &mut self.pool.slots[pslot.as_usize()];
-                                pl.x = x;
-                                pl.x_position = f64::from(x);
-                            }
-                            for i in 0..MAX_OBJECTS {
-                                self.pool.slots[i].ai_target_x = -1000;
-                                self.pool.slots[i].ai_target_z = -1000;
-                            }
-                            let mut clone_counts = [0i32; 20];
-                            for i in 20..MAX_OBJECTS {
-                                if !self.pool.exists[i] {
-                                    continue;
-                                }
-                                let obj = &self.pool.slots[i];
-                                let Some(of) = db.file(obj.file_idx) else {
-                                    continue;
-                                };
-                                // Retire defeated stage enemies before entering next section
-                                if of.obj_type == TYPE_CHARACTER
-                                    && obj.team == 5
-                                    && obj.hp <= 0
-                                    && obj.reserve < 2
-                                    && obj.join_hp <= 0
-                                {
-                                    self.pool.exists[i] = false;
-                                    continue;
-                                }
-                                if of.obj_type < 1 || obj.weapon_type < 0 {
-                                    let co = obj.clone;
-                                    if (0..20).contains(&co) {
-                                        if clone_counts[co as usize] >= 2 {
-                                            self.pool.exists[i] = false;
-                                        } else {
-                                            clone_counts[co as usize] += 1;
-                                        }
-                                    }
-                                } else {
-                                    self.pool.exists[i] = false;
-                                }
-                            }
-                            if (next_sid / 10) != (cur_sid / 10) {
-                                let next_bg_idx =
-                                    (((next_sid / 10) as i32).clamp(0, 5) + 1) as usize;
-                                if let Some(bg) = db.backgrounds.get(next_bg_idx) {
-                                    self.set_background(bg, next_bg_idx);
-                                    self.world_events.push(WorldEvent::BackgroundChanged {
-                                        bg_index: next_bg_idx,
-                                    });
-                                }
-                            }
-                            self.camera_x = 0;
-                            self.camera_vx = 0;
-                            let music = self.stage_runtime.start_stage(
-                                next_sid,
-                                &mut self.pool,
-                                db,
-                                &mut self.rng,
-                            );
-                            if let Some(m) = music {
-                                self.world_events.push(WorldEvent::BgmPlay(m));
-                            } else if (next_sid / 10) != (cur_sid / 10) {
-                                self.world_events
-                                    .push(WorldEvent::BgmStageDefault(next_sid / 10 + 1));
-                            }
-                            if let Some(p0) = self.stage_runtime.current_phase(&db.stages) {
-                                self.stage_player_x_bound = if p0.bound > 0 { p0.bound } else { 0 };
-                                self.stage_camera_bound =
-                                    if p0.bound > 794 { p0.bound - 794 } else { 0 };
-                            }
-                            self.stage_banner_timer = 70;
-                        } else {
-                            self.stage_runtime.mark_stage_cleared();
-                            self.stage_clear_timer = 100;
-                            self.round_counter += 1;
-                        }
-                    }
-                }
-            } else if !any_player_alive || self.stage_runtime.cleared {
+            if !any_player_alive || self.stage_runtime.cleared {
                 self.round_counter += 1;
                 if !self.stage_runtime.cleared && self.round_counter == 80 {
                     self.fast_forward = false;
                     self.world_events.push(WorldEvent::BgmPause(true));
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
-                }
-                if (self.is_survival_stage || self.stage_runtime.cleared)
-                    && self.round_counter >= 100
-                {
-                    self.curtain_active = true;
-                    self.survival_runtime.reset();
-                    self.survival_runtime.difficulty =
-                        SurvivalDifficulty::from_i32(self.difficulty.clamp(0, 2));
                 }
             }
         } else {
@@ -1270,7 +1056,9 @@ impl WorldState {
                     alive_teams += 1;
                 }
             }
-            if alive_teams < 2 && self.mode != GameMode::Battle {
+            // An army that has nobody left on the field may still have a reserve.
+            let decided = self.mode != GameMode::Battle || self.battle_hud_ctx.battle_over != 0;
+            if alive_teams < 2 && decided {
                 if alive_teams == 0 {
                     self.winning_team = -1;
                 }
@@ -1278,7 +1066,11 @@ impl WorldState {
                 if self.round_counter == 80 {
                     if !matches!(
                         self.mode,
-                        GameMode::Vs | GameMode::OneOnOne | GameMode::TwoOnTwo | GameMode::Demo
+                        GameMode::Vs
+                            | GameMode::OneOnOne
+                            | GameMode::TwoOnTwo
+                            | GameMode::Battle
+                            | GameMode::Demo
                     ) {
                         self.world_events.push(WorldEvent::BgmPause(true));
                     }
@@ -1287,30 +1079,14 @@ impl WorldState {
                     }
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
                 }
-            } else if self.mode == GameMode::Battle && self.battle_hud_ctx.battle_over != 0 {
-                let t1_tot =
-                    self.last_battle_hud.team1_men + self.last_battle_hud.team1_reserve_total;
-                let t2_tot =
-                    self.last_battle_hud.team2_men + self.last_battle_hud.team2_reserve_total;
-                self.winning_team = if t1_tot > 0 && t2_tot == 0 {
-                    1
-                } else if t2_tot > 0 && t1_tot == 0 {
-                    2
-                } else {
-                    -1
-                };
-                self.round_counter += 1;
-                if self.round_counter == 80 {
-                    self.fast_forward = false;
-                    self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
-                }
             } else if !matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
                 self.winning_team = -1;
             }
         }
     }
 
-    fn handle_round_end_reverts(&mut self, db: &AssetDb) {
+    /// Undoes transformations and fusions.
+    pub(crate) fn revert_forms(&mut self, db: &AssetDb) {
         let louis_fidx = db.file_idx_by_id(LOUIS_DAT);
         for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
@@ -1390,48 +1166,45 @@ impl WorldState {
                 self.pool.slots[i].uid = -1;
             }
         }
+    }
 
+    fn handle_round_end_reverts(&mut self, db: &AssetDb) {
+        self.revert_forms(db);
         self.round_counter = 0;
 
         if matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
-            if let Some(mut active_match) = self.tournament_active_match.take() {
-                let winner_team = if self.winning_team == 2 { 2 } else { 1 };
-                let win_len = if winner_team == 1 {
-                    active_match.team1_slots.len()
-                } else {
-                    active_match.team2_slots.len()
-                };
-                let t1_len = active_match.team1_slots.len();
-                let mut survivor_hps = Vec::with_capacity(win_len);
-                for k in 0..win_len {
-                    let expected_owner = if winner_team == 1 { k } else { t1_len + k } as i32;
-                    let mut hp_val = 100i32;
-                    for o in 0..8usize {
-                        if self.pool.exists[o] && self.pool.slots[o].owner == expected_owner {
-                            hp_val = self.pool.slots[o].hp.max(1);
-                            break;
-                        }
-                    }
-                    survivor_hps.push(hp_val);
-                }
-                self.tournament_mgr.complete_human_match(
-                    &mut active_match,
-                    winner_team,
-                    &survivor_hps,
-                );
-                self.tournament_mgr.state = if self.tournament_mgr.is_tournament_finished() {
-                    TournamentState::Victory
-                } else {
-                    TournamentState::Ladder
-                };
-                self.world_events.push(WorldEvent::TournamentMatchFinished {
-                    winner_team,
-                    survivor_hps,
-                });
+            if let Some(active_match) = self.tournament_active_match.take() {
+                self.finish_tournament_match(active_match);
+                self.world_events.push(WorldEvent::TournamentMatchFinished);
                 return;
             }
         }
         self.world_events.push(WorldEvent::ReturnToMenu);
+    }
+
+    /// Enters the result into the bracket (`0x00432ab0` in state `0x1c`, `0x00434ab0` in state
+    /// `0x80`).
+    ///
+    /// Everybody keeps the health that they could recover. In a match of two against two, whoever
+    /// fell only keeps half of it.
+    fn finish_tournament_match(&mut self, mut m: TournamentMatch) {
+        for slot in 0..MAX_OBJECTS {
+            let sitting = self.seat_in_slot(slot).filter(|_| self.pool.exists[slot]);
+            let Some(seat) = sitting.and_then(|seat| m.seats[seat].as_mut()) else {
+                continue;
+            };
+            let fighter = &self.pool.slots[slot];
+            let fell = self.mode == GameMode::TwoOnTwo && fighter.hp < 1;
+            let hp = fighter.dark_hp / if fell { 2 } else { 1 };
+            self.tournament_mgr.contestants[seat.contestant as usize].hp = hp.max(1);
+            seat.transformed_to_id = fighter.transformed_to_id;
+        }
+        let winner_team = match self.winning_team {
+            team @ 1..=2 => team,
+            // Nobody is left standing.
+            _ => self.rng.next(0x100, 2) + 1,
+        };
+        self.tournament_mgr.complete_match(m, winner_team);
     }
 
     fn step_loop_1<O: SimObserver>(
@@ -1541,24 +1314,13 @@ impl WorldState {
             );
 
             let fid1 = self.pool.slots[i].frame_id1 as usize;
-            let state = file.frames.get(fid1).map(|f| f.state).unwrap_or(0);
+            let (state, held) = match file.frames.get(fid1) {
+                Some(frame) => (frame.state, frame.cpoint.kind == 2),
+                None => (0, false),
+            };
             if state == STATE_SELF_DESPAWN {
                 self.pool.exists[i] = false;
-                self.battle_troop_death_counted[i] = false;
                 continue;
-            }
-
-            if self.mode == GameMode::Battle && i >= 20 && file.obj_type == TYPE_CHARACTER {
-                if self.pool.slots[i].hp > 0 {
-                    self.battle_troop_death_counted[i] = false;
-                } else if !self.battle_troop_death_counted[i] {
-                    self.battle_troop_death_counted[i] = true;
-                    if self.pool.slots[i].player_index == 1 {
-                        self.battle_hud_ctx.team1_kills_or_deaths += 1;
-                    } else if self.pool.slots[i].player_index == 2 {
-                        self.battle_hud_ctx.team2_kills_or_deaths += 1;
-                    }
-                }
             }
 
             let lying_dead = state == STATE_LYING
@@ -1566,7 +1328,7 @@ impl WorldState {
                 && (self.pool.slots[i].clone >= 0 || self.pool.slots[i].team == 5 || i >= 20)
                 && self.pool.slots[i].blink_time > 0
                 && self.pool.slots[i].blink_time < 5;
-            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state) {
+            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state, held) {
                 if self.pool.slots[i].join_hp > 0 {
                     let (ox, oy, oz, oteam) = {
                         let obj = &mut self.pool.slots[i];
@@ -1673,20 +1435,23 @@ impl WorldState {
     /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
     /// once the limit is reached.
     ///
-    /// Only ticks in the air or in a hit pause count. Some of Kate's bosses play a scene of almost
-    /// 600 ticks on the ground between their last hit and lying down.
-    fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32) -> bool {
+    /// Only ticks in the air, in a hit pause or in somebody's hands count, except for clones and
+    /// helpers. The pause of whoever was hit is negative. Some of Kate's bosses play a scene of
+    /// almost 600 ticks on the ground between their last hit and lying down. Characters that came on
+    /// with 0 HP are not dead. Kate's editions time their scenes with them, or hide one in the air
+    /// for the player to knock down when ready for the next round.
+    fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32, held: bool) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
             && obj_type == TYPE_CHARACTER
             && obj.team == 5
             && obj.hp <= 0
-            && (obj.join_hp > 0 || obj.reserve >= 2)
+            && obj.max_hp > 0
             && state != STATE_LYING;
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
             *timer = 0;
-        } else if obj.y < 0 || obj.shaking > 0 {
+        } else if obj.y < 0 || obj.shaking != 0 || held || obj.clone >= 0 {
             *timer += 1;
         }
         if *timer < STUCK_CORPSE_TICKS {
@@ -1697,6 +1462,49 @@ impl WorldState {
         (obj.x_velocity, obj.y_velocity, obj.z_velocity) = (0.0, 0.0, 0.0);
         (obj.pic_x_gain, obj.y_accl, obj.z_accl) = (0.0, 0.0, 0.0);
         true
+    }
+
+    /// Which of the two armies in battle mode the object in `slot` belongs to.
+    fn army_of(&self, slot: usize) -> Option<usize> {
+        let army = usize::try_from(self.pool.slots[slot].player_index).ok()?;
+        (self.pool.exists[slot] && matches!(army, 1 | 2)).then(|| army - 1)
+    }
+
+    /// Runs the attacks of a battle and counts what they do to the armies (`0x0042e100`,
+    /// `0x004187b0`). Leaders count like everybody else. Those who die of a fall or of the flute do
+    /// not count, and neither do the doubles of Rudolf.
+    fn step_battle_combat<O: SimObserver>(
+        &mut self,
+        db: &AssetDb,
+        unlock_chars: i32,
+        observer: &mut O,
+    ) {
+        for slot in 0..MAX_OBJECTS {
+            self.army_fallen[slot] = self.army_of(slot).is_some() && self.pool.slots[slot].hp <= 0;
+        }
+        let lost_before: Vec<u32> = self.pool.slots.iter().map(|o| o.hp_lost).collect();
+
+        self.step_mid_frame_combat(db, unlock_chars, observer);
+
+        for (slot, before) in lost_before.into_iter().enumerate() {
+            let Some(army) = self.army_of(slot) else {
+                continue;
+            };
+            let o = &self.pool.slots[slot];
+            let hud = &mut self.battle_hud_ctx;
+            hud.damage_taken.0[army] += o.hp_lost.wrapping_sub(before) as i32;
+            let is_character = db
+                .file(o.file_idx)
+                .is_some_and(|f| f.obj_type == TYPE_CHARACTER);
+            if o.hp <= 0 && !self.army_fallen[slot] && is_character && o.clone == -1 {
+                self.army_fallen[slot] = true;
+                if army == 0 {
+                    hud.team1_kills_or_deaths += 1;
+                } else {
+                    hud.team2_kills_or_deaths += 1;
+                }
+            }
+        }
     }
 
     fn step_mid_frame_combat<O: SimObserver>(
@@ -1918,10 +1726,18 @@ impl WorldState {
                     }
                     self.pool.slots[i].frame_id1 = 0;
                 } else if (4000..5000).contains(&pre_state) {
+                    // Not part of 2.0a. Going by the data of NTSD, which is the only one to use it, the
+                    // object goes on with the same frame of the other one.
                     if let Some(tf) = db.file_idx_by_id(pre_state - 4000) {
-                        self.pool.slots[i].file_idx = tf;
-                        self.pool.slots[i].frame_id1 = 0;
-                        self.pool.slots[i].pic_no_gain = 0;
+                        let obj = &mut self.pool.slots[i];
+                        obj.file_idx = tf;
+                        if !db
+                            .file(tf)
+                            .is_some_and(|f| f.frames.is_present(obj.frame_id1 as i32))
+                        {
+                            obj.frame_id1 = 0;
+                        }
+                        obj.pic_no_gain = 0;
                     }
                 } else if pre_state > 7999 && pre_state < 9000 {
                     if let Some(tf) = db.file_idx_by_id(pre_state - 8000) {
@@ -2744,6 +2560,17 @@ impl WorldState {
                 {
                     obj.hp = 0;
                     obj.mp = 0;
+                    // Nothing brings down somebody without a body whose frame never ends. In the
+                    // original they stay for good, and the music room of Kate's third edition has
+                    // no way out.
+                    let id = obj.frame_id1 as usize;
+                    let endless = file.frames.get(id).is_some_and(|frame| {
+                        frame.next == id as i32 && frame.bdys(&file.frames).is_empty()
+                    });
+                    if endless {
+                        self.pool.exists[i] = false;
+                        continue;
+                    }
                 }
             }
 

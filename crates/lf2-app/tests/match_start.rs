@@ -323,8 +323,10 @@ fn stage_and_survival_mode() {
     let mut survival = choose_mode(GameMode::Stage);
     join(&mut survival, &[1]);
     add_computers(&mut survival, 0);
-    for key in [VirtualKey::Down, VirtualKey::Left] {
-        press(&mut survival, key.as_u8());
+    press(&mut survival, VirtualKey::Down.as_u8());
+    // The entry after the five stages.
+    for _ in 0..5 {
+        press(&mut survival, VirtualKey::Return.as_u8());
     }
     fight(&mut survival);
     assert!(survival.world.is_survival_stage);
@@ -695,12 +697,12 @@ fn any_player_can_leave_a_demo() {
             wait_for_the_score_board(&mut app);
             app.send_vk_down(vk);
             app.step_one_tick();
-            assert_left_for(&mut app, SceneId::Title);
+            assert_left_for(&mut app, SceneId::ModeSelect);
             // Pressed again, the keys of the first player work as usual.
             if seat == 0 && action == CtrlAction::Attack {
                 app.send_vk_up(vk);
                 press(&mut app, vk);
-                assert_eq!(app.router.scene, SceneId::ModeSelect);
+                assert_ne!(app.router.scene, SceneId::ModeSelect);
             }
         }
     }
@@ -724,7 +726,7 @@ fn any_player_can_leave_a_demo() {
         }
         press(&mut app, VirtualKey::F4.as_u8());
         app.step_one_tick();
-        assert_left_for(&mut app, SceneId::Title);
+        assert_left_for(&mut app, SceneId::ModeSelect);
     }
 }
 

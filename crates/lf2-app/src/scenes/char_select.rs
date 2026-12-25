@@ -243,17 +243,10 @@ impl CharSelectScene {
         self.slots = [CharSlotUi::default(); 8];
     }
 
-    /// Returns selectable background IDs: `[-1 (Random), manifest IDs != 99..., 99 (Lee On Road)]`.
+    /// Returns selectable background IDs: `[-1 (Random), 99 (Lee On Road), manifest IDs != 99...]`.
     pub fn selectable_bg_ids(backgrounds: &[BackgroundDef]) -> Vec<i32> {
-        let mut ids = Vec::with_capacity(backgrounds.len() + 2);
-        ids.push(-1);
-        for bg in backgrounds {
-            if bg.id != 99 {
-                ids.push(bg.id);
-            }
-        }
-        ids.push(99);
-        ids
+        let listed = backgrounds.iter().map(|bg| bg.id).filter(|&id| id != 99);
+        [-1, 99].into_iter().chain(listed).collect()
     }
 
     /// Cycles match difficulty (`Easy -> Normal -> Difficult [-> CRAZY! if lf2.net]`).
@@ -677,19 +670,25 @@ impl CharSelectScene {
         }
         self.option = self.option.step(i32::from(keys.down) - i32::from(keys.up));
 
-        let confirm = keys.attack || hovered.is_some() && pointer.clicked;
-        let step = i32::from(keys.right || confirm) - i32::from(keys.left);
+        // Left and right have nothing to do with the chosen row.
+        let step = i32::from(keys.right) - i32::from(keys.left);
+        if step != 0 {
+            actions.push(HostAction::ChangeMusic(step));
+        }
+        let clicked = hovered.is_some() && pointer.clicked;
+        if !keys.attack && !clicked {
+            return;
+        }
         let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
         match self.option {
-            MatchOption::Arena if step != 0 => {
-                self.cycle_arena_or_stage(step, choices.backgrounds);
+            MatchOption::Arena => {
+                self.cycle_arena_or_stage(1, choices.backgrounds);
                 sound(UiSoundId::Ok);
             }
-            MatchOption::Difficulty if step != 0 => {
-                self.cycle_difficulty(step, choices.lf2net_unlocked);
+            MatchOption::Difficulty => {
+                self.cycle_difficulty(1, choices.lf2net_unlocked);
                 sound(UiSoundId::Ok);
             }
-            _ if !confirm => {}
             MatchOption::Fight => {
                 sound(UiSoundId::Pass);
                 actions.push(HostAction::ChangeScene(SceneId::Loading));
@@ -706,7 +705,6 @@ impl CharSelectScene {
                 sound(UiSoundId::Cancel);
                 actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
             }
-            MatchOption::Arena | MatchOption::Difficulty => {}
         }
     }
 }

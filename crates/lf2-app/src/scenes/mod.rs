@@ -89,6 +89,8 @@ pub struct CharSlotUi {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostAction {
     PlayUiSound(UiSoundId),
+    /// Chooses the next (`1`) or the previous (`-1`) music for the matches.
+    ChangeMusic(i32),
     ChangeScene(SceneId),
     EnterOptions(OptionsSubstate),
     EnterTournament(GameMode),

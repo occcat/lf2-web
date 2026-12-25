@@ -5,10 +5,11 @@ const {
 } = require('./page_steps.cjs');
 
 // The place of each key in `playerKeys` of the state JSON.
-const KEY = {up: 0, down: 1, left: 2, right: 3, attack: 4, jump: 5};
+const KEY = {up: 0, down: 1, left: 2, right: 3, attack: 4, jump: 5, defend: 6};
 const PRESSES = ['left', 'right', 'left', 'right'];
 // What the key can lead to in every edition: attacks with and without a weapon, drinking, and picking something up.
 const attacks = ({frame}) => (frame >= 20 && frame <= 99) || (frame >= 115 && frame <= 117);
+const free = ({frame}) => frame < 20; // Standing, walking or running.
 const ATTEMPTS = 12; // Nobody can turn while they are hit or on the ground.
 const TOUGH = 5000; // Enough health to survive while the keys are tried.
 const F7 = 118;
@@ -43,29 +44,34 @@ async function keyProblems(page, chosen, wait) {
     const own = chosen[player];
     const right = moved => (own === undefined ? !moved.length
       : moved.length === 1 && (own === null ? moved[0].owner === player : moved[0].id === own));
+    // In a stage the enemies do not wait. Whoever is hit all the time says nothing about the keys.
     const frames = [];
-    let moved;
+    let moved, ready = false;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const states = [];
       for (const side of PRESSES) states.push(people(await hold(page, playerKeys[player][KEY[side]], wait)));
       moved = followers(PRESSES, states.map(all => all.map(({facing}) => facing))).map(who => states[0][who]);
+      ready ||= states.every(all => all.some(one => (own === null ? one.owner === player : one.id === own) && free(one)));
       if (right(moved)) break;
       await wait(15);
     }
     if (!right(moved)) {
+      if (own !== undefined && !moved.length && !ready) continue;
       problems.push(`the keys of player ${player + 1} move ${moved.map(({id}) => id).join(' and ') || 'nobody'}`
         + (own === undefined ? '' : ` instead of ${own ?? 'their fighter'}`));
       continue;
     }
     if (own === undefined) continue;
     const {owner} = moved[0];
+    ready = false;
     for (let attempt = 0; attempt < ATTEMPTS && !frames.some(attacks); attempt++) {
       // Some need a moment, so look again when the key is up.
       const during = await hold(page, playerKeys[player][KEY.attack], wait);
+      ready ||= people(during).some(one => one.owner === owner && free(one));
       for (const state of [during, await page.state()]) frames.push(...people(state).filter(one => one.owner === owner));
       await wait(15);
     }
-    if (!frames.some(attacks)) problems.push(`${own} does not attack with the key of player ${player + 1}: ${frames.map(({frame}) => frame)}`);
+    if (!frames.some(attacks) && ready) problems.push(`${own} does not attack with the key of player ${player + 1}: ${frames.map(({frame}) => frame)}`);
   }
   return problems;
 }
@@ -262,4 +268,4 @@ async function tournament({page, album, edition, url, qa}, mode, check) {
   if (!qa) album.note(mode, 'the match after a victory needs --qa');
 }
 
-module.exports = {seats, followers, keyProblems, stopped, running};
+module.exports = {seats, followers, keyProblems, stopped, running, KEY, people, join};

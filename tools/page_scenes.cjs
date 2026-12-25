@@ -5,6 +5,7 @@ const {
   KATE, SCENE, MODES, PHASE, OPTIONS, inScene, titleRow, modeRow, option, countBox, toModes, toPlayers, phase, reachPhase,
   lockIn, addComputers, player, lockstep, step,
 } = require('./page_steps.cjs');
+const {championships, matches} = require('./page_match_scenes.cjs');
 
 const {WIDTH, HEIGHT} = checks;
 // Bits of a packed input.
@@ -337,4 +338,5 @@ async function backgrounds({page, album, data, url, only}) {
 module.exports = {
   menus, options, players, modes, backgrounds,
   ...require('./page_web_scenes.cjs'), ...require('./page_battle_scenes.cjs'), seats: require('./page_seat_scenes.cjs').seats,
+  championships, matches,
 };

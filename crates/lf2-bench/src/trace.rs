@@ -31,7 +31,7 @@ pub fn trace_edition(app: &mut Lf2App, versus_backgrounds: usize) -> String {
 }
 
 fn trace_scene(app: &mut Lf2App, name: &str, ticks: usize, out: &mut String) {
-    let edition = app.edition.as_str();
+    let edition = app.edition().as_str();
     for tick in 0..ticks {
         app.step_one_tick();
         app.render();

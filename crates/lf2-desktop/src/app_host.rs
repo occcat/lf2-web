@@ -50,7 +50,7 @@ impl AppDesktopHost {
     pub(crate) fn new(app: Lf2App, assets_dir: PathBuf, mounted_files: usize) -> Self {
         let title = format!(
             "LF2 · Pure Rust 64-Bit ({}{})",
-            app.edition.as_str(),
+            app.edition().as_str(),
             if app.manifest_loaded {
                 ""
             } else {
@@ -91,7 +91,7 @@ impl AppDesktopHost {
     /// Goes back to the control settings that the player saved in an earlier run, and keeps new ones
     /// in the same directory.
     pub fn keep_controls_in(&mut self, dir: PathBuf) {
-        let edition = self.app.edition;
+        let edition = self.app.edition();
         let file = saved_controls::file(&dir, edition);
         let text = saved_controls::read(&dir, edition).unwrap_or_else(|err| {
             eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());

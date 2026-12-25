@@ -20,7 +20,7 @@ use crate::grapple::{
 };
 use crate::object::{Object, ObjectPool};
 use crate::stage::{StageRuntime, FIRST_DYNAMIC_SLOT};
-use crate::stage_flow::StageOverlay;
+use crate::stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS};
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch};
@@ -110,10 +110,13 @@ impl Default for PauseTimers {
     }
 }
 
+/// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
+pub(crate) const MUSIC_STOPS_AT: i32 = 80;
+
 /// Seats of a match, for humans and computers together.
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
-const FIRST_COMPUTER_SLOT: usize = 10;
+pub(crate) const FIRST_COMPUTER_SLOT: usize = 10;
 
 /// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
 /// get new ones across and upwards only, and so drift a little towards the viewer.
@@ -279,6 +282,7 @@ pub struct WorldState {
     pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub pause_timers: PauseTimers,
+    pub computer_team: ComputerTeam,
     pub tournament_mgr: TournamentManager,
     /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
@@ -374,6 +378,7 @@ impl WorldState {
             army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
             pause_timers: PauseTimers::default(),
+            computer_team: ComputerTeam::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -455,6 +460,7 @@ impl WorldState {
             army_fallen,
             corpse_timers,
             pause_timers,
+            computer_team,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -512,6 +518,7 @@ impl WorldState {
         self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
         self.pause_timers = PauseTimers::default();
+        self.computer_team = ComputerTeam::default();
         self.audio_events.clear();
         self.world_events.clear();
     }
@@ -1040,6 +1047,8 @@ impl WorldState {
             }
         }
 
+        let injuries = self.injuries_without_players(db);
+
         // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
         self.step_loop_1(db, unlock_chars, observer);
 
@@ -1085,6 +1094,7 @@ impl WorldState {
 
         // 12. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
         self.step_loop_4(db);
+        self.watch_computers_without_players(db, injuries);
 
         local_rec
     }
@@ -1110,9 +1120,11 @@ impl WorldState {
                 }
             }
 
-            if !any_player_alive || self.stage_runtime.cleared {
+            // F7 brings a player back in this tick.
+            let given_up = self.computer_team.idle >= IDLE_COMPUTER_TICKS && self.recover_cmd != 1;
+            if !any_player_alive || given_up || self.stage_runtime.cleared {
                 self.round_counter += 1;
-                if !self.stage_runtime.cleared && self.round_counter == 80 {
+                if !self.stage_runtime.cleared && self.round_counter == MUSIC_STOPS_AT {
                     self.fast_forward = false;
                     self.world_events.push(WorldEvent::BgmPause(true));
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
@@ -1152,7 +1164,7 @@ impl WorldState {
                     self.winning_team = -1;
                 }
                 self.round_counter += 1;
-                if self.round_counter == 80 {
+                if self.round_counter == MUSIC_STOPS_AT {
                     if !matches!(
                         self.mode,
                         GameMode::Vs

@@ -759,8 +759,8 @@ name: Fighter
     }
 
     #[test]
-    fn ai_vanilla_kate_ntsd_specials_and_jan_fallthrough() {
-        use lf2_core::{GameMode, HENRY_DAT, JAN_DAT, JULIAN_DAT, MAX_OBJECTS};
+    fn ai_vanilla_kate_and_ntsd_specials() {
+        use lf2_core::{GameMode, HENRY_DAT, JULIAN_DAT, MAX_OBJECTS};
 
         let mut vfs = MemoryVfs::new();
         vfs.write_file(
@@ -771,7 +771,6 @@ id: 3   type: 0 file: data\firen_kate.dat
 id: 4   type: 0 file: data\henry_or_sai.dat
 id: 7   type: 0 file: data\kate_or_firen.dat
 id: 11  type: 0 file: data\davis.dat
-id: 36  type: 0 file: data\jan.dat
 id: 52  type: 0 file: data\julian.dat
 <object_end>
 <background>
@@ -818,7 +817,6 @@ name: Fighter
             "data/henry_or_sai.dat",
             "data/kate_or_firen.dat",
             "data/davis.dat",
-            "data/jan.dat",
             "data/julian.dat",
         ] {
             vfs.write_file(p, encrypt_dat(generic_fighter));
@@ -844,31 +842,7 @@ name: Fighter
             Some(ObjSlot(1))
         );
 
-        // 2. Vanilla Jan heal fallthrough: when all allies are full HP, Jan does NOT freeze;
-        //    she can trigger DUA when RNG hits 0x72 % 10 == 0
-        let jan_idx = db_van.file_idx_by_id(JAN_DAT).unwrap();
-        pool.slots[0].file_idx = jan_idx;
-        pool.slots[0].mp = 400;
-        pool.slots[1].x = 300;
-        let mut jan_used_dua = false;
-        let mut rng = Lf2Prng::new();
-        for _ in 0..80 {
-            pool.slots[0].click_dua = 0;
-            pool.slots[0].click_duj = 0;
-            if ai_evaluate_character_special(
-                &mut pool, &db_van, &mut rng, 1, 0, 0, 0, 0, 200, 1, 2000, 0, 0,
-            ) && pool.slots[0].click_dua == 3
-            {
-                jan_used_dua = true;
-                break;
-            }
-        }
-        assert!(
-            jan_used_dua,
-            "Jan must fall through heal check when no ally is injured"
-        );
-
-        // 3. NTSD AI: chakra release (state 17), multi-stage stance follow-up (frame 120 -> hit_a 150),
+        // 2. NTSD AI: chakra release (state 17), multi-stage stance follow-up (frame 120 -> hit_a 150),
         //    and melee approach for ID 4 (Sai) instead of Henry 170px standoff kiting!
         let db_ntsd = AssetDb::load_from_vfs(Edition::Ntsd, &vfs, "data/data.txt", None).unwrap();
         let sai_idx = db_ntsd.file_idx_by_id(HENRY_DAT).unwrap();
@@ -927,7 +901,7 @@ name: Fighter
             "NTSD ID 4 approaches melee instead of 170px archer kiting"
         );
 
-        // 4. Kate edition ID 7 uses generic hit_Fa without Firen frame collision
+        // 3. Kate edition ID 7 uses generic hit_Fa without Firen frame collision
         let db_kate = AssetDb::load_from_vfs(Edition::Kate2, &vfs, "data/data.txt", None).unwrap();
         let kate_idx = db_kate.file_idx_by_id(7).unwrap();
         let mut kpool = ObjectPool::new();

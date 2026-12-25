@@ -1077,7 +1077,8 @@ pub fn ai_evaluate_character_special(
                     }
                 }
             }
-            // ai_jan_no_empty_return_p6: fall through instead of freezing!
+            // With nobody to heal she lets this tick pass, as in the original.
+            return true;
         }
         if self_mp > 260 && rng.next(0x72, 10) == 0 && dx < 650 && dz < 240 {
             pool.slots[ai_id].click_dua = 3;

@@ -67,7 +67,7 @@ fn open_stage(db: &AssetDb, stage: u32) -> (usize, usize) {
     world.mode = GameMode::Stage;
     world.set_background(&db.backgrounds[0], 0);
     assert!(world.spawn_fighter(db, 0, FIGHTER, 1, 200, 400, true));
-    world.start_stage(db, stage);
+    world.start_stage(stage);
     let mut most = (0, 0);
     for _ in 0..200 {
         world.step_frame(db, &FrameInput::default());

@@ -34,6 +34,7 @@ function examine(plan, c, result) {
   if (result.lost) flags.push('participant-lost');
   if (result.invalid !== -1) flags.push('invalid-frame');
   let expected = c.expected;
+  let first = expected.on_command?.target_frame ?? c.target_frame;
   if (expected.on_command?.kind === 'copy_revert') {
     if (result.final !== 5) flags.push('copy-revert');
     return flags;
@@ -44,8 +45,8 @@ function examine(plan, c, result) {
       options.find(frame => passed(c.target_alternatives[frame], result)) ??
       options.find(frame => unseen(c.target_alternatives[frame]));
     if (found == null) flags.push('input');
-    else expected = c.target_alternatives[found];
-  } else if (c.keys.length && !result.entries.includes(expected.on_command?.target_frame ?? c.target_frame)) {
+    else [first, expected] = [found, c.target_alternatives[found]];
+  } else if (c.keys.length && !result.entries.includes(first)) {
     flags.push('input');
   }
   if (expected.on_command?.kind === 'hit_overrides_cpoint') return flags;
@@ -54,7 +55,9 @@ function examine(plan, c, result) {
   if (expected.end === 'missing') flags.push('broken-chain');
   const observed = new Set([...result.frames, ...result.entries]);
   const active = item => observed.has(item.frame);
-  if (expected.spawns.some(s => active(s) && !result.spawned.includes(s.oid))) flags.push('spawn');
+  // The first frame is entered by a key or set from outside, and then its own opoint never fires.
+  const due = expected.spawns.filter(s => active(s) && s.frame !== first);
+  if (due.some(s => !result.spawned.includes(s.oid))) flags.push('spawn');
   if (expected.effects.some(e => active(e) && e.character_id != null && result.final !== e.character_id)) {
     flags.push('transform');
   }

@@ -97,7 +97,7 @@ def main():
     assert not left, left
     source = out / "original.c"
     source.write_text(build.PRELUDE + DECLARATIONS + body + INTERFACE)
-    build.compile_wasm(source, out)
+    build.compile_wasm(source)
 
 
 if __name__ == "__main__":

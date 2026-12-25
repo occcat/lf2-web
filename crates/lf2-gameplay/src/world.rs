@@ -31,10 +31,10 @@ use lf2_core::{
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
     LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS, MILK_DAT,
-    RUDOLF_DAT, STATE_BURNING, STATE_DIZZY, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
-    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
-    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
-    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_SELF_DESPAWN,
+    STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK,
+    TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
+    WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef};
 
@@ -2435,11 +2435,9 @@ impl WorldState {
                     }
                 }
 
-                if pstate == STATE_BURNING || pstate == STATE_DIZZY || pstate == STATE_FIRE_RUN {
-                    let puffs = if cstate == STATE_BURNING
-                        || cstate == STATE_DIZZY
-                        || cstate == STATE_FIRE_RUN
-                    {
+                let on_fire = |state| state == STATE_BURNING || state == STATE_FIRE_RUN;
+                if on_fire(pstate) {
+                    let puffs = if on_fire(cstate) {
                         if self.rng.next(0, 4) == 0 {
                             1
                         } else {

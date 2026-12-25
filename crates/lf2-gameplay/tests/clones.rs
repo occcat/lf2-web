@@ -1,6 +1,8 @@
 //! Clones outlive their master. The original keeps the master of an object (`+0x2f4`) for the MP a
 //! clone gets back, for transformations and for the scores, but never looks at whether the master
 //! still stands. It does not leave clones out either when it counts who is left (`0x0041BC90`).
+//!
+//! In NTSD they fall with their master here, or they would fill the arena.
 
 use lf2_core::{Edition, GameMode, MemoryVfs};
 use lf2_data::{encrypt_dat, AssetDb};
@@ -62,15 +64,34 @@ fn run(world: &mut WorldState, db: &AssetDb, ticks: u32) {
 }
 
 #[test]
-fn a_clone_outlives_its_master() {
+fn a_clone_outlives_its_master_except_in_ntsd() {
     for edition in Edition::ALL {
         let db = db(edition);
         for mode in [GameMode::Vs, GameMode::Stage] {
             let mut world = after_the_master_fell(&db, mode);
             run(&mut world, &db, 5);
-            assert_eq!(world.pool.slots[CLONE].hp, 10, "{edition:?} {mode:?}");
+            let hp = if edition == Edition::Ntsd { 0 } else { 10 };
+            assert_eq!(world.pool.slots[CLONE].hp, hp, "{edition:?} {mode:?}");
         }
     }
+}
+
+#[test]
+fn clones_in_ntsd_stay_until_their_master_falls_or_leaves() {
+    let db = db(Edition::Ntsd);
+    let hp_after = |change: fn(&mut WorldState)| {
+        let mut world = after_the_master_fell(&db, GameMode::Vs);
+        change(&mut world);
+        run(&mut world, &db, 5);
+        world.pool.slots[CLONE].hp
+    };
+    let stands = |world: &mut WorldState| {
+        let master = &mut world.pool.slots[MASTER];
+        (master.hp, master.dark_hp, master.frame_id1) = (1, 1, 0);
+    };
+    assert_eq!(hp_after(stands), 10);
+    assert_eq!(hp_after(|world| world.pool.exists[MASTER] = false), 0);
+    assert_eq!(hp_after(|world| world.pool.slots[CLONE].clone = -1), 10);
 }
 
 #[test]

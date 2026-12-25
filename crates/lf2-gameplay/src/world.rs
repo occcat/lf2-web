@@ -1763,6 +1763,21 @@ impl WorldState {
         (x, self.bg_zmin + place(self.bg_zmax - self.bg_zmin))
     }
 
+    /// Whether the character in `slot` is a clone that falls because its master has fallen or left.
+    ///
+    /// The original has no such rule, and neither have the other editions here. In NTSD some clones
+    /// call on more clones, Naruto's above all. With full MP each, they would fill the arena long
+    /// after whoever started it has fallen. See `docs/original-parity.md`.
+    fn falls_with_master(&self, edition: Edition, slot: usize) -> bool {
+        let clone = &self.pool.slots[slot];
+        let Ok(master) = usize::try_from(clone.clone) else {
+            return false;
+        };
+        edition == Edition::Ntsd
+            && clone.hp > 0
+            && !(self.pool.exists[master] && self.pool.slots[master].hp > 0)
+    }
+
     fn step_mid_frame_combat<O: SimObserver>(
         &mut self,
         db: &AssetDb,
@@ -1906,6 +1921,11 @@ impl WorldState {
             let Some(pre_file) = db.file(self.pool.slots[i].file_idx) else {
                 continue;
             };
+
+            if pre_file.obj_type == TYPE_CHARACTER && self.falls_with_master(db.edition, i) {
+                let clone = &mut self.pool.slots[i];
+                (clone.hp, clone.dark_hp) = (0, 0);
+            }
 
             if let Some(pre_fr) = pre_file.frames.get(self.pool.slots[i].frame_id1 as usize) {
                 let pre_state = pre_fr.state;

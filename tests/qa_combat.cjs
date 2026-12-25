@@ -127,10 +127,9 @@ async function main() {
     assert.ok(state().fighters[1 - caster].hp < 500);
     m._qa_set_hp(casterSlot, 0);
     ticks(3);
-    assert.deepEqual(clones().map(o => o.slot), survivors.map(o => o.slot),
-      'clones fight on after their master is defeated');
+    assert.equal(clones().length, 0, 'clones must still fall when their master is defeated');
   }
-  console.log('NTSD clone survival, combat and outliving the master passed');
+  console.log('NTSD clone survival, combat and master KO passed');
 
   assert.deepEqual(Array.from({ length: 8 }, (_, i) => m._qa_sheet_start(435, i)),
     [0, 36, 37, 38, 62, 63, 64, 65]);

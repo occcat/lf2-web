@@ -665,6 +665,12 @@ impl FileDef {
     }
 }
 
+/// Whether a word closes an `itr` whose `itr_end:` is missing. The original reads on until the next
+/// `itr_end:`, through whatever the file means to say in between.
+fn ends_unclosed_itr(word: &[u8]) -> bool {
+    matches!(word, b"bdy:" | b"opoint:")
+}
+
 struct DatScanner {
     tokens: Vec<Vec<u8>>, // reversed stack
 }
@@ -871,6 +877,47 @@ impl DatScanner {
     }
 }
 
+/// What a weapon does in the hand, by the kind of swing (`0x0040EF70`). A field that is left out is 0.
+fn read_weapon_strengths(scan: &mut DatScanner, strengths: &mut [Itr; 5]) {
+    let mut entry = 0;
+    while let Some(word) = scan.next() {
+        match word.as_slice() {
+            b"<weapon_strength_list_end>" => break,
+            // The original would read on for the end of the list, and hang without one.
+            b"<frame>" => {
+                scan.push_back(word);
+                break;
+            }
+            b"entry:" => {
+                scan.read_i32(&mut entry, false);
+                scan.next(); // Its name, which is only there for the reader.
+                continue;
+            }
+            _ => {}
+        }
+        // Entry 0 is never used, because `attacking: 0` is a weapon that only is held.
+        let Some(strength) = usize::try_from(entry)
+            .ok()
+            .and_then(|entry| strengths.get_mut(entry))
+        else {
+            continue;
+        };
+        match word.as_slice() {
+            b"dvx:" => scan.read_i32(&mut strength.dvx, false),
+            b"dvy:" => scan.read_i32(&mut strength.dvy, false),
+            b"fall:" => scan.read_i32(&mut strength.fall, false),
+            b"arest:" => scan.read_u32(&mut strength.arest),
+            b"vrest:" => scan.read_u32(&mut strength.vrest),
+            b"respond:" => scan.read_u32(&mut strength.respond),
+            b"effect:" => scan.read_u32(&mut strength.effect),
+            b"bdefend:" => scan.read_u32(&mut strength.bdefend),
+            b"injury:" => scan.read_i32(&mut strength.injury, false),
+            b"zwidth:" => scan.read_u32(&mut strength.zwidth),
+            _ => false,
+        };
+    }
+}
+
 /// Parses decrypted `.dat` content into a sparse `FileDef` without populating a sound path cache.
 pub fn parse_dat_content(content: &[u8], id: u32, obj_type: u32) -> FileDef {
     parse_dat_content_with_sounds(content, id, obj_type, None, None)
@@ -1052,62 +1099,13 @@ pub fn parse_dat_content_with_sounds(
                     b"weapon_drop_hurt:" => {
                         scan.read_i32(&mut f.weapon_drop_hurt, false);
                     }
-                    b"<weapon_strength_list>" => {
-                        let mut cur_idx = 0i32;
-                        while let Some(wt) = scan.next() {
-                            if wt == b"<weapon_strength_list_end>" {
-                                break;
-                            }
-                            if wt == b"<bmp_end>" || wt == b"<frame>" {
-                                scan.push_back(wt);
-                                break;
-                            }
-                            if wt == b"entry:" {
-                                if scan.read_i32(&mut cur_idx, false) {
-                                    if let Some(maybe) = scan.next() {
-                                        if maybe.ends_with(b":") || maybe.starts_with(b"<") {
-                                            scan.push_back(maybe);
-                                        }
-                                    }
-                                }
-                            } else if (1..=4).contains(&cur_idx) {
-                                let w = &mut f.attacking_itrs[cur_idx as usize];
-                                match wt.as_slice() {
-                                    b"dvx:" => {
-                                        scan.read_i32(&mut w.dvx, false);
-                                    }
-                                    b"dvy:" => {
-                                        scan.read_i32(&mut w.dvy, false);
-                                    }
-                                    b"fall:" => {
-                                        scan.read_i32(&mut w.fall, false);
-                                    }
-                                    b"arest:" => {
-                                        scan.read_u32(&mut w.arest);
-                                    }
-                                    b"vrest:" => {
-                                        scan.read_u32(&mut w.vrest);
-                                    }
-                                    b"respond:" => {
-                                        scan.read_u32(&mut w.respond);
-                                    }
-                                    b"effect:" => {
-                                        scan.read_u32(&mut w.effect);
-                                    }
-                                    b"bdefend:" => {
-                                        scan.read_u32(&mut w.bdefend);
-                                    }
-                                    b"injury:" => {
-                                        scan.read_i32(&mut w.injury, false);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
                     _ => {}
                 }
             }
+        } else if token == b"<weapon_strength_list>" {
+            // Next to the picture section and the frames. Inside the picture section the original
+            // reads over it.
+            read_weapon_strengths(&mut scan, &mut f.attacking_itrs);
         } else if token == b"<frame>" {
             let Some(ftok) = scan.next() else {
                 break;
@@ -1152,7 +1150,11 @@ pub fn parse_dat_content_with_sounds(
             };
 
             if frame_id >= 0 && (frame_id as usize) < MAX_FRAMES {
-                let mut frame = FrameDef::default();
+                // A frame that is defined again keeps what the new definition leaves out, apart from
+                // its itrs and bdys (`0x0040ef70` only sets their counts to 0).
+                let before = f.frames.get(frame_id as usize);
+                let mut frame = before.cloned().unwrap_or_default();
+                frame.name = Default::default();
                 let n = frame_name.len().min(3);
                 frame.name[..n].copy_from_slice(&frame_name[..n]);
                 let mut frame_itrs: Vec<Itr> = Vec::new();
@@ -1484,6 +1486,10 @@ pub fn parse_dat_content_with_sounds(
                                     if st == b"itr_end:" {
                                         break;
                                     }
+                                    if ends_unclosed_itr(&st) {
+                                        scan.push_back(st);
+                                        break;
+                                    }
                                     if st == b"<frame_end>" {
                                         hit_boundary = true;
                                         break;
@@ -1551,6 +1557,10 @@ pub fn parse_dat_content_with_sounds(
                             } else {
                                 while let Some(st) = scan.next() {
                                     if st == b"itr_end:" {
+                                        break;
+                                    }
+                                    if ends_unclosed_itr(&st) {
+                                        scan.push_back(st);
                                         break;
                                     }
                                     if st == b"<frame_end>" {
@@ -1750,6 +1760,66 @@ mod tests {
         assert_eq!(starts(["(0)", "", "(x)", "(9-0)"]), counted, "never read");
     }
 
+    /// Written like the files of the game, where the list comes after the picture section.
+    #[test]
+    fn weapon_strengths_are_read_between_the_pictures_and_the_frames() {
+        let pictures = "file(0-99): a.bmp w: 48 h: 48 row: 10 col: 10\nweapon_hp: 200\n";
+        let list = "<weapon_strength_list>\n\
+             entry: 1 normal\n dvx: 2 fall: 40 vrest: 10 bdefend: 16 injury: 40\n\n\
+             entry: 2 jump\n dvx: 7 dvy: -3 fall: 70 arest: 5 bdefend: 60 injury: 45\n\n\
+             entry: 3 run\n respond: 2 effect: 1 zwidth: 20 injury: 50\n\
+             <weapon_strength_list_end>\n";
+        let frame = "<frame> 0 in_the_sky\n pic: 7 state: 1000 wait: 1 next: 0\n<frame_end>\n";
+        let read =
+            |text: &str| parse_dat_content(text.as_bytes(), 120, lf2_core::TYPE_LIGHT_WEAPON);
+
+        let file = read(&format!(
+            "<bmp_begin>\n{pictures}<bmp_end>\n\n{list}\n{frame}"
+        ));
+        let normal = Itr {
+            dvx: 2,
+            fall: 40,
+            vrest: 10,
+            bdefend: 16,
+            injury: 40,
+            ..Itr::default()
+        };
+        let jump = Itr {
+            dvx: 7,
+            dvy: -3,
+            fall: 70,
+            arest: 5,
+            bdefend: 60,
+            injury: 45,
+            ..Itr::default()
+        };
+        let run = Itr {
+            respond: 2,
+            effect: 1,
+            zwidth: 20,
+            injury: 50,
+            ..Itr::default()
+        };
+        let none = Itr::default();
+        assert_eq!(file.attacking_itrs, [none.clone(), normal, jump, run, none]);
+        assert_eq!((file.weapon_hp, file.sheets.len()), (200, 1));
+        assert_eq!(
+            file.frames.get(0).map(|f| (f.pic, f.state)),
+            Some((7, 1000))
+        );
+
+        // Inside the picture section the original passes over the list.
+        let inside = read(&format!("<bmp_begin>\n{list}{pictures}<bmp_end>\n{frame}"));
+        assert_eq!(inside.attacking_itrs, <[Itr; 5]>::default());
+        assert_eq!((inside.weapon_hp, inside.sheets.len()), (200, 1));
+
+        // Without its end the list stops at the first frame.
+        let open = list.replace("<weapon_strength_list_end>", "");
+        let open = read(&format!("<bmp_begin>\n{pictures}<bmp_end>\n{open}{frame}"));
+        assert_eq!(open.attacking_itrs, file.attacking_itrs);
+        assert!(open.frames.is_present(0));
+    }
+
     #[test]
     fn all_ten_malformed_dat_quirks_parsed_cleanly() {
         let malformed = br#"
@@ -1760,10 +1830,6 @@ small: sprite/sys/mod_s.bmp
 file(0-69): sprite/sys/mod_0.bmp w: 79 h: 79 row: 10 col: 7
 running_frame_rate 3.5
 weapon_hit_sound: data\001.wav
-<weapon_strength_list>
-  entry: 1 Slash
-  dvx: 5 fall: -1 injury: 30
-<weapon_strength_list_end>
 <bmp_end
 <frame> transform
   pic: 999
@@ -1802,8 +1868,6 @@ weapon_hit_sound: data\001.wav
         assert_eq!(pf.sheets.len(), 1);
         assert_eq!(pf.sheets[0].end_idx, 69);
         assert_eq!(pf.running_frame_rate, 3);
-        assert_eq!(pf.attacking_itrs[1].fall, -1);
-        assert_eq!(pf.attacking_itrs[1].injury, 30);
         assert_eq!(pf.weapon_hit_sound_id, 0);
         assert_eq!(
             cache.len(),
@@ -1839,6 +1903,70 @@ weapon_hit_sound: data\001.wav
         assert_eq!(f20.cpoint.fronthurtact(), 15);
         assert_eq!(f20.cpoint.backhurtact(), 22);
         assert_eq!(f20.opoint.oid, 200);
+    }
+
+    #[test]
+    fn a_frame_defined_again_keeps_what_is_left_out() {
+        let twice = b"<frame> 5 first\n pic: 3 state: 7 wait: 4 next: 6 hit_a: 20 mp: 150\n\
+            sound: data\\001.wav\n\
+            opoint: kind: 1 x: 80 y: 80 action: 99 oid: 203 facing: 0 opoint_end:\n\
+            wpoint: kind: 1 x: 31 y: 48 weaponact: 30 wpoint_end:\n\
+            itr: kind: 0 x: 1 y: 2 w: 3 h: 4 itr_end:\n\
+            bdy: kind: 0 x: 1 y: 2 w: 3 h: 4 bdy_end:\n<frame_end>\n\
+            <frame> 6 between\n pic: 1 next: 0\n<frame_end>\n\
+            <frame> 5 again\n pic: 9 wait: 2 next: 7\n\
+            wpoint: kind: 1 x: 40 wpoint_end:\n<frame_end>\n";
+        let mut sounds = SoundPathCache::new();
+        let file = parse_dat_content_with_sounds(twice, 1, TYPE_CHARACTER, Some(&mut sounds), None);
+        let frame = file.frames.get(5).unwrap();
+        assert_eq!(&frame.name[..3], b"aga");
+        assert_eq!((frame.pic, frame.wait, frame.next), (9, 2, 7), "said again");
+        assert_eq!((frame.state, frame.hit_a, frame.mp), (7, 20, 150));
+        assert_eq!(frame.sound_id, 0);
+        assert_eq!((frame.opoint.oid, frame.opoint.action), (203, 99));
+        // Parts of a point are kept as well.
+        assert_eq!((frame.wpoint.x, frame.wpoint.y), (40, 48));
+        assert!(frame.itrs(&file.frames).is_empty() && frame.bdys(&file.frames).is_empty());
+        assert!(
+            file.frames.itrs.is_empty(),
+            "nobody refers to them any more"
+        );
+        // Other frames start from scratch.
+        let between = file.frames.get(6).unwrap();
+        assert_eq!((between.state, between.mp, between.opoint.oid), (0, 0, 0));
+    }
+
+    #[test]
+    fn an_unclosed_itr_ends_where_the_next_part_begins() {
+        let body = "bdy:\n kind: 0 x: 1 y: 2 w: 3 h: 4\n bdy_end:\n";
+        let spawn = "opoint:\n kind: 1 x: 24 y: 27 oid: 503\n opoint_end:\n";
+        let itr = "itr:\n kind: 0 x: 6 y: 16 w: 39 h: 19 dvx: 8 injury: 55\n";
+        // The sixth itr is one too many. It is left out, not what follows it.
+        for (itrs, parts) in [
+            (itr.to_string(), [body, spawn]),
+            (itr.to_string(), [spawn, body]),
+            (format!("{itr}itr_end:\n").repeat(5) + itr, [body, spawn]),
+        ] {
+            let kept = itrs.matches("itr:").count().min(5);
+            let text = format!(
+                "<frame> 48 a\n next: 49\n{itrs}{}<frame_end>\n<frame> 49 b\n next: 50\n<frame_end>\n",
+                parts.concat()
+            );
+            let file = parse_dat_content(text.as_bytes(), 500, 3);
+            let frame = file.frames.get(48).unwrap();
+            let attacks = frame.itrs(&file.frames);
+            assert_eq!(attacks.len(), kept, "{text}");
+            for it in attacks {
+                assert_eq!((it.kind, it.x, it.y, it.w, it.h), (0, 6, 16, 39, 19));
+                assert_eq!((it.dvx, it.injury), (8, 55));
+            }
+            let bodies = frame.bdys(&file.frames);
+            assert_eq!(bodies.len(), 1, "{text}");
+            assert_eq!((bodies[0].x, bodies[0].y, bodies[0].w), (1, 2, 3));
+            assert_eq!((frame.opoint.kind, frame.opoint.oid), (1, 503));
+            assert_eq!((frame.opoint.x, frame.opoint.y), (24, 27));
+            assert_eq!(file.frames.get(49).unwrap().next, 50);
+        }
     }
 
     #[test]

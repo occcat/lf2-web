@@ -2,6 +2,7 @@
 
 use super::*;
 use finding::{Cause, Severity};
+use lf2_data::{decode_dat_blob, FileDef};
 use lf2_render::bmp::encode_bmp_24bpp_dims;
 use serde_json::json;
 
@@ -260,6 +261,30 @@ fn numbers_the_original_reads_differently_are_found() {
 }
 
 #[test]
+fn weapon_strengths_that_get_lost_are_found() {
+    let list = |entries: &str| {
+        format!("<weapon_strength_list>\n{entries}\n<weapon_strength_list_end>\n")
+            + &frame(0, 0, 0, "")
+    };
+    let hits = list("entry: 1 normal\n dvx: 2 fall: 40 injury: 40\nentry: 4 dash\n injury: 50");
+    let mut files = Files::new();
+    let files = files.object(120, 1, FIGHTER, &hits);
+    assert_eq!(issues(&files.audit()), Vec::<&str>::new());
+
+    // Taken for a part of the picture section, the list is never found.
+    let findings = files.audit_with(|db| db.files[0].attacking_itrs = Default::default());
+    let lost = of(&findings, "strength-read-differently");
+    let entries: Vec<_> = lost.iter().map(|f| f.number("entry")).collect();
+    assert_eq!(entries, [Some(1), Some(4)]);
+    let injury = json!({"field": "injury", "port": 0, "original": 50});
+    assert_eq!(lost[1].detail["values"], json!([injury]));
+
+    let empty = list("entry: 1 normal\n injury: 0");
+    let findings = Files::new().object(120, 1, FIGHTER, &empty).audit();
+    assert_eq!(of(&findings, "strength-empty").len(), 1, "{findings:?}");
+}
+
+#[test]
 fn differences_kept_on_purpose_are_told_apart() {
     let nameless =
         "<frame> 332\n pic: 2 state: 3 wait: 1 next: 0 centerx: 10 centery: 16\n<frame_end>\n";
@@ -397,6 +422,23 @@ fn findings_say_how_to_get_there() {
             (Some(150), Severity::Low, &json!([])),
         ]
     );
+}
+
+#[test]
+fn a_transformation_goes_on_with_the_same_frame() {
+    let turn = |id| frame(id, 0, 0, "state: 4002");
+    let fighter = frame(0, 0, 0, "hit_Fa: 240 hit_Ua: 250") + &turn(240) + &turn(250);
+    // Nothing else leads to 240, and 250 is missing.
+    let other = frame(0, 0, 0, "") + &frame(240, 0, 241, "") + &frame(241, 99, 999, "");
+    let mut files = Files::new();
+    files.object(1, 0, FIGHTER, &fighter);
+    let findings = files.object(2, 0, FIGHTER, &other).audit();
+    let unmapped = of(&findings, "pic-unmapped");
+    assert_eq!(unmapped.len(), 1, "{findings:?}");
+    assert_ne!(unmapped[0].severity, Severity::Low);
+    let route = json!(["1:0 hit_Fa", "1:240 state"]);
+    assert_eq!(unmapped[0].detail["route"], route);
+    assert!(of(&findings, "undefined-frame").is_empty(), "{findings:?}");
 }
 
 #[test]
@@ -582,23 +624,54 @@ fn stages_with_strangers_and_silence_are_found() {
     }
 }
 
-/// How many differences from the original nobody has settled yet, next to those in [`kept`]. They
-/// come from typos in the files: a frame that is defined twice, a missing `itr_end:`, a `wait:`
-/// without a space behind it. The missing sheets are left out by the packing script.
+/// How many differences from the original nobody has settled yet, next to those in [`kept`]. The
+/// missing sheets are left out by the packing script.
 const KNOWN: [(Edition, &[(&str, usize)]); 5] = [
     (Edition::Vanilla, &[]),
-    (Edition::Kate1, &[("read-differently", 1)]),
-    (Edition::Kate2, &[("read-differently", 1)]),
-    (Edition::Kate3, &[("read-differently", 2)]),
-    (
-        Edition::Ntsd,
-        &[
-            ("read-differently", 9),
-            ("frame-only-in-port", 5),
-            ("missing-sheet", 2),
-        ],
-    ),
+    (Edition::Kate1, &[]),
+    (Edition::Kate2, &[]),
+    (Edition::Kate3, &[]),
+    (Edition::Ntsd, &[("missing-sheet", 2)]),
 ];
+
+/// Every blow of every weapon hurts. Nothing here asks the reader of the audit, so that the two
+/// cannot be wrong together.
+#[test]
+#[ignore = "requires dist/"]
+fn the_real_weapons_hurt_in_the_hand() {
+    let dist = DistDir::locate();
+    for (edition, weapons) in [
+        (Edition::Vanilla, 9),
+        (Edition::Kate1, 12),
+        (Edition::Kate2, 12),
+        (Edition::Kate3, 12),
+        (Edition::Ntsd, 15),
+    ] {
+        let db = dist.load_edition_db(edition);
+        let vfs = dist.load_vfs(edition, &["dat"]);
+        let has_list = |file: &&FileDef| {
+            let raw = vfs.read_file(&file.source_path).expect("loaded before");
+            let text = decode_dat_blob(raw, true).expect("decoded before");
+            let text = String::from_utf8_lossy(&text);
+            text.split_whitespace()
+                .any(|w| w == "<weapon_strength_list>")
+        };
+        let listed: Vec<_> = db.files.iter().filter(has_list).collect();
+        assert_eq!(listed.len(), weapons, "{}", edition.as_str());
+        for file in listed {
+            let hurts = file.attacking_itrs[1..]
+                .iter()
+                .all(|i| i.injury > 0 && i.fall != 0);
+            assert!(
+                hurts,
+                "{} {}: {:?}",
+                edition.as_str(),
+                file.id,
+                file.attacking_itrs
+            );
+        }
+    }
+}
 
 #[test]
 #[ignore = "requires dist/"]

@@ -331,13 +331,8 @@ mod tests {
     }
 
     #[test]
-    fn a7a3cc7_bat_symmetry_zero_speed_spread_hoe_drag_milk_and_teleport() {
-        // 1. Zero-speed fan spread symmetry
-        assert_eq!(compute_opoint_spread_vx(0.0, 3.5, FACING_RIGHT), 3.5);
-        assert_eq!(compute_opoint_spread_vx(0.0, 3.5, FACING_LEFT), -3.5);
-        assert_eq!(compute_opoint_spread_vx(10.0, 3.5, FACING_RIGHT), 6.5);
-
-        // 2. Vanilla Bat launch velocity mirrors identically between right & left facing
+    fn a7a3cc7_bat_symmetry_hoe_drag_milk_and_teleport() {
+        // 1. Vanilla Bat launch velocity mirrors identically between right & left facing
         let db_van = build_synthetic_db(Edition::Vanilla);
         let bat_idx = db_van.file_idx_by_id(BAT_CHASE_DAT).unwrap();
         let mut launch_vxs = [0.0f64; 2];
@@ -359,7 +354,7 @@ mod tests {
             "Vanilla bat launch X velocity must mirror"
         );
 
-        // 3. Vanilla Bat relative rounding vs truncation symmetry
+        // 2. Vanilla Bat relative rounding vs truncation symmetry
         let mut audio = Vec::new();
         let bat_file = db_van.file(bat_idx).unwrap();
         let mut bat_r = Object::new();
@@ -378,7 +373,7 @@ mod tests {
             "Vanilla bat displacement rounds symmetrically"
         );
 
-        // 4. Hoe air drag active in Vanilla, disabled in NTSD
+        // 3. Hoe air drag active in Vanilla, disabled in NTSD
         let db_ntsd = build_synthetic_db(Edition::Ntsd);
         let (hoe_v_idx, hoe_v_file) = db_van.file_by_id(HOE_DAT).unwrap();
         let (hoe_n_idx, hoe_n_file) = db_ntsd.file_by_id(HOE_DAT).unwrap();
@@ -413,7 +408,7 @@ mod tests {
             "NTSD Hoe disables drag"
         );
 
-        // 5. Milk drinking restores HP/MP & Teleport finds nearest enemy
+        // 4. Milk drinking restores HP/MP & Teleport finds nearest enemy
         let mut pool = ObjectPool::new();
         let mut rng = Lf2Prng::new();
         let davis_idx = db_van.file_idx_by_id(11).unwrap();
@@ -467,16 +462,18 @@ mod tests {
     }
 
     #[test]
-    fn spread_sign_symmetry_and_sim_observer_hooks() {
-        // Complete sign table for compute_opoint_spread_vx (a2b142b)
-        assert_eq!(compute_opoint_spread_vx(0.0, 5.0, FACING_RIGHT), 5.0);
-        assert_eq!(compute_opoint_spread_vx(0.0, 5.0, FACING_LEFT), -5.0);
-        assert_eq!(compute_opoint_spread_vx(0.0, -5.0, FACING_RIGHT), -5.0);
-        assert_eq!(compute_opoint_spread_vx(0.0, -5.0, FACING_LEFT), 5.0);
-        assert_eq!(compute_opoint_spread_vx(10.0, 3.0, FACING_RIGHT), 7.0);
-        assert_eq!(compute_opoint_spread_vx(10.0, -3.0, FACING_RIGHT), 7.0);
-        assert_eq!(compute_opoint_spread_vx(-10.0, -3.0, FACING_LEFT), -7.0);
-        assert_eq!(compute_opoint_spread_vx(-10.0, 3.0, FACING_LEFT), -7.0);
+    fn spread_signs_and_sim_observer_hooks() {
+        // Complete sign table for compute_opoint_spread_vx
+        for (base_vx, spread, expected) in [
+            (0.0, 5.0, 5.0),
+            (0.0, -5.0, -5.0),
+            (10.0, 3.0, 7.0),
+            (10.0, -3.0, 7.0),
+            (-10.0, -3.0, -7.0),
+            (-10.0, 3.0, -7.0),
+        ] {
+            assert_eq!(compute_opoint_spread_vx(base_vx, spread), expected);
+        }
 
         // SimObserver records frame_enter on combo transition AND cpoint chain
         struct RecObs {
@@ -1343,7 +1340,7 @@ jump_distancez 3.0
             "QA hook #5 observes all 3 Loop-3 opoint spawns"
         );
         assert!(obs.spawns.iter().all(|&(o, fid)| o == 0 && fid == 200));
-        // Zero-speed left-facing spread: k=0 -> spread=-5 -> vx=+5; k=2 -> spread=+5 -> vx=-5
+        // Without a speed of its own each object takes the spread as it is, facing left or right.
         let ball_vxs: Vec<f64> = (50..60)
             .filter(|&s| {
                 world.pool.exists[s] && db.file(world.pool.slots[s].file_idx).unwrap().id == 200
@@ -1352,8 +1349,8 @@ jump_distancez 3.0
             .collect();
         assert_eq!(
             ball_vxs,
-            vec![5.0, 0.0, -5.0],
-            "Loop 3 uses a2b142b mirror_zero_speed_spread"
+            vec![-5.0, 0.0, 5.0],
+            "a fan to the left is not mirrored"
         );
 
         // F6 unlimited MP toggle in phase 0 (note input_phase alternates 0 <-> 1)

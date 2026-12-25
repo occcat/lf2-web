@@ -2817,16 +2817,13 @@ pub fn slot_unpack_network_inputs(
     }
 }
 
-/// Computes `mirror_zero_speed_spread` (`a2b142b` / `a7a3cc7`) initial X velocity for Loop-3 multi-spawn.
+/// Speed along x of one object out of several that an `opoint` releases at once (`0x0041BC90`). The
+/// spread slows down whoever moves already. Without a speed of its own the object takes the spread as
+/// it is, whichever way it faces, so a fan released to the left is not the mirror image of one to the
+/// right.
 #[inline]
-pub fn compute_opoint_spread_vx(base_vx: f64, spread: f64, facing: u8) -> f64 {
-    if base_vx == 0.0 {
-        if facing == FACING_RIGHT {
-            spread
-        } else {
-            -spread
-        }
-    } else if (base_vx > 0.0 && spread > 0.0) || (base_vx < 0.0 && spread < 0.0) {
+pub fn compute_opoint_spread_vx(base_vx: f64, spread: f64) -> f64 {
+    if (base_vx > 0.0 && spread > 0.0) || (base_vx < 0.0 && spread < 0.0) {
         base_vx - spread
     } else {
         base_vx + spread

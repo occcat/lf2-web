@@ -120,6 +120,8 @@ impl CharSlotUi {
 pub enum HostAction {
     PlayUiSound(UiSoundId),
     ChangeScene(SceneId),
+    /// "Game Start" was chosen. See `Lf2App::set_random_seed`.
+    RefillRandomTable,
     EnterOptions(OptionsSubstate),
     EnterTournament(GameMode),
     EnterBattleSetup,

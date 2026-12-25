@@ -129,10 +129,14 @@ impl TitleScene {
         }
     }
 
-    /// Re-rolls `menu_bg_idx` (`1..=13`) when entering the title screen.
     pub fn on_enter(&mut self, visual_rng: &mut VisualRng) {
         self.about_open = false;
         self.notice = None;
+        self.roll_background(visual_rng);
+    }
+
+    /// Re-rolls `menu_bg_idx` (`1..=13`).
+    pub fn roll_background(&mut self, visual_rng: &mut VisualRng) {
         self.menu_bg_idx = 1 + visual_rng.next_range(13) as i32;
     }
 
@@ -190,7 +194,10 @@ impl TitleScene {
         {
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             match self.cursor {
-                0 => actions.push(HostAction::ChangeScene(SceneId::ModeSelect)),
+                0 => {
+                    actions.push(HostAction::RefillRandomTable);
+                    actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
+                }
                 1 => {
                     if is_web {
                         actions.push(HostAction::OpenOnline);

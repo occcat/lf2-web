@@ -621,7 +621,8 @@ async function netplay({page, album, url, browser}) {
     await page.start(url);
     await enterRoom(page, relay, '房主');
     await inLobby(page);
-    await guest.start(url);
+    // A seed of their own. Only that of the room may count.
+    await guest.start(url + '0');
     await enterRoom(guest, relay, '客人', await textOf(page, '#netCopy strong'));
     await inLobby(guest);
 

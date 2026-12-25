@@ -221,6 +221,18 @@ class WebTests(unittest.TestCase):
             check=True,
         )
 
+    def test_random_seed(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rule = re.search(r"^  function randomSeed\(.*?^  }", html, re.S | re.M).group()
+        checks = """
+        const assert = require('node:assert/strict');
+        const seed = search => randomSeed(new URLSearchParams(search));
+        assert.deepEqual(['?seed=7', '?ed=ver1&seed=0', '?seed=4294967295', '?seed=x'].map(seed), [7, 0, 4294967295, 0]);
+        assert.ok(new Set(Array.from({length: 8}, () => seed('?ed=ver1'))).size > 1);
+        """
+        subprocess.run(["node"], input=rule + checks, encoding="utf-8", check=True, timeout=10)
+        self.assertIn("Module._lf2_web_set_random_seed(randomSeed(params));", html)
+
     def test_function_keys(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = re.findall(r"^  function (?:functionNumber|functionEnabled|functionWarning)\(.*?^  }", html, re.S | re.M)

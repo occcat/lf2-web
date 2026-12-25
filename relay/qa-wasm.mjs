@@ -76,6 +76,8 @@ async function match(edition, mode, lost, long = false) {
     assert.equal(digest, build);
     assert.ok(!engines.includes(Module));
     Module._lf2_web_set_master_volume(0);
+    // The page gives every player a seed of their own. Only that of the room may count.
+    Module._lf2_web_set_random_seed(slot + 1);
     engines[slot] = Module;
   };
   const same = frame => {

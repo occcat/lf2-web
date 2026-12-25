@@ -73,6 +73,8 @@ fn assert_in_step(clients: &mut [Lf2App; 2], mode: i32, map: i32, slots: [u32; 8
 fn a_match_is_the_same_whatever_the_players_did_before() {
     let mut clients = [app(), app()];
     let [versus, stage] = &mut clients;
+    versus.set_random_seed(1);
+    stage.set_random_seed(2);
     versus.quick_vs(FIREN as i32, FREEZE as i32, 0);
     play_locally(versus, 300);
     stage.quick_stage(DAVIS as i32, 100);

@@ -5,7 +5,7 @@ use crate::events::{NoopObserver, SimObserver};
 use crate::object::ObjectPool;
 use lf2_core::{
     ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, STATE_CATCHING, STATE_LYING,
-    STATE_PICKED_CAUGHT, STATE_RUNNING, TYPE_ATTACK,
+    STATE_PICKED_CAUGHT, STATE_RUNNING,
 };
 use lf2_data::{AssetDb, CPOINT_THROWVX_SENTINEL};
 
@@ -61,8 +61,7 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
     };
     let cp = &catcher_frame.cpoint;
 
-    // Allow STATE_CATCHING (9) and TYPE_ATTACK VFX catchers (e.g. NTSD rasenshuriken state 9/18)
-    if cp.kind != 1 || (catcher_frame.state != STATE_CATCHING && c_file.obj_type != TYPE_ATTACK) {
+    if cp.kind != 1 || catcher_frame.state != STATE_CATCHING {
         return;
     }
 

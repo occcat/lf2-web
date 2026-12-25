@@ -10,12 +10,18 @@ const FIGHTER: u32 = 1;
 const CROW: u32 = 220;
 /// Shaped like Kate's bat 225: a grab outside state 9 that keeps spawning.
 const BAT: u32 = 225;
+/// Shaped like Kate's arrow 260: the catch point of a frame outside state 9 names an injury.
+const ARROW: u32 = 260;
 const STANDING: u32 = 0;
 const FALLING: u32 = 180;
 const CAUGHT: u32 = 130;
 const HOLD: u32 = 274;
 
 fn synthetic_db() -> AssetDb {
+    synthetic_db_of(Edition::Vanilla)
+}
+
+fn synthetic_db_of(edition: Edition) -> AssetDb {
     let mut vfs = MemoryVfs::new();
     vfs.write_file(
         "data/data.txt",
@@ -24,6 +30,7 @@ fn synthetic_db() -> AssetDb {
 id: 1   type: 0 file: data\fighter.dat
 id: 220 type: 3 file: data\crow.dat
 id: 225 type: 3 file: data\bat.dat
+id: 260 type: 3 file: data\arrow.dat
 <object_end>
 <background>
 id: 0 file: bg\arena.dat
@@ -68,12 +75,22 @@ id: 0 file: bg\arena.dat
               <frame_end>\n",
         ),
     );
-    AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", None).expect("synthetic db")
+    vfs.write_file(
+        "data/arrow.dat",
+        encrypt_dat(
+            b"<bmp_begin>\nname: Arrow\n<bmp_end>\n\
+              <frame> 0 fly pic: 0 state: 3000 wait: 3 next: 0 centerx: 24 centery: 40 <frame_end>\n\
+              <frame> 274 grab pic: 1 state: 3005 wait: 2 next: 274 centerx: 24 centery: 40 \
+              cpoint: kind: 1 x: 60 y: 10 injury: 40 vaction: 130 hurtable: 0 cpoint_end: \
+              <frame_end>\n",
+        ),
+    );
+    AssetDb::load_from_vfs(edition, &vfs, "data/data.txt", None).expect("synthetic db")
 }
 
 /// A fighter in slot 0 held by projectile `id`, whose slot is returned.
 fn held_by(db: &AssetDb, id: u32) -> (WorldState, usize) {
-    let mut world = WorldState::new(Edition::Vanilla);
+    let mut world = WorldState::new(db.edition);
     world.mode = GameMode::Vs;
     world.set_background(&db.backgrounds[0], 0);
     assert!(world.spawn_fighter(db, 0, FIGHTER, 1, 400, 420, true));
@@ -106,6 +123,27 @@ fn a_projectile_keeps_hold_while_the_pair_lasts() {
     assert_eq!(world.pool.slots[crow].frame_id1, HOLD);
     assert_eq!(world.pool.slots[0].frame_id1, CAUGHT);
     assert!(world.pool.slots[0].hp < 500);
+}
+
+/// `0x004187B0` puts the victim in the hands of the catcher, and hurts it, on frames in state 9 only.
+#[test]
+fn a_projectile_outside_the_catching_state_neither_moves_nor_hurts_its_victim() {
+    for edition in Edition::ALL {
+        let db = synthetic_db_of(edition);
+        let (mut world, arrow) = held_by(&db, ARROW);
+        steps(&mut world, &db, 30);
+        let victim = &world.pool.slots[0];
+        assert_eq!((victim.x, victim.y, victim.z), (400, 0, 420), "{edition:?}");
+        assert_eq!(victim.hp, 500, "{edition:?}");
+        // They stay a pair all the same.
+        assert_eq!(victim.frame_id1, CAUGHT, "{edition:?}");
+        assert_eq!(world.pool.slots[arrow].frame_id1, HOLD, "{edition:?}");
+
+        let (mut world, _) = held_by(&db, CROW);
+        steps(&mut world, &db, 1);
+        assert_ne!(world.pool.slots[0].z, 420, "{edition:?}");
+        assert_eq!(world.pool.slots[0].hp, 495, "{edition:?}");
+    }
 }
 
 #[test]

@@ -8,12 +8,14 @@ use crate::album::{Album, Rank};
 use crate::cases::Cases;
 use crate::check::{Checker, Findings, Kind, Site, Subject};
 use crate::expect::Common;
-use crate::moves::{arrived, plans, Plan};
-use crate::plan::{fusion_partner, Job};
+use crate::moves::{arrived, clearing_key, has_commands, plans, tap, Plan};
+use crate::plan::{fusion_partner, Job, Start};
 use crate::script::{Key, KeyEvent, Scene, Script};
 use crate::session::{arena, Session, Snapshot};
+use crate::trail::{hold_of, Hold, Trail};
 use lf2_core::{MAX_OBJECTS, STATE_DIZZY, STATE_ICE, TYPE_CHARACTER};
 use lf2_data::BackgroundDef;
+use lf2_gameplay::Object;
 use lf2_render::compose::ATLAS_LAYERS;
 use lf2_render::{FrameComposer, ReferenceGpu, Software794x550Renderer};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -33,6 +35,10 @@ const MAX_LEAD: usize = 3;
 const GPU_INTERVAL: usize = 40;
 /// Time to daze the other fighter and grab it.
 const GRAB_TICKS: u32 = 500;
+/// How close to stay to somebody who is about to be dazed.
+const NEAR: i32 = 60;
+/// Time for the energy bar to fill up.
+const REST_TICKS: u32 = 900;
 /// Time to wear down a guard.
 const GUARD_TICKS: u32 = 240;
 /// Two fighters stay merged for 4500 ticks.
@@ -52,6 +58,19 @@ struct Pose {
     facing: u8,
     /// Took over the looks of another fighter, or can do so again.
     copies: bool,
+}
+
+impl Pose {
+    fn of(player: u8, fighter: &Object) -> Self {
+        Self {
+            player,
+            file: fighter.file_idx.0,
+            frame: fighter.frame_id1 as u16,
+            item: fighter.weapon_type,
+            facing: fighter.facing,
+            copies: fighter.uid >= 0 || fighter.transformed_to_id >= 0,
+        }
+    }
 }
 
 /// A pose and how to get there.
@@ -82,12 +101,30 @@ pub struct Tried {
     pub target: u32,
     /// Where it worked.
     pub site: Option<Site>,
+    /// The most hit points it cost the other fighter there.
+    pub damage: i32,
+}
+
+impl Tried {
+    pub fn to(target: u32) -> Self {
+        Self {
+            target,
+            site: None,
+            damage: 0,
+        }
+    }
+
+    pub fn note(&mut self, site: Site, damage: i32) {
+        self.site.get_or_insert(site);
+        self.damage = self.damage.max(damage);
+    }
 }
 
 #[derive(Default)]
 pub struct Outcome {
     pub seen: BTreeMap<FrameKey, Seen>,
     pub moves: BTreeMap<MoveKey, Tried>,
+    pub trail: Trail,
     pub findings: Findings,
     pub poses: usize,
     pub probes: usize,
@@ -127,6 +164,8 @@ pub struct Explorer<'a> {
     known: HashSet<Pose>,
     /// Try everything from every frame rather than once per state.
     thorough: bool,
+    /// The only pose to try the commands of.
+    from: Option<Start>,
     /// Plans that need no second try: by file, state, in the air or not, item, facing and name.
     settled: HashSet<(Pose, u32, &'static str, u32)>,
     queue: VecDeque<Node>,
@@ -165,6 +204,7 @@ impl<'a> Explorer<'a> {
             start: None,
             known: HashSet::new(),
             thorough: job.thorough,
+            from: job.from.clone(),
             cases,
             settled: HashSet::new(),
             queue: VecDeque::new(),
@@ -179,7 +219,9 @@ impl<'a> Explorer<'a> {
         self.bg = self.session.background().clone();
         self.start = Some(self.session.save());
         self.observe();
-        if self.scene.stage.is_some() {
+        if let Some(start) = self.from.take() {
+            self.retry(start);
+        } else if self.scene.stage.is_some() {
             if self.watch(STAGE_TICKS) {
                 let part = self.session.app.world.stage_runtime.current_phase + 1;
                 self.outcome.unfinished = Some(format!("{}: part {part}", self.scene));
@@ -190,14 +232,16 @@ impl<'a> Explorer<'a> {
             if fusion_partner(&self.session.db, self.scene.p1) == Some(ally) {
                 self.fuse();
             } else {
-                self.grab(2);
+                self.grab(2, [0, 1]);
             }
         } else if self.scene.item.is_none() {
-            self.grab(0);
+            self.grab(0, [0, 1]);
             self.wear_down();
+            // Being dazed and held comes with moves of its own.
+            self.grab(1, [1, 0]);
         }
         while let Some(node) = self.queue.pop_front() {
-            self.expand(&node);
+            self.expand(&node, false);
         }
         self.outcome.findings = self.checker.findings;
         self.outcome.poses = self.known.len();
@@ -212,28 +256,51 @@ impl<'a> Explorer<'a> {
         }
         self.script = Script::default();
         self.tick = 0;
-        self.checker.cut();
+        self.cut();
     }
 
-    /// Plays the way to `node` again and keeps the last few states on it, newest first.
-    fn return_to(&mut self, node: &Node) -> Vec<(Snapshot, u32)> {
+    /// The world is about to go on from another tick than the one looked at last.
+    fn cut(&mut self) {
+        self.checker.cut();
+        let world = &self.session.app.world;
+        self.outcome.trail.resume(world, &self.session.db);
+    }
+
+    /// Plays `script` again up to tick `end` and keeps the last few states on it, newest first.
+    fn return_to(&mut self, script: &Script, end: u32) -> Vec<(Snapshot, u32)> {
         self.restart();
         let mut states = Vec::with_capacity(MAX_LEAD + 1);
-        for tick in 0..node.tick {
-            if tick + MAX_LEAD as u32 >= node.tick {
+        for tick in 0..end {
+            if tick + MAX_LEAD as u32 >= end {
                 states.push((self.session.save(), tick));
             }
-            self.session.press(&node.script, tick);
+            self.session.press(script, tick);
             self.session.step();
         }
-        states.push((self.session.save(), node.tick));
+        states.push((self.session.save(), end));
         states.reverse();
         states
     }
 
-    fn expand(&mut self, node: &Node) {
+    /// Tries the commands of one pose and nothing else.
+    fn retry(&mut self, start: Start) {
+        let slot = usize::from(start.player);
+        // Some moves take more energy than there is so early, so go there once more after a rest.
+        for rest in [0, REST_TICKS] {
+            let (script, tick) = (start.script.later(rest), start.tick + rest);
+            self.return_to(&script, tick);
+            let pose = Pose::of(start.player, &self.session.app.world.pool.slots[slot]);
+            self.expand(&Node { pose, script, tick }, true);
+            if self.outcome.moves.values().all(|it| it.site.is_some()) {
+                break;
+            }
+        }
+        self.queue.clear();
+    }
+
+    fn expand(&mut self, node: &Node, only_commands: bool) {
         let Pose { player, .. } = node.pose;
-        let states = self.return_to(node);
+        let states = self.return_to(&node.script, node.tick);
         let world = &self.session.app.world;
         let fighter = &world.pool.slots[usize::from(player)];
         let Some(file) = self.session.db.file(fighter.file_idx) else {
@@ -245,51 +312,61 @@ impl<'a> Explorer<'a> {
         };
         let (file_id, frame) = (file.id, fighter.frame_id1);
         let airborne = fighter.y < 0;
-        for plan in plans(world, file, player) {
+        let plans = plans(world, file, player).into_iter();
+        for plan in plans.filter(|plan| !only_commands || plan.target.is_some()) {
             // Which frame it is does not matter for these.
             let pose = Pose {
                 frame: airborne.into(),
                 ..node.pose
             };
             let settled = (pose, state, plan.name, plan.target.unwrap_or(0));
-            if !self.thorough && self.settled.contains(&settled) {
+            let key = (file_id, frame, plan.name);
+            let done = self.outcome.moves.get(&key);
+            let done = only_commands && done.is_some_and(|tried| tried.site.is_some());
+            if done || !self.thorough && self.settled.contains(&settled) {
                 continue;
             }
-            let mut site = None;
+            let mut hit = None;
             for &lead in &plan.leads {
                 if let Some((state, tick)) = states.get(lead) {
-                    site = self.probe(node, state, *tick, &plan);
+                    hit = self.probe(node, state, *tick, &plan);
                 }
-                if site.is_some() {
+                if hit.is_some() {
                     break;
                 }
             }
-            if site.is_some() || plan.target.is_none() {
+            if hit.is_some() || plan.target.is_none() {
                 self.settled.insert(settled);
             }
             if let Some(target) = plan.target {
-                let key = (file_id, frame, plan.name);
-                let tried = self
-                    .outcome
-                    .moves
-                    .entry(key)
-                    .or_insert(Tried { target, site: None });
-                tried.site = tried.site.take().or(site);
+                let tried = self.outcome.moves.entry(key).or_insert(Tried::to(target));
+                if let Some((site, damage)) = hit {
+                    tried.note(site, damage);
+                }
             }
         }
     }
 
-    /// Follows `plan` from a state on the way to `node`. Returns where its target came up.
-    fn probe(&mut self, node: &Node, from: &Snapshot, tick: u32, plan: &Plan) -> Option<Site> {
+    /// Follows `plan` from a state on the way to `node`. Returns where its target came up and what
+    /// the other fighter lost from there on.
+    fn probe(
+        &mut self,
+        node: &Node,
+        from: &Snapshot,
+        tick: u32,
+        plan: &Plan,
+    ) -> Option<(Site, i32)> {
         let player = node.pose.player;
+        let opponent = usize::from(player != 1);
         self.session.load(from);
         self.script = node.script.before(tick);
         let fighter = &self.session.app.world.pool.slots[usize::from(player)];
         let file = self.session.db.file(fighter.file_idx);
         let (file, frame) = (file.map_or(0, |file| file.id), node.pose.frame);
+        let spare = clearing_key(fighter, plan);
         self.command = format!("P{} {file}:{frame} {}", player + 1, plan.name);
         self.tick = tick;
-        self.checker.cut();
+        self.cut();
         self.outcome.probes += 1;
         // A key still down from the way here has to come up before it counts as pressed again.
         let mut delay = 0;
@@ -297,27 +374,28 @@ impl<'a> Explorer<'a> {
             if self.session.is_held(usize::from(player), key) {
                 self.press(player, key, false);
                 let wanted = plan.keys.iter().any(|&(at, k, _)| at == 0 && k == key);
-                delay = delay.max(u32::from(wanted));
+                delay = delay.max(u32::from(wanted || spare == Some(key)));
             }
         }
-        let keys = || {
-            plan.keys
-                .iter()
-                .map(|&(at, key, down)| (at + delay, key, down))
-        };
-        let last_key = keys().map(|(at, ..)| at).max().unwrap_or(0);
+        let mut keys: Vec<_> = spare.into_iter().flat_map(|key| tap(delay, key)).collect();
+        delay += u32::from(spare.is_some());
+        let own_keys = plan.keys.iter();
+        keys.extend(own_keys.map(|&(at, key, down)| (at + delay, key, down)));
+        let last_key = keys.iter().map(|&(at, ..)| at).max().unwrap_or(0);
         let mut reached = None;
         let mut quiet = 0;
         let mut found = false;
         for elapsed in 0..MAX_PROBE_TICKS {
-            for (_, key, down) in keys().filter(|&(at, ..)| at == elapsed) {
+            for &(_, key, down) in keys.iter().filter(|&&(at, ..)| at == elapsed) {
                 self.hold(player, key, down);
             }
+            let before = self.health(opponent);
             if !self.advance() {
                 break;
             }
             if reached.is_none() && elapsed <= last_key + 2 && self.has_arrived(player, plan) {
-                reached = Some(self.site(usize::from(player)));
+                let site = self.site(usize::from(player));
+                reached = Some((site, before));
             }
             found |= self.fresh;
             quiet = if self.fresh || self.thaws() {
@@ -330,7 +408,12 @@ impl<'a> Explorer<'a> {
                 break;
             }
         }
-        reached
+        let left = self.health(opponent);
+        reached.map(|(site, before)| (site, before - left))
+    }
+
+    fn health(&self, slot: usize) -> i32 {
+        self.session.app.world.pool.slots[slot].hp
     }
 
     fn has_arrived(&self, player: u8, plan: &Plan) -> bool {
@@ -394,7 +477,7 @@ impl<'a> Explorer<'a> {
             let other = &self.session.app.world.pool.slots[1];
             let guards = matches!(other.frame_id1, 110..=112);
             self.hold(1, Key::Defend, guards || tick % 4 < 2);
-            self.approach(0, tick, false);
+            self.approach([0, 1], tick, false);
             if !self.advance() {
                 break;
             }
@@ -402,37 +485,48 @@ impl<'a> Explorer<'a> {
     }
 
     /// Walks up to the other fighter and punches it, or walks into it when `into` is set.
-    fn approach(&mut self, player: u8, tick: u32, into: bool) {
-        let slots = [usize::from(player), 1];
-        let [me, other] = slots.map(|slot| self.session.app.world.pool.slots[slot].x);
-        let apart = other - me;
-        let toward = if apart > 0 { Key::Right } else { Key::Left };
-        let walk = into || apart.abs() > 45;
-        self.hold(player, Key::Left, walk && toward == Key::Left);
-        self.hold(player, Key::Right, walk && toward == Key::Right);
-        let punch = !into && apart.abs() <= 70 && tick.is_multiple_of(3);
+    fn approach(&mut self, [player, other]: [u8; 2], tick: u32, into: bool) {
+        let apart = self.follow([player, other], if into { -1 } else { 45 });
+        let punch = !into && apart <= 70 && tick.is_multiple_of(3);
         self.hold(player, Key::Attack, punch);
     }
 
-    /// Has `puncher` punch the other fighter until it is dazed, then player 1 walks into it.
-    fn grab(&mut self, puncher: u8) {
+    /// Walks towards the other fighter while it is farther away than `gap`. Returns how far it is.
+    fn follow(&mut self, [player, other]: [u8; 2], gap: i32) -> i32 {
+        let slots = [player, other].map(usize::from);
+        let [me, other] = slots.map(|slot| self.session.app.world.pool.slots[slot].x);
+        let apart = other - me;
+        let walk = apart.abs() > gap;
+        self.hold(player, Key::Left, walk && apart <= 0);
+        self.hold(player, Key::Right, walk && apart > 0);
+        apart.abs()
+    }
+
+    /// Has `puncher` punch the victim until it is dazed, then the catcher walks into it.
+    fn grab(&mut self, puncher: u8, [catcher, victim]: [u8; 2]) {
         self.restart();
         self.command = "daze and grab".into();
         for tick in 0..GRAB_TICKS {
             let world = &self.session.app.world;
-            if world.pool.slots[0].cpoint_catcher == 1 {
+            if world.pool.slots[usize::from(catcher)].cpoint_catcher == i32::from(victim) {
                 break;
             }
-            let other = &world.pool.slots[1];
+            let other = &world.pool.slots[usize::from(victim)];
             let file = self.session.db.file(other.file_idx);
             let frame = file.and_then(|file| file.frames.get(other.frame_id1 as usize));
             let dazed = frame.is_some_and(|frame| frame.state == STATE_DIZZY);
-            if dazed && puncher != 0 {
-                for key in Key::ALL {
-                    self.hold(puncher, key, false);
+            if puncher != catcher {
+                if dazed {
+                    for key in Key::ALL {
+                        self.hold(puncher, key, false);
+                    }
+                } else {
+                    // Nobody stays dazed for long enough to walk there first.
+                    self.follow([catcher, victim], NEAR);
                 }
             }
-            self.approach(if dazed { 0 } else { puncher }, tick, dazed);
+            let walker = if dazed { catcher } else { puncher };
+            self.approach([walker, victim], tick, dazed);
             if !self.advance() {
                 break;
             }
@@ -492,6 +586,7 @@ impl<'a> Explorer<'a> {
         };
         let app = &mut self.session.app;
         let expected = self.checker.look(app, &self.bg, &site);
+        self.outcome.trail.look(&app.world, &self.session.db, &site);
         if let Some(cases) = self.cases {
             let common = Common::load(&mut app.renderer.cache, &app.vfs, &self.bg);
             let is_sheet = |id| self.checker.is_sheet(&app.renderer.cache, id);
@@ -594,22 +689,21 @@ impl<'a> Explorer<'a> {
             let Some(file) = self.session.db.file(fighter.file_idx) else {
                 continue;
             };
-            // The other fighter only gets to act while it is falling.
+            // The other fighter only gets to act while it is falling or held.
             let falling = matches!(fighter.frame_id1, 182 | 188);
+            let frame = file.frames.get(fighter.frame_id1 as usize);
+            let struggles = hold_of(world, slot) == Hold::Held && frame.is_some_and(has_commands);
             let picking_up =
                 self.scene.item.is_none() || fighter.weapon_type != 0 || self.known.is_empty();
-            let subject = if player == 0 { picking_up } else { falling };
+            let subject = if player == 0 {
+                picking_up
+            } else {
+                falling || struggles
+            };
             if file.obj_type != TYPE_CHARACTER || !subject || fighter.hp <= 0 {
                 continue;
             }
-            let pose = Pose {
-                player,
-                file: fighter.file_idx.0,
-                frame: fighter.frame_id1 as u16,
-                item: fighter.weapon_type,
-                facing: fighter.facing,
-                copies: fighter.uid >= 0 || fighter.transformed_to_id >= 0,
-            };
+            let pose = Pose::of(player, fighter);
             if self.known.insert(pose) && self.tick <= MAX_START_TICK {
                 self.fresh = true;
                 self.queue.push_back(Node {

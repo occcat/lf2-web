@@ -2199,8 +2199,7 @@ impl WorldState {
                     if count > 1 {
                         let spread = (k as f64 * 10.0) / ((count as f64) - 1.0) - 5.0;
                         no.z_velocity += spread;
-                        // mirror_zero_speed_spread (a2b142b)
-                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread, no.facing);
+                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread);
                     }
 
                     if file.obj_type == TYPE_ATTACK && cf_state == 3003 {

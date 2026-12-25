@@ -1667,10 +1667,10 @@ fn apply_defended_hit(
         attacker.y_velocity = -4.0;
         attacker.z_velocity /= -1.5;
     }
+    // A heavy weapon loses speed only while it flies at the one it hit. On its way out it does not.
     if att_f1.state == 2000
-        && ((injured.x < attacker.x && attacker.x_velocity >= 0.0)
-            || (attacker.x <= injured.x && attacker.x_velocity <= 0.0))
-        && attacker.x_velocity > 0.0
+        && ((injured.x < attacker.x && attacker.x_velocity < 0.0)
+            || (attacker.x < injured.x && attacker.x_velocity > 0.0))
     {
         attacker.x_velocity /= 2.5;
         attacker.z_velocity /= 2.5;

@@ -1923,7 +1923,7 @@ impl WorldState {
                 &mut self.audio_events,
                 self.mode as i32,
                 i,
-                i32::from(!self.unlimited_mp),
+                self.difficulty,
                 !self.unlimited_mp,
             );
 

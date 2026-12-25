@@ -52,6 +52,10 @@ pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 /// bodies, and NTSD's paper bombs leave a helper without HP behind that plays an endless frame.
 /// Whether the executables they shipped with differ could not be checked.
 ///
+/// Characters that came on with 0 HP count too while somebody holds them. Kate's Firzen catches
+/// whoever is in front of him by merely standing there. Two such players take a victim from each
+/// other on every tick, so that nobody holds it long enough to hit or to throw it.
+///
 /// The limit leaves ordinary fights alone. In 560 runs through the stages of all editions 25526
 /// bodies lay down by themselves, all but 14 of them within 600 ticks. The limit ended 188 others, 187
 /// of them in Kate's second and third edition, where Katian holds on to bodies.
@@ -1585,15 +1589,16 @@ impl WorldState {
     /// Only ticks in the air, in a hit pause or in somebody's hands count, except for clones and
     /// helpers. The pause of whoever was hit is negative. Some of Kate's bosses play a scene of
     /// almost 600 ticks on the ground between their last hit and lying down. Characters that came on
-    /// with 0 HP are not dead. Kate's editions time their scenes with them, or hide one in the air
-    /// for the player to knock down when ready for the next round.
+    /// with 0 HP are not dead, and count only while held. Kate's editions time their scenes with them,
+    /// or hide one in the air for the player to knock down when ready for the next round. None of them
+    /// gets into a caught pose by itself.
     fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32, held: bool) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
             && obj_type == TYPE_CHARACTER
             && obj.team == 5
             && obj.hp <= 0
-            && obj.max_hp > 0
+            && (obj.max_hp > 0 || held)
             && state != STATE_LYING;
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {

@@ -53,7 +53,7 @@ impl BattleRenderConfig {
 }
 
 /// Where to draw an object. Something born while the frames advance has only its exact position until
-/// the bounds of the next tick round it, like the smoke of a stunned fighter. The original draws
+/// the bounds of the next tick round it, like the smoke of a burning fighter. The original draws
 /// before the frames advance and so never shows it earlier.
 pub(crate) fn drawn_position(obj: &Object) -> (i32, i32, i32) {
     (obj.x_position as i32, obj.y, obj.z_position as i32)
@@ -645,7 +645,7 @@ mod tests {
     use super::*;
     use lf2_render::RenderCommand;
 
-    /// The smoke of a stunned fighter spreads at once, though the simulation rounds its place later.
+    /// The smoke of a burning fighter spreads at once, though the simulation rounds its place later.
     #[test]
     fn a_new_object_is_drawn_at_its_exact_place() {
         let smoke = Object {

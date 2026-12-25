@@ -82,9 +82,9 @@ ntsd/battle 60 trace=1bcaa1ccb9a69c99 hash64=04166301220a2e0c world=b0537c17e351
 ntsd/battle 120 trace=89d7aa85b249fc28 hash64=c283981d43d28549 world=4331ae9a5e3c4fac live=a73076af9cdf55d6 residue=26c4ddda9f96bf44
 ntsd/battle 180 trace=d402a1b33696e8d7 hash64=e66c7b177589bd3d world=6b078cdd1ae6e845 live=1f5d8e00345ee8dc residue=762b879e8f6b7edf
 ntsd/battle 240 trace=bbfb955ad8bd71c8 hash64=472226a099130f01 world=7fad9899d1cf93fc live=9756ccfab243c64d residue=408237711db1f3ad
-ntsd/battle 300 trace=7203dee8c17cb04a hash64=2ca5145865d0aab1 world=93fe28514b911b79 live=39f2a1cde79c7725 residue=a3a0ade39de761d9
-ntsd/battle 360 trace=9825f140923b9e6a hash64=25a8973e9662184d world=5af84b6ec4cef42d live=b00a53e0f498d2d2 residue=9f3544bd8931792d
-ntsd/battle 420 trace=9e5f4cd3878b874e hash64=a687ecbb306a6ef1 world=b32d060da126b6dc live=062dbbd5d7490568 residue=9060405d06332e87
-ntsd/battle 480 trace=b53fd7158454b5b8 hash64=57424eeed7b60bf8 world=a279c867577d5d91 live=bae1dd6723d2cbae residue=cd0c4b99f588e32d
-ntsd/battle 540 trace=50b44169459dddb4 hash64=6b345dd0e6b40012 world=5e836b3671afde02 live=6d3b379546aefcfd residue=4f477dee5c84eb55
-ntsd/battle 600 trace=2840bb6759cf8c9e hash64=da0cfa47265233b9 world=76b3f70a6133e3a1 live=6e81142e36fe2706 residue=54c334ad5a213049
+ntsd/battle 300 trace=7203dee8c17cb04a hash64=2ca5145865d0aab1 world=be5ef022f6bdd8e6 live=39f2a1cde79c7725 residue=a3a0ade39de761d9
+ntsd/battle 360 trace=9825f140923b9e6a hash64=25a8973e9662184d world=84df92a442c5b0fb live=b00a53e0f498d2d2 residue=9f3544bd8931792d
+ntsd/battle 420 trace=98cf7c58209e1b7c hash64=a687ecbb306a6ef1 world=a22d67f1d67445f8 live=062dbbd5d7490568 residue=9060405d06332e87
+ntsd/battle 480 trace=f818243e2a3241d8 hash64=57424eeed7b60bf8 world=d2b8187fe69f2dbb live=bae1dd6723d2cbae residue=cd0c4b99f588e32d
+ntsd/battle 540 trace=a88bd3b31b633f2e hash64=6b345dd0e6b40012 world=0f9db74b632f4fa2 live=6d3b379546aefcfd residue=4f477dee5c84eb55
+ntsd/battle 600 trace=af786dc58f3cae37 hash64=da0cfa47265233b9 world=0c4926e370d7e1ad live=6e81142e36fe2706 residue=54c334ad5a213049

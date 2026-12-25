@@ -190,6 +190,8 @@ fn finish(app: &mut Lf2App, health: impl Fn(i32) -> (i32, i32)) {
     assert_eq!(app.router.scene, SceneId::Tournament);
     let after = progress(app);
     for _ in 0..10 {
+        // The keyboard repeats a key that is held.
+        app.send_vk_down(attack);
         app.step_one_tick();
     }
     assert_eq!(app.router.scene, SceneId::Tournament);

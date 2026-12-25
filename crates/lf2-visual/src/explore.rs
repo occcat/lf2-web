@@ -9,12 +9,13 @@ use crate::cases::Cases;
 use crate::check::{Checker, Findings, Kind, Site, Subject};
 use crate::expect::Common;
 use crate::moves::{arrived, has_commands, plans, Plan};
-use crate::plan::{fusion_partner, Job};
+use crate::plan::{fusion_partner, Job, Start};
 use crate::script::{Key, KeyEvent, Scene, Script};
 use crate::session::{arena, Session, Snapshot};
 use crate::trail::{hold_of, Hold, Trail};
 use lf2_core::{MAX_OBJECTS, STATE_DIZZY, STATE_ICE, TYPE_CHARACTER};
 use lf2_data::BackgroundDef;
+use lf2_gameplay::Object;
 use lf2_render::compose::ATLAS_LAYERS;
 use lf2_render::{FrameComposer, ReferenceGpu, Software794x550Renderer};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -53,6 +54,19 @@ struct Pose {
     facing: u8,
     /// Took over the looks of another fighter, or can do so again.
     copies: bool,
+}
+
+impl Pose {
+    fn of(player: u8, fighter: &Object) -> Self {
+        Self {
+            player,
+            file: fighter.file_idx.0,
+            frame: fighter.frame_id1 as u16,
+            item: fighter.weapon_type,
+            facing: fighter.facing,
+            copies: fighter.uid >= 0 || fighter.transformed_to_id >= 0,
+        }
+    }
 }
 
 /// A pose and how to get there.
@@ -146,6 +160,8 @@ pub struct Explorer<'a> {
     known: HashSet<Pose>,
     /// Try everything from every frame rather than once per state.
     thorough: bool,
+    /// The only pose to try the commands of.
+    from: Option<Start>,
     /// Plans that need no second try: by file, state, in the air or not, item, facing and name.
     settled: HashSet<(Pose, u32, &'static str, u32)>,
     queue: VecDeque<Node>,
@@ -184,6 +200,7 @@ impl<'a> Explorer<'a> {
             start: None,
             known: HashSet::new(),
             thorough: job.thorough,
+            from: job.from.clone(),
             cases,
             settled: HashSet::new(),
             queue: VecDeque::new(),
@@ -198,7 +215,9 @@ impl<'a> Explorer<'a> {
         self.bg = self.session.background().clone();
         self.start = Some(self.session.save());
         self.observe();
-        if self.scene.stage.is_some() {
+        if let Some(start) = self.from.take() {
+            self.retry(start);
+        } else if self.scene.stage.is_some() {
             if self.watch(STAGE_TICKS) {
                 let part = self.session.app.world.stage_runtime.current_phase + 1;
                 self.outcome.unfinished = Some(format!("{}: part {part}", self.scene));
@@ -218,7 +237,7 @@ impl<'a> Explorer<'a> {
             self.grab(1, [1, 0]);
         }
         while let Some(node) = self.queue.pop_front() {
-            self.expand(&node);
+            self.expand(&node, false);
         }
         self.outcome.findings = self.checker.findings;
         self.outcome.poses = self.known.len();
@@ -243,25 +262,38 @@ impl<'a> Explorer<'a> {
         self.outcome.trail.resume(world, &self.session.db);
     }
 
-    /// Plays the way to `node` again and keeps the last few states on it, newest first.
-    fn return_to(&mut self, node: &Node) -> Vec<(Snapshot, u32)> {
+    /// Plays `script` again up to tick `end` and keeps the last few states on it, newest first.
+    fn return_to(&mut self, script: &Script, end: u32) -> Vec<(Snapshot, u32)> {
         self.restart();
         let mut states = Vec::with_capacity(MAX_LEAD + 1);
-        for tick in 0..node.tick {
-            if tick + MAX_LEAD as u32 >= node.tick {
+        for tick in 0..end {
+            if tick + MAX_LEAD as u32 >= end {
                 states.push((self.session.save(), tick));
             }
-            self.session.press(&node.script, tick);
+            self.session.press(script, tick);
             self.session.step();
         }
-        states.push((self.session.save(), node.tick));
+        states.push((self.session.save(), end));
         states.reverse();
         states
     }
 
-    fn expand(&mut self, node: &Node) {
+    /// Tries the commands of one pose and nothing else.
+    fn retry(&mut self, start: Start) {
+        self.return_to(&start.script, start.tick);
+        let pool = &self.session.app.world.pool;
+        let node = Node {
+            pose: Pose::of(start.player, &pool.slots[usize::from(start.player)]),
+            script: start.script,
+            tick: start.tick,
+        };
+        self.expand(&node, true);
+        self.queue.clear();
+    }
+
+    fn expand(&mut self, node: &Node, only_commands: bool) {
         let Pose { player, .. } = node.pose;
-        let states = self.return_to(node);
+        let states = self.return_to(&node.script, node.tick);
         let world = &self.session.app.world;
         let fighter = &world.pool.slots[usize::from(player)];
         let Some(file) = self.session.db.file(fighter.file_idx) else {
@@ -273,7 +305,8 @@ impl<'a> Explorer<'a> {
         };
         let (file_id, frame) = (file.id, fighter.frame_id1);
         let airborne = fighter.y < 0;
-        for plan in plans(world, file, player) {
+        let plans = plans(world, file, player).into_iter();
+        for plan in plans.filter(|plan| !only_commands || plan.target.is_some()) {
             // Which frame it is does not matter for these.
             let pose = Pose {
                 frame: airborne.into(),
@@ -651,14 +684,7 @@ impl<'a> Explorer<'a> {
             if file.obj_type != TYPE_CHARACTER || !subject || fighter.hp <= 0 {
                 continue;
             }
-            let pose = Pose {
-                player,
-                file: fighter.file_idx.0,
-                frame: fighter.frame_id1 as u16,
-                item: fighter.weapon_type,
-                facing: fighter.facing,
-                copies: fighter.uid >= 0 || fighter.transformed_to_id >= 0,
-            };
+            let pose = Pose::of(player, fighter);
             if self.known.insert(pose) && self.tick <= MAX_START_TICK {
                 self.fresh = true;
                 self.queue.push_back(Node {

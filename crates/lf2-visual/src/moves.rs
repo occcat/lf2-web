@@ -2,8 +2,8 @@
 
 use crate::script::Key;
 use lf2_core::{
-    FACING_RIGHT, STATE_CATCHING, STATE_DASHING, STATE_JUMPING, STATE_RUNNING, STATE_STANDING,
-    STATE_WALKING, TYPE_HEAVY_WEAPON,
+    FACING_RIGHT, STATE_DASHING, STATE_JUMPING, STATE_RUNNING, STATE_STANDING, STATE_WALKING,
+    TYPE_HEAVY_WEAPON,
 };
 use lf2_data::{FileDef, FrameDef};
 use lf2_gameplay::WorldState;
@@ -37,7 +37,11 @@ pub fn is_skipped(frame: &FrameDef) -> bool {
 pub fn arrived(file: &FileDef, target: u32, frame: u32) -> bool {
     let entry = file.frames.get(target as usize);
     let follows = |next: u32| next == frame || next == 999 && IDLE.contains(&frame);
-    frame == target || entry.is_some_and(|it| is_skipped(it) && follows(it.next.unsigned_abs()))
+    // Standing up in the air means falling.
+    let stops = target == IDLE[0] && IDLE.contains(&frame);
+    frame == target
+        || stops
+        || entry.is_some_and(|it| is_skipped(it) && follows(it.next.unsigned_abs()))
 }
 
 fn tap(at: u32, key: Key) -> [(u32, Key, bool); 2] {
@@ -75,6 +79,48 @@ fn command(name: &'static str, keys: &[Key], target: u32, frame: &FrameDef) -> P
         target: Some(target),
         leads,
     }
+}
+
+/// The commands of a frame that a fighter can use, with their keys and the frame they lead to.
+fn commands(frame: &FrameDef) -> impl Iterator<Item = (&'static str, &'static [Key], u32)> {
+    use Key::{Attack, Defend, Down, Jump, Left, Right, Up};
+    let commands: [(&'static str, &'static [Key], u32); 14] = [
+        ("A", &[Attack], frame.hit_a),
+        ("D", &[Defend], frame.hit_d),
+        ("J", &[Jump], frame.hit_j),
+        ("D>A", &[Defend, Right, Attack], frame.hit_fa),
+        ("D<A", &[Defend, Left, Attack], frame.hit_fa),
+        ("D^A", &[Defend, Up, Attack], frame.hit_ua),
+        ("DvA", &[Defend, Down, Attack], frame.hit_da),
+        ("D>J", &[Defend, Right, Jump], frame.hit_fj),
+        ("D<J", &[Defend, Left, Jump], frame.hit_fj),
+        ("D^J", &[Defend, Up, Jump], frame.hit_uj),
+        ("DvJ", &[Defend, Down, Jump], frame.hit_dj),
+        ("DJA", &[Defend, Jump, Attack], frame.hit_ja),
+        ("cpoint A", &[Attack], frame.cpoint.aaction as u32),
+        ("cpoint J", &[Jump], frame.cpoint.jaction as u32),
+    ];
+    let catching = catches(frame);
+    commands
+        .into_iter()
+        .filter_map(move |(name, keys, target)| {
+            let target = (target as i32).unsigned_abs();
+            let exists = target != 0 && (target < 400 || target == 999);
+            let usable = exists && (catching || !name.starts_with('c'));
+            usable.then_some((name, keys, target % 999))
+        })
+}
+
+/// Holding somebody goes with its own state as a rule, but the keys only ask for the point.
+fn catches(frame: &FrameDef) -> bool {
+    frame.cpoint.kind == 1
+}
+
+/// The names of the plans that show whether a command of `frame` works.
+pub fn command_names(frame: &FrameDef) -> Vec<&'static str> {
+    let throws = catches(frame) && frame.cpoint.taction != 0;
+    let names = commands(frame).map(|(name, ..)| name);
+    names.chain(throws.then_some("throw")).collect()
 }
 
 /// Whether the data gives a frame keys of its own.
@@ -115,36 +161,14 @@ pub fn plans(world: &WorldState, file: &FileDef, player: u8) -> Vec<Plan> {
         (Left, Right)
     };
     let mut plans = Vec::new();
-
-    let commands: [(&'static str, &[Key], u32); 14] = [
-        ("A", &[Attack], frame.hit_a),
-        ("D", &[Defend], frame.hit_d),
-        ("J", &[Jump], frame.hit_j),
-        ("D>A", &[Defend, Right, Attack], frame.hit_fa),
-        ("D<A", &[Defend, Left, Attack], frame.hit_fa),
-        ("D^A", &[Defend, Up, Attack], frame.hit_ua),
-        ("DvA", &[Defend, Down, Attack], frame.hit_da),
-        ("D>J", &[Defend, Right, Jump], frame.hit_fj),
-        ("D<J", &[Defend, Left, Jump], frame.hit_fj),
-        ("D^J", &[Defend, Up, Jump], frame.hit_uj),
-        ("DvJ", &[Defend, Down, Jump], frame.hit_dj),
-        ("DJA", &[Defend, Jump, Attack], frame.hit_ja),
-        ("cpoint A", &[Attack], frame.cpoint.aaction.unsigned_abs()),
-        ("cpoint J", &[Jump], frame.cpoint.jaction.unsigned_abs()),
-    ];
-    let catching = frame.state == STATE_CATCHING && frame.cpoint.kind == 1;
-    for (name, keys, target) in commands {
-        let target = (target as i32).unsigned_abs();
-        if target == 0 || target >= 400 && target != 999 || name.starts_with('c') && !catching {
-            continue;
-        }
-        plans.push(command(name, keys, target % 999, frame));
+    for (name, keys, target) in commands(frame) {
+        plans.push(command(name, keys, target, frame));
     }
     if player > 0 {
         return plans;
     }
     plans.push(action("wait", []));
-    if catching {
+    if catches(frame) {
         // Only some of the frames of a grab lead to a throw.
         let taction = frame.cpoint.taction.unsigned_abs();
         for (name, way) in [("throw", ahead), ("throw back", back)] {

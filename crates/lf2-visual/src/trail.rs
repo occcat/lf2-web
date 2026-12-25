@@ -7,7 +7,7 @@ use crate::explore::FrameKey;
 use lf2_core::{MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::AssetDb;
 use lf2_gameplay::{Object, WorldState};
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 
 /// Seats keep their fighter for the whole match. Another file there means a transformation, while
 /// any other slot may have been given to a new object.
@@ -85,7 +85,10 @@ impl Trail {
             let Some(now) = now.filter(|now| before != Some(*now)) else {
                 continue;
             };
-            self.stances.entry(now).or_insert_with(|| site(slot));
+            let known = self.stances.get(&now);
+            if known.is_none_or(|known| rank(slot) < rank(known.slot)) {
+                self.stances.insert(now, site(slot));
+            }
             let same = |before: &Stance| before.file == now.file || slot < SEATS;
             if let Some(before) = before.filter(same) {
                 let step = (before, (now.file, now.frame));
@@ -95,10 +98,23 @@ impl Trail {
     }
 }
 
-/// Keeps the earlier site of what both have seen.
+/// Fighters under control come first, since there keys can be tried.
+fn rank(slot: usize) -> usize {
+    slot.min(2)
+}
+
+/// Keeps the better site of what both have seen, or the earlier one.
 pub fn merge<K: Ord>(all: &mut Firsts<K>, more: Firsts<K>) {
     for (key, site) in more {
-        all.entry(key).or_insert(site);
+        match all.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(site);
+            }
+            Entry::Occupied(mut entry) if rank(site.slot) < rank(entry.get().slot) => {
+                entry.insert(site);
+            }
+            Entry::Occupied(_) => {}
+        }
     }
 }
 
@@ -180,5 +196,13 @@ mod tests {
         assert_eq!(hold_of(&world, 1), Hold::Held);
         world.pool.exists[0] = false;
         assert_eq!(hold_of(&world, 1), Hold::None);
+    }
+
+    #[test]
+    fn a_fighter_under_control_is_the_better_witness() {
+        let mut all = Firsts::from([(1, site(5)(6)), (2, site(5)(0))]);
+        merge(&mut all, Firsts::from([(1, site(9)(0)), (2, site(1)(6))]));
+        assert_eq!((all[&1].tick, all[&1].slot), (9, 0));
+        assert_eq!((all[&2].tick, all[&2].slot), (5, 0));
     }
 }

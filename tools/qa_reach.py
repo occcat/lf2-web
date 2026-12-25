@@ -20,6 +20,7 @@ COMMANDS = {
             "Fj": ["D>J", "D<J"], "Uj": ["D^J"], "Dj": ["DvJ"], "ja": ["DJA"]},
     "cpoint": {"a": ["cpoint A"], "j": ["cpoint J"], "throw": ["throw", "throw back"]},
 }
+KINDS = {"keys": "按键走得到", "posed": "摆位，未确认可达"}
 REASONS = {"form": "没见过这个变身", "pose": "没见过这个姿势", "command": "姿势到过，这一招没有打出来",
            "unchecked": "没有核对"}
 IDLE = {0, 212}
@@ -155,8 +156,8 @@ def main():
         annotate(plan, read_reached(args.reached, edition))
         cases = (*plan["cases"], *plan["basic_cases"])
         reasons = Counter(start_of(case)["reason"] for case in cases if is_posed(case))
-        print(f"{edition}：{len(cases)} 例，按键走得到 {len(cases) - reasons.total()} 例，"
-              f"摆位，未确认可达 {reasons.total()} 例"
+        print(f"{edition}：{len(cases)} 例，{KINDS['keys']} {len(cases) - reasons.total()} 例，"
+              f"{KINDS['posed']} {reasons.total()} 例"
               + "".join(f"，{REASONS[reason]} {count}" for reason, count in reasons.most_common()))
         if args.list:
             print(*(f"  {line}" for line in describe(plan)), sep="\n")

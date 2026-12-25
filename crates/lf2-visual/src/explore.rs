@@ -8,7 +8,7 @@ use crate::album::{Album, Rank};
 use crate::cases::Cases;
 use crate::check::{Checker, Findings, Kind, Site, Subject};
 use crate::expect::Common;
-use crate::moves::{plans, Plan};
+use crate::moves::{arrived, plans, Plan};
 use crate::plan::{fusion_partner, Job};
 use crate::script::{Key, KeyEvent, Scene, Script};
 use crate::session::{arena, Session, Snapshot};
@@ -120,6 +120,8 @@ pub struct Explorer<'a> {
     scene: Scene,
     scene_text: String,
     script: Script,
+    /// What is being tried, for the reader.
+    command: String,
     tick: u32,
     start: Option<Snapshot>,
     known: HashSet<Pose>,
@@ -158,6 +160,7 @@ impl<'a> Explorer<'a> {
             scene_text: job.scene.to_string(),
             scene: job.scene.clone(),
             script: Script::default(),
+            command: "opening".into(),
             tick: 0,
             start: None,
             known: HashSet::new(),
@@ -281,6 +284,10 @@ impl<'a> Explorer<'a> {
         let player = node.pose.player;
         self.session.load(from);
         self.script = node.script.before(tick);
+        let fighter = &self.session.app.world.pool.slots[usize::from(player)];
+        let file = self.session.db.file(fighter.file_idx);
+        let (file, frame) = (file.map_or(0, |file| file.id), node.pose.frame);
+        self.command = format!("P{} {file}:{frame} {}", player + 1, plan.name);
         self.tick = tick;
         self.checker.cut();
         self.outcome.probes += 1;
@@ -309,8 +316,7 @@ impl<'a> Explorer<'a> {
             if !self.advance() {
                 break;
             }
-            let frame = self.session.app.world.pool.slots[usize::from(player)].frame_id1;
-            if reached.is_none() && plan.target == Some(frame) && elapsed <= last_key + 2 {
+            if reached.is_none() && elapsed <= last_key + 2 && self.has_arrived(player, plan) {
                 reached = Some(self.site(usize::from(player)));
             }
             found |= self.fresh;
@@ -325,6 +331,13 @@ impl<'a> Explorer<'a> {
             }
         }
         reached
+    }
+
+    fn has_arrived(&self, player: u8, plan: &Plan) -> bool {
+        let fighter = &self.session.app.world.pool.slots[usize::from(player)];
+        let file = self.session.db.file(fighter.file_idx);
+        file.zip(plan.target)
+            .is_some_and(|(file, target)| arrived(file, target, fighter.frame_id1))
     }
 
     /// Whether a fighter is frozen that has not been seen to break the ice yet.
@@ -352,6 +365,7 @@ impl<'a> Explorer<'a> {
     /// Lets player 1 and its ally run into each other, then waits for them to part again.
     fn fuse(&mut self) {
         self.restart();
+        self.command = "merge".into();
         let ahead = self.session.app.world.pool.slots[0].x < self.session.app.world.pool.slots[2].x;
         let keys = if ahead {
             [Key::Right, Key::Left]
@@ -375,6 +389,7 @@ impl<'a> Explorer<'a> {
     /// Hits the other fighter while it guards, until the guard breaks.
     fn wear_down(&mut self) {
         self.restart();
+        self.command = "break the guard".into();
         for tick in 0..GUARD_TICKS {
             let other = &self.session.app.world.pool.slots[1];
             let guards = matches!(other.frame_id1, 110..=112);
@@ -402,6 +417,7 @@ impl<'a> Explorer<'a> {
     /// Has `puncher` punch the other fighter until it is dazed, then player 1 walks into it.
     fn grab(&mut self, puncher: u8) {
         self.restart();
+        self.command = "daze and grab".into();
         for tick in 0..GRAB_TICKS {
             let world = &self.session.app.world;
             if world.pool.slots[0].cpoint_catcher == 1 {
@@ -435,6 +451,7 @@ impl<'a> Explorer<'a> {
 
     /// Looks on without trying any keys. Tells whether the match is still going on after `ticks`.
     fn watch(&mut self, ticks: u32) -> bool {
+        self.command = "computer players".into();
         let goes_on = (0..ticks).all(|_| self.advance());
         self.queue.clear();
         goes_on
@@ -458,17 +475,20 @@ impl<'a> Explorer<'a> {
             script: self.script.to_string(),
             tick: self.tick,
             slot,
+            command: self.command.clone(),
         }
     }
 
     fn observe(&mut self) {
         self.fresh = false;
         let (scene, script, tick) = (&self.scene_text, &self.script, self.tick);
+        let command = &self.command;
         let site = |slot| Site {
             scene: scene.clone(),
             script: script.to_string(),
             tick,
             slot,
+            command: command.clone(),
         };
         let app = &mut self.session.app;
         let expected = self.checker.look(app, &self.bg, &site);
@@ -556,8 +576,9 @@ impl<'a> Explorer<'a> {
                 other: 0,
             };
             let site = self.site(0);
+            let site = |_| site.clone();
             self.checker
-                .report(subject, wrong as i32, || detail, || site);
+                .report(subject, 0, wrong as i32, || detail, &site);
         }
     }
 

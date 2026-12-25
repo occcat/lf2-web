@@ -593,6 +593,8 @@ impl WorldState {
     /// 1:1 Lift of `app.cpp::dispatch_fkey_action` (`0x00416c70..0x00416f60`).
     pub fn dispatch_fkey_action(&mut self, fkey_vk: u8, rec_out: &mut ReplayFrame10) {
         let stage_fkeys_ok = self.can_use_battle_helpers();
+        // The ending is not a part of the match that could be paused (`0x00416dd0`, `0x00416df0`).
+        let can_pause = !self.curtain_active;
         match fkey_vk {
             FKEY_SECRET_LF2NET => {
                 rec_out.unlock_flags |= ReplayUnlockBits::LF2NET;
@@ -604,7 +606,7 @@ impl WorldState {
                 self.cheat_herofighter = !self.cheat_herofighter;
                 self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
-            v if v == VirtualKey::F1 as u8 => {
+            v if v == VirtualKey::F1 as u8 && can_pause => {
                 self.pause_req = 1 - self.pause_state;
                 self.pause_next = self.pause_req;
                 self.battle_paused = self.pause_req == 1;
@@ -612,7 +614,7 @@ impl WorldState {
                     .push(WorldEvent::BgmPause(self.battle_paused));
                 self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
-            v if v == VirtualKey::F2 as u8 => {
+            v if v == VirtualKey::F2 as u8 && can_pause => {
                 self.pause_next = 1;
                 self.pause_req = 0;
                 self.battle_paused = false;

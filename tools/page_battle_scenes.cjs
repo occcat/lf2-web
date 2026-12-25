@@ -115,11 +115,12 @@ function missingObjects(image, state, data) {
   return {looked, hidden, missing};
 }
 
+const black = ({image}) => checks.flatness(image, [0, 130, WIDTH, 520]) > 0.97;
+
 // Takes a picture of the match as it stands. Who blinks is hidden for two ticks, and for some more while a hit stops it,
 // so whatever is missing is looked for again.
 async function watch(page, data, advance) {
   const look = async () => ({...await page.picture(), state: await page.state()});
-  const black = ({image}) => checks.flatness(image, [0, 130, WIDTH, 520]) > 0.97;
   let first = await look();
   // One stage gives way to the next behind a black screen, which is only wrong if it stays.
   for (let i = 0; i < 30 && black(first); i++) {
@@ -433,9 +434,10 @@ async function items({page, album, data, edition, url, qa}) {
 // Plays a stage on, by itself, until something changes or `limit` ticks are over.
 const playStage = (page, limit, untilGo = false) => page.run((limit, untilGo) => {
   let now, played = 0;
+  // One tick at a time, because some phases of the data last no longer.
   do {
-    now = JSON.parse(Module.UTF8ToString(Module._lf2_qa_stage_advance(Math.min(3, limit - played), 0)));
-    played += 3;
+    now = JSON.parse(Module.UTF8ToString(Module._lf2_qa_stage_advance(1, 0)));
+    played++;
   } while (played < limit && now.status === 'running' && !now.events.length && !(untilGo && now.go));
   Module._qa_render();
   return now;
@@ -489,6 +491,8 @@ async function stages({page, album, data, edition, url, qa, only}) {
         const inPhase = () => now.phase === phase && now.stage === stage && now.status === 'running';
         if (!seen.has(phase)) {
           seen.add(phase);
+          // A phase without enemies is over within a few ticks, and then its first one is all there is to see.
+          const first = await page.picture();
           let best = null;
           const findings = new Set();
           for (const wait of [6, 60, 90, 180]) {
@@ -502,7 +506,8 @@ async function stages({page, album, data, edition, url, qa, only}) {
             if (!best || shot.looked >= best.looked) best = shot;
           }
           if (best) album.add(`${label} phase ${phase}`, best.image, [], {looked: best.looked, hidden: best.notes.hidden, doubts: findings.size});
-          else album.note(`${label} phase ${phase}`, 'over before a picture could be taken');
+          else if (black(first)) album.note(`${label} phase ${phase}`, 'over behind the black screen');
+          else album.add(`${label} phase ${phase}`, first.image, [first.wrong !== 0 && `GPU and CPU differ: ${first.wrong}`], {tick: 0});
           if (now.events.length || !inPhase()) continue;
         }
         now = await playStage(page, 30000, !went);
@@ -523,10 +528,10 @@ async function stages({page, album, data, edition, url, qa, only}) {
         }
       }
     }
-    const phases = [...seen].filter(key => key !== 'go').length;
+    const missed = Array.from({length: count}, (_, phase) => phase).filter(phase => !seen.has(phase));
     if (!over && MUSIC_BOX[edition] === stage) album.note(label, 'the room with the music boxes has no end');
-    else if (!over) album.fail(label, `not finished, ${phases} of ${count} phases seen`);
-    else if (phases < count) album.note(label, `${phases} of ${count} phases seen`);
+    else if (!over) album.fail(label, `not finished, ${missed.length ? `phases ${missed} not seen` : 'but every phase seen'}`);
+    else if (missed.length) album.note(label, `phases ${missed} not seen`);
   }
 }
 

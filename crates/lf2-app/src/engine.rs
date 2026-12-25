@@ -1337,7 +1337,8 @@ impl Lf2App {
                 self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
             }
         } else {
-            self.audio.bgm.play("bgm/stage1.wma");
+            let lot = self.router.visual_rng.next_u32();
+            self.audio.bgm.play_choice(lot);
         }
 
         self.router.scene = SceneId::Battle;
@@ -1383,8 +1384,9 @@ impl Lf2App {
         world.battle_hud_ctx = armies;
     }
 
+    /// Leaves the match for the choice of the mode, which is the main menu of the original.
     pub fn return_to_menu(&mut self) {
-        self.return_to(SceneId::Title);
+        self.return_to(SceneId::ModeSelect);
     }
 
     /// Leaves the match for a page that has the music of the menu.
@@ -1413,6 +1415,11 @@ impl Lf2App {
     fn leave_finished_match(&mut self, next: SceneId) {
         if !matches!(next, SceneId::BattleSetup | SceneId::CharSelect) {
             return self.return_to(next);
+        }
+        if self.world.mode == GameMode::Stage {
+            // The options name the stage that the players got to.
+            let chapter = self.world.stage_runtime.current_stage_id / 10;
+            self.router.char_select.selected_stage_choice = chapter as i32;
         }
         self.close_match();
         self.router.input.clear_fkey_latches();
@@ -2255,7 +2262,7 @@ impl Lf2App {
                         next_scene = Some(match self.world.mode {
                             GameMode::Battle => SceneId::BattleSetup,
                             GameMode::Vs | GameMode::Stage if !ended => SceneId::CharSelect,
-                            _ => SceneId::Title,
+                            _ => SceneId::ModeSelect,
                         });
                     }
                 }
@@ -2375,6 +2382,14 @@ impl Lf2App {
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
+                }
+                HostAction::ChangeMusic(step) => {
+                    if self.router.char_select.selected_mode == GameMode::Stage {
+                        self.audio.bgm.toggle();
+                    } else {
+                        self.audio.bgm.choose(*step);
+                    }
+                    self.flush_bgm_commands();
                 }
                 // The setup page may still have the music of the last match.
                 HostAction::ChangeScene(SceneId::ModeSelect)
@@ -2549,6 +2564,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            music: self.audio.bgm.track_id(),
             championship: &self.world.tournament_mgr,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);

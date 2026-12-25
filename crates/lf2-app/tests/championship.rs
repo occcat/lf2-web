@@ -420,7 +420,7 @@ fn f4_leaves_the_championship() {
     let mut app = championship(GameMode::OneOnOne, &[0], 1);
     assert!(next_match(&mut app));
     hold(&mut app, VirtualKey::F4.as_u8(), 3);
-    assert_eq!(app.router.scene, SceneId::Title);
+    assert_eq!(app.router.scene, SceneId::ModeSelect);
 }
 
 /// The web page can start a match at any time.

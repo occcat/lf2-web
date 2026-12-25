@@ -5,6 +5,8 @@ use core::fmt;
 use std::collections::VecDeque;
 
 #[cfg(not(target_arch = "wasm32"))]
+use crate::lobby::answer_while_playing;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::{SocketAddr, UdpSocket};
@@ -184,19 +186,19 @@ impl NetTransport for UdpTransport {
     }
 
     fn recv_datagram(&mut self, out: &mut [u8]) -> Option<(PeerId, usize)> {
-        match self.socket.recv_from(out) {
-            Ok((len, src)) => {
-                // Prefer direct address map; if arriving via relay, derive sender from datagram header!
-                let peer = self.addr_to_peer.get(&src).copied().unwrap_or_else(|| {
-                    if len >= 2 {
-                        PeerId(out[1] & 0x0F)
-                    } else {
-                        PeerId(0)
-                    }
-                });
-                Some((peer, len))
+        loop {
+            let (len, src) = self.socket.recv_from(out).ok()?;
+            if let Some(&peer) = self.addr_to_peer.get(&src) {
+                return Some((peer, len));
             }
-            Err(_) => None,
+            // Somebody else who would like to play has to know that there is a match already.
+            if let Some(answer) = answer_while_playing(&out[..len]) {
+                let _ = self.send_raw_to(src, &answer);
+                continue;
+            }
+            // Whoever comes via the relay is named in the header.
+            let named = out[..len].get(1).map_or(0, |flags| flags & 0x0F);
+            return Some((PeerId(named), len));
         }
     }
 }

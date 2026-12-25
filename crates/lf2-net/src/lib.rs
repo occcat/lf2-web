@@ -7,6 +7,7 @@
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod audio;
+pub mod identity;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lobby;
 pub mod protocol;
@@ -17,6 +18,7 @@ pub mod sim;
 pub mod transport;
 
 pub use audio::{AudioAction, AudioCancelEvent, AudioRollbackTracker, AUDIO_CANCEL_FADE_MS};
+pub use identity::GameIdentity;
 #[cfg(not(target_arch = "wasm32"))]
 pub use lobby::{local_ip, LobbyFailure, LobbyState, MatchLobby, MatchStart, JOIN_TIMEOUT_MS};
 pub use protocol::{
@@ -226,6 +228,7 @@ mod tests {
                 player_slots: vec![1],
             }],
             spectator_delay_frames: 2,
+            game: GameIdentity::default(),
         };
         let cfg_b = SessionConfig {
             local_peer_id: PeerId(1),
@@ -236,6 +239,7 @@ mod tests {
                 player_slots: vec![0],
             }],
             spectator_delay_frames: 2,
+            game: GameIdentity::default(),
         };
 
         let mut peer_a = GgpoSession::new(MiniLf2Sim::new(2), WasmDatagramQueue::new(), cfg_a);
@@ -511,6 +515,7 @@ mod tests {
                 player_slots: vec![4, 5],
             }],
             spectator_delay_frames: 1,
+            game: GameIdentity::default(),
         };
         let mut peer_a = GgpoSession::new(MiniLf2Sim::new(6), WasmDatagramQueue::new(), cfg_a);
         peer_a.advance_tick(&[(0, 0x10), (1, 0x20)]);

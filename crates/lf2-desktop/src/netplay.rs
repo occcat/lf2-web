@@ -33,8 +33,8 @@ impl AppDesktopHost {
                 );
             }
             let failed = |err| format!("cannot host on '{bind_addr}': {err}");
-            let lobby =
-                MatchLobby::host(bind_addr, self.edition_id(), cfg.net_seed).map_err(failed)?;
+            let lobby = MatchLobby::host(bind_addr, self.app.game_identity(), cfg.net_seed)
+                .map_err(failed)?;
             let bound = lobby.local_addr().map_err(failed)?;
             self.show_lobby();
             let screen = &mut self.app.router.net_lobby;
@@ -47,7 +47,7 @@ impl AppDesktopHost {
             let addr: SocketAddr = host
                 .parse()
                 .map_err(|err| format!("invalid --net-connect '{host}': {err}"))?;
-            let lobby = MatchLobby::join(addr, self.edition_id())
+            let lobby = MatchLobby::join(addr, self.app.game_identity())
                 .map_err(|err| format!("cannot connect to {addr}: {err}"))?;
             self.show_lobby();
             let (ip, port) = (addr.ip().to_string(), addr.port());
@@ -60,7 +60,7 @@ impl AppDesktopHost {
     /// "Host Game" in the lobby.
     pub(crate) fn host_from_menu(&mut self, port: u16) {
         let bind_addr = SocketAddr::new(self.host_ip, port).to_string();
-        match MatchLobby::host(&bind_addr, self.edition_id(), clock_seed()) {
+        match MatchLobby::host(&bind_addr, self.app.game_identity(), clock_seed()) {
             Ok(lobby) => self.wait_in(lobby),
             Err(err) => {
                 let text = format!("Cannot open UDP port {port}. Is it in use?");
@@ -76,7 +76,7 @@ impl AppDesktopHost {
             self.fail_lobby(text.into(), &ip);
             return;
         };
-        match MatchLobby::join(SocketAddr::new(ip, port), self.edition_id()) {
+        match MatchLobby::join(SocketAddr::new(ip, port), self.app.game_identity()) {
             Ok(lobby) => self.wait_in(lobby),
             Err(err) => self.fail_lobby("Cannot open a UDP port to connect from.".into(), &err),
         }
@@ -88,7 +88,16 @@ impl AppDesktopHost {
             return;
         };
         match lobby.poll(dt_ms) {
-            LobbyState::Waiting => {}
+            LobbyState::Waiting => {
+                let hint = lobby.refused().map(refusal_text).unwrap_or_default();
+                if hint != self.app.router.net_lobby.hint {
+                    if !hint.is_empty() {
+                        eprintln!("[lf2-desktop] {hint}");
+                    }
+                    self.app.router.net_lobby.hint = hint;
+                    self.app.request_redraw();
+                }
+            }
             LobbyState::Ready => self.start_match(),
             LobbyState::Failed(failure) => {
                 let text = failure_text(&failure, self.app.edition());
@@ -178,10 +187,6 @@ impl AppDesktopHost {
         self.app.router.net_lobby.mark_error(text);
         self.app.request_redraw();
     }
-
-    fn edition_id(&self) -> u8 {
-        self.app.edition().as_index() as u8
-    }
 }
 
 /// At most 50 characters fit into the lobby.
@@ -193,7 +198,23 @@ fn failure_text(failure: &LobbyFailure, edition: Edition) -> String {
             Edition::from_index(i32::from(*theirs)).as_str(),
             edition.as_str()
         ),
-        LobbyFailure::OtherProtocol => "The host runs another version of this program.".into(),
+        LobbyFailure::OtherVersion => "The host runs another version of this program.".into(),
+        LobbyFailure::OtherData => "The host has other game data files.".into(),
+        LobbyFailure::Occupied => "The host is playing with somebody else.".into(),
+    }
+}
+
+/// What a host sees when it had to send a guest away. The same limit applies.
+fn refusal_text(why: &LobbyFailure) -> String {
+    match why {
+        LobbyFailure::OtherEdition(theirs) => format!(
+            "Refused a player with edition {}.",
+            Edition::from_index(i32::from(*theirs)).as_str()
+        ),
+        LobbyFailure::OtherData => "Refused a player with other game data files.".into(),
+        LobbyFailure::OtherVersion | LobbyFailure::NoAnswer(_) | LobbyFailure::Occupied => {
+            "Refused a player with another version.".into()
+        }
     }
 }
 
@@ -207,6 +228,7 @@ pub fn clock_seed() -> u32 {
 mod tests {
     use std::net::{Ipv4Addr, UdpSocket};
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use lf2_app::{Lf2App, NetLobbyState};
     use lf2_core::constants::VirtualKey;
@@ -354,6 +376,25 @@ mod tests {
     }
 
     #[test]
+    fn every_text_about_a_failure_is_its_own_and_fits_the_lobby() {
+        let failures = [
+            LobbyFailure::NoAnswer("255.255.255.255:65535".parse().unwrap()),
+            LobbyFailure::Occupied,
+            LobbyFailure::OtherEdition(0),
+            LobbyFailure::OtherVersion,
+            LobbyFailure::OtherData,
+        ];
+        let mut texts: Vec<_> = (failures.iter())
+            .map(|failure| failure_text(failure, Edition::Vanilla))
+            .chain(failures[2..].iter().map(refusal_text))
+            .collect();
+        assert!(texts.iter().all(|text| text.is_ascii() && text.len() <= 50));
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), 8);
+    }
+
+    #[test]
     fn the_lobby_says_why_there_is_no_match() {
         let mut host = computer(Edition::Vanilla);
         open_lobby(&mut host, 0);
@@ -369,15 +410,34 @@ mod tests {
         assert!(error_in(&other).starts_with("This is not an IP address."));
 
         let mut naruto = computer(Edition::Ntsd);
-        open_lobby(&mut naruto, port);
-        connect(&mut naruto, "127.0.0.1");
-        poll_until("the refusal", || {
-            host.tick(0.0);
-            naruto.tick(0.0);
-            naruto.lobby.is_none().then_some(())
-        });
-        let expected = "The host plays edition vanilla, this is ntsd.";
-        assert_eq!(error_in(&naruto), expected);
+        let mut modded = computer(Edition::Vanilla);
+        let db = modded.app.db.as_mut().unwrap();
+        Arc::make_mut(db).gameplay_digest += 1;
+        assert!(host.app.router.net_lobby.hint.is_empty());
+        for (guest, told_to_guest, told_to_host) in [
+            (
+                &mut naruto,
+                "The host plays edition vanilla, this is ntsd.",
+                "Refused a player with edition ntsd.",
+            ),
+            (
+                &mut modded,
+                "The host has other game data files.",
+                "Refused a player with other game data files.",
+            ),
+        ] {
+            open_lobby(guest, port);
+            connect(guest, "127.0.0.1");
+            poll_until("the refusal", || {
+                host.tick(0.0);
+                guest.tick(0.0);
+                guest.lobby.is_none().then_some(())
+            });
+            assert_eq!(error_in(guest), told_to_guest);
+            let lobby = &host.app.router.net_lobby;
+            assert_eq!(lobby.state, NetLobbyState::HostWaiting, "still waiting");
+            assert_eq!(lobby.hint, told_to_host);
+        }
 
         drop(host);
         connect(&mut naruto, "127.0.0.1");

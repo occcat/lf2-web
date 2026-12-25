@@ -26,7 +26,9 @@ pub const FLAG_PING: u8 = 1 << 6;
 ///   and the newest tick of the sender, unless it is sending again what got lost earlier
 /// - `[8..12]` `ack_tick`     : `u32` highest contiguous tick received from remote peer
 /// - `[12..44]``inputs`       : `[u32; 8]` last 8 frames × 4P bitpacked inputs (1 B/player)
-/// - `[44..48]``state_hash32` : `u32` folded 64-bit deterministic state hash at `ack_tick`
+/// - `[44..48]``state_hash32` : `u32` folded 64-bit deterministic state hash at `ack_tick`, or what
+///   the sender plays by ([`crate::GameIdentity`]) while it has no such hash, which is the case
+///   until it has taken over the first input of the receiver
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDatagram {
     pub magic_ver: u8,
@@ -39,13 +41,13 @@ pub struct InputDatagram {
 }
 
 impl InputDatagram {
-    /// Protocol magic & version byte. Raise it whenever this layout changes or the same inputs no
-    /// longer lead to the same match, so that different versions refuse each other instead of
-    /// drifting apart. `0x52` and `0x53` are not available: relay control and lobby datagrams
-    /// start with them.
+    /// Protocol magic & version byte. Raise it whenever this layout changes. `0x52` and `0x53` are
+    /// not available: relay control and lobby datagrams start with them.
     ///
-    /// - `0x51`: until the original's three timing rules were restored.
-    pub const MAGIC_VER: u8 = 0x54;
+    /// There is no need to when the rules of the game change, because players also compare
+    /// [`crate::GameIdentity`]. That is so since `0x55`; `0x51` and `0x54` stand for the rules of
+    /// their time as well.
+    pub const MAGIC_VER: u8 = 0x55;
 
     /// Version byte of an input datagram, whichever version of the game sent it.
     #[inline]
@@ -68,7 +70,8 @@ impl InputDatagram {
         self.flags & 0x0F
     }
 
-    /// Returns `true` if `state_hash32` carries a valid checkpoint hash for `ack_tick`.
+    /// Returns `true` if `state_hash32` carries a valid checkpoint hash for `ack_tick`. Otherwise
+    /// it says what the sender plays by.
     #[inline]
     pub const fn has_checksum(&self) -> bool {
         (self.flags & FLAG_HAS_CHECKSUM) != 0

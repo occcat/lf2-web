@@ -108,7 +108,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 | 房主已有对手 | `The host is playing with somebody else.`，先重试 10 秒 | 没有提示 | 没有提示 |
 
 - **协议版本号**：`InputDatagram::MAGIC_VER`，每个数据报的首字节，大厅报文里的版本跟着它走。只有数据报的格式变了才需要递增，改玩法不用。`0x52` 和 `0x53` 是中继控制报文与大厅报文的首字节，不能用。
-- **引擎指纹**：`lf2_gameplay::ENGINE_FINGERPRINT`，编译时由 [build.rs](../crates/lf2-gameplay/build.rs) 从 `lf2-core`、`lf2-data`、`lf2-gameplay`、`lf2-lua` 的源码算出。同一份源码在各个系统、网页版和桌面版上都相同，与换行符无关。注释和这些目录里的用例也算在内。第三方库的升级不算，要靠对账发现。
+- **引擎指纹**：`lf2_gameplay::ENGINE_FINGERPRINT`，编译时由 [build.rs](../crates/lf2-gameplay/build.rs) 从 `lf2-core`、`lf2-data`、`lf2-gameplay`、`lf2-lua` 的源码算出。**改这四个 crate 的任何源码（含注释和 `src` 里的用例）都会让新旧构建不能互联。**同一份源码在各个系统、网页版和桌面版上都相同，与换行符无关。第三方库的升级不算，要靠对账发现。
 - **玩法数据摘要**：`AssetDb::gameplay_digest`，载入版本时由 `data.txt`、人物与物品、场地和关卡算出，五个版本各不相同。贴图、声音和 Lua 模组不算。
 - `Module.rollback.stats()` 的 `engine` 和 `data` 是本机的两个数，提示版本或数据不同时可以拿来和对方核对。
 

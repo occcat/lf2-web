@@ -9,6 +9,7 @@
 
 use crate::engine::Lf2App;
 use crate::scenes::SceneId;
+use crate::stage_hud::{LETTERS, SURVIVAL_LETTERS};
 use lf2_core::{GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::{phase_spawns, stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use std::collections::VecDeque;
@@ -303,6 +304,10 @@ impl Lf2App {
         }
         for (name, color_key) in BATTLE_TEXTURES {
             cache.request_texture(vfs, name, color_key);
+        }
+        if self.world.mode == GameMode::Stage {
+            cache.request_texture(vfs, LETTERS, true);
+            cache.request_texture(vfs, SURVIVAL_LETTERS, true);
         }
         for file in set.files.iter().filter_map(|&idx| db.file(idx)) {
             if file.small != "none" {

@@ -90,15 +90,12 @@ impl PrewarmSet {
 /// following chapters. Mirrors the stage-clear progression in `WorldState`.
 pub fn stage_chain(catalog: &StageCatalog, first: u32) -> Vec<u32> {
     let mut chain = Vec::new();
-    let mut sid = first;
-    while catalog.get(sid).is_some() && !chain.contains(&sid) {
+    let mut next = catalog.get(first).map(|_| first);
+    while let Some(sid) = next {
         chain.push(sid);
-        let next_chapter = (sid / 10 + 1) * 10;
-        sid = if catalog.get(sid + 1).is_none() && next_chapter < 50 {
-            next_chapter
-        } else {
-            sid + 1
-        };
+        next = catalog
+            .next_in_chapter(sid)
+            .or_else(|| catalog.next_chapter(sid));
     }
     chain
 }

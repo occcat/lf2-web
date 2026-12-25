@@ -36,8 +36,8 @@ use std::sync::Arc;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
-    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, SurvivalDifficulty, WorldEvent,
-    WorldLuaBridge, WorldRollbackSim, WorldState,
+    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
+    WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1278,61 +1278,9 @@ impl Lf2App {
         self.audio.set_camera_x(0);
 
         if let Some(stage_id) = stage_id_to_start {
-            let is_survival = stage_id >= 50;
-            self.world.is_survival_stage = is_survival;
-            let humans = self
-                .world
-                .slots
-                .iter()
-                .take(4)
-                .filter(|s| s.joined && s.is_human)
-                .count()
-                .max(1) as i32;
-            self.world.stage_runtime.set_human_player_count(humans);
-            self.world.stage_runtime.set_difficulty(difficulty);
-            self.world.stage_runtime.set_bg_bounds(
-                self.world.bg_width,
-                self.world.bg_zmin,
-                self.world.bg_zmax,
-            );
-            let surv_diff = SurvivalDifficulty::from_i32(difficulty.clamp(0, 2));
-            self.world.survival_runtime.difficulty = surv_diff;
-            self.world.survival_runtime.reset();
-            self.world.stage_banner_timer = 70;
-
-            if is_survival && db.stages.get(50).is_none() {
-                // Custom survival bypasses start_stage: drop the previous stage's active queue
-                self.world.stage_runtime.active_queue.clear();
-                self.world.stage_runtime.current_stage_id = 50;
-                self.world.stage_runtime.current_phase = 0;
-                self.world.stage_runtime.phase_ticks = 0;
-                self.world.stage_runtime.phase_spawned = true;
-                self.world.stage_runtime.phase_has_boss = false;
-                self.world.stage_runtime.cleared = false;
-                self.world.stage_runtime.failed = false;
-                let wave = self.world.survival_runtime.generate_wave(db.edition, 1);
-                self.world.stage_runtime.spawn_custom_wave(
-                    &mut self.world.pool,
-                    &db,
-                    &mut self.world.rng,
-                    &wave.spawns,
-                );
-                self.audio.bgm.play(&wave.bgm);
-            } else {
-                let stage_music = db
-                    .stages
-                    .get(stage_id)
-                    .and_then(|st| st.phases.first())
-                    .map(|p| p.music.clone())
-                    .unwrap_or_default();
-                if !stage_music.is_empty() {
-                    self.audio.bgm.play(&stage_music);
-                } else {
-                    self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
-                }
-                self.world.start_stage(&db, stage_id);
-                // Drain world_events from start_stage so BGM doesn't double-fire
-                self.world.world_events.clear();
+            self.world.start_stage(stage_id);
+            if !self.world.stage_has_own_music(&db, stage_id) {
+                self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
             }
         } else {
             self.audio.bgm.play("bgm/stage1.wma");
@@ -1624,12 +1572,13 @@ impl Lf2App {
         self.accumulator_ms = 0.0;
         self.online.frame = frame;
 
-        if self.world.mode == GameMode::Stage && self.world.round_counter >= 80 {
-            self.online.result = if self.world.stage_runtime.cleared {
-                1
-            } else {
-                -1
-            };
+        if self.world.mode == GameMode::Stage {
+            // A chapter that was cleared leads to the next one. Only the ending ends the match.
+            if self.world.curtain_active {
+                self.online.result = 1;
+            } else if !self.world.stage_runtime.cleared && self.world.round_counter >= 80 {
+                self.online.result = -1;
+            }
         } else if self.world.mode == GameMode::Vs && self.world.round_counter >= 120 {
             self.online.result = if self.world.winning_team > 0 {
                 self.world.winning_team

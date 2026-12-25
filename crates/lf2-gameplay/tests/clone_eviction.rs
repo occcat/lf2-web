@@ -73,12 +73,9 @@ fn spawn_enemy(pool: &mut ObjectPool, db: &AssetDb) -> i32 {
             act: STANDING as i32,
             ..Default::default()
         },
-        remaining_times: 0,
-        active_obj_slot: -1,
-        cooldown: 0,
-        is_boss: false,
-        is_soldier: false,
-        is_ambient_loop: false,
+        total: 1,
+        instances: 1,
+        ..Default::default()
     });
     let env = StageSpawnEnv::default();
     stage.spawn_queued_unit(pool, db, &mut Lf2Prng::new(), 0, 0, env)

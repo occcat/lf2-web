@@ -14,6 +14,7 @@ pub mod present;
 pub mod prewarm;
 pub mod rollback;
 pub mod scenes;
+mod stage_hud;
 pub mod state_json;
 pub mod stream_mount;
 

@@ -368,7 +368,8 @@ fn a_struck_weapon_without_tumbling_frames_lands_again() {
 fn a_stage_boss_born_on_an_undefined_frame_joins_the_fight() {
     let db = synthetic_db();
     let mut world = world_with_fighter(&db);
-    world.start_stage(&db, 0);
+    world.start_stage(0);
+    world.step_frame(&db, &FrameInput::default());
     let boss = (8..MAX_OBJECTS)
         .find(|&i| world.pool.exists[i])
         .expect("the phase spawned its boss");

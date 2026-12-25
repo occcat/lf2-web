@@ -91,11 +91,11 @@ mod tests {
     /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
-        (Edition::Vanilla, 1470),
-        (Edition::Kate1, 2808),
-        (Edition::Kate2, 3029),
-        (Edition::Kate3, 3029),
-        (Edition::Ntsd, 3173),
+        (Edition::Vanilla, 1502),
+        (Edition::Kate1, 2960),
+        (Edition::Kate2, 3199),
+        (Edition::Kate3, 3199),
+        (Edition::Ntsd, 3401),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
@@ -192,7 +192,7 @@ mod tests {
     }
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
-    /// `LF2_ORACLE_DIR`. The other editions still differ somewhere in most walks.
+    /// `LF2_ORACLE_DIR`. The other two editions differ in a few walks.
     #[test]
     #[ignore = "requires dist/ and recordings of the original"]
     fn whole_ticks_of_a_stage_go_like_in_the_original() {
@@ -200,12 +200,19 @@ mod tests {
         else {
             return;
         };
-        let name = Edition::Vanilla.as_str();
-        oracle.file(&format!("original-parity/{name}.flow"));
-        let trace = oracle.file(&format!("original-parity/{name}.whole-trace"));
-        let db = DistDir::locate().load_edition_db(Edition::Vanilla);
-        let outcome = whole::compare(trace.parent().unwrap(), name, Edition::Vanilla, &db);
-        assert_eq!(outcome.different, Vec::<String>::new());
-        assert_eq!((outcome.walks, outcome.agreed), (30, 21_000));
+        let dist = DistDir::locate();
+        for (edition, walks) in [
+            (Edition::Vanilla, 30),
+            (Edition::Kate1, 25),
+            (Edition::Ntsd, 25),
+        ] {
+            let name = edition.as_str();
+            oracle.file(&format!("original-parity/{name}.flow"));
+            let trace = oracle.file(&format!("original-parity/{name}.whole-trace"));
+            let db = dist.load_edition_db(edition);
+            let outcome = whole::compare(trace.parent().unwrap(), name, edition, &db);
+            assert_eq!(outcome.different, Vec::<String>::new(), "{name}");
+            assert_eq!((outcome.walks, outcome.agreed), (walks, walks * 700));
+        }
     }
 }

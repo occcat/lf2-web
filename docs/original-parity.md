@@ -105,12 +105,12 @@ cargo run --release -p lf2-gameplay --example original_parity -- stages <目录>
 | 版本 | 完全一致的路线 | 首次分歧之前的帧数 |
 | --- | --- | --- |
 | vanilla | 30 / 30 | 21000 / 21000 |
-| ver1 | 0 / 25 | 3885 / 17500 |
-| ver2 | 5 / 25 | 6115 / 17166 |
+| ver1 | 25 / 25 | 17500 / 17500 |
+| ver2 | 24 / 25 | 17087 / 17166 |
 | ver3 | 23 / 25 | 17184 / 17500 |
-| ntsd | 8 / 25 | 11188 / 17500 |
+| ntsd | 25 / 25 | 17500 / 17500 |
 
-**vanilla 应当全部一致**。其余四版没有逐条查明，每条路线最先出现的分歧是这几类：ver1 和 ver2 全是 998 号（加入标记）的横向位置，差不到一个像素；ver3 只剩两条，原版第 543 帧有一个 200 号对象，移植版没有；ntsd 是第一帧的随机数、加入标记的位置和蓝量。ver2 隐藏关有一条路线，编译出的原版自己越界停下，记录到那里为止，输出里写作 `broken off by the original`。
+**vanilla、ver1、ntsd 应当全部一致**。剩下三条没有查明：ver2 的 `20/1/3` 在第 622 帧，一个 209 号冰球多受了 30 点伤害；ver3 的 `30/-1/1` 和 `30/1/1` 在第 543 帧，原版还留着一个停在 307 帧的 200 号对象，移植版已经移除。ver2 隐藏关有一条路线，编译出的原版自己越界停下，记录到那里为止，输出里写作 `broken off by the original`。
 
 混战出兵 `0x0043A860` 没有编译进来。它在一帧里的位置照原版的调用次序安排，没有对拍。
 
@@ -161,7 +161,7 @@ node tools/original_parity/play.cjs survey <目录> ver3 0 1,2,51 1-8 --side ori
 
 ### 防止退步的用例
 
-`original_parity` 示例自带四个 `#[ignore]` 用例。一个核对每个版本与原版完全一致的场景数没有减少，一个核对出场条目全部一致，一个核对关卡进程除已知的分歧外全部一致，一个核对 vanilla 的关卡整帧全部一致。把 `<目录>` 里的 `<版本>.scenes`、`<版本>.trace`、`<版本>.stages`、`<版本>.stage-trace`、`<版本>.flow`、`<版本>.flow-trace` 与 `vanilla.whole-trace` 放进 `LF2_ORACLE_DIR/original-parity/` 后运行：
+`original_parity` 示例自带四个 `#[ignore]` 用例。一个核对每个版本与原版完全一致的场景数没有减少，一个核对出场条目全部一致，一个核对关卡进程除已知的分歧外全部一致，一个核对 vanilla、ver1 和 ntsd 的关卡整帧全部一致。把 `<目录>` 里的 `<版本>.scenes`、`<版本>.trace`、`<版本>.stages`、`<版本>.stage-trace`、`<版本>.flow`、`<版本>.flow-trace`，以及这三版的 `<版本>.whole-trace` 放进 `LF2_ORACLE_DIR/original-parity/` 后运行：
 
 ```bash
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release --locked --example original_parity -- --ignored

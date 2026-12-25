@@ -31,6 +31,9 @@ pub struct CliConfig {
     pub fullscreen: bool,
     /// Disable OS audio stream initialization (force silent mixer).
     pub no_audio: bool,
+    /// Repeats the random players and maps of a run (default: another seed each time, except
+    /// without a window).
+    pub seed: Option<u32>,
     /// Dynamic content-addressed character/mod packs (`http(s)://...` or local dir) to stream & mount.
     pub mount_packs: Vec<String>,
     /// Wait on this UDP address for a 2P GGPO rollback match (e.g. `0.0.0.0:19999`).
@@ -66,6 +69,7 @@ impl Default for CliConfig {
             interpolate: false,
             fullscreen: false,
             no_audio: false,
+            seed: None,
             mount_packs: Vec::new(),
             net_host: None,
             net_connect: None,
@@ -175,6 +179,15 @@ impl CliConfig {
                         .parse::<u32>()
                         .map_err(|_| format!("invalid --net-room value: {val}"))?;
                 }
+                "--seed" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --seed".to_string())?;
+                    cfg.seed = Some(
+                        val.parse::<u32>()
+                            .map_err(|_| format!("invalid --seed value: {val}"))?,
+                    );
+                }
                 "--net-seed" => {
                     let val = iter
                         .next()
@@ -209,6 +222,7 @@ impl CliConfig {
            --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\
            --fullscreen           Start in borderless fullscreen (Alt+Enter switches)\n\
            --no-audio             Disable OS audio device output\n\
+           --seed <SEED>          Get the same random players and maps in every run\n\
            --mount-pack <URL|DIR> Stream & hot-mount a content-addressed character/mod pack\n\
            --net-host <ADDR>      Wait for an opponent on UDP ADDR, e.g. 0.0.0.0:12345\n\
            --net-connect <ADDR>   Join the match hosted at UDP ADDR, e.g. 192.168.1.20:12345\n\
@@ -261,6 +275,15 @@ mod tests {
         assert!(!parse(&[]).interpolate);
         assert!(parse(&["--interpolate"]).interpolate);
         assert!(CliConfig::usage().contains("--interpolate"));
+    }
+
+    #[test]
+    fn a_seed_is_only_set_on_request() {
+        let seed = |args: &[&str]| CliConfig::parse_args(args.iter().copied()).map(|cfg| cfg.seed);
+        assert_eq!(seed(&[]), Ok(None));
+        assert_eq!(seed(&["--seed", "7"]), Ok(Some(7)));
+        assert!(seed(&["--seed", "-1"]).is_err());
+        assert!(seed(&["--seed"]).is_err());
     }
 
     #[test]

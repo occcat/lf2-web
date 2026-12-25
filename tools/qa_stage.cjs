@@ -197,7 +197,7 @@ async function main() {
           `${options.edition} ${character.name} #${seed} from ${start}: ${result.status} at ${result.stage}:${result.phase}, ` +
           `HP ${result.hp}, ${result.ticks} ticks, ${result.ms} ms\n`,
         );
-        const goalReached = result.status === 'wave-goal' || result.status === 'section-goal' ||
+        const goalReached = ['wave-goal', 'section-goal', 'finale'].includes(result.status) ||
           (result.status === 'cleared' && result.missing.length === 0);
         if (options.requireClear && !goalReached) process.exitCode = 1;
       }

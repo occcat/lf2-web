@@ -631,12 +631,22 @@
   <div id="netNotice" role="status"></div>
   <div id="netMain"></div>
 </dialog>
-<dialog id="kateModal">
-  <div class="row"><h2>凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+<dialog id="kateModal" aria-labelledby="aboutTitle">
+  <div class="row"><h2 id="aboutTitle">凯特大改版</h2><button id="btnCloseModal" class="icon-btn" aria-label="关闭说明"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div data-about="kate">
   <p>这里沿用 Keaton 制作的凯特 V0.91 标题与漫画界面，搭配 V1.00 的角色和三种模式。过去需要解压隐藏在 .mp3 文件里的内容才能切换模式，现在可直接从顶部选择。</p>
   <h3>原版模式</h3><p>从狮子山森林开始闯关，体验经典阵容。</p>
   <h3>隐藏模式 I · 闯关 Plus</h3><p>加入隐藏角色凯特邪鬼 和 5-7 神兽战，左侧的快速入口可直达这一关。</p>
   <h3>隐藏模式 II · 2xPlus</h3><p>包含独立漫画标题、闯关小游戏和音乐盒。</p>
+  </div>
+  <div data-about="vanilla" hidden>
+  <p>原版游戏，作者 Marti Wong 与 Starsky Wong。</p>
+  <p>官方网站：littlefighter.com 与 lf2.net。</p>
+  </div>
+  <div data-about="ntsd" hidden>
+  <p>Naruto: The Setting Dawn 2.4，由 NTSD 制作组以 Little Fighter 2 ver 2.0a 为基础制作的火影忍者改版。</p>
+  <p>Little Fighter 2 的作者是 Marti Wong 与 Starsky Wong。</p>
+  </div>
 </dialog>
 
 <script src="online.js?v=20261223p"></script>
@@ -1472,6 +1482,58 @@ function icon(name) {
   }
   renderKeys();
 
+  // 键位记在浏览器里。内置方案各版本通用，游戏内保存的按键每个版本一份，各记各的。
+  // 浏览器不让存的时候，只在这次打开期间有效。
+  const keySettings = new Map();
+
+  function readKeySetting(name) {
+    if (!keySettings.has(name)) {
+      let value = null;
+      try { value = localStorage.getItem(name); } catch (_) {}
+      keySettings.set(name, value);
+    }
+    return keySettings.get(name);
+  }
+
+  function writeKeySetting(name, value) {
+    keySettings.set(name, value);
+    try {
+      if (value === null) localStorage.removeItem(name);
+      else localStorage.setItem(name, value);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function storedPreset(editionKey) {
+    if (readKeySetting('lf2_own_keys_' + editionKey) === 'on') return 2;
+    return readKeySetting('lf2_key_preset') === '1' ? 1 : 0;
+  }
+
+  function storePreset(editionKey, preset) {
+    if (preset === 2) return writeKeySetting('lf2_own_keys_' + editionKey, 'on');
+    writeKeySetting('lf2_own_keys_' + editionKey, null);
+    return writeKeySetting('lf2_key_preset', String(preset));
+  }
+
+  // 在游戏内的控制设置点了保存。返回 false 时引擎会告诉玩家没有存下来。
+  window.__lf2ControlsSaved = (editionIndex, text) => {
+    const editionKey = Object.keys(EDITION_INDEX).find(key => EDITION_INDEX[key] === editionIndex);
+    const stored = writeKeySetting('lf2_controls_' + editionKey, text);
+    return storePreset(editionKey, 2) && stored;
+  };
+
+  // 版本加载完后恢复它的键位。存下的内容坏了就丢掉，改用内置方案，引擎会在标题页说明。
+  function restoreKeys(editionKey) {
+    const text = readKeySetting('lf2_controls_' + editionKey);
+    if (text !== null && !Module.restoreControls(text)) {
+      writeKeySetting('lf2_controls_' + editionKey, null);
+      writeKeySetting('lf2_own_keys_' + editionKey, null);
+    }
+    Module._lf2_web_set_p1_preset(storedPreset(editionKey));
+  }
+
   // 换版本、换方案、在游戏内改键都会改变键位，所以一律以引擎报告的为准。
   function syncKeys(st) {
     if (!st?.playerKeys) return;
@@ -1538,6 +1600,8 @@ function icon(name) {
     document.querySelector('#btnUnlock span').textContent = '解锁隐藏角色';
     document.querySelector('#btnCastUltimate span').textContent = family === 'ntsd' ? '释放奥义' : '释放大招';
     document.getElementById('kateMovesheetBlock').hidden = family !== 'kate';
+    document.getElementById('aboutTitle').textContent = guides[family][0];
+    document.querySelectorAll('[data-about]').forEach(part => { part.hidden = part.dataset.about !== family; });
     document.getElementById('editionGuideContainer').innerHTML =
       `<h3>${guides[family][0]}</h3><p>${guides[family][1]}</p>`;
     document.getElementById('quickActionGroup').innerHTML = editionActions[family]
@@ -1742,8 +1806,7 @@ function icon(name) {
         if (Module._lf2_web_set_edition_index) Module._lf2_web_set_edition_index(edIdx);
         Module._lf2_web_reload_edition();
       }
-      const preset = parseInt(document.getElementById('keyPresetSelect').value, 10) || 0;
-      if (Module._lf2_web_set_p1_preset) Module._lf2_web_set_p1_preset(preset);
+      restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
 
@@ -1998,7 +2061,9 @@ function updateDrawerScopeButtons() {
   document.getElementById('keyPresetSelect').addEventListener('change', (e) => {
     const val = parseInt(e.target.value, 10);
     if (engineStarted) Module._lf2_web_set_p1_preset(val);
-    syncKeys(window.__lf2KateWeb.getState());
+    const state = window.__lf2KateWeb.getState();
+    if (!engineStarted || state.p1Preset === val) storePreset(activeEdition, val); // 联机对局中不能换。
+    syncKeys(state);
     canvas.focus();
   });
 
@@ -2312,6 +2377,11 @@ function updateDrawerScopeButtons() {
     bootSub.textContent = reason + '。请检查网络，然后刷新页面重试。';
   }
 
+  // ?seed=7 brings the same random players and maps on every visit, for tests.
+  function randomSeed(params) {
+    return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
+  }
+
   const BUILD_VER = '20261223p';
   window.Module = {
     canvas,
@@ -2329,6 +2399,7 @@ function updateDrawerScopeButtons() {
       if (urlMode && ['ver1','ver2','ver3','ntsd','vanilla'].includes(urlMode)) {
         initialEd = urlMode;
       }
+      Module._lf2_web_set_random_seed(randomSeed(params));
       mountEdition(initialEd).then(network.ready).catch(console.error);
     }
   };

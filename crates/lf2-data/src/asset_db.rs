@@ -5,6 +5,7 @@ use crate::cipher::{decode_dat_blob, decode_plaintext_or_compressed};
 use crate::dat_loader::{
     parse_dat_content_with_sounds, repair_missing_skill_links, FileDef, SoundPathCache,
 };
+use crate::data_patches::correct_pictures;
 use crate::data_txt::DataTxt;
 use crate::lua_bridge::{
     entity_script_to_file_def, stage_ir_to_lua_source, stage_script_to_stage_ir,
@@ -52,7 +53,7 @@ pub struct AssetDb {
 }
 
 impl AssetDb {
-    /// Loads `data.txt`, all object `.dat`s (with `repair_missing_skill_links` and `FileTraits`),
+    /// Loads `data.txt`, all object `.dat`s (with `repair_missing_skill_links`, `correct_pictures` and `FileTraits`),
     /// all `bg.dat`s, optional `stage.dat`, and builds the dynamic roster from an in-memory `MemoryVfs`.
     pub fn load_from_vfs(
         edition: Edition,
@@ -93,6 +94,7 @@ impl AssetDb {
             );
             file_def.source_path = entry.file.clone();
             repair_missing_skill_links(edition, &mut file_def);
+            correct_pictures(edition, &mut file_def);
             let file_traits = ruleset.derive_traits(&file_def);
 
             let idx = FileIdx(files.len() as u16);
@@ -414,6 +416,15 @@ impl AssetDb {
                 .or(Some(&self.default_arena));
         }
         self.backgrounds.iter().find(|b| b.id == id)
+    }
+
+    /// Whether an arena is one of the unfinished ones in `bg\template`, which explain how to make
+    /// your own.
+    pub fn is_template_arena(&self, id: i32) -> bool {
+        self.manifest.find_background(id).is_some_and(|entry| {
+            let path = entry.file.replace('\\', "/").to_ascii_lowercase();
+            path.starts_with("bg/template/")
+        })
     }
 
     #[inline]

@@ -5,6 +5,7 @@ const {pathToFileURL} = require('node:url');
 const checks = require('./page_checks.cjs');
 const {Browser, sleep, keyEvent, keyOf} = require('./page_browser.cjs');
 const {SCENE, titleRow, optionRow, inScene, toModes, toPlayers, reachPhase, lockstep, step, player} = require('./page_steps.cjs');
+const {keyProblems, running} = require('./page_seat_scenes.cjs');
 
 const {WIDTH, HEIGHT} = checks;
 
@@ -620,7 +621,8 @@ async function netplay({page, album, url, browser}) {
     await page.start(url);
     await enterRoom(page, relay, '房主');
     await inLobby(page);
-    await guest.start(url);
+    // A seed of their own. Only that of the room may count.
+    await guest.start(url + '0');
     await enterRoom(guest, relay, '客人', await textOf(page, '#netCopy strong'));
     await inLobby(guest);
 
@@ -661,8 +663,20 @@ async function netplay({page, album, url, browser}) {
     await over(120000);
     await told('challenge lost', /挑战结束/);
 
+    // Both use the keys of the first player on their own machine. They need fighters that can be told apart, and nobody to disturb them.
+    await choose(page, 'net-mode', 0);
+    await guest.until('document.getElementById("net-team-1")', 'the choice of teams', 5000);
+    await choose(guest, 'net-team-1', 2);
+    const ids = await page.run('[0, 1].map(i => Number(document.getElementById("net-fighter-0").options[i].value))');
+    await choose(page, 'net-fighter-0', ids[0]);
+    await choose(guest, 'net-fighter-1', ids[1]);
     await begin();
     await sleep(500);
+    speed = 1;
+    for (const [seat, [side, who]] of both.entries()) {
+      await pageShot(who, album, `keys of the ${side}`, await keyProblems(who, {0: ids[seat]}, running));
+    }
+    speed = 3;
     const volume = () => page.run('window.__lf2KateWeb.getState().masterVol');
     const before = await volume();
     await page.key('F11');

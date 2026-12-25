@@ -271,7 +271,7 @@ fn lua_stage_cutscene_sequence_is_rollback_deterministic() {
     {
         let db = app.db.clone().unwrap();
         assert!(app.world.spawn_fighter(&db, 0, hero_id, 1, 200, 400, true));
-        app.world.start_stage(&db, 60);
+        app.world.start_stage(60);
     }
 
     // Tick 1: cutscene runs lock_camera + spawn boss + dialogue + enters wait(3)

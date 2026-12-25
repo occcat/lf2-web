@@ -16,18 +16,19 @@ use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
-    default_fallback_roster, tournament::ReplayTimestamp, CharSlotUi, HostAction, SceneId,
+    battle_setup::format_battle_formation, default_fallback_roster, random_arena, CharSlotUi,
+    HostAction, SceneId,
 };
 use crate::state_json::{
-    build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
-    StateJsonSnapshot,
+    build_human_players_json, serialize_state_json, ArmyJson, ArmyUnitJson, FighterJson,
+    OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
 use crate::stream_mount::PackStagingSession;
 use crate::MenuRouter;
 use lf2_audio::{AudioMixer, BgmCommand};
 use lf2_core::{
     ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ReplayFrame10, UiSoundId, VirtualKey,
-    FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
+    VisualRng, FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
     TICK_STEP_BATTLE_MS,
 };
 use std::sync::Arc;
@@ -35,8 +36,8 @@ use std::sync::Arc;
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
-    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, SurvivalDifficulty, WorldEvent,
-    WorldLuaBridge, WorldRollbackSim, WorldState,
+    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
+    WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +45,8 @@ use lf2_net::UdpTransport;
 use lf2_net::{PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 use lf2_stream::{MountedPack, PendingMountQueue, StreamError};
+
+const MENU_MUSIC: &str = "bgm/main.wma";
 
 /// Host-side callback event emitted by [`Lf2App`] for the Web JS bridge or 64-bit Desktop host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +63,12 @@ pub enum HostCallbackEvent {
     ShowKateModal,
     OpenOnline,
     ToggleFullscreen,
+    /// The player saved the control settings of this edition. The host keeps the text for
+    /// [`Lf2App::restore_controls`], and calls [`Lf2App::controls_not_kept`] if it cannot.
+    ControlsSaved {
+        edition: Edition,
+        text: String,
+    },
     /// Wait on this UDP port for an opponent. Answered through [`Lf2App::router`]'s `net_lobby`.
     NetHost {
         port: u16,
@@ -85,6 +94,8 @@ pub struct Lf2App {
 
     pub router: MenuRouter,
     pub world: WorldState,
+    /// See [`Self::set_random_seed`].
+    rand_state: Option<u32>,
     pub lua: LuaSandbox,
     pub lua_hot_reload: HotReloadManager,
     pub last_lua_error: Option<String>,
@@ -144,6 +155,7 @@ impl Lf2App {
             fallback_roster: default_fallback_roster(),
             router,
             world: WorldState::new(edition),
+            rand_state: None,
             lua: LuaSandbox::new(SandboxConfig::default()),
             lua_hot_reload: HotReloadManager::new(),
             last_lua_error: None,
@@ -202,6 +214,33 @@ impl Lf2App {
     #[inline]
     pub fn is_online(&self) -> bool {
         self.online.active || self.rollback.is_some()
+    }
+
+    /// Makes the random players, maps and menu pictures of this run depend on `seed`. Without it
+    /// they are the same in every run, which is what tests want.
+    ///
+    /// Parity: `WinMain` (`0x0043cf40`) calls `srand(timeGetTime())`, and each "Game Start" of the
+    /// main menu (`0x004246b0`) fills the random table from there. The pictures behind the menus
+    /// follow the clock too (`0x00423840`). Online matches bring a seed of their own.
+    pub fn set_random_seed(&mut self, seed: u32) {
+        self.rand_state = Some(seed);
+        self.router.visual_rng =
+            VisualRng::new(u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let router = &mut self.router;
+        router.title.roll_background(&mut router.visual_rng);
+        self.request_redraw();
+        self.refill_random_table();
+    }
+
+    /// Some matches begin without "Game Start", from a button of the web page for example, so a
+    /// new world needs this as well.
+    fn refill_random_table(&mut self) {
+        if self.is_online() {
+            return;
+        }
+        if let Some(state) = &mut self.rand_state {
+            self.world.rng.refill(state);
+        }
     }
 
     /// Enables or disables 120/240Hz sub-tick visual position interpolation (leaves
@@ -318,8 +357,10 @@ impl Lf2App {
         self.audio.set_sound_paths(db.sound_paths.clone());
         self.ensure_ui_sounds_loaded();
 
-        // Step 4: Load control.txt if present and re-apply P1 preset
-        if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
+        // Step 4: Take the controls the player saved, or control.txt if present, and re-apply P1 preset
+        if let Some(saved) = self.router.saved_controls() {
+            self.router.control_cfg = saved.clone();
+        } else if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
             let text = String::from_utf8_lossy(raw_ctrl);
             if let Ok(parsed) = ControlConfig::parse(&text) {
                 self.router.control_cfg = parsed;
@@ -330,6 +371,7 @@ impl Lf2App {
 
         // Step 5: Reset simulation world & arena bounds
         self.world = WorldState::new(edition);
+        self.refill_random_table();
         if let Some(bg) = db.backgrounds.first() {
             self.active_bg_id = bg.id;
             self.world.set_background(bg, 0);
@@ -348,7 +390,7 @@ impl Lf2App {
         // Step 6 & 7: Enter Title scene, start menu BGM if interactive, and render initial frame
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
         if enter_title_with_bgm {
-            self.audio.bgm.play("bgm/main.wma");
+            self.audio.bgm.play(MENU_MUSIC);
             self.flush_bgm_commands();
             self.render();
         } else {
@@ -682,6 +724,30 @@ impl Lf2App {
             return;
         }
         self.router.apply_p1_key_preset(preset_id, Some(&self.vfs));
+        self.request_redraw();
+    }
+
+    /// Goes back to the control settings that the player saved in the loaded edition, as the host
+    /// kept them. Damaged text changes nothing. The title screen says so.
+    pub fn restore_controls(&mut self, text: &str) -> bool {
+        self.request_redraw();
+        match ControlConfig::parse_saved(text) {
+            Ok(cfg) => {
+                self.router.save_controls(cfg);
+                true
+            }
+            Err(_) => {
+                let notice = "Your saved controls cannot be read. The default controls are in use.";
+                self.router.title.notice = Some(notice);
+                false
+            }
+        }
+    }
+
+    /// The host has no place for the control settings that were just saved.
+    pub fn controls_not_kept(&mut self) {
+        let notice = "Your controls could not be stored. They are lost when you close the game.";
+        self.router.title.notice = Some(notice);
         self.request_redraw();
     }
 
@@ -1076,13 +1142,7 @@ impl Lf2App {
             selected_bg_id
         };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
-            let pool_count = (db.backgrounds.len() + 1) as i32;
-            let pick = self.world.rng.next(0xda, pool_count).max(0) as usize;
-            chosen_bg_id = if pick < db.backgrounds.len() {
-                db.backgrounds[pick].id
-            } else {
-                99
-            };
+            chosen_bg_id = random_arena(&mut self.world.rng, &db).id;
         }
         self.round_bg_id = chosen_bg_id;
 
@@ -1149,6 +1209,11 @@ impl Lf2App {
             .map(|(i, _)| i)
             .collect();
 
+        // Left behind if the player went from a championship straight to another match.
+        if !matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
+            self.world.tournament_active_match = None;
+        }
+
         let mut num_fighters = 0usize;
         for i in 0..8usize {
             let ui_slot = self.router.char_select.slots[i];
@@ -1199,15 +1264,23 @@ impl Lf2App {
                 FACING_LEFT
             };
 
+            // Everyone comes to a championship match as the last one left them.
+            let contestant = self.world.tournament_active_match.as_ref();
+            let contestant = contestant.and_then(|m| m.seats[i]);
+            let hp = contestant.map_or(500, |seat| {
+                self.world.tournament_mgr.contestants[seat.contestant as usize].hp
+            });
+
             let obj = &mut self.world.pool.slots[num_fighters];
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
             obj.team = ui_slot.team.max(0) as u32;
             obj.owner = i as i32;
-            obj.hp = 500;
-            obj.dark_hp = 500;
-            obj.max_hp = 500;
+            obj.hp = hp;
+            obj.dark_hp = hp;
+            obj.max_hp = hp;
+            obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
             obj.mp = 500;
             obj.blink_time = 75;
             obj.x = x;
@@ -1229,66 +1302,18 @@ impl Lf2App {
             num_fighters += 1;
         }
 
+        if selected_mode == GameMode::Battle {
+            self.deploy_armies(&db);
+        }
+
         self.world.camera_x = 0;
         self.world.camera_vx = 0;
         self.audio.set_camera_x(0);
 
         if let Some(stage_id) = stage_id_to_start {
-            let is_survival = stage_id >= 50;
-            self.world.is_survival_stage = is_survival;
-            let humans = self
-                .world
-                .slots
-                .iter()
-                .take(4)
-                .filter(|s| s.joined && s.is_human)
-                .count()
-                .max(1) as i32;
-            self.world.stage_runtime.set_human_player_count(humans);
-            self.world.stage_runtime.set_difficulty(difficulty);
-            self.world.stage_runtime.set_bg_bounds(
-                self.world.bg_width,
-                self.world.bg_zmin,
-                self.world.bg_zmax,
-            );
-            let surv_diff = SurvivalDifficulty::from_i32(difficulty.clamp(0, 2));
-            self.world.survival_runtime.difficulty = surv_diff;
-            self.world.survival_runtime.reset();
-            self.world.stage_banner_timer = 70;
-
-            if is_survival && db.stages.get(50).is_none() {
-                // Custom survival bypasses start_stage: drop the previous stage's active queue
-                self.world.stage_runtime.active_queue.clear();
-                self.world.stage_runtime.current_stage_id = 50;
-                self.world.stage_runtime.current_phase = 0;
-                self.world.stage_runtime.phase_ticks = 0;
-                self.world.stage_runtime.phase_spawned = true;
-                self.world.stage_runtime.phase_has_boss = false;
-                self.world.stage_runtime.cleared = false;
-                self.world.stage_runtime.failed = false;
-                let wave = self.world.survival_runtime.generate_wave(db.edition, 1);
-                self.world.stage_runtime.spawn_custom_wave(
-                    &mut self.world.pool,
-                    &db,
-                    &mut self.world.rng,
-                    &wave.spawns,
-                );
-                self.audio.bgm.play(&wave.bgm);
-            } else {
-                let stage_music = db
-                    .stages
-                    .get(stage_id)
-                    .and_then(|st| st.phases.first())
-                    .map(|p| p.music.clone())
-                    .unwrap_or_default();
-                if !stage_music.is_empty() {
-                    self.audio.bgm.play(&stage_music);
-                } else {
-                    self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
-                }
-                self.world.start_stage(&db, stage_id);
-                // Drain world_events from start_stage so BGM doesn't double-fire
-                self.world.world_events.clear();
+            self.world.start_stage(stage_id);
+            if !self.world.stage_has_own_music(&db, stage_id) {
+                self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
             }
         } else {
             self.audio.bgm.play("bgm/stage1.wma");
@@ -1300,15 +1325,95 @@ impl Lf2App {
         self.begin_battle_prewarm();
     }
 
+    /// Starts a battle with what the setup page says (`0x00438b40`): the leaders wait at both ends
+    /// of the arena, and their men come in behind them.
+    fn deploy_armies(&mut self, db: &AssetDb) {
+        const LEADER_MP: i32 = 200;
+        const EDGE_DISTANCE: i32 = 100;
+
+        self.router.battle_setup.prepare(db.edition);
+        let armies = self.router.battle_setup.deployment();
+        let world = &mut self.world;
+        let depth = world.bg_zmax - world.bg_zmin;
+        for seat in 0..world.slots.len() {
+            let fighter = (0..20)
+                .find(|&slot| world.pool.exists[slot] && world.seat_in_slot(slot) == Some(seat));
+            let Some(slot) = fighter else {
+                continue;
+            };
+            let draw = if world.slots[seat].is_human {
+                0x127
+            } else {
+                0x125
+            };
+            let leader = &mut world.pool.slots[slot];
+            (leader.x, leader.armor_multiplier) = if leader.team == 1 {
+                (EDGE_DISTANCE, armies.team1_defense as u32)
+            } else {
+                (world.bg_width - EDGE_DISTANCE, armies.team2_defense as u32)
+            };
+            leader.z = world.bg_zmin + world.rng.next(draw, depth);
+            leader.x_position = f64::from(leader.x);
+            leader.z_position = f64::from(leader.z);
+            leader.facing = FACING_RIGHT;
+            leader.mp = LEADER_MP;
+            leader.player_index = leader.team as i32;
+        }
+        world.battle_hud_ctx = armies;
+    }
+
     pub fn return_to_menu(&mut self) {
+        self.return_to(SceneId::Title);
+    }
+
+    /// Leaves the match for a page that has the music of the menu.
+    fn return_to(&mut self, page: SceneId) {
+        self.close_match();
+        self.router.change_scene(page, Some(&self.vfs));
+        self.audio.bgm.play(MENU_MUSIC);
+        self.flush_bgm_commands();
+    }
+
+    fn close_match(&mut self) {
         self.cancel_prewarm();
         self.world.reset_match();
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        // The key that closed the score board must not choose something on the next page as well, not
+        // even if it repeats because it is still down. The original forgets all keys at this point
+        // (`0x00431c70`).
+        self.router.input.ignore_held_menu_keys();
         self.request_redraw();
-        self.audio.bgm.play("bgm/main.wma");
+    }
+
+    /// Where the players go once their match is over (`0x0041bc90`).
+    fn leave_finished_match(&mut self, next: SceneId) {
+        match next {
+            SceneId::BattleSetup => self.return_to_battle_setup(),
+            page => self.return_to(page),
+        }
+    }
+
+    /// Back to the setup page, ready for the same fight again. Leaders that were drawn at random
+    /// stay the same ones. The music of the match goes on.
+    fn return_to_battle_setup(&mut self) {
+        self.close_match();
+        for (seat, &drawn) in self
+            .router
+            .char_select
+            .slots
+            .iter_mut()
+            .zip(&self.round_roster)
+        {
+            if seat.joined {
+                seat.roster_idx = drawn;
+            }
+        }
+        self.router.input.clear_fkey_latches();
+        self.router.scene = SceneId::BattleSetup;
+        let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
+        self.router.battle_setup.resume(mouse);
         self.flush_bgm_commands();
     }
 
@@ -1517,12 +1622,13 @@ impl Lf2App {
         self.accumulator_ms = 0.0;
         self.online.frame = frame;
 
-        if self.world.mode == GameMode::Stage && self.world.round_counter >= 80 {
-            self.online.result = if self.world.stage_runtime.cleared {
-                1
-            } else {
-                -1
-            };
+        if self.world.mode == GameMode::Stage {
+            // A chapter that was cleared leads to the next one. Only the ending ends the match.
+            if self.world.curtain_active {
+                self.online.result = 1;
+            } else if !self.world.stage_runtime.cleared && self.world.round_counter >= 80 {
+                self.online.result = -1;
+            }
         } else if self.world.mode == GameMode::Vs && self.world.round_counter >= 120 {
             self.online.result = if self.world.winning_team > 0 {
                 self.world.winning_team
@@ -1597,6 +1703,7 @@ impl Lf2App {
         self.renderer.set_hitbox_debug(saved.saved_debug);
         self.router.input.reset();
         self.world.rng.reset();
+        self.refill_random_table();
         self.world.stage_runtime.reset_hero_bag();
         self.world.stage_runtime.current_stage_id = 0;
         self.world.stage_runtime.current_phase = 0;
@@ -1892,7 +1999,7 @@ impl Lf2App {
             );
         }
 
-        if self.apply_world_events(world_events, false) {
+        if self.apply_world_events(world_events, false).is_some() {
             if let Some(rb) = self.rollback.as_mut() {
                 rb.finish();
             }
@@ -1963,6 +2070,7 @@ impl Lf2App {
         self.world.cheat_lf2net = self.router.input.cheat_lf2net;
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
         self.world.rng.reset();
+        self.refill_random_table();
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
         self.render();
     }
@@ -2020,12 +2128,11 @@ impl Lf2App {
                 *slot = Some(self.sample_player_input(p));
             }
         }
-        let curtain_action_pressed = self.router.input.is_key_down(VirtualKey::Space.as_u8())
-            || self.router.input.is_key_down(VirtualKey::Return.as_u8())
-            || (0..4).any(|p| {
-                let inp = self.sample_player_input(p);
-                inp.attack || inp.jump
-            });
+        let (input, ctrl) = (&self.router.input, &self.router.control_cfg);
+        let curtain_action_pressed = input.is_vk_just_pressed(VirtualKey::Space)
+            || input.is_vk_just_pressed(VirtualKey::Return)
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Jump);
         FrameInput {
             slot_inputs,
             fkeys,
@@ -2076,15 +2183,19 @@ impl Lf2App {
         }
 
         let events = std::mem::take(&mut self.world.world_events);
-        if self.apply_world_events(events, suppress_audio) {
-            self.return_to_menu();
+        if let Some(next) = self.apply_world_events(events, suppress_audio) {
+            self.leave_finished_match(next);
         }
         Some(rec)
     }
 
-    /// Does what the simulation asked of its host. Returns whether to go back to the menu.
-    fn apply_world_events(&mut self, events: Vec<WorldEvent>, suppress_audio: bool) -> bool {
-        let mut should_return = false;
+    /// Does what the simulation asked of its host. Returns the scene to go to if the match is over.
+    fn apply_world_events(
+        &mut self,
+        events: Vec<WorldEvent>,
+        suppress_audio: bool,
+    ) -> Option<SceneId> {
+        let mut next_scene = None;
         let mut extra_sfx = false;
         for ev in events {
             match ev {
@@ -2133,17 +2244,20 @@ impl Lf2App {
                 }
                 WorldEvent::ReturnToMenu => {
                     if !self.online.active {
-                        should_return = true;
+                        next_scene = Some(match self.world.mode {
+                            GameMode::Battle => SceneId::BattleSetup,
+                            _ => SceneId::Title,
+                        });
                     }
                 }
-                WorldEvent::TournamentMatchFinished { .. } => {}
+                WorldEvent::TournamentMatchFinished => next_scene = Some(SceneId::Tournament),
             }
         }
         if extra_sfx && !suppress_audio {
             self.audio.flush_queued_sounds(Some(&self.vfs));
         }
         self.flush_bgm_commands();
-        should_return
+        next_scene
     }
 
     /// Steps one local simulation tick with a custom [`SimObserver`].
@@ -2216,9 +2330,8 @@ impl Lf2App {
                 let acts = self.router.tick_menu(
                     &roster_owned,
                     &bgs_owned,
-                    &mut self.world.rng,
+                    &mut self.world,
                     Some(&self.vfs),
-                    ReplayTimestamp::default(),
                 );
                 self.handle_host_actions(&acts);
                 None
@@ -2235,6 +2348,7 @@ impl Lf2App {
         for act in actions {
             match act {
                 HostAction::PlayUiSound(id) => self.play_ui_sound(*id),
+                HostAction::RefillRandomTable => self.refill_random_table(),
                 HostAction::ShowKateModal => {
                     self.host_events.push(HostCallbackEvent::ShowKateModal);
                 }
@@ -2242,14 +2356,23 @@ impl Lf2App {
                     self.host_events.push(HostCallbackEvent::OpenOnline);
                 }
                 HostAction::SaveControlConfig(cfg) => {
-                    let txt = cfg.to_control_txt();
-                    self.vfs.write_file("data/control.txt", txt.into_bytes());
+                    self.host_events.push(HostCallbackEvent::ControlsSaved {
+                        edition: self.edition,
+                        text: cfg.to_control_txt(),
+                    });
                 }
                 HostAction::ToggleFullscreen => {
                     self.host_events.push(HostCallbackEvent::ToggleFullscreen);
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
+                }
+                // The setup page may still have the music of the last match.
+                HostAction::ChangeScene(SceneId::ModeSelect)
+                    if self.audio.bgm.wma_path() != MENU_MUSIC =>
+                {
+                    self.audio.bgm.play(MENU_MUSIC);
+                    self.flush_bgm_commands();
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 HostAction::EnterNetLobby => {
@@ -2417,6 +2540,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            championship: &self.world.tournament_mgr,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
     }
@@ -2529,6 +2653,7 @@ impl Lf2App {
                 });
             }
 
+            snap.armies = self.armies(db);
             snap.human_players = build_human_players_json(
                 self.router.scene,
                 snap.in_battle,
@@ -2580,6 +2705,93 @@ impl Lf2App {
         }
 
         serialize_state_json(&snap)
+    }
+
+    /// Both armies of battle mode, planned on the setup page or fighting.
+    fn armies(&self, db: &AssetDb) -> Vec<ArmyJson> {
+        /// Milk and beer, the last kinds of unit, are not men.
+        const DRINKS: usize = 2;
+
+        let planned = self.router.scene == SceneId::BattleSetup;
+        let armies = if planned {
+            self.router.battle_setup.deployment()
+        } else if self.in_battle() && self.world.mode == GameMode::Battle {
+            self.world.battle_hud_ctx.clone()
+        } else {
+            return Vec::new();
+        };
+        let kinds = armies.slot_count as usize;
+        let units = |team: usize| {
+            let unit = |kind: usize| {
+                let (id, cell) = (armies.unit_ids[kind], team * kinds + kind);
+                let (cap, reserve) = (armies.active_caps[cell], armies.reserve_counts[cell]);
+                let (on_field, alive, reserve) = if planned {
+                    (cap, cap, reserve - cap)
+                } else {
+                    let (on_field, alive) = self.troops_on_field(db, team, id);
+                    (on_field, alive, reserve)
+                };
+                ArmyUnitJson {
+                    id,
+                    on_field,
+                    alive,
+                    cap,
+                    reserve,
+                }
+            };
+            (0..kinds).map(unit).collect::<Vec<_>>()
+        };
+        let hud = &self.world.last_battle_hud;
+        let numbers = [
+            [
+                armies.team1_formation,
+                armies.team1_ratio_mode,
+                armies.team1_defense,
+                hud.team1_men,
+                armies.team1_kills_or_deaths,
+            ],
+            [
+                armies.team2_formation,
+                armies.team2_ratio_mode,
+                armies.team2_defense,
+                hud.team2_men,
+                armies.team2_kills_or_deaths,
+            ],
+        ];
+        let army = |(team, [formation, size, defense, men, dead]): (usize, [i32; 5])| {
+            let units = units(team);
+            let soldiers = &units[..kinds.saturating_sub(DRINKS)];
+            let leaders = (self.router.char_select.slots.iter())
+                .filter(|seat| seat.joined && (seat.team == 1) == (team == 0));
+            ArmyJson {
+                formation,
+                size,
+                defense,
+                label: format_battle_formation(formation, size, defense),
+                men: if planned {
+                    leaders.count() as i32 + soldiers.iter().map(|unit| unit.cap).sum::<i32>()
+                } else {
+                    men
+                },
+                reserve: soldiers.iter().map(|unit| unit.reserve).sum(),
+                dead,
+                units,
+            }
+        };
+        numbers.into_iter().enumerate().map(army).collect()
+    }
+
+    /// How many of a unit an army has on the field, and how many of them still stand.
+    fn troops_on_field(&self, db: &AssetDb, team: usize, id: i32) -> (i32, i32) {
+        let pool = &self.world.pool;
+        let file = db.file_idx_by_id(id as u32);
+        (20..MAX_OBJECTS)
+            .filter(|&slot| pool.exists[slot])
+            .map(|slot| &pool.slots[slot])
+            .filter(|troop| troop.player_index == team as i32 + 1 && Some(troop.file_idx) == file)
+            .fold((0, 0), |(all, alive), troop| {
+                (all + 1, alive + i32::from(troop.hp > 0))
+            })
     }
 }
 

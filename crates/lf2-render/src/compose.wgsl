@@ -54,7 +54,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         } else if (kind == 2u) {
             let cell = (at + vec2<u32>(quad.z & 1023u, (quad.z >> 10u) & 1023u)) / (quad.x >> 25u);
             let glyph = quad.z >> 20u;
-            if (atlas((glyph & 15u) * 8u + cell.x, (glyph >> 4u) * 8u + cell.y, 0u).a == 0u) {
+            if (atlas((glyph & 15u) * 8u + cell.x, (glyph >> 4u) * 10u + cell.y, 0u).a == 0u) {
                 continue;
             }
         }

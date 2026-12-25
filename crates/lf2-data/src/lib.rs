@@ -9,6 +9,7 @@ pub mod asset_db;
 pub mod background;
 pub mod cipher;
 pub mod dat_loader;
+mod data_patches;
 pub mod data_txt;
 pub mod lua_bridge;
 pub mod prewarm;

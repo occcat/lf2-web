@@ -74,6 +74,8 @@ pub struct TitleScene {
     pub menu_bg_idx: i32,
     /// Whether [`about_lines`] is on screen.
     pub about_open: bool,
+    /// One line at the bottom, until the player leaves this screen.
+    pub notice: Option<&'static str>,
 }
 
 impl Default for TitleScene {
@@ -82,6 +84,7 @@ impl Default for TitleScene {
             cursor: 0,
             menu_bg_idx: 1,
             about_open: false,
+            notice: None,
         }
     }
 }
@@ -126,9 +129,14 @@ impl TitleScene {
         }
     }
 
-    /// Re-rolls `menu_bg_idx` (`1..=13`) when entering the title screen.
     pub fn on_enter(&mut self, visual_rng: &mut VisualRng) {
         self.about_open = false;
+        self.notice = None;
+        self.roll_background(visual_rng);
+    }
+
+    /// Re-rolls `menu_bg_idx` (`1..=13`).
+    pub fn roll_background(&mut self, visual_rng: &mut VisualRng) {
         self.menu_bg_idx = 1 + visual_rng.next_range(13) as i32;
     }
 
@@ -186,7 +194,10 @@ impl TitleScene {
         {
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             match self.cursor {
-                0 => actions.push(HostAction::ChangeScene(SceneId::ModeSelect)),
+                0 => {
+                    actions.push(HostAction::RefillRandomTable);
+                    actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
+                }
                 1 => {
                     if is_web {
                         actions.push(HostAction::OpenOnline);

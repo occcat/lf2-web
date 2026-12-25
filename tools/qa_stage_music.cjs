@@ -5,6 +5,8 @@ const { open } = require('./qa_runtime.cjs');
 
 const right = 'D'.charCodeAt(0);
 const depthRoutes = [null, 'W'.charCodeAt(0), 'S'.charCodeAt(0)];
+const attack = 'J'.charCodeAt(0);
+const jump = 'K'.charCodeAt(0);
 const f5 = 0x74;
 const f9 = 0x78;
 const sourceStage = 30;
@@ -60,12 +62,17 @@ function observeCycles(Module) {
   return cycles;
 }
 
+// F9 only opens the exit. The player still walks out, jumps over the stones on the way, and
+// presses a key after the last room of the chapter.
 function exitUsingF9(Module) {
   tap(Module, f9);
+  key(Module, right, true);
   const transitions = [];
   let state = peek(Module);
   let lastStage = state.stageId;
-  for (let tick = 1; tick <= 500 && state.stageId !== skillRoom; ++tick) {
+  for (let tick = 1; tick <= 4000 && state.stageId !== skillRoom; ++tick) {
+    key(Module, attack, state.roundEnding && tick % 20 < 10);
+    key(Module, jump, !state.roundEnding && tick % 60 < 4);
     Module._qa_ticks(1);
     state = peek(Module);
     if (state.stageId !== lastStage) {
@@ -73,6 +80,9 @@ function exitUsingF9(Module) {
       lastStage = state.stageId;
     }
   }
+  key(Module, attack, false);
+  key(Module, jump, false);
+  key(Module, right, false);
   assert.equal(state.functionUses[3], 1);
   assert.deepEqual(transitions.map(({from, to}) => [from, to]), [
     [musicRoom, afterMusicRoom], [afterMusicRoom, skillRoom],

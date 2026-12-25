@@ -221,6 +221,18 @@ class WebTests(unittest.TestCase):
             check=True,
         )
 
+    def test_random_seed(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rule = re.search(r"^  function randomSeed\(.*?^  }", html, re.S | re.M).group()
+        checks = """
+        const assert = require('node:assert/strict');
+        const seed = search => randomSeed(new URLSearchParams(search));
+        assert.deepEqual(['?seed=7', '?ed=ver1&seed=0', '?seed=4294967295', '?seed=x'].map(seed), [7, 0, 4294967295, 0]);
+        assert.ok(new Set(Array.from({length: 8}, () => seed('?ed=ver1'))).size > 1);
+        """
+        subprocess.run(["node"], input=rule + checks, encoding="utf-8", check=True, timeout=10)
+        self.assertIn("Module._lf2_web_set_random_seed(randomSeed(params));", html)
+
     def test_function_keys(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = re.findall(r"^  function (?:functionNumber|functionEnabled|functionWarning)\(.*?^  }", html, re.S | re.M)
@@ -255,6 +267,73 @@ class WebTests(unittest.TestCase):
         assert.ok(functionWarning(3, battle) && functionWarning(4, battle));
         assert.ok(functionWarning(9, {...battle, stageMode:true}));
         assert.equal(functionWarning(9, battle), '');
+        """
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
+
+    def test_keys_are_kept_for_each_edition(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        names = "readKeySetting|writeKeySetting|storedPreset|storePreset|restoreKeys"
+        rules = re.findall(rf"^  function (?:{names})\(.*?^  }}$", html, re.S | re.M)
+        self.assertEqual(len(rules), 5)
+        rules.insert(0, "const window = {};")
+        for start in ("const EDITION_INDEX = ", "window.__lf2ControlsSaved = "):
+            rules.append(re.search(rf"^  {re.escape(start)}.*?^  }};$", html, re.S | re.M)[0])
+        checks = """
+        const assert = require('node:assert/strict');
+        const disk = new Map();
+        let keySettings, full = false, blocked = false, engine;
+        const localStorage = {
+          getItem: name => { if (blocked) throw new Error('blocked'); return disk.get(name) ?? null; },
+          setItem: (name, text) => { if (blocked || full) throw new Error('full'); disk.set(name, String(text)); },
+          removeItem: name => { if (blocked) throw new Error('blocked'); disk.delete(name); },
+        };
+        const Module = {
+          restoreControls: text => { engine.restored = text; return text !== 'damaged'; },
+          _lf2_web_set_p1_preset: preset => { engine.preset = preset; },
+        };
+        const reload = () => { keySettings = new Map(); };
+        const start = edition => {
+          engine = {restored: null};
+          restoreKeys(edition);
+          return [engine.restored, engine.preset];
+        };
+
+        reload();
+        assert.deepEqual(start('ver1'), [null, 0]);
+        assert.equal(window.__lf2ControlsSaved(1, 'keys of ver1'), true);
+        reload();
+        assert.deepEqual(start('ver1'), ['keys of ver1', 2]);
+        assert.deepEqual(start('ver2'), [null, 0], 'the others keep what they had');
+
+        // A preset of the page is for every edition that does not use keys of its own.
+        storePreset('ver2', 1);
+        reload();
+        assert.deepEqual([start('ver2'), start('ntsd')], [[null, 1], [null, 1]]);
+        assert.deepEqual(start('ver1'), ['keys of ver1', 2]);
+        storePreset('ver1', 0);
+        reload();
+        assert.deepEqual([start('ver1'), start('ntsd')], [['keys of ver1', 0], [null, 0]]);
+        storePreset('ver1', 2);
+        storePreset('vanilla', 2);
+        reload();
+        assert.deepEqual([start('ver1'), start('vanilla')], [['keys of ver1', 2], [null, 2]]);
+
+        // Damaged text is reported once and does not come back.
+        disk.set('lf2_controls_ver1', 'damaged');
+        reload();
+        assert.deepEqual(start('ver1'), ['damaged', 0]);
+        reload();
+        assert.deepEqual(start('ver1'), [null, 0]);
+
+        // Without storage, everything lasts until the page is closed, and the engine hears about it.
+        for (const trouble of ['full', 'blocked']) {
+          full = trouble === 'full';
+          blocked = trouble === 'blocked';
+          assert.equal(window.__lf2ControlsSaved(4, 'keys of ntsd'), false);
+          assert.deepEqual(start('ntsd'), ['keys of ntsd', 2]);
+          reload();
+          assert.deepEqual(start('ntsd'), [null, 0]);
+        }
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 

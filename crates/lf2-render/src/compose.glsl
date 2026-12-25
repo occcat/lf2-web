@@ -50,7 +50,7 @@ void main() {
     } else if (kind == 2u) {
       uvec2 cell = (at + uvec2(quad.z & 1023u, (quad.z >> 10) & 1023u)) / (quad.x >> 25);
       uint glyph = quad.z >> 20;
-      if (atlas((glyph & 15u) * 8u + cell.x, (glyph >> 4) * 8u + cell.y, 0u).a == 0u) continue;
+      if (atlas((glyph & 15u) * 8u + cell.x, (glyph >> 4) * 10u + cell.y, 0u).a == 0u) continue;
     }
 
     uint blend = (quad.x >> 21) & 3u;

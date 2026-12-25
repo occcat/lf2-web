@@ -17,6 +17,7 @@
     'lf2_web_reload_edition',
     'lf2_web_set_p1_preset',
     'lf2_web_set_master_volume',
+    'lf2_web_set_random_seed',
     'lf2_web_test_sound',
     'lf2_web_refill_mp',
     'lf2_web_trigger_p1_frame',
@@ -280,6 +281,13 @@
     return function () {
       return ccall(name, returnType, argTypes, arguments);
     };
+  };
+
+  // Goes back to the text that `__lf2ControlsSaved` got for the loaded edition. False if it is damaged.
+  Module.restoreControls = function restoreControls(text) {
+    return withTempBytes(enc.encode(text), function (ptr, len) {
+      return Boolean(wasmExports.lf2_web_restore_controls(ptr, len));
+    });
   };
 
   // --- Stage-2 Lua Mod Evaluation & VFS Hot-Reload Bridge ---
@@ -1829,6 +1837,10 @@
       },
       js_toggle_fullscreen: function () {
         toggleFullscreenHost();
+      },
+      js_controls_saved: function (editionIndex, ptr, len) {
+        if (typeof global.__lf2ControlsSaved !== 'function') return 0;
+        return global.__lf2ControlsSaved(editionIndex, readSliceString(ptr, len)) ? 1 : 0;
       },
       js_now_ms: function () {
         return (global.performance && typeof global.performance.now === 'function')

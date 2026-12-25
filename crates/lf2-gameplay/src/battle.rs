@@ -440,6 +440,10 @@ impl BattleSkirmishRuntime {
     }
 }
 
+/// HP that each of the two armies lost in attacks, for the score board (`0x00451b6c`).
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct ArmyDamage(pub [i32; 2]);
+
 /// Context for live Battle Mode Army HUD + Reserve Troop Spawner (`0x0043a860`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BattleHudContext {
@@ -452,6 +456,7 @@ pub struct BattleHudContext {
     pub bg_zmax: i32,
     pub team1_kills_or_deaths: i32,
     pub team2_kills_or_deaths: i32,
+    pub damage_taken: ArmyDamage,
     pub team1_formation: i32,
     pub team2_formation: i32,
     pub team1_ratio_mode: i32,
@@ -473,6 +478,7 @@ impl Default for BattleHudContext {
             bg_zmax: 480,
             team1_kills_or_deaths: 0,
             team2_kills_or_deaths: 0,
+            damage_taken: ArmyDamage::default(),
             team1_formation: 0,
             team2_formation: 0,
             team1_ratio_mode: 0,
@@ -520,6 +526,18 @@ pub const fn battle_team1_pic_no_gain(edition: Edition, want_id: i32) -> i32 {
                 0x8c
             }
         }
+    }
+}
+
+/// HP of a unit when it comes in. The same for both teams.
+const fn battle_unit_hp(id: i32) -> i32 {
+    match id {
+        30 | 31 => 50,
+        34 => 100,
+        33 | 39 => 150,
+        32 | 35 | 37 | 122 => 200,
+        36 => 250,
+        _ => 500,
     }
 }
 
@@ -623,36 +641,10 @@ pub fn step_battle_mode_spawner_and_hud(
                         obj.x_position = f64::from(obj.x);
                         obj.z_position = f64::from(obj.z);
 
-                        // Exact goto-equivalent HP + pic_no_gain assignment from 0x0043a860
-                        let mut hp_val = 500;
-                        let mut fallthrough_hp_table = false;
                         if team_base == 0 && tpl.obj_type == TYPE_CHARACTER {
                             obj.pic_no_gain = battle_team1_pic_no_gain(db.edition, want_id);
-                            hp_val = 200;
-                            fallthrough_hp_table = true;
-                        } else if want_id == 0x24 {
-                            hp_val = 0xfa;
-                        } else {
-                            if want_id == 0x25 || want_id == 0x23 || want_id == 0x20 {
-                                hp_val = 200;
-                            }
-                            fallthrough_hp_table = true;
                         }
-                        if fallthrough_hp_table {
-                            if want_id == 0x27 || want_id == 0x21 {
-                                hp_val = 0x96;
-                            }
-                            if want_id == 0x22 {
-                                hp_val = 100;
-                            } else {
-                                if want_id == 0x1f || want_id == 0x1e {
-                                    hp_val = 0x32;
-                                }
-                                if want_id == 0x7a {
-                                    hp_val = 200;
-                                }
-                            }
-                        }
+                        let hp_val = battle_unit_hp(want_id);
 
                         obj.mp = 500;
                         obj.dark_hp = hp_val;

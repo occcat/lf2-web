@@ -3,7 +3,7 @@ const checks = require('./page_checks.cjs');
 const objects = require('./page_objects.cjs');
 
 const {
-  SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, lockIn, addComputers, player, lockstep, step, holdClock, play, inMatch,
+  SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, lockIn, addComputers, startBattle, player, lockstep, step, holdClock, play, inMatch,
 } = require('./page_steps.cjs');
 const {keyProblems, stopped} = require('./page_seat_scenes.cjs');
 
@@ -667,8 +667,7 @@ async function others({page, album, data, edition, url, qa}) {
   await lockIn(page, 'battle');
   await addComputers(page, 3, 'battle');
   await inScene(page, 'army');
-  await page.click(397, 486);
-  await inScene(page, 'battle');
+  await startBattle(page);
   await holdClock(page);
   await play(page, 90);
   await look('battle', count => play(page, count));

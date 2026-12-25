@@ -45,23 +45,27 @@ pub const ROW_TEAM: i32 = 0;
 pub const ROW_FORMATION: i32 = 1;
 pub const ROW_RATIO: i32 = 2;
 pub const ROW_DEFENSE: i32 = 3;
-pub const ROW_ARENA: i32 = 4;
-pub const ROW_FIGHT: i32 = 5;
+pub const ROW_FIGHT: i32 = 4;
+const ROWS: i32 = 5;
 
 /// Where everything on the page is, in window coordinates. The numbers are the original's
-/// (`0x00438B40`), which has no row for the arena on this page.
+/// (`0x00438B40`).
 pub mod layout {
     use lf2_render::Rect;
 
     /// `BATTLEMODE.bmp`, in the middle of the window.
     pub const PAGE: (i32, i32) = (44, 33);
+    /// How far the page moves down to make room for the match options.
+    pub const OPTIONS_SHIFT: i32 = 0x50 - PAGE.1;
+    /// What is left of the page then: without the last rows, but with the edge below them.
+    pub const OPTIONS_PAGE_CELLS: [Rect; 2] =
+        [Rect::new(0, 0, 705, 400), Rect::new(0, 471, 705, 16)];
     /// From something of the first team to the same thing of the second one.
     pub const TEAM_PITCH: i32 = 0x15b;
 
     const TEAM: Rect = Rect::new(7, 21, 343, 34);
     const DEFENSE: Rect = Rect::new(0x50, 0x96, 0xd0, 0x19);
     const DEFAULT_SETTING: Rect = Rect::new(0x2b, 0x18c, 0x110, 0x19);
-    const ARENA: Rect = Rect::new(0x0c, 0x1b7, 0xb8, 0x1c);
     const FIGHT: Rect = Rect::new(0x12d, 0x1b9, 0x6a, 0x18);
 
     const fn on_page(r: Rect, team: usize) -> Rect {
@@ -80,10 +84,6 @@ pub mod layout {
     /// Opens the panel with the formations.
     pub const fn default_setting(team: usize) -> Rect {
         on_page(DEFAULT_SETTING, team)
-    }
-
-    pub const fn arena() -> Rect {
-        on_page(ARENA, 0)
     }
 
     pub const fn fight() -> Rect {
@@ -258,7 +258,7 @@ impl Default for BattleTeamSetup {
 #[derive(Clone, Debug)]
 pub struct BattleSetupScene {
     pub teams: [BattleTeamSetup; 2],
-    /// Row cursor `0..=5`: Team, Formation, Ratio, Defense, Arena, Fight!
+    /// Row cursor `0..=4`: Team, Formation, Ratio, Defense, Fight!
     pub cursor: i32,
     /// Currently edited team (`0` or `1`).
     pub editing_team: usize,
@@ -311,8 +311,8 @@ impl BattleSetupScene {
         self.last_mouse = (-1, -1);
     }
 
-    /// Shows the page again after a match, as it was left (`0x00438B40`, state 202): "Fight!" starts
-    /// the next one. A mouse that has not moved since does not choose another row.
+    /// Shows the page as it was left, after a match or from the match options. A mouse that has not
+    /// moved since does not choose another row.
     pub fn resume(&mut self, mouse: (i16, i16)) {
         self.cursor = ROW_FIGHT;
         self.last_mouse = mouse;
@@ -431,20 +431,11 @@ impl BattleSetupScene {
                 }
             }
         }
-        if contains(layout::arena(), x, y) {
-            return Some((ROW_ARENA, None));
-        }
         contains(layout::fight(), x, y).then_some((ROW_FIGHT, None))
     }
 
     /// Handles a click and returns the row that it was for.
-    fn click(
-        &mut self,
-        x: i32,
-        y: i32,
-        edition: Edition,
-        on_cycle_arena: &mut impl FnMut(i32),
-    ) -> Option<i32> {
+    fn click(&mut self, x: i32, y: i32, edition: Edition) -> Option<i32> {
         let team = self.editing_team.min(1);
         if self.panel_open() && contains(layout::panel(team), x, y) {
             let line = (0..layout::PANEL_LINES)
@@ -464,29 +455,22 @@ impl BattleSetupScene {
         let (row, team) = Self::row_at(x, y)?;
         self.cursor = row;
         self.editing_team = team.unwrap_or(self.editing_team);
-        match row {
-            ROW_DEFENSE => {
-                let defense = &mut self.teams[self.editing_team].defense;
-                *defense = cycle_battle_multiplier_next(*defense);
-            }
-            ROW_ARENA => on_cycle_arena(1),
-            _ => {}
+        if row == ROW_DEFENSE {
+            let defense = &mut self.teams[self.editing_team].defense;
+            *defense = cycle_battle_multiplier_next(*defense);
         }
         Some(row)
     }
 
-    /// Steps the Battle Mode Setup scene by one tick.
-    pub fn update<F>(
+    /// Steps the page by one tick. Also tells whether "Fight!" was chosen, which leads to the match
+    /// options.
+    pub fn update(
         &mut self,
         edition: Edition,
         input: &mut InputState,
         ctrl: &ControlConfig,
         slots: &[CharSlotUi; 8],
-        mut on_cycle_arena: F,
-    ) -> Vec<HostAction>
-    where
-        F: FnMut(i32),
-    {
+    ) -> (bool, Vec<HostAction>) {
         let mut actions = Vec::new();
         self.ticks = self.ticks.wrapping_add(1);
         let trig = input.poll_menu_input_for_slots(ctrl, slots);
@@ -506,9 +490,7 @@ impl BattleSetupScene {
         let mx = input.mouse_x as i32;
         let my = input.mouse_y as i32;
         let lclick = input.is_mouse_lbutton_just_pressed();
-        let clicked = lclick
-            .then(|| self.click(mx, my, edition, &mut on_cycle_arena))
-            .flatten();
+        let clicked = lclick.then(|| self.click(mx, my, edition)).flatten();
         if mouse_moved && !lclick && !self.panel_open() {
             if let Some((row, team)) = Self::row_at(mx, my) {
                 // Its panel would cover what the mouse is moving to.
@@ -520,10 +502,10 @@ impl BattleSetupScene {
         }
 
         if k_up {
-            self.cursor = (self.cursor + 5) % 6;
+            self.cursor = (self.cursor + ROWS - 1) % ROWS;
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         } else if k_down {
-            self.cursor = (self.cursor + 1) % 6;
+            self.cursor = (self.cursor + 1) % ROWS;
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
@@ -551,25 +533,20 @@ impl BattleSetupScene {
                         cycle_battle_multiplier_prev(cur_def)
                     };
                 }
-                ROW_ARENA => on_cycle_arena(dir),
                 _ => {}
             }
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
-        if clicked.is_some_and(|row| row != ROW_FIGHT) {
+        let fight = (k_attack && self.cursor == ROW_FIGHT) || clicked == Some(ROW_FIGHT);
+        if fight || clicked.is_some() {
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
-        if (k_attack && self.cursor == ROW_FIGHT) || clicked == Some(ROW_FIGHT) {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
-            actions.push(HostAction::ChangeScene(SceneId::Loading));
-            return actions;
-        }
-        if k_defend {
+        if k_defend && !fight {
             actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
             actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
         }
-        actions
+        (fight, actions)
     }
 }
 
@@ -593,29 +570,27 @@ mod tests {
         assert_eq!(format_battle_formation(-1, 0, 250), "Defense: 2.5");
     }
 
-    /// Clicks in the middle of `area` and returns what the scene asks for.
-    fn click(scene: &mut BattleSetupScene, area: Rect, arenas: &mut Vec<i32>) -> Vec<HostAction> {
+    /// Clicks in the middle of `area`. Returns whether that leads on to the match.
+    fn click(scene: &mut BattleSetupScene, area: Rect) -> bool {
         let mut input = InputState::new();
         input.mouse_x = (area.x + area.w / 2) as i16;
         input.mouse_y = (area.y + area.h / 2) as i16;
         input.mouse_lbutton = true;
         input.mouse_lbutton_pressed_since_update = true;
-        scene.update(
+        let slots = [CharSlotUi::default(); 8];
+        let (fight, _) = scene.update(
             Edition::Vanilla,
             &mut input,
             &ControlConfig::default(),
-            &[CharSlotUi::default(); 8],
-            |dir| arenas.push(dir),
-        )
+            &slots,
+        );
+        fight
     }
 
     #[test]
     fn everything_on_the_page_can_be_clicked() {
         let mut scene = BattleSetupScene::new();
         scene.enter(Edition::Vanilla);
-        let mut arenas = Vec::new();
-        let mut click = |scene: &mut _, area| click(scene, area, &mut arenas);
-
         click(&mut scene, layout::team(1));
         assert_eq!((scene.cursor, scene.editing_team), (ROW_TEAM, 1));
         click(&mut scene, layout::defense(0));
@@ -640,16 +615,14 @@ mod tests {
         assert_eq!((scene.teams[1].formation, scene.editing_team), (0, 1));
         assert_eq!(scene.teams[0].defense, 150);
 
-        click(&mut scene, layout::arena());
+        assert!(!click(&mut scene, layout::defense(1)));
         assert!(!scene.panel_open());
-        let actions = click(&mut scene, layout::fight());
-        assert!(actions.contains(&HostAction::ChangeScene(SceneId::Loading)));
-        assert_eq!(arenas, [1]);
+        assert!(click(&mut scene, layout::fight()));
     }
 
     #[test]
     fn nothing_on_the_page_overlaps() {
-        let mut areas = vec![layout::arena(), layout::fight()];
+        let mut areas = vec![layout::fight()];
         for team in 0..2 {
             areas.extend([layout::team(team), layout::defense(team)]);
             areas.push(layout::default_setting(team));

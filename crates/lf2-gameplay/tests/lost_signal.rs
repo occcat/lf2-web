@@ -108,6 +108,8 @@ fn a_signal_in_time_is_heard_and_the_next_wait_is_as_long() {
     run(&mut world, &db, 2);
     assert_eq!(world.pool.slots[0].frame_id1, HEARD);
 
+    // By now the signal has gone.
+    run(&mut world, &db, 10);
     world.pool.slots[0].frame_id1 = WAITING;
     run(&mut world, &db, LOST_SIGNAL_TICKS - 1);
     assert_eq!(world.pool.slots[0].frame_id1, WAITING);
@@ -178,7 +180,7 @@ fn itachi_stands_up_when_his_victim_is_struck_free() {
     let lost: Vec<_> = lost.collect();
     assert!(!lost.is_empty(), "the signal always came");
     for (waited, next) in lost {
-        assert_eq!((waited, next), (u32::from(LOST_SIGNAL_TICKS) - 1, STANDING));
+        assert_eq!((waited, next), (u32::from(LOST_SIGNAL_TICKS), STANDING));
     }
 }
 

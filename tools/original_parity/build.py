@@ -5,8 +5,9 @@ Nothing from the game is stored here: this file only names functions by address 
 in what the decompiler lost (the `this` register, x87 leftovers, arguments passed on the stack). The
 sources it reads and everything it writes come from the game program and must never be committed.
 
-    python3 tools/original_parity/build.py <LF2-decomp> <output dir>
+    python3 tools/original_parity/build.py <LF2-decomp> <output dir> [--computers]
 
+--computers adds the original's computer players (computers.py) and writes original-computers.wasm.
 See docs/original-parity.md for the steps and for what the result can and cannot prove.
 """
 
@@ -370,16 +371,24 @@ EXPORT("globals_size") int globals_size(void) { return sizeof globals; }
 
 
 def main():
-    if len(sys.argv) != 3:
+    arguments = [a for a in sys.argv[1:] if a != "--computers"]
+    if len(arguments) != 2:
         sys.exit(__doc__)
-    root, out = Path(sys.argv[1]), Path(sys.argv[2])
+    root, out = map(Path, arguments)
     out.mkdir(parents=True, exist_ok=True)
-    body = "\n".join(prepare(root, a) for a in REAL)
+    functions = {a: prepare(root, a) for a in REAL}
+    interface, name = INTERFACE, "original"
+    if "--computers" in sys.argv:
+        import computers
+        functions["00417170"] = computers.log_draws(functions["00417170"])
+        functions.update((a, computers.prepare(root, a)) for a in computers.REAL)
+        interface, name = INTERFACE + computers.INTERFACE, "original-computers"
+    body = "\n".join(functions.values())
     signatures = re.findall(r"^((?:void|int \*|int|undefined4) +FUN_[0-9a-f]+\([^{]*?\))\s*\{", body, flags=re.M)
     defined = {re.search(r"FUN_[0-9a-f]+", s)[0] for s in signatures}
     noted = {"FUN_" + a for a in NOTED}
     stubs = sorted(set(re.findall(r"FUN_[0-9a-f]+", body)) - defined - noted)
-    assert len(defined) == len(REAL), sorted({"FUN_" + a for a in REAL} - defined)
+    assert len(defined) == len(functions), sorted({"FUN_" + a for a in functions} - defined)
     scalars = sorted(set(re.findall(r"\b_?DAT_[0-9a-f]+", body)) - set(ARRAYS))
     # Every global lives in one struct, so that the driver can put them all back between scenes.
     chars = re.compile(r"DAT_004553|DAT_0045547|DAT_0044f1a|DAT_0044d04")
@@ -397,26 +406,27 @@ def main():
     absolute = re.findall(r"(?<!_)\b0x4[45][0-9a-f]{4}\b", body)
     if absolute:
         sys.exit(f"addresses of the game's own memory layout are left: {absolute}")
-    source = out / "original.c"
-    source.write_text(code + body + INTERFACE)
+    source = out / f"{name}.c"
+    source.write_text(code + body + interface)
     print(f"{len(defined)} functions as decompiled, {len(stubs)} replaced by 0:")
     print(" ".join(s[4:] for s in stubs))
-    compile_wasm(source, out)
+    compile_wasm(source)
 
 
-def compile_wasm(source, out):
+def compile_wasm(source):
     clang = next((c for c in ("/opt/homebrew/opt/llvm@22/bin/clang", "/opt/homebrew/opt/llvm/bin/clang", "clang")
                   if c == "clang" or Path(c).exists()))
     sysroot = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
     lld = next(Path(sysroot).glob("lib/rustlib/*/bin/rust-lld"))
-    objfile = out / "original.o"
+    objfile, wasm = source.with_suffix(".o"), source.with_suffix(".wasm")
     subprocess.run([clang, "--target=wasm32", "-std=gnu11", "-O1", "-ffreestanding", "-fno-strict-aliasing",
                     "-fwrapv", "-fno-builtin", "-w", "-Wno-int-conversion", "-Wno-implicit-function-declaration",
                     "-Wno-incompatible-pointer-types", "-c", source, "-o", objfile], check=True)
     subprocess.run([lld, "-flavor", "wasm", "--no-entry", "--export-memory", "--export=__heap_base",
-                    "-z", "stack-size=1048576", objfile, "-o", out / "original.wasm",
+                    "-z", "stack-size=1048576", objfile, "-o", wasm,
                     "--initial-memory=134217728"], check=True)
-    print(f"wrote {out / 'original.wasm'}")
+    objfile.unlink()  # 80 MB
+    print(f"wrote {wasm}")
 
 
 if __name__ == "__main__":

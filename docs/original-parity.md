@@ -114,6 +114,49 @@ cargo run --release -p lf2-gameplay --example original_parity -- stages <目录>
 
 混战出兵 `0x0043A860` 没有编译进来。它在一帧里的位置照原版的调用次序安排，没有对拍。
 
+### 带电脑角色的整局
+
+上面几节都不打斗。要看电脑角色怎样出手、一局为什么打不下去，用真正有电脑 AI 的原版跑整个关卡。先编译带电脑角色的原版，再编译移植版一侧的程序：
+
+```bash
+python3 tools/original_parity/build.py <LF2-decomp> <目录> --computers
+```
+
+```bash
+cargo build --release -p lf2-app --example stage_player --locked
+```
+
+它与普通的 `original.wasm` 各写各的文件，互不覆盖，场景和关卡的对拍仍用普通的那份。`<目录>` 里还要有 `export` 写出的映像。
+
+两边给同样的按键，报告第一处不同的帧，以及原版在这一帧为哪些判断取了随机数：
+
+```bash
+node tools/original_parity/play.cjs compare <目录> ver3 0 1,51 1-4 --bot idle
+```
+
+让一个会走近、出拳、摔人的程序控制主角打很多局，统计能走到哪里、被什么拖住：
+
+```bash
+node tools/original_parity/play.cjs survey <目录> ver3 0 1,2,51 1-8 --side original
+```
+
+位置参数依次是版本、关卡（0 是第一大关第一节）、角色、种子，后两项可以写多个。其余选项见 [play.cjs](../tools/original_parity/play.cjs) 开头，打法见 [bot.cjs](../tools/original_parity/bot.cjs)。`survey` 默认跑移植版，加 `--side original` 跑原版，每局报告：
+
+| 数字 | 含义 |
+| --- | --- |
+| 结果与小节 | 走到下一关、打完、倒下，或一个小节超过 `--ticks` 帧没有进展（`stuck`，列出剩下的敌人） |
+| 不能行动的最长时间 | 主角的位置和动作帧都不变。停顿被一直续上时会很长 |
+| 有人悬空的最长时间 | 任一人物被打飞后停在半空 |
+
+读结果时注意：
+
+| 注意 | 原因 |
+| --- | --- |
+| 只从 `compare` 的第一处不同下结论 | 电脑的每个决定都取随机数，之后两边打的是两局不同的比赛 |
+| 比较卡住的频率要两边各跑几十局 | 同一个角色换一个种子，结局就不同 |
+| 碎片和火花（999 号）不比较 | 移植版的碎片用另一串随机数。它们占用的槽位也会因此不同，50 号之后的槽位只显示为 `-` |
+| 五个电脑函数的补全规则在 [computers.py](../tools/original_parity/computers.py) | 反编译丢失的寄存器比别处多。补错了会表现为电脑的行为不合理，不会报错 |
+
 ### 防止退步的用例
 
 `original_parity` 示例自带四个 `#[ignore]` 用例。一个核对每个版本与原版完全一致的场景数没有减少，一个核对出场条目全部一致，一个核对关卡进程除已知的分歧外全部一致，一个核对 vanilla 的关卡整帧全部一致。把 `<目录>` 里的 `<版本>.scenes`、`<版本>.trace`、`<版本>.stages`、`<版本>.stage-trace`、`<版本>.flow`、`<版本>.flow-trace` 与 `vanilla.whole-trace` 放进 `LF2_ORACLE_DIR/original-parity/` 后运行：

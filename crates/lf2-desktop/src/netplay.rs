@@ -91,7 +91,7 @@ impl AppDesktopHost {
             LobbyState::Waiting => {}
             LobbyState::Ready => self.start_match(),
             LobbyState::Failed(failure) => {
-                let text = failure_text(&failure, self.app.edition);
+                let text = failure_text(&failure, self.app.edition());
                 self.fail_lobby(text, &"the match did not start");
             }
         }
@@ -180,7 +180,7 @@ impl AppDesktopHost {
     }
 
     fn edition_id(&self) -> u8 {
-        self.app.edition.as_index() as u8
+        self.app.edition().as_index() as u8
     }
 }
 

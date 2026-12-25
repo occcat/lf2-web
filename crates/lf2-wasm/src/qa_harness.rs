@@ -76,6 +76,11 @@ const TAKEOVER_TICKS: i32 = 600;
 /// Ticks without any damage after which the keyboard tries other moves and distances.
 const STANDOFF_TICKS: i32 = 150;
 
+/// A player on the way out who gains less than this within a second is stuck.
+const CROSSING_STEP: i32 = 30;
+/// Being thrown back further than this starts the way out anew.
+const CROSSING_SETBACK: i32 = 200;
+
 /// Stateful Stage QA runner matching `tests/qa_stage.inc::qa_stage_run_t`.
 #[derive(Clone, Debug, Default)]
 pub struct QaStageRun {
@@ -83,6 +88,7 @@ pub struct QaStageRun {
     pub round_ticks: i32,
     pub snapshot_round: i32,
     pub completed_sections: i32,
+    /// Where the player on the way out last made headway, and the ticks since then.
     pub last_x: i32,
     pub stuck_ticks: i32,
     pub dead_ticks: i32,
@@ -99,6 +105,45 @@ pub struct QaStageRun {
     pub last_phase: u32,
     pub last_wave: u32,
     pub status: String,
+}
+
+impl QaStageRun {
+    /// Follows the player on the way out. Going to and fro on the spot is no headway.
+    fn track_crossing(&mut self, crossing: bool, x: i32) {
+        let headway = x >= self.last_x + CROSSING_STEP || x < self.last_x - CROSSING_SETBACK;
+        if !crossing || headway {
+            self.last_x = x;
+            self.stuck_ticks = 0;
+        } else {
+            self.stuck_ticks += 1;
+        }
+    }
+}
+
+/// Keys that get a player out of whatever holds them up, besides the one to the right. The game
+/// reads them in every other tick, so each is down for two. How often they repeat has no factor in
+/// common with a short loop of frames, or a frame that listens could go by without them each time.
+#[derive(Clone, Copy, Debug, Default)]
+struct UnstickKeys {
+    up: bool,
+    down: bool,
+    attack: bool,
+    jump: bool,
+    defend: bool,
+}
+
+impl UnstickKeys {
+    fn at(attempt: i32) -> Self {
+        let step = attempt % 360;
+        Self {
+            up: step < 90,
+            down: (180..270).contains(&step),
+            attack: attempt % 13 < 2,
+            jump: attempt % 31 < 2,
+            // With endless MP some moves only stop when the player defends.
+            defend: (15..17).contains(&(attempt % 31)),
+        }
+    }
 }
 
 /// Unified pure-Rust Wasm + QA host wrapping [`Lf2App`] (zero `unsafe`).
@@ -510,6 +555,11 @@ impl QaHost {
                 if !present {
                     return false;
                 }
+                // A battle puts the two anywhere, and a frame to change in may grab whoever is near.
+                let (player, width) = (self.world.pool.slots[0], self.world.bg_width);
+                let away = if player.x < width / 2 { width - 50 } else { 50 };
+                let facing = 1 - player.facing;
+                Self::place_obj(&mut self.world.pool.slots[1], away, 0, player.z, facing);
                 Self::pose_obj(&mut self.world.pool.slots[0], trigger as u32);
                 self.step_one_tick_noop();
             }
@@ -1141,7 +1191,7 @@ impl QaHost {
     fn qa_stage_finale(&self) -> bool {
         const FINAL_SCORE: i32 = 342;
         let runtime = &self.world.stage_runtime;
-        self.edition == Edition::Kate3
+        self.edition() == Edition::Kate3
             && (self.db.as_ref())
                 .and_then(|db| runtime.current_phase(&db.stages))
                 .is_some_and(|phase| phase.enemies.iter().any(|enemy| enemy.act == FINAL_SCORE))
@@ -1157,13 +1207,9 @@ impl QaHost {
         let mut defend = false;
 
         if crossing && self.stage_run.stuck_ticks > 60 {
-            let attempt = (self.stage_run.stuck_ticks - 60) % 360;
-            up = attempt < 90;
-            down = (180..270).contains(&attempt);
-            jump = attempt % 30 == 0;
-            attack = attempt % 12 == 0;
-            // With endless MP some moves only stop when the player defends.
-            defend = attempt % 30 == 15;
+            let keys = UnstickKeys::at(self.stage_run.stuck_ticks - 60);
+            (up, down) = (keys.up, keys.down);
+            (attack, jump, defend) = (keys.attack, keys.jump, keys.defend);
         } else if self.world.stage_runtime.cleared {
             // The next chapter waits for a key.
             attack = self.stage_run.ticks % 4 < 2;
@@ -1337,12 +1383,7 @@ impl QaHost {
             let crossing = self.world.stage_exit_open;
             if self.world.pool.exists[0] {
                 let px = self.world.pool.slots[0].x;
-                if px == self.stage_run.last_x && crossing {
-                    self.stage_run.stuck_ticks += 1;
-                } else {
-                    self.stage_run.stuck_ticks = 0;
-                }
-                self.stage_run.last_x = px;
+                self.stage_run.track_crossing(crossing, px);
             } else {
                 self.stage_run.stuck_ticks = 0;
             }
@@ -1538,4 +1579,67 @@ fn write_u32_iter(out: &mut String, iter: impl IntoIterator<Item = u32>) {
         let _ = write!(out, "{v}");
     }
     out.push(']');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The game reads the keys in every other tick, and a run may get stuck in either of the two.
+    #[test]
+    fn a_stuck_player_presses_every_key_whichever_tick_is_read() {
+        for first in 0..2 {
+            let read = |key: fn(UnstickKeys) -> bool| {
+                (first..360)
+                    .step_by(2)
+                    .any(|tick| key(UnstickKeys::at(tick)))
+            };
+            assert!(read(|keys| keys.up) && read(|keys| keys.down));
+            assert!(read(|keys| keys.attack), "attack from tick {first}");
+            assert!(read(|keys| keys.jump), "jump from tick {first}");
+            assert!(read(|keys| keys.defend), "defend from tick {first}");
+        }
+    }
+
+    /// Some moves listen in a single frame of their loop, as the running dog of the ninja edition does.
+    #[test]
+    fn a_key_meets_the_one_frame_of_a_loop_that_listens() {
+        for length in 1..=30 {
+            // In a loop of even length only the frames in step with the reading of keys ever listen.
+            let ticks = (0..length).step_by(if length % 2 == 0 { 2 } else { 1 });
+            for listening in ticks {
+                let met = |key: fn(UnstickKeys) -> bool| {
+                    (0..3000)
+                        .step_by(2)
+                        .any(|tick| tick % length == listening && key(UnstickKeys::at(tick)))
+                };
+                assert!(met(|keys| keys.jump), "jump, {listening} of {length}");
+                assert!(met(|keys| keys.defend), "defend, {listening} of {length}");
+                assert!(
+                    length % 13 == 0 || met(|keys| keys.attack),
+                    "attack, {listening} of {length}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_headway_to_the_right_counts_on_the_way_out() {
+        let mut run = QaStageRun::default();
+        for x in [100, 400, 90] {
+            run.track_crossing(false, x);
+            assert_eq!((run.last_x, run.stuck_ticks), (x, 0), "still fighting");
+        }
+        for step in 1..=40 {
+            run.track_crossing(true, 90 + step * 4);
+            assert!(run.stuck_ticks < 8, "walking");
+        }
+        let stuck = run.stuck_ticks;
+        for tick in 1..=100 {
+            run.track_crossing(true, 250 + tick % 10);
+        }
+        assert_eq!(run.stuck_ticks, stuck + 100, "to and fro on the spot");
+        run.track_crossing(true, 20);
+        assert_eq!(run.stuck_ticks, 0, "thrown back to the start");
+    }
 }

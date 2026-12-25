@@ -258,32 +258,37 @@ function playWhole(game, heroes, line, write) {
   return true;
 }
 
-const [wasmPath, dir, ...editions] = process.argv.slice(2);
-if (!editions.length) { console.error('usage: run.cjs <original.wasm> <dir> <edition>...'); process.exit(2); }
-const wasm = new WebAssembly.Module(fs.readFileSync(wasmPath));
-for (const edition of editions) {
-  const at = ext => path.join(dir, `${edition}.${ext}`);
-  const record = (to, lines, play) => {
-    const out = fs.openSync(at(to), 'w');
-    let chunks = [], size = 0;
-    const flush = () => { fs.writeSync(out, Buffer.concat(chunks)); chunks = []; size = 0; };
-    for (const line of lines) play(line, b => { chunks.push(b); size += b.length; if (size > 1 << 24) flush(); });
-    flush(); fs.closeSync(out);
-    return lines.length;
-  };
-  const read = from => fs.readFileSync(at(from), 'utf8').split('\n').filter(Boolean);
-  const [bag, ...phases] = read('stages');
-  const heroes = bag.split('\t').slice(1).map(Number);
-  const start = () => {
-    const game = load(wasm, at('image'));
-    loadStages(game, read('flow').filter(line => line.startsWith('stage\t')));
-    return game;
-  };
-  let game = start();
-  const walks = read('flow').filter(line => line.startsWith('walk'));
-  const walked = record('flow-trace', walks, (line, write) => playStages(game, heroes, line, write));
-  record('whole-trace', walks, (line, write) => { if (!playWhole(game, heroes, line, write)) game = start(); });
-  const entered = record('stage-trace', phases, (line, write) => enterPhase(game, heroes, line, write));
-  const scenes = fs.existsSync(at('scenes')) ? record('trace', read('scenes'), (line, write) => play(game, line, write)) : 0;
-  console.log(`${edition}: ${game.files.size} objects, ${entered} phases, ${walked} chapters, ${scenes} scenes`);
+function main() {
+  const [wasmPath, dir, ...editions] = process.argv.slice(2);
+  if (!editions.length) { console.error('usage: run.cjs <original.wasm> <dir> <edition>...'); process.exit(2); }
+  const wasm = new WebAssembly.Module(fs.readFileSync(wasmPath));
+  for (const edition of editions) {
+    const at = ext => path.join(dir, `${edition}.${ext}`);
+    const record = (to, lines, play) => {
+      const out = fs.openSync(at(to), 'w');
+      let chunks = [], size = 0;
+      const flush = () => { fs.writeSync(out, Buffer.concat(chunks)); chunks = []; size = 0; };
+      for (const line of lines) play(line, b => { chunks.push(b); size += b.length; if (size > 1 << 24) flush(); });
+      flush(); fs.closeSync(out);
+      return lines.length;
+    };
+    const read = from => fs.readFileSync(at(from), 'utf8').split('\n').filter(Boolean);
+    const [bag, ...phases] = read('stages');
+    const heroes = bag.split('\t').slice(1).map(Number);
+    const start = () => {
+      const game = load(wasm, at('image'));
+      loadStages(game, read('flow').filter(line => line.startsWith('stage\t')));
+      return game;
+    };
+    let game = start();
+    const walks = read('flow').filter(line => line.startsWith('walk'));
+    const walked = record('flow-trace', walks, (line, write) => playStages(game, heroes, line, write));
+    record('whole-trace', walks, (line, write) => { if (!playWhole(game, heroes, line, write)) game = start(); });
+    const entered = record('stage-trace', phases, (line, write) => enterPhase(game, heroes, line, write));
+    const scenes = fs.existsSync(at('scenes')) ? record('trace', read('scenes'), (line, write) => play(game, line, write)) : 0;
+    console.log(`${edition}: ${game.files.size} objects, ${entered} phases, ${walked} chapters, ${scenes} scenes`);
+  }
 }
+
+module.exports = { load, loadStages };
+if (require.main === module) main();

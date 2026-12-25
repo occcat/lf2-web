@@ -156,6 +156,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([Path(c[1]).name for c in by_step["sandbox"][0].commands],
                          ["qa_skills.cjs", "qa_confirm.cjs", "qa_geometry.cjs"])
 
+    def test_partner_moves_of_ntsd_fail_on_their_own(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tasks = {t.name: t for t in qa_sweep.plan_tasks(options(temp, steps=["sandbox"]), "ntsd", [2], [0])}
+        self.assertEqual(set(tasks), {"ntsd.sandbox", "ntsd.partners"})
+        self.assertEqual(len(tasks["ntsd.partners"].commands), 1)
+        self.assertNotIn(tasks["ntsd.partners"].outputs[0], tasks["ntsd.sandbox"].outputs)
+
     def test_steps_can_be_limited(self):
         with tempfile.TemporaryDirectory() as temp:
             tasks = qa_sweep.plan_tasks(options(temp, steps=["anomaly"]), "ntsd", [2], [0])
@@ -264,6 +271,19 @@ class SummaryTests(unittest.TestCase):
         for text in ("Deep (1)", "spawn:313:172×4", "x\\|y", "unmapped-pic 1",
                      "30@7 hp5，33@240 倒地待加入"):
             self.assertIn(text, markdown)
+
+    def test_stuck_runs_say_what_they_wait_for(self):
+        def describe(**row):
+            return qa_sweep.describe_enemies(qa_sweep.stage_outcome(
+                stage_row(1, 0, 1, status="stalled", playerBound=2000, arenaWidth=1500, **row), 1))
+
+        player = {"x": 700, "frame": 319}
+        beam = {"id": 55, "hp": 0, "maxHp": 0, "frame": 341}
+        self.assertEqual(describe(go=True, player=player, enemySample=[]),
+                         "已清完，玩家没走出右边（x 700，边界 1500，帧 319）")
+        self.assertEqual(describe(go=False, player=player, enemySample=[{**beam, "x": 1600}, {**beam, "x": 90}]),
+                         "55@341 hp0 在场外 x 1600，55@341 hp0")
+        self.assertEqual(describe(go=False, player=player, enemySample=[]), "无")
 
     def test_repeated_stage_ignores_wall_clock_only(self):
         with tempfile.TemporaryDirectory() as temp:

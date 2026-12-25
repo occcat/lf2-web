@@ -19,10 +19,13 @@ python tools/qa_moves.py dist "$run/matrix.json"
 [qa_sweep.py](../tools/qa_sweep.py) 从清单与关卡表解析所选版本的全部角色和关卡，自行生成矩阵，再把后面几节的命令拆成独立任务并行执行，无需逐个角色手写命令。一个任务失败、超时或触发 Wasm 陷阱时，其余任务照常继续，最后以非零退出码提示。用同一输出目录重跑会跳过已成功的任务。
 
 ```bash
-python tools/qa_sweep.py dist "$run/sweep" --editions vanilla,ver3 --jobs 2
+target/desktop/lf2-visual run --out target/visual --editions vanilla,ver3
+python tools/qa_sweep.py dist "$run/sweep" --editions vanilla,ver3 --jobs 2 --reached target/visual
 python tools/qa_sweep.py dist "$run/sweep" --editions ntsd --characters 1,3 --steps anomaly,stage --seeds 1,2,3
 python tools/qa_sweep.py dist "$run/sweep" --summary-only
 ```
+
+`sandbox` 和 `anomaly` 把角色直接摆到起手帧，对局里未必走得到那里。`--reached` 指向[逐帧画面核对](#逐帧画面核对)的输出目录，用真实按键的记录逐例核对，汇总按[起手方式](#起手方式)分开统计。不给这个选项时，全部用例都算“摆位，未确认可达”。其余步骤都从正常开局打起，不受影响。
 
 | 步骤 | 内容 |
 | --- | --- |
@@ -30,6 +33,7 @@ python tools/qa_sweep.py dist "$run/sweep" --summary-only
 | `sandbox` | 按“招式与配套对象”一节的完整流程处理整版矩阵 |
 | `anomaly` | 每招跑一局并多空转 300 帧，审计对象与贴图，按 `--verify` 间隔重放同一局 |
 | `stage` | 每个角色都用全部种子从第一大关打起，其余大关的起点与种子轮流分配，每个起点都有多名角色覆盖 |
+| `team` | 真人带一到三名电脑队友闯关，见[带电脑队友](#带电脑队友) |
 | `campaign`、`survival` | 由高伤害角色连续闯关，并跑生存模式的百波循环 |
 | `repeat` | 在另一个进程里重跑部分闯关局，除 `ms` 和 `hash` 外必须逐字段一致 |
 | `extras` | 2xPlus 音乐盒出口 |
@@ -53,7 +57,9 @@ mkdir dist
 cmd /c mklink /J dist\cas 资源目录\cas
 cmd /c mklink /J dist\manifests 资源目录\manifests
 python tools/build_engine.py --release --qa
-python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3
+cargo build --profile desktop -p lf2-visual
+target\desktop\lf2-visual run --out target/visual --editions vanilla,ver1,ver2,ver3,ntsd
+python tools/qa_sweep.py dist target/sweep --jobs 14 --seeds 1,2,3 --reached target/visual
 ```
 
 - 资源目录只需要 `cas/` 和 `manifests/`，用“流畅度压测”一节的 `stress_host.py` 传送。多个检出可以联接同一份资源，普查只读不写。资源可以共用，[编译目录不行](testing.md#编译目录不能跨检出共用)。
@@ -85,11 +91,27 @@ python tools/qa_report.py "$run/matrix.json" "$run"
 ```
 
 - 角色、变身来源、起始状态、按键、目标帧和朝向共同区分用例。等价的来源帧选代表，`source_frames` 保留原集合。基础攻击也可能随机选择不同起始帧。
-- 每次开新局。测试装置布置起手帧、握持或空中条件，按键交给引擎处理。状态变身从触发帧开始，复制走抓取、还原与再复制，合体使用配对角色。辅助人物可直接布置在测试场上。这里不能验证从选人菜单开始的全部连招时机。
+- 每次开新局。测试装置布置起手帧、握持或空中条件，按键交给引擎处理，所以看结果前要先核对[起手方式](#起手方式)。状态变身从触发帧开始，复制走抓取、还原与再复制，合体使用配对角色。辅助人物可直接布置在测试场上。这里不能验证从选人菜单开始的全部连招时机。
 - 对手由静止的第二位玩家控制，拥有一百万点生命，每帧记录伤害并恢复。轻按用五个距离和五组伪随机序列，持续或循环动作加测按住 42 帧。每次观察 90 至 360 帧，恢复待机后可能提前结束。
 - `no-damage` 表示本次站位未扣血。`confirm` 在有命中的位置重试五次，并用受伤友军和不按键的对照核对治疗。缺失引用只验证能否安全拒绝。`extra` 补测前后、纵深与空中落点，部分延迟投射物使用超出正常跳跃高度的人工落点。
-- `partners` 复验 NTSD 的傀儡、分身专用判定以及抓取关系。检查对应实体受到的作用和无按键对照，保留普通人形沙包结果。移植版有意与原版不同的伤害按移植版核对，用例的 `original` 记原版的数值，末尾输出的 `known` 是这类局数。
-- `cases.csv` 可按用例查询。`skills.json` 的 `errors` 记录执行异常，`unconfirmed` 记录仍待核对的伤害候选。检查 `checks` 中各类复测次数与命中次数的差异。统计不能证明每个变体在实战中都能打中，伤害平衡、随机散射、完整连段和逐帧表现仍需人工复核。
+- `partners` 复验 NTSD 的傀儡、分身专用判定以及抓取关系，全程只用按键：从开局走近、抓住对方或召出傀儡与分身，再打出这一招。检查对应实体受到的作用和无按键对照，保留普通人形沙包结果。
+- `cases.csv` 可按用例查询。`skills.json` 的 `starts` 按起手方式分成两份，其中 `errors` 记录执行异常，`unconfirmed` 记录仍待核对的伤害候选。`only_placed_damage` 是摆位时有伤害、按键打出来却没伤到人的用例，多半只是当时没打中，要下结论先用按键重放。检查 `checks` 中各类复测次数与命中次数的差异。统计不能证明每个变体在实战中都能打中，伤害平衡、随机散射、完整连段和逐帧表现仍需人工复核。
+
+### 起手方式
+
+把角色摆在某一帧再出招，测的是“假如有人在这一帧”，不是对局。走不到的帧会给出错误的结论：曾有抓人伤害、投掷和飞行道具三次因此误判。所以先核对，再看结果：
+
+```bash
+target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,ver3,ntsd
+python tools/qa_reach.py "$run/matrix.json" target/visual "$run/checked.json" --list
+```
+
+[qa_reach.py](../tools/qa_reach.py) 给每个用例写上 `start`，后面几步改用 `checked.json`：
+
+- **按键走得到**：按键对局里出现过同一角色的同一帧，抓着人、被抓的关系也相同，并且这一招就是从那里打出来的。变身后的用例还要见过那次变身。`damage` 是按键打出这一招时对手掉的体力。来源帧有多个时换用见过的那一帧，原来的记在 `posed_frame`；离地与否也按见到的改正。
+- **摆位，未确认可达**：其余的全部归入这里，`reason` 是 `form`（没见过这个变身）、`pose`（没见过这个姿势）、`command`（姿势到过，这一招没有打出来）或 `unchecked`（没有核对）。没见过不等于走不到，但在用按键打出来之前，不能拿它的结果下结论。
+
+核对只管起手。对手站在哪里、离地多高仍是布置出来的，`lifted` 单独列出只在有人被摆到空中时才命中的用例。
 
 ## 视觉验证与方向对照
 
@@ -156,9 +178,9 @@ target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,v
 target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,ver3,ntsd --duels no --crowds 0
 ```
 
-第一条 `run` 是几秒钟的抽样，第二条是全量，在 8 核 16 线程上约 15 分钟并占满 CPU，适合放到[另一台机器](testing.md#重负载放到另一台机器)。第三条只打闯关，约 1 分钟。产物来自游戏资源，**不得提交**。
+第一条 `run` 是几秒钟的抽样，第二条是全量，在 8 核 16 线程上约 15 分钟并占满 CPU，适合放到[另一台机器](testing.md#重负载放到另一台机器)。内存随线程数增长，14 个线程时火影忍者版约 10 GB，其余版本不超过 6 GB，不够时用 `--threads` 减少线程。第三条只打闯关，约 1 分钟。产物来自游戏资源，**不得提交**。
 
-- **怎么走到每一帧**：每局从正常开场开始，只发送按键。人物第一次摆出某个姿势时，就从那里试遍该帧列出的指令和该状态能做的动作，新出现的姿势再接着试。每个角色会遇到全部对手，另有远距离、背对、残血、逐件武器和合体的场景，再加多局八名电脑混战。
+- **怎么走到每一帧**：每局从正常开场开始，只发送按键。人物第一次摆出某个姿势时，就从那里试遍该帧列出的指令和该状态能做的动作，新出现的姿势再接着试。每个角色会遇到全部对手，另有远距离、背对、残血、抓着人、被抓、逐件武器和合体的场景，再加多局八名电脑混战。平时同一状态的指令只试一次；全部打完后，再对还没打通的指令逐个姿势补试。用「防」翻滚或挡招之后，引擎会把这次「防」当成连招的开头留着，再按「防」只会清掉它，下一次连招就不算数，所以这时先点一下别的方向键再出招。
 - **闯关**：剧情人物、人质、对白牌和首领出场只在关卡里有，所以每一关也从头打到尾。主角由电脑操作，体力始终补满；清完敌人后工具按方向键走向下一小节，一小节拖过 1500 帧就让剩下的敌人退场，免得一直打不完。
 - **核对什么**：把录下的绘制命令与按原版公式另行算出的清单逐条比较，包括贴图、取图矩形、坐标、翻转和先后顺序。公式写在 [expect.rs](../crates/lf2-visual/src/expect.rs)，不经过被检查的渲染代码。再检查画面本身，并抽样比较软件光栅与 GPU。
 
@@ -168,6 +190,7 @@ target/desktop/lf2-visual run --out target/visual --editions vanilla,ver1,ver2,v
 | `findings.json` | 每类发现按对象与帧汇总：次数、最严重的一次、持续多久，以及持续最久那一次的场景、按键、指令、逻辑帧和槽位。字段见下 |
 | `coverage.json` | 每个对象定义了多少帧、见到多少、哪些没见到。`open` 是数据里有路可走却没走到的帧；注明「当帧就过去」的是 `wait: 0` 的起手帧，按规则本来就画不出来，不算漏。基本动作由引擎切换，不在 `open` 里，要看 `missing` 中小于 235 的编号 |
 | `moves.json` | 没能触发的指令。目标帧的 `wait` 是 0 时，看到它的下一帧就算触发了；它的 `next` 是 999 时，看到人物马上回到站立或空中的帧就算。`target_seen` 表示目标帧已从别处走到 |
+| `reached.json` | 人物走到过的姿势（角色、帧、抓着人或被抓、是否离地）、每个姿势接着到了哪一帧，以及打成功的指令和对手掉的体力，各带一处可以重放的位置。供[起手方式](#起手方式)的核对使用 |
 | `frames.json` | 每帧第一次出现的位置和画面指纹 `look`。`covered` 表示每次都被别的画面盖住大半，总览图里看不清 |
 | `sheets/` | 每帧一格的总览图，画面取自实战，优先选没有被盖住的。标签是帧号与状态，`/2` 表示缩小一半 |
 
@@ -220,6 +243,7 @@ node tools/qa_stage_music.cjs
 | `--difficulty` | 1 为普通，2 为简单 |
 | `--start` | 内部小关编号，如 20 表示第三大关起点 |
 | `--stall 10000` | 同一阶段停留超过这么多帧就以 `stalled` 结束，默认不启用 |
+| `--allies 8,2` | 一到三名电脑依次坐在玩家后面的座位，与选人界面选电脑相同 |
 | `--stop-after 1` | 观察到一次小关迁移后停止。分段和完整剧情分开统计 |
 | `--audit` | 结果附带整局的对象池水位与异常审计 |
 | `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
@@ -235,7 +259,23 @@ node tools/qa_stage_music.cjs
 
 `stalled` 只说明停留得久。看 `enemySample` 里的体力有没有变化，区分「还在打」和「打不到」。仅看到敌人数量归零也不足以证明过关，需保留阶段迁移与终局记录。
 
+带 `--allies` 时结果多出两个字段，都是整局最长的一次：`late` 是出口开着、只差电脑队友的帧数，`idle` 是真人倒下后没有任何人受伤的帧数。它们到了[上限](original-parity.md#电脑队友拖住关卡)就会过关或判负，数值等于上限的局值得看一眼。
+
 2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后走出去。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
+
+### 带电脑队友
+
+```bash
+node tools/qa_stage.cjs --edition vanilla --fighters 30 --allies 52,51,50 --seeds 1,2,3 --stall 20000
+python tools/qa_sweep.py dist "$run/team" --steps team,repeat --seeds 1,2,3
+```
+
+普查的队伍写在 [qa_sweep.py](../tools/qa_sweep.py) 的 `TEAMS`，每版五支：一名队友、能合体的一对加治疗者、会变身或分身的一组、弱玩家配强队友、强玩家配弱队友。每支队伍不带辅助，从第一大关和另一个轮到的大关各打到底，再带辅助打一遍。不带辅助时玩家会倒下，之后由电脑接着打；带辅助时倒下的是电脑，F7 不治它们，这与原版一致。
+
+- 迁移记录里的 `down` 是玩家已倒下的帧数，`standing` 是还站着的电脑数，`exit` 是出口打开了多久。
+- `boards` 是每次战绩榜出现时全队的成绩。`id` 为空且 `fused` 为真的队友正与别人合体，战绩榜上没有他的一行，与原版一致。
+- `heldBoard` 是战绩榜挂着而仗还在打的帧数。全员倒下后，刚被打倒的敌人加入己方并站起来，就会这样，原版也没有把计数清零。
+- 汇总只把没有战绩榜、座位没有成绩和数值越界列为问题。停住的队伍要看还站着谁：玩家倒下后只剩电脑时，躺着的和体力为 0 的敌人没有人会去打，夹具也帮不上忙。
 
 ## 流畅度压测
 

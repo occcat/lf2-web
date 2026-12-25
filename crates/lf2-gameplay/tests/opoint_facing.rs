@@ -100,6 +100,23 @@ fn tens_are_a_count_and_units_a_direction() {
     }
 }
 
+/// Without a speed of its own a fan opens the same way on both sides: the object that goes left also
+/// goes up, whichever way the caster faces.
+#[test]
+fn a_fan_to_the_left_is_no_mirror_image() {
+    for caster in [FACING_RIGHT, FACING_LEFT] {
+        let speeds: Vec<_> = stars(30, caster)
+            .iter()
+            .map(|star| (star.x_velocity, star.z_velocity))
+            .collect();
+        assert_eq!(
+            speeds,
+            [(-5.0, -5.0), (0.0, 0.0), (5.0, 5.0)],
+            "caster {caster}"
+        );
+    }
+}
+
 /// Hunter's arrow rain in Kate's editions asks for 200 at once. Only free slots limit the count, and
 /// the objects fan out evenly to both sides.
 #[test]

@@ -1661,7 +1661,7 @@ impl Lf2App {
             ..Default::default()
         };
         if self.visual_interp.enabled {
-            self.visual_interp.capture_prev(&self.world);
+            self.capture_drawn_places();
         }
         let mut obs = NoopObserver;
         self.step_world_tick_inner(&frame_in, &mut obs, self.online.catching_up);
@@ -1872,7 +1872,7 @@ impl Lf2App {
 
         self.visual_interp.enabled = true;
         self.visual_interp.reset();
-        self.visual_interp.capture_prev(&self.world);
+        self.capture_drawn_places();
 
         self.rollback = Some(RollbackMatchSession::new(
             sim,
@@ -1962,6 +1962,13 @@ impl Lf2App {
         rb.pop_datagram(out) as i32
     }
 
+    /// Remembers where everything is drawn before the tick, to interpolate from there.
+    fn capture_drawn_places(&mut self) {
+        if let Some(db) = self.db.as_ref() {
+            self.visual_interp.capture_prev(db, &self.world);
+        }
+    }
+
     /// Advances the active GGPO rollback session by 1 local tick (0-frame local delay), or waits
     /// for a peer whose inputs are a full rollback window behind ([`TickReport::stall`]),
     /// applying rollback audio deduplication, 8 ms cosine micro-fades on cancelled voices,
@@ -1984,7 +1991,7 @@ impl Lf2App {
                 before_pos[i] = (self.world.pool.slots[i].x, self.world.pool.slots[i].y);
             }
         }
-        self.visual_interp.capture_prev(&self.world);
+        self.capture_drawn_places();
 
         let (report, emitted_audio, world_events, simulated, bg_changed) = {
             let rb = self.rollback.as_mut().expect("checked");
@@ -2358,7 +2365,7 @@ impl Lf2App {
         match self.router.scene {
             SceneId::Battle => {
                 if self.visual_interp.enabled {
-                    self.visual_interp.capture_prev(&self.world);
+                    self.capture_drawn_places();
                 }
                 // F7 post-round local rematch (even while paused; runs on Phase-0 matching app.cpp)
                 let next_phase = (self.world.input_phase + 1) & 1;
@@ -2554,7 +2561,7 @@ impl Lf2App {
                 let alpha = self.render_subtick_alpha;
                 let visual_camera_dx = self.visual_interp.camera_dx(&self.world, alpha);
                 let visual_overrides = if self.visual_interp.enabled {
-                    let ov = self.visual_interp.build_overrides(&self.world, alpha);
+                    let ov = self.visual_interp.build_overrides(db, &self.world, alpha);
                     self.visual_interp.step_render_smoothing();
                     ov
                 } else {

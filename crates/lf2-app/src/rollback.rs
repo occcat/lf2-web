@@ -3,6 +3,7 @@
 //! (`VisualInterpState`), keeping integer simulation hitboxes 100% untouched.
 
 use lf2_core::{CtrlAction, MAX_OBJECTS};
+use lf2_data::AssetDb;
 use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
@@ -11,6 +12,7 @@ use lf2_net::{
     WasmDatagramQueue,
 };
 
+use crate::battle_render::drawn_position;
 use crate::scenes::CharSlotUi;
 use lf2_core::GameMode;
 
@@ -22,6 +24,8 @@ use lf2_core::GameMode;
 pub struct VisualInterpState {
     pub enabled: bool,
     prev_valid: [bool; MAX_OBJECTS],
+    /// Which object was in the slot, see [`Object::births`](lf2_gameplay::Object::births).
+    prev_births: [u32; MAX_OBJECTS],
     prev_pos: [(i32, i32, i32); MAX_OBJECTS],
     prev_camera_x: Option<i32>,
     smooth_offset: [(f32, f32); MAX_OBJECTS],
@@ -39,6 +43,7 @@ impl VisualInterpState {
         Self {
             enabled,
             prev_valid: [false; MAX_OBJECTS],
+            prev_births: [0; MAX_OBJECTS],
             prev_pos: [(0, 0, 0); MAX_OBJECTS],
             prev_camera_x: None,
             smooth_offset: [(0.0, 0.0); MAX_OBJECTS],
@@ -53,24 +58,34 @@ impl VisualInterpState {
         self.smooth_frames = [0; MAX_OBJECTS];
     }
 
+    /// Whether `slot` still holds the object that was captured before the tick. A slot can become
+    /// free and go to a new object within one tick, which then has nothing to do with the old place.
+    fn same_object(&self, world: &WorldState, slot: usize) -> bool {
+        self.prev_valid[slot]
+            && world.pool.exists[slot]
+            && self.prev_births[slot] == world.pool.slots[slot].births
+    }
+
     /// Captures current active positions prior to stepping a simulation tick.
-    pub fn capture_prev(&mut self, world: &WorldState) {
+    pub fn capture_prev(&mut self, db: &AssetDb, world: &WorldState) {
         self.prev_camera_x = Some(world.camera_x);
         for i in 0..MAX_OBJECTS {
-            if world.pool.exists[i] {
-                let o = &world.pool.slots[i];
-                self.prev_valid[i] = true;
-                self.prev_pos[i] = (o.x, o.y, o.z);
-            } else {
-                self.prev_valid[i] = false;
+            if !self.same_object(world, i) {
                 self.smooth_frames[i] = 0;
                 self.smooth_offset[i] = (0.0, 0.0);
+            }
+            self.prev_valid[i] = world.pool.exists[i];
+            if self.prev_valid[i] {
+                let o = &world.pool.slots[i];
+                self.prev_births[i] = o.births;
+                self.prev_pos[i] = drawn_position(db, o);
             }
         }
     }
 
     /// Records a 2-frame visual smoothing offset whenever a rollback misprediction
-    /// corrects an active entity's screen position by more than `8 px`.
+    /// corrects an active entity's screen position by more than `8 px`. Another object in the same
+    /// slot is no correction. `before_*` belong to the tick of the last [`Self::capture_prev`].
     pub fn on_rollback_correction(
         &mut self,
         before_active: &[bool; MAX_OBJECTS],
@@ -78,7 +93,7 @@ impl VisualInterpState {
         world: &WorldState,
     ) {
         for i in 0..MAX_OBJECTS {
-            if before_active[i] && world.pool.exists[i] {
+            if before_active[i] && self.same_object(world, i) {
                 let o = &world.pool.slots[i];
                 let dx = before_pos[i].0 - o.x;
                 let dy = before_pos[i].1 - o.y;
@@ -106,7 +121,12 @@ impl VisualInterpState {
     }
 
     /// Computes interpolated `(x, y, z)` display overrides for all active slots at sub-tick `alpha` (`0.0..=1.0`).
-    pub fn build_overrides(&self, world: &WorldState, alpha: f32) -> Vec<(usize, i32, i32, i32)> {
+    pub fn build_overrides(
+        &self,
+        db: &AssetDb,
+        world: &WorldState,
+        alpha: f32,
+    ) -> Vec<(usize, i32, i32, i32)> {
         if !self.enabled {
             return Vec::new();
         }
@@ -117,12 +137,14 @@ impl VisualInterpState {
                 continue;
             }
             let o = &world.pool.slots[i];
-            let (mut vx, mut vy, mut vz) = (o.x as f32, o.y as f32, o.z as f32);
-            if self.prev_valid[i] {
+            let (x, y, z) = drawn_position(db, o);
+            let (mut vx, mut vy, mut vz) = (x as f32, y as f32, z as f32);
+            let same = self.same_object(world, i);
+            if same {
                 let (px, py, pz) = self.prev_pos[i];
-                let dx = o.x - px;
-                let dy = o.y - py;
-                let dz = o.z - pz;
+                let dx = x - px;
+                let dy = y - py;
+                let dz = z - pz;
                 // Skip interpolation across teleports/warps (> 96 px single-tick jump).
                 if dx.abs() <= 96 && dy.abs() <= 96 && dz.abs() <= 48 {
                     vx = px as f32 + (dx as f32) * a;
@@ -130,7 +152,7 @@ impl VisualInterpState {
                     vz = pz as f32 + (dz as f32) * a;
                 }
             }
-            if self.smooth_frames[i] > 0 {
+            if same && self.smooth_frames[i] > 0 {
                 vx += self.smooth_offset[i].0;
                 vy += self.smooth_offset[i].1;
             }

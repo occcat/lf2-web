@@ -847,14 +847,17 @@ fn subtick_interpolation_and_rollback_smoothing_preserve_integer_simulation() {
     app.set_subtick_interpolation(true);
 
     // Move fighter slot 0 by +10 px in one tick
-    app.visual_interp.capture_prev(&app.world);
+    app.visual_interp
+        .capture_prev(app.db.as_ref().unwrap(), &app.world);
     let sim_x_before = app.world.pool.slots[0].x;
     app.world.pool.slots[0].x += 10;
     app.world.pool.slots[0].x_position += 10.0;
     let sim_hash_before = app.world.state_hash64();
 
     // At 120 Hz sub-tick alpha = 0.5, visual x is halfway (+5 px) while simulation x stays exact (+10)!
-    let ov_half = app.visual_interp.build_overrides(&app.world, 0.5);
+    let ov_half = app
+        .visual_interp
+        .build_overrides(app.db.as_ref().unwrap(), &app.world, 0.5);
     let vis0 = ov_half.iter().find(|&&(s, _, _, _)| s == 0).unwrap();
     assert_eq!(vis0.1, sim_x_before + 5);
     assert_eq!(app.world.pool.slots[0].x, sim_x_before + 10);

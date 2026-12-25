@@ -4,7 +4,7 @@
 //! Zero mutable statics, zero OS/SDL/DOM dependencies, and `Clone`-based full snapshot/rollback
 //! equivalence (`world_copy == world_stepped_from_snapshot`).
 
-use crate::ai::{ai_tick_observed, AiWorldParams};
+use crate::ai::{ai_control_object, ai_end_endless_move, AiWorldParams};
 use crate::attack::attack_process;
 use crate::battle::{
     step_battle_mode_spawner_and_hud, BattleHudContext, BattleHudResult, BattleSkirmishRuntime,
@@ -18,9 +18,9 @@ use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::{
     world_process_cpoint_chain_observed, world_process_cpoint_sync, world_process_firzen_fusion,
 };
-use crate::object::ObjectPool;
-use crate::stage::StageRuntime;
-use crate::stage_flow::StageOverlay;
+use crate::object::{Object, ObjectPool};
+use crate::stage::{StageRuntime, FIRST_DYNAMIC_SLOT};
+use crate::stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS};
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch};
@@ -31,12 +31,12 @@ use lf2_core::{
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
     LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS, MILK_DAT,
-    RUDOLF_DAT, STATE_BURNING, STATE_DIZZY, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
-    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
-    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
-    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_SELF_DESPAWN,
+    STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK,
+    TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
+    WOODEN_BOX_DAT,
 };
-use lf2_data::{AssetDb, BackgroundDef};
+use lf2_data::{AssetDb, BackgroundDef, FileDef};
 
 /// Secret cheat virtual-key codes matching `app.cpp::dispatch_fkey_action`.
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
@@ -67,6 +67,22 @@ impl Default for CorpseTimers {
     }
 }
 
+/// Stage mode: for how many ticks in a row an enemy without HP may show itself where no player can
+/// walk. After that it is treated as lying, as with [`STUCK_CORPSE_TICKS`].
+///
+/// This is a safeguard of the port as well. Kate's editions bring on enemies with 0 HP who perform a
+/// move and are gone after it. A few of those moves only end when somebody hits them, and beyond the
+/// bound hardly anything does, so the stage hangs in 2.0a too.
+///
+/// Ticks without a body do not count. The actors who time a scene stand beyond the bound as well, for
+/// up to 900 ticks, but they are hidden and leave when the scene is over.
+///
+/// The limit is measured with this very count in 2960 games of all editions. The moves that end by
+/// themselves show a body out there for 149 ticks at most, and whoever flew out of the stage and got
+/// back in did so within 377. Eleven beaten enemies who were about to vanish or to join took longer,
+/// up to 686 ticks. The limit only brings that same end sooner.
+pub const OUT_OF_REACH_TICKS: u16 = 450;
+
 /// Ticks in a row that a character may spend in hit pauses before [`PAUSE_BREAK_TICKS`] set in.
 ///
 /// Whoever hits and whoever is hit stand still for a few ticks. Nobody can act in that time, not
@@ -94,10 +110,17 @@ impl Default for PauseTimers {
     }
 }
 
+/// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
+pub(crate) const MUSIC_STOPS_AT: i32 = 80;
+
 /// Seats of a match, for humans and computers together.
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
-const FIRST_COMPUTER_SLOT: usize = 10;
+pub(crate) const FIRST_COMPUTER_SLOT: usize = 10;
+
+/// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
+/// get new ones across and upwards only, and so drift a little towards the viewer.
+const NEW_OBJECT_SPEED: f64 = 0.1;
 
 /// The object slot of the fighter who starts the match from `seat`.
 ///
@@ -259,6 +282,7 @@ pub struct WorldState {
     pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub pause_timers: PauseTimers,
+    pub computer_team: ComputerTeam,
     pub tournament_mgr: TournamentManager,
     /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
@@ -272,6 +296,22 @@ impl Default for WorldState {
     fn default() -> Self {
         Self::new(Edition::Vanilla)
     }
+}
+
+/// Whether the frame has a body that can be hit where the object is drawn. Kate hides somebody by
+/// leaving the body out or by moving it above or to the left of the picture.
+fn shows_body(file: &FileDef, frame: u32) -> bool {
+    file.frames.get(frame as usize).is_some_and(|frame| {
+        let mut bodies = frame.bdys(&file.frames).iter();
+        bodies.any(|body| body.x + body.w > 0 && body.y + body.h > 0)
+    })
+}
+
+/// Stops the object and puts it on the ground.
+fn lay_down(object: &mut Object) {
+    (object.y, object.y_position) = (0, 0.0);
+    (object.x_velocity, object.y_velocity, object.z_velocity) = (0.0, 0.0, 0.0);
+    (object.pic_x_gain, object.y_accl, object.z_accl) = (0.0, 0.0, 0.0);
 }
 
 impl WorldState {
@@ -338,6 +378,7 @@ impl WorldState {
             army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
             pause_timers: PauseTimers::default(),
+            computer_team: ComputerTeam::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -419,6 +460,7 @@ impl WorldState {
             army_fallen,
             corpse_timers,
             pause_timers,
+            computer_team,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -476,6 +518,7 @@ impl WorldState {
         self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
         self.pause_timers = PauseTimers::default();
+        self.computer_team = ComputerTeam::default();
         self.audio_events.clear();
         self.world_events.clear();
     }
@@ -593,6 +636,8 @@ impl WorldState {
     /// 1:1 Lift of `app.cpp::dispatch_fkey_action` (`0x00416c70..0x00416f60`).
     pub fn dispatch_fkey_action(&mut self, fkey_vk: u8, rec_out: &mut ReplayFrame10) {
         let stage_fkeys_ok = self.can_use_battle_helpers();
+        // The ending is not a part of the match that could be paused (`0x00416dd0`, `0x00416df0`).
+        let can_pause = !self.curtain_active;
         match fkey_vk {
             FKEY_SECRET_LF2NET => {
                 rec_out.unlock_flags |= ReplayUnlockBits::LF2NET;
@@ -604,7 +649,7 @@ impl WorldState {
                 self.cheat_herofighter = !self.cheat_herofighter;
                 self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
-            v if v == VirtualKey::F1 as u8 => {
+            v if v == VirtualKey::F1 as u8 && can_pause => {
                 self.pause_req = 1 - self.pause_state;
                 self.pause_next = self.pause_req;
                 self.battle_paused = self.pause_req == 1;
@@ -612,7 +657,7 @@ impl WorldState {
                     .push(WorldEvent::BgmPause(self.battle_paused));
                 self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
-            v if v == VirtualKey::F2 as u8 => {
+            v if v == VirtualKey::F2 as u8 && can_pause => {
                 self.pause_next = 1;
                 self.pause_req = 0;
                 self.battle_paused = false;
@@ -745,8 +790,7 @@ impl WorldState {
     }
 
     /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
-    /// latches human inputs for `0..8` and runs `ai_tick_observed` / `object_process_hit_fa` across
-    /// `10..400`.
+    /// latches human inputs for `0..8` and runs AI / `object_process_hit_fa` across `10..400`.
     ///
     /// The original never runs the AI below slot 10. The port does if no human plays the seat there.
     /// No match starts that way, but the QA tools hand over a player's fighter like this.
@@ -757,12 +801,11 @@ impl WorldState {
         input: &FrameInput,
         ai_params: &AiWorldParams,
         clear_mode: i32,
-        input_tick_done: &mut [bool; MAX_OBJECTS],
         local_rec: &mut ReplayFrame10,
         observer: &mut O,
     ) {
         if !input.is_replay_playback {
-            for (i, tick_done) in input_tick_done.iter_mut().enumerate().take(8) {
+            for i in 0..8 {
                 if !self.pool.exists[i] {
                     // As in the original (`0x004198f0`), the keys reach the slot even if no fighter
                     // is there. Those who only watch and those whose fighter is gone close the score
@@ -797,16 +840,7 @@ impl WorldState {
                     && self.slots[i].joined
                     && db.file(self.pool.slots[i].file_idx).is_some()
                 {
-                    ai_tick_observed(
-                        &mut self.pool,
-                        db,
-                        &mut self.rng,
-                        &mut self.audio_events,
-                        ObjSlot(i as u16),
-                        ai_params,
-                        observer,
-                    );
-                    *tick_done = true;
+                    self.computer_decides(db, i, ai_params, observer);
                 }
             }
         }
@@ -820,15 +854,7 @@ impl WorldState {
                 continue;
             };
             if file.obj_type == TYPE_CHARACTER {
-                ai_tick_observed(
-                    &mut self.pool,
-                    db,
-                    &mut self.rng,
-                    &mut self.audio_events,
-                    ObjSlot(i as u16),
-                    ai_params,
-                    observer,
-                );
+                self.computer_decides(db, i, ai_params, observer);
             } else if file
                 .frames
                 .get(self.pool.slots[i].frame_id1 as usize)
@@ -894,7 +920,6 @@ impl WorldState {
         };
 
         // 2. Per-slot human & AI input dispatch (0x00419a60)
-        let mut input_tick_done = [false; MAX_OBJECTS];
         if !paused {
             let clear_mode = if input.net_active || input.is_replay_playback {
                 self.input_phase
@@ -906,7 +931,6 @@ impl WorldState {
                 input,
                 &ai_params,
                 clear_mode,
-                &mut input_tick_done,
                 &mut local_rec,
                 observer,
             );
@@ -1023,8 +1047,10 @@ impl WorldState {
             }
         }
 
+        let injuries = self.injuries_without_players(db);
+
         // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
-        self.step_loop_1(db, &input_tick_done, unlock_chars, observer);
+        self.step_loop_1(db, unlock_chars, observer);
 
         // 7. Per-object Loop 2: physics + 9998 removal + Battle troop death + join/reserve + Rudolf revert
         self.step_loop_2(db);
@@ -1036,39 +1062,39 @@ impl WorldState {
             self.step_mid_frame_combat(db, unlock_chars, observer);
         }
 
+        // 9. Bounds and camera (0x0041b5d0), then the stage (0x00437860) or the troops of a battle
+        // (0x0043a860). All of it comes before the frames advance, so whoever comes on in this tick
+        // takes part in the rest of it.
+        self.apply_camera_and_stage_bounds(db);
+        match self.mode {
+            GameMode::Stage => self.step_stage(db),
+            GameMode::Battle => {
+                self.battle_hud_ctx.bg_width = self.bg_width;
+                self.battle_hud_ctx.bg_zmin = self.bg_zmin;
+                self.battle_hud_ctx.bg_zmax = self.bg_zmax;
+                self.last_battle_hud = step_battle_mode_spawner_and_hud(
+                    &mut self.pool,
+                    db,
+                    &mut self.rng,
+                    &mut self.battle_hud_ctx,
+                );
+            }
+            _ => {}
+        }
+        world_average_velocities(&mut self.pool);
         self.break_endless_pauses(db);
 
-        // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
+        // 10. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
         self.step_loop_3(db, input, observer);
 
-        // 10. F8 sky weapon rain
+        // 11. F8 sky weapon rain
         if self.sky_weapon_cmd == 1 {
             self.spawn_f8_sky_weapons(db);
         }
 
-        // 11. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
+        // 12. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
         self.step_loop_4(db);
-
-        // 11b. Live Battle Mode Army HUD + Reserve Troop Spawner (0x0043a860)
-        if self.mode == GameMode::Battle {
-            self.battle_hud_ctx.bg_width = self.bg_width;
-            self.battle_hud_ctx.bg_zmin = self.bg_zmin;
-            self.battle_hud_ctx.bg_zmax = self.bg_zmax;
-            self.last_battle_hud = step_battle_mode_spawner_and_hud(
-                &mut self.pool,
-                db,
-                &mut self.rng,
-                &mut self.battle_hud_ctx,
-            );
-        }
-
-        // 12. Camera & stage bounds enforcement (0x0041b5d0)
-        self.apply_camera_and_stage_bounds(db);
-
-        // 13. Stage phases, banners and the way to the next stage (0x00437860)
-        if self.mode == GameMode::Stage {
-            self.step_stage(db);
-        }
+        self.watch_computers_without_players(db, injuries);
 
         local_rec
     }
@@ -1094,9 +1120,11 @@ impl WorldState {
                 }
             }
 
-            if !any_player_alive || self.stage_runtime.cleared {
+            // F7 brings a player back in this tick.
+            let given_up = self.computer_team.idle >= IDLE_COMPUTER_TICKS && self.recover_cmd != 1;
+            if !any_player_alive || given_up || self.stage_runtime.cleared {
                 self.round_counter += 1;
-                if !self.stage_runtime.cleared && self.round_counter == 80 {
+                if !self.stage_runtime.cleared && self.round_counter == MUSIC_STOPS_AT {
                     self.fast_forward = false;
                     self.world_events.push(WorldEvent::BgmPause(true));
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
@@ -1136,7 +1164,7 @@ impl WorldState {
                     self.winning_team = -1;
                 }
                 self.round_counter += 1;
-                if self.round_counter == 80 {
+                if self.round_counter == MUSIC_STOPS_AT {
                     if !matches!(
                         self.mode,
                         GameMode::Vs
@@ -1284,19 +1312,32 @@ impl WorldState {
         self.tournament_mgr.complete_match(m, winner_team);
     }
 
-    fn step_loop_1<O: SimObserver>(
+    /// A computer player only presses its keys here. What they do is up to loop 1, as with anybody's.
+    fn computer_decides<O: SimObserver>(
         &mut self,
         db: &AssetDb,
-        input_tick_done: &[bool; MAX_OBJECTS],
-        unlock_chars: i32,
-        observer: &mut O,
+        slot: usize,
+        params: &AiWorldParams,
+        observer: &O,
     ) {
+        if !observer.computers_decide() {
+            return;
+        }
+        let id = ObjSlot(slot as u16);
+        ai_control_object(&mut self.pool, db, &mut self.rng, id, params);
+        let object = &mut self.pool.slots[slot];
+        if let Some(file) = db.file(object.file_idx) {
+            ai_end_endless_move(object, db.edition, file, &mut self.rng);
+        }
+    }
+
+    fn step_loop_1<O: SimObserver>(&mut self, db: &AssetDb, unlock_chars: i32, observer: &mut O) {
         let stage_w = self.bg_width;
         let z_min = self.bg_zmin;
         let z_max = self.bg_zmax;
-        let match_running = self.round_counter == 0;
+        let moves_cost_mp = !self.unlimited_mp;
 
-        for (i, &tick_done) in input_tick_done.iter().enumerate() {
+        for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
                 continue;
             }
@@ -1305,21 +1346,17 @@ impl WorldState {
                 continue;
             };
 
-            let already_ticked = tick_done || (i >= 10 && file.obj_type == TYPE_CHARACTER);
-            if !already_ticked {
-                let traits = db.traits(fidx);
-                object_input_tick_observed(
-                    &mut self.pool.slots[i],
-                    ObjSlot(i as u16),
-                    file,
-                    traits,
-                    &mut self.rng,
-                    &mut self.audio_events,
-                    match_running,
-                    unlock_chars,
-                    observer,
-                );
-            }
+            object_input_tick_observed(
+                &mut self.pool.slots[i],
+                ObjSlot(i as u16),
+                file,
+                db.traits(fidx),
+                &mut self.rng,
+                &mut self.audio_events,
+                moves_cost_mp,
+                unlock_chars,
+                observer,
+            );
 
             let fid1 = self.pool.slots[i].frame_id1 as usize;
             if let Some(fr) = file.frames.get(fid1) {
@@ -1405,7 +1442,10 @@ impl WorldState {
                 && (self.pool.slots[i].clone >= 0 || self.pool.slots[i].team == 5 || i >= 20)
                 && self.pool.slots[i].blink_time > 0
                 && self.pool.slots[i].blink_time < 5;
-            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state, held) {
+            if lying_dead
+                || self.settle_stuck_corpse(i, file.obj_type, state, held)
+                || self.settle_out_of_reach(i, file)
+            {
                 if self.pool.slots[i].join_hp > 0 {
                     let (ox, oy, oz, oteam) = {
                         let obj = &mut self.pool.slots[i];
@@ -1535,9 +1575,37 @@ impl WorldState {
             return false;
         }
         *timer = 0;
-        (obj.y, obj.y_position) = (0, 0.0);
-        (obj.x_velocity, obj.y_velocity, obj.z_velocity) = (0.0, 0.0, 0.0);
-        (obj.pic_x_gain, obj.y_accl, obj.z_accl) = (0.0, 0.0, 0.0);
+        lay_down(obj);
+        true
+    }
+
+    /// Counts for [`OUT_OF_REACH_TICKS`]. Puts the enemy in `slot` on the ground and returns `true`
+    /// once the limit is reached.
+    fn settle_out_of_reach(&mut self, slot: usize, file: &FileDef) -> bool {
+        let reach = if self.stage_player_x_bound > 0 {
+            self.stage_player_x_bound.min(self.bg_width)
+        } else {
+            self.bg_width
+        };
+        let obj = &mut self.pool.slots[slot];
+        let unreachable = self.mode == GameMode::Stage
+            && slot >= FIRST_DYNAMIC_SLOT
+            && file.obj_type == TYPE_CHARACTER
+            && obj.team == 5
+            && obj.hp <= 0
+            && !(0..=reach).contains(&obj.x);
+        if !unreachable {
+            obj.out_of_reach.0 = 0;
+            return false;
+        }
+        if shows_body(file, obj.frame_id1) {
+            obj.out_of_reach.0 += 1;
+        }
+        if obj.out_of_reach.0 < OUT_OF_REACH_TICKS {
+            return false;
+        }
+        obj.out_of_reach.0 = 0;
+        lay_down(obj);
         true
     }
 
@@ -1607,6 +1675,21 @@ impl WorldState {
         }
     }
 
+    /// Where a weapon comes down, on x and z. A stage that is not open to its end gets the weapons in
+    /// the part that players can reach. In the order of the original, whose random numbers it takes.
+    fn draw_sky_drop(&mut self) -> (i32, i32) {
+        let width = match self.stage_player_x_bound {
+            0 => self.bg_width,
+            bound => bound,
+        };
+        let mut place = |length: i32| {
+            let cell = self.rng.next(0, 30);
+            self.rng.next(0, 30) + 30 + cell * ((length - 60) / 30)
+        };
+        let x = place(width);
+        (x, self.bg_zmin + place(self.bg_zmax - self.bg_zmin))
+    }
+
     fn step_mid_frame_combat<O: SimObserver>(
         &mut self,
         db: &AssetDb,
@@ -1665,9 +1748,9 @@ impl WorldState {
             for (idx, fp) in db.files.iter().enumerate() {
                 if fp.id >= 100
                     && fp.id < 200
-                    && !(db.edition == Edition::Ntsd && (fp.id == MILK_DAT || fp.id == BEER_DAT))
                     && ((fp.id != MILK_DAT && fp.id != BEER_DAT)
                         || (self.rng.next(0, 2) != 0
+                            && db.edition != Edition::Ntsd
                             && !matches!(
                                 self.mode,
                                 GameMode::Stage
@@ -1682,18 +1765,9 @@ impl WorldState {
             }
             if !cands.is_empty() {
                 if let Some(fs) = self.pool.find_free_slot(50) {
+                    let (sx, sz) = self.draw_sky_drop();
                     let wf_idx = cands[self.rng.next(0, cands.len() as i32) as usize];
                     let wf = db.file(wf_idx).unwrap();
-                    let sx = self.rng.next(0, 30)
-                        + 30
-                        + self.rng.next(0, 30) * ((self.bg_width - 60) / 30);
-                    let zw = if self.bg_zmax > self.bg_zmin + 60 {
-                        self.bg_zmax - self.bg_zmin - 60
-                    } else {
-                        60
-                    };
-                    let sz =
-                        self.rng.next(0, 30) + self.bg_zmin + 30 + self.rng.next(0, 30) * (zw / 30);
                     let w = &mut self.pool.slots[fs.as_usize()];
                     w.reset();
                     w.file_idx = wf_idx;
@@ -1742,51 +1816,6 @@ impl WorldState {
         if self.mode == GameMode::Battle {
             self.battle_runtime.step_simulation();
         }
-
-        // Pre-Loop-3 bounds enforcement
-        let d_z_min = f64::from(self.bg_zmin);
-        let d_z_max = f64::from(self.bg_zmax);
-        let d_stage_w = f64::from(self.bg_width);
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
-            let Some(file) = db.file(self.pool.slots[i].file_idx) else {
-                continue;
-            };
-            let obj = &mut self.pool.slots[i];
-            if file.obj_type == TYPE_CHARACTER {
-                obj.z_position = obj.z_position.clamp(d_z_min, d_z_max);
-            } else {
-                obj.z_position = obj.z_position.clamp(d_z_min - 1.0, d_z_max + 1.0);
-            }
-            obj.z = obj.z_position as i32;
-
-            if file.obj_type == TYPE_ATTACK {
-                if obj.x_position < -300.0 || obj.x_position > d_stage_w + 300.0 {
-                    self.pool.exists[i] = false;
-                }
-            } else if file.obj_type == TYPE_CHARACTER {
-                let x_min = if i < 20 {
-                    if obj.team == 5 {
-                        -300.0
-                    } else {
-                        0.0
-                    }
-                } else {
-                    -100.0
-                };
-                let x_max = if i < 20 { d_stage_w } else { d_stage_w + 100.0 };
-                obj.x_position = obj.x_position.clamp(x_min, x_max);
-            } else if (file.id == MILK_DAT || file.id == BEER_DAT) && obj.player_index > 0 {
-                obj.x_position = obj.x_position.clamp(10.0, d_stage_w - 10.0);
-            } else if (obj.x_position < 0.0 || obj.x_position > d_stage_w) && obj.y == 0 {
-                self.pool.exists[i] = false;
-            }
-            obj.x = obj.x_position as i32;
-        }
-
-        world_average_velocities(&mut self.pool);
     }
 
     fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
@@ -1958,7 +1987,7 @@ impl WorldState {
                 self.mode as i32,
                 i,
                 i32::from(!self.unlimited_mp),
-                self.round_counter == 0,
+                !self.unlimited_mp,
             );
 
             let mut curr_f = self.pool.slots[i].frame_id1 as i32;
@@ -2107,10 +2136,9 @@ impl WorldState {
                     // QA hook #5
                     observer.on_opoint_spawn(no.owner, of.id);
 
+                    // Only the current frame: the object was not burning a tick ago, and starting on
+                    // frame 0 is no change of frame, so that frame's sound stays silent.
                     no.frame_id1 = op.action;
-                    no.frame_id2 = 0xFFFF;
-                    no.frame_id3 = op.action;
-                    no.frame_id4 = op.action;
                     no.y_velocity = f64::from(op.dvy);
                     no.z_velocity = 0.0;
 
@@ -2183,8 +2211,7 @@ impl WorldState {
                     if count > 1 {
                         let spread = (k as f64 * 10.0) / ((count as f64) - 1.0) - 5.0;
                         no.z_velocity += spread;
-                        // mirror_zero_speed_spread (a2b142b)
-                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread, no.facing);
+                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread);
                     }
 
                     if file.obj_type == TYPE_ATTACK && cf_state == 3003 {
@@ -2294,12 +2321,12 @@ impl WorldState {
                         };
                         let sx = ox + self.rng.next(0, 7) - 3;
                         let sy = oy + self.rng.next(0, 7) - 3;
-                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
                         let mut vy = if matches!(wid, STONE_DAT | WOODEN_BOX_DAT | ICE_SWORD_DAT) {
                             -f64::from(self.rng.next(0, 11) / 2) - 8.0
                         } else {
                             -f64::from(self.rng.next(0, 11) / 2) - 6.0
                         };
+                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
                         let fid = match wid {
                             STONE_DAT => {
                                 if p < 5 {
@@ -2391,6 +2418,7 @@ impl WorldState {
                         sh.z_position = f64::from(oz);
                         sh.x_velocity = vx;
                         sh.y_velocity = vy;
+                        sh.z_velocity = NEW_OBJECT_SPEED;
                         sh.frame_id1 = fid;
                         self.pool.exists[s.as_usize()] = true;
                     }
@@ -2500,10 +2528,10 @@ impl WorldState {
                             let Some(s) = self.pool.find_free_slot(50) else {
                                 break;
                             };
-                            let xp = f64::from(self.rng.next(200, 39) - 19) + oxp;
-                            let yp = oyp - f64::from(self.rng.next(199, 29));
-                            let vy = -f64::from(self.rng.next(201, 20) / 2) - 8.0;
-                            let vx = opxg * 0.5 + (f64::from(self.rng.next(202, 11)) - 5.0);
+                            let yp = oyp - f64::from(self.rng.next(0xc7, 29));
+                            let xp = f64::from(self.rng.next(0xc8, 39) - 19) + oxp;
+                            let vy = -f64::from(self.rng.next(0xc9, 20) / 2) - 8.0;
+                            let vx = opxg * 0.5 + (f64::from(self.rng.next(0xca, 11)) - 5.0);
                             let fid = if k < 2 {
                                 120
                             } else if k < 5 {
@@ -2528,18 +2556,17 @@ impl WorldState {
                             sh.z_position = ozp;
                             sh.y_velocity = vy;
                             sh.x_velocity = vx;
+                            sh.z_velocity = NEW_OBJECT_SPEED;
                             sh.frame_id1 = fid;
                             self.pool.exists[s.as_usize()] = true;
                         }
                     }
                 }
 
-                if pstate == STATE_BURNING || pstate == STATE_DIZZY || pstate == STATE_FIRE_RUN {
-                    let puffs = if cstate == STATE_BURNING
-                        || cstate == STATE_DIZZY
-                        || cstate == STATE_FIRE_RUN
-                    {
-                        if self.rng.next(0, 4) == 0 {
+                let on_fire = |state| state == STATE_BURNING || state == STATE_FIRE_RUN;
+                if on_fire(pstate) {
+                    let puffs = if on_fire(cstate) {
+                        if self.rng.next(0xcb, 4) == 0 {
                             1
                         } else {
                             0
@@ -2553,18 +2580,14 @@ impl WorldState {
                                 let Some(s) = self.pool.find_free_slot(50) else {
                                     break;
                                 };
-                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let yp = oyp - f64::from(self.rng.next(0xcc, 29));
+                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let vx = (f64::from(self.rng.next(0xce, 11)) - 5.0) + ovx;
-                                // NTSD only defines 140, the one frame the original ever picks
-                                // (0x0041bc90 rolls over a range of 1).
-                                let roll = self.rng.next(0xcf, 2) + 140;
-                                let Some(fid) = [roll, 140]
-                                    .into_iter()
-                                    .find(|&f| bw_def.frames.is_present(f))
-                                else {
+                                // Always 140, but the roll moves the random numbers on.
+                                let fid = self.rng.next(0xcf, 1) + 140;
+                                if !bw_def.frames.is_present(fid) {
                                     continue;
-                                };
+                                }
                                 let sm = &mut self.pool.slots[s.as_usize()];
                                 sm.reset();
                                 sm.file_idx = bw_idx;
@@ -2577,6 +2600,7 @@ impl WorldState {
                                 sm.z_position = ozp;
                                 sm.y_velocity = -1.0;
                                 sm.x_velocity = vx;
+                                sm.z_velocity = NEW_OBJECT_SPEED;
                                 sm.frame_id1 = fid as u32;
                                 self.pool.exists[s.as_usize()] = true;
                             }
@@ -2736,7 +2760,7 @@ impl WorldState {
         let bg_zmax = self.bg_zmax;
         let d_bg_w = f64::from(bg_width);
 
-        // Pass 1: Z/X bounds, runaway velocity clamp (|v| > 120), stage player_x_bound & despawns
+        // Pass 1: Z/X bounds, stage player_x_bound & despawns. Speeds stay as they are, however high.
         for idx in 0..MAX_OBJECTS {
             if !self.pool.exists[idx] {
                 continue;
@@ -2760,44 +2784,12 @@ impl WorldState {
                     self.pool.exists[idx] = false;
                 }
             } else if file.obj_type == TYPE_CHARACTER {
-                // clamp_runaway_edge_velocity
-                if obj.x_velocity < -120.0 || obj.x_velocity > 120.0 {
-                    obj.x_velocity = 0.0;
-                }
-                if obj.y_velocity < -120.0 || obj.y_velocity > 120.0 {
-                    obj.y_velocity = 0.0;
-                }
-                if obj.z_velocity < -120.0 || obj.z_velocity > 120.0 {
-                    obj.z_velocity = 0.0;
-                }
-                if idx < 20 {
-                    let min_x = if obj.team == 5 { -300.0 } else { 0.0 };
-                    if obj.x_position < min_x {
-                        obj.x_position = min_x;
-                        if obj.x_velocity < 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                    if d_bg_w < obj.x_position {
-                        obj.x_position = d_bg_w;
-                        if obj.x_velocity > 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                } else {
-                    if obj.x_position < -100.0 {
-                        obj.x_position = -100.0;
-                        if obj.x_velocity < 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                    if d_bg_w + 100.0 < obj.x_position {
-                        obj.x_position = d_bg_w + 100.0;
-                        if obj.x_velocity > 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                }
+                let (min_x, max_x) = match idx {
+                    20.. => (-100.0, d_bg_w + 100.0),
+                    _ if obj.team == 5 => (-300.0, d_bg_w),
+                    _ => (0.0, d_bg_w),
+                };
+                obj.x_position = obj.x_position.clamp(min_x, max_x);
 
                 if self.stage_player_x_bound > 0
                     && f64::from(self.stage_player_x_bound) < obj.x_position

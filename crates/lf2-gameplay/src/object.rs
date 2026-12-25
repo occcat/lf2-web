@@ -5,6 +5,11 @@ use crate::events::HitSpark;
 use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
 use lf2_lua::EntityVars;
 
+/// How many ticks in a row an enemy without HP has been beyond the reach of the players, see
+/// [`OUT_OF_REACH_TICKS`](crate::OUT_OF_REACH_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OutOfReach(pub u16);
+
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 ///
 /// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
@@ -12,6 +17,9 @@ use lf2_lua::EntityVars;
 /// borrow a slot rather than copy it: changes to a copy do not reach the pool.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Object {
+    /// How many objects this slot has held so far, this one included. Only for drawing, to tell a
+    /// new object from the one that was there before it. The simulation never reads it.
+    pub births: u32,
     pub file_idx: FileIdx,
 
     pub move_counter: u32,
@@ -164,6 +172,7 @@ pub struct Object {
     pub ai_target_z: i32,
     pub follow_order: i32,
     pub input_history: [i32; 5],
+    pub out_of_reach: OutOfReach,
 
     /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
     pub vars: EntityVars,
@@ -186,6 +195,7 @@ impl Object {
     /// Initializes an `Object` matching `0x004061d0` (`object_init`) + `init_rudolf_copy_target`.
     pub fn new() -> Self {
         Self {
+            births: 0,
             file_idx: FileIdx::NONE,
             move_counter: 0,
             dash_counter: 0,
@@ -304,6 +314,7 @@ impl Object {
             ai_target_z: -1000,
             follow_order: 0,
             input_history: [0; 5],
+            out_of_reach: OutOfReach(0),
             vars: EntityVars::new(),
             tag: [0; 24],
             tag_len: 0,
@@ -354,7 +365,11 @@ impl Object {
 
     /// Resets this slot in-place with exact `0x004061d0` defaults.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        let births = self.births.wrapping_add(1);
+        *self = Self {
+            births,
+            ..Self::new()
+        };
     }
 
     /// Unified `U02 (@0x008)` invincibility check (`blink_time != 0`).

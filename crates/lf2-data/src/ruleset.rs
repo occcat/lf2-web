@@ -493,7 +493,7 @@ impl EditionRuleset {
                 if self.hoe_air_drag {
                     weapon_physics.air_drag_factor = -0.2;
                 }
-                weapon_physics.thrown_gravity = 1.1333;
+                weapon_physics.thrown_gravity = 1.133_333_333_333_333_3;
             }
             KNIFE_DAT => {
                 weapon_physics.pickup_mode = WeaponPickupMode::ThrowableLight101;
@@ -502,7 +502,7 @@ impl EditionRuleset {
             }
             BOOMERANG_DAT => {
                 weapon_physics.pickup_mode = WeaponPickupMode::ThrowableLight101;
-                weapon_physics.thrown_gravity = 0.17;
+                weapon_physics.thrown_gravity = 0.169_999_999_999_999_98;
                 weapon_physics.defendable_from_behind = true;
             }
             HENRY_ARROW1_DAT => {

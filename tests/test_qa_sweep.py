@@ -35,6 +35,26 @@ def stage_row(cid, start, seed, status="section-goal", **changes):
     return {**row, **changes}
 
 
+def member(seat, cid, **changes):
+    """One line of the team report. `cid` is None for somebody who is not there."""
+    if cid is None:
+        return {"seat": seat, "slot": seat + 10, "id": None, "fused": False, **changes}
+    scores = {"kills": 1, "attack": 300, "lost": 20, "mp": 50, "picked": 0}
+    return {"seat": seat, "slot": seat + 10 if seat else 0, "id": cid, "hp": 500, "x": 100, "y": 0, "z": 400,
+            "frame": 0, **scores, **changes}
+
+
+def team_row(cid, allies, seed=1, **changes):
+    row = {"allies": allies, "assisted": False, "down": 0, "boards": [], "events": [],
+           "exitAt": 800, "heldBoard": 0,
+           "team": [member(seat, fighter) for seat, fighter in enumerate((cid, *allies))]}
+    return stage_row(cid, 0, seed, **{**row, **changes})
+
+
+def section_end(stage, following, **changes):
+    return {"tick": 30, "fromStage": stage, "stage": following, "down": 0, "standing": 1, "exit": 5, **changes}
+
+
 class DataCheckTests(unittest.TestCase):
     SHEET = {"start": 0, "path": "sprite/a.bmp", "w": 10, "h": 10, "row": 2, "col": 2}
 
@@ -150,7 +170,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual({(t.characters[0], t.commands[0][7]) for t in by_step["stage"]},
                          {(cid, start) for cid in cast for start in ("0", "10")})
         self.assertEqual([t.characters for t in by_step["survival"]], [(52,)])
-        self.assertEqual(len(by_step["repeat"]), 1)
+        self.assertEqual([t.name for t in by_step["repeat"]], ["vanilla.repeat-1", "vanilla.repeat-team"])
         self.assertEqual(len({t.name for t in tasks}), len(tasks))
         # The follow-up scripts read the first pass, so they must stay in one ordered task.
         self.assertEqual([Path(c[1]).name for c in by_step["sandbox"][0].commands],
@@ -162,6 +182,26 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(set(tasks), {"ntsd.sandbox", "ntsd.partners"})
         self.assertEqual(len(tasks["ntsd.partners"].commands), 1)
         self.assertNotIn(tasks["ntsd.partners"].outputs[0], tasks["ntsd.sandbox"].outputs)
+
+    def test_teams_play_alone_and_with_help(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tasks = {t.name: t.commands[0] for t in qa_sweep.plan_tasks(
+                options(temp, steps=["team", "repeat"]), "vanilla", [7, 8], [0, 1, 10, 20, 50])}
+        team = "vanilla.team-7+8+2"
+        self.assertEqual(set(tasks), {f"{team}-0", f"{team}-10", f"{team}-0-assisted",
+                                      "vanilla.repeat-7", "vanilla.repeat-team"})
+        for name, command in tasks.items():
+            self.assertEqual("--assisted" in command, name in (f"{team}-0-assisted", "vanilla.repeat-7"), name)
+            self.assertEqual("--allies" in command, "team" in name, name)
+        alone = tasks[f"{team}-0"]
+        self.assertEqual(alone[alone.index("--allies") + 1], "8,2")
+        self.assertNotIn("--stop-after", alone)
+
+    def test_every_edition_has_teams_of_two_to_four(self):
+        self.assertEqual(set(qa_sweep.TEAMS), set(qa_sweep.EDITIONS))
+        for edition, teams in qa_sweep.TEAMS.items():
+            self.assertEqual({len(team) for team in teams}, {2, 3, 4}, edition)
+            self.assertEqual(len({team[0] for team in teams}), len(teams), edition)
 
     def test_steps_can_be_limited(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -272,6 +312,37 @@ class SummaryTests(unittest.TestCase):
                      "30@7 hp5，33@240 倒地待加入"):
             self.assertIn(text, markdown)
 
+    def test_findings_from_unconfirmed_poses_are_counted_apart(self):
+        starts = {"seen": {"kind": "keys", "damage": 0}, "placed": {"kind": "posed", "reason": "pose"}}
+        plan = {"cases": [{"case_id": name, "start": start} for name, start in starts.items()], "basic_cases": []}
+        ghost = {"id": 9, "frame": 3, "type": 3, "objects": 1, "ticks": 4}
+        run = {"edition": "vanilla", "character": 1, "index": 0, "seed": 1, "held": 1}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / "vanilla.matrix.json").write_text(json.dumps({"vanilla": plan}), encoding="utf-8")
+            self.write(out / "vanilla.anomaly-0.jsonl", [
+                *({**run, "case_id": name, "report": audit(frozen=[ghost])} for name in ("placed", "placed", "seen")),
+                {**run, "case_id": "placed", "trap": "unreachable"},
+            ])
+            self.write(out / "vanilla.stage-1-0.stage.jsonl", [stage_row(1, 0, 1, audit=audit(frozen=[ghost]))])
+            result = self.summarize(out)
+        finding, = result["findings"]
+        self.assertEqual((finding["runs"], finding["posed"]), (4, 2))
+        self.assertEqual(finding["sources"][0]["case_id"], "seen", "a match gets to this one")
+        self.assertIn("执行中断 1 局，其中摆位 1 局",
+                      qa_sweep.render_markdown({"tasks": [], "editions": {"vanilla": result}}, {}))
+
+    def test_moves_are_shown_by_how_they_start(self):
+        row = {"cases": 3, "runs": 15, "errors": {}, "damaged": 2, "candidates": 1, "five_hits": 1, "lifted": [],
+               "partner_hits": 0, "unconfirmed": [], "invalid": 0}
+        lines = qa_sweep.render_skills({
+            "skills": 4, "basic": 1, "starts": {"keys": row, "posed": {**row, "cases": 2, "errors": {"trap": 7}}},
+            "reasons": {"form": 2}, "only_placed_damage": ["x"]})
+        text = "\n".join(lines)
+        for part in ("| 按键走得到 | 3 | 15 | 0 |", "| 摆位，未确认可达 | 2 | 15 | 7 |", "没见过这个变身 2 例",
+                     "没伤到人的 1 例"):
+            self.assertIn(part, text)
+
     def test_stuck_runs_say_what_they_wait_for(self):
         def describe(**row):
             return qa_sweep.describe_enemies(qa_sweep.stage_outcome(
@@ -308,6 +379,56 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result["determinism"]["stage"], 2)
         self.assertEqual(result["determinism"]["diverged"], [{"character": 1, "start": 0, "seed": 2}])
 
+    def test_teams_are_summarized_apart_from_the_characters(self):
+        carried = section_end(4, 10, down=400)
+        fused = member(1, None, fused=True)
+        board = {"tick": 80, "stage": 4, "cleared": True, "rows": [member(0, 1), fused]}
+        lost = {"tick": 90, "stage": 10, "cleared": False, "rows": [member(0, 1, hp=0), member(1, 2, hp=0)]}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            self.write(out / "vanilla.stage-1-0.stage.jsonl", [stage_row(1, 0, 1)])
+            rows = [
+                team_row(1, [2], 1, status="defeat", completed=[3, 4], boards=[board, lost], heldBoard=44,
+                         events=[section_end(3, 4, standing=0, exit=70), carried]),
+                team_row(1, [2], 2, status="stalled", go=True, playerBound=0, arenaWidth=900,
+                         player={"x": 850, "frame": 0}, team=[member(0, 1, x=850), member(1, 2, x=300, frame=7)],
+                         audit=audit(cast=[{"slot": 0, "id": 1, "team": 1, "hp": 0},
+                                           {"slot": 11, "id": 2, "team": 1, "hp": 9, "join": 0, "reserve": 0},
+                                           {"slot": 30, "id": 7, "team": 1, "hp": 8, "join": 0, "reserve": 0},
+                                           {"slot": 31, "id": 5, "team": 5, "hp": 7, "join": 0, "reserve": 0}])),
+            ]
+            self.write(out / "vanilla.team-1+2-0.stage.jsonl", rows)
+            self.write(out / "vanilla.repeat-team.stage.jsonl", [{**rows[1], "ticks": 91}])
+            result = self.summarize(out)
+            markdown = qa_sweep.render_markdown({"tasks": [], "editions": {"vanilla": result}},
+                                                {"vanilla": {1: "Deep", 2: "John"}})
+        self.assertEqual((result["stage_runs"], len(result["coverage"][1]["stages"])), (1, 1))
+        self.assertEqual(result["determinism"]["diverged"], [{"character": 1, "start": 0, "seed": 2, "allies": [2]}])
+        first, second = result["teams"]
+        self.assertEqual((first["carried"], first["alone"], first["lost_allies"], first["exit"], first["chapters"],
+                          first["boards"], first["board_problems"]), (1, 400, 1, 70, 1, 2, []))
+        self.assertEqual(second["status"], "stalled")
+        for text in ("| Deep (1) + John (2) | 0 | 否 | 2 | 2 1 | 1 0 | 1 | 400 | 1 | 70 | 44 | defeat×1 stalled×1 |",
+                     "| 电脑 2 hp9，途中加入 1 人 | 已清完，没走出右边（出口 800）：电脑 2（x 300，帧 7） |"):
+            self.assertIn(text, markdown)
+
+    def test_score_boards_are_checked(self):
+        def problems(status, rows=None, cleared=True, **row):
+            boards = [] if rows is None else [{"tick": 1, "stage": 4, "cleared": cleared, "rows": rows}]
+            return qa_sweep.board_problems(team_row(1, [2], status=status, boards=boards, **row))
+
+        good = [member(0, 1), member(1, 2, lost=-3, mp=-9)]
+        chapter = {"events": [section_end(4, 10)]}
+        self.assertEqual(problems("stalled", good, **chapter), [])
+        self.assertEqual(problems("cleared", good, stage=4), [])
+        self.assertEqual(problems("defeat", good, cleared=False), [])
+        self.assertEqual(problems("stalled", **chapter), ["4 小节后没有战绩榜"])
+        self.assertEqual(problems("cleared", stage=4), ["4 小节后没有战绩榜"])
+        self.assertEqual(problems("defeat", good, **chapter), ["战败后没有战绩榜"])
+        self.assertEqual(problems("stalled", [member(0, 1), member(1, None)]), ["4 小节后 1 号座位没有成绩"])
+        odd, = problems("stalled", [member(0, 1, attack=-1), member(1, 2)])
+        self.assertIn("4 小节后 0 号座位数值异常", odd)
+
     def test_truncated_line_is_skipped(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "rows.jsonl"
@@ -329,6 +450,19 @@ class OptionTests(unittest.TestCase):
             parsed = qa_sweep.read_options([str(link), str(Path(temp) / "out"), "--editions", "ntsd,vanilla"])
             self.assertEqual(parsed.dist, real.resolve())
             self.assertEqual(parsed.editions, ["ntsd", "vanilla"])
+
+    def test_results_of_an_unchecked_matrix_are_not_mixed_with_checked_ones(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            matrix = out / "ver1.matrix.json"
+            matrix.write_text('{"ver1": {"cases": [{"case_id": "a"}]}}', encoding="utf-8")
+            chosen = Namespace(output=out, dist=out, reached=None)
+            qa_sweep.write_matrix(chosen, "ver1", {})
+            chosen.reached = out
+            with self.assertRaises(SystemExit):
+                qa_sweep.write_matrix(chosen, "ver1", {})
+            matrix.write_text('{"ver1": {"cases": [{"case_id": "a", "start": {"kind": "keys"}}]}}', encoding="utf-8")
+            qa_sweep.write_matrix(chosen, "ver1", {})
 
     def test_character_filter_keeps_roster_order(self):
         manifest = {"characters": [{"id": 9}, {"id": 1}, {"id": 5}]}

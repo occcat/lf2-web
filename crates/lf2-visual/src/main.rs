@@ -16,10 +16,11 @@ mod report;
 mod script;
 mod session;
 mod show;
+mod trail;
 
 use album::Album;
 use cases::Cases;
-use explore::{Explorer, FrameKey, Outcome};
+use explore::{Explorer, FrameKey};
 use lf2_core::{Edition, MemoryVfs, TYPE_CHARACTER};
 use lf2_data::AssetDb;
 use lf2_testkit::dist::DistDir;
@@ -145,7 +146,20 @@ fn run_edition(
     let album = Album::default();
     let cases = cases.then(|| Cases::create(&out.join("cases.txt"), &db));
     let cases = cases.transpose()?;
-    let totals = play(edition, &vfs, &jobs, threads, &album, cases.as_ref());
+    let table = Table {
+        edition,
+        vfs: &vfs,
+        album: &album,
+        cases: cases.as_ref(),
+    };
+    let mut totals = Totals::default();
+    let mut retried = BTreeSet::new();
+    let mut jobs = jobs;
+    // Commands may lead to poses with commands of their own.
+    while !jobs.is_empty() {
+        table.play(&jobs, threads, &mut totals);
+        jobs = plan::retries(&db, &totals, &mut retried);
+    }
     if let Some(cases) = cases {
         println!("{} ways to draw an object written down", cases.finish()?);
     }
@@ -159,47 +173,55 @@ fn run_edition(
     Ok(())
 }
 
-/// Plays all matches. The outcome does not depend on the number of threads.
-fn play(
+/// Where the matches of an edition are played.
+struct Table<'a> {
     edition: Edition,
-    vfs: &MemoryVfs,
-    jobs: &[Job],
-    threads: usize,
-    album: &Album,
-    cases: Option<&Cases>,
-) -> Totals {
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<Option<std::result::Result<Outcome, String>>> = Vec::new();
-    results.resize_with(jobs.len(), || None);
-    std::thread::scope(|threads_scope| {
-        let (sender, receiver) = mpsc::channel();
-        for _ in 0..threads.min(jobs.len()) {
-            let (sender, vfs, next) = (sender.clone(), vfs.clone(), &next);
-            threads_scope.spawn(move || {
-                let mut session = Session::new(edition, vfs);
-                while let Some((i, job)) = take(jobs, next) {
-                    let explorer = Explorer::new(&mut session, album, cases, job, i);
-                    if sender.send((i, explorer.run())).is_err() {
-                        break;
+    vfs: &'a MemoryVfs,
+    album: &'a Album,
+    cases: Option<&'a Cases>,
+}
+
+impl Table<'_> {
+    /// Plays the matches and adds what they showed. The outcome does not depend on the number of
+    /// threads.
+    fn play(&self, jobs: &[Job], threads: usize, totals: &mut Totals) {
+        let first = totals.jobs + totals.failed.len();
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|threads_scope| {
+            let (sender, receiver) = mpsc::channel();
+            for _ in 0..threads.min(jobs.len()) {
+                let (sender, vfs, next) = (sender.clone(), self.vfs.clone(), &next);
+                threads_scope.spawn(move || {
+                    let mut session = Session::new(self.edition, vfs);
+                    while let Some((i, job)) = take(jobs, next) {
+                        let explorer =
+                            Explorer::new(&mut session, self.album, self.cases, job, first + i);
+                        if sender.send((i, explorer.run())).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(sender);
+            // In the order of the plan, not in the one they finish in, and as soon as it allows: what the
+            // matches saw takes many times the memory of the totals.
+            let mut waiting = BTreeMap::new();
+            let mut jobs = jobs.iter().enumerate().peekable();
+            for (i, result) in receiver {
+                waiting.insert(i, result);
+                while let Some(result) = jobs.peek().and_then(|(i, _)| waiting.remove(i)) {
+                    let scene = &jobs.next().expect("just looked at").1.scene;
+                    match result {
+                        Ok(outcome) => totals.add(outcome),
+                        Err(reason) => totals.failed.push(format!("{scene}: {reason}")),
                     }
                 }
-            });
-        }
-        drop(sender);
-        for (i, result) in receiver {
-            results[i] = Some(result);
-        }
-    });
-    // In the order of the plan, not in the one they finished in.
-    let mut totals = Totals::default();
-    for (job, result) in jobs.iter().zip(results) {
-        match result {
-            Some(Ok(outcome)) => totals.add(outcome),
-            Some(Err(reason)) => totals.failed.push(format!("{}: {reason}", job.scene)),
-            None => totals.failed.push(format!("{}: did not finish", job.scene)),
-        }
+            }
+            for (_, job) in jobs {
+                totals.failed.push(format!("{}: did not finish", job.scene));
+            }
+        });
     }
-    totals
 }
 
 fn take<'a>(jobs: &'a [Job], next: &AtomicUsize) -> Option<(usize, &'a Job)> {
@@ -220,6 +242,7 @@ fn write(
         ("findings", report::findings(db, totals)),
         ("coverage", report::coverage(db, totals)),
         ("moves", report::failed_moves(db, totals)),
+        ("reached", report::reached(totals)),
         ("frames", report::first_sites(totals, looks, covered)),
         ("summary", summary.clone()),
     ] {
@@ -275,9 +298,18 @@ mod tests {
             let job = |scene| Job {
                 scene,
                 thorough: false,
+                from: None,
             };
             let jobs: Vec<Job> = scenes.into_iter().map(job).collect();
-            let totals = play(edition, &vfs, &jobs, jobs.len(), &Album::default(), None);
+            let mut totals = Totals::default();
+            let album = Album::default();
+            let table = Table {
+                edition,
+                vfs: &vfs,
+                album: &album,
+                cases: None,
+            };
+            table.play(&jobs, jobs.len(), &mut totals);
             assert!(totals.failed.is_empty(), "{:?}", totals.failed);
             assert!(totals.unfinished.is_empty(), "{:?}", totals.unfinished);
             let wrong = totals

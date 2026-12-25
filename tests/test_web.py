@@ -395,6 +395,79 @@ class WebTests(unittest.TestCase):
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
+    def test_quick_starts_do_what_they_say(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rules = [re.search(rf"^  const {name} = .*?}};$", html, re.S | re.M)[0]
+                 for name in ("EDITION_FAMILY", "editionActions", "familyNames", "guides")]
+        rules.append(re.search(r"^  function renderEditionChrome\(.*?^  }$", html, re.S | re.M)[0])
+        checks = """
+        const assert = require('node:assert/strict');
+        const elements = new Map();
+        const element = () => ({classList: {toggle() {}, remove() {}}, setAttribute() {}, dataset: {}});
+        const document = {
+          getElementById: id => elements.get(id) ?? elements.set(id, element()).get(id),
+          querySelector: element,
+          querySelectorAll: () => [],
+        };
+        const window = {__lf2KateWeb: {getState: () => ({fighters})}};
+        const canvas = {focus() {}}, icon = () => '', unlockAudio = () => {}, engineStarted = true;
+        let activeEdition, started, fighters;
+        const start = (kind, ...choice) => {
+          started = [activeEdition, kind, ...choice];
+          fighters = [{slot: 0, id: choice[0]}];
+        };
+        const Module = {_lf2_web_quick_vs: start.bind(null, 'vs'), _lf2_web_quick_stage: start.bind(null, 'stage')};
+        const mountEdition = async edition => { renderEditionChrome(activeEdition = edition); };
+        const click = async (edition, id) => {
+          await mountEdition(edition);
+          await elements.get(id).onclick();
+          return started;
+        };
+
+        // The edition that a button leads to, then the two fighters and the background, or the fighter and the stage.
+        // Stage 1-1 is in the forest in ver1 and on the beach in ver2. In ver3 it is a small game. 34 is the sorcerer.
+        const kate = (stage, boss) => ({
+          ...stage,
+          '凯特对战首领': [null, 'vs', 7, boss, 2],
+          '巫师与冰人': [null, 'vs', 34, 8, 2],
+          '隐藏关 5-7': ['ver2', 'stage', 7, 146],
+        });
+        const wanted = {
+          vanilla: {
+            '原版闯关第一关': [null, 'stage', 11, 0],
+            '戴维斯对战冰火人': [null, 'vs', 11, 51, 2],
+            '破甲路易斯对战邪鬼': [null, 'vs', 50, 52, 7],
+          },
+          ver1: kate({'森林第一关': [null, 'stage', 7, 0]}, 51),
+          ver2: kate({'海滩第一关': [null, 'stage', 7, 0]}, 52),
+          ver3: kate({'森林第一关': ['ver1', 'stage', 7, 0]}, 52),
+          ntsd: {
+            '疾风传第一关': [null, 'stage', 2, 0],
+            '鸣人对战佐助': [null, 'vs', 2, 11, 14],
+            '鼬对战佩恩': [null, 'vs', 9, 50, 5],
+            '四尾鸣人对战咒印佐助': [null, 'vs', 52, 38, 14],
+          },
+        };
+        (async () => {
+          assert.deepEqual(Object.keys(EDITION_FAMILY).sort(), Object.keys(wanted).sort());
+          for (const [edition, buttons] of Object.entries(wanted)) {
+            await mountEdition(edition);
+            const shown = [...elements.get('quickActionGroup').innerHTML.matchAll(/<button id="(\\w+)">(.*?)<\\/button>/g)];
+            assert.deepEqual(shown.map(([, , label]) => label), Object.keys(buttons), edition);
+            for (const [, id, label] of shown) {
+              fighters = [];
+              const [there, ...rest] = buttons[label];
+              assert.deepEqual(await click(edition, id), [there ?? edition, ...rest], `${edition}: ${label}`);
+            }
+          }
+          // Once the sorcerer plays, the same button gives the player the other one of the two.
+          await mountEdition('ver1');
+          fighters = [{slot: 0, id: 34}];
+          assert.deepEqual(await click('ver1', 'qaSorcerer'), ['ver1', 'vs', 8, 1, 2]);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+        """
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
+
     def test_key_texts_follow_the_engine(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         names = "keyName|keyGroup|movementKeys|renderKeys|syncKeys|getPlayerKeySummary|commandKeys|escapeText"

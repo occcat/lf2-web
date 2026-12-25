@@ -18,11 +18,12 @@ import time
 from console import use_utf8_output
 from move_guide import parse_frames, read_asset, repair_move_frames
 from qa_moves import EDITIONS, OBJECT, build_edition
+from qa_reach import KINDS, REASONS, annotate, is_posed, read_reached
 from qa_report import write_report
 
 
 TOOLS = Path(__file__).resolve().parent
-STEPS = ("data", "sandbox", "anomaly", "stage", "campaign", "survival", "repeat", "extras")
+STEPS = ("data", "sandbox", "anomaly", "stage", "team", "campaign", "survival", "repeat", "extras")
 SURVIVAL_START = 50
 ENEMY_TEAM = 5
 # Stage results that ended without reaching a goal or losing the fighter.
@@ -31,6 +32,17 @@ STUCK = ("tick-budget", "stalled")
 CAMPAIGN_FIGHTERS = {
     "vanilla": (52, 51), "ver1": (51, 60), "ver2": (52, 60), "ver3": (52, 60), "ntsd": (50, 9),
 }
+# A player and the computers on their side: one friend, two who can fuse, fighters who transform or
+# clone themselves, a weak player who falls before strong friends do, and a strong one with weak friends.
+TEAMS = {
+    "vanilla": ((11, 1), (7, 8, 2), (10, 6, 5, 4), (30, 52, 51, 50), (52, 30, 31)),
+    "ver1": ((7, 1), (3, 8, 2), (10, 6, 5, 4), (30, 51, 60, 55), (51, 30, 31)),
+    "ver2": ((7, 52), (3, 8, 2), (10, 6, 5, 4), (30, 51, 60, 55), (52, 30, 31)),
+    "ver3": ((7, 52), (3, 8, 2), (10, 6, 5, 4), (30, 51, 60, 55), (52, 30, 31)),
+    "ntsd": ((2, 11), (16, 1, 3), (7, 14, 12, 5), (30, 50, 9, 38), (50, 30, 31)),
+}
+# Out of reach within the budget of a run, even for somebody who is healed all the time.
+SCORE_LIMIT = 100_000_000
 SHEET = re.compile(r"(?<!\S)file\S*\s+(\S+)\s+w:\s*(\d+)\s+h:\s*(\d+)\s+row:\s*(\d+)\s+col:\s*(\d+)")
 STAGE_ID = re.compile(r"<stage>\s*id:\s*(\d+)")
 STAGE_SPAWN = re.compile(r"\bid:\s*(\d+)[^\n]*?\bact:\s*(\d+)")
@@ -255,17 +267,32 @@ def plan_tasks(options, edition, characters, sections):
             "--seeds", numbers(options.sandbox_seeds), "--verify", str(options.verify),
         ]], [target], group)
 
-    def stage_task(step, name, cid, start, seeds, budget, *flags):
+    def stage_task(step, name, cid, start, seeds, budget, *flags, assisted=True):
         target = out / f"{edition}.{name}.stage.jsonl"
         command = [*node, TOOLS / "qa_stage.cjs", "--edition", edition, "--fighters", str(cid),
                    "--start", str(start), "--seeds", numbers(seeds), "--budget", str(budget),
-                   "--assisted", "--audit", *map(str, flags)]
+                   *(["--assisted"] if assisted else []), "--audit", *map(str, flags)]
         add(step, name, [command], [target], [cid], target)
 
     stall = ("--stall", options.stall)
     for cid, start, seeds in stage_starts(characters, first, others, options.seeds):
         stage_task("stage", f"stage-{cid}-{start}", cid, start, seeds, options.budget,
                    "--stop-after", big[start], *stall)
+    # Without help, so that the player can fall and leave the rest to the computers.
+    teams = [team for team in TEAMS.get(edition, ()) if team[0] in characters]
+    for place, (cid, *allies) in enumerate(teams):
+        name = "+".join(map(str, (cid, *allies)))
+        # Computers and the friends they make on the way fight slowly once the player has fallen.
+        flags = ("--allies", numbers(allies), "--stall", 2 * options.stall)
+        stage_task("team", f"team-{name}-{first}", cid, first, options.seeds, options.campaign_budget, *flags,
+                   assisted=False)
+        if others:
+            start = others[place % len(others)]
+            stage_task("team", f"team-{name}-{start}", cid, start, options.seeds, options.campaign_budget, *flags,
+                       assisted=False)
+        # The player never falls here, so the computers have to come back in every section.
+        stage_task("team", f"team-{name}-{first}-assisted", cid, first, options.seeds[:1],
+                   options.campaign_budget, *flags)
     strong = [cid for cid in CAMPAIGN_FIGHTERS.get(edition, ()) if cid in characters]
     for cid in strong:
         stage_task("campaign", f"campaign-{cid}", cid, first, options.seeds[:1], options.campaign_budget, *stall)
@@ -277,6 +304,9 @@ def plan_tasks(options, edition, characters, sections):
     for cid in characters[::max(1, len(characters) // max(1, options.repeats))][:options.repeats]:
         stage_task("repeat", f"repeat-{cid}", cid, first, options.seeds[-1:], options.budget,
                    "--stop-after", big[first], *stall)
+    for cid, *allies in teams[:1] if options.repeats else ():
+        stage_task("repeat", "repeat-team", cid, first, options.seeds[-1:], options.campaign_budget,
+                   "--allies", numbers(allies), "--stall", 2 * options.stall, assisted=False)
     if edition == "ver3" and "extras" in options.steps:
         target = out / "ver3.music.jsonl"
         add("extras", "music", [[*node, TOOLS / "qa_stage_music.cjs"]], [target], stdout=target)
@@ -359,7 +389,7 @@ def merge_finding(table, kind, item, source):
     entry = table.setdefault(key, {
         "kind": kind, "id": item["id"], "frame": item.get("frame"), "field": item.get("field"),
         "type": item.get("type"), "detail": item.get("pic", item.get("state", item.get("extreme"))),
-        "objects": 0, "ticks": 0, "shadowTicks": 0, "longest": 0, "runs": 0,
+        "objects": 0, "ticks": 0, "shadowTicks": 0, "longest": 0, "runs": 0, "posed": 0,
         "origins": Counter(), "sources": [], "characters": set(),
     })
     for name in ("objects", "ticks", "shadowTicks"):
@@ -368,10 +398,11 @@ def merge_finding(table, kind, item, source):
     if kind == "values" and abs(item["extreme"]) > abs(entry["detail"]):
         entry["detail"] = item["extreme"]
     entry["runs"] += 1
+    entry["posed"] += source.get("posed", False)
     entry["origins"].update(item.get("origins", {}))
     entry["characters"].add(source["character"])
-    if len(entry["sources"]) < 5:
-        entry["sources"].append(source)
+    # A start that a match gets to is the better example.
+    entry["sources"] = sorted([*entry["sources"], source], key=lambda s: s.get("posed", False))[:5]
 
 
 def collect_report(table, report, source):
@@ -406,6 +437,57 @@ def stage_outcome(row, goal):
     }
 
 
+def board_problems(row):
+    """List what is wrong with the score boards of one run with computers."""
+    boards, problems = row["boards"], []
+    for board in boards:
+        for fighter in board["rows"]:
+            place = f"{board['stage']} 小节后 {fighter['seat']} 号座位"
+            if fighter["id"] is None:
+                # Whoever is part of a fused fighter has no line of their own, as in the original.
+                if not fighter["fused"]:
+                    problems.append(f"{place}没有成绩")
+                continue
+            scores = {name: fighter[name] for name in ("kills", "attack", "lost", "mp", "picked")}
+            # Moves that give HP or MP back can bring those two below zero.
+            if min(scores["kills"], scores["attack"], scores["picked"]) < 0 or \
+                    max(map(abs, scores.values())) > SCORE_LIMIT:
+                problems.append(f"{place}数值异常 {scores}")
+    chapters_left = [event["fromStage"] for event in row["events"]
+                     if event["fromStage"] // 10 != event["stage"] // 10]
+    if row["status"] == "cleared":
+        chapters_left.append(row["stage"])
+    shown = [board["stage"] for board in boards if board["cleared"]]
+    if missing := [stage for stage in chapters_left if stage not in shown]:
+        problems.append(f"{numbers(missing)} 小节后没有战绩榜")
+    if row["status"] == "defeat" and (not boards or boards[-1]["cleared"]):
+        problems.append("战败后没有战绩榜")
+    return problems
+
+
+def team_outcome(row):
+    """Condense one run with computers. A section counts as carried if it ended without the player."""
+    if not row.get("team"):
+        return {"carried": 0, "alone": 0, "lost_allies": 0, "exit": 0, "chapters": 0, "boards": 0,
+                "board_problems": [], "down": 0, "exit_at": 0, "held": 0, "team": [], "standing": []}
+    ends = [event for event in row["events"] if event["fromStage"] != event["stage"]]
+    carried = [event["down"] for event in ends if event["down"]]
+    seats = {fighter["slot"]: fighter["seat"] for fighter in row["team"]}
+    standing = [{"id": fighter["id"], "seat": seats.get(fighter["slot"]), "hp": fighter["hp"]}
+                for fighter in row.get("audit", {}).get("cast", [])
+                if fighter["team"] != ENEMY_TEAM and fighter["hp"] > 0]
+    return {
+        "carried": len(carried), "alone": max(carried, default=0),
+        "lost_allies": sum(event["standing"] < len(row["allies"]) for event in ends),
+        "exit": max((event["exit"] for event in ends), default=0),
+        "chapters": sum(board["cleared"] for board in row["boards"]), "boards": len(row["boards"]),
+        "board_problems": board_problems(row), "down": row["down"], "exit_at": row["exitAt"],
+        # Somebody who joins after everybody has fallen fights on behind the score board, and nothing but
+        # their end, or F4, takes it away. The original does the same.
+        "held": row["heldBoard"], "team": row["team"], "standing": standing,
+    }
+
+
 def comparable(row):
     """Drop what depends on the machine or on earlier matches, so that two runs of one match can be compared.
 
@@ -423,9 +505,13 @@ def describe_enemies(run):
 
     Kate's editions time their scenes with characters that come on with 0 hp.
     """
-    if player := run.get("waiting"):
-        return f"已清完，玩家没走出右边（x {player['x']}，边界 {run['bound']}，帧 {player['frame']}）"
     bound = run.get("bound")
+    if player := run.get("waiting"):
+        inside = [f"{'电脑' if f['seat'] else '玩家'} {f['id']}（x {f['x']}，帧 {f['frame']}）"
+                  for f in run.get("team", []) if f["id"] is not None and f["hp"] > 0 and f["x"] < run["exit_at"]]
+        if inside:
+            return f"已清完，没走出右边（出口 {run['exit_at']}）：" + "，".join(inside)
+        return f"已清完，玩家没走出右边（x {player['x']}，边界 {bound}，帧 {player['frame']}）"
 
     def place(enemy):
         away = bound is not None and "x" in enemy and not 0 <= enemy["x"] <= bound
@@ -437,10 +523,20 @@ def describe_enemies(run):
     return "，".join(living + fallen) or "无"
 
 
+def posed_cases(output, edition):
+    """Map the cases of the move matrix to whether they start from a pose no key led to."""
+    path = output / f"{edition}.matrix.json"
+    if not path.is_file():
+        return {}
+    plan = json.loads(path.read_text(encoding="utf-8"))[edition]
+    return {case["case_id"]: is_posed(case) for case in (*plan["cases"], *plan["basic_cases"])}
+
+
 def summarize_edition(output, edition, characters, big, tasks):
     findings, coverage = {}, {cid: {"sandbox": False, "anomaly": 0, "stages": []} for cid in characters}
-    stages, traps, diverged, peak = [], [], [], {"sandbox": 0, "stage": 0}
+    stages, teams, traps, diverged, peak = [], [], [], [], {"sandbox": 0, "stage": 0}
     sandbox_runs = verified = compared = 0
+    posed = posed_cases(output, edition)
 
     for path in sorted(output.glob(f"{edition}.anomaly-*.jsonl")):
         for row in read_rows(path):
@@ -452,6 +548,7 @@ def summarize_edition(output, edition, characters, big, tasks):
                     peak["sandbox"] = max(peak["sandbox"], total["peak"])
                 continue
             source = {name: row[name] for name in ("character", "case_id", "seed", "held")}
+            source["posed"] = posed.get(row["case_id"], True)
             if "trap" in row:
                 traps.append({**source, "error": row["trap"]})
             elif "diverged" in row:
@@ -467,21 +564,26 @@ def summarize_edition(output, edition, characters, big, tasks):
         for row in read_rows(path):
             if "status" not in row:
                 continue
-            key = (row["character"]["id"], row["start"], row["seed"])
+            allies = row.get("allies", [])
+            key = (row["character"]["id"], row["start"], row["seed"], *allies)
             if repeated:
                 compared += key in first_runs
                 if key in first_runs and first_runs[key] != comparable(row):
-                    diverged.append({"character": key[0], "start": key[1], "seed": key[2]})
+                    diverged.append({"character": key[0], "start": key[1], "seed": key[2],
+                                     **({"allies": allies} if allies else {})})
                 continue
-            if ".stage-" in path.name:
+            if ".stage-" in path.name or (allies and not row["assisted"]):
                 first_runs[key] = comparable(row)
-            source = {"character": key[0], "start": key[1], "seed": key[2]}
+            source = {"character": key[0], "start": key[1], "seed": key[2], **({"allies": allies} if allies else {})}
             if row["status"] == "trap":
                 traps.append({**source, "error": row["error"]})
             goal = 1 if row["start"] == SURVIVAL_START else big.get(row["start"], 0)
             outcome = {**stage_outcome(row, goal), "run": path.name.split(".")[1].partition("-")[0]}
-            stages.append(outcome)
-            coverage[key[0]]["stages"].append(outcome)
+            if allies:
+                teams.append({**outcome, "allies": allies, "assisted": row["assisted"], **team_outcome(row)})
+            else:
+                stages.append(outcome)
+                coverage[key[0]]["stages"].append(outcome)
             if audit := row.get("audit"):
                 peak["stage"] = max(peak["stage"], audit["peak"])
                 collect_report(findings, audit, source)
@@ -495,6 +597,7 @@ def summarize_edition(output, edition, characters, big, tasks):
         "stage_status": Counter(run["status"] for run in stages), "peak": peak,
         "determinism": {"sandbox": verified, "stage": compared, "diverged": diverged},
         "motionless": [run for run in stages if run["motionless"]], "traps": traps, "stages": stages,
+        "teams": teams,
         "findings": [{**f, "characters": sorted(f["characters"])} for f in ordered],
         "coverage": coverage,
     }
@@ -510,6 +613,61 @@ def table(header, rows):
     return "\n".join(lines)
 
 
+def render_teams(runs, name):
+    """Tables about the runs with computers on the side of the player."""
+    groups = defaultdict(list)
+    for run in runs:
+        groups[(run["character"], *run["allies"]), run["start"], run["assisted"]].append(run)
+
+    def label(team):
+        return " + ".join(map(name, team))
+
+    rows = [(label(team), start, "是" if assisted else "否", len(group),
+             " ".join(str(run["sections"]) for run in group), " ".join(str(run["chapters"]) for run in group),
+             sum(run["carried"] for run in group), max(run["alone"] for run in group),
+             sum(run["lost_allies"] for run in group), max(run["exit"] for run in group),
+             " ".join(str(run["held"]) for run in group if run["held"]) or 0,
+             " ".join(f"{status}×{count}" for status, count in Counter(run["status"] for run in group).items()))
+            for (team, start, assisted), group in groups.items()]
+    lines = ["带电脑队友的闯关，第一名是玩家：", "", table(
+        ("队伍", "起点", "辅助", "局数", "各局通过小关", "各局战绩榜（过关）", "玩家倒下后由同伴打完", "其中最久（帧）",
+         "有电脑倒下的小关", "出口最久没走完（帧）", "战绩榜后面还在打（帧）", "结果"), rows), ""]
+    def standing(run):
+        seated = [f"{'电脑' if f['seat'] else '玩家'} {f['id']} hp{f['hp']}"
+                  for f in run["standing"] if f["seat"] is not None]
+        joined = len(run["standing"]) - len(seated)
+        return "，".join(seated + ([f"途中加入 {joined} 人"] if joined else [])) or "无"
+
+    if stuck := [run for run in runs if run["status"] in (*STUCK, "ending-stalled", "left-battle")]:
+        lines += [table(("停住的队伍", "起点", "种子", "位置", "玩家倒下（帧）", "还站着的己方", "剩余敌人"),
+                        [(label((run["character"], *run["allies"])), run["start"], run["seed"],
+                          f"{run['stage']}:{run['phase']}", run["down"], standing(run), describe_enemies(run))
+                         for run in stuck]), ""]
+    if odd := [(label((run["character"], *run["allies"])), run["start"], run["seed"], problem)
+               for run in runs for problem in run["board_problems"]]:
+        lines += [table(("战绩榜有问题的队伍", "起点", "种子", "问题"), odd), ""]
+    return lines
+
+
+def render_skills(skills):
+    """What the move matrix showed, apart for poses a match gets to and poses it may never see."""
+    starts = skills["starts"]
+    lines = [f"- 招式矩阵 {skills['skills']} 例、基础动作 {skills['basic']} 例，按起手分开统计："
+             f"“{KINDS['posed']}”的用例把角色直接摆在某一帧，没有证据表明对局里会出现，结果只作参考。", ""]
+    lines += [table(
+        ("起手", "用例", "首轮局数", "执行异常", "首轮有伤害", "补测站位候选", "五次都命中",
+         "其中只在有人被摆到空中时", "配套对象验证通过", "待核对的伤害候选", "无效输入"),
+        [(KINDS[kind], row["cases"], row["runs"], sum(row["errors"].values()), row["damaged"], row["candidates"],
+          row["five_hits"], len(row["lifted"]), row["partner_hits"], len(row["unconfirmed"]), row["invalid"])
+         for kind, row in starts.items()]), ""]
+    if skills["reasons"]:
+        lines.append("- 未确认的原因：" + "，".join(
+            f"{REASONS[reason]} {count} 例" for reason, count in sorted(skills["reasons"].items())) + "。")
+    lines.append(f"- 摆位时有伤害、按键打出来却没伤到人的 {len(skills['only_placed_damage'])} 例，"
+                 "编号见 skills.json 的 `only_placed_damage`。")
+    return lines
+
+
 def render_markdown(summary, names):
     """Write the readable report. `names` maps edition and id to a display name."""
     failed = [task for task in summary["tasks"] if task["code"]]
@@ -523,27 +681,30 @@ def render_markdown(summary, names):
         determinism = result["determinism"]
         lines += [f"## {edition}", ""]
         if skills := summary.get("skills", {}).get(edition):
-            lines.append(f"- 招式矩阵 {skills['skills']} 例、基础动作 {skills['basic']} 例，首轮 {skills['runs']} 局，"
-                         f"执行异常 {sum(skills['errors'].values())} 次，待核对的伤害候选 {len(skills['unconfirmed'])} 例。")
+            lines += render_skills(skills)
         lines += [
             f"- 角色 {result['characters']} 个，沙包审计 {result['sandbox_runs']} 局，闯关 {result['stage_runs']} 局。",
             f"- 闯关结果：{'，'.join(f'{k} {v}' for k, v in sorted(result['stage_status'].items())) or '无'}。",
             f"- 对象池峰值：沙包 {result['peak']['sandbox']}，闯关 {result['peak']['stage']}（上限 400）。",
             f"- 重复运行核对：沙包 {determinism['sandbox']} 局，闯关 {determinism['stage']} 局，"
             f"不一致 {len(determinism['diverged'])} 局。",
-            f"- 执行中断 {len(result['traps'])} 局，预算内没有任何阶段迁移 {len(result['motionless'])} 局。", "",
+            f"- 执行中断 {len(result['traps'])} 局，其中摆位 {sum(t.get('posed', False) for t in result['traps'])} 局，"
+            f"预算内没有任何阶段迁移 {len(result['motionless'])} 局。", "",
         ]
         if result["findings"]:
             lines += [table(
-                ("类型", "对象", "帧或字段", "细节", "对象数", "累计帧", "带影子帧", "最长", "局数", "来源", "首个用例"),
+                ("类型", "对象", "帧或字段", "细节", "对象数", "累计帧", "带影子帧", "最长", "局数", "其中摆位", "来源",
+                 "首个用例"),
                 [(f["kind"], f["id"], f["frame"] if f["frame"] is not None else f["field"], f["detail"],
-                  f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"],
+                  f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"], f["posed"],
                   " ".join(f"{k}×{v}" for k, v in Counter(f["origins"]).most_common(4)),
                   json.dumps(f["sources"][0], ensure_ascii=False)) for f in result["findings"]]), ""]
         if stuck := [run for run in result["stages"] if run["status"] in STUCK]:
             lines += [table(("停住的角色", "起点", "种子", "位置", "该阶段帧数", "剩余敌人"),
                             [(name(run["character"]), run["start"], run["seed"], f"{run['stage']}:{run['phase']}",
                               run["longest_phase"], describe_enemies(run)) for run in stuck]), ""]
+        if result["teams"]:
+            lines += render_teams(result["teams"], name)
         rows = []
         for cid, entry in result["coverage"].items():
             runs = entry["stages"]
@@ -596,6 +757,8 @@ def read_options(argv=None):
     parser.add_argument("--editions", type=choices(EDITIONS), default=list(EDITIONS))
     parser.add_argument("--steps", type=choices(STEPS), default=list(STEPS))
     parser.add_argument("--characters", type=integers, help="only these ids, where the edition has them")
+    parser.add_argument("--reached", type=Path, help="the --out directory of `lf2-visual run`, which tells the "
+                        "poses a match gets to from the rest; without it every case counts as unconfirmed")
     parser.add_argument("--jobs", type=positive, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--shards", type=positive, default=4, help="anomaly processes per edition")
     parser.add_argument("--seeds", type=integers, default=[1, 2], help="stage seeds")
@@ -624,11 +787,17 @@ def select_characters(manifest, wanted):
 def write_matrix(options, edition, manifest):
     """Resolve the moves of one edition. Separate files keep every worker from parsing all editions."""
     path = options.output / f"{edition}.matrix.json"
-    if not path.is_file():
-        partial = path.with_suffix(".tmp")
-        partial.write_text(json.dumps({edition: build_edition(options.dist, edition, manifest)}, ensure_ascii=False),
-                           encoding="utf-8")
-        partial.replace(path)
+    if path.is_file():
+        # Finished tasks ran with this matrix, and a comparison may move a case to another frame.
+        if options.reached and '"start"' not in path.read_text(encoding="utf-8"):
+            raise SystemExit(f"{path} 没有核对过按键能否走到，请换一个输出目录再加 --reached")
+        return
+    plan = build_edition(options.dist, edition, manifest)
+    if options.reached:
+        annotate(plan, read_reached(options.reached, edition))
+    partial = path.with_suffix(".tmp")
+    partial.write_text(json.dumps({edition: plan}, ensure_ascii=False), encoding="utf-8")
+    partial.replace(path)
 
 
 def write_json(path, value):

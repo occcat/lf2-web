@@ -2,9 +2,10 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, HUNTER_DAT};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, WorldState};
+use lf2_gameplay::{starting_slot, FrameInput, WorldState};
 
 const PLAYER: usize = 0;
+/// Where a stage puts its first fighter. Those who are badly hurt only back off from here on.
 const COMPUTER: usize = 20;
 /// Neither an archer nor anybody else with rules of their own.
 const NOBODY: u32 = 1;
@@ -39,7 +40,11 @@ fn backs_off(edition: Edition, foe: (u32, u32, i32), x: i32) -> usize {
     world.set_background(&db.backgrounds[0], 0);
     let (id, team, hp) = foe;
     assert!(world.spawn_fighter(&db, PLAYER, NOBODY, 6 - team, 1200, 420, true));
-    assert!(world.spawn_fighter(&db, COMPUTER, id, team, x, 420, false));
+    assert!(world.spawn_fighter(&db, 1, id, team, x, 420, false));
+    let seat = starting_slot(1, false);
+    world.pool.slots.swap(seat, COMPUTER);
+    world.pool.exists.swap(seat, COMPUTER);
+    world.pool.slots[COMPUTER].owner = COMPUTER as i32;
     (0..300)
         .filter(|_| {
             for (slot, x, hp) in [(PLAYER, 1200, 500), (COMPUTER, x, hp)] {

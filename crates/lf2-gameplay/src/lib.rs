@@ -20,6 +20,7 @@ pub mod object;
 pub mod presentation;
 pub mod rollback_sim;
 pub mod stage;
+pub mod stage_flow;
 pub mod survival;
 pub mod teleport;
 pub mod tournament;
@@ -62,6 +63,7 @@ pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
 };
+pub use stage_flow::StageOverlay;
 pub use survival::{CurtainView, SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
 pub use teleport::teleport_entity;
 pub use tournament::{
@@ -1025,61 +1027,59 @@ id: 0
         .unwrap();
 
         // 1. Difficulty HP scaling (-1 -> 1.5x) exempts CRIMINAL_DAT (300), ratio*H scaling,
-        //    15-tick dwell, boss-kill soldier clear, when_clear_goto_phase -> 2!
+        //    soldiers leave with the boss, when_clear_goto_phase -> 2!
         let mut pool = ObjectPool::new();
         let mut rng = Lf2Prng::new();
         let mut st = StageRuntime::new();
         st.set_difficulty(-1); // CRAZY: 1.5x HP
-        st.set_human_player_count(2); // floor(2 * 1.5 * 2) = 6 total_times -> 1 active + 5 remaining
+        st.set_human_player_count(2);
         st.start_stage(0, &mut pool, &db, &mut rng);
+        let slots = |st: &StageRuntime, entry: usize| -> Vec<usize> {
+            st.active_queue[entry].slots().collect()
+        };
 
         assert_eq!(st.active_queue.len(), 3);
-        let crim_slot = st.active_queue[0].active_obj_slot as usize;
-        assert_eq!(
-            db.file(pool.slots[crim_slot].file_idx).unwrap().id,
-            CRIMINAL_DAT
-        );
-        assert_eq!(
-            pool.slots[crim_slot].hp, 100,
-            "id 300 exempt from difficulty HP scaling"
-        );
-
-        let boss_slot = st.active_queue[1].active_obj_slot as usize;
-        assert_eq!(
-            pool.slots[boss_slot].hp, 150,
-            "CRAZY scales regular enemy HP by 1.5x"
-        );
-        assert_eq!(
-            st.active_queue[1].remaining_times, 5,
-            "floor(2 * 1.5 * 2) - 1 = 5"
-        );
-        assert_eq!(
-            st.active_queue[2].remaining_times, 49,
-            "<soldier> sets times = 50 -> 49 remaining"
-        );
-
-        // 15-tick minimum dwell
-        for _ in 0..14 {
-            st.tick_active_spawns(&mut pool, &db, &mut rng);
-            assert!(st.has_pending_required_enemies(&db));
+        let criminal = &pool.slots[slots(&st, 0)[0]];
+        assert_eq!(db.file(criminal.file_idx).unwrap().id, CRIMINAL_DAT);
+        assert_eq!(criminal.hp, 100, "id 300 exempt from difficulty HP scaling");
+        for slot in slots(&st, 1) {
+            assert_eq!(
+                pool.slots[slot].hp, 150,
+                "CRAZY scales regular enemy HP by 1.5x"
+            );
         }
+        let crowds = [1, 2].map(|entry| {
+            let entry = &st.active_queue[entry];
+            (entry.total, entry.instances)
+        });
+        assert_eq!(crowds, [(6, 3), (50, 1)], "2 players * 1.5, soldiers");
 
-        // Kill boss & exhaust its remaining_times -> soldier remaining_times drops to 0!
-        st.active_queue[1].remaining_times = 0;
-        pool.slots[boss_slot].hp = 0;
+        // A soldier who falls is replaced while a boss is there.
+        let soldier = slots(&st, 2)[0];
+        pool.exists[soldier] = false;
         st.tick_active_spawns(&mut pool, &db, &mut rng);
-        assert_eq!(
-            st.active_queue[2].remaining_times, 0,
-            "Boss death clears soldier respawn queue"
-        );
+        assert_eq!(st.active_queue[2].unit_state.spawned_count, 2);
+
+        // Nobody replaces the last bosses, and the soldiers stay away as well.
+        for _ in 0..2 {
+            for slot in slots(&st, 1) {
+                pool.exists[slot] = false;
+            }
+            st.tick_active_spawns(&mut pool, &db, &mut rng);
+        }
+        assert_eq!(slots(&st, 1), [] as [usize; 0]);
+        pool.exists[slots(&st, 2)[0]] = false;
+        st.tick_active_spawns(&mut pool, &db, &mut rng);
+        assert_eq!(slots(&st, 2), [] as [usize; 0]);
+        assert!(st.phase_clear, "the criminal is no enemy");
 
         // when_clear_goto_phase: 2 skips phase 1 and jumps straight to phase 2!
-        let (advanced, _) = st.advance_phase_and_spawn(&mut pool, &db, &mut rng);
-        assert!(advanced);
+        assert!(st.enter_next_phase(&mut pool, &db, &mut rng).0);
         assert_eq!(
             st.current_phase, 2,
             "when_clear_goto_phase jumps to phase 2"
         );
+        assert_eq!(st.next_phase(&db.stages), None);
 
         // 2. Hero-bag rollback determinism (zero static leakage!)
         let mut st_a = StageRuntime::new();
@@ -1141,12 +1141,9 @@ id: 0
                 hp: 100,
                 ..Default::default()
             },
-            remaining_times: 0,
-            active_obj_slot: -1,
-            cooldown: 0,
-            is_boss: false,
-            is_soldier: false,
-            is_ambient_loop: false,
+            total: 1,
+            instances: 1,
+            ..Default::default()
         });
         let evicted = st_evict.spawn_queued_unit(
             &mut full_pool,
@@ -1167,25 +1164,12 @@ id: 0
     fn survival_battle_and_tournament_directors() {
         use lf2_core::JULIAN_DAT;
 
-        // 1. Survival: Kate1 wave 50 boss fallback (38) vs Vanilla (52) + vitals + curtain
+        // 1. Survival: Kate1 wave 50 boss fallback (38) vs Vanilla (52) + curtain
         let mut surv = SurvivalRuntime::new(SurvivalDifficulty::Normal);
-        assert_eq!(surv.calculate_heal_amount(), 150);
         let w50_k1 = surv.generate_wave(Edition::Kate1, 50);
         let w50_van = surv.generate_wave(Edition::Vanilla, 50);
         assert_eq!(w50_k1.spawns.last().unwrap().id, 38);
         assert_eq!(w50_van.spawns.last().unwrap().id, JULIAN_DAT);
-
-        let mut pool = ObjectPool::new();
-        pool.slots[0].hp = 0;
-        pool.slots[0].max_hp = 500;
-        pool.exists[0] = true;
-        pool.slots[1].hp = 200;
-        pool.slots[1].max_hp = 500;
-        pool.exists[1] = true;
-        surv.apply_wave_clear_vitals(&mut pool, &[ObjSlot(0), ObjSlot(1)]);
-        assert_eq!(pool.slots[0].hp, 5);
-        assert_eq!(pool.slots[0].mp, 500);
-        assert_eq!(pool.slots[1].hp, 350);
 
         for _ in 0..200 {
             if surv.is_curtain_finished() {

@@ -1,7 +1,6 @@
 //! Endless Survival Mode manager & curtain transition state machine (`0x00436fc0`, `0x00437220`).
 
-use crate::object::ObjectPool;
-use lf2_core::{Edition, ObjSlot, BAT_DAT, FIRZEN_DAT, JULIAN_DAT, KNIGHT_DAT, LOUISE_EX_DAT};
+use lf2_core::{Edition, BAT_DAT, FIRZEN_DAT, JULIAN_DAT, KNIGHT_DAT, LOUISE_EX_DAT};
 use lf2_data::{EnemySpawnIr, StageCatalog};
 
 /// Survival mode difficulty levels (`_DAT_00450c30`).
@@ -92,40 +91,6 @@ impl SurvivalRuntime {
 
     pub fn advance_wave(&mut self) {
         self.current_wave += 1;
-    }
-
-    /// 1:1 with `0x00436FC0`: `(difficulty + 2) * 50`.
-    #[inline]
-    pub const fn calculate_heal_amount(&self) -> i32 {
-        (self.difficulty as i32 + 2) * 50
-    }
-
-    /// 1:1 with `0x00436FC0` & `0x00437860`: heals survivors / revives fallen players at `5 HP`,
-    /// restores MP to `500`, and resets knockdown/running frame ranges.
-    pub fn apply_wave_clear_vitals(&self, pool: &mut ObjectPool, player_slots: &[ObjSlot]) {
-        let heal_bonus = self.calculate_heal_amount();
-        for &slot in player_slots {
-            if !slot.is_valid() || !pool.exists[slot.as_usize()] {
-                continue;
-            }
-            let player = &mut pool.slots[slot.as_usize()];
-            if player.hp < 1 {
-                player.hp = 5;
-                player.dark_hp = 5;
-                player.mp = 500;
-            } else {
-                player.hp = (player.hp + heal_bonus).min(player.max_hp);
-                player.dark_hp = player.hp;
-                player.mp = 500;
-            }
-
-            if player.frame_id1 > 8 && player.frame_id1 < 12 {
-                player.frame_id1 = 0;
-            }
-            if player.frame_id1 > 15 && player.frame_id1 < 19 {
-                player.frame_id1 = 12;
-            }
-        }
     }
 
     #[inline]

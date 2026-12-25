@@ -49,7 +49,7 @@ const IDLE: i32 = 999;
 const BIRD: (i32, i32) = (85, 200);
 const BIRD_BODY: [i32; 4] = [42, 15, 115, 125];
 
-const NTSD: [Patch; 28] = [
+const NTSD: [Patch; 29] = [
     // The masked ninja swings a weapon into frame 21, which does not exist. Nobody can see or hit
     // him there until he presses a key. The rest of the swing waits in 22 and 23.
     patch(32, 20, &[Next(21, 22)]),
@@ -84,6 +84,9 @@ const NTSD: [Patch; 28] = [
     patch(451, 20, &[Picture(81, 12), Center((39, 79), (67, 115))]),
     patch(452, 20, &[Picture(81, 12), Center((39, 79), (67, 115))]),
     patch(453, 20, &[Picture(81, 12), Center((39, 79), (67, 115))]),
+    // Kisame's water clones rise out of the water and are gone before they stand: the last cell of the
+    // sheet is empty. They keep the picture of the frame before.
+    patch(17, 329, &[Picture(139, 138)]),
     // The transformed Kakuzu stands beside his shadow while his chakra is drained: the data has the
     // number but not the word `centerx:` in front of it.
     patch(57, 200, &[CenterX(0, 44)]),

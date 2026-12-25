@@ -52,15 +52,23 @@ impl BattleRenderConfig {
     }
 }
 
+/// Where to draw an object. Something born while the frames advance has only its exact position until
+/// the bounds of the next tick round it, like the smoke of a stunned fighter. The original draws
+/// before the frames advance and so never shows it earlier.
+pub(crate) fn drawn_position(obj: &Object) -> (i32, i32, i32) {
+    (obj.x_position as i32, obj.y, obj.z_position as i32)
+}
+
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
 #[inline]
 pub fn object_to_render_view(slot: usize, obj: &Object) -> EntityRenderView {
+    let (x, y, z) = drawn_position(obj);
     EntityRenderView {
         slot: slot as u16,
         frame_id: obj.frame_id1,
-        x: obj.x,
-        y: obj.y,
-        z: obj.z,
+        x,
+        y,
+        z,
         gain_x: 0,
         facing: obj.facing,
         pic_no_gain: obj.pic_no_gain,
@@ -230,7 +238,8 @@ pub fn render_battle_world(
                 };
             }
         }
-        world.pool.slots[a].z.cmp(&world.pool.slots[b].z)
+        let depth = |idx: usize| drawn_position(&world.pool.slots[idx]).2;
+        depth(a).cmp(&depth(b))
     });
 
     let shadow_tex = if !active_bg.shadow_path.is_empty() {
@@ -265,9 +274,7 @@ pub fn render_battle_world(
         if let Some(sh_tex) = shadow_tex {
             if world.is_shadow_visible(db, ObjSlot(idx as u16)) {
                 let o = &world.pool.slots[idx];
-                let (sx, sz) = vis_override
-                    .map(|(vx, _, vz)| (vx, vz))
-                    .unwrap_or((o.x, o.z));
+                let (sx, _, sz) = vis_override.unwrap_or_else(|| drawn_position(o));
                 renderer.draw_shadow(sh_tex, sx, sz, view_x, 0, sh_w, sh_h);
             }
         }
@@ -637,6 +644,21 @@ pub fn render_battle_world(
 mod tests {
     use super::*;
     use lf2_render::RenderCommand;
+
+    /// The smoke of a stunned fighter spreads at once, though the simulation rounds its place later.
+    #[test]
+    fn a_new_object_is_drawn_at_its_exact_place() {
+        let smoke = Object {
+            x: 600,
+            x_position: 626.7,
+            y: -40,
+            z: 400,
+            z_position: 401.2,
+            ..Object::default()
+        };
+        let view = object_to_render_view(60, &smoke);
+        assert_eq!((view.x, view.y, view.z), (626, -40, 401));
+    }
 
     #[test]
     fn totals_below_zero_keep_their_sign_on_the_score_board() {

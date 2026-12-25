@@ -92,7 +92,7 @@ CALLS = {
     "00413080": [("*piVar12", "DAT_00451160,(int)local_608")],
     "00403270": [("in_ECX", "(int)local_608,(int *)1"), ("in_ECX", "(int)local_608,(int *)2")],
     "0041b5d0": [("in_ECX", "0,DAT_00451160")],
-    "00437860": [("in_ECX", "0,&no_menu")],  # never reached outside stage mode
+    "00437860": [("in_ECX", "0,&no_menu")],  # reached in stage mode only
 }
 
 
@@ -209,7 +209,15 @@ def stage_bounds(text):
 
     The names are therefore set at the head of each iteration to what each use means: -300 and
     width+300 for projectiles, -100 and width+100 for characters in slots 20 and up.
+
+    The camera follows the seats of human players, a table that it reads from the second one. Here it
+    has one of its own, because 0x00419a60 would take a human's keys from a keyboard that is not there
+    and clear those that the driver has given.
     """
+    second = "piVar11 = &DAT_00450b50;"
+    if second not in text:
+        sys.exit("0041b5d0: the table of human players is not where it was")
+    text = text.replace(second, "piVar11 = &DAT_00450b50 + 1;")
     head = "do {\n    fVar15 = 1; fVar12 = -300; fVar13 = -100; fVar16 = 100;"
     return text.replace("do {", head, 1)
 
@@ -322,13 +330,14 @@ EXPORT("phase") int phase(int bound, int difficulty, int index_i, int index_j) {
 }
 /* Brings on one entry of a phase, 0xe0 bytes as the stage loader leaves them. Returns its slot. */
 EXPORT("enter") int enter(int entry) { ECX = (int)global_; FUN_00437400((int *)entry, 0); return I(entry, 0xc); }
-/* A match in stage mode, as 0x00429730 leaves it before the first tick. */
+/* A match in stage mode, as 0x00429730 leaves it before the first tick. DAT_00451160 is the mode. */
 EXPORT("begin_stage") void begin_stage(int stage, int difficulty, int players, int index_i, int index_j) {
   DAT_00450b94 = stage; _DAT_00450c30 = difficulty; joined_players = players;
   DAT_00450c34 = index_i; DAT_00450bcc = index_j;
-  DAT_0044fb6c = DAT_0044f880 = DAT_0044d34c = -1; DAT_00450b9c = 70;
+  DAT_0044fb6c = DAT_0044f880 = DAT_0044d34c = -1; DAT_00450b9c = 70; DAT_00451160 = 1;
+  for (int seat = 0; seat < 8; seat++) (&DAT_00450b50)[seat] = seat < players;  /* for the camera */
 }
-/* The end of a tick in stage mode. Everything else of a tick is up to the driver. */
+/* The part of a tick that directs a stage. Everything else is up to the driver. */
 EXPORT("tick_stage") int tick_stage(void) {
   int menu = 0; notes_[0] = 0; ECX = (int)global_; FUN_00437860(0, &menu); return (int)notes_;
 }

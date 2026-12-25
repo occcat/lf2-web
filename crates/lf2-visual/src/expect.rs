@@ -240,14 +240,15 @@ impl Scene<'_> {
         } else {
             0
         };
-        let origin = object.x - self.out.view_x + shake;
+        let (world_x, height, depth) = place(object);
+        let origin = world_x - self.out.view_x + shake;
         let mut x = origin - frame.centerx;
         if object.facing != FACING_RIGHT {
             // The width of the plain picture, whatever the recoloured one measures.
             let width = cell_of(file, i64::from(frame.pic)).map_or(0, |(_, cell)| cell.w);
             x = origin + frame.centerx - width;
         }
-        let y = object.z - frame.centery + object.y;
+        let y = depth - frame.centery + height;
         let at_edge = frame.state == SCREEN_SPACE;
         if at_edge {
             x = x.clamp(0, SCREEN_SPACE_LIMIT - 1);
@@ -298,6 +299,12 @@ impl Scene<'_> {
     }
 }
 
+/// Where an object is drawn: x, height and depth. Smoke and debris are first seen before the bounds of
+/// the next tick round their place, so x and depth are taken from the exact one.
+pub fn place(object: &Object) -> (i32, i32, i32) {
+    (object.x_position as i32, object.y, object.z_position as i32)
+}
+
 /// Everything drawn for the objects of `world`, back to front.
 pub fn battle(
     world: &WorldState,
@@ -311,7 +318,7 @@ pub fn battle(
     let mut order: Vec<usize> = slots
         .filter(|&slot| db.file(world.pool.slots[slot].file_idx).is_some())
         .collect();
-    order.sort_by_key(|&slot| world.pool.slots[slot].z);
+    order.sort_by_key(|&slot| place(&world.pool.slots[slot]).2);
     let mut scene = Scene {
         world,
         db,
@@ -349,12 +356,13 @@ pub fn battle(
         };
         let frame = file.frames.get(object.frame_id1 as usize);
         if let Some(shadow) = common.shadow.filter(|_| has_shadow(object, file, frame)) {
-            let x = object.x - shadow_w / 2 - scene.out.view_x;
+            let (world_x, _, depth) = place(object);
+            let x = world_x - shadow_w / 2 - scene.out.view_x;
             let command = RenderCommand::BlitSprite {
                 texture: shadow,
                 src: None,
                 dst_x: x,
-                dst_y: object.z - shadow_h / 2,
+                dst_y: depth - shadow_h / 2,
                 flip_x: false,
                 alpha: SHADOW_ALPHA,
                 blend: BlendMode::Alpha,

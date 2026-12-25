@@ -4,7 +4,7 @@
 //! Zero mutable statics, zero OS/SDL/DOM dependencies, and `Clone`-based full snapshot/rollback
 //! equivalence (`world_copy == world_stepped_from_snapshot`).
 
-use crate::ai::{ai_tick_observed, AiWorldParams};
+use crate::ai::{ai_control_object, AiWorldParams};
 use crate::attack::attack_process;
 use crate::battle::{
     step_battle_mode_spawner_and_hud, BattleHudContext, BattleHudResult, BattleSkirmishRuntime,
@@ -681,7 +681,7 @@ impl WorldState {
 
     /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
     /// latches human inputs for `0..8`, runs AI on joined CPU slots in `0..8`, and runs
-    /// `ai_tick_observed` / `object_process_hit_fa` across `10..400`.
+    /// AI / `object_process_hit_fa` across `10..400`.
     #[allow(clippy::too_many_arguments)]
     fn slot_dispatch_inputs_and_ai_observed<O: SimObserver>(
         &mut self,
@@ -689,12 +689,11 @@ impl WorldState {
         input: &FrameInput,
         ai_params: &AiWorldParams,
         clear_mode: i32,
-        input_tick_done: &mut [bool; MAX_OBJECTS],
         local_rec: &mut ReplayFrame10,
         observer: &mut O,
     ) {
         if !input.is_replay_playback {
-            for (i, tick_done) in input_tick_done.iter_mut().enumerate().take(8) {
+            for i in 0..8 {
                 if !self.pool.exists[i] {
                     continue;
                 }
@@ -726,16 +725,7 @@ impl WorldState {
                     && self.slots[owner_u as usize].joined
                     && db.file(self.pool.slots[i].file_idx).is_some()
                 {
-                    ai_tick_observed(
-                        &mut self.pool,
-                        db,
-                        &mut self.rng,
-                        &mut self.audio_events,
-                        ObjSlot(i as u16),
-                        ai_params,
-                        observer,
-                    );
-                    *tick_done = true;
+                    self.computer_decides(db, i, ai_params, observer);
                 }
             }
         }
@@ -749,15 +739,7 @@ impl WorldState {
                 continue;
             };
             if file.obj_type == TYPE_CHARACTER {
-                ai_tick_observed(
-                    &mut self.pool,
-                    db,
-                    &mut self.rng,
-                    &mut self.audio_events,
-                    ObjSlot(i as u16),
-                    ai_params,
-                    observer,
-                );
+                self.computer_decides(db, i, ai_params, observer);
             } else if file
                 .frames
                 .get(self.pool.slots[i].frame_id1 as usize)
@@ -823,7 +805,6 @@ impl WorldState {
         };
 
         // 2. Per-slot human & AI input dispatch (0x00419a60)
-        let mut input_tick_done = [false; MAX_OBJECTS];
         if !paused {
             let clear_mode = if input.net_active || input.is_replay_playback {
                 self.input_phase
@@ -835,7 +816,6 @@ impl WorldState {
                 input,
                 &ai_params,
                 clear_mode,
-                &mut input_tick_done,
                 &mut local_rec,
                 observer,
             );
@@ -953,7 +933,7 @@ impl WorldState {
         }
 
         // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
-        self.step_loop_1(db, &input_tick_done, unlock_chars, observer);
+        self.step_loop_1(db, unlock_chars, observer);
 
         // 7. Per-object Loop 2: physics + 9998 removal + Battle troop death + join/reserve + Rudolf revert
         self.step_loop_2(db);
@@ -1207,19 +1187,27 @@ impl WorldState {
         self.tournament_mgr.complete_match(m, winner_team);
     }
 
-    fn step_loop_1<O: SimObserver>(
+    /// A computer player only presses its keys here. What they do is up to loop 1, as with anybody's.
+    fn computer_decides<O: SimObserver>(
         &mut self,
         db: &AssetDb,
-        input_tick_done: &[bool; MAX_OBJECTS],
-        unlock_chars: i32,
-        observer: &mut O,
+        slot: usize,
+        params: &AiWorldParams,
+        observer: &O,
     ) {
+        if observer.computers_decide() {
+            let slot = ObjSlot(slot as u16);
+            ai_control_object(&mut self.pool, db, &mut self.rng, slot, params);
+        }
+    }
+
+    fn step_loop_1<O: SimObserver>(&mut self, db: &AssetDb, unlock_chars: i32, observer: &mut O) {
         let stage_w = self.bg_width;
         let z_min = self.bg_zmin;
         let z_max = self.bg_zmax;
-        let match_running = self.round_counter == 0;
+        let moves_cost_mp = !self.unlimited_mp;
 
-        for (i, &tick_done) in input_tick_done.iter().enumerate() {
+        for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
                 continue;
             }
@@ -1228,21 +1216,17 @@ impl WorldState {
                 continue;
             };
 
-            let already_ticked = tick_done || (i >= 10 && file.obj_type == TYPE_CHARACTER);
-            if !already_ticked {
-                let traits = db.traits(fidx);
-                object_input_tick_observed(
-                    &mut self.pool.slots[i],
-                    ObjSlot(i as u16),
-                    file,
-                    traits,
-                    &mut self.rng,
-                    &mut self.audio_events,
-                    match_running,
-                    unlock_chars,
-                    observer,
-                );
-            }
+            object_input_tick_observed(
+                &mut self.pool.slots[i],
+                ObjSlot(i as u16),
+                file,
+                db.traits(fidx),
+                &mut self.rng,
+                &mut self.audio_events,
+                moves_cost_mp,
+                unlock_chars,
+                observer,
+            );
 
             let fid1 = self.pool.slots[i].frame_id1 as usize;
             if let Some(fr) = file.frames.get(fid1) {

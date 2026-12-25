@@ -10,7 +10,7 @@ use lf2_gameplay::{Object, WorldState};
 use std::collections::btree_map::{BTreeMap, Entry};
 
 /// Seats keep their fighter for the whole match. Another file there means a transformation, while
-/// any other slot may have been given to a new object.
+/// any other slot may have been given to a new object, unless its last frame says otherwise.
 const SEATS: usize = 8;
 
 /// The numbers `cpoint` uses in the data files.
@@ -69,6 +69,13 @@ fn stance(world: &WorldState, db: &AssetDb, slot: usize) -> Option<Stance> {
     })
 }
 
+/// Whether the frame of `before` turns whoever is in it into `file`.
+fn turns_into(db: &AssetDb, before: &Stance, file: u32) -> bool {
+    let frames = db.file_by_id(before.file).map(|(_, it)| &it.frames);
+    let frame = frames.and_then(|it| it.get(before.frame as usize));
+    frame.is_some_and(|it| [4000, 8000].map(|base| base + file).contains(&it.state))
+}
+
 impl Trail {
     /// Goes on from `world`, which was looked at before.
     pub fn resume(&mut self, world: &WorldState, db: &AssetDb) {
@@ -89,7 +96,9 @@ impl Trail {
             if known.is_none_or(|known| rank(slot) < rank(known.slot)) {
                 self.stances.insert(now, site(slot));
             }
-            let same = |before: &Stance| before.file == now.file || slot < SEATS;
+            let same = |before: &Stance| {
+                before.file == now.file || slot < SEATS || turns_into(db, before, now.file)
+            };
             if let Some(before) = before.filter(same) {
                 let step = (before, (now.file, now.frame));
                 self.steps.entry(step).or_insert_with(|| site(slot));
@@ -162,6 +171,23 @@ mod tests {
         assert_eq!(steps.collect::<Vec<_>>(), expected);
         let ticks: Vec<_> = trail.stances.values().map(|site| site.tick).collect();
         assert_eq!(ticks, [0, 1, 2], "the first site stays");
+    }
+
+    #[test]
+    fn a_frame_that_turns_its_fighter_into_another_counts_in_any_slot() {
+        let mut db = build_synthetic_db(Edition::Vanilla);
+        let (turning, _) = db.file_by_id(7).unwrap();
+        let frame = db.files[usize::from(turning.0)].frames.get_mut(60).unwrap();
+        frame.state = 8051;
+        for (file, expected) in [(51, 1), (8, 0)] {
+            let mut world = WorldState::new(Edition::Vanilla);
+            let mut trail = Trail::default();
+            put(&mut world, &db, 20, 7, 60);
+            trail.look(&world, &db, &site(0));
+            put(&mut world, &db, 20, file, 0);
+            trail.look(&world, &db, &site(1));
+            assert_eq!(trail.steps.len(), expected, "into {file}");
+        }
     }
 
     #[test]

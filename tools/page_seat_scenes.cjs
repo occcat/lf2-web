@@ -1,7 +1,7 @@
 // Whether everybody who plays steers the fighter they chose with their own keys, and nobody else's, in every mode.
 const {sleep, keyEvent, keyOf} = require('./page_browser.cjs');
 const {
-  SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, reachPhase, hurry, addComputers, holdClock, play, inMatch,
+  SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, reachPhase, hurry, addComputers, startBattle, holdClock, play, inMatch,
 } = require('./page_steps.cjs');
 
 // The place of each key in `playerKeys` of the state JSON.
@@ -193,7 +193,7 @@ async function seats({page, album, edition, url, qa}) {
   const heroes = await join(page, [0, 1, 2, 3], [0, 1, 0, 1]); // Everybody starts in team 1.
   await addComputers(page, 0, 'battle');
   await inScene(page, 'army');
-  await page.click(397, 486);
+  await startBattle(page);
   await fight();
   await check('battle with 1 2 3 4', heroes);
 

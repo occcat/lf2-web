@@ -1201,6 +1201,7 @@ pub fn object_frame_advance(
     difficulty: i32,
     match_running: bool,
 ) {
+    let walk_frame = std::mem::replace(&mut obj.walk_frame, u32::MAX);
     if obj.shaking != 0 && file.obj_type != TYPE_ATTACK {
         return;
     }
@@ -1253,11 +1254,16 @@ pub fn object_frame_advance(
 
     // A frame set from outside (a command, a hit, a catch, an opoint) counts this tick towards its
     // `wait`, unlike one reached through `next` below. Its own opoint therefore never fires.
-    if obj.frame_id1 != obj.frame_id2 && (obj.frame_id1 as usize) < MAX_FRAMES {
+    let entered = obj.frame_id1 != obj.frame_id2 && (obj.frame_id1 as usize) < MAX_FRAMES;
+    if entered {
         trigger_frame_sound(audio, obj, file, obj.frame_id1);
         obj.wait_counter = 0;
     }
-    obj.wait_counter += 1;
+    // Deliberate exception, see `docs/original-parity.md`: a step of the walking cycle does not count,
+    // or fighters whose walking frames have a short `wait` would keep falling back to standing.
+    if !(entered && obj.frame_id1 == walk_frame) {
+        obj.wait_counter += 1;
+    }
 
     let cur_state = file
         .frames
@@ -1817,6 +1823,7 @@ fn step_grid_walk_cycle(obj: &mut Object, frame_rate: i32, base_frame: u32, peak
     } else {
         base_frame + peak_offset - (mc / frame_rate) as u32
     };
+    obj.walk_frame = obj.frame_id1;
 }
 
 fn step_grid_run_cycle(obj: &mut Object, frame_rate: i32, base_frame: u32) {
@@ -1866,6 +1873,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
     unlock_chars: i32,
     observer: &mut O,
 ) {
+    obj.walk_frame = u32::MAX;
     if (obj.frame_id1 as usize) >= MAX_FRAMES {
         return;
     }

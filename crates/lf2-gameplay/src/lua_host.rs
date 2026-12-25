@@ -370,24 +370,7 @@ impl SimWorldBridge for WorldLuaBridge<'_> {
     }
 
     fn advance_stage_phase(&mut self) {
-        let (advanced, music) = self.world.stage_runtime.advance_phase_and_spawn(
-            &mut self.world.pool,
-            self.db,
-            &mut self.world.rng,
-        );
-        if advanced {
-            if let Some(m) = music {
-                self.world.world_events.push(WorldEvent::BgmPlay(m));
-            }
-            if let Some(next_p) = self.world.stage_runtime.current_phase(&self.db.stages) {
-                self.world.stage_player_x_bound = if next_p.bound > 0 { next_p.bound } else { 0 };
-                self.world.stage_camera_bound = if next_p.bound > 794 {
-                    next_p.bound - 794
-                } else {
-                    0
-                };
-            }
-        }
+        self.world.enter_next_phase(self.db);
     }
 }
 
@@ -659,8 +642,7 @@ pub fn step_lua_hooks_after_tick(
     }
 
     // 8. Stage cutscene & custom phase hooks (if active stage is registered in LuaSandbox)
-    if world.mode == GameMode::Stage && !world.stage_runtime.cleared && !world.stage_runtime.failed
-    {
+    if world.mode == GameMode::Stage && !world.stage_runtime.cleared {
         let stage_id_str = db
             .lua_stage_id_for_stage(world.stage_runtime.current_stage_id)
             .map(str::to_owned)

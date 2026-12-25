@@ -639,14 +639,21 @@ pub fn render_battle_world(
         let enemy_x = WINDOW_WIDTH - 10 - (ebuf.len() as i32) * 8;
         renderer.draw_text_opaque(&ebuf, enemy_x, 0x6e, 0, 0xff_00ff, 1);
 
-        if world.stage_go_indicator && world.stage_go_blink < 10 {
+        let overlay = world.stage_overlay;
+        if overlay.go {
             renderer.draw_text_opaque("Go ->", 0x294, 299, 0, 0x00_ffff, 2);
         }
-        if world.stage_banner_timer > 0 {
+        if overlay.title {
             renderer.draw_text_opaque(&sbuf, 310, 250, 0, 0x00FF_FFFF, 2);
         }
-        if world.stage_clear_timer > 0 {
+        if overlay.stage_clear {
             renderer.draw_text_opaque("CLEAR!", 335, 290, 0, 0x00_ffff, 2);
+        }
+        if overlay.blackout {
+            renderer.fill_color_rect(0, 0x6d, WINDOW_WIDTH, 0x1b8, 0);
+        }
+        for row in 0..10 {
+            renderer.fill_color_rect(0, 0x87 + row * 0x2b, WINDOW_WIDTH, overlay.shutter, 0);
         }
     }
 

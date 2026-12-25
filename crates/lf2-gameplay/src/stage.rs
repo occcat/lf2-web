@@ -6,7 +6,7 @@
 
 use crate::object::ObjectPool;
 use lf2_core::{
-    Lf2Prng, ObjSlot, CRIMINAL_DAT, FACING_LEFT, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, MILK_DAT,
+    Lf2Prng, CRIMINAL_DAT, FACING_LEFT, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, MILK_DAT,
     STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID,
     STATE_INJURED_2, STATE_LYING, STATE_SELF_DESPAWN, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
@@ -38,7 +38,7 @@ impl Default for StageUnitSpawnState {
     fn default() -> Self {
         Self {
             spawned_count: 0,
-            spawned_slots: [0; 40],
+            spawned_slots: [-1; 40],
             id: 0,
             spawn_x: 500,
             hp: 500,
@@ -74,17 +74,30 @@ impl Default for StageSpawnEnv<'_> {
     }
 }
 
-/// Single sequential spawner slot (`0x0041B5D0` + `0x00437400`):
-/// at most 1 active object per entry; replenishes after 18-tick cadence upon death/conversion.
+/// Units and everything else that comes on during a match use the slots from here on.
+const FIRST_DYNAMIC_SLOT: usize = 20;
+
+/// How many units of one `stage.dat` entry can be on the field at once.
+const MAX_INSTANCES: usize = 40;
+
+/// One `stage.dat` entry of the phase being played (`0x00437860`). Up to `instances` of its units are
+/// on the field at the same time, and each is replaced as soon as it is gone, until `total` came on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StageActiveQueueSlot {
     pub unit_state: StageUnitSpawnState,
-    pub remaining_times: u32,
-    pub active_obj_slot: i32,
-    pub cooldown: i32,
+    pub total: i32,
+    pub instances: usize,
     pub is_boss: bool,
     pub is_soldier: bool,
-    pub is_ambient_loop: bool,
+}
+
+impl StageActiveQueueSlot {
+    /// Slots of the units on the field. The slot of a unit that has just gone stays in the list
+    /// until the entry decides whether to replace it.
+    pub fn slots(&self) -> impl Iterator<Item = usize> + '_ {
+        let slots = &self.unit_state.spawned_slots[..self.instances];
+        slots.iter().filter_map(|&slot| usize::try_from(slot).ok())
+    }
 }
 
 /// Complete, rollback-safe Stage Mode director (replaces `stage_manager_t` + file-static `s_hero_bag`).
@@ -94,10 +107,14 @@ pub struct StageRuntime {
     pub current_stage_id: u32,
     pub current_phase: u32,
     pub phase_ticks: u32,
+    /// The chapter is over: its last stage was cleared.
     pub cleared: bool,
-    pub failed: bool,
+    /// `DAT_00451b30`: a boss is on the field, so soldiers keep coming.
+    pub boss_alive: bool,
+    /// Whether [`Self::current_phase`] has begun. `false` until a stage's first units come on.
     pub phase_spawned: bool,
-    pub phase_has_boss: bool,
+    /// `DAT_00451b34`: nothing is left to fight in this phase. The next one begins a tick later.
+    pub phase_clear: bool,
     pub difficulty: i32,
     pub human_players: i32,
     /// `bound:` of the phase being played (`DAT_00450bb4`), which decides where units come on and
@@ -129,9 +146,9 @@ impl StageRuntime {
             current_phase: 0,
             phase_ticks: 0,
             cleared: false,
-            failed: false,
+            boss_alive: false,
             phase_spawned: false,
-            phase_has_boss: false,
+            phase_clear: false,
             difficulty: 1,
             human_players: 1,
             bound: 2400,
@@ -338,14 +355,14 @@ impl StageRuntime {
         slot as i32
     }
 
-    /// Invariant #7 (`qa_stage_patches.py`): spawns a queued unit; if the 380-slot dynamic pool
-    /// (`20..400`) is full and a required character spawn is blocked, evicts an expiring actor, else
-    /// the weakest clone, else the weakest ordinary team-1 recruit (`id in 30..=37`,
-    /// `max_hp <= 200`, ungrabbed).
+    /// Spawns a unit of the entry `queue_idx`. If the 380 dynamic slots (`20..400`) are full and the
+    /// unit is a character other than a soldier, it takes the slot of an expiring actor, else of the
+    /// weakest clone, else of the weakest ordinary team-1 recruit (`id in 30..=37`, `max_hp <= 200`,
+    /// ungrabbed).
     ///
-    /// The original evicts nobody: its stage waits until a slot becomes free. With unlimited MP,
-    /// fighters who summon clones refill the slots faster than those run out, and the enemy the
-    /// stage waits for never appears.
+    /// The original evicts nobody: a unit that finds no free slot never comes on, and the stage goes
+    /// on without it. With unlimited MP, fighters who summon clones fill the slots faster than those
+    /// run out, and whole phases would be skipped, bosses included.
     pub fn spawn_queued_unit(
         &mut self,
         pool: &mut ObjectPool,
@@ -355,23 +372,21 @@ impl StageRuntime {
         instance_idx: i32,
         env: StageSpawnEnv<'_>,
     ) -> i32 {
-        let (is_soldier, is_ambient_loop, unit_id) = {
+        let (is_soldier, unit_id) = {
             let q = &self.active_queue[queue_idx];
-            (q.is_soldier, q.is_ambient_loop, q.unit_state.id)
+            (q.is_soldier, q.unit_state.id)
         };
         let mut unit_state = self.active_queue[queue_idx].unit_state.clone();
         let spawned = self.spawn_unit(pool, db, rng, &mut unit_state, instance_idx, env);
         self.active_queue[queue_idx].unit_state = unit_state;
+        if let Ok(slot) = usize::try_from(spawned) {
+            Self::keep_within_reach(pool, db, slot, env.bound);
+        }
 
-        if spawned >= 0
-            || is_soldier
-            || is_ambient_loop
-            || !Self::is_character_spawn_id(db, unit_id)
-        {
+        if spawned >= 0 || is_soldier || !Self::is_character_spawn_id(db, unit_id) {
             return spawned;
         }
 
-        const FIRST_DYNAMIC_SLOT: usize = 20;
         for slot in FIRST_DYNAMIC_SLOT..MAX_OBJECTS {
             if !pool.exists[slot] {
                 return -1;
@@ -379,10 +394,12 @@ impl StageRuntime {
         }
 
         let mut queued_slots = [false; MAX_OBJECTS];
-        for item in &self.active_queue {
-            if item.active_obj_slot >= 0 && (item.active_obj_slot as usize) < MAX_OBJECTS {
-                queued_slots[item.active_obj_slot as usize] = true;
-            }
+        for slot in self
+            .active_queue
+            .iter()
+            .flat_map(StageActiveQueueSlot::slots)
+        {
+            queued_slots[slot] = true;
         }
 
         const MAX_RECRUIT_HP: i32 = 200;
@@ -452,20 +469,31 @@ impl StageRuntime {
         retried
     }
 
-    /// Starts `stage_id` from phase 0, spawning its enemies and returning any phase music path.
-    pub fn start_stage(
-        &mut self,
-        stage_id: u32,
-        pool: &mut ObjectPool,
-        db: &AssetDb,
-        rng: &mut Lf2Prng,
-    ) -> Option<String> {
+    /// Kate's Bandits hide in the air, in a frame without an end, until somebody knocks them down.
+    /// One of them, in the secret room of the second edition, comes on beyond the bound of the
+    /// players every third time. Nobody could reach it there, so it waits at the bound instead.
+    fn keep_within_reach(pool: &mut ObjectPool, db: &AssetDb, slot: usize, bound: i32) {
+        let obj = &mut pool.slots[slot];
+        let hides = db.file(obj.file_idx).is_some_and(|file| {
+            (file.frames.get(obj.frame_id1 as usize)).is_some_and(|frame| {
+                frame.next == obj.frame_id1 as i32 && !frame.bdys(&file.frames).is_empty()
+            })
+        });
+        if obj.max_hp == 0 && hides && obj.x > bound {
+            obj.x = bound;
+            obj.x_position = f64::from(bound);
+        }
+    }
+
+    /// Goes to `stage_id`. Its first phase begins with the next [`Self::enter_next_phase`].
+    pub fn enter_stage(&mut self, stage_id: u32) {
         self.current_stage_id = stage_id;
         self.current_phase = 0;
         self.phase_ticks = 0;
         self.cleared = false;
-        self.failed = false;
+        self.boss_alive = false;
         self.phase_spawned = false;
+        self.phase_clear = false;
         self.active_queue.clear();
         self.vars.clear();
         self.input_locked = false;
@@ -473,14 +501,59 @@ impl StageRuntime {
             // `0x00437860` has the heroes shuffled again at the start of every chapter.
             self.hero_bag_cursor = -1;
         }
-
-        let phase = db.stages.get(stage_id)?.phases.first()?.clone();
-        self.spawn_phase_enemies(pool, db, rng, &phase);
-        self.phase_spawned = true;
-        (!phase.music.is_empty()).then_some(phase.music)
     }
 
-    /// Spawns a custom wave (e.g. Survival procedural wave) into `active_queue`, within the current
+    /// Starts `stage_id` with its first phase and returns the path of the phase's music, if any.
+    pub fn start_stage(
+        &mut self,
+        stage_id: u32,
+        pool: &mut ObjectPool,
+        db: &AssetDb,
+        rng: &mut Lf2Prng,
+    ) -> Option<String> {
+        self.enter_stage(stage_id);
+        self.enter_next_phase(pool, db, rng).1
+    }
+
+    /// The phase after the current one: `when_clear_goto_phase`, or else the next in the file.
+    /// `None` in the last phase of a stage.
+    pub fn next_phase(&self, catalog: &StageCatalog) -> Option<u32> {
+        let phases = &catalog.get(self.current_stage_id)?.phases;
+        let next = if self.phase_spawned {
+            let goto = phases
+                .get(self.current_phase as usize)
+                .map_or(-1, |phase| phase.when_clear_goto_phase);
+            match u32::try_from(goto) {
+                Ok(goto) if (goto as usize) < phases.len() => goto,
+                _ => self.current_phase + 1,
+            }
+        } else {
+            0
+        };
+        ((next as usize) < phases.len()).then_some(next)
+    }
+
+    /// Begins [`Self::next_phase`] with everything that comes on at once. Returns whether there was
+    /// one, and the path of its music, if any.
+    pub fn enter_next_phase(
+        &mut self,
+        pool: &mut ObjectPool,
+        db: &AssetDb,
+        rng: &mut Lf2Prng,
+    ) -> (bool, Option<String>) {
+        let Some(number) = self.next_phase(&db.stages) else {
+            return (false, None);
+        };
+        let phase = db.stages.stages[&self.current_stage_id].phases[number as usize].clone();
+        self.current_phase = number;
+        self.vars.reset_sequence();
+        self.input_locked = false;
+        self.spawn_phase_enemies(pool, db, rng, &phase);
+        let music = (!phase.music.is_empty()).then_some(phase.music);
+        (true, music)
+    }
+
+    /// Begins a phase that is not in `stage.dat` (a generated Survival wave), within the current
     /// [`Self::bound`].
     pub fn spawn_custom_wave(
         &mut self,
@@ -496,41 +569,19 @@ impl StageRuntime {
         self.spawn_phase_enemies(pool, db, rng, &phase);
     }
 
-    /// Advances to `when_clear_goto_phase` (or `current_phase + 1`), spawns enemies, and returns
-    /// `(advanced, optional_music)`.
-    pub fn advance_phase_and_spawn(
-        &mut self,
-        pool: &mut ObjectPool,
-        db: &AssetDb,
-        rng: &mut Lf2Prng,
-    ) -> (bool, Option<String>) {
-        let Some(stage) = db.stages.get(self.current_stage_id) else {
-            self.cleared = true;
-            return (false, None);
-        };
-        let goto_p = stage
-            .phases
-            .get(self.current_phase as usize)
-            .map(|p| p.when_clear_goto_phase)
-            .unwrap_or(-1);
-        if goto_p >= 0 && (goto_p as usize) < stage.phases.len() {
-            self.current_phase = goto_p as u32;
-        } else {
-            self.current_phase += 1;
+    /// How many units an entry sends in all, and how many of them at a time. `ratio:` is counted per
+    /// player and cut to a whole number, so an entry below 1 only appears for several of them.
+    fn crowd(&self, enemy: &EnemySpawnIr) -> (i32, usize) {
+        let times = enemy.times.max(1);
+        if enemy.ratio <= 0.0 {
+            return (times as i32, 1);
         }
-        let Some(next_phase) = stage.phases.get(self.current_phase as usize).cloned() else {
-            self.cleared = true;
-            self.active_queue.clear();
-            return (false, None);
-        };
-        self.vars.reset_sequence();
-        self.input_locked = false;
-        self.spawn_phase_enemies(pool, db, rng, &next_phase);
-        let music = (!next_phase.music.is_empty()).then_some(next_phase.music);
-        (true, music)
+        let at_once = enemy.ratio * f64::from(self.human_players.max(1));
+        let total = f64::from(times) * at_once;
+        (total as i32, (at_once as usize).min(MAX_INSTANCES))
     }
 
-    /// Sequential single-slot phase spawner (`0x0041B5D0` + `0x00437400`).
+    /// Brings on the first units of every entry of `phase` (`0x00437860` + `0x00437400`).
     pub fn spawn_phase_enemies(
         &mut self,
         pool: &mut ObjectPool,
@@ -540,283 +591,111 @@ impl StageRuntime {
     ) {
         self.active_queue.clear();
         self.phase_ticks = 0;
-        self.phase_has_boss = false;
+        self.phase_spawned = true;
+        self.phase_clear = false;
         if phase.bound > 0 {
             self.bound = phase.bound;
         }
 
-        if !db.files.is_empty() {
-            let env = StageSpawnEnv {
-                difficulty: self.difficulty,
-                bound: self.bound,
-                bg_zmin: self.bg_zmin,
-                bg_zmax: self.bg_zmax,
-                slot_reserved: None,
-            };
-
-            for enemy in &phase.enemies {
-                if enemy.is_boss {
-                    self.phase_has_boss = true;
-                }
-                // Invariant #2: total_times = floor(max(1, times) * ratio * H) when ratio > 0
-                let base_times = enemy.times.max(1);
-                let total_times = if enemy.ratio > 0.0 {
-                    let h_players = self.human_players.max(1);
-                    let scaled = f64::from(base_times) * enemy.ratio * f64::from(h_players);
-                    if scaled >= 1.0 {
-                        scaled.floor() as u32
-                    } else {
-                        0
-                    }
-                } else {
-                    base_times
-                };
-                if total_times == 0 {
-                    continue;
-                }
-
-                let q = StageActiveQueueSlot {
-                    unit_state: StageUnitSpawnState {
-                        id: enemy.id as i32,
-                        spawn_x: enemy.spawn_x,
-                        hp: enemy.hp,
-                        reserve: enemy.reserve,
-                        join_hp: enemy.join,
-                        join_reserve: enemy.join_reserve,
-                        act: enemy.act,
-                        spawn_y: enemy.spawn_y,
-                        ..Default::default()
-                    },
-                    remaining_times: total_times - 1,
-                    active_obj_slot: -1,
-                    cooldown: 0,
-                    is_boss: enemy.is_boss,
-                    is_soldier: enemy.is_soldier,
-                    is_ambient_loop: !Self::is_character_spawn_id(db, enemy.id as i32)
-                        && total_times >= 50,
-                };
-                let q_idx = self.active_queue.len();
-                self.active_queue.push(q);
-                let spawned_slot = self.spawn_queued_unit(pool, db, rng, q_idx, 0, env);
-                let slot_ref = &mut self.active_queue[q_idx];
-                slot_ref.active_obj_slot = spawned_slot;
-                if spawned_slot < 0
-                    && !slot_ref.is_soldier
-                    && !slot_ref.is_ambient_loop
-                    && Self::is_character_spawn_id(db, slot_ref.unit_state.id)
-                {
-                    slot_ref.remaining_times += 1;
-                }
-            }
-            return;
-        }
-
-        // Minimal fallback when db.files is empty (synthetic tests without .dat files)
-        let mut current_slot = 10usize;
         for enemy in &phase.enemies {
-            while current_slot < MAX_OBJECTS && pool.exists[current_slot] {
-                current_slot += 1;
-            }
-            if current_slot >= MAX_OBJECTS {
-                break;
-            }
-            let obj = &mut pool.slots[current_slot];
-            obj.reset();
-            obj.hp = enemy.hp;
-            obj.max_hp = enemy.hp;
-            obj.dark_hp = enemy.hp;
-            obj.team = 5;
-            obj.facing = FACING_LEFT;
-            let base_x = if enemy.spawn_x > 0 {
-                enemy.spawn_x
-            } else {
-                600
-            };
-            obj.x = base_x + rng.next(0xC0 + current_slot as u32, 200);
-            obj.y = 0;
-            obj.z = 150 + rng.next(0xD0 + current_slot as u32, 150);
-            obj.x_position = f64::from(obj.x);
-            obj.y_position = 0.0;
-            obj.z_position = f64::from(obj.z);
-            pool.exists[current_slot] = true;
-            current_slot += 1;
-        }
-    }
-
-    fn is_slot_alive(pool: &ObjectPool, db: &AssetDb, s: i32) -> bool {
-        if s < 0 || (s as usize) >= MAX_OBJECTS {
-            return false;
-        }
-        let idx = s as usize;
-        if !pool.exists[idx] {
-            return false;
-        }
-        let o = &pool.slots[idx];
-        if let Some(f) = db.file(o.file_idx) {
-            if f.obj_type == TYPE_CHARACTER {
-                if o.team != 5 {
-                    return false;
-                }
-                if o.hp <= 0 && o.reserve < 2 && o.join_hp <= 0 {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /// Ticks active single-slot spawners, boss-kill soldier/ambient-loop clear, and 18-tick cadence.
-    pub fn tick_active_spawns(&mut self, pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng) {
-        if self.cleared || self.failed {
-            return;
-        }
-        self.phase_ticks += 1;
-
-        // Invariant #5: boss-kill clears soldier & ambient-loop remaining_times
-        if self.phase_has_boss {
-            let any_boss_left = self.active_queue.iter().any(|q| {
-                q.is_boss
-                    && (q.remaining_times > 0 || Self::is_slot_alive(pool, db, q.active_obj_slot))
+            let (total, instances) = self.crowd(enemy);
+            self.active_queue.push(StageActiveQueueSlot {
+                unit_state: StageUnitSpawnState {
+                    id: enemy.id as i32,
+                    spawn_x: enemy.spawn_x,
+                    hp: enemy.hp,
+                    reserve: enemy.reserve,
+                    join_hp: enemy.join,
+                    join_reserve: enemy.join_reserve,
+                    act: enemy.act,
+                    spawn_y: enemy.spawn_y,
+                    ..Default::default()
+                },
+                total,
+                instances,
+                is_boss: enemy.is_boss,
+                is_soldier: enemy.is_soldier,
             });
-            if !any_boss_left {
-                for q in &mut self.active_queue {
-                    if q.is_soldier || q.is_ambient_loop {
-                        q.remaining_times = 0;
-                    }
-                }
+            let queue_idx = self.active_queue.len() - 1;
+            for instance in 0..instances {
+                let env = self.spawn_env(None);
+                self.spawn_queued_unit(pool, db, rng, queue_idx, instance as i32, env);
             }
         }
+    }
 
-        let env = StageSpawnEnv {
+    fn spawn_env<'a>(&self, slot_reserved: Option<&'a [bool; MAX_OBJECTS]>) -> StageSpawnEnv<'a> {
+        StageSpawnEnv {
             difficulty: self.difficulty,
             bound: self.bound,
             bg_zmin: self.bg_zmin,
             bg_zmax: self.bg_zmax,
-            slot_reserved: None,
-        };
-
-        for q_idx in 0..self.active_queue.len() {
-            let active_slot = self.active_queue[q_idx].active_obj_slot;
-            if active_slot >= 0 && !Self::is_slot_alive(pool, db, active_slot) {
-                self.active_queue[q_idx].active_obj_slot = -1;
-                self.active_queue[q_idx].cooldown = 18;
-            }
-            if self.active_queue[q_idx].active_obj_slot < 0
-                && self.active_queue[q_idx].remaining_times > 0
-            {
-                if self.active_queue[q_idx].cooldown > 0 {
-                    self.active_queue[q_idx].cooldown -= 1;
-                } else {
-                    let inst_idx = self.active_queue[q_idx].unit_state.spawned_count % 40;
-                    let spawned = self.spawn_queued_unit(pool, db, rng, q_idx, inst_idx, env);
-                    let q = &mut self.active_queue[q_idx];
-                    q.active_obj_slot = spawned;
-                    if spawned >= 0 {
-                        q.remaining_times -= 1;
-                    } else {
-                        q.cooldown = 10;
-                    }
-                }
-            }
+            slot_reserved,
         }
     }
 
-    /// Invariant #6: 15-tick minimum dwell for `type: 5` spawners + pending required enemy check.
-    pub fn has_pending_required_enemies(&self, db: &AssetDb) -> bool {
-        if self.phase_ticks < 15 {
-            return true;
-        }
-        self.active_queue.iter().any(|q| {
-            q.remaining_times > 0
-                && !q.is_soldier
-                && !q.is_ambient_loop
-                && Self::is_character_spawn_id(db, q.unit_state.id)
-        })
-    }
+    /// Replaces the units that are gone and finds out whether the phase is over
+    /// ([`Self::phase_clear`]).
+    ///
+    /// Only whether a unit still exists counts, not its HP: Kate's editions time their scenes with
+    /// characters that come on with 0 HP and remove themselves later. An enemy that was beaten is
+    /// gone once its body has faded.
+    pub fn tick_active_spawns(&mut self, pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng) {
+        self.phase_ticks += 1;
 
-    /// Standalone stage update (`0x0041b5d0`) for direct StageRuntime tests outside `WorldState`.
-    /// Returns optional BGM path if phase advanced.
-    pub fn update_stage(
-        &mut self,
-        pool: &mut ObjectPool,
-        db: &AssetDb,
-        rng: &mut Lf2Prng,
-    ) -> Option<String> {
-        if self.cleared || self.failed {
-            return None;
-        }
-        let stage_phases_len = db.stages.get(self.current_stage_id)?.phases.len();
-        if (self.current_phase as usize) >= stage_phases_len {
-            return None;
-        }
-
-        self.tick_active_spawns(pool, db, rng);
-
-        let players_alive =
-            (0..10usize).any(|i| pool.exists[i] && pool.slots[i].team != 5 && pool.slots[i].hp > 0);
-        if !players_alive {
-            self.failed = true;
-            return None;
-        }
-
-        let mut enemies_alive = self.has_pending_required_enemies(db);
-        if !enemies_alive {
-            for i in 10..MAX_OBJECTS {
-                if !pool.exists[i] {
-                    continue;
-                }
-                let o = &pool.slots[i];
-                let is_char_or_none = db
-                    .file(o.file_idx)
-                    .map(|f| f.obj_type == TYPE_CHARACTER)
-                    .unwrap_or(true);
-                if is_char_or_none
-                    && o.clone < 0
-                    && o.team == 5
-                    && (o.hp > 0 || o.reserve >= 2 || o.join_hp > 0)
-                {
-                    enemies_alive = true;
-                    break;
-                }
-            }
-        }
-
-        if !enemies_alive {
-            let (_, music) = self.advance_phase_and_spawn(pool, db, rng);
-            return music;
-        }
-        None
-    }
-
-    /// Helper: returns true if any required enemy character (`team == 5`, `clone < 0`, living or
-    /// having `reserve >= 2` or `join_hp > 0`) still exists in slots `10..400`.
-    pub fn any_live_stage_enemies(pool: &ObjectPool, db: &AssetDb) -> bool {
-        for i in 10..MAX_OBJECTS {
-            if !pool.exists[i] {
-                continue;
-            }
-            let o = &pool.slots[i];
-            if let Some(f) = db.file(o.file_idx) {
-                if f.obj_type == TYPE_CHARACTER
-                    && o.clone < 0
-                    && o.team == 5
-                    && (o.hp > 0 || o.reserve >= 2 || o.join_hp > 0)
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// Returns the slot of any active queue entry if present (convenience for diagnostics).
-    pub fn active_enemy_slots(&self) -> Vec<ObjSlot> {
-        self.active_queue
+        // The slot of a boss is kept free for its next life.
+        let mut reserved = [false; MAX_OBJECTS];
+        self.boss_alive = false;
+        for slot in self
+            .active_queue
             .iter()
-            .filter_map(|q| {
-                (q.active_obj_slot >= 0 && (q.active_obj_slot as usize) < MAX_OBJECTS)
-                    .then_some(ObjSlot(q.active_obj_slot as u16))
-            })
-            .collect()
+            .filter(|q| q.is_boss)
+            .flat_map(|q| q.slots())
+        {
+            reserved[slot] = true;
+            self.boss_alive |= Self::is_enemy(pool, db, slot);
+        }
+
+        for q in &mut self.active_queue {
+            for instance in 0..q.instances {
+                let Ok(slot) = usize::try_from(q.unit_state.spawned_slots[instance]) else {
+                    continue;
+                };
+                // Soldiers stop coming when there is no boss to support.
+                let done =
+                    q.total <= q.unit_state.spawned_count || (q.is_soldier && !self.boss_alive);
+                if !pool.exists[slot] && done {
+                    q.unit_state.spawned_slots[instance] = -1;
+                    q.unit_state.spawned_count = q.total;
+                }
+            }
+        }
+
+        self.phase_clear = true;
+        for queue_idx in 0..self.active_queue.len() {
+            for instance in 0..self.active_queue[queue_idx].instances {
+                let q = &self.active_queue[queue_idx];
+                let Ok(slot) = usize::try_from(q.unit_state.spawned_slots[instance]) else {
+                    continue;
+                };
+                if !pool.exists[slot] && q.unit_state.spawned_count < q.total {
+                    let env = self.spawn_env(Some(&reserved));
+                    self.spawn_queued_unit(pool, db, rng, queue_idx, instance as i32, env);
+                    self.phase_clear = false;
+                }
+            }
+        }
+        if (FIRST_DYNAMIC_SLOT..MAX_OBJECTS).any(|slot| Self::is_enemy(pool, db, slot)) {
+            self.phase_clear = false;
+        }
+    }
+
+    fn is_enemy(pool: &ObjectPool, db: &AssetDb, slot: usize) -> bool {
+        let object = &pool.slots[slot];
+        pool.exists[slot]
+            && object.team == 5
+            && db
+                .file(object.file_idx)
+                .is_some_and(|file| file.obj_type == TYPE_CHARACTER)
     }
 }

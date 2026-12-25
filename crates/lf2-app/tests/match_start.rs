@@ -27,12 +27,13 @@ const FIRZEN: u32 = 51;
 const STANDING: u32 = 0;
 const RUNNING: u32 = 9;
 const PUNCH: u32 = 60;
+const LYING: u32 = 230;
 
 fn app() -> Lf2App {
     let mut app = Lf2App::new(Edition::Vanilla, true);
     app.vfs = synthetic_vfs();
     // One enemy who never gets near the fighters.
-    let stages: String = [0, 50]
+    let stages: String = [0, 1, 50]
         .map(|id| {
             format!("<stage> id: {id}\n<phase> bound: 2400\n  id: 5 hp: 500 x: 2300\n<phase_end>\n<stage_end>\n")
         })
@@ -476,4 +477,66 @@ fn the_score_goes_to_the_wrong_fighter_after_an_empty_seat() {
     // Original: 30 for the attacker, 0 for the bystander.
     assert_eq!(slots[attacker].total_attack, 0);
     assert_eq!(slots[bystander].total_attack, 30);
+}
+
+/// Whoever fell gets up at the start of the next stage, and everyone still has their own keys. If all
+/// of them fell, an ally who won the stage is enough to get there.
+#[test]
+fn the_next_stage_brings_back_everyone_with_their_own_keys() {
+    for fallen in [&[1, 3][..], &[0, 1, 2, 3]] {
+        let mut app = choose_mode(GameMode::Stage);
+        join(&mut app, &[0, 1, 2, 3]);
+        fight(&mut app);
+        let slots = [0, 1, 2, 3].map(|seat| slot_of_seat(&app, seat));
+        app.step_one_tick();
+        assert!(app.world.pool.exists[20]);
+        // The only enemy changes sides, which ends the last phase.
+        app.world.pool.slots[20].team = 1;
+        for (seat, slot) in slots.into_iter().enumerate() {
+            let fighter = &mut app.world.pool.slots[slot];
+            if fallen.contains(&seat) {
+                (fighter.hp, fighter.dark_hp, fighter.frame_id1) = (-7, 0, LYING);
+            }
+        }
+        for _ in 0..300 {
+            if app.world.stage_runtime.current_stage_id == 1 {
+                break;
+            }
+            for slot in slots {
+                let fighter = &mut app.world.pool.slots[slot];
+                if fighter.hp > 0 {
+                    fighter.x = app.world.bg_width;
+                    fighter.x_position = f64::from(fighter.x);
+                }
+            }
+            app.step_one_tick();
+        }
+        assert_eq!(app.world.stage_runtime.current_stage_id, 1, "{fallen:?}");
+        assert!(slots
+            .iter()
+            .all(|&slot| app.world.pool.slots[slot].hp >= 100));
+
+        for _ in 0..60 {
+            app.step_one_tick();
+        }
+        for seat in 0..4 {
+            for (action, facing) in [(CtrlAction::Left, 1), (CtrlAction::Right, 0)] {
+                let before = slots.map(|slot| app.world.pool.slots[slot].x);
+                let key = app.router.control_cfg.players[seat].keys[action as usize] as u8;
+                app.send_vk_down(key);
+                for _ in 0..6 {
+                    app.step_one_tick();
+                }
+                app.send_vk_up(key);
+                // Long enough to come to a stop.
+                for _ in 0..10 {
+                    app.step_one_tick();
+                }
+                let moved =
+                    [0, 1, 2, 3].map(|other| app.world.pool.slots[slots[other]].x != before[other]);
+                assert_eq!(moved, [0, 1, 2, 3].map(|other| other == seat), "{fallen:?}");
+                assert_eq!(app.world.pool.slots[slots[seat]].facing, facing);
+            }
+        }
+    }
 }

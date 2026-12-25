@@ -5,6 +5,11 @@ use crate::events::HitSpark;
 use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
 use lf2_lua::EntityVars;
 
+/// For how many ticks a character on the ground has been in a move that only a landing ends, see
+/// [`OVERDUE_LANDING_TICKS`](crate::OVERDUE_LANDING_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OverdueLanding(pub u16);
+
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 ///
 /// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
@@ -167,6 +172,7 @@ pub struct Object {
     pub ai_target_z: i32,
     pub follow_order: i32,
     pub input_history: [i32; 5],
+    pub overdue_landing: OverdueLanding,
 
     /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
     pub vars: EntityVars,
@@ -308,6 +314,7 @@ impl Object {
             ai_target_z: -1000,
             follow_order: 0,
             input_history: [0; 5],
+            overdue_landing: OverdueLanding(0),
             vars: EntityVars::new(),
             tag: [0; 24],
             tag_len: 0,

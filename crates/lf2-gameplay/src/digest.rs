@@ -7,11 +7,12 @@
 use crate::{
     ArmyDamage, AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
     BattleSkirmishRuntime, BattleUnitSlot, ComputerTeam, CorpseTimers, HitSpark, LuaDialogueBanner,
-    Object, ObjectPool, PauseTimers, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime,
-    StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
+    Object, ObjectPool, OverdueLanding, PauseTimers, PlayerSlotConfig, StageActiveQueueSlot,
+    StageRuntime, StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
     TournamentController, TournamentDifficulty, TournamentManager, TournamentMatch,
     TournamentMatchType, TournamentRound, TournamentSeat, TournamentState, WorldEvent, WorldState,
-    IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS, MAX_PAUSE_TICKS, STUCK_CORPSE_TICKS,
+    IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS, MAX_PAUSE_TICKS, OVERDUE_LANDING_TICKS,
+    STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -268,6 +269,15 @@ impl Digest for CorpseTimers {
     }
 }
 
+/// Written from half of the limit onwards, for the reasons given above.
+impl Digest for OverdueLanding {
+    fn digest(&self, sink: &mut impl Sink) {
+        if self.0 >= OVERDUE_LANDING_TICKS / 2 {
+            self.0.digest(sink);
+        }
+    }
+}
+
 /// Written from half of the limit onwards and during a break, for the reasons given above.
 impl Digest for PauseTimers {
     fn digest(&self, sink: &mut impl Sink) {
@@ -429,7 +439,7 @@ digest_structs! {
         armor_multiplier, player_index, total_attack, hp_lost, mp_used, owner, kills,
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
-        input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+        input_history, overdue_landing, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
         #[within_tick] walk_frame,
     }
 }
@@ -601,6 +611,9 @@ mod tests {
         assert!(notices(|w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2));
         assert!(notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2));
         assert!(notices(|w| w.pause_timers.0[3] = -1));
+        assert!(notices(
+            |w| w.pool.slots[3].overdue_landing.0 = OVERDUE_LANDING_TICKS / 2
+        ));
         assert!(notices(|w| w.computer_team.late = LATE_COMPUTER_TICKS / 2));
         assert!(notices(|w| w.computer_team.idle = IDLE_COMPUTER_TICKS / 2));
         // Slots without an object still count where the engine looks at them.
@@ -630,6 +643,9 @@ mod tests {
             |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1
         ));
         assert!(!notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2 - 1));
+        assert!(!notices(
+            |w| w.pool.slots[3].overdue_landing.0 = OVERDUE_LANDING_TICKS / 2 - 1
+        ));
         assert!(!notices(
             |w| w.computer_team.late = LATE_COMPUTER_TICKS / 2 - 1
         ));

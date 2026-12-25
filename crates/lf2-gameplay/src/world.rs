@@ -99,6 +99,10 @@ const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
 const FIRST_COMPUTER_SLOT: usize = 10;
 
+/// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
+/// get new ones across and upwards only, and so drift a little towards the viewer.
+const NEW_OBJECT_SPEED: f64 = 0.1;
+
 /// The object slot of the fighter who starts the match from `seat`.
 ///
 /// This is the rule of the original (`0x00429730`), and `Object::owner` of these fighters is the same
@@ -2244,12 +2248,12 @@ impl WorldState {
                         };
                         let sx = ox + self.rng.next(0, 7) - 3;
                         let sy = oy + self.rng.next(0, 7) - 3;
-                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
                         let mut vy = if matches!(wid, STONE_DAT | WOODEN_BOX_DAT | ICE_SWORD_DAT) {
                             -f64::from(self.rng.next(0, 11) / 2) - 8.0
                         } else {
                             -f64::from(self.rng.next(0, 11) / 2) - 6.0
                         };
+                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
                         let fid = match wid {
                             STONE_DAT => {
                                 if p < 5 {
@@ -2341,6 +2345,7 @@ impl WorldState {
                         sh.z_position = f64::from(oz);
                         sh.x_velocity = vx;
                         sh.y_velocity = vy;
+                        sh.z_velocity = NEW_OBJECT_SPEED;
                         sh.frame_id1 = fid;
                         self.pool.exists[s.as_usize()] = true;
                     }
@@ -2478,6 +2483,7 @@ impl WorldState {
                             sh.z_position = ozp;
                             sh.y_velocity = vy;
                             sh.x_velocity = vx;
+                            sh.z_velocity = NEW_OBJECT_SPEED;
                             sh.frame_id1 = fid;
                             self.pool.exists[s.as_usize()] = true;
                         }
@@ -2521,6 +2527,7 @@ impl WorldState {
                                 sm.z_position = ozp;
                                 sm.y_velocity = -1.0;
                                 sm.x_velocity = vx;
+                                sm.z_velocity = NEW_OBJECT_SPEED;
                                 sm.frame_id1 = fid as u32;
                                 self.pool.exists[s.as_usize()] = true;
                             }

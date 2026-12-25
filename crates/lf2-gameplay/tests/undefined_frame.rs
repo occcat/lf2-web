@@ -275,6 +275,21 @@ fn the_dizzy_do_not_smoke() {
 }
 
 #[test]
+fn new_smoke_drifts_a_little_towards_the_viewer() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    for frame in [BURNING, 0] {
+        enter_frame(&mut world, 0, frame);
+        world.step_frame(&db, &FrameInput::default());
+    }
+    let smoke = (50..MAX_OBJECTS).filter(|&slot| world.pool.exists[slot]);
+    let speeds: Vec<f64> = smoke
+        .map(|slot| world.pool.slots[slot].z_velocity)
+        .collect();
+    assert_eq!(speeds, [0.1; 7]);
+}
+
+#[test]
 fn burning_smoke_only_uses_defined_frames() {
     let db = synthetic_db();
     let broken = &db.file_by_id(BROKEN_WEAPON_DAT).unwrap().1.frames;

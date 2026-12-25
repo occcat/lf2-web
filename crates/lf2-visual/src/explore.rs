@@ -8,7 +8,7 @@ use crate::album::{Album, Rank};
 use crate::cases::Cases;
 use crate::check::{Checker, Findings, Kind, Site, Subject};
 use crate::expect::Common;
-use crate::moves::{arrived, has_commands, plans, Plan};
+use crate::moves::{arrived, clearing_key, has_commands, plans, tap, Plan};
 use crate::plan::{fusion_partner, Job, Start};
 use crate::script::{Key, KeyEvent, Scene, Script};
 use crate::session::{arena, Session, Snapshot};
@@ -363,6 +363,7 @@ impl<'a> Explorer<'a> {
         let fighter = &self.session.app.world.pool.slots[usize::from(player)];
         let file = self.session.db.file(fighter.file_idx);
         let (file, frame) = (file.map_or(0, |file| file.id), node.pose.frame);
+        let spare = clearing_key(fighter, plan);
         self.command = format!("P{} {file}:{frame} {}", player + 1, plan.name);
         self.tick = tick;
         self.cut();
@@ -373,20 +374,19 @@ impl<'a> Explorer<'a> {
             if self.session.is_held(usize::from(player), key) {
                 self.press(player, key, false);
                 let wanted = plan.keys.iter().any(|&(at, k, _)| at == 0 && k == key);
-                delay = delay.max(u32::from(wanted));
+                delay = delay.max(u32::from(wanted || spare == Some(key)));
             }
         }
-        let keys = || {
-            plan.keys
-                .iter()
-                .map(|&(at, key, down)| (at + delay, key, down))
-        };
-        let last_key = keys().map(|(at, ..)| at).max().unwrap_or(0);
+        let mut keys: Vec<_> = spare.into_iter().flat_map(|key| tap(delay, key)).collect();
+        delay += u32::from(spare.is_some());
+        let own_keys = plan.keys.iter();
+        keys.extend(own_keys.map(|&(at, key, down)| (at + delay, key, down)));
+        let last_key = keys.iter().map(|&(at, ..)| at).max().unwrap_or(0);
         let mut reached = None;
         let mut quiet = 0;
         let mut found = false;
         for elapsed in 0..MAX_PROBE_TICKS {
-            for (_, key, down) in keys().filter(|&(at, ..)| at == elapsed) {
+            for &(_, key, down) in keys.iter().filter(|&&(at, ..)| at == elapsed) {
                 self.hold(player, key, down);
             }
             let before = self.health(opponent);

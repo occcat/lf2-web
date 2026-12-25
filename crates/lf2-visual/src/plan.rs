@@ -15,7 +15,7 @@ use std::iter;
 /// Below a third of the full 500, which is where fighters bleed and last resorts unlock.
 const WEAK: i32 = 150;
 /// Matches of two against one.
-const HELPERS: usize = 2;
+const HELPERS: usize = 4;
 /// Every file has these poses in its first frames.
 const STANDING_AND_MOVING: usize = 12;
 

@@ -467,7 +467,7 @@ def team_outcome(row):
     """Condense one run with computers. A section counts as carried if they ended it without the player."""
     if not row.get("team"):
         return {"carried": 0, "alone": 0, "lost_allies": 0, "exit": 0, "chapters": 0, "boards": 0,
-                "board_problems": [], "down": 0, "team": [], "standing": []}
+                "board_problems": [], "down": 0, "exit_at": 0, "held": 0, "team": [], "standing": []}
     ends = [event for event in row["events"] if event["fromStage"] != event["stage"]]
     carried = [event["down"] for event in ends if event["down"]]
     seats = {fighter["slot"]: fighter["seat"] for fighter in row["team"]}
@@ -479,8 +479,10 @@ def team_outcome(row):
         "lost_allies": sum(event["standing"] < len(row["allies"]) for event in ends),
         "exit": max((event["exit"] for event in ends), default=0),
         "chapters": sum(board["cleared"] for board in row["boards"]), "boards": len(row["boards"]),
-        "board_problems": board_problems(row), "down": row["down"], "team": row["team"],
-        "standing": standing,
+        "board_problems": board_problems(row), "down": row["down"], "exit_at": row["exitAt"],
+        # Somebody who joins after everybody has fallen fights on behind the score board, and nothing but
+        # their end, or F4, takes it away. The original does the same.
+        "held": row["heldBoard"], "team": row["team"], "standing": standing,
     }
 
 
@@ -504,9 +506,9 @@ def describe_enemies(run):
     bound = run.get("bound")
     if player := run.get("waiting"):
         inside = [f"{'电脑' if f['seat'] else '玩家'} {f['id']}（x {f['x']}，帧 {f['frame']}）"
-                  for f in run.get("team", []) if f["id"] is not None and f["hp"] > 0 and f["x"] < bound]
+                  for f in run.get("team", []) if f["id"] is not None and f["hp"] > 0 and f["x"] < run["exit_at"]]
         if inside:
-            return f"已清完，没走出右边（边界 {bound}）：" + "，".join(inside)
+            return f"已清完，没走出右边（出口 {run['exit_at']}）：" + "，".join(inside)
         return f"已清完，玩家没走出右边（x {player['x']}，边界 {bound}，帧 {player['frame']}）"
 
     def place(enemy):
@@ -611,11 +613,12 @@ def render_teams(runs, name):
              " ".join(str(run["sections"]) for run in group), " ".join(str(run["chapters"]) for run in group),
              sum(run["carried"] for run in group), max(run["alone"] for run in group),
              sum(run["lost_allies"] for run in group), max(run["exit"] for run in group),
+             " ".join(str(run["held"]) for run in group if run["held"]) or 0,
              " ".join(f"{status}×{count}" for status, count in Counter(run["status"] for run in group).items()))
             for (team, start, assisted), group in groups.items()]
     lines = ["带电脑队友的闯关，第一名是玩家：", "", table(
         ("队伍", "起点", "辅助", "局数", "各局通过小关", "各局战绩榜（过关）", "玩家倒下后由电脑打完", "其中最久（帧）",
-         "有电脑倒下的小关", "出口最久没走完（帧）", "结果"), rows), ""]
+         "有电脑倒下的小关", "出口最久没走完（帧）", "战绩榜后面还在打（帧）", "结果"), rows), ""]
     def standing(run):
         roles = {None: "途中加入", 0: "玩家"}
         return "，".join(f"{roles.get(f['seat'], '电脑')} {f['id']} hp{f['hp']}" for f in run["standing"]) or "无"

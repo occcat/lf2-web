@@ -107,6 +107,10 @@ pub struct QaStageRun {
     pub allies: usize,
     /// Ticks since the way out opened.
     pub exit_ticks: i32,
+    /// Ticks in which the count to the end of the match stood still, because somebody joined after
+    /// everybody had fallen: before the score board is up, and behind it.
+    pub held_count: i32,
+    pub held_board: i32,
     pub last_hp: i32,
     pub last_stage: u32,
     pub last_phase: u32,
@@ -1530,8 +1534,8 @@ impl QaHost {
             };
             let mut human =
                 crossing || target.is_some() || !self.stage_run.cpu || self.world.curtain_active;
-            // The score board belongs to the player, and the key that leads to the next chapter too.
-            human |= team && (self.world.stage_runtime.cleared || self.world.round_counter > 0);
+            // It takes a key of the player to go on to the next chapter.
+            human |= team && self.world.stage_runtime.cleared;
             self.world.slots[0].is_human = human;
 
             self.qa_stage_keyboard(target, crossing);
@@ -1624,6 +1628,11 @@ impl QaHost {
                 self.stage_run.round_ticks = 0;
             }
 
+            if round == last_round && (1..SCORE_BOARD).contains(&round) {
+                self.stage_run.held_count += 1;
+            } else if round == last_round && (SCORE_BOARD..SCORE_BOARD_WAITS).contains(&round) {
+                self.stage_run.held_board += 1;
+            }
             if team && last_round < SCORE_BOARD && round >= SCORE_BOARD {
                 boards.push(format!(
                     "{{\"tick\":{},\"stage\":{stage},\"cleared\":{},\"rows\":{}}}",
@@ -1651,7 +1660,7 @@ impl QaHost {
                 self.stage_run.status = if finale { "finale" } else { "defeat" }.to_string();
             } else if self.stage_run.dead_ticks >= 1800 && crossing && !team {
                 self.stage_run.status = "defeat-at-go".to_string();
-            } else if self.stage_run.round_ticks >= 180 {
+            } else if self.stage_run.round_ticks >= 180 && (!team || round >= SCORE_BOARD_WAITS) {
                 self.stage_run.status = "ending-stalled".to_string();
             } else if !self.in_battle() {
                 self.stage_run.status = "left-battle".to_string();
@@ -1702,10 +1711,15 @@ impl QaHost {
             }
         }
         if team {
-            let (down, exit) = (self.stage_run.dead_ticks, self.stage_run.exit_ticks);
+            let run = &self.stage_run;
+            let exit_at = self.world.stage_runtime.bound.min(self.world.bg_width);
             let _ = write!(
                 out,
-                ",\"down\":{down},\"exit\":{exit},\"team\":{},\"boards\":[{}]",
+                ",\"down\":{},\"exit\":{},\"exitAt\":{exit_at},\"heldCount\":{},\"heldBoard\":{},\"team\":{},\"boards\":[{}]",
+                run.dead_ticks,
+                run.exit_ticks,
+                run.held_count,
+                run.held_board,
                 self.qa_team(),
                 boards.join(",")
             );

@@ -46,6 +46,7 @@ def member(seat, cid, **changes):
 
 def team_row(cid, allies, seed=1, **changes):
     row = {"allies": allies, "assisted": False, "down": 0, "boards": [], "events": [],
+           "exitAt": 800, "heldBoard": 0,
            "team": [member(seat, fighter) for seat, fighter in enumerate((cid, *allies))]}
     return stage_row(cid, 0, seed, **{**row, **changes})
 
@@ -356,9 +357,9 @@ class SummaryTests(unittest.TestCase):
             out = Path(temp)
             self.write(out / "vanilla.stage-1-0.stage.jsonl", [stage_row(1, 0, 1)])
             rows = [
-                team_row(1, [2], 1, status="defeat", completed=[3, 4], boards=[board, lost],
+                team_row(1, [2], 1, status="defeat", completed=[3, 4], boards=[board, lost], heldBoard=44,
                          events=[section_end(3, 4, standing=0, exit=70), carried]),
-                team_row(1, [2], 2, status="stalled", go=True, down=0, playerBound=900, arenaWidth=800,
+                team_row(1, [2], 2, status="stalled", go=True, playerBound=0, arenaWidth=900,
                          player={"x": 850, "frame": 0}, team=[member(0, 1, x=850), member(1, 2, x=300, frame=7)],
                          audit=audit(cast=[{"slot": 0, "id": 1, "team": 1, "hp": 0},
                                            {"slot": 11, "id": 2, "team": 1, "hp": 9, "join": 0, "reserve": 0},
@@ -376,8 +377,8 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((first["carried"], first["alone"], first["lost_allies"], first["exit"], first["chapters"],
                           first["boards"], first["board_problems"]), (1, 400, 1, 70, 1, 2, []))
         self.assertEqual(second["status"], "stalled")
-        for text in ("| Deep (1) + John (2) | 0 | 否 | 2 | 2 1 | 1 0 | 1 | 400 | 1 | 70 | defeat×1 stalled×1 |",
-                     "| 电脑 2 hp9，途中加入 7 hp8 | 已清完，没走出右边（边界 800）：电脑 2（x 300，帧 7） |"):
+        for text in ("| Deep (1) + John (2) | 0 | 否 | 2 | 2 1 | 1 0 | 1 | 400 | 1 | 70 | 44 | defeat×1 stalled×1 |",
+                     "| 电脑 2 hp9，途中加入 7 hp8 | 已清完，没走出右边（出口 800）：电脑 2（x 300，帧 7） |"):
             self.assertIn(text, markdown)
 
     def test_score_boards_are_checked(self):

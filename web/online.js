@@ -23,6 +23,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   let room, catalog, fighters, socket, resume, retry, heartbeat, engineDigest;
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
   let match = null, frame = 0, finished = false;
+  let draft = {}, pings = 0, pongs = 0;
   const now = () => Math.floor(performance.now()) >>> 0;
   function notice(text = '', error = false) {
     message.dataset.error = String(error);
@@ -72,6 +73,21 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     byId('netCreate').onclick = () => enter('create');
     byId('netJoin').onclick = () => enter('join');
   }
+  // The relay takes the rules as a whole, and a fighter together with a team. Until it has answered, whatever this player
+  // has changed goes before what the room says, so that the next change does not undo the last one. It answers in order:
+  // the pong for a ping sent after a change comes when the change is done with.
+  function change(type, value) {
+    draft[type] = value;
+    send({type, ...(type === 'config' ? {config: value} : value)});
+    beat();
+    draft.until = pings;
+  }
+  function beat() {
+    pings++;
+    send({type:'ping', time:now()});
+  }
+  const view = () => ({...room, config: draft.config ?? structuredClone(room.config),
+    players: room.players.map((player, i) => i === room.slot ? {...player, ...draft.select} : player)});
   const maps = mode => mode === 2 ? {50: '无限波次'} : mode === 1
     ? Object.fromEntries(catalog.stages.map(id => [id, '第 ' + (Math.floor(id / 10) + 1) + '–' + (id % 10 + 1) + ' 关']))
     : Object.fromEntries(catalog.maps.map(m => [m.id, m.name || '场地 ' + m.id]));
@@ -82,7 +98,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
       return;
     }
     if (!room) return home();
-    const {slot, players, config: c, phase, edition} = room;
+    const {slot, players, config: c, phase, edition} = view();
     const lobby = phase === 'lobby';
     const host = slot === 0;
     const mine = players[slot];
@@ -138,20 +154,28 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
       send({type: 'ready', ready: !mine.ready});
     };
     if (host) byId('netStart').onclick = () => { game.unlockAudio(); send({type: 'start'}); };
-    const change = patch => send({type:'config', config: {...c, ...patch}});
-    if (byId('netBot')) byId('netBot').onclick = () => change({
-      bots: [...c.bots, {fighter: catalog.fighters[0], team: c.mode ? 1 : 2}],
-    });
+    // What is on the screen can be some changes behind. A computer that is gone by now is left alone.
+    const bots = [...c.bots];
+    const rules = patch => change('config', Object.assign(c, patch));
+    if (byId('netBot')) byId('netBot').onclick = () => {
+      if (players.length + c.bots.length < 8 && c.bots.length < 6)
+        rules({bots: [...c.bots, {fighter: catalog.fighters[0], team: c.mode ? 1 : 2}]});
+    };
     for (const button of main.querySelectorAll('[data-remove]'))
-      button.onclick = () => change({bots: c.bots.filter((_, i) => i !== Number(button.dataset.remove))});
+      button.onclick = () => rules({bots: c.bots.filter(bot => bot !== bots[button.dataset.remove])});
     for (const el of main.querySelectorAll('select:enabled')) {
       el.onchange = () => {
         const [,key,index] = el.id.split('-');
         const value = Number(el.value);
-        if (key === 'mode') return change({mode: value, map: defaultMap(value)});
-        if (!index) return change({[key]: value});
-        if (Number(index) === slot) return send({type: 'select', team: mine.team, fighter: mine.fighter, [key]: value});
-        change({bots: c.bots.map((bot,i) => i + players.length === Number(index) ? {...bot, [key]: value} : bot)});
+        if (key === 'mode') {
+          rules({mode: value, map: defaultMap(value)});
+          return render(); // The other choices depend on it.
+        }
+        if (!index) return rules({[key]: value});
+        const seat = Number(index) === slot ? mine : bots[index - players.length];
+        seat[key] = value;
+        if (seat === mine) change('select', {team: mine.team, fighter: mine.fighter});
+        else rules({});
       };
     }
   }
@@ -261,6 +285,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   function receive(m) {
     if (m.type === 'pong') {
       ping.textContent = ((now() - m.time) >>> 0) + ' ms';
+      if (++pongs === draft.until) {
+        const before = JSON.stringify(view());
+        draft = {};
+        if (JSON.stringify(view()) !== before) render(); // The relay has turned something down.
+      }
     } else if (m.type === 'error') {
       if (busy) return reset(m.error);
       notice(m.error, true);
@@ -323,6 +352,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     socket = null;
     old?.close();
     ping.textContent = '';
+    draft = {};
+    pings = pongs = 0;
   }
   function reset(error) {
     disconnect();
@@ -380,7 +411,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     };
     ws.onopen = () => {
       if (socket !== ws) return;
-      send({type:'ping', time:now()});
+      beat();
       if (type === 'join') send({v:1, type:'lookup', code});
       else join(type, edition);
     };
@@ -405,7 +436,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     };
     heartbeat = setInterval(() => {
       if (Date.now() - lastMessage > 9000) reconnect();
-      else send({type:'ping', time:now()});
+      else beat();
     }, 2000);
   }
   function enter(type) {

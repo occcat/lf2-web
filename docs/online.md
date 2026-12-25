@@ -11,6 +11,8 @@ npm ci --prefix relay --ignore-scripts --no-audit --no-fund
 npm start --prefix relay
 ```
 
+网页的端口被占用时，把端口号作为第一个参数传给 `tools/server.py`，下面的地址相应替换。中继接受本机任何端口的页面，不需要改设置。
+
 1. 打开[本地首页](http://127.0.0.1:18765/)，等资源挂载完成，点顶部 **联机**。全屏时入口在右下方。原游戏的联网入口也会打开同一个面板。
 2. 房主填昵称、选版本并创建房间。点击房间号复制六位数字，把号码和服务地址分享给好友。新开标签页时用新网址，避免复制已有对局页的会话。
 3. 队友在 **联机** 填入房间号并加入。网页会切换到房间版本，比较引擎及玩法数据的摘要。若提示不匹配，应核对构建和本地数据，重新加载后再加入。
@@ -62,7 +64,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 原生客户端可直接复用 [openLink](../relay/link.mjs)，在 `open` 事件后发送命令。构建 QA 产物（`python tools/build_engine.py --release --qa`）后，可参考 [混合协议测试](../relay/rooms.test.mjs) 和 [四端真实对局](../relay/qa-wasm.mjs) 验证跨传输一致性。
 
 - HTTP 首次 `POST /session` 获取令牌。后续携带 `Authorization: Bearer <token>`，POST 发送 `{"ack":0,"commands":[]}`。按 `events` 中递增的 `id` 处理 `data`，下一次回传已连续接收的最大编号。最后 DELETE 释放会话。
-- 协议版本 `v=1`。`create` 创建房间，`lookup` 查询版本，`join` 加入。收到 `seat` 后安全保存本次恢复票据。房间通过 `room` 广播角色、阵营与准备状态。`config`、`select`、`ready`、`start` 负责开局。`leave` 退出并等待 `left` 确认。
+- 协议版本 `v=1`。`create` 创建房间，`lookup` 查询版本，`join` 加入。收到 `seat` 后安全保存本次恢复票据。房间通过 `room` 广播角色、阵营与准备状态。`config`、`select`、`ready`、`start` 负责开局。`config` 每次带整套规则，`select` 每次同时带角色和队伍，后一条会整个替换前一条。命令按先后处理，改动之后发一条 `ping`，收到它的 `pong` 就说明已处理完。网页在那之前以自己的改动为准，连着改几次都会生效。`leave` 退出并等待 `left` 确认。
 - 所有端收到 `prepare` 后丢弃本机残留的战局，使用统一种子、配置和席位从相同的世界开始，等本局贴图和音效加载完再提交 `check`，然后等待 `go`。页面在后台时不等加载，以免拖住队友。每个 `input` 携带对局、同步轮次、帧号及按键。中继集齐后按席位下发 `frame`。客户端只推进连续帧，每 60 帧和结算时核对摘要。不同步会回到准备区。
 
 ## 卡顿和重连
@@ -93,14 +95,30 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 
 ### 版本不同时
 
-| 联机方式 | 怎样判断 | 表现 |
+| 联机方式 | 比较什么 | 何时比较 |
 | --- | --- | --- |
-| 房间联机 | 加入时比较引擎、`.dat` 与 `.txt` 的摘要，引擎有任何改动都会不同 | 中继拒绝加入，提示游戏版本、引擎或玩法资源不一致 |
-| 回滚联机 | 每个数据报的首字节是版本号 `InputDatagram::MAGIC_VER`，不认识的一律不接受 | 显示 `Player N runs another version of the game!`，战局停在开头。0x54 之前的版本没有这条提示，会一直显示等待。从大厅加入时，房主在开局前就会拒绝 |
+| 房间联机 | 引擎、`.dat` 与 `.txt` 的摘要，引擎有任何改动都会不同 | 加入时由中继比较，不同就拒绝，提示游戏版本、引擎或玩法资源不一致 |
+| 回滚联机 | 协议版本号、引擎指纹、玩法数据摘要 | 从大厅加入时由房主比较。经中继或在网页里开局没有大厅，收到对方第一个数据报时比较 |
 
-数据报的格式变了，或同样的输入会打出不同的战局时，要递增 `MAGIC_VER`，大厅报文里的协议版本跟着它走。`0x52` 和 `0x53` 是中继控制报文与大厅报文的首字节，不能用。忘记递增时，双方仍能开局，要到状态分叉后的下一次对账才显示 `Out of sync with player N!`。
+回滚联机的双方有一项不同就不能开局，提示如下。对局中的提示出现后战局停在开头，不会接受对方的输入。
 
-`0x51` 与 `0x54` 之间不能联机：后者把[三条时序规则](original-parity.md#三条时序规则)改回了原版。`--net-relay` 启动的中继从 `0x54` 起转发所有版本的数据报，更早的中继会丢弃新版的，要一起更新。
+| 情况 | 大厅里的客机 | 大厅里的房主，之后继续等 | 对局中 |
+| --- | --- | --- | --- |
+| 程序不同：协议版本或引擎 | `The host runs another version of this program.` | `Refused a player with another version.` | `Player N runs another version of the game!` |
+| 玩法数据不同 | `The host has other game data files.` | `Refused a player with other game data files.` | `Player N has other game data files!` |
+| 选的游戏版本不同 | `The host plays edition X, this is Y.` | `Refused a player with edition Y.` | 引擎相同时按玩法数据不同提示 |
+| 房主已有对手 | `The host is playing with somebody else.`，先重试 10 秒 | 没有提示 | 没有提示 |
+
+- **协议版本号**：`InputDatagram::MAGIC_VER`，每个数据报的首字节，大厅报文里的版本跟着它走。只有数据报的格式变了才需要递增，改玩法不用。`0x52` 和 `0x53` 是中继控制报文与大厅报文的首字节，不能用。
+- **引擎指纹**：`lf2_gameplay::ENGINE_FINGERPRINT`，编译时由 [build.rs](../crates/lf2-gameplay/build.rs) 从 `lf2-core`、`lf2-data`、`lf2-gameplay`、`lf2-lua` 的源码算出。**改这四个 crate 的任何源码（含注释和 `src` 里的用例）都会让新旧构建不能互联。**同一份源码在各个系统、网页版和桌面版上都相同，与换行符无关。第三方库的升级不算，要靠对账发现。
+- **玩法数据摘要**：`AssetDb::gameplay_digest`，载入版本时由 `data.txt`、人物与物品、场地和关卡算出，五个版本各不相同。贴图、声音和 Lua 模组不算。
+- `Module.rollback.stats()` 的 `engine` 和 `data` 是本机的两个数，提示版本或数据不同时可以拿来和对方核对。
+
+其余差别不在开局时检查，要到下一次对账才显示 `Out of sync with player N!`，例如双方的开局设置或种子不同。
+
+协议版本 `0x51`、`0x54` 与 `0x55` 的程序互相不能联机。`0x54` 把[三条时序规则](original-parity.md#三条时序规则)改回了原版；`0x55` 起双方比较引擎和玩法数据，在此之前也改过对局规则。`0x51` 的程序没有版本不同的提示，会一直显示等待。
+
+`--net-relay` 启动的中继从 `0x54` 起转发所有版本的数据报，不用随游戏更新。更早的中继会丢弃新版的，要更新。
 
 F11、F12 调节的音量只属于本机，不进入发给对端的输入。F1–F9 在联机时没有作用。
 
@@ -113,10 +131,10 @@ F11、F12 调节的音量只属于本机，不进入发给对端的输入。F1�
 
 ### 直连前的握手
 
-回滚会话要先知道对方是谁、用什么种子、数据报发往哪里。直连时由 `crates/lf2-net/src/lobby.rs` 交换这些信息，每个数据报 8 字节：
+回滚会话要先知道对方是谁、用什么种子、数据报发往哪里。直连时由 `crates/lf2-net/src/lobby.rs` 交换这些信息，每个数据报 16 字节：
 
 1. 客机每 250 毫秒发一次 `JOIN`，10 秒没有回音就放弃。
-2. 房主回 `OFFER`，带上种子。版本或协议不同则回 `REFUSE`，继续等别人。
+2. 房主回 `OFFER`，带上种子。不能一起玩就回 `REFUSE`，继续等别人，原因见[版本不同时](#版本不同时)。
 3. 客机回 `READY` 并开局。房主收到 `READY`，或收到本局的第一份输入，就开局。
 
 房主从收到的 `JOIN` 得知客机地址，不需要另外填写。

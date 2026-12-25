@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 
 export const PROTOCOL = 1;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
+const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort']);
 const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
@@ -176,6 +177,8 @@ export class Rooms {
     const host = room.members[0] === p;
     if (msg.type === 'leave') return this.remove(p);
     if (!room.game) {
+      // Sent before the news that the match is over. An error would replace the reason on the player's screen.
+      if (matchTypes.has(msg.type)) return;
       if (msg.type === 'select') {
         if (!integer(msg.team, 1, 4) || !integer(msg.fighter, 1, 65535)) return reject(peer, '选角或队伍无效');
         p.fighter = msg.fighter;

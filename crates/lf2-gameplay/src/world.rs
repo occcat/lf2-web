@@ -29,12 +29,12 @@ use lf2_core::{
     Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
     UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
-    FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
-    LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS, MILK_DAT,
-    RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_SELF_DESPAWN,
-    STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK,
-    TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
-    WOODEN_BOX_DAT,
+    FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
+    KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
+    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_ROWING,
+    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
+    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
+    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef};
 
@@ -51,6 +51,10 @@ pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 /// bodies fill all slots and the next enemies cannot come. Kate's editions have moves that hold
 /// bodies, and NTSD's paper bombs leave a helper without HP behind that plays an endless frame.
 /// Whether the executables they shipped with differ could not be checked.
+///
+/// Characters that came on with 0 HP count too while somebody holds them. Kate's Firzen catches
+/// whoever is in front of him by merely standing there. Two such players take a victim from each
+/// other on every tick, so that nobody holds it long enough to hit or to throw it.
 ///
 /// The limit leaves ordinary fights alone. In 560 runs through the stages of all editions 25526
 /// bodies lay down by themselves, all but 14 of them within 600 ticks. The limit ended 188 others, 187
@@ -83,6 +87,29 @@ impl Default for CorpseTimers {
 /// up to 686 ticks. The limit only brings that same end sooner.
 pub const OUT_OF_REACH_TICKS: u16 = 450;
 
+/// Ticks that a character may wait for a signal, see [`waits_for_signal`]. After that it stands.
+///
+/// NTSD's Itachi waits like this in frame 152 of his Tsukuyomi for the crow he sent out. If the
+/// victim gets away just then, mostly by a blow from somebody else, the crow has nobody to hold,
+/// vanishes and never gives the sign. He stands there for good, no key does anything and nobody can
+/// hit him. When he is an enemy the stage hangs. 2.0a does the same with this data. The signal
+/// takes 6 or 7 ticks when it comes, see `docs/original-parity.md`.
+pub const LOST_SIGNAL_TICKS: u16 = 60;
+
+/// Whether only a signal ends this frame. It leads back to itself, has no body that somebody could
+/// strike, and carries an attack that takes the attacker to another frame on contact (`kind: 8`).
+/// The signal is an object that appears where that attack is, far away from the fight.
+fn waits_for_signal(file: &FileDef, frame: u32) -> bool {
+    file.frames.get(frame as usize).is_some_and(|data| {
+        data.next == frame as i32
+            && data.bdys(&file.frames).is_empty()
+            && data
+                .itrs(&file.frames)
+                .iter()
+                .any(|itr| itr.kind == ITR_HEAL)
+    })
+}
+
 /// Ticks in a row that a character may spend in hit pauses before [`PAUSE_BREAK_TICKS`] set in.
 ///
 /// Whoever hits and whoever is hit stand still for a few ticks. Nobody can act in that time, not
@@ -108,6 +135,24 @@ impl Default for PauseTimers {
     fn default() -> Self {
         Self([0; MAX_OBJECTS])
     }
+}
+
+/// Ticks that a character may stand on the ground in a move that only a landing ends. After that the
+/// character lands.
+///
+/// Fire and the roll in the air go on until the character comes down. Somebody who is already down
+/// stays like that for good, loses nothing and cannot act. Weak fire sets people alight without
+/// throwing them, some of Kate's fighters can turn from burning into the roll, and her Woody gets
+/// into it when a jump is cut short. The original has no limit, see `docs/original-parity.md`.
+pub const OVERDUE_LANDING_TICKS: u16 = 60;
+
+/// Whether only a landing ends this frame. The engine puts everybody into the same frames for that.
+/// Moves with the same states in frames of their own end by themselves, or with a key.
+const fn waits_for_landing(frame: u32, state: u32) -> bool {
+    matches!(
+        (state, frame),
+        (STATE_ROWING, 100 | 101 | 108 | 109) | (STATE_BURNING, 203..=206)
+    )
 }
 
 /// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
@@ -1404,6 +1449,10 @@ impl WorldState {
             };
             let traits = db.traits(fidx);
 
+            if file.obj_type == TYPE_CHARACTER {
+                self.make_up_for_landing(i, file);
+                self.stop_waiting_for_signal(i, file);
+            }
             object_physics_tick(
                 &mut self.pool.slots[i],
                 file,
@@ -1518,12 +1567,16 @@ impl WorldState {
                     self.pool.slots[i].file_idx = orig_fidx;
                     self.pool.slots[i].frame_id1 = 245;
                     self.pool.slots[i].uid = -1;
+                    // The colours of whoever he became along the way. Not so in the original, which
+                    // shows him in the wrong poses from here on, see `docs/original-parity.md`.
+                    self.pool.slots[i].pic_no_gain = 0;
                     for c in 0..MAX_OBJECTS {
                         if self.pool.exists[c]
                             && self.pool.slots[c].clone == i as i32
                             && self.pool.slots[c].hp > 0
                         {
                             self.pool.slots[c].file_idx = orig_fidx;
+                            self.pool.slots[c].pic_no_gain = 0;
                             self.pool.slots[c].frame_id1 =
                                 if self.pool.slots[c].y < 0 { 212 } else { 0 };
                         }
@@ -1539,15 +1592,16 @@ impl WorldState {
     /// Only ticks in the air, in a hit pause or in somebody's hands count, except for clones and
     /// helpers. The pause of whoever was hit is negative. Some of Kate's bosses play a scene of
     /// almost 600 ticks on the ground between their last hit and lying down. Characters that came on
-    /// with 0 HP are not dead. Kate's editions time their scenes with them, or hide one in the air
-    /// for the player to knock down when ready for the next round.
+    /// with 0 HP are not dead, and count only while held. Kate's editions time their scenes with them,
+    /// or hide one in the air for the player to knock down when ready for the next round. None of them
+    /// gets into a caught pose by itself.
     fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32, held: bool) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
             && obj_type == TYPE_CHARACTER
             && obj.team == 5
             && obj.hp <= 0
-            && obj.max_hp > 0
+            && (obj.max_hp > 0 || held)
             && state != STATE_LYING;
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
@@ -1591,6 +1645,40 @@ impl WorldState {
         obj.out_of_reach.0 = 0;
         lay_down(obj);
         true
+    }
+
+    /// Counts for [`OVERDUE_LANDING_TICKS`]. Then the character in `slot` gets the speed of a short
+    /// fall, and lands in this tick like everybody else. Hit pauses neither count nor start it over.
+    fn make_up_for_landing(&mut self, slot: usize, file: &FileDef) {
+        let obj = &mut self.pool.slots[slot];
+        let state = file
+            .frames
+            .get(obj.frame_id1 as usize)
+            .map_or(0, |f| f.state);
+        let is_down = obj.y_position > -0.0001 && obj.y_velocity == 0.0;
+        if !(is_down && waits_for_landing(obj.frame_id1, state)) {
+            obj.overdue_landing.0 = 0;
+        } else if obj.shaking == 0 {
+            obj.overdue_landing.0 += 1;
+        }
+        if obj.overdue_landing.0 >= OVERDUE_LANDING_TICKS {
+            obj.overdue_landing.0 = 0;
+            obj.y_velocity = 1.0;
+        }
+    }
+
+    /// Counts for [`LOST_SIGNAL_TICKS`], and lets the character in `slot` stand up at the limit.
+    fn stop_waiting_for_signal(&mut self, slot: usize, file: &FileDef) {
+        let obj = &mut self.pool.slots[slot];
+        if !waits_for_signal(file, obj.frame_id1) {
+            obj.lost_signal.0 = 0;
+            return;
+        }
+        obj.lost_signal.0 += 1;
+        if obj.lost_signal.0 >= LOST_SIGNAL_TICKS {
+            obj.lost_signal.0 = 0;
+            obj.frame_id1 = 0;
+        }
     }
 
     /// Counts for [`MAX_PAUSE_TICKS`] and ends the pauses of everybody who has a break. Runs right

@@ -1,11 +1,22 @@
 import importlib.util
 from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
-PATH = Path(__file__).resolve().parents[1] / "tools" / "original_parity" / "scenes.py"
-SPEC = importlib.util.spec_from_file_location("original_parity_scenes", PATH)
-scenes = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(scenes)
+TOOLS = Path(__file__).resolve().parents[1] / "tools" / "original_parity"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f"original_parity_{name}", TOOLS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "path", [str(TOOLS), *sys.path]):
+        spec.loader.exec_module(module)
+    return module
+
+
+scenes, draw = load("scenes"), load("draw")
 
 
 def case(character, frame, **setup):
@@ -30,6 +41,18 @@ class ScenesTest(unittest.TestCase):
         *_, spawns, pokes, _ = scenes.scene(7, 122, (1, False), "near")
         self.assertEqual(spawns, "0,7,1200,0,400,122,0,1;1,1,1240,0,400,130,1,2")
         self.assertEqual(pokes, "0,catching,1;1,caught_by,0;0,hold,300")
+
+
+class DrawTest(unittest.TestCase):
+    def test_the_drawing_is_compiled_with_what_build_offers(self):
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(draw, "prepare", autospec=True, return_value=""), \
+                mock.patch.object(draw.build, "compile_wasm", autospec=True) as compile_wasm, \
+                mock.patch.object(sys, "argv", ["draw.py", "decompilation", out]):
+            draw.main()
+            source = Path(out) / "draw" / "original.c"
+            compile_wasm.assert_called_once_with(source)
+            self.assertIn("RECORD(", source.read_text())
 
 
 if __name__ == "__main__":

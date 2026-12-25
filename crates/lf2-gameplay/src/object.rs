@@ -14,6 +14,16 @@ pub(crate) const NEWBORN_SPEED: f64 = 0.1;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OutOfReach(pub u16);
 
+/// For how many ticks a character on the ground has been in a move that only a landing ends, see
+/// [`OVERDUE_LANDING_TICKS`](crate::OVERDUE_LANDING_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OverdueLanding(pub u16);
+
+/// For how many ticks a character has been in a frame that only a signal ends, see
+/// [`LOST_SIGNAL_TICKS`](crate::LOST_SIGNAL_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LostSignal(pub u16);
+
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 ///
 /// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
@@ -177,6 +187,8 @@ pub struct Object {
     pub follow_order: i32,
     pub input_history: [i32; 5],
     pub out_of_reach: OutOfReach,
+    pub overdue_landing: OverdueLanding,
+    pub lost_signal: LostSignal,
 
     /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
     pub vars: EntityVars,
@@ -319,6 +331,8 @@ impl Object {
             follow_order: 0,
             input_history: [0; 5],
             out_of_reach: OutOfReach(0),
+            overdue_landing: OverdueLanding(0),
+            lost_signal: LostSignal(0),
             vars: EntityVars::new(),
             tag: [0; 24],
             tag_len: 0,

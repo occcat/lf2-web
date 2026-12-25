@@ -58,7 +58,7 @@ pub use grapple::{
     world_process_cpoint_sync, world_process_firzen_fusion,
 };
 pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
-pub use object::{Object, ObjectPool, OutOfReach};
+pub use object::{LostSignal, Object, ObjectPool, OutOfReach, OverdueLanding};
 pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
@@ -76,8 +76,20 @@ pub use weapon::{
 };
 pub use world::{
     starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PauseTimers, PlayerSlotConfig,
-    WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, MAX_PAUSE_TICKS,
-    OUT_OF_REACH_TICKS, PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
+    WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, LOST_SIGNAL_TICKS,
+    MAX_PAUSE_TICKS, OUT_OF_REACH_TICKS, OVERDUE_LANDING_TICKS, PAUSE_BREAK_TICKS,
+    STUCK_CORPSE_TICKS,
+};
+
+/// Stands for the sources that decide how a match goes, which `build.rs` lists.
+///
+/// Two players can only play together if theirs are the same, because even a small change to a rule
+/// leads their matches apart. Everybody who builds the same sources gets the same number: line
+/// endings, directories, the system and the target do not count. Comments and tests do. What it
+/// does not cover are the libraries of others.
+pub const ENGINE_FINGERPRINT: u32 = match u32::from_str_radix(env!("LF2_ENGINE_FINGERPRINT"), 10) {
+    Ok(fingerprint) => fingerprint,
+    Err(_) => panic!("build.rs writes a number"),
 };
 
 #[cfg(test)]

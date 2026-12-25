@@ -77,9 +77,11 @@ impl Default for CorpseTimers {
 /// Ticks without a body do not count. The actors who time a scene stand beyond the bound as well, for
 /// up to 900 ticks, but they are hidden and leave when the scene is over.
 ///
-/// The limit leaves all others alone. The longest of those moves that ends by itself shows a body for
-/// 201 ticks, and whoever flies out of the stage and gets back in does so within about 100.
-pub const OUT_OF_REACH_TICKS: u16 = 300;
+/// The limit leaves all others alone. In 2500 games of Kate's editions and NTSD, whoever flew out of
+/// the stage and got back in did so within 216 ticks, apart from one that ice balls kept frozen in
+/// the air for 1905. The longest of those moves that ends by itself shows a body for 201 ticks, and
+/// somebody frozen out there has thawed and gone after 414.
+pub const OUT_OF_REACH_TICKS: u16 = 450;
 
 /// Player slot metadata (`0..8`) used by input dispatch, Stage, Tournament, and Camera.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]

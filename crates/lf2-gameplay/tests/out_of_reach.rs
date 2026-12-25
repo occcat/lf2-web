@@ -13,8 +13,9 @@ const SCENE: u32 = 329;
 const JOINING: u32 = 219;
 /// The body is up to the left of the picture, as Kate hides it.
 const HIDDEN: u32 = 328;
-/// Without the rule, the enemies of the real stages stay for longer than this. The dragon hides
-/// between its attacks.
+/// In the real stages, the last enemy has gone soon after the limit.
+const SOON_AFTER: u32 = OUT_OF_REACH_TICKS as u32 + 30;
+/// The dragon hides between its attacks, which does not count.
 const LONG: u32 = 2 * OUT_OF_REACH_TICKS as u32;
 
 fn synthetic_db() -> AssetDb {
@@ -248,7 +249,7 @@ fn last_one_stays(edition: Edition, (stage, phase): (u32, u32), x: i32) -> u32 {
 #[test]
 #[ignore = "needs the real game data in dist/"]
 fn the_beam_from_outside_of_ver1_4_7_ends() {
-    assert!(last_one_stays(Edition::Kate1, (36, 3), 1290) < LONG);
+    assert!(last_one_stays(Edition::Kate1, (36, 3), 1290) < SOON_AFTER);
 }
 
 /// Kate's first edition 4-1: Firen runs through the stage in flames, up to the edge, and on the spot
@@ -256,7 +257,7 @@ fn the_beam_from_outside_of_ver1_4_7_ends() {
 #[test]
 #[ignore = "needs the real game data in dist/"]
 fn the_runner_at_the_edge_of_ver1_4_1_ends() {
-    assert!(last_one_stays(Edition::Kate1, (30, 4), -90) < LONG);
+    assert!(last_one_stays(Edition::Kate1, (30, 4), -90) < SOON_AFTER);
 }
 
 /// Kate's second edition 4-8: a dragon drifts to the right with every round of its move.

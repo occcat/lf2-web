@@ -1,5 +1,6 @@
 """Run the real build and server in an isolated tree without private game files."""
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -185,6 +186,38 @@ class WebTests(unittest.TestCase):
             self.assertEqual(wasm_file.read_bytes(), b"small" * 512)
             self.assertRegex(output, rf"{wasm_file.name}：2\.5 KB，gzip 后 0\.0 KB，已执行 wasm-opt .*优化前 5\.0 KB")
 
+    def test_build_engine_records_where_products_come_from(self):
+        self.run_build_engine("--qa")
+        record = self.root / "target/builds.json"
+        builds = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "online.js", "qa.wasm"})
+        self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
+        self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
+
+        # In a repository of its own, whose main is one commit behind.
+        def git(*args):
+            identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
+            return subprocess.run(["git", "-C", self.root, *identity, *args], check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+        git("init", "-q")
+        git("add", "web", "Cargo.toml")
+        git("commit", "-q", "-m", "main")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        main = git("rev-parse", "HEAD")
+        git("commit", "-q", "--allow-empty", "-m", "branch")
+        shutil.rmtree(self.root / "web")
+        self.run_build_engine()
+        builds = json.loads(record.read_text(encoding="utf-8"))
+        page = builds["index.html"]
+        self.assertEqual([page[key] for key in ("commit", "main", "changed")], [git("rev-parse", "HEAD"), main, False])
+        self.assertIsNone(builds["qa.wasm"]["commit"], "it was not built again")
+
+        shutil.rmtree(self.root / "web")
+        (self.root / "crates").mkdir()
+        (self.root / "crates/new.rs").write_text("", encoding="utf-8")
+        self.run_build_engine()
+        self.assertTrue(json.loads(record.read_text(encoding="utf-8"))["index.html"]["changed"])
+
     def test_build_engine_reports_missing_wasm_opt(self):
         _, output = self.run_build_engine(wasm_opt=None)
         self.assertIn("[WARN] PATH 中找不到 wasm-opt，lf2_kate.wasm 未经优化", output)
@@ -333,6 +366,31 @@ class WebTests(unittest.TestCase):
           assert.deepEqual(start('ntsd'), ['keys of ntsd', 2]);
           reload();
           assert.deepEqual(start('ntsd'), [null, 0]);
+        }
+        """
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
+
+    def test_the_engine_loads_the_edition_that_the_page_shows(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rules = [
+            re.search(r"^  const EDITION_INDEX = .*?^  };$", html, re.S | re.M)[0],
+            re.search(r"^  function loadInEngine\(.*?^  }$", html, re.S | re.M)[0],
+        ]
+        checks = """
+        const assert = require('node:assert/strict');
+        // Like the real engine: it starts with the original game, and only loading applies the choice.
+        let engineStarted, chosen, loaded, loads;
+        const load = () => { loaded = chosen; loads++; };
+        const Module = {_lf2_web_set_edition_index: index => { chosen = index; }, callMain: load, _lf2_web_reload_edition: load};
+        assert.deepEqual(Object.keys(EDITION_INDEX), ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']);
+        for (const [first, index] of Object.entries(EDITION_INDEX)) {
+          for (const [second, other] of Object.entries(EDITION_INDEX)) {
+            [engineStarted, chosen, loaded, loads] = [false, 0, null, 0];
+            loadInEngine(first);
+            assert.deepEqual([engineStarted, loaded, loads], [true, index, 1], `${first} opened directly`);
+            loadInEngine(second);
+            assert.deepEqual([loaded, loads], [other, 2], `${first}, then ${second}`);
+          }
         }
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)

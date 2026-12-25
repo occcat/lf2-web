@@ -1141,7 +1141,7 @@ impl QaHost {
     fn qa_stage_finale(&self) -> bool {
         const FINAL_SCORE: i32 = 342;
         let runtime = &self.world.stage_runtime;
-        self.edition == Edition::Kate3
+        self.edition() == Edition::Kate3
             && (self.db.as_ref())
                 .and_then(|db| runtime.current_phase(&db.stages))
                 .is_some_and(|phase| phase.enemies.iter().any(|enemy| enemy.act == FINAL_SCORE))

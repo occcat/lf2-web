@@ -173,6 +173,12 @@ impl InputState {
         self.fkey_latched.fill(false);
     }
 
+    /// Makes the menus ignore the keys that are down now until they are released.
+    pub fn ignore_held_menu_keys(&mut self) {
+        self.menu_join_latch.fill(u8::MAX);
+        self.key_released_since_poll.fill(false);
+    }
+
     #[inline]
     pub fn clear_fkey_latches(&mut self) {
         self.fkey_latched.fill(false);

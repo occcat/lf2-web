@@ -265,7 +265,9 @@ fn after_a_battle_the_setup_page_is_as_it_was_left() {
     let attack = attack_key(&app);
     app.send_vk_down(attack);
     ticks(&mut app, 10);
-    // Still held, the key does not start the next match.
+    // Still held, the key does not start the next match, even when the keyboard repeats it.
+    app.send_vk_down(attack);
+    ticks(&mut app, 2);
     assert_eq!(app.router.scene, SceneId::BattleSetup);
     assert_eq!(app.router.battle_setup.cursor, ROW_FIGHT);
     assert_eq!(app.router.battle_setup.teams, armies);

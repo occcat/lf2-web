@@ -163,6 +163,16 @@ impl Walk<'_> {
         for (setting, target) in inputs(file, frame) {
             self.enter(index, target.unsigned_abs(), by(setting));
         }
+        // Another object goes on with the same frame, or stands if it has none of that number.
+        let other = frame.state.checked_sub(4000).filter(|id| *id < 1000);
+        if let Some(other) = other.and_then(|id| self.db.file_idx_by_id(id)) {
+            let other = other.as_usize();
+            let same = self.db.files[other]
+                .frames
+                .is_present(frame.frame_id.into());
+            let there = if same { frame.frame_id.into() } else { 0 };
+            self.enter(other, there, by("state"));
+        }
         let o = &frame.opoint;
         if let Some(spawned) = self.db.file_idx_by_id(o.oid).filter(|_| o.kind > 0) {
             self.enter(spawned.as_usize(), o.action, by("opoint"));

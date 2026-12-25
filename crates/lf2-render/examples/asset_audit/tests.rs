@@ -425,6 +425,23 @@ fn findings_say_how_to_get_there() {
 }
 
 #[test]
+fn a_transformation_goes_on_with_the_same_frame() {
+    let turn = |id| frame(id, 0, 0, "state: 4002");
+    let fighter = frame(0, 0, 0, "hit_Fa: 240 hit_Ua: 250") + &turn(240) + &turn(250);
+    // Nothing else leads to 240, and 250 is missing.
+    let other = frame(0, 0, 0, "") + &frame(240, 0, 241, "") + &frame(241, 99, 999, "");
+    let mut files = Files::new();
+    files.object(1, 0, FIGHTER, &fighter);
+    let findings = files.object(2, 0, FIGHTER, &other).audit();
+    let unmapped = of(&findings, "pic-unmapped");
+    assert_eq!(unmapped.len(), 1, "{findings:?}");
+    assert_ne!(unmapped[0].severity, Severity::Low);
+    let route = json!(["1:0 hit_Fa", "1:240 state"]);
+    assert_eq!(unmapped[0].detail["route"], route);
+    assert!(of(&findings, "undefined-frame").is_empty(), "{findings:?}");
+}
+
+#[test]
 fn pictures_in_the_wrong_place_are_found() {
     let at = |id: u32, pic: u32, next: i32, x: i32, y: i32, more: &str| {
         let head = format!("<frame> {id} x\n pic: {pic} state: 3 wait: 1 next: {next}");

@@ -13,10 +13,12 @@ use lf2_core::{GameMode, ObjSlot, UiSoundId, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::AssetDb;
 
 use crate::survival::SurvivalDifficulty;
-use crate::world::{WorldEvent, WorldState};
+use crate::world::{WorldEvent, WorldState, FIRST_COMPUTER_SLOT};
 
 /// Slots of the fighters the players chose, their computer allies included.
 const FIGHTER_SLOTS: std::ops::Range<usize> = 0..20;
+/// Those of them that belong to humans.
+const PLAYER_SLOTS: std::ops::Range<usize> = 0..FIRST_COMPUTER_SLOT;
 
 /// [`WorldState::stage_banner_counter`] when a stage begins: the title stays for so many ticks.
 const TITLE_TICKS: i32 = 70;
@@ -47,6 +49,24 @@ pub struct StageOverlay {
     pub shutter: i32,
     /// Between two chapters the screen stays black for a while.
     pub blackout: bool,
+}
+
+/// How long the players wait at an open exit for computers who do not come (30 s). After that the next
+/// stage begins, and the computers start it at the left like everybody else.
+///
+/// In 625 matches with computers the last one arrived after 298 ticks at most. The slowest fighter
+/// needs 750 for the widest stage. Computers who had not come after 900 never did.
+pub const LATE_COMPUTER_TICKS: u16 = 900;
+
+/// Counts how long the computers on the side of the players hold up a stage.
+///
+/// The limit is a safeguard of the port, not a rule of the original, see `docs/original-parity.md`.
+/// A stage goes on only when everybody has reached the exit. Players whose computers never do can
+/// only leave.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ComputerTeam {
+    /// Ticks towards [`LATE_COMPUTER_TICKS`].
+    pub late: u16,
 }
 
 const fn bar_height(ticks: i32) -> i32 {
@@ -89,6 +109,7 @@ impl WorldState {
     fn enter_stage(&mut self, stage_id: u32) {
         self.stage_runtime.enter_stage(stage_id);
         self.stage_exit_open = false;
+        self.computer_team = ComputerTeam::default();
         self.stage_banner_counter = TITLE_TICKS;
         self.camera_x = 0;
         self.camera_vx = 0;
@@ -210,7 +231,7 @@ impl WorldState {
                 self.finish_chapter();
                 return;
             }
-            if !self.everybody_left(db) {
+            if !self.everybody_left(db) && !self.computers_are_too_late(db) {
                 return;
             }
             self.stage_shutter = 1;
@@ -234,9 +255,23 @@ impl WorldState {
     /// Whether every fighter who is alive has reached the bound of the last phase. True as well when
     /// nobody is alive any more.
     fn everybody_left(&self, db: &AssetDb) -> bool {
+        self.all_left(db, FIGHTER_SLOTS)
+    }
+
+    /// Counts the ticks in which nobody but computers is missing at the exit.
+    fn computers_are_too_late(&mut self, db: &AssetDb) -> bool {
+        self.computer_team.late = if self.all_left(db, PLAYER_SLOTS) {
+            self.computer_team.late.saturating_add(1)
+        } else {
+            0
+        };
+        self.computer_team.late >= LATE_COMPUTER_TICKS
+    }
+
+    fn all_left(&self, db: &AssetDb, slots: std::ops::Range<usize>) -> bool {
         // Kate's third edition has bounds beyond the background, where nobody can get.
         let exit = self.stage_runtime.bound.min(self.bg_width);
-        FIGHTER_SLOTS.into_iter().all(|slot| {
+        slots.into_iter().all(|slot| {
             let fighter = &self.pool.slots[slot];
             !self.is_character(db, slot) || fighter.hp <= 0 || fighter.x >= exit
         })

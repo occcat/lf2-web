@@ -20,7 +20,7 @@ use crate::grapple::{
 };
 use crate::object::ObjectPool;
 use crate::stage::StageRuntime;
-use crate::stage_flow::StageOverlay;
+use crate::stage_flow::{ComputerTeam, StageOverlay};
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch};
@@ -97,7 +97,7 @@ impl Default for PauseTimers {
 /// Seats of a match, for humans and computers together.
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
-const FIRST_COMPUTER_SLOT: usize = 10;
+pub(crate) const FIRST_COMPUTER_SLOT: usize = 10;
 
 /// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
 /// get new ones across and upwards only, and so drift a little towards the viewer.
@@ -263,6 +263,7 @@ pub struct WorldState {
     pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub pause_timers: PauseTimers,
+    pub computer_team: ComputerTeam,
     pub tournament_mgr: TournamentManager,
     /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
@@ -342,6 +343,7 @@ impl WorldState {
             army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
             pause_timers: PauseTimers::default(),
+            computer_team: ComputerTeam::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -423,6 +425,7 @@ impl WorldState {
             army_fallen,
             corpse_timers,
             pause_timers,
+            computer_team,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -480,6 +483,7 @@ impl WorldState {
         self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
         self.pause_timers = PauseTimers::default();
+        self.computer_team = ComputerTeam::default();
         self.audio_events.clear();
         self.world_events.clear();
     }

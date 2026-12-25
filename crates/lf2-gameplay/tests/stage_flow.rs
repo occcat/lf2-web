@@ -3,7 +3,7 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, VirtualKey};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, InputState, WorldEvent, WorldState};
+use lf2_gameplay::{FrameInput, InputState, WorldEvent, WorldState, LATE_COMPUTER_TICKS};
 
 const FIGHTER: u32 = 1;
 const ENEMY: usize = 20;
@@ -14,6 +14,8 @@ const WIDTH: i32 = 3000;
 const WITHOUT_BODY: u32 = 102;
 const WITH_BODY: u32 = 100;
 const SOON_OVER: u32 = 101;
+/// The computer of the second seat.
+const COMPUTER: usize = 11;
 
 /// Two stages in the first chapter, one in each of the next two, and the last chapter.
 const STAGES: &str = "
@@ -116,6 +118,15 @@ impl Match {
         (world.slots[0].joined, world.slots[0].is_human) = (true, true);
         world.start_stage(stage);
         Self { db, world }
+    }
+
+    /// The same with a computer next to the player.
+    fn start_with_computer(stage: u32) -> Self {
+        let mut game = Self::start(stage);
+        let (db, world) = (&game.db, &mut game.world);
+        assert!(world.spawn_fighter(db, 1, FIGHTER, 1, 300, 400, false));
+        world.slots[1].joined = true;
+        game
     }
 
     fn tick(&mut self) {
@@ -495,4 +506,49 @@ fn survival_revives_the_fallen_and_heals_nobody() {
     });
     assert_eq!(vitals, [(5, 5, 100), (70, 0, 500)]);
     assert_eq!(game.world.mode, GameMode::Stage);
+}
+
+/// The way out is open, the player has reached it, and the computer is in a move that never ends.
+fn computer_stays_behind() -> Match {
+    let mut game = Match::start_with_computer(0);
+    game.win_stage();
+    game.move_to(0, 1300);
+    game.move_to(COMPUTER, 500);
+    game.world.pool.slots[COMPUTER].frame_id1 = WITH_BODY;
+    game
+}
+
+#[test]
+fn the_players_leave_a_computer_behind_who_never_comes() {
+    let limit = usize::from(LATE_COMPUTER_TICKS);
+    let mut game = computer_stays_behind();
+    game.ticks(limit - 1);
+    assert_eq!(game.world.stage_shutter, 0, "too early");
+    assert_eq!(game.world.pool.slots[COMPUTER].x, 500);
+    game.tick();
+    assert!(game.world.stage_shutter > 0);
+    game.until(|world| world.stage_runtime.current_stage_id == 1);
+    let fighters = [0, COMPUTER].map(|slot| &game.world.pool.slots[slot]);
+    assert!(fighters.iter().all(|f| f.hp > 0 && (50..80).contains(&f.x)));
+    assert_eq!(game.world.computer_team.late, 0, "for the next exit");
+
+    // The wait starts over when a player walks back in.
+    let mut game = computer_stays_behind();
+    game.ticks(limit - 1);
+    game.move_to(0, 1000);
+    game.tick();
+    game.move_to(0, 1300);
+    game.ticks(limit - 1);
+    assert_eq!(game.world.stage_shutter, 0);
+}
+
+#[test]
+fn nobody_goes_on_without_a_player_who_is_still_on_the_way() {
+    let mut game = computer_stays_behind();
+    assert!(game
+        .world
+        .spawn_fighter(&game.db, 2, FIGHTER, 1, 700, 400, true));
+    game.ticks(2 * usize::from(LATE_COMPUTER_TICKS));
+    assert_eq!(game.world.stage_shutter, 0);
+    assert_eq!(game.place(), (0, 2));
 }

@@ -20,7 +20,7 @@ mod trail;
 
 use album::Album;
 use cases::Cases;
-use explore::{Explorer, FrameKey, Outcome};
+use explore::{Explorer, FrameKey};
 use lf2_core::{Edition, MemoryVfs, TYPE_CHARACTER};
 use lf2_data::AssetDb;
 use lf2_testkit::dist::DistDir;
@@ -170,8 +170,7 @@ fn play(
     cases: Option<&Cases>,
 ) -> Totals {
     let next = AtomicUsize::new(0);
-    let mut results: Vec<Option<std::result::Result<Outcome, String>>> = Vec::new();
-    results.resize_with(jobs.len(), || None);
+    let mut totals = Totals::default();
     std::thread::scope(|threads_scope| {
         let (sender, receiver) = mpsc::channel();
         for _ in 0..threads.min(jobs.len()) {
@@ -187,19 +186,24 @@ fn play(
             });
         }
         drop(sender);
+        // In the order of the plan, not in the one they finish in, and as soon as it allows: what the
+        // matches saw takes many times the memory of the totals.
+        let mut waiting = BTreeMap::new();
+        let mut jobs = jobs.iter().enumerate().peekable();
         for (i, result) in receiver {
-            results[i] = Some(result);
+            waiting.insert(i, result);
+            while let Some(result) = jobs.peek().and_then(|(i, _)| waiting.remove(i)) {
+                let scene = &jobs.next().expect("just looked at").1.scene;
+                match result {
+                    Ok(outcome) => totals.add(outcome),
+                    Err(reason) => totals.failed.push(format!("{scene}: {reason}")),
+                }
+            }
+        }
+        for (_, job) in jobs {
+            totals.failed.push(format!("{}: did not finish", job.scene));
         }
     });
-    // In the order of the plan, not in the one they finished in.
-    let mut totals = Totals::default();
-    for (job, result) in jobs.iter().zip(results) {
-        match result {
-            Some(Ok(outcome)) => totals.add(outcome),
-            Some(Err(reason)) => totals.failed.push(format!("{}: {reason}", job.scene)),
-            None => totals.failed.push(format!("{}: did not finish", job.scene)),
-        }
-    }
     totals
 }
 

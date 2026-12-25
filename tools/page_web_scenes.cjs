@@ -108,7 +108,8 @@ async function boot({page, album, edition, url, browser}) {
   for (const [what, rule] of Object.entries({
     'the engine is missing': name => name.endsWith('.wasm') ? 404 : undefined,
     'the manifest is missing': name => name.startsWith('/manifests/') ? 404 : undefined,
-    'one file is missing': (() => { let bad; return name => heavy(name) && (bad ??= name) === name ? 404 : undefined; })(),
+    // The others are slow, so many are still under way when this one is given up.
+    'one file is missing': (() => { let bad; return name => !heavy(name) ? undefined : (bad ??= name) === name ? 404 : {wait: 60}; })(),
     'no file arrives': name => heavy(name) ? 'fail' : undefined,
   })) {
     const broken = await browser.open();
@@ -684,10 +685,18 @@ async function netplay({page, album, url, browser}) {
     const before = await volume();
     await page.key('F11');
     await album.game(page, 'volume changed in the match', [await volume() === before && `F11 leaves the volume at ${before}`]);
+    // On a slow line some keys of the host arrive when the match is already over.
+    await page.run(() => {
+      const {send} = WebSocket.prototype;
+      WebSocket.prototype.send = function (data) {
+        setTimeout(() => this.readyState === WebSocket.OPEN && send.call(this, data), 150);
+      };
+    });
+    await sleep(500);
     await guest.run('window.__lf2OpenOnline()');
     await guest.clickOn('#netLeave');
     await page.until('/离开/.test(document.getElementById("netNotice").textContent)', 'the news', 10000);
-    await sleep(500); // The keys that were still on their way must not change what it says.
+    await sleep(500); // Those keys must not change what it says.
     const news = await textOf(page, '#netNotice');
     await pageShot(page, album, 'the guest has left, host', [!/离开/.test(news) && `the notice is: ${news}`], {text: news});
     await guest.until('document.getElementById("netCreate")', 'the first window', 10000);

@@ -74,9 +74,9 @@ impl Default for CorpseTimers {
 /// fighters can hold each other in the air for good, and a beam the one it bounces off. The original
 /// has no limit, see `docs/original-parity.md`.
 ///
-/// No move that ends by itself holds anybody for longer than 294 ticks, and the slowest one that
-/// goes on until a key is pressed, Firzen's cannon, takes 331 to kill. So this saves nobody whom a
-/// single move would have killed.
+/// The number is measured. With it every move of Kate's fighters still ends the same way for somebody
+/// who stands still: whom it would have killed dies, if a little later. 210 and 300 let some live.
+/// What it does end are the pauses of those who block a beam and lose nothing.
 pub const MAX_PAUSE_TICKS: i16 = 330;
 
 /// Ticks without a pause that a character gets after [`MAX_PAUSE_TICKS`]. Hits count as always.

@@ -28,7 +28,7 @@ use crate::MenuRouter;
 use lf2_audio::{AudioMixer, BgmCommand};
 use lf2_core::{
     ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ReplayFrame10, UiSoundId, VirtualKey,
-    FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
+    VisualRng, FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
     TICK_STEP_BATTLE_MS,
 };
 use std::sync::Arc;
@@ -94,6 +94,8 @@ pub struct Lf2App {
 
     pub router: MenuRouter,
     pub world: WorldState,
+    /// See [`Self::set_random_seed`].
+    rand_state: Option<u32>,
     pub lua: LuaSandbox,
     pub lua_hot_reload: HotReloadManager,
     pub last_lua_error: Option<String>,
@@ -161,6 +163,7 @@ impl Lf2App {
             fallback_roster: default_fallback_roster(),
             router,
             world: WorldState::new(edition),
+            rand_state: None,
             lua: LuaSandbox::new(SandboxConfig::default()),
             lua_hot_reload: HotReloadManager::new(),
             last_lua_error: None,
@@ -219,6 +222,33 @@ impl Lf2App {
     #[inline]
     pub fn is_online(&self) -> bool {
         self.online.active || self.rollback.is_some()
+    }
+
+    /// Makes the random players, maps and menu pictures of this run depend on `seed`. Without it
+    /// they are the same in every run, which is what tests want.
+    ///
+    /// Parity: `WinMain` (`0x0043cf40`) calls `srand(timeGetTime())`, and each "Game Start" of the
+    /// main menu (`0x004246b0`) fills the random table from there. The pictures behind the menus
+    /// follow the clock too (`0x00423840`). Online matches bring a seed of their own.
+    pub fn set_random_seed(&mut self, seed: u32) {
+        self.rand_state = Some(seed);
+        self.router.visual_rng =
+            VisualRng::new(u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let router = &mut self.router;
+        router.title.roll_background(&mut router.visual_rng);
+        self.request_redraw();
+        self.refill_random_table();
+    }
+
+    /// Some matches begin without "Game Start", from a button of the web page for example, so a
+    /// new world needs this as well.
+    fn refill_random_table(&mut self) {
+        if self.is_online() {
+            return;
+        }
+        if let Some(state) = &mut self.rand_state {
+            self.world.rng.refill(state);
+        }
     }
 
     /// Enables or disables 120/240Hz sub-tick visual position interpolation (leaves
@@ -349,6 +379,7 @@ impl Lf2App {
 
         // Step 5: Reset simulation world & arena bounds
         self.world = WorldState::new(edition);
+        self.refill_random_table();
         if let Some(bg) = db.backgrounds.first() {
             self.active_bg_id = bg.id;
             self.world.set_background(bg, 0);
@@ -1664,6 +1695,7 @@ impl Lf2App {
         self.renderer.set_hitbox_debug(saved.saved_debug);
         self.router.input.reset();
         self.world.rng.reset();
+        self.refill_random_table();
         self.world.stage_runtime.reset_hero_bag();
         self.world.stage_runtime.current_stage_id = 0;
         self.world.stage_runtime.current_phase = 0;
@@ -2029,6 +2061,7 @@ impl Lf2App {
         self.world.cheat_lf2net = self.router.input.cheat_lf2net;
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
         self.world.rng.reset();
+        self.refill_random_table();
         self.router.change_scene(SceneId::Title, Some(&self.vfs));
         self.render();
     }
@@ -2308,6 +2341,7 @@ impl Lf2App {
         for act in actions {
             match act {
                 HostAction::PlayUiSound(id) => self.play_ui_sound(*id),
+                HostAction::RefillRandomTable => self.refill_random_table(),
                 HostAction::ShowKateModal => {
                     self.host_events.push(HostCallbackEvent::ShowKateModal);
                 }

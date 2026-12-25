@@ -9,6 +9,7 @@ fn main() -> std::process::ExitCode {
 
     use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
+    use lf2_desktop::netplay::clock_seed;
     use lf2_desktop::notice::NoticeHost;
     use lf2_desktop::saved_controls;
     use lf2_net::UdpRoomRelay;
@@ -69,6 +70,10 @@ fn main() -> std::process::ExitCode {
             }
             for pack_src in &cfg.mount_packs {
                 host.mount_pack_async(pack_src);
+            }
+            // A run without a window is a test and has to repeat.
+            if let Some(seed) = cfg.seed.or_else(|| (!cfg.headless).then(clock_seed)) {
+                host.app_mut().set_random_seed(seed);
             }
 
             if let Err(err) = host.start_netplay(&cfg) {

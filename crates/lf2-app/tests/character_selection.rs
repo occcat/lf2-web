@@ -121,6 +121,25 @@ fn over_after(app: &mut Lf2App) -> Option<usize> {
     })
 }
 
+/// Puts the second fighter in front of the first, who punches once.
+fn first_hurts_second(app: &mut Lf2App) -> bool {
+    for (slot, x) in [(0, 550), (1, 600)] {
+        let fighter = &mut app.world.pool.slots[slot];
+        fighter.blink_time = 0;
+        fighter.facing = 0;
+        fighter.x = x;
+        fighter.x_position = f64::from(x);
+        fighter.z = 400;
+        fighter.z_position = 400.0;
+    }
+    app.world.pool.slots[0].frame_id1 = PUNCH;
+    let before = app.world.pool.slots[1].hp;
+    for _ in 0..30 {
+        app.step_one_tick();
+    }
+    app.world.pool.slots[1].hp < before
+}
+
 #[test]
 fn players_choose_a_fighter_then_a_team_and_can_go_back() {
     let mut app = choose_mode(GameMode::Vs);
@@ -303,18 +322,45 @@ fn independent_players_fight_each_other() {
     assert_eq!(over_after(&mut app), None);
 
     // They hurt each other, and the match is over when one is down.
-    for (slot, x) in [(0, 550), (1, 600)] {
-        let fighter = &mut app.world.pool.slots[slot];
-        fighter.blink_time = 0;
-        fighter.facing = 0;
-        fighter.x = x;
-        fighter.x_position = f64::from(x);
-        fighter.z = 400;
-        fighter.z_position = 400.0;
-        fighter.hp = 20;
-    }
-    app.world.pool.slots[0].frame_id1 = PUNCH;
+    assert!(first_hurts_second(&mut app));
+    app.world.pool.slots[1].hp = 0;
     assert!(over_after(&mut app).is_some());
+}
+
+/// Every mode has its own teams to begin with, and only "VS mode" keeps the ones chosen before.
+#[test]
+fn every_mode_begins_with_its_own_teams() {
+    let teams = |app: &Lf2App| app.router.char_select.slots.map(|slot| slot.team);
+    assert_eq!(teams(&choose_mode(GameMode::Vs)), [0; 8]);
+    assert_eq!(teams(&choose_mode(GameMode::Stage)), [1; 8]);
+    let mut battle = choose_mode(GameMode::Battle);
+    assert_eq!(teams(&battle), [1, 1, 1, 1, 2, 2, 2, 2]);
+
+    let select = &mut battle.router.char_select;
+    select.enter(GameMode::Vs);
+    assert_eq!(select.slots.map(|slot| slot.team), [1, 1, 1, 1, 2, 2, 2, 2]);
+    select.enter(GameMode::Stage);
+    assert_eq!(select.slots.map(|slot| slot.team), [1; 8]);
+}
+
+#[test]
+fn players_on_a_stage_do_not_hurt_each_other() {
+    for survival in [false, true] {
+        let mut app = choose_mode(GameMode::Stage);
+        for seat in [0, 1] {
+            press(&mut app, seat, &[Attack, Attack]);
+        }
+        wait_for_computers(&mut app);
+        press(&mut app, 0, &[Attack]);
+        if survival {
+            press_vk(&mut app, VirtualKey::Down);
+            press_vk(&mut app, VirtualKey::Left);
+        }
+        fight(&mut app);
+        assert_eq!(app.world.is_survival_stage, survival);
+        assert_eq!(teams(&app)[..2], [1, 1]);
+        assert!(!first_hurts_second(&mut app));
+    }
 }
 
 /// On a stage everybody is in team 1, and computers can come along.

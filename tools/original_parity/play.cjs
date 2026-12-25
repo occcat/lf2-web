@@ -49,8 +49,13 @@ class Port {
       for (const line of lines) this.waiting.shift().resolve(view(JSON.parse(line)));
     });
   }
-  fail(error) { for (const { reject } of this.waiting.splice(0)) reject(error); }
+  fail(error) {
+    this.failed ??= error;
+    for (const { reject } of this.waiting.splice(0)) reject(error);
+  }
   ask(line) {
+    // Nobody answers any more. A promise that is never settled would end this program without a word.
+    if (this.failed) return Promise.reject(this.failed);
     return new Promise((resolve, reject) => { this.waiting.push({ resolve, reject }); this.child.stdin.write(`${line}\n`); });
   }
   start({ stage, character, seed, difficulty = 1, phase, others = [] }) {
@@ -119,22 +124,29 @@ class Original {
   close() {}
 }
 
-/** What `compare` looks at. A slot from 50 on only says when something else was free. */
+/**
+ * What `compare` looks at. A slot from 50 on only says when something else was free. Standing and
+ * walking count as one pose: whoever stops walking stands a few ticks later in the port, which is
+ * intended (docs/original-parity.md), and from then on is at another point of the standing frames.
+ */
+const pose = o => (o.type === 0 && (o.state === 0 || o.state === 1) ? 'on foot' : `f${o.frame}`);
 const describe = state => state.objects.filter(o => o.id !== DEBRIS).map(o =>
-  `${o.slot < 50 ? o.slot : '-'} ${o.id}@${o.x},${o.y},${o.z} f${o.frame} ${o.left ? 'left' : 'right'} hp${o.hp} mp${o.mp}`);
+  `${o.slot < 50 ? o.slot : '-'} ${o.id}@${o.x},${o.y},${o.z} ${pose(o)} ${o.left ? 'left' : 'right'} hp${o.hp} mp${o.mp}`);
 
 async function compare(original, port, options, bot, ticks) {
   let ours = await port.start(options);
   let theirs = await original.start({ ...options, first: ours.objects[0] });
+  let apart = null; // the first tick in which one side drew more random numbers, often the cause of what shows later
   for (let tick = 1; tick <= ticks; tick++) {
     const keys = bot(ours), drawn = [ours.draws, theirs.draws];
     ours = await port.step(keys);
     theirs = await original.step(keys);
+    const draws = [ours.draws, theirs.draws].map((n, i) => (n - drawn[i] + RANDOM[1]) % RANDOM[1]);
+    if (draws[0] !== draws[1]) apart ??= { tick, draws, decisions: theirs.decisions };
     const [a, b] = [describe(ours), describe(theirs)];
     const only = { port: a.filter(line => !b.includes(line)), original: b.filter(line => !a.includes(line)) };
     if (!only.port.length && !only.original.length && ours.phase === theirs.phase && ours.stage === theirs.stage) continue;
-    const draws = [ours.draws, theirs.draws].map((n, i) => (n - drawn[i] + RANDOM[1]) % RANDOM[1]);
-    return { tick, keys, only, phase: [ours.phase, theirs.phase], draws, decisions: theirs.decisions };
+    return { tick, keys, only, phase: [ours.phase, theirs.phase], apart };
   }
   return null;
 }
@@ -198,9 +210,11 @@ async function main() {
       const found = await compare(original, port, { ...setup, character, seed }, bot(), ticks);
       console.log(`${edition} stage ${stage} character ${character} seed ${seed}: ${found ? `tick ${found.tick} differs` : `the same for ${ticks} ticks`}`);
       if (!found) continue;
-      console.log(`  phase ${found.phase.join(' and ')}, random draws ${found.draws.join(' and ')} (port, original), keys ${found.keys}`);
+      console.log(`  phase ${found.phase.join(' and ')} (port, original), keys ${found.keys}`);
       for (const side of ['port', 'original']) for (const line of found.only[side].slice(0, 6)) console.log(`  ${side.padEnd(8)} ${line}`);
-      console.log(`  the original drew for ${found.decisions.join(' ') || 'nothing'}`);
+      if (!found.apart) { console.log('  both drew as many random numbers'); continue; }
+      const { tick, draws, decisions } = found.apart;
+      console.log(`  first drew differently in tick ${tick}: ${draws.join(' and ')} random numbers, the original for ${decisions.join(' ') || 'nothing'}`);
     }
     port.close();
     return;
@@ -220,4 +234,7 @@ async function main() {
 }
 
 module.exports = { Original, Port, compare, game, view };
-if (require.main === module) main().catch(error => { console.error(error); process.exit(1); });
+if (require.main === module) {
+  process.exitCode = 1; // unless it gets to the end
+  main().then(() => { process.exitCode = 0; }, error => { console.error(error); process.exit(1); });
+}

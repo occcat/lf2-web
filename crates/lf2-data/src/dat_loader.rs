@@ -486,8 +486,8 @@ impl FileDef {
     /// A file before anything is read into it (`0x0040bbf0`, `0x0040ef70`).
     ///
     /// The original has no defaults for the walking and running speeds: it parses into memory it does
-    /// not clear, so a file without them gets whatever was there. The 3000 is a choice of the port.
-    /// Every character of the five editions sets all eight, only weapons and the like leave them out.
+    /// not clear, so a file without them gets whatever was there. The 3000 comes from the C++ port.
+    /// Characters get `set_usual_speeds` instead, the rest never walks.
     pub fn new(id: u32, obj_type: u32) -> Self {
         Self {
             id,
@@ -524,6 +524,19 @@ impl FileDef {
             frames: SparseFrameTable::new(),
             data_crc: 0,
         }
+    }
+
+    /// Walks and runs like an ordinary fighter. For characters that do not say how fast they are,
+    /// which happens in homemade data only: every character of the five editions sets all eight.
+    pub(crate) fn set_usual_speeds(&mut self) {
+        self.walking_speed = 4.0;
+        self.walking_speedz = 2.0;
+        self.running_speed = 8.0;
+        self.running_speedz = 2.0;
+        self.heavy_walking_speed = 3.0;
+        self.heavy_walking_speedz = 1.5;
+        self.heavy_running_speed = 5.0;
+        self.heavy_running_speedz = 1.5;
     }
 
     #[inline]
@@ -937,6 +950,9 @@ pub fn parse_dat_content_with_sounds(
     mut inout_crc: Option<&mut i32>,
 ) -> FileDef {
     let mut f = FileDef::new(id, obj_type);
+    if obj_type == TYPE_CHARACTER {
+        f.set_usual_speeds();
+    }
     let mut scan = DatScanner::new(content);
     let mut had_duplicate_frame = false;
 
@@ -1762,6 +1778,35 @@ mod tests {
             "repeated"
         );
         assert_eq!(starts(["(0)", "", "(x)", "(9-0)"]), counted, "never read");
+    }
+
+    #[test]
+    fn characters_without_speeds_walk_like_an_ordinary_fighter() {
+        let speeds = |header: &str, obj_type: u32| {
+            let text = format!("<bmp_begin>\nname: X\n{header}\n<bmp_end>");
+            let f = parse_dat_content(text.as_bytes(), 1, obj_type);
+            [
+                (f.walking_speed, f.walking_speedz),
+                (f.running_speed, f.running_speedz),
+                (f.heavy_walking_speed, f.heavy_walking_speedz),
+                (f.heavy_running_speed, f.heavy_running_speedz),
+            ]
+        };
+        let usual = [(4.0, 2.0), (8.0, 2.0), (3.0, 1.5), (5.0, 1.5)];
+        assert_eq!(speeds("", TYPE_CHARACTER), usual);
+
+        let [_, _, heavy_walk, heavy_run] = usual;
+        let some = "walking_speed 5.5\nrunning_speed 0\nrunning_speedz 1.3";
+        assert_eq!(
+            speeds(some, TYPE_CHARACTER),
+            [(5.5, 2.0), (0.0, 1.3), heavy_walk, heavy_run],
+            "what the file says stays"
+        );
+        // As in the C++ port, whose checksums of all files `dist_parity` compares.
+        assert_eq!(
+            speeds("", lf2_core::TYPE_LIGHT_WEAPON),
+            [(3000.0, 3000.0); 4]
+        );
     }
 
     /// Written like the files of the game, where the list comes after the picture section.

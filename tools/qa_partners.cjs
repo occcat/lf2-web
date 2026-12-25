@@ -139,6 +139,8 @@ function drivePuppet(Module, c, repeat, acts) {
   const frame = () => match.now.fighters[0].frame;
   for (let swings = 0; frame() !== c.source_frame; ++swings) {
     if (swings === 20) throw new Error('Never happened: frame ' + c.source_frame);
+    // The swing before may have knocked the target down, and nothing hits a target on the ground.
+    match.until(() => match.now.fighters[1].frame < 4, 200, 'the target standing');
     match.tap(0, 'attack');
     match.until(() => [242, 243].includes(frame()) || frame() < 4, 60, 'the end of the swing');
   }

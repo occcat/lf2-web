@@ -2,6 +2,7 @@
 
 pub mod battle_setup;
 pub mod char_select;
+pub mod demo;
 pub mod mode_select;
 pub mod net_lobby;
 pub mod options;

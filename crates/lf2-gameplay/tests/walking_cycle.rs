@@ -135,12 +135,12 @@ fn neither_does_one_who_carries_something_heavy() {
     let db = synthetic_db();
     for keys in [RIGHT, DOWN] {
         let mut world = world_with_fighter(&db);
-        assert!(world.spawn_fighter(&db, 60, STONE, 1, 600, 400, true));
-        world.pool.slots[60].frame_id1 = 20;
-        (
-            world.pool.slots[60].weapon_type,
-            world.pool.slots[60].holder_id,
-        ) = (-2, 0);
+        let stone = &mut world.pool.slots[60];
+        stone.reset();
+        stone.file_idx = db.file_idx_by_id(STONE).expect("known id");
+        stone.frame_id1 = 20;
+        (stone.weapon_type, stone.holder_id) = (-2, 0);
+        world.pool.exists[60] = true;
         (
             world.pool.slots[0].weapon_type,
             world.pool.slots[0].weapon_id,

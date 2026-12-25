@@ -16,8 +16,10 @@ use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
-    battle_setup::format_battle_formation, default_fallback_roster, random_arena, CharSlotUi,
-    HostAction, SceneId,
+    battle_setup::format_battle_formation,
+    default_fallback_roster,
+    demo::{DemoMatch, DEMO_MP},
+    random_arena, standard_heroes, CharSlotUi, HostAction, SceneId,
 };
 use crate::state_json::{
     build_human_players_json, serialize_state_json, ArmyJson, ArmyUnitJson, FighterJson,
@@ -25,7 +27,7 @@ use crate::state_json::{
 };
 use crate::stream_mount::PackStagingSession;
 use crate::MenuRouter;
-use lf2_audio::{AudioMixer, BgmCommand};
+use lf2_audio::{bgm_track_filepath, AudioMixer, BgmCommand};
 use lf2_core::{
     ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ReplayFrame10, UiSoundId, VirtualKey,
     VisualRng, FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
@@ -35,8 +37,8 @@ use std::sync::Arc;
 
 use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
-    step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot, NoopObserver,
-    PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
+    starting_slot, step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot,
+    NoopObserver, PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
     WorldRollbackSim, WorldState,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
@@ -833,21 +835,21 @@ impl Lf2App {
         if self.online.active {
             return;
         }
-        for i in 0..8usize {
-            if self.world.pool.exists[i] {
-                let o = &mut self.world.pool.slots[i];
-                if o.hp > 0 && o.hp < 500 {
-                    o.hp = 500;
-                    o.dark_hp = 500;
-                }
-                o.mp = 500;
+        let fighters: Vec<usize> = self.world.starters().collect();
+        for slot in fighters {
+            let o = &mut self.world.pool.slots[slot];
+            if o.hp > 0 && o.hp < 500 {
+                o.hp = 500;
+                o.dark_hp = 500;
             }
+            o.mp = 500;
         }
         self.play_ui_sound(UiSoundId::Join);
         self.request_redraw();
     }
 
-    /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`).
+    /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`). If the first
+    /// player does not take part, it is the next one who does.
     pub fn trigger_p1_frame(&mut self, frame_id: i32, facing: i32) -> i32 {
         if self.online.active {
             return 0;
@@ -855,14 +857,18 @@ impl Lf2App {
         let Some(db) = self.db.as_ref() else {
             return 0;
         };
-        if !self.world.pool.exists[0] {
+        let Some(slot) = self
+            .world
+            .starters()
+            .find(|&slot| self.world.human_seat_in_slot(slot).is_some())
+        else {
             return 0;
-        }
-        let fidx = self.world.pool.slots[0].file_idx;
+        };
+        let fidx = self.world.pool.slots[slot].file_idx;
         let Some(file) = db.file(fidx) else {
             return 0;
         };
-        let o = &self.world.pool.slots[0];
+        let o = &self.world.pool.slots[slot];
         let actively_caught = (o.frame_id1 as usize) < MAX_FRAMES
             && file
                 .frames
@@ -934,7 +940,7 @@ impl Lf2App {
             }
         }
 
-        let o = &mut self.world.pool.slots[0];
+        let o = &mut self.world.pool.slots[slot];
         o.mp = 500;
         if o.hp < 200 {
             o.hp = 500;
@@ -1149,11 +1155,19 @@ impl Lf2App {
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
         self.world.slots = [PlayerSlotConfig::default(); 8];
 
+        let demo = (selected_mode == GameMode::Demo).then(|| {
+            let slots = &mut self.router.char_select.slots;
+            let last_fighters = slots.map(|slot| slot.roster_idx);
+            let demo = DemoMatch::draw(&mut self.world.rng, &db, last_fighters);
+            *slots = demo.slots;
+            demo
+        });
+
         // Choose arena background (rematch preserves prior rolled bg; Random -1 -> id lookup -> Arena 99)
         let mut chosen_bg_id = if rematch {
             self.round_bg_id
         } else {
-            selected_bg_id
+            demo.as_ref().map_or(selected_bg_id, |demo| demo.bg_id)
         };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
             chosen_bg_id = random_arena(&mut self.world.rng, &db).id;
@@ -1215,13 +1229,7 @@ impl Lf2App {
 
         let z_mid = (self.world.bg_zmin + self.world.bg_zmax) / 2;
         let roster = db.roster.as_slice();
-        let std_heroes: Vec<usize> = roster
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, e)| e.id > 0 && e.id < 30)
-            .map(|(i, _)| i)
-            .collect();
+        let std_heroes = standard_heroes(roster);
 
         // Left behind if the player went from a championship straight to another match.
         if !matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
@@ -1281,6 +1289,16 @@ impl Lf2App {
                     };
                 (320 + num_fighters as i32 * 130, z, FACING_LEFT)
             };
+            let (x, z, facing, mp) = match &demo {
+                Some(demo) => (
+                    demo.positions[i].0,
+                    demo.positions[i].1,
+                    FACING_RIGHT,
+                    DEMO_MP,
+                ),
+                None if selected_mode == GameMode::Vs => (x, z, facing, 200),
+                None => (x, z, facing, 500),
+            };
 
             // Everyone comes to a championship match as the last one left them.
             let contestant = self.world.tournament_active_match.as_ref();
@@ -1289,21 +1307,18 @@ impl Lf2App {
                 self.world.tournament_mgr.contestants[seat.contestant as usize].hp
             });
 
-            let obj = &mut self.world.pool.slots[num_fighters];
+            let slot = starting_slot(i, ui_slot.is_human);
+            let obj = &mut self.world.pool.slots[slot];
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
-            obj.team = battle_team(ui_slot.team, num_fighters);
-            obj.owner = i as i32;
+            obj.team = battle_team(ui_slot.team, slot);
+            obj.owner = slot as i32;
             obj.hp = hp;
             obj.dark_hp = hp;
             obj.max_hp = hp;
             obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
-            obj.mp = if selected_mode == GameMode::Vs {
-                200
-            } else {
-                500
-            };
+            obj.mp = mp;
             obj.blink_time = 75;
             obj.x = x;
             obj.y = 0;
@@ -1314,12 +1329,12 @@ impl Lf2App {
             obj.facing = facing;
             obj.frame_id1 = 0;
 
-            self.world.pool.exists[num_fighters] = true;
+            self.world.pool.exists[slot] = true;
             self.world.slots[i] = PlayerSlotConfig {
                 joined: true,
                 is_human: ui_slot.is_human,
                 char_id: entry.id,
-                team: battle_team(ui_slot.team, num_fighters),
+                team: battle_team(ui_slot.team, slot),
             };
             num_fighters += 1;
         }
@@ -1328,9 +1343,11 @@ impl Lf2App {
             self.deploy_armies(&db);
         }
 
-        // On a stage they all enter from the left.
+        // On a stage they all enter from the left. The draws go by slot, so humans come first.
         if selected_mode == GameMode::Stage {
-            for fighter in &mut self.world.pool.slots[..num_fighters] {
+            let fighters: Vec<usize> = self.world.starters().collect();
+            for slot in fighters {
+                let fighter = &mut self.world.pool.slots[slot];
                 fighter.x = 50 + self.world.rng.next(0xdf, 30);
                 fighter.x_position = f64::from(fighter.x);
             }
@@ -1345,6 +1362,8 @@ impl Lf2App {
             if !self.world.stage_has_own_music(&db, stage_id) {
                 self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
             }
+        } else if let Some(demo) = demo {
+            self.audio.bgm.play(bgm_track_filepath(demo.music));
         } else {
             let lot = self.router.visual_rng.next_u32();
             self.audio.bgm.play_choice(lot);
@@ -1367,16 +1386,12 @@ impl Lf2App {
         let world = &mut self.world;
         let depth = world.bg_zmax - world.bg_zmin;
         for seat in 0..world.slots.len() {
-            let fighter = (0..20)
-                .find(|&slot| world.pool.exists[slot] && world.seat_in_slot(slot) == Some(seat));
-            let Some(slot) = fighter else {
+            let is_human = world.slots[seat].is_human;
+            let slot = starting_slot(seat, is_human);
+            if !world.pool.exists[slot] {
                 continue;
-            };
-            let draw = if world.slots[seat].is_human {
-                0x127
-            } else {
-                0x125
-            };
+            }
+            let draw = if is_human { 0x127 } else { 0x125 };
             let leader = &mut world.pool.slots[slot];
             (leader.x, leader.armor_multiplier) = if leader.team == 1 {
                 (EDGE_DISTANCE, armies.team1_defense as u32)
@@ -1437,6 +1452,16 @@ impl Lf2App {
         self.router.battle_setup.resume(mouse);
         (self.router.char_select).show_options(crate::MatchOption::Fight, mouse);
         self.flush_bgm_commands();
+    }
+
+    /// Follows one demo with another, as the original does until a player leaves (`0x00429730`).
+    fn start_next_demo(&mut self) {
+        // The speed that F5 chose stays.
+        let fast_forward = self.world.fast_forward;
+        self.audio.stop_all();
+        self.reset_bg_anim();
+        self.enter_battle_from_loading(false);
+        self.world.fast_forward = fast_forward;
     }
 
     // =========================================================================
@@ -2142,12 +2167,9 @@ impl Lf2App {
         } else {
             Vec::new()
         };
-        let mut slot_inputs = [None; 8];
-        for (p, slot) in slot_inputs.iter_mut().enumerate().take(4) {
-            if self.world.slots[p].joined && self.world.slots[p].is_human {
-                *slot = Some(self.sample_player_input(p));
-            }
-        }
+        // Also of those who did not join, because the keys of every player close the score board.
+        let slot_inputs =
+            std::array::from_fn(|seat| (seat < 4).then(|| self.sample_player_input(seat)));
         let (input, ctrl) = (&self.router.input, &self.router.control_cfg);
         let curtain_action_pressed = input.is_vk_just_pressed(VirtualKey::Space)
             || input.is_vk_just_pressed(VirtualKey::Return)
@@ -2203,8 +2225,11 @@ impl Lf2App {
         }
 
         let events = std::mem::take(&mut self.world.world_events);
+        let next_demo = events.contains(&WorldEvent::NextDemo);
         if let Some(next) = self.apply_world_events(events, suppress_audio) {
             self.leave_finished_match(next);
+        } else if next_demo {
+            self.start_next_demo();
         }
         Some(rec)
     }
@@ -2272,6 +2297,8 @@ impl Lf2App {
                         });
                     }
                 }
+                // The caller starts the next demo.
+                WorldEvent::NextDemo => {}
                 WorldEvent::TournamentMatchFinished => next_scene = Some(SceneId::Tournament),
             }
         }
@@ -2661,10 +2688,7 @@ impl Lf2App {
 
             snap.active_objects = self.world.pool.exists.iter().filter(|&&e| e).count();
 
-            for i in 0..8usize {
-                if !self.world.pool.exists[i] {
-                    continue;
-                }
+            for i in self.world.starters() {
                 let o = &self.world.pool.slots[i];
                 let Some(f) = db.file(o.file_idx) else {
                     continue;

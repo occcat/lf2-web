@@ -75,8 +75,8 @@ pub use weapon::{
     world_validate_weapon_holders, wpoint_sync_single,
 };
 pub use world::{
-    CorpseTimers, FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent, WorldState,
-    FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, STUCK_CORPSE_TICKS,
+    starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent,
+    WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, STUCK_CORPSE_TICKS,
 };
 
 #[cfg(test)]
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(pool.slots[2].frame_id1, 290);
         assert!(!pool.exists[3]);
 
-        // Time runs out: Freeze returns to the same slot, still controlled by the same player.
+        // Time runs out: Freeze returns to the same slot, and his score still counts in the same one.
         pool.slots[2].frame_id1 = 0;
         pool.slots[2].firen_counter = 0;
         world_process_firzen_fusion(&mut pool, &db, 0);
@@ -1312,7 +1312,8 @@ jump_distancez 3.0
         let mut world = WorldState::new(Edition::Vanilla);
         world.spawn_fighter(&db, 0, 11, 1, 400, 400, true);
         world.spawn_fighter(&db, 1, 7, 2, 700, 400, false);
-        world.pool.slots[1].firen_counter = 10;
+        let computer = starting_slot(1, false);
+        world.pool.slots[computer].firen_counter = 10;
         world.pool.slots[0].x_velocity = 500.0; // Runaway velocity test (|v| > 120 clamped!)
 
         // Tick 1: verify double firzen_fusion decrement (10 -> 8) & runaway velocity clamp
@@ -1322,7 +1323,7 @@ jump_distancez 3.0
         };
         world.step_battle_frame(&db, &FrameInput::default(), &mut obs);
         assert_eq!(
-            world.pool.slots[1].firen_counter, 8,
+            world.pool.slots[computer].firen_counter, 8,
             "firen_counter decrements twice per tick"
         );
         assert_eq!(

@@ -6,10 +6,12 @@ use crate::record::Record;
 use lf2_core::{GameMode, VirtualKey};
 use lf2_data::AssetDb;
 use lf2_gameplay::{
-    FrameInput, InputState, TournamentController, TournamentMatchType, WorldEvent, WorldState,
+    starting_slot, FrameInput, InputState, TournamentController, TournamentMatchType, WorldEvent,
+    WorldState,
 };
 
-/// One participant: `(character id, team, x, z, scripted human)`.
+/// One participant: `(character id, team, x, z, scripted human)`. The place in the list is the seat.
+/// Only the first four seats can have humans, as in the original.
 type Entrant = (u32, u32, i32, i32, bool);
 
 /// A fixed match. The same scenario runs under every edition's rules.
@@ -62,8 +64,8 @@ pub const SCENARIOS: &[Scenario] = &[
             (2, 1, 780, 400, true),
             (4, 1, 860, 430, false),
             (50, 1, 640, 380, false),
-            (5, 2, 1000, 360, true),
-            (10, 2, 1080, 400, true),
+            (5, 2, 1000, 360, false),
+            (10, 2, 1080, 400, false),
             (37, 2, 1160, 430, false),
             (51, 2, 1240, 380, false),
         ],
@@ -120,8 +122,8 @@ pub const SCENARIOS: &[Scenario] = &[
         mode: GameMode::OneOnOne,
         entrants: &[(8, 1, 500, 390, true), (5, 2, 700, 390, false)],
         prepare: |game| {
-            for seat in 0..2 {
-                game.world.pool.slots[seat].hp = 60;
+            for slot in [starting_slot(0, true), starting_slot(1, false)] {
+                game.world.pool.slots[slot].hp = 60;
             }
             let WorldState {
                 tournament_mgr,

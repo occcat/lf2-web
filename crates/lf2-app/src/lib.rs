@@ -329,9 +329,7 @@ impl MenuRouter {
                     self.input.clear_fkey_latches();
                 }
                 HostAction::StartDemoBattle => {
-                    if let Some(world) = world.as_deref_mut() {
-                        self.char_select.setup_demo_slots(roster, &mut world.rng);
-                    }
+                    self.char_select.enter_demo();
                     self.change_scene(SceneId::Loading, vfs);
                 }
                 HostAction::SaveControlConfig(cfg) => self.save_controls((**cfg).clone()),

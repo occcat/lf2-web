@@ -85,10 +85,11 @@ pub const OUT_OF_REACH_TICKS: u16 = 450;
 
 /// Ticks that a character may wait for a signal, see [`waits_for_signal`]. After that it stands.
 ///
-/// NTSD's Itachi waits like this in frame 152 of his Tsukuyomi for the crow he sent out. If somebody
-/// strikes the victim free just then, the crow has nobody to hold, vanishes and never gives the sign.
-/// He stands there for good, no key does anything and nobody can hit him. When he is an enemy the
-/// stage hangs. 2.0a does the same with this data, see `docs/original-parity.md`.
+/// NTSD's Itachi waits like this in frame 152 of his Tsukuyomi for the crow he sent out. If the
+/// victim gets away just then, mostly by a blow from somebody else, the crow has nobody to hold,
+/// vanishes and never gives the sign. He stands there for good, no key does anything and nobody can
+/// hit him. When he is an enemy the stage hangs. 2.0a does the same with this data. The signal
+/// takes 6 or 7 ticks when it comes, see `docs/original-parity.md`.
 pub const LOST_SIGNAL_TICKS: u16 = 60;
 
 /// Whether only a signal ends this frame. It leads back to itself, has no body that somebody could

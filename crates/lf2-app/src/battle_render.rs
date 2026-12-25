@@ -14,8 +14,8 @@
 //! 8. Real-time world-space `F10` hitbox debug overlay (`draw_hitbox_debug_overlay`)
 
 use lf2_core::{
-    Edition, GameMode, MemoryVfs, ObjSlot, MAX_FRAMES, MAX_OBJECTS, TYPE_CHARACTER, WINDOW_HEIGHT,
-    WINDOW_WIDTH,
+    Edition, GameMode, MemoryVfs, ObjSlot, BROKEN_WEAPON_DAT, MAX_FRAMES, MAX_OBJECTS,
+    TYPE_CHARACTER, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{Object, WorldState};
@@ -55,18 +55,26 @@ impl BattleRenderConfig {
 /// Where to draw an object. Something born while the frames advance has only its exact position until
 /// the bounds of the next tick round it, like the smoke of a burning fighter. The original draws
 /// before the frames advance and so never shows it earlier.
-pub(crate) fn drawn_position(obj: &Object) -> (i32, i32, i32) {
-    (
-        obj.x_position as i32,
-        obj.y_position as i32,
-        obj.z_position as i32,
-    )
+///
+/// Only smoke and splinters are born at a height of their own. The exact height of anybody else says
+/// nothing while a hit pauses them or somebody holds them: it can be 70 pixels off for seconds, and
+/// the original draws the rounded one.
+pub(crate) fn drawn_position(db: &AssetDb, obj: &Object) -> (i32, i32, i32) {
+    let scatters = db
+        .file(obj.file_idx)
+        .is_some_and(|file| file.id == BROKEN_WEAPON_DAT);
+    let y = if scatters {
+        obj.y_position as i32
+    } else {
+        obj.y
+    };
+    (obj.x_position as i32, y, obj.z_position as i32)
 }
 
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
 #[inline]
-pub fn object_to_render_view(slot: usize, obj: &Object) -> EntityRenderView {
-    let (x, y, z) = drawn_position(obj);
+pub fn object_to_render_view(db: &AssetDb, slot: usize, obj: &Object) -> EntityRenderView {
+    let (x, y, z) = drawn_position(db, obj);
     EntityRenderView {
         slot: slot as u16,
         frame_id: obj.frame_id1,
@@ -170,7 +178,7 @@ fn collect_visible_opponents(
         if db.file(obj.file_idx).is_none() {
             continue;
         }
-        let mut view = object_to_render_view(i, obj);
+        let mut view = object_to_render_view(db, i, obj);
         if let Some((vx, vy, vz)) = cfg.visual_override(i) {
             (view.x, view.y, view.z) = (vx, vy, vz);
         }
@@ -242,7 +250,7 @@ pub fn render_battle_world(
                 };
             }
         }
-        let depth = |idx: usize| drawn_position(&world.pool.slots[idx]).2;
+        let depth = |idx: usize| drawn_position(db, &world.pool.slots[idx]).2;
         depth(a).cmp(&depth(b))
     });
 
@@ -278,7 +286,7 @@ pub fn render_battle_world(
         if let Some(sh_tex) = shadow_tex {
             if world.is_shadow_visible(db, ObjSlot(idx as u16)) {
                 let o = &world.pool.slots[idx];
-                let (sx, _, sz) = vis_override.unwrap_or_else(|| drawn_position(o));
+                let (sx, _, sz) = vis_override.unwrap_or_else(|| drawn_position(db, o));
                 renderer.draw_shadow(sh_tex, sx, sz, view_x, 0, sh_w, sh_h);
             }
         }
@@ -305,7 +313,7 @@ pub fn render_battle_world(
             }
         }
 
-        let mut view = object_to_render_view(idx, &world.pool.slots[idx]);
+        let mut view = object_to_render_view(db, idx, &world.pool.slots[idx]);
         if let Some((vx, vy, vz)) = vis_override {
             view.x = vx;
             view.y = vy;
@@ -374,7 +382,7 @@ pub fn render_battle_world(
         for p in 0..8usize {
             if world.pool.exists[p] {
                 if let Some(f) = db.file(world.pool.slots[p].file_idx) {
-                    primary_views[p] = object_to_render_view(p, &world.pool.slots[p]);
+                    primary_views[p] = object_to_render_view(db, p, &world.pool.slots[p]);
                     primary_valid[p] = true;
                     primary_small[p] = f.small.as_str();
                 }
@@ -382,7 +390,7 @@ pub fn render_battle_world(
             let fp = p + 10;
             if world.pool.exists[fp] {
                 if let Some(f) = db.file(world.pool.slots[fp].file_idx) {
-                    fallback_views[p] = object_to_render_view(fp, &world.pool.slots[fp]);
+                    fallback_views[p] = object_to_render_view(db, fp, &world.pool.slots[fp]);
                     fallback_valid[p] = true;
                     fallback_small[p] = f.small.as_str();
                 }
@@ -632,7 +640,7 @@ pub fn render_battle_world(
             Vec::with_capacity(active_indices.len());
         for &idx in &active_indices {
             let o = &world.pool.slots[idx];
-            dbg_entities.push((object_to_render_view(idx, o), o.file_idx.as_usize()));
+            dbg_entities.push((object_to_render_view(db, idx, o), o.file_idx.as_usize()));
         }
         renderer.draw_hitbox_debug_overlay(
             dbg_entities.iter().map(|(v, f)| (v, &db.files[*f])),
@@ -647,12 +655,18 @@ pub fn render_battle_world(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lf2_core::FileIdx;
+    use lf2_data::FileDef;
     use lf2_render::RenderCommand;
 
     /// The smoke of a burning fighter spreads at once, though the simulation rounds its place later.
+    /// The exact height of a fighter whom somebody holds lags behind.
     #[test]
-    fn a_new_object_is_drawn_at_its_exact_place() {
-        let smoke = Object {
+    fn only_smoke_is_drawn_at_its_exact_height() {
+        let mut db = AssetDb::empty(Edition::Vanilla);
+        db.files = vec![FileDef::new(1, 0), FileDef::new(BROKEN_WEAPON_DAT, 5)];
+        let object = |file| Object {
+            file_idx: FileIdx(file),
             x: 600,
             x_position: 626.7,
             y: -40,
@@ -661,8 +675,11 @@ mod tests {
             z_position: 401.2,
             ..Object::default()
         };
-        let view = object_to_render_view(60, &smoke);
-        assert_eq!((view.x, view.y, view.z), (626, -52, 401));
+        let place = |file| {
+            let view = object_to_render_view(&db, 60, &object(file));
+            (view.x, view.y, view.z)
+        };
+        assert_eq!([place(0), place(1)], [(626, -40, 401), (626, -52, 401)]);
     }
 
     #[test]

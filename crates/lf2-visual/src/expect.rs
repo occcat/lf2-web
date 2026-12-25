@@ -6,7 +6,7 @@
 //! from them on purpose are applied as well and reported as [`Departure`].
 
 use lf2_app::battle_render::battle_view_x;
-use lf2_core::{Edition, MemoryVfs, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
+use lf2_core::{Edition, MemoryVfs, BROKEN_WEAPON_DAT, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{AssetDb, BackgroundDef, FileDef, FrameDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{BlendMode, Rect, RenderCommand, TextureCache, TextureId};
@@ -240,7 +240,7 @@ impl Scene<'_> {
         } else {
             0
         };
-        let (world_x, height, depth) = place(object);
+        let (world_x, height, depth) = place(file, object);
         let origin = world_x - self.out.view_x + shake;
         let mut x = origin - frame.centerx;
         if object.facing != FACING_RIGHT {
@@ -300,13 +300,14 @@ impl Scene<'_> {
 }
 
 /// Where an object is drawn: x, height and depth. Smoke and debris are first seen before the bounds of
-/// the next tick round their place, so all three are taken from the exact one.
-pub fn place(object: &Object) -> (i32, i32, i32) {
-    (
-        object.x_position as i32,
-        object.y_position as i32,
-        object.z_position as i32,
-    )
+/// the next tick round their place, so x and depth are taken from the exact one. So is their height,
+/// but not that of others: it can be far off as long as a hit pauses them or somebody holds them.
+pub fn place(file: &FileDef, object: &Object) -> (i32, i32, i32) {
+    let height = match file.id {
+        BROKEN_WEAPON_DAT => object.y_position as i32,
+        _ => object.y,
+    };
+    (object.x_position as i32, height, object.z_position as i32)
 }
 
 /// Everything drawn for the objects of `world`, back to front.
@@ -322,7 +323,7 @@ pub fn battle(
     let mut order: Vec<usize> = slots
         .filter(|&slot| db.file(world.pool.slots[slot].file_idx).is_some())
         .collect();
-    order.sort_by_key(|&slot| place(&world.pool.slots[slot]).2);
+    order.sort_by_key(|&slot| world.pool.slots[slot].z_position as i32);
     let mut scene = Scene {
         world,
         db,
@@ -360,7 +361,7 @@ pub fn battle(
         };
         let frame = file.frames.get(object.frame_id1 as usize);
         if let Some(shadow) = common.shadow.filter(|_| has_shadow(object, file, frame)) {
-            let (world_x, _, depth) = place(object);
+            let (world_x, _, depth) = place(file, object);
             let x = world_x - shadow_w / 2 - scene.out.view_x;
             let command = RenderCommand::BlitSprite {
                 texture: shadow,

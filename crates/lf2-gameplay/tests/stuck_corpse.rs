@@ -1,10 +1,11 @@
-//! Dead enemies must not hang the stage, even when attacks never let them lie down
-//! (`STUCK_CORPSE_TICKS`).
+//! A dead enemy must not hang the stage, even when attacks never let its body land or a computer
+//! player never lets go of it (`STUCK_CORPSE_TICKS`).
 
 use lf2_core::{Edition, GameMode, MemoryVfs};
 use lf2_data::{encrypt_dat, AssetDb};
 use lf2_gameplay::{FrameInput, WorldState, STUCK_CORPSE_TICKS};
 
+const CAUGHT: u32 = 130;
 const FALLING: u32 = 180;
 const LYING: u32 = 230;
 const SCENE: u32 = 368;
@@ -31,6 +32,7 @@ id: 0 file: bg\arena.dat
     let mut fighter = String::from("<bmp_begin>\nname: Fighter\n<bmp_end>\n");
     for (frame, state, wait, next) in [
         (0, 0, 3, 999),
+        (CAUGHT, 18, 3, 0),
         (180, 12, 3, 0),
         (181, 12, 3, 0),
         (182, 12, 3, 0),
@@ -40,9 +42,14 @@ id: 0 file: bg\arena.dat
         (230, 14, 30, 219),
         (368, 3, 3000, 180),
     ] {
+        let cpoint = match frame {
+            CAUGHT => "cpoint: kind: 2 x: 42 y: 39 cpoint_end:",
+            _ => "",
+        };
         fighter.push_str(&format!(
             "<frame> {frame} pose pic: 0 state: {state} wait: {wait} next: {next} \
-             centerx: 40 centery: 79 bdy: kind: 0 x: 20 y: 18 w: 43 h: 62 bdy_end: <frame_end>\n"
+             centerx: 40 centery: 79 {cpoint} \
+             bdy: kind: 0 x: 20 y: 18 w: 43 h: 62 bdy_end: <frame_end>\n"
         ));
     }
     vfs.write_file("data/fighter.dat", encrypt_dat(fighter.as_bytes()));
@@ -66,14 +73,18 @@ fn stage_with(db: &AssetDb, setup: impl FnOnce(&mut lf2_gameplay::Object)) -> Wo
     world
 }
 
-/// Runs `ticks` frames, with the body thrown back into the air before each of them.
-fn juggle(world: &mut WorldState, db: &AssetDb, ticks: u16) {
+/// Runs `ticks` frames, with the body put into `frame` at height `y` before each of them.
+fn keep_up(world: &mut WorldState, db: &AssetDb, ticks: u16, frame: u32, y: i32) {
     for _ in 0..ticks {
         let enemy = &mut world.pool.slots[ENEMY];
-        enemy.frame_id1 = FALLING;
-        (enemy.y, enemy.y_position, enemy.y_velocity) = (-60, -60.0, -3.0);
+        enemy.frame_id1 = frame;
+        (enemy.y, enemy.y_position, enemy.y_velocity) = (y, f64::from(y), -3.0);
         world.step_frame(db, &FrameInput::default());
     }
+}
+
+fn juggle(world: &mut WorldState, db: &AssetDb, ticks: u16) {
+    keep_up(world, db, ticks, FALLING, -60);
 }
 
 #[test]
@@ -101,9 +112,39 @@ fn a_body_kept_in_the_air_uses_its_next_life_in_the_end() {
     assert_eq!((enemy.team, enemy.hp, enemy.reserve), (5, 500, 1));
 }
 
-/// The count restarts whenever the body lies, and nobody else is counted.
+/// Kate's Katian holds on until a button is pressed, which a computer player without a living
+/// opponent never does.
 #[test]
-fn only_a_waiting_body_that_never_lies_is_counted() {
+fn a_body_nobody_lets_go_of_is_gone_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| enemy.hp = 0);
+    keep_up(&mut world, &db, STUCK_CORPSE_TICKS - 1, CAUGHT, 4);
+    assert!(world.pool.exists[ENEMY]);
+    keep_up(&mut world, &db, 1, CAUGHT, 4);
+    assert!(!world.pool.exists[ENEMY], "the stage can go on");
+}
+
+/// NTSD's paper bombs leave a character behind that plays an endless frame for the enemies' side.
+#[test]
+fn a_helper_that_stays_without_hp_is_gone_in_the_end() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, |enemy| {
+        (enemy.hp, enemy.clone, enemy.frame_id1) = (0, 0, SCENE);
+    });
+    let mut stays = |ticks: u16| {
+        for _ in 0..ticks {
+            world.step_frame(&db, &FrameInput::default());
+        }
+        world.pool.exists[ENEMY]
+    };
+    assert!(stays(STUCK_CORPSE_TICKS - 1));
+    assert!(!stays(1), "the stage can go on");
+}
+
+/// The count restarts whenever the body lies, and nobody else is counted. A character that came on
+/// with 0 HP is not dead, it times a scene.
+#[test]
+fn only_a_body_that_never_lies_is_counted() {
     let db = synthetic_db();
     let mut world = stage_with(&db, |enemy| (enemy.hp, enemy.join_hp) = (0, 80));
     juggle(&mut world, &db, STUCK_CORPSE_TICKS - 1);
@@ -115,11 +156,15 @@ fn only_a_waiting_body_that_never_lies_is_counted() {
     juggle(&mut world, &db, STUCK_CORPSE_TICKS - 1);
     assert_eq!(world.pool.slots[ENEMY].team, 5);
 
-    for (mode, hp, join_hp) in [(GameMode::Vs, 0, 80), (GameMode::Stage, 20, 80)] {
-        let mut world = stage_with(&db, |enemy| (enemy.hp, enemy.join_hp) = (hp, join_hp));
+    for (mode, hp, max_hp) in [
+        (GameMode::Vs, 0, 500),
+        (GameMode::Stage, 20, 500),
+        (GameMode::Stage, 0, 0),
+    ] {
+        let mut world = stage_with(&db, |enemy| (enemy.hp, enemy.max_hp) = (hp, max_hp));
         world.mode = mode;
         juggle(&mut world, &db, 3);
-        assert_eq!(world.corpse_timers.0, [0; 400], "{mode:?} {hp} {join_hp}");
+        assert_eq!(world.corpse_timers.0, [0; 400], "{mode:?} {hp} {max_hp}");
     }
 }
 

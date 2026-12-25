@@ -217,7 +217,7 @@ impl Session {
 
     /// Keeps the fighter alive, walks it to the next part of the stage and ends parts that drag on.
     fn move_on(&mut self) {
-        let crossing = self.app.world.stage_go_indicator;
+        let crossing = self.app.world.stage_exit_open;
         self.app.world.slots[0].is_human = crossing;
         // Turning up and down gets it around stones and boxes, a jump out from between them. The jump
         // also ends moves that go on for as long as there is mana.
@@ -241,9 +241,7 @@ impl Session {
         if world.stage_runtime.phase_ticks < STAGE_PART_TICKS {
             return;
         }
-        for waiting in &mut world.stage_runtime.active_queue {
-            waiting.remaining_times = 0;
-        }
+        world.stage_runtime.active_queue.clear();
         for slot in FIRST_ENEMY..MAX_OBJECTS {
             if world.pool.slots[slot].team == ENEMY_TEAM {
                 world.pool.exists[slot] = false;

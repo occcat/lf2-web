@@ -91,6 +91,18 @@ impl StageCatalog {
         self.stages.get(&stage_id)
     }
 
+    /// The stage that follows `stage_id` through its exit, `None` for the last one of a chapter.
+    pub fn next_in_chapter(&self, stage_id: u32) -> Option<u32> {
+        let next = stage_id + 1;
+        (!next.is_multiple_of(10) && self.stages.contains_key(&next)).then_some(next)
+    }
+
+    /// The first stage of the chapter after that of `stage_id`. Survival (`50`) is not one of them.
+    pub fn next_chapter(&self, stage_id: u32) -> Option<u32> {
+        let next = (stage_id / 10 + 1) * 10;
+        (next < 50 && self.stages.contains_key(&next)).then_some(next)
+    }
+
     pub fn stage_count(&self) -> usize {
         self.stages.len()
     }

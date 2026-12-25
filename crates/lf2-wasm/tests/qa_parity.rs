@@ -186,7 +186,10 @@ fn real_vanilla_qa_skill_visual_and_stage_smoke() {
     assert_eq!(host.qa_stage_start(52, 0, 1, 1, 1, 1, 0), 1);
     let st = host.qa_stage_advance(60, 0);
     assert!(st.contains("\"ticks\":60"), "expected 60 stage ticks: {st}");
-    assert!(st.contains("\"f6\":1"), "assisted stage must tap F6: {st}");
+    assert!(
+        st.contains("\"f6\":0"),
+        "assisted stage must not tap F6: {st}"
+    );
 }
 
 #[test]

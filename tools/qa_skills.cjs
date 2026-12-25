@@ -18,6 +18,11 @@ function simulate(Module, c, repeat, held, distance, opts = {}) {
   return JSON.parse(Module.ccall('qa_skill', 'string', params.map(v => typeof v), params));
 }
 
+// A frame without a wait is over in the tick a key leads to it, so only the one after it is seen.
+function passed(expected, result) {
+  return expected.timing[0]?.[1] === 1 && expected.frames.length > 1 && expected.frames[1] === result.frames[0];
+}
+
 function examine(plan, c, result) {
   if (result.error) return [result.error];
   const flags = [];
@@ -30,7 +35,8 @@ function examine(plan, c, result) {
   }
   if (c.target_alternatives) {
     const options = Object.keys(c.target_alternatives).map(Number);
-    const found = [...result.entries, ...result.frames].find(frame => options.includes(frame));
+    const found = [...result.entries, ...result.frames].find(frame => options.includes(frame)) ??
+      options.find(frame => passed(c.target_alternatives[frame], result));
     if (found == null) flags.push('input');
     else expected = c.target_alternatives[found];
   } else if (c.keys.length && !result.entries.includes(expected.on_command?.target_frame ?? c.target_frame)) {

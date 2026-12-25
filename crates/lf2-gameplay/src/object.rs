@@ -375,6 +375,15 @@ impl Object {
         };
     }
 
+    /// The exact place, of which `x`, `y` and `z` are the whole pixels.
+    pub(crate) fn exact_place(&self) -> [f64; 3] {
+        [self.x_position, self.y_position, self.z_position]
+    }
+
+    pub(crate) fn set_exact_place(&mut self, place: [f64; 3]) {
+        [self.x_position, self.y_position, self.z_position] = place;
+    }
+
     /// Unified `U02 (@0x008)` invincibility check (`blink_time != 0`).
     #[inline]
     pub const fn is_invincible(&self) -> bool {

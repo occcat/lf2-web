@@ -89,7 +89,7 @@ pub fn object_process_hit_fa(
     };
     let hit_fa = cur_frame.hit_fa as i32;
     let file_id = file.id;
-    let (owner, team, ox, oy, oz, ovx, ovy, ovz, oxp, oyp, ozp, facing) = {
+    let (owner, team, ox, oy, oz, ovx, ovy, ovz, place, facing) = {
         let o = &pool.slots[oid];
         (
             o.owner,
@@ -100,9 +100,7 @@ pub fn object_process_hit_fa(
             o.x_velocity,
             o.y_velocity,
             o.z_velocity,
-            o.x_position,
-            o.y_position,
-            o.z_position,
+            o.exact_place(),
             o.facing,
         )
     };
@@ -358,6 +356,7 @@ pub fn object_process_hit_fa(
                 facing,
             ) {
                 let bat = &mut pool.slots[s.as_usize()];
+                bat.set_exact_place(place);
                 // mirror_vanilla_bat_launch (a7a3cc7): mirror initial X velocity on left-facing Vanilla bat launch
                 let mut vx = f64::from(rng.next(4, 21) - 11);
                 if db.edition == Edition::Vanilla && facing == FACING_LEFT {
@@ -409,9 +408,7 @@ pub fn object_process_hit_fa(
         ) {
             let jb = &mut pool.slots[s.as_usize()];
             jb.y = rng.next(8, 7) - 3 + oy;
-            jb.x_position = oxp;
-            jb.y_position = oyp;
-            jb.z_position = ozp;
+            jb.set_exact_place(place);
             jb.z_velocity = (3.0 - f64::from(rng.next(11, 24)) * 0.25) + ovz;
             jb.chase_target = if cand_count == 0 {
                 oid as i32
@@ -453,6 +450,7 @@ pub fn object_process_hit_fa(
                         FACING_RIGHT,
                     ) {
                         let angel = &mut pool.slots[s.as_usize()];
+                        angel.set_exact_place(place);
                         angel.x_velocity = f64::from((ally_x - angel.x) / 50);
                         angel.y_velocity = 0.0;
                         angel.z_velocity = 0.0;
@@ -514,6 +512,7 @@ pub fn object_process_hit_fa(
                         break;
                     };
                     let sp = &mut pool.slots[s.as_usize()];
+                    sp.set_exact_place(place);
                     if hit_fa == 6 {
                         sp.x_velocity = f64::from((enemy_x - sp.x) / 50);
                         sp.y_velocity = f64::from(-4 - rng.next(14, 4));
@@ -539,7 +538,7 @@ pub fn object_process_hit_fa(
     }
 
     if hit_fa == 7 {
-        object_spawn_opoint(
+        if let Some(s) = object_spawn_opoint(
             pool,
             db,
             file_id,
@@ -553,7 +552,9 @@ pub fn object_process_hit_fa(
             0.0,
             0.0,
             FACING_RIGHT,
-        );
+        ) {
+            pool.slots[s.as_usize()].set_exact_place(place);
+        }
     } else if hit_fa == 10 {
         let obj = &mut pool.slots[oid];
         obj.x_velocity += if obj.x_velocity >= 0.0 { 1.1 } else { -1.1 };

@@ -8,9 +8,7 @@ const path = require('node:path');
 const {parseArgs} = require('node:util');
 const checks = require('./page_checks.cjs');
 const {parseObject, spritePoints} = require('./page_objects.cjs');
-const {Browser, serve} = require('./page_browser.cjs');
-
-const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
+const {Browser, EDITIONS, serve} = require('./page_browser.cjs');
 
 // What the data files of an edition say, read without the engine.
 class GameData {

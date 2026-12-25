@@ -89,6 +89,7 @@ async function boot({page, album, edition, url, browser}) {
   }
   await page.intercept(null);
   await page.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
+  await pageShot(page, album, 'opened directly', [await page.wrongEdition()]);
 
   // Another edition, over the title of this one.
   const other = edition === 'ntsd' ? 'vanilla' : 'ntsd';
@@ -98,7 +99,10 @@ async function boot({page, album, edition, url, browser}) {
   await pageShot(page, album, `changing to ${other}`);
   await page.intercept(null);
   await page.until('window.__lf2KateWeb?.isReady()', 'the other edition', 180000);
-  await pageShot(page, album, `changed to ${other}`, [await page.run('window.__lf2KateWeb.getEdition()') !== other && 'another edition is shown']);
+  await pageShot(page, album, `changed to ${other}`, [
+    await page.run('window.__lf2KateWeb.getEdition()') !== other && 'another edition is shown',
+    await page.wrongEdition(),
+  ]);
 
   // Everything that can be missing.
   for (const [what, rule] of Object.entries({

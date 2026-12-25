@@ -193,6 +193,31 @@ fn the_first_units_come_on_with_the_first_tick() {
     assert_eq!(titled, 70);
 }
 
+/// The stage is directed before the frames advance (`0x0041BC90`), so newcomers do not lose a tick.
+#[test]
+fn whoever_comes_on_takes_part_in_the_same_tick() {
+    let mut game = Match::start(0);
+    game.tick();
+    assert_eq!(game.world.pool.slots[ENEMY].wait_counter, 1);
+}
+
+/// The edge of the arena holds a flying fighter back, but does not take the speed.
+#[test]
+fn the_edge_of_the_arena_leaves_a_fighter_the_speed() {
+    let mut game = Match::start(0);
+    for (edge, speed) in [(0, -12.0), (WIDTH, 12.0)] {
+        game.world.stage_player_x_bound = 0;
+        game.world.mode = GameMode::Vs;
+        game.move_to(0, edge - speed as i32 / 4);
+        let fighter = &mut game.world.pool.slots[0];
+        (fighter.y, fighter.y_position) = (-200, -200.0);
+        fighter.x_velocity = speed;
+        game.tick();
+        let fighter = &game.world.pool.slots[0];
+        assert_eq!((fighter.x, fighter.x_velocity), (edge, speed));
+    }
+}
+
 #[test]
 fn a_phase_lasts_until_no_enemy_exists_whatever_their_hp() {
     let mut game = Match::start(0);
@@ -387,7 +412,7 @@ fn a_chapter_ends_with_a_key_and_the_next_one_begins_afresh() {
     assert!(events.contains(&WorldEvent::BackgroundChanged { bg_index: 2 }));
     assert!(events.contains(&WorldEvent::BgmStageDefault(2)));
     let player = &game.world.pool.slots[0];
-    assert_eq!((player.hp, player.mp, player.blink_time), (500, 500, 75));
+    assert_eq!((player.hp, player.mp, player.blink_time), (500, 500, 74));
     game.tick();
     assert_eq!(game.place(), (10, 0));
     assert!(game.world.stage_overlay.title);
@@ -407,6 +432,44 @@ fn the_last_chapter_leads_to_the_ending() {
     game.world.slots[0].is_human = false;
     game.until(|world| world.curtain_active);
     assert!(game.world.stage_runtime.cleared);
+}
+
+/// The original ignores F1 and F2 there (`0x00416dd0`, `0x00416df0`).
+#[test]
+fn the_ending_cannot_be_paused() {
+    let leaving = |phase: i32| {
+        let mut game = clear_chapter(40);
+        game.world.slots[0].is_human = false;
+        game.world.input_phase = phase;
+        game.until(|world| world.stage_fade > 0);
+        game
+    };
+    for phase in 0..2 {
+        let start = leaving(phase).until(|world| world.curtain_active);
+        // `None` presses nothing. A key pressed in the last two ticks before the ending would take
+        // effect in it.
+        let views = [None, Some(VirtualKey::F1), Some(VirtualKey::F2)].map(|key| {
+            (start - 2..start + 4).map(move |pressed| {
+                let mut game = leaving(phase);
+                let mut silent = false;
+                for tick in 0..start + 30 {
+                    match key {
+                        Some(key) if tick == pressed => game.press(key),
+                        _ => game.tick(),
+                    }
+                    for event in &game.world.world_events {
+                        if let WorldEvent::BgmPause(paused) = event {
+                            silent = *paused;
+                        }
+                    }
+                }
+                assert!(game.world.curtain_active && !game.world.battle_paused && !silent);
+                game.world.survival_runtime.curtain_view()
+            })
+        });
+        let views: Vec<_> = views.into_iter().flatten().collect();
+        assert!(views.iter().all(|view| *view == views[0]), "{views:?}");
+    }
 }
 
 #[test]

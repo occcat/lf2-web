@@ -54,6 +54,10 @@ function readOptions(args) {
       case '--fighters':
         options.fighters = parseList(value);
         break;
+      case '--allies':
+        options.allies = parseList(value);
+        assert(options.allies.length <= 3, `At most three computers: ${value}`);
+        break;
       case '--start':
         options.starts = parseList(value);
         break;
@@ -103,7 +107,8 @@ function stageDefinitions(Module) {
 }
 
 function run(Module, character, seed, options, sections) {
-  const start = options.start;
+  const { start, allies } = options;
+  if (allies) Module._lf2_qa_stage_allies(...[0, 1, 2].map(i => allies[i] ?? -1));
   const startResult = Module._lf2_qa_stage_start(
     character.id, start, options.difficulty, seed, +options.assisted, +options.cpu,
     start === 50 ? options.waveGoal : 0,
@@ -114,12 +119,14 @@ function run(Module, character, seed, options, sections) {
   if (options.audit) Module._qa_audit_begin();
   const events = [];
   const completed = [];
+  const boards = [];
   const started = performance.now();
   let snapshot = { ticks: 0, status: 'running' };
   while (snapshot.ticks < options.budget && snapshot.status === 'running') {
     const budget = Math.min(1000, options.budget - snapshot.ticks);
     const ptr = Module._lf2_qa_stage_advance(budget, options.stopAfter ?? 0);
     snapshot = JSON.parse(Module.UTF8ToString(ptr));
+    if (allies) boards.push(...snapshot.boards);
     for (const event of snapshot.events) {
       events.push(event);
       if (event.fromStage !== event.stage) {
@@ -138,8 +145,8 @@ function run(Module, character, seed, options, sections) {
   return {
     edition: options.edition,
     character: { id: character.id, name: character.name, nameZh: character.nameZh },
-    seed, start, assisted: options.assisted, difficulty: options.difficulty,
-    ...snapshot, completed, missing, events, ms: Math.round(performance.now() - started),
+    seed, start, assisted: options.assisted, difficulty: options.difficulty, ...(allies && { allies }),
+    ...snapshot, completed, missing, ...(allies && { boards }), events, ms: Math.round(performance.now() - started),
     ...(options.audit && { audit: JSON.parse(Module.UTF8ToString(Module._qa_audit_report())) }),
   };
 }
@@ -149,7 +156,7 @@ function unplayed(character, seed, options, status, error) {
     edition: options.edition,
     character: { id: character.id, name: character.name, nameZh: character.nameZh },
     seed, start: options.start, assisted: options.assisted, difficulty: options.difficulty,
-    status, error, ticks: 0, completed: [], missing: [], events: [],
+    ...(options.allies && { allies: options.allies }), status, error, ticks: 0, completed: [], missing: [], events: [],
   };
 }
 

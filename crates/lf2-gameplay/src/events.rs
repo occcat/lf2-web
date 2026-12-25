@@ -20,6 +20,13 @@ pub trait SimObserver {
 
     #[inline(always)]
     fn on_opoint_spawn(&mut self, _owner: i32, _file_id: u32) {}
+
+    /// Whether computer players press keys. Only the comparison with the original's battle loop,
+    /// which runs without them, says no.
+    #[inline(always)]
+    fn computers_decide(&self) -> bool {
+        true
+    }
 }
 
 /// Default no-op observer compiled away completely via monomorphization.

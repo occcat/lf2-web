@@ -2165,8 +2165,6 @@ impl WorldState {
                             no.max_hp = 10;
                             no.dark_hp = 10;
                             no.mp = 5;
-                        } else {
-                            no.mp = 150;
                         }
                     }
 

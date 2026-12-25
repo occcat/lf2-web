@@ -598,6 +598,13 @@ async function netplay({page, album, url, browser}) {
     }, id, value);
     await who.until(`document.getElementById('${id}')?.value === '${value}'`, 'the choice', 5000);
   };
+  // What `who` sends from now on arrives late, in the same order.
+  const slowLine = (who, delay) => who.run(delay => {
+    const send = WebSocket.prototype.sendNow ??= WebSocket.prototype.send;
+    WebSocket.prototype.send = delay ? function (data) {
+      setTimeout(() => this.readyState === WebSocket.OPEN && send.call(this, data), delay);
+    } : send;
+  }, delay);
   const begin = async () => {
     for (const [, who] of both) await who.clickOn('#netReady');
     await page.until('!document.getElementById("netStart").disabled', 'everybody to be ready', 8000);
@@ -630,6 +637,37 @@ async function netplay({page, album, url, browser}) {
     await enterRoom(guest, relay, '客人', await textOf(page, '#netCopy strong'));
     await inLobby(guest);
 
+    // Both go on before the relay has answered what they have just done.
+    const DELAY = 600, GREEN = 3;
+    for (const [, who] of both) await slowLine(who, DELAY);
+    const [first, wanted] = await guest.run(team => {
+      const change = (id, value) => {
+        const select = document.getElementById(id);
+        select.value = value;
+        select.dispatchEvent(new Event('change'));
+      };
+      const {value, options} = document.getElementById('net-fighter-1');
+      const [other] = [...options].filter(option => option.value !== value).slice(-1);
+      change('net-fighter-1', other.value);
+      change('net-team-1', team);
+      return [value, {value: other.value, name: other.text}];
+    }, GREEN);
+    for (let i = 0; i < 2; i++) await page.clickOn('#netBot');
+    await sleep(2 * DELAY);
+    const chosen = await guest.run('["net-fighter-1", "net-team-1"].map(id => Number(document.getElementById(id).value)).join()');
+    const seats = await page.run('[...document.querySelectorAll(".seat")].map(seat => seat.innerText.replace(/\\s+/g, " "))');
+    await pageShot(guest, album, 'two changes at once, guest', [chosen !== `${wanted.value},${GREEN}` && `the guest has ${chosen} instead of ${wanted.value},${GREEN}`]);
+    await pageShot(page, album, 'two changes at once, host', [
+      seats.length !== 4 && `two clicks have added ${seats.length - 2} computers`,
+      !(seats[1].includes(wanted.name) && seats[1].includes('绿队')) && `the guest is shown as ${seats[1]}`,
+    ]);
+    for (const [, who] of both) await slowLine(who, 0);
+    for (let left = seats.length - 3; left >= 0; left--) {
+      await page.run('document.querySelector("[data-remove]").click()');
+      await page.until(`document.querySelectorAll('[data-remove]').length === ${left}`, 'one computer less', 5000);
+    }
+
+    await choose(guest, 'net-fighter-1', first);
     await choose(guest, 'net-team-1', 1);
     for (let i = 0; i < 6; i++) {
       await page.clickOn('#netBot');
@@ -685,13 +723,8 @@ async function netplay({page, album, url, browser}) {
     const before = await volume();
     await page.key('F11');
     await album.game(page, 'volume changed in the match', [await volume() === before && `F11 leaves the volume at ${before}`]);
-    // On a slow line some keys of the host arrive when the match is already over.
-    await page.run(() => {
-      const {send} = WebSocket.prototype;
-      WebSocket.prototype.send = function (data) {
-        setTimeout(() => this.readyState === WebSocket.OPEN && send.call(this, data), 150);
-      };
-    });
+    // Some keys of the host arrive when the match is already over.
+    await slowLine(page, 150);
     await sleep(500);
     await guest.run('window.__lf2OpenOnline()');
     await guest.clickOn('#netLeave');

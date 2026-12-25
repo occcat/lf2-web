@@ -64,7 +64,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 原生客户端可直接复用 [openLink](../relay/link.mjs)，在 `open` 事件后发送命令。构建 QA 产物（`python tools/build_engine.py --release --qa`）后，可参考 [混合协议测试](../relay/rooms.test.mjs) 和 [四端真实对局](../relay/qa-wasm.mjs) 验证跨传输一致性。
 
 - HTTP 首次 `POST /session` 获取令牌。后续携带 `Authorization: Bearer <token>`，POST 发送 `{"ack":0,"commands":[]}`。按 `events` 中递增的 `id` 处理 `data`，下一次回传已连续接收的最大编号。最后 DELETE 释放会话。
-- 协议版本 `v=1`。`create` 创建房间，`lookup` 查询版本，`join` 加入。收到 `seat` 后安全保存本次恢复票据。房间通过 `room` 广播角色、阵营与准备状态。`config`、`select`、`ready`、`start` 负责开局。`leave` 退出并等待 `left` 确认。
+- 协议版本 `v=1`。`create` 创建房间，`lookup` 查询版本，`join` 加入。收到 `seat` 后安全保存本次恢复票据。房间通过 `room` 广播角色、阵营与准备状态。`config`、`select`、`ready`、`start` 负责开局。`config` 每次带整套规则，`select` 每次同时带角色和队伍，后一条会整个替换前一条。命令按先后处理，改动之后发一条 `ping`，收到它的 `pong` 就说明已处理完。网页在那之前以自己的改动为准，连着改几次都会生效。`leave` 退出并等待 `left` 确认。
 - 所有端收到 `prepare` 后丢弃本机残留的战局，使用统一种子、配置和席位从相同的世界开始，等本局贴图和音效加载完再提交 `check`，然后等待 `go`。页面在后台时不等加载，以免拖住队友。每个 `input` 携带对局、同步轮次、帧号及按键。中继集齐后按席位下发 `frame`。客户端只推进连续帧，每 60 帧和结算时核对摘要。不同步会回到准备区。
 
 ## 卡顿和重连

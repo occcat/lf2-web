@@ -92,7 +92,7 @@ mod tests {
         (Edition::Kate1, 2094),
         (Edition::Kate2, 2229),
         (Edition::Kate3, 2231),
-        (Edition::Ntsd, 3042),
+        (Edition::Ntsd, 3050),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below

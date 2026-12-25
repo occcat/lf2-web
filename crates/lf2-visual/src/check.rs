@@ -741,8 +741,7 @@ impl Checker {
                 && held.cpoint.kind == 2;
             // Only this state carries the victim along.
             let carries = holds.state == STATE_CATCHING;
-            // A height below -500 leaves the victim where it is.
-            if !paired || !carries || holds.cpoint.y <= -500 {
+            if !paired || !carries {
                 return None;
             }
             if !self.settled(world, catcher_slot) || !self.settled(world, slot) {

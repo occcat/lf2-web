@@ -6,8 +6,8 @@ use lf2_data::AssetDb;
 use lf2_gameplay::WorldState;
 use lf2_render::{Lf2Renderer, Rect};
 
-const LETTERS: &str = "data/ui/MENU_CLIP3.bmp";
-const SURVIVAL_LETTERS: &str = "data/ui/MENU_CLIP2.bmp";
+pub(crate) const LETTERS: &str = "data/ui/MENU_CLIP3.bmp";
+pub(crate) const SURVIVAL_LETTERS: &str = "data/ui/MENU_CLIP2.bmp";
 
 // The cells lie between the guide lines of the sheets, which are the same in all editions.
 const STAGE: Rect = Rect::new(488, 400, 176, 41);

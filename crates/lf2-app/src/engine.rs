@@ -1335,7 +1335,8 @@ impl Lf2App {
                 self.world.world_events.clear();
             }
         } else {
-            self.audio.bgm.play("bgm/stage1.wma");
+            let lot = self.router.visual_rng.next_u32();
+            self.audio.bgm.play_choice(lot);
         }
 
         self.router.scene = SceneId::Battle;
@@ -2358,6 +2359,14 @@ impl Lf2App {
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
                 }
+                HostAction::ChangeMusic(step) => {
+                    if self.router.char_select.selected_mode == GameMode::Stage {
+                        self.audio.bgm.toggle();
+                    } else {
+                        self.audio.bgm.choose(*step);
+                    }
+                    self.flush_bgm_commands();
+                }
                 // The setup page may still have the music of the last match.
                 HostAction::ChangeScene(SceneId::ModeSelect)
                     if self.audio.bgm.wma_path() != MENU_MUSIC =>
@@ -2531,6 +2540,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            music: self.audio.bgm.track_id(),
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
     }

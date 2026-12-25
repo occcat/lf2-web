@@ -24,6 +24,7 @@ use crate::scenes::tournament::{
 };
 use crate::scenes::{difficulty_name, CharSlotUi, SceneId};
 use crate::MenuRouter;
+use lf2_audio::{bgm_track_name, BGM_TRACK_OFF};
 use lf2_core::{
     ControlConfig, Edition, GameMode, MemoryVfs, VirtualKey, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
@@ -179,6 +180,8 @@ pub struct MenuRenderContext<'a> {
     pub frame_counter: u32,
     pub loading: &'a LoadingRenderState,
     pub recording: &'a RecordingNotifyState,
+    /// The music that the players chose, by its track number.
+    pub music: i32,
 }
 
 #[inline]
@@ -739,6 +742,37 @@ pub fn render_char_select(
             VALUE,
         );
     }
+}
+
+/// Names the music of the next matches in the upper right corner (`0x00402130`). On a stage it can
+/// only be on or off.
+fn render_music_choice(renderer: &mut Lf2Renderer, track: i32, stage: bool) {
+    let name = if stage && track != BGM_TRACK_OFF {
+        "ON"
+    } else {
+        bgm_track_name(track)
+    };
+    // The original has a narrower font and begins at 0x25b.
+    renderer.draw_text(
+        &format!("Music: {name}"),
+        0x236,
+        7,
+        0x5a,
+        0x77,
+        0xd8,
+        1,
+        false,
+    );
+    renderer.draw_text(
+        "(Press Left/Right to change)",
+        0x236,
+        0x18,
+        0x22,
+        0x3f,
+        0xa0,
+        1,
+        false,
+    );
 }
 
 /// Renders `SceneId::Loading` (`app.cpp::render_loading`, `0x004242E0`):
@@ -1634,15 +1668,22 @@ pub fn render_non_battle_scene(
             router.title.menu_bg_idx,
             &router.mode_select,
         ),
-        SceneId::CharSelect => render_char_select(
-            renderer,
-            ctx.vfs,
-            &router.char_select,
-            &router.control_cfg,
-            ctx.roster,
-            ctx.backgrounds,
-            ctx.frame_counter,
-        ),
+        SceneId::CharSelect => {
+            let char_select = &router.char_select;
+            render_char_select(
+                renderer,
+                ctx.vfs,
+                char_select,
+                &router.control_cfg,
+                ctx.roster,
+                ctx.backgrounds,
+                ctx.frame_counter,
+            );
+            if char_select.phase == CharSelectPhase::MatchOptions {
+                let stage = char_select.selected_mode == GameMode::Stage;
+                render_music_choice(renderer, ctx.music, stage);
+            }
+        }
         SceneId::Loading => render_loading(
             renderer,
             ctx.vfs,
@@ -1724,6 +1765,7 @@ mod tests {
             frame_counter: 0,
             loading: &loading,
             recording: &recording,
+            music: 0,
         };
         assert!(render_non_battle_scene(&router_kate, &mut renderer, &ctx));
         renderer.render_to_software(&mut sw);
@@ -2058,6 +2100,7 @@ mod tests {
                 frame_counter: 10,
                 loading: &loading,
                 recording: &recording,
+                music: 0,
             };
             assert!(render_non_battle_scene(&router, &mut renderer, &ctx));
             assert!(
@@ -2076,6 +2119,7 @@ mod tests {
             frame_counter: 0,
             loading: &loading,
             recording: &recording,
+            music: 0,
         };
         assert!(!render_non_battle_scene(
             &router,

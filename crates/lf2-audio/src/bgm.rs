@@ -100,11 +100,7 @@ pub struct BgmController {
     volume: i32,
     track_id: i32,
     wma_path: String,
-    staged_track_path: String,
     saved_stage_track_path: String,
-    track_title: String,
-    hud_text: String,
-    random_counter: u32,
     commands: VecDeque<BgmCommand>,
 }
 
@@ -124,11 +120,7 @@ impl BgmController {
             volume: DEFAULT_BGM_VOLUME,
             track_id: BGM_TRACK_RANDOM,
             wma_path: String::new(),
-            staged_track_path: String::new(),
             saved_stage_track_path: String::new(),
-            track_title: "Random".into(),
-            hud_text: "Music: Random".into(),
-            random_counter: 0,
             commands: VecDeque::new(),
         }
     }
@@ -178,21 +170,6 @@ impl BgmController {
         self.track_id
     }
 
-    #[inline]
-    pub fn staged_track_path(&self) -> &str {
-        &self.staged_track_path
-    }
-
-    #[inline]
-    pub fn track_title(&self) -> &str {
-        &self.track_title
-    }
-
-    #[inline]
-    pub fn hud_text(&self) -> &str {
-        &self.hud_text
-    }
-
     /// Drains all queued [`BgmCommand`]s in FIFO order.
     pub fn take_commands(&mut self) -> Vec<BgmCommand> {
         self.commands.drain(..).collect()
@@ -201,14 +178,6 @@ impl BgmController {
     /// Pops the next queued [`BgmCommand`], if any.
     pub fn pop_command(&mut self) -> Option<BgmCommand> {
         self.commands.pop_front()
-    }
-
-    fn next_random_track(&mut self, rng_choice: Option<i32>) -> i32 {
-        if let Some(c) = rng_choice {
-            return c.clamp(1, 8);
-        }
-        self.random_counter = self.random_counter.wrapping_add(1);
-        ((self.random_counter % 8) + 1) as i32
     }
 
     /// Starts playing `filepath` (`0x00402020`).
@@ -230,42 +199,13 @@ impl BgmController {
         true
     }
 
-    /// Plays a numbered LF2 track (`-1..=8`, `0x004025d0`).
-    pub fn play_track(&mut self, track_id: i32, rng_choice: Option<i32>) -> bool {
-        if track_id == BGM_TRACK_OFF {
-            self.set_enabled(false);
-            self.stop();
-            self.track_id = BGM_TRACK_OFF;
-            self.track_title = "OFF".into();
-            self.hud_text = "Music: OFF".into();
-            return false;
-        }
-
-        self.track_id = track_id;
-        self.track_title = bgm_track_name(track_id).into();
-        self.hud_text = format!("Music: {}", self.track_title);
-
-        if !self.enabled {
-            return false;
-        }
-
-        let chosen = if track_id == BGM_TRACK_RANDOM {
-            self.next_random_track(rng_choice)
-        } else {
-            track_id
+    /// Plays what the players chose for their matches. `lot` decides if that is "Random".
+    pub fn play_choice(&mut self, lot: u32) {
+        let track = match self.track_id {
+            BGM_TRACK_RANDOM => BGM_TRACK_MAIN + (lot % 8) as i32,
+            track => track,
         };
-        let path = bgm_track_filepath(chosen).to_string();
-        self.staged_track_path = path.clone();
-        self.play(&path)
-    }
-
-    /// Plays the currently staged track (`0x004025b0`).
-    pub fn play_staged(&mut self) -> bool {
-        if self.staged_track_path.is_empty() {
-            return false;
-        }
-        let path = self.staged_track_path.clone();
-        self.play(&path)
+        self.play(bgm_track_filepath(track));
     }
 
     /// Stops playback and clears `wma_path` (`0x00402000`).
@@ -304,66 +244,27 @@ impl BgmController {
         }
     }
 
-    /// Authentic menu BGM cycler (`0x00402130`).
-    pub fn menu_input(&mut self, toggle_mode: i32, left: i32, right: i32, rng_choice: Option<i32>) {
-        if toggle_mode == 1 {
-            if left == 0 && right == 0 {
-                if self.track_id != BGM_TRACK_OFF {
-                    self.track_title = "ON".into();
-                }
-            } else if self.track_id == BGM_TRACK_OFF {
-                self.track_id = BGM_TRACK_RANDOM;
-                self.track_title = "ON".into();
-            } else {
-                self.track_id = BGM_TRACK_OFF;
-            }
-        } else {
-            if right != 0 {
-                self.track_id += 1;
-            }
-            if self.track_id > 8 {
-                self.track_id = BGM_TRACK_OFF;
-            }
-            if left != 0 {
-                self.track_id -= 1;
-            }
-            if self.track_id < BGM_TRACK_OFF {
-                self.track_id = 8;
-            }
-
-            if self.track_id == BGM_TRACK_OFF {
-                self.track_title = "OFF".into();
-                self.staged_track_path.clear();
-            } else if (0..=8).contains(&self.track_id) {
-                self.track_title = bgm_track_name(self.track_id).into();
-                let chosen = if self.track_id == BGM_TRACK_RANDOM {
-                    self.next_random_track(rng_choice)
-                } else {
-                    self.track_id
-                };
-                self.staged_track_path = bgm_track_filepath(chosen).into();
-            }
-        }
-
-        if self.track_id != BGM_TRACK_OFF {
-            self.enabled = true;
-        } else {
-            self.track_title = "OFF".into();
-            self.enabled = false;
-            self.stop();
-        }
-        self.hud_text = format!("Music: {}", self.track_title);
+    /// Chooses the music of the next matches (`0x00402130`): nothing, a random track, or one of the
+    /// tracks. It starts with the match, but silence begins at once.
+    pub fn choose(&mut self, step: i32) {
+        self.track_id = (self.track_id + 1 + step).rem_euclid(10) - 1;
+        self.set_enabled(self.track_id != BGM_TRACK_OFF);
     }
 
-    pub fn on_stage_start(&mut self, stage_id: i32) {
-        let track_path = if self.track_id == BGM_TRACK_RANDOM {
-            let idx = BGM_TRACK_STAGE1 + ((stage_id - 1).rem_euclid(5));
-            bgm_track_filepath(idx)
-        } else if (BGM_TRACK_MAIN..=BGM_TRACK_BOSS2).contains(&self.track_id) {
-            bgm_track_filepath(self.track_id)
+    /// Turns the music on or off. This is all there is to choose in stage mode, where the stages
+    /// bring their own.
+    pub fn toggle(&mut self) {
+        self.track_id = if self.track_id == BGM_TRACK_OFF {
+            BGM_TRACK_RANDOM
         } else {
-            return;
+            BGM_TRACK_OFF
         };
+        self.set_enabled(self.track_id != BGM_TRACK_OFF);
+    }
+
+    /// Plays the usual track of a stage that does not name any.
+    pub fn on_stage_start(&mut self, stage_id: i32) {
+        let track_path = bgm_track_filepath(BGM_TRACK_STAGE1 + (stage_id - 1).rem_euclid(5));
         self.saved_stage_track_path = track_path.to_string();
         self.play(track_path);
     }

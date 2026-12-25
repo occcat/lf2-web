@@ -252,6 +252,7 @@ fn after_a_battle_the_setup_page_is_as_it_was_left() {
     let armies = setup.teams.clone();
     fight(&mut app);
     ticks(&mut app, 5);
+    let music = app.audio.bgm.wma_path().to_owned();
     let at_start = (reserve(&app), [1, 2].map(|army| units_on_field(&app, army)));
 
     app.world.battle_hud_ctx.reserve_counts[11..].fill(0);
@@ -268,7 +269,7 @@ fn after_a_battle_the_setup_page_is_as_it_was_left() {
     assert_eq!(app.router.battle_setup.cursor, ROW_FIGHT);
     assert_eq!(app.router.battle_setup.teams, armies);
     assert_eq!(app.router.char_select.slots, seats);
-    assert_eq!(app.audio.bgm.wma_path(), "bgm/stage1.wma");
+    assert_eq!(app.audio.bgm.wma_path(), music);
 
     app.send_vk_up(attack);
     app.step_one_tick();

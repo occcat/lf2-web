@@ -1,6 +1,6 @@
 //! Clones outlive their master. The original keeps the master of an object (`+0x2f4`) for the MP a
 //! clone gets back, for transformations and for the scores, but never looks at whether the master
-//! still stands.
+//! still stands. It does not leave clones out either when it counts who is left (`0x0041BC90`).
 
 use lf2_core::{Edition, GameMode, MemoryVfs};
 use lf2_data::{encrypt_dat, AssetDb};
@@ -71,4 +71,16 @@ fn a_clone_outlives_its_master() {
             assert_eq!(world.pool.slots[CLONE].hp, 10, "{edition:?} {mode:?}");
         }
     }
+}
+
+#[test]
+fn a_match_lasts_until_the_clones_have_fallen_too() {
+    let db = db(Edition::Vanilla);
+    let mut world = after_the_master_fell(&db, GameMode::Vs);
+    run(&mut world, &db, 5);
+    assert_eq!((world.round_counter, world.winning_team), (0, -1));
+    let clone = &mut world.pool.slots[CLONE];
+    (clone.hp, clone.dark_hp) = (0, 0);
+    run(&mut world, &db, 5);
+    assert_eq!((world.round_counter, world.winning_team), (5, 2));
 }

@@ -1101,9 +1101,8 @@ impl WorldState {
                     continue;
                 }
                 let o = &self.pool.slots[i];
-                // vs_team_counts_exclude_clones_p4
-                if o.clone < 0
-                    && o.hp > 0
+                // Clones count as well, they may still win for a master who has fallen.
+                if o.hp > 0
                     && db
                         .file(o.file_idx)
                         .is_some_and(|f| f.obj_type == TYPE_CHARACTER)

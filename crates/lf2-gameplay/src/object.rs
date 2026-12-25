@@ -9,6 +9,11 @@ use lf2_lua::EntityVars;
 /// its first tick add to.
 pub(crate) const NEWBORN_SPEED: f64 = 0.1;
 
+/// How many ticks in a row an enemy without HP has been beyond the reach of the players, see
+/// [`OUT_OF_REACH_TICKS`](crate::OUT_OF_REACH_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OutOfReach(pub u16);
+
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 ///
 /// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
@@ -171,6 +176,7 @@ pub struct Object {
     pub ai_target_z: i32,
     pub follow_order: i32,
     pub input_history: [i32; 5],
+    pub out_of_reach: OutOfReach,
 
     /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
     pub vars: EntityVars,
@@ -312,6 +318,7 @@ impl Object {
             ai_target_z: -1000,
             follow_order: 0,
             input_history: [0; 5],
+            out_of_reach: OutOfReach(0),
             vars: EntityVars::new(),
             tag: [0; 24],
             tag_len: 0,

@@ -3,9 +3,9 @@
 
 use lf2_app::scenes::options::OptionsSubstate;
 use lf2_app::{Lf2App, SceneId, VisualInterpState};
-use lf2_core::{Edition, VirtualKey};
+use lf2_core::{Edition, ObjSlot, VirtualKey, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::encrypt_dat;
-use lf2_gameplay::HitSpark;
+use lf2_gameplay::{spawn_projectile, HitSpark};
 use lf2_render::{encode_bmp_24bpp_dims, get_spark_subrect, ReferenceGpu};
 
 const STEP_MS: f64 = 33.0;
@@ -322,6 +322,113 @@ fn camera_scrolls_in_step_with_interpolated_fighters() {
         0,
         "off by default"
     );
+}
+
+/// Puts a new object into the first free slot, like the smoke of a burning fighter.
+fn bear(app: &mut Lf2App, x: i32) -> usize {
+    let db = app.db.as_ref().unwrap();
+    let pool = &mut app.world.pool;
+    let born = spawn_projectile(pool, db, ObjSlot(0), 10, x, 0, 400, 0.0, 0.0, FACING_RIGHT);
+    born.expect("a free slot").as_usize()
+}
+
+fn move_by(app: &mut Lf2App, slot: usize, dx: i32) {
+    let object = &mut app.world.pool.slots[slot];
+    object.x += dx;
+    object.x_position += f64::from(dx);
+}
+
+fn capture(app: &mut Lf2App) {
+    let db = app.db.as_ref().unwrap();
+    app.visual_interp.capture_prev(db, &app.world);
+}
+
+/// Where the object in `slot` is drawn at the beginning, in the middle and at the end of a tick.
+fn drawn_x(app: &Lf2App, slot: usize) -> [i32; 3] {
+    let db = app.db.as_ref().unwrap();
+    [0.0, 0.5, 1.0].map(|alpha| {
+        let places = app.visual_interp.build_overrides(db, &app.world, alpha);
+        places.iter().find(|place| place.0 == slot).unwrap().1
+    })
+}
+
+#[test]
+fn only_the_same_object_is_drawn_between_two_places() {
+    let mut app = battle();
+    app.set_subtick_interpolation(true);
+    let slot = bear(&mut app, 400);
+    capture(&mut app);
+    move_by(&mut app, slot, 30);
+    assert_eq!(drawn_x(&app, slot), [400, 415, 430]);
+    // Whoever turns into another fighter is still the same.
+    app.world.pool.slots[slot].file_idx = app.world.pool.slots[0].file_idx;
+    assert_eq!(drawn_x(&app, slot), [400, 415, 430]);
+
+    // It goes, and within the same tick another one of its kind takes the slot.
+    capture(&mut app);
+    app.world.pool.exists[slot] = false;
+    assert_eq!(bear(&mut app, 480), slot);
+    move_by(&mut app, 0, 10);
+    assert_eq!(
+        drawn_x(&app, slot),
+        [480; 3],
+        "it slides in from the last one"
+    );
+    let x = app.world.pool.slots[0].x;
+    assert_eq!(
+        drawn_x(&app, 0),
+        [x - 10, x - 5, x],
+        "the others still move"
+    );
+
+    // From then on it moves like everybody else.
+    capture(&mut app);
+    move_by(&mut app, slot, 8);
+    assert_eq!(drawn_x(&app, slot), [480, 484, 488]);
+}
+
+#[test]
+fn a_correction_is_not_smoothed_from_one_object_to_another() {
+    let mut app = battle();
+    app.set_subtick_interpolation(true);
+    let slot = bear(&mut app, 400);
+    capture(&mut app);
+    let (mut active, mut places) = ([false; MAX_OBJECTS], [(0, 0); MAX_OBJECTS]);
+    for at in [0, slot] {
+        let object = &app.world.pool.slots[at];
+        (active[at], places[at]) = (true, (object.x, object.y));
+    }
+    // The corrected match has the fighter somewhere else, and another object in the slot.
+    move_by(&mut app, 0, 20);
+    app.world.pool.exists[slot] = false;
+    assert_eq!(bear(&mut app, 700), slot);
+    app.visual_interp
+        .on_rollback_correction(&active, &places, &app.world);
+    assert_eq!(app.visual_interp.smoothing_frames_remaining(0), 2);
+    assert_eq!(app.visual_interp.smoothing_frames_remaining(slot), 0);
+    assert_eq!(drawn_x(&app, slot), [700; 3]);
+}
+
+/// What was left to smooth of one object does not pull the next one in its slot aside.
+#[test]
+fn smoothing_ends_with_its_object() {
+    let mut app = battle();
+    app.set_subtick_interpolation(true);
+    let slot = bear(&mut app, 400);
+    capture(&mut app);
+    let (mut active, mut places) = ([false; MAX_OBJECTS], [(0, 0); MAX_OBJECTS]);
+    (active[slot], places[slot]) = (true, (400, 0));
+    move_by(&mut app, slot, 20);
+    app.visual_interp
+        .on_rollback_correction(&active, &places, &app.world);
+    assert_eq!(app.visual_interp.smoothing_frames_remaining(slot), 2);
+
+    capture(&mut app);
+    app.world.pool.exists[slot] = false;
+    assert_eq!(bear(&mut app, 480), slot);
+    assert_eq!(drawn_x(&app, slot), [480; 3]);
+    capture(&mut app);
+    assert_eq!(drawn_x(&app, slot), [480; 3]);
 }
 
 #[test]

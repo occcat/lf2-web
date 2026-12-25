@@ -2760,7 +2760,7 @@ impl WorldState {
         let bg_zmax = self.bg_zmax;
         let d_bg_w = f64::from(bg_width);
 
-        // Pass 1: Z/X bounds, runaway velocity clamp (|v| > 120), stage player_x_bound & despawns
+        // Pass 1: Z/X bounds, stage player_x_bound & despawns. Speeds stay as they are, however high.
         for idx in 0..MAX_OBJECTS {
             if !self.pool.exists[idx] {
                 continue;
@@ -2784,16 +2784,6 @@ impl WorldState {
                     self.pool.exists[idx] = false;
                 }
             } else if file.obj_type == TYPE_CHARACTER {
-                // A protection of the port, the original has none.
-                if obj.x_velocity < -120.0 || obj.x_velocity > 120.0 {
-                    obj.x_velocity = 0.0;
-                }
-                if obj.y_velocity < -120.0 || obj.y_velocity > 120.0 {
-                    obj.y_velocity = 0.0;
-                }
-                if obj.z_velocity < -120.0 || obj.z_velocity > 120.0 {
-                    obj.z_velocity = 0.0;
-                }
                 let (min_x, max_x) = match idx {
                     20.. => (-100.0, d_bg_w + 100.0),
                     _ if obj.team == 5 => (-300.0, d_bg_w),

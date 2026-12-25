@@ -125,6 +125,10 @@ macro_rules! digest_fields {
     (@one $sink:ident, $name:ident, within_tick) => {
         let _ = $name;
     };
+    // Tells the objects apart for drawing. Golden hashes leave it out as well.
+    (@one $sink:ident, $name:ident, identity) => {
+        let _ = $name;
+    };
     // Follows from the fields that are digested.
     (@one $sink:ident, $name:ident, derived) => {
         let _ = $name;
@@ -418,6 +422,7 @@ digest_structs! {
         state, match_type, difficulty, current_round, contestants, seed_order, match_history,
     }
     Object {
+        #[identity] births,
         file_idx, move_counter, dash_counter, blink_time, x, y, z, attacks, pic_x_gain, y_accl,
         z_accl, x_velocity, y_velocity, z_velocity, x_position, y_position, z_position, frame_id1,
         frame_id2, frame_id3, frame_id4, facing, cpoint_hurt, wait_counter, cpoint_catcher,
@@ -632,6 +637,7 @@ mod tests {
         assert!(!notices(|w| w.hud_visible = false));
         assert!(!notices(|w| w.world_events.push(WorldEvent::ReturnToMenu)));
         assert!(!notices(|w| w.pool.slots[3].spark_count = 1));
+        assert!(!notices(|w| w.pool.slots[3].births = 1));
         assert!(!notices(|w| w.pool.slots[5].kills = 1));
         assert!(!notices(
             |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1

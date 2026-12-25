@@ -21,6 +21,7 @@ pub fn show(args: &Args) -> Result<()> {
     let slot: usize = args.number("slot", 0)?;
     // Zero shows the whole screen.
     let size: usize = args.number("size", 200)?;
+    let follow = args.0.get("follow").is_some_and(|follow| follow == "yes");
 
     let vfs = DistDir::locate().load_vfs(scene.edition, EXTENSIONS);
     let mut session = Session::new(scene.edition, vfs);
@@ -38,17 +39,27 @@ pub fn show(args: &Args) -> Result<()> {
             script: String::new(),
             tick,
             slot,
+            command: String::new(),
         };
         // A stage may lead on to the next chapter.
         let bg = session.background().clone();
+        // Objects outside the picture are only seen when the camera goes to them.
+        let world = &mut session.app.world;
+        let camera = world.camera_x;
+        if follow {
+            let x = world.pool.slots[slot.min(MAX_OBJECTS - 1)].x;
+            let end = (world.bg_width - WINDOW_WIDTH).max(0);
+            world.camera_x = (x - WINDOW_WIDTH / 2).clamp(0, end);
+        }
         checker.look(&mut session.app, &bg, &site);
+        let view = std::mem::replace(&mut session.app.world.camera_x, camera);
         if tick < from || !(tick - from).is_multiple_of(every.max(1)) {
             continue;
         }
         session.app.renderer.render_to_software(&mut screen);
         let world = &session.app.world;
         let object = &world.pool.slots[slot.min(MAX_OBJECTS - 1)];
-        let middle = (object.x - world.camera_x, object.z + object.y - 40);
+        let middle = (object.x - view, object.z + object.y - 40);
         let picture = if size == 0 {
             Picture::screen(&screen)
         } else {

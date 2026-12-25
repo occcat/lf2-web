@@ -13,7 +13,7 @@ use lf2_core::{
     STATE_FALLING, STATE_LYING, STATE_PICKED_CAUGHT, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
 use lf2_gameplay::{
-    initiate_grapple, starting_slot, world_process_firzen_fusion, Object, SimObserver,
+    initiate_grapple, starting_slot, world_process_firzen_fusion, ComputerTeam, Object, SimObserver,
 };
 use lf2_render::Camera;
 use std::collections::BTreeSet;
@@ -107,6 +107,9 @@ pub struct QaStageRun {
     pub allies: usize,
     /// Ticks since the way out opened.
     pub exit_ticks: i32,
+    /// The longest that the computers were late at an exit, and that they went on without the player
+    /// and without a fight.
+    pub longest_wait: ComputerTeam,
     /// Ticks in which the count to the end of the match stood still, because somebody joined after
     /// everybody had fallen: before the score board is up, and behind it.
     pub held_count: i32,
@@ -1570,6 +1573,11 @@ impl QaHost {
             self.step_one_tick_noop();
             self.stage_run.ticks += 1;
 
+            let now = self.world.computer_team;
+            let longest = &mut self.stage_run.longest_wait;
+            longest.late = longest.late.max(now.late);
+            longest.idle = longest.idle.max(now.idle);
+
             let stage = self.world.stage_runtime.current_stage_id;
             let phase = self.world.stage_runtime.current_phase;
             let wave = self.world.survival_runtime.current_wave;
@@ -1718,11 +1726,13 @@ impl QaHost {
             let exit_at = self.world.stage_runtime.bound.min(self.world.bg_width);
             let _ = write!(
                 out,
-                ",\"down\":{},\"exit\":{},\"exitAt\":{exit_at},\"heldCount\":{},\"heldBoard\":{},\"team\":{},\"boards\":[{}]",
+                ",\"down\":{},\"exit\":{},\"exitAt\":{exit_at},\"heldCount\":{},\"heldBoard\":{},\"late\":{},\"idle\":{},\"team\":{},\"boards\":[{}]",
                 run.dead_ticks,
                 run.exit_ticks,
                 run.held_count,
                 run.held_board,
+                run.longest_wait.late,
+                run.longest_wait.idle,
                 self.qa_team(),
                 boards.join(",")
             );

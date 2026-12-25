@@ -2788,10 +2788,12 @@ pub fn world_average_velocities(pool: &mut ObjectPool) {
         let obj = &mut pool.slots[i];
         if obj.shaking == 0 {
             if obj.attacks != 0 {
-                let factor = 2.0 / f64::from(obj.attacks + 1);
-                obj.x_velocity = obj.pic_x_gain * factor;
-                obj.y_velocity = obj.y_accl * factor;
-                obj.z_velocity = obj.z_accl * factor;
+                // Multiplies first, as the original does. The other way round, speeds that decide on
+                // the next frame end up a hair below the whole number they should be.
+                let average = |sum: f64| sum * 2.0 / f64::from(obj.attacks + 1);
+                obj.x_velocity = average(obj.pic_x_gain);
+                obj.y_velocity = average(obj.y_accl);
+                obj.z_velocity = average(obj.z_accl);
                 obj.attacks = 0;
             }
             obj.pic_x_gain = 0.0;

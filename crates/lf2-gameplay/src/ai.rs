@@ -1076,7 +1076,8 @@ pub fn ai_evaluate_character_special(
                     }
                 }
             }
-            // ai_jan_no_empty_return_p6: fall through instead of freezing!
+            // With nobody to heal she lets this tick pass, as in the original.
+            return true;
         }
         if self_mp > 260 && rng.next(0x72, 10) == 0 && dx < 650 && dz < 240 {
             pool.slots[ai_id].click_dua = 3;
@@ -1477,11 +1478,9 @@ pub fn ai_evaluate_dodge(
     let dx_target_lead = ((tgt_x + (tgt_vx as i32) * 2) - self_x).abs();
     let dz = (tgt_z - self_z).abs();
 
-    // ai_dodge_ranged_conjunction_and_ntsd_p6
-    let dodge_is_ranged =
-        db.edition != Edition::Ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT | JAN_DAT);
-    if !dodge_is_ranged
-        && dx_self_lead < 80
+    // The original asks `(id != 4 && id != 5 && id != 31) || id != 36` first, which is always true:
+    // Henry, Rudolf, Hunter and Jan strike at close range like everybody else.
+    if dx_self_lead < 80
         && dz < 5
         && rng.next(0x37, skill3 + 3) == 0
         && target_state != STATE_LYING as i32
@@ -2344,7 +2343,6 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_jump = true;
                 }
 
-                // ai_abs_kite_ranged_and_cancel_p6
                 let ed_is_ntsd = db.edition == Edition::Ntsd;
                 let archer_or_ninja =
                     !ed_is_ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
@@ -2358,7 +2356,9 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_attack = true;
                 }
 
-                // Ranged attacks & corner kite
+                // Ranged attacks & corner kite. 0x004094B0 takes no absolute value of the distance in
+                // x, so whoever stands to the right of the target backs off however far it is.
+                let too_close = tgt_x - self_x < 100 && (tgt_z - self_z).abs() < 80;
                 let mut face_attack = false;
                 if self_wtype == 0 && target_state == STATE_DIZZY as i32 && archer_or_ninja {
                     if ((tgt_x - self_vx_i * 2) - self_x).abs() < 350
@@ -2371,9 +2371,7 @@ pub fn ai_control_object(
                     && target_state != STATE_DIZZY as i32
                     && (archer_or_ninja || (!ed_is_ntsd && cid == JAN_DAT))
                 {
-                    let kite = (tgt_x - self_x).abs() < 100
-                        && (tgt_z - self_z).abs() < 80
-                        && rng.next(0x23, skill3 + 2) == 0;
+                    let kite = too_close && rng.next(0x23, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
                         if !(self_follow != 0 && tgt_far) {
                             edge_move(&mut pool.slots[ai_id], tgt_x, width_limit);
@@ -2394,9 +2392,7 @@ pub fn ai_control_object(
                     && ai_id >= 20
                     && self_team != 5
                 {
-                    let kite = (tgt_x - self_x).abs() < 100
-                        && (tgt_z - self_z).abs() < 80
-                        && rng.next(0x26, skill3 + 2) == 0;
+                    let kite = too_close && rng.next(0x26, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
                         if !(self_follow != 0 && tgt_far) {
                             edge_move(&mut pool.slots[ai_id], tgt_x, width_limit);

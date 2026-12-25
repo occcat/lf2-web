@@ -3,6 +3,7 @@
 //! (`VisualInterpState`), keeping integer simulation hitboxes 100% untouched.
 
 use lf2_core::{CtrlAction, MAX_OBJECTS};
+use lf2_data::AssetDb;
 use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
@@ -55,13 +56,13 @@ impl VisualInterpState {
     }
 
     /// Captures current active positions prior to stepping a simulation tick.
-    pub fn capture_prev(&mut self, world: &WorldState) {
+    pub fn capture_prev(&mut self, db: &AssetDb, world: &WorldState) {
         self.prev_camera_x = Some(world.camera_x);
         for i in 0..MAX_OBJECTS {
             if world.pool.exists[i] {
                 let o = &world.pool.slots[i];
                 self.prev_valid[i] = true;
-                self.prev_pos[i] = drawn_position(o);
+                self.prev_pos[i] = drawn_position(db, o);
             } else {
                 self.prev_valid[i] = false;
                 self.smooth_frames[i] = 0;
@@ -107,7 +108,12 @@ impl VisualInterpState {
     }
 
     /// Computes interpolated `(x, y, z)` display overrides for all active slots at sub-tick `alpha` (`0.0..=1.0`).
-    pub fn build_overrides(&self, world: &WorldState, alpha: f32) -> Vec<(usize, i32, i32, i32)> {
+    pub fn build_overrides(
+        &self,
+        db: &AssetDb,
+        world: &WorldState,
+        alpha: f32,
+    ) -> Vec<(usize, i32, i32, i32)> {
         if !self.enabled {
             return Vec::new();
         }
@@ -118,7 +124,7 @@ impl VisualInterpState {
                 continue;
             }
             let o = &world.pool.slots[i];
-            let (x, y, z) = drawn_position(o);
+            let (x, y, z) = drawn_position(db, o);
             let (mut vx, mut vy, mut vz) = (x as f32, y as f32, z as f32);
             if self.prev_valid[i] {
                 let (px, py, pz) = self.prev_pos[i];

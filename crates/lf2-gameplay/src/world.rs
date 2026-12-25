@@ -31,10 +31,10 @@ use lf2_core::{
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
     LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS, MILK_DAT,
-    RUDOLF_DAT, STATE_BURNING, STATE_DIZZY, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
-    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
-    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
-    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_SELF_DESPAWN,
+    STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK,
+    TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
+    WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef};
 
@@ -98,6 +98,10 @@ impl Default for PauseTimers {
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
 const FIRST_COMPUTER_SLOT: usize = 10;
+
+/// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
+/// get new ones across and upwards only, and so drift a little towards the viewer.
+const NEW_OBJECT_SPEED: f64 = 0.1;
 
 /// The object slot of the fighter who starts the match from `seat`.
 ///
@@ -2057,10 +2061,9 @@ impl WorldState {
                     // QA hook #5
                     observer.on_opoint_spawn(no.owner, of.id);
 
+                    // Only the current frame: the object was not burning a tick ago, and starting on
+                    // frame 0 is no change of frame, so that frame's sound stays silent.
                     no.frame_id1 = op.action;
-                    no.frame_id2 = 0xFFFF;
-                    no.frame_id3 = op.action;
-                    no.frame_id4 = op.action;
                     no.y_velocity = f64::from(op.dvy);
                     no.z_velocity = 0.0;
 
@@ -2133,8 +2136,7 @@ impl WorldState {
                     if count > 1 {
                         let spread = (k as f64 * 10.0) / ((count as f64) - 1.0) - 5.0;
                         no.z_velocity += spread;
-                        // mirror_zero_speed_spread (a2b142b)
-                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread, no.facing);
+                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread);
                     }
 
                     if file.obj_type == TYPE_ATTACK && cf_state == 3003 {
@@ -2244,12 +2246,12 @@ impl WorldState {
                         };
                         let sx = ox + self.rng.next(0, 7) - 3;
                         let sy = oy + self.rng.next(0, 7) - 3;
-                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
                         let mut vy = if matches!(wid, STONE_DAT | WOODEN_BOX_DAT | ICE_SWORD_DAT) {
                             -f64::from(self.rng.next(0, 11) / 2) - 8.0
                         } else {
                             -f64::from(self.rng.next(0, 11) / 2) - 6.0
                         };
+                        let vx = f64::from(self.rng.next(0, 11)) - 5.0;
                         let fid = match wid {
                             STONE_DAT => {
                                 if p < 5 {
@@ -2341,6 +2343,7 @@ impl WorldState {
                         sh.z_position = f64::from(oz);
                         sh.x_velocity = vx;
                         sh.y_velocity = vy;
+                        sh.z_velocity = NEW_OBJECT_SPEED;
                         sh.frame_id1 = fid;
                         self.pool.exists[s.as_usize()] = true;
                     }
@@ -2450,10 +2453,10 @@ impl WorldState {
                             let Some(s) = self.pool.find_free_slot(50) else {
                                 break;
                             };
-                            let xp = f64::from(self.rng.next(200, 39) - 19) + oxp;
-                            let yp = oyp - f64::from(self.rng.next(199, 29));
-                            let vy = -f64::from(self.rng.next(201, 20) / 2) - 8.0;
-                            let vx = opxg * 0.5 + (f64::from(self.rng.next(202, 11)) - 5.0);
+                            let yp = oyp - f64::from(self.rng.next(0xc7, 29));
+                            let xp = f64::from(self.rng.next(0xc8, 39) - 19) + oxp;
+                            let vy = -f64::from(self.rng.next(0xc9, 20) / 2) - 8.0;
+                            let vx = opxg * 0.5 + (f64::from(self.rng.next(0xca, 11)) - 5.0);
                             let fid = if k < 2 {
                                 120
                             } else if k < 5 {
@@ -2478,18 +2481,17 @@ impl WorldState {
                             sh.z_position = ozp;
                             sh.y_velocity = vy;
                             sh.x_velocity = vx;
+                            sh.z_velocity = NEW_OBJECT_SPEED;
                             sh.frame_id1 = fid;
                             self.pool.exists[s.as_usize()] = true;
                         }
                     }
                 }
 
-                if pstate == STATE_BURNING || pstate == STATE_DIZZY || pstate == STATE_FIRE_RUN {
-                    let puffs = if cstate == STATE_BURNING
-                        || cstate == STATE_DIZZY
-                        || cstate == STATE_FIRE_RUN
-                    {
-                        if self.rng.next(0, 4) == 0 {
+                let on_fire = |state| state == STATE_BURNING || state == STATE_FIRE_RUN;
+                if on_fire(pstate) {
+                    let puffs = if on_fire(cstate) {
+                        if self.rng.next(0xcb, 4) == 0 {
                             1
                         } else {
                             0
@@ -2503,18 +2505,14 @@ impl WorldState {
                                 let Some(s) = self.pool.find_free_slot(50) else {
                                     break;
                                 };
-                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let yp = oyp - f64::from(self.rng.next(0xcc, 29));
+                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let vx = (f64::from(self.rng.next(0xce, 11)) - 5.0) + ovx;
-                                // NTSD only defines 140, the one frame the original ever picks
-                                // (0x0041bc90 rolls over a range of 1).
-                                let roll = self.rng.next(0xcf, 2) + 140;
-                                let Some(fid) = [roll, 140]
-                                    .into_iter()
-                                    .find(|&f| bw_def.frames.is_present(f))
-                                else {
+                                // Always 140, but the roll moves the random numbers on.
+                                let fid = self.rng.next(0xcf, 1) + 140;
+                                if !bw_def.frames.is_present(fid) {
                                     continue;
-                                };
+                                }
                                 let sm = &mut self.pool.slots[s.as_usize()];
                                 sm.reset();
                                 sm.file_idx = bw_idx;
@@ -2527,6 +2525,7 @@ impl WorldState {
                                 sm.z_position = ozp;
                                 sm.y_velocity = -1.0;
                                 sm.x_velocity = vx;
+                                sm.z_velocity = NEW_OBJECT_SPEED;
                                 sm.frame_id1 = fid as u32;
                                 self.pool.exists[s.as_usize()] = true;
                             }

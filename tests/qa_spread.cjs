@@ -15,7 +15,7 @@ async function check(edition, plan) {
         const bats = plan.cases.filter(c => (c.route.mechanism || c.route.kind) === route &&
           c.character_id === 38 && c.source_frame === source && c.command === 'Uj');
         assert.deepEqual(bats.map(c => c.facing).sort(), ['left','right']);
-        compare(Module, 'vanilla bats ' + route + ' F' + source, bats, 225, 127);
+        compare(Module, 'vanilla bats ' + route + ' F' + source, bats, 225, {seeds: 127});
       }
     }
     return;
@@ -26,7 +26,9 @@ async function check(edition, plan) {
       : c.character_id === 5 && c.source_frame === 363 && c.command === 'a'));
   assert.deepEqual(cases.map(c => c.facing).sort(), ['left','right']);
   for (const c of cases) assert.ok(c.expected.spawns.some(s => s.dvx === 0 && s.count > 1));
-  compare(Module, edition, cases, ninja ? 462 : 150);
+  // Without a speed of its own a fan opens the same way on both sides, as in the original, so the two
+  // directions may do different damage.
+  compare(Module, edition, cases, ninja ? 462 : 150, {mirrored: false});
   if (ninja) return;
   for (const route of ['direct','copy','recopy']) {
     const bats = plan.cases.filter(c => (c.route.mechanism || c.route.kind) === route &&
@@ -36,8 +38,8 @@ async function check(edition, plan) {
   }
 }
 
-function compare(Module, edition, cases, spawned, seeds = 5) {
-  let hits = 0;
+function compare(Module, edition, cases, spawned, {seeds = 5, mirrored = true} = {}) {
+  const hits = cases.map(() => 0);
   const distances = [25, 33, 62, 90, 115, 175, 210];
   for (const distance of distances) {
     for (let seed = 0; seed < seeds; ++seed) {
@@ -48,12 +50,12 @@ function compare(Module, edition, cases, spawned, seeds = 5) {
         assert.ok(result.spawned.includes(spawned));
         return result.damage;
       });
-      assert.equal(damage[0], damage[1], JSON.stringify({edition, seed, distance, damage}));
-      if (damage[0]) ++hits;
+      if (mirrored) assert.equal(damage[0], damage[1], JSON.stringify({edition, seed, distance, damage}));
+      damage.forEach((amount, side) => { if (amount) ++hits[side]; });
     }
   }
-  assert.ok(hits > 0, 'The two directions must not both miss every trial');
-  console.log(edition, distances.length * seeds, 'mirrored spawn pairs checked, hits:', hits);
+  assert.ok(hits.every(Boolean), 'Neither direction may miss every trial: ' + hits);
+  console.log(edition, distances.length * seeds, (mirrored ? 'mirrored ' : '') + 'spawn pairs checked, hits:', hits.join(' and '));
 }
 
 async function main() {

@@ -16,6 +16,9 @@ pub(crate) const NEWBORN_SPEED: f64 = 0.1;
 /// borrow a slot rather than copy it: changes to a copy do not reach the pool.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Object {
+    /// How many objects this slot has held so far, this one included. Only for drawing, to tell a
+    /// new object from the one that was there before it. The simulation never reads it.
+    pub births: u32,
     pub file_idx: FileIdx,
 
     pub move_counter: u32,
@@ -190,6 +193,7 @@ impl Object {
     /// Initializes an `Object` matching `0x004061d0` (`object_init`) + `init_rudolf_copy_target`.
     pub fn new() -> Self {
         Self {
+            births: 0,
             file_idx: FileIdx::NONE,
             move_counter: 0,
             dash_counter: 0,
@@ -358,7 +362,11 @@ impl Object {
 
     /// Resets this slot in-place with the `0x004061d0` defaults, at rest.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        let births = self.births.wrapping_add(1);
+        *self = Self {
+            births,
+            ..Self::new()
+        };
     }
 
     /// Resets this slot for something that comes into being during the fight, with the speed that

@@ -483,7 +483,11 @@ pub struct FileDef {
 }
 
 impl FileDef {
-    /// Initializes authentic LF2 defaults (`0x0040bbf0` / `0x004143d0`).
+    /// A file before anything is read into it (`0x0040bbf0`, `0x0040ef70`).
+    ///
+    /// The original has no defaults for the walking and running speeds: it parses into memory it does
+    /// not clear, so a file without them gets whatever was there. The 3000 is a choice of the port.
+    /// Every character of the five editions sets all eight, only weapons and the like leave them out.
     pub fn new(id: u32, obj_type: u32) -> Self {
         Self {
             id,

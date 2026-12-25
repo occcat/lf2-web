@@ -16,6 +16,8 @@ const WIDTH: i32 = 3000;
 const WITHOUT_BODY: u32 = 102;
 const WITH_BODY: u32 = 100;
 const SOON_OVER: u32 = 101;
+const HITTING: u32 = 103;
+const LYING: u32 = 230;
 /// The computer of the second seat.
 const COMPUTER: usize = 11;
 
@@ -78,11 +80,14 @@ fn synthetic_db() -> AssetDb {
         (16, 2),
         (WITH_BODY, 3),
         (SOON_OVER, 3),
+        (HITTING, 3),
+        (LYING, 14),
     ]
     .map(|(frame, state)| {
         let next = if frame == SOON_OVER { 0 } else { frame };
         let body = match frame {
             WITH_BODY => "bdy: kind: 0 x: 20 y: 18 w: 43 h: 62 bdy_end:",
+            HITTING => "itr: kind: 0 x: 20 y: 18 w: 80 h: 62 injury: 1 vrest: 90 itr_end:",
             _ => "",
         };
         format!(
@@ -596,4 +601,32 @@ fn is_lost_in_the_end(mut game: Match) {
 #[test]
 fn a_computer_who_leaves_an_enemy_without_hp_alone_loses_the_match() {
     is_lost_in_the_end(computer_alone(0, WITHOUT_BODY));
+}
+
+#[test]
+fn a_computer_who_waits_for_an_enemy_to_get_up_loses_the_match() {
+    is_lost_in_the_end(computer_alone(50, LYING));
+}
+
+#[test]
+fn computers_go_on_as_long_as_somebody_gets_hurt_or_a_player_stands() {
+    let limit = usize::from(IDLE_COMPUTER_TICKS);
+    let mut game = computer_alone(50, WITH_BODY);
+    game.move_to(COMPUTER, 500);
+    game.move_to(ENEMY, 520);
+    game.world.pool.slots[ENEMY].z = game.world.pool.slots[COMPUTER].z;
+    game.world.pool.slots[ENEMY].z_position = game.world.pool.slots[COMPUTER].z_position;
+    game.world.pool.slots[COMPUTER].frame_id1 = WITHOUT_BODY;
+    game.ticks(limit - 1);
+    assert_eq!(usize::from(game.world.computer_team.idle), limit - 1);
+    game.world.pool.slots[COMPUTER].frame_id1 = HITTING;
+    game.tick();
+    assert_eq!(game.world.pool.slots[ENEMY].hp_lost, 1);
+    assert_eq!(game.world.computer_team.idle, 0);
+
+    let mut game = computer_alone(50, LYING);
+    game.ticks(limit - 1);
+    game.world.pool.slots[0].hp = 1;
+    game.ticks(2 * limit);
+    assert_eq!(game.world.round_counter, 0);
 }

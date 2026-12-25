@@ -1649,10 +1649,7 @@ impl QaHost {
             {
                 let finale = self.qa_stage_finale();
                 self.stage_run.status = if finale { "finale" } else { "defeat" }.to_string();
-            } else if self.stage_run.dead_ticks >= 1800
-                && crossing
-                && self.qa_allies_standing() == 0
-            {
+            } else if self.stage_run.dead_ticks >= 1800 && crossing && !team {
                 self.stage_run.status = "defeat-at-go".to_string();
             } else if self.stage_run.round_ticks >= 180 {
                 self.stage_run.status = "ending-stalled".to_string();

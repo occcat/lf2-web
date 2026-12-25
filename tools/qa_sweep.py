@@ -281,7 +281,8 @@ def plan_tasks(options, edition, characters, sections):
     teams = [team for team in TEAMS.get(edition, ()) if team[0] in characters]
     for place, (cid, *allies) in enumerate(teams):
         name = "+".join(map(str, (cid, *allies)))
-        flags = ("--allies", numbers(allies), *stall)
+        # Computers and the friends they make on the way fight slowly once the player has fallen.
+        flags = ("--allies", numbers(allies), "--stall", 2 * options.stall)
         stage_task("team", f"team-{name}-{first}", cid, first, options.seeds, options.campaign_budget, *flags,
                    assisted=False)
         if others:
@@ -304,7 +305,7 @@ def plan_tasks(options, edition, characters, sections):
                    "--stop-after", big[first], *stall)
     for cid, *allies in teams[:1] if options.repeats else ():
         stage_task("repeat", "repeat-team", cid, first, options.seeds[-1:], options.campaign_budget,
-                   "--allies", numbers(allies), *stall, assisted=False)
+                   "--allies", numbers(allies), "--stall", 2 * options.stall, assisted=False)
     if edition == "ver3" and "extras" in options.steps:
         target = out / "ver3.music.jsonl"
         add("extras", "music", [[*node, TOOLS / "qa_stage_music.cjs"]], [target], stdout=target)
@@ -466,15 +467,20 @@ def team_outcome(row):
     """Condense one run with computers. A section counts as carried if they ended it without the player."""
     if not row.get("team"):
         return {"carried": 0, "alone": 0, "lost_allies": 0, "exit": 0, "chapters": 0, "boards": 0,
-                "board_problems": [], "down": 0, "team": []}
+                "board_problems": [], "down": 0, "team": [], "standing": []}
     ends = [event for event in row["events"] if event["fromStage"] != event["stage"]]
     carried = [event["down"] for event in ends if event["down"]]
+    seats = {fighter["slot"]: fighter["seat"] for fighter in row["team"]}
+    standing = [{"id": fighter["id"], "seat": seats.get(fighter["slot"]), "hp": fighter["hp"]}
+                for fighter in row.get("audit", {}).get("cast", [])
+                if fighter["team"] != ENEMY_TEAM and fighter["hp"] > 0]
     return {
         "carried": len(carried), "alone": max(carried, default=0),
         "lost_allies": sum(event["standing"] < len(row["allies"]) for event in ends),
         "exit": max((event["exit"] for event in ends), default=0),
         "chapters": sum(board["cleared"] for board in row["boards"]), "boards": len(row["boards"]),
         "board_problems": board_problems(row), "down": row["down"], "team": row["team"],
+        "standing": standing,
     }
 
 
@@ -610,10 +616,15 @@ def render_teams(runs, name):
     lines = ["带电脑队友的闯关，第一名是玩家：", "", table(
         ("队伍", "起点", "辅助", "局数", "各局通过小关", "各局战绩榜（过关）", "玩家倒下后由电脑打完", "其中最久（帧）",
          "有电脑倒下的小关", "出口最久没走完（帧）", "结果"), rows), ""]
+    def standing(run):
+        roles = {None: "途中加入", 0: "玩家"}
+        return "，".join(f"{roles.get(f['seat'], '电脑')} {f['id']} hp{f['hp']}" for f in run["standing"]) or "无"
+
     if stuck := [run for run in runs if run["status"] in (*STUCK, "ending-stalled", "left-battle")]:
-        lines += [table(("停住的队伍", "起点", "种子", "位置", "玩家倒下（帧）", "剩余敌人"),
+        lines += [table(("停住的队伍", "起点", "种子", "位置", "玩家倒下（帧）", "还站着的己方", "剩余敌人"),
                         [(label((run["character"], *run["allies"])), run["start"], run["seed"],
-                          f"{run['stage']}:{run['phase']}", run["down"], describe_enemies(run)) for run in stuck]), ""]
+                          f"{run['stage']}:{run['phase']}", run["down"], standing(run), describe_enemies(run))
+                         for run in stuck]), ""]
     if odd := [(label((run["character"], *run["allies"])), run["start"], run["seed"], problem)
                for run in runs for problem in run["board_problems"]]:
         lines += [table(("战绩榜有问题的队伍", "起点", "种子", "问题"), odd), ""]

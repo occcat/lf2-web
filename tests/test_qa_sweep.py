@@ -359,7 +359,11 @@ class SummaryTests(unittest.TestCase):
                 team_row(1, [2], 1, status="defeat", completed=[3, 4], boards=[board, lost],
                          events=[section_end(3, 4, standing=0, exit=70), carried]),
                 team_row(1, [2], 2, status="stalled", go=True, down=0, playerBound=900, arenaWidth=800,
-                         player={"x": 850, "frame": 0}, team=[member(0, 1, x=850), member(1, 2, x=300, frame=7)]),
+                         player={"x": 850, "frame": 0}, team=[member(0, 1, x=850), member(1, 2, x=300, frame=7)],
+                         audit=audit(cast=[{"slot": 0, "id": 1, "team": 1, "hp": 0},
+                                           {"slot": 11, "id": 2, "team": 1, "hp": 9, "join": 0, "reserve": 0},
+                                           {"slot": 30, "id": 7, "team": 1, "hp": 8, "join": 0, "reserve": 0},
+                                           {"slot": 31, "id": 5, "team": 5, "hp": 7, "join": 0, "reserve": 0}])),
             ]
             self.write(out / "vanilla.team-1+2-0.stage.jsonl", rows)
             self.write(out / "vanilla.repeat-team.stage.jsonl", [{**rows[1], "ticks": 91}])
@@ -373,7 +377,7 @@ class SummaryTests(unittest.TestCase):
                           first["boards"], first["board_problems"]), (1, 400, 1, 70, 1, 2, []))
         self.assertEqual(second["status"], "stalled")
         for text in ("| Deep (1) + John (2) | 0 | 否 | 2 | 2 1 | 1 0 | 1 | 400 | 1 | 70 | defeat×1 stalled×1 |",
-                     "已清完，没走出右边（边界 800）：电脑 2（x 300，帧 7）"):
+                     "| 电脑 2 hp9，途中加入 7 hp8 | 已清完，没走出右边（边界 800）：电脑 2（x 300，帧 7） |"):
             self.assertIn(text, markdown)
 
     def test_score_boards_are_checked(self):

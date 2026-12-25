@@ -1,0 +1,74 @@
+//! Clones outlive their master. The original keeps the master of an object (`+0x2f4`) for the MP a
+//! clone gets back, for transformations and for the scores, but never looks at whether the master
+//! still stands.
+
+use lf2_core::{Edition, GameMode, MemoryVfs};
+use lf2_data::{encrypt_dat, AssetDb};
+use lf2_gameplay::{FrameInput, WorldState};
+
+const FIGHTER: u32 = 1;
+const MASTER: usize = 0;
+const OPPONENT: usize = 1;
+const CLONE: usize = 60;
+
+fn db(edition: Edition) -> AssetDb {
+    let mut vfs = MemoryVfs::new();
+    vfs.write_file(
+        "data/data.txt",
+        b"<object>\nid: 1 type: 0 file: data\\fighter.dat\n<object_end>\n\
+          <background>\nid: 0 file: bg\\arena.dat\n<background_end>\n"
+            .to_vec(),
+    );
+    vfs.write_file(
+        "bg/arena.dat",
+        encrypt_dat(b"name: Arena\nwidth: 2400\nzboundary: 350 500\n"),
+    );
+    vfs.write_file(
+        "data/fighter.dat",
+        encrypt_dat(
+            b"<bmp_begin>\nname: Fighter\n<bmp_end>\n\
+              <frame> 0 standing pic: 0 state: 0 wait: 3 next: 999 centerx: 40 centery: 79 \
+              <frame_end>\n\
+              <frame> 230 lying pic: 0 state: 14 wait: 30 next: 230 centerx: 40 centery: 79 \
+              <frame_end>\n",
+        ),
+    );
+    AssetDb::load_from_vfs(edition, &vfs, "data/data.txt", None).expect("synthetic db")
+}
+
+/// A fighter who has fallen, a clone of theirs, and an opponent, all far apart.
+fn after_the_master_fell(db: &AssetDb, mode: GameMode) -> WorldState {
+    let mut world = WorldState::new(db.edition);
+    world.mode = mode;
+    world.set_background(&db.backgrounds[0], 0);
+    assert!(world.spawn_fighter(db, MASTER, FIGHTER, 1, 400, 420, true));
+    assert!(world.spawn_fighter(db, OPPONENT, FIGHTER, 2, 2000, 420, true));
+    let master = &mut world.pool.slots[MASTER];
+    (master.hp, master.dark_hp, master.frame_id1) = (0, 0, 230);
+    let file_idx = master.file_idx;
+    let clone = &mut world.pool.slots[CLONE];
+    (clone.file_idx, clone.team, clone.clone) = (file_idx, 1, MASTER as i32);
+    (clone.hp, clone.dark_hp, clone.max_hp) = (10, 10, 10);
+    (clone.x, clone.z) = (1200, 420);
+    (clone.x_position, clone.z_position) = (1200.0, 420.0);
+    world.pool.exists[CLONE] = true;
+    world
+}
+
+fn run(world: &mut WorldState, db: &AssetDb, ticks: u32) {
+    for _ in 0..ticks {
+        world.step_frame(db, &FrameInput::default());
+    }
+}
+
+#[test]
+fn a_clone_outlives_its_master() {
+    for edition in Edition::ALL {
+        let db = db(edition);
+        for mode in [GameMode::Vs, GameMode::Stage] {
+            let mut world = after_the_master_fell(&db, mode);
+            run(&mut world, &db, 5);
+            assert_eq!(world.pool.slots[CLONE].hp, 10, "{edition:?} {mode:?}");
+        }
+    }
+}

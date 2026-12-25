@@ -1756,19 +1756,6 @@ impl WorldState {
                 continue;
             };
 
-            // state_4xxx_and_clone_master_ko_p4
-            if pre_file.obj_type == TYPE_CHARACTER {
-                let co = self.pool.slots[i].clone;
-                if co >= 0 && (co as usize) < MAX_OBJECTS && self.pool.slots[i].hp > 0 {
-                    let master_dead =
-                        !self.pool.exists[co as usize] || self.pool.slots[co as usize].hp <= 0;
-                    if master_dead {
-                        self.pool.slots[i].hp = 0;
-                        self.pool.slots[i].dark_hp = 0;
-                    }
-                }
-            }
-
             if let Some(pre_fr) = pre_file.frames.get(self.pool.slots[i].frame_id1 as usize) {
                 let pre_state = pre_fr.state;
                 if pre_file.obj_type == TYPE_CHARACTER && pre_state == 9995 {

@@ -178,9 +178,7 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
                 victim.facing = 1 - catcher.facing;
             }
 
-            victim.x_velocity = 0.0;
-            victim.y_velocity = 0.0;
-            victim.z_velocity = 0.0;
+            // Their speed is left alone, and is theirs again when they are let go.
             victim.z_position = f64::from(victim.z);
             victim.x_position = f64::from(victim.x);
             victim.y_position = f64::from(victim.y);

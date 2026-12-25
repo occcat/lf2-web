@@ -83,8 +83,9 @@ impl Default for CorpseTimers {
 ///
 /// The limit is measured with this very count in 2960 games of all editions. The moves that end by
 /// themselves show a body out there for 149 ticks at most, and whoever flew out of the stage and got
-/// back in did so within 377. Eleven beaten enemies who were about to vanish or to join took longer,
-/// up to 686 ticks. The limit only brings that same end sooner.
+/// back in did so within 377. Beaten enemies who are about to vanish or to join can take longer, up to
+/// 1560 ticks in 3820 later games without the limit. Most of them lie in stage 24 of Kate's first
+/// edition, whose bound of 1 leaves everybody outside. The limit only brings that same end sooner.
 pub const OUT_OF_REACH_TICKS: u16 = 450;
 
 /// Ticks that a character may wait for a signal, see [`waits_for_signal`]. After that it stands.

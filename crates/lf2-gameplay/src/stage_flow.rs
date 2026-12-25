@@ -61,8 +61,9 @@ pub const LATE_COMPUTER_TICKS: u16 = 900;
 /// How long computers who are on their own may go on without anybody getting hurt (100 s). After that
 /// the match is lost, as if they had fallen too.
 ///
-/// In the same matches such a truce ended by itself after 1462 ticks at most, and once after 3544, in
-/// a match that came to a stop for good soon after. The others lasted as long as the matches did.
+/// In 3820 games of all editions without this limit such a truce ended by itself after 1715 ticks at
+/// most. In the matches above one ended after 3544, but that match came to a stop for good soon after.
+/// The others lasted as long as the matches did.
 pub const IDLE_COMPUTER_TICKS: u16 = 3000;
 
 /// Counts how long the computers on the side of the players hold up a stage.

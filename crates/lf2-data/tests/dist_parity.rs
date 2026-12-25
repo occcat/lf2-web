@@ -7,7 +7,7 @@
 
 use lf2_core::{
     decode_lfr_v2, encode_lfr_v2, fnv1a64, Edition, ReplayFormat, ReplayPlayer,
-    AUTHENTIC_LFR_BLOCK_SIZE,
+    AUTHENTIC_LFR_BLOCK_SIZE, TYPE_LIGHT_WEAPON,
 };
 use lf2_data::{
     decode_dat_blob, decrypt_dat, parse_dat_content, parse_dat_content_with_sounds,
@@ -52,7 +52,8 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let raw = fs::read(path).expect("read .dat");
         let dec = decrypt_dat(&raw);
-        let mut parsed = parse_dat_content(&dec, 0, 0);
+        // Not as a character: those get other speeds than in the C++ port when they leave them out.
+        let mut parsed = parse_dat_content(&dec, 0, TYPE_LIGHT_WEAPON);
         let present = parsed.frames.present_count();
         total_present_frames += present;
 

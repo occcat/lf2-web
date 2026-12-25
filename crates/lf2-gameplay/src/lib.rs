@@ -75,8 +75,9 @@ pub use weapon::{
     world_validate_weapon_holders, wpoint_sync_single,
 };
 pub use world::{
-    starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent,
-    WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, STUCK_CORPSE_TICKS,
+    starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PauseTimers, PlayerSlotConfig,
+    WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, MAX_PAUSE_TICKS,
+    PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
 };
 
 #[cfg(test)]

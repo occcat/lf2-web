@@ -100,8 +100,8 @@ python tools/full_check.py assets --expect dist
 | 资源 | 内容 | 缺少时跳过的检查 |
 | --- | --- | --- |
 | `dist` | `dist/` 的 `cas/` 与 `manifests/`，数据文件要与录制黄金哈希时相同 | 目录不存在时跳过整个作业，某一版数据不同时跳过那一版的黄金哈希 |
-| `bgm` | `dist/bgm/` 的背景音乐 | 真实 MP3 解码 |
-| `oracle` | `LF2_ORACLE_DIR` 指向的外部对照 | 下面两项对照 |
+| `bgm` | `dist/bgm/` 的背景音乐 | 真实 MP3 解码，资源审计里关卡音乐是否存在 |
+| `oracle` | `LF2_ORACLE_DIR` 指向的外部对照 | 下面四项对照：关卡数据、招式、关卡的出场条目、关卡的进程 |
 
 直接运行 `cargo test` 时，没有 `dist/` 的用例会失败并说明找不到目录。
 
@@ -111,7 +111,7 @@ python tools/full_check.py assets --expect dist
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-data --release --locked --test dist_parity -- --ignored
 ```
 
-同一目录下的 `original-parity/` 存放原版战斗循环的逐帧记录，用来核对招式与原版一致的程度有没有退步。记录的生成方法和可信范围见[与原版逐帧对拍](original-parity.md)。
+同一目录下的 `original-parity/` 存放原版战斗循环的逐帧记录，用来核对招式、关卡的出场与进程同原版一致的程度有没有退步。记录的生成方法和可信范围见[与原版逐帧对拍](original-parity.md)。
 
 ```bash
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release --locked --example original_parity -- --ignored
@@ -120,7 +120,7 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 | 环境变量 | 含义 | 未设置 | 已设置但无效 |
 | --- | --- | --- | --- |
 | `LF2_DIST_DIR` | `dist/` 的绝对路径，其中要有 `cas/` 与 `manifests/` | 从所在 crate 逐级向上查找，在 `.worktree/` 中也能找到主工作区的 `dist/` | 测试失败，不会改用其他目录 |
-| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED[oracle]: …` 并跳过这两项对照，其余检查照常 | 缺少所需文件时测试失败 |
+| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED[oracle]: …` 并跳过这四项对照，其余检查照常 | 缺少所需文件时测试失败 |
 
 空值视为未设置。cargo 在各 crate 目录里运行测试，相对路径会指向错误的位置。`tools/stress_wasm.cjs` 不会向上查找，在 worktree 中使用时要设置 `LF2_DIST_DIR`。
 
@@ -139,7 +139,7 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 1. 按[资源说明](resources.md)准备本地数据。改动打包脚本时在独立输出目录验证重建，核对五份清单引用的文件大小、摘要和背景音乐路径。
 2. 运行 `python tools/server.py`，用 `ego-browser` 打开 [本地首页](http://127.0.0.1:18765/)。记录浏览器、版本参数和初始状态。
 3. 依次检查 `ver1`、`ver2`、`ver3`、`ntsd`、`vanilla`。每次等待状态栏切换至目标版本并显示角色和地图，检查页面是否停留在资源挂载错误。
-4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`。涉及输入时另测键位与焦点。涉及[画面](#画面)或[声音](#声音)时执行对应小节。未实测的路径要明确注明。
+4. 从原版进入第一关，确认状态栏显示战斗中和 `Lion Forest`，开场出现 `STAGE 1-1` 横幅。清空敌人后不动，确认右侧箭头闪烁、人留在原地。走出右边后黑幕合上再打开，进入 1-2，横幅换成新的编号。涉及输入时另测键位与焦点。涉及[画面](#画面)或[声音](#声音)时执行对应小节。未实测的路径要明确注明。
 5. 涉及变身渲染时，分别直接选择觉醒凯特和从普通凯特变身，等出场闪烁结束后向左、向右各用一次防、前、攻。检查集气时角色、光圈和进度条，确认释放后仍可正常移动。
 6. 涉及功能键时，按 [功能键表](../README.md#游戏功能键) 逐项对照按钮与组合键，确认 F1 暂停同步配乐，F2 推进后仍暂停，F7 恢复时配乐不断。先验证 F6–F9，再确认 F3 锁定和新一局重置。用全新页面从菜单进入普通闯关，检查解锁前后、清敌确认、搜索框焦点、全屏和窄屏布局。
 7. 关闭测试页和服务，只在 PR 中记录必要的脱敏证据。

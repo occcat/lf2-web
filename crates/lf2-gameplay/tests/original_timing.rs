@@ -124,8 +124,15 @@ fn a_released_object_runs_at_once_in_a_later_slot() {
 
     // The first free slot comes before that of the star which releases the other one.
     let mut world = world_with_fighter(&db, 0);
-    assert!(world.spawn_fighter(&db, 60, STAR, 1, 600, 400, true));
-    world.pool.slots[60].frame_id1 = STAR_WINDUP;
+    let star = &mut world.pool.slots[60];
+    star.reset();
+    star.file_idx = db.file_idx_by_id(STAR).expect("known id");
+    star.team = 1;
+    star.hp = 500;
+    (star.x, star.z) = (600, 400);
+    (star.x_position, star.z_position) = (600.0, 400.0);
+    star.frame_id1 = STAR_WINDUP;
+    world.pool.exists[60] = true;
     step(&mut world, &db);
     assert_eq!(stars(&world, &db), [(50, STAR_BORN), (60, STAR_WINDUP + 1)]);
     step(&mut world, &db);

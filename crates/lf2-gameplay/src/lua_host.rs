@@ -201,7 +201,7 @@ impl SimWorldBridge for WorldLuaBridge<'_> {
         let (fidx, file) = self.resolve_file_by_str(&spec.id)?;
         let weapon_hp = file.weapon_hp;
         let is_char = file.obj_type == TYPE_CHARACTER;
-        let free = self.world.pool.find_free_slot(10)?;
+        let free = self.world.free_slot_for_script()?;
         let s = free.as_usize();
         let obj = &mut self.world.pool.slots[s];
         obj.reset();
@@ -253,7 +253,7 @@ impl SimWorldBridge for WorldLuaBridge<'_> {
             .map(|o| (o.team, o.facing))
             .unwrap_or((1, FACING_RIGHT));
 
-        let free = self.world.pool.find_free_slot(10)?;
+        let free = self.world.free_slot_for_script()?;
         let s = free.as_usize();
         let obj = &mut self.world.pool.slots[s];
         obj.reset();
@@ -286,7 +286,7 @@ impl SimWorldBridge for WorldLuaBridge<'_> {
         // If `name` matches a registered entity/effect in AssetDb, spawn it; otherwise emit a hit spark.
         if let Some((fidx, file)) = self.resolve_file_by_str(name) {
             let weapon_hp = file.weapon_hp;
-            if let Some(free) = self.world.pool.find_free_slot(10) {
+            if let Some(free) = self.world.free_slot_for_script() {
                 let s = free.as_usize();
                 let obj = &mut self.world.pool.slots[s];
                 obj.reset();
@@ -302,8 +302,9 @@ impl SimWorldBridge for WorldLuaBridge<'_> {
                 return;
             }
         }
-        if self.world.pool.exists[0] {
-            let host = &mut self.world.pool.slots[0];
+        // Any object can carry the spark. Slot 0 is empty if the first player does not take part.
+        if let Some(host) = (0..MAX_OBJECTS).find(|&slot| self.world.pool.exists[slot]) {
+            let host = &mut self.world.pool.slots[host];
             if host.spark_count < host.sparks.len() {
                 let idx = host.spark_count;
                 host.sparks[idx] = HitSpark {
@@ -452,11 +453,7 @@ pub fn step_lua_hooks_after_tick(
             .and_then(|f| f.frames.get(o.frame_id1 as usize))
             .map(|fr| fr.state)
             .unwrap_or(0);
-        let is_cpu = i >= 8
-            || (o.owner >= 0
-                && (o.owner as usize) < 8
-                && world.slots[o.owner as usize].joined
-                && !world.slots[o.owner as usize].is_human);
+        let is_cpu = i >= 8 || (world.slots[i].joined && !world.slots[i].is_human);
         lua_slots.push((
             i as u16,
             eid.to_owned(),

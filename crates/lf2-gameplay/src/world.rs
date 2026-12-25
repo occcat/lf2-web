@@ -1733,10 +1733,18 @@ impl WorldState {
                     }
                     self.pool.slots[i].frame_id1 = 0;
                 } else if (4000..5000).contains(&pre_state) {
+                    // Not part of 2.0a. Going by the data of NTSD, which is the only one to use it, the
+                    // object goes on with the same frame of the other one.
                     if let Some(tf) = db.file_idx_by_id(pre_state - 4000) {
-                        self.pool.slots[i].file_idx = tf;
-                        self.pool.slots[i].frame_id1 = 0;
-                        self.pool.slots[i].pic_no_gain = 0;
+                        let obj = &mut self.pool.slots[i];
+                        obj.file_idx = tf;
+                        if !db
+                            .file(tf)
+                            .is_some_and(|f| f.frames.is_present(obj.frame_id1 as i32))
+                        {
+                            obj.frame_id1 = 0;
+                        }
+                        obj.pic_no_gain = 0;
                     }
                 } else if pre_state > 7999 && pre_state < 9000 {
                     if let Some(tf) = db.file_idx_by_id(pre_state - 8000) {

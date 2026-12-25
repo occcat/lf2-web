@@ -1,16 +1,38 @@
 //! Battle Mode 2-team 11-unit army configurator (`SceneId::BattleSetup`).
 //!
 //! Parity: `lf2.exe` `0x00438B40`, `0x0043A860`, `format_battle_formation`,
-//! `format_battle_multiplier`, and NTSD edition filtering for slots `{3, 8, 9, 10}`
-//! (IDs `{33, 39, 122, 123}`).
+//! `format_battle_multiplier`, and NTSD edition filtering for the IDs `{33, 39, 122, 123}`.
 
 use crate::input::InputState;
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, Edition, UiSoundId, VirtualKey};
+use lf2_gameplay::{calculate_squad_quota, BattleHudContext};
 use lf2_render::Rect;
 
-/// Canonical 11 Battle Mode troop/item file IDs (`0x00438B40` / `0x0043A860`).
-pub const BATTLE_UNIT_IDS: [i32; 11] = [30, 31, 32, 33, 34, 35, 36, 37, 39, 122, 123];
+/// The units of an army, in the order of the page (`0x00438B40` / `0x0043A860`): Bandit, Hunter,
+/// Jack, Sorcerer, Justin, Mark, Monk, Jan, Knight, then milk and beer.
+pub const BATTLE_UNIT_IDS: [i32; 11] = [30, 31, 33, 34, 39, 32, 35, 36, 37, 122, 123];
+
+/// The armies of size L from Balanced to Giant, a line for each of [`BATTLE_UNIT_IDS`]: how many
+/// there are in total, and how many of them fight at the same time.
+///
+/// Balanced is what the replays of original matches contain, Inferior what the original's own page
+/// shows. The other three were worked out from recordings of original matches, by the men and HP
+/// counted on screen and by who fell before each refill. The least certain number is how the 15 men
+/// that Jack and Justin have together in Melee are divided.
+const ARMIES: [[(i32, i32); 5]; 11] = [
+    [(20, 7), (42, 20), (0, 0), (20, 10), (0, 0)],
+    [(20, 7), (42, 20), (20, 10), (0, 0), (0, 0)],
+    [(8, 4), (2, 1), (12, 6), (3, 2), (0, 0)],
+    [(8, 4), (8, 4), (12, 6), (0, 0), (0, 0)],
+    [(8, 4), (0, 0), (0, 0), (12, 5), (0, 0)],
+    [(2, 1), (0, 0), (0, 0), (7, 4), (9, 6)],
+    [(2, 1), (0, 0), (8, 4), (0, 0), (8, 4)],
+    [(3, 1), (3, 1), (3, 1), (3, 1), (3, 1)],
+    [(2, 1), (0, 0), (1, 1), (6, 3), (8, 4)],
+    [(10, 3); 5],
+    [(10, 3); 5],
+];
 
 pub const BATTLE_MULTIPLIER_MIN: i32 = 100;
 pub const BATTLE_MULTIPLIER_MAX: i32 = 300;
@@ -120,12 +142,6 @@ const fn contains(r: Rect, x: i32, y: i32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-/// Returns `true` for slots forbidden as army troops in NTSD (`3 -> id 33`, `8..=10 -> ids 39, 122, 123`).
-#[inline]
-pub const fn is_ntsd_forbidden_slot(slot_idx: usize) -> bool {
-    slot_idx == 3 || slot_idx >= 8
-}
-
 /// Returns `true` for unit IDs forbidden as army troops in NTSD (`{33, 39, 122, 123}`).
 #[inline]
 pub const fn is_ntsd_forbidden_unit_id(unit_id: i32) -> bool {
@@ -193,22 +209,24 @@ pub fn format_battle_formation(formation: i32, ratio_mode: i32, defense: i32) ->
     out
 }
 
-/// Authentic `0x00438B40` squad quota ratio distribution `(active, reserve)`.
-pub fn calculate_squad_quota(base_active: i32, base_total: i32, scale_or_mult: i32) -> (i32, i32) {
-    let scaled_total = (base_total * scale_or_mult) / 3;
-    let mut scaled_active = (base_active * scale_or_mult) / 3;
-    if scaled_active < 1 && scaled_total > 0 {
-        scaled_active = 1;
-    }
-    let reserve = (scaled_total - scaled_active).max(0);
-    (scaled_active, reserve)
-}
-
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct BattleUnitSlot {
     pub unit_id: i32,
+    /// How many wait outside for others to fall.
     pub reserve_count: i32,
+    /// How many are on the field at the same time. With 0, the reserve stays out as well.
     pub active_cap: i32,
+}
+
+impl BattleUnitSlot {
+    /// Everyone who will fight.
+    pub const fn total(&self) -> i32 {
+        if self.active_cap < 1 {
+            0
+        } else {
+            self.active_cap + self.reserve_count
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -230,7 +248,7 @@ impl Default for BattleTeamSetup {
         }
         Self {
             formation: 1,
-            ratio_mode: 1,
+            ratio_mode: 0,
             defense: 100,
             units,
         }
@@ -240,7 +258,6 @@ impl Default for BattleTeamSetup {
 #[derive(Clone, Debug)]
 pub struct BattleSetupScene {
     pub teams: [BattleTeamSetup; 2],
-    pub initialized: bool,
     /// Row cursor `0..=5`: Team, Formation, Ratio, Defense, Arena, Fight!
     pub cursor: i32,
     /// Currently edited team (`0` or `1`).
@@ -262,7 +279,6 @@ impl BattleSetupScene {
     pub fn new() -> Self {
         Self {
             teams: [BattleTeamSetup::default(), BattleTeamSetup::default()],
-            initialized: false,
             cursor: 0,
             editing_team: 0,
             unit_cursor: 0,
@@ -275,20 +291,35 @@ impl BattleSetupScene {
         *self = Self::new();
     }
 
-    /// Enters Battle Setup, initializing both teams to Balanced / M / 100% if not yet configured.
-    pub fn enter(&mut self, edition: Edition) {
-        if !self.initialized {
-            self.apply_preset(0, 1, 1, 100, edition);
-            self.apply_preset(1, 1, 1, 100, edition);
+    /// Fills the chosen formations with the units of `edition`. The original's first choice is
+    /// Balanced (S) without extra defense. A custom army stays as it is.
+    pub fn prepare(&mut self, edition: Edition) {
+        for team in 0..2 {
+            let chosen = &self.teams[team];
+            let (formation, ratio, defense) = (chosen.formation, chosen.ratio_mode, chosen.defense);
+            if formation >= 0 {
+                self.apply_preset(team, formation, ratio, defense, edition);
+            }
         }
+    }
+
+    pub fn enter(&mut self, edition: Edition) {
+        self.prepare(edition);
         self.cursor = 0;
         self.editing_team = 0;
         self.unit_cursor = 0;
         self.last_mouse = (-1, -1);
     }
 
+    /// Shows the page again after a match, as it was left (`0x00438B40`, state 202): "Fight!" starts
+    /// the next one. A mouse that has not moved since does not choose another row.
+    pub fn resume(&mut self, mouse: (i16, i16)) {
+        self.cursor = ROW_FIGHT;
+        self.last_mouse = mouse;
+    }
+
     /// Applies one of the 7 formations (`0..=6`) with ratio (`0..=2`, `scale = r + 1`) and
-    /// defense (`100..=300`) for team `0` or `1`, zeroing slots `3` & `8..=10` in NTSD.
+    /// defense (`100..=300`) for team `0` or `1`, without the units that NTSD does not have.
     pub fn apply_preset(
         &mut self,
         team_idx: usize,
@@ -303,73 +334,37 @@ impl BattleSetupScene {
         let d = defense.clamp(BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_MAX);
         let scale = r + 1;
 
-        self.initialized = true;
         let team = &mut self.teams[t];
         team.formation = f;
         team.ratio_mode = r;
         team.defense = d;
 
         for (i, slot) in team.units.iter_mut().enumerate() {
-            slot.unit_id = BATTLE_UNIT_IDS[i];
-            let (mut res, mut cap) = match f {
-                0 => (0, 0), // Zero
-                1 => {
-                    // Balanced
-                    if i < 9 {
-                        (2 * scale, 2)
-                    } else {
-                        (scale, 1)
-                    }
+            let unit_id = BATTLE_UNIT_IDS[i];
+            let (reserve, on_field) = match f {
+                _ if edition.is_ntsd() && is_ntsd_forbidden_unit_id(unit_id) => (0, 0),
+                1..=5 => {
+                    let (total, on_field) = ARMIES[i][f as usize - 1];
+                    let (on_field, reserve) = calculate_squad_quota(on_field, total, scale);
+                    (reserve, on_field)
                 }
-                2 => {
-                    // Inferior
-                    if i < 2 {
-                        (5 * scale, 3)
-                    } else {
-                        (0, 0)
-                    }
-                }
-                3 => {
-                    // Ranged attack (Hunter/Sorcerer/Jan)
-                    if matches!(i, 1 | 4 | 6) {
-                        (4 * scale, 3)
-                    } else {
-                        (0, 0)
-                    }
-                }
-                4 => {
-                    // Melee attack (Bandit/Mark/Jack/Monk/Knight)
-                    if matches!(i, 0 | 2 | 3 | 5 | 7) {
-                        (3 * scale, 2)
-                    } else {
-                        (0, 0)
-                    }
-                }
-                5 => {
-                    // Giant (Mark/Knight)
-                    if matches!(i, 2 | 7) {
-                        (3 * scale, 2)
-                    } else {
-                        (0, 0)
-                    }
-                }
-                6 => (4 * scale, 3), // Full
+                6 => match unit_id {
+                    36 => (15, 1),
+                    122 | 123 => (30, 3),
+                    _ => (30, 2),
+                },
                 _ => (0, 0),
             };
-
-            // NTSD guard: never spawn 33(Clone), 39(Sand_Creature), or 122/123 tokens as army troops
-            if edition.is_ntsd() && is_ntsd_forbidden_slot(i) {
-                res = 0;
-                cap = 0;
-            }
-
-            slot.reserve_count = res;
-            slot.active_cap = cap;
+            *slot = BattleUnitSlot {
+                unit_id,
+                reserve_count: reserve,
+                active_cap: on_field,
+            };
         }
     }
 
     /// Adjusts an individual unit slot's reserve count (`0..=99`), switching that team's formation
-    /// to Custom (`-1`). Blocked for NTSD forbidden slots `{3, 8, 9, 10}`.
+    /// to Custom (`-1`). Blocked for the units that NTSD does not have.
     pub fn adjust_unit_count(
         &mut self,
         team_idx: usize,
@@ -380,12 +375,8 @@ impl BattleSetupScene {
         if team_idx > 1 || unit_slot >= 11 {
             return;
         }
-        if edition.is_ntsd() && is_ntsd_forbidden_slot(unit_slot) {
+        if edition.is_ntsd() && is_ntsd_forbidden_unit_id(BATTLE_UNIT_IDS[unit_slot]) {
             return;
-        }
-        if !self.initialized {
-            self.apply_preset(0, 0, 1, 100, edition);
-            self.apply_preset(1, 0, 1, 100, edition);
         }
         let team = &mut self.teams[team_idx];
         let slot = &mut team.units[unit_slot];
@@ -396,26 +387,30 @@ impl BattleSetupScene {
         team.formation = -1;
     }
 
-    /// Exports flattened 22-cell `[team0(11), team1(11)]` reserve counts for HUD & replay packing.
-    pub fn reserve_counts_flat(&self) -> [i32; 22] {
-        let mut out = [0i32; 22];
-        for t in 0..2 {
-            for i in 0..11 {
-                out[t * 11 + i] = self.teams[t].units[i].reserve_count;
+    /// What a match needs to bring in both armies.
+    pub fn deployment(&self) -> BattleHudContext {
+        let [first, second] = &self.teams;
+        let units = || first.units.iter().chain(&second.units);
+        let cells = |count: fn(&BattleUnitSlot) -> i32| {
+            let mut cells = [0; 22];
+            for (cell, unit) in cells.iter_mut().zip(units()) {
+                *cell = count(unit);
             }
+            cells
+        };
+        BattleHudContext {
+            slot_count: BATTLE_UNIT_IDS.len() as i32,
+            unit_ids: BATTLE_UNIT_IDS,
+            reserve_counts: cells(BattleUnitSlot::total),
+            active_caps: cells(|unit| unit.active_cap),
+            team1_formation: first.formation,
+            team2_formation: second.formation,
+            team1_ratio_mode: first.ratio_mode,
+            team2_ratio_mode: second.ratio_mode,
+            team1_defense: first.defense,
+            team2_defense: second.defense,
+            ..BattleHudContext::default()
         }
-        out
-    }
-
-    /// Exports flattened 22-cell `[team0(11), team1(11)]` active caps for HUD & replay packing.
-    pub fn active_caps_flat(&self) -> [i32; 22] {
-        let mut out = [0i32; 22];
-        for t in 0..2 {
-            for i in 0..11 {
-                out[t * 11 + i] = self.teams[t].units[i].active_cap;
-            }
-        }
-        out
     }
 
     /// Whether the panel with the formations covers the half of the other team.
@@ -674,42 +669,118 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ntsd_edition_zeroes_and_guards_slots_3_8_9_10() {
-        let mut bs = BattleSetupScene::new();
-        bs.apply_preset(0, 6, 2, 150, Edition::Vanilla); // Full / L
-        assert_eq!(bs.teams[0].units[3].unit_id, 33);
-        assert_eq!(bs.teams[0].units[3].reserve_count, 12);
-        assert_eq!(bs.teams[0].units[8].unit_id, 39);
-        assert_eq!(bs.teams[0].units[8].reserve_count, 12);
+    /// How many of each unit the page shows on the field, and how many in reserve.
+    fn shown(scene: &BattleSetupScene, team: usize) -> [[i32; 11]; 2] {
+        let units = scene.teams[team].units;
+        [units.map(|u| u.active_cap), units.map(|u| u.reserve_count)]
+    }
 
-        bs.apply_preset(1, 6, 2, 150, Edition::Ntsd);
-        for (i, u) in bs.teams[1].units.iter().enumerate() {
-            if i == 3 || i >= 8 {
-                assert_eq!(
-                    u.reserve_count, 0,
-                    "NTSD slot {i} (id {}) must be 0",
-                    u.unit_id
-                );
-                assert_eq!(u.active_cap, 0);
-            } else {
-                assert_eq!(u.reserve_count, 12);
-                assert_eq!(u.active_cap, 3);
+    /// What the replays of original matches contain.
+    #[test]
+    fn a_balanced_army_has_the_numbers_of_the_original() {
+        let original = [
+            [
+                [2, 2, 1, 1, 1, 0, 0, 1, 0, 1, 1],
+                [4, 4, 1, 1, 1, 0, 0, 0, 0, 2, 2],
+            ],
+            [
+                [4, 4, 2, 2, 2, 1, 1, 1, 1, 2, 2],
+                [9, 9, 3, 3, 3, 0, 0, 1, 0, 4, 4],
+            ],
+            [
+                [7, 7, 4, 4, 4, 1, 1, 1, 1, 3, 3],
+                [13, 13, 4, 4, 4, 1, 1, 2, 1, 7, 7],
+            ],
+        ];
+        let mut scene = BattleSetupScene::new();
+        for (size, numbers) in original.into_iter().enumerate() {
+            scene.apply_preset(0, 1, size as i32, 100, Edition::Vanilla);
+            assert_eq!(shown(&scene, 0), numbers);
+        }
+
+        // This is also what the page starts with, at size S.
+        let mut scene = BattleSetupScene::new();
+        scene.enter(Edition::Vanilla);
+        assert_eq!([shown(&scene, 0), shown(&scene, 1)], [original[0]; 2]);
+        assert_eq!([scene.teams[0].defense, scene.teams[1].defense], [100; 2]);
+    }
+
+    /// Men on the field and in reserve at size L, without milk and beer, as the original counts them
+    /// above a match.
+    #[test]
+    fn every_formation_has_as_many_men_as_in_the_original() {
+        let mut scene = BattleSetupScene::new();
+        let counts: [[i32; 2]; 7] = [0, 1, 2, 3, 4, 5, 6].map(|formation| {
+            scene.apply_preset(0, formation, 2, 100, Edition::Vanilla);
+            shown(&scene, 0).map(|units| units[..9].iter().sum())
+        });
+        let original = [
+            [0, 0],
+            [30, 43],
+            [46, 51],
+            [28, 28],
+            [25, 26],
+            [15, 13],
+            [17, 255],
+        ];
+        assert_eq!(counts, original);
+    }
+
+    #[test]
+    fn units_that_are_not_on_the_field_leave_their_reserve_out() {
+        let mut scene = BattleSetupScene::new();
+        scene.apply_preset(0, 1, 2, 150, Edition::Vanilla);
+        scene.apply_preset(1, 5, 1, 300, Edition::Vanilla);
+        scene.teams[0].units[1].active_cap = 0;
+        let armies = scene.deployment();
+        assert_eq!(
+            armies.unit_ids[..armies.slot_count as usize],
+            BATTLE_UNIT_IDS
+        );
+        assert_eq!(armies.active_caps[..3], [7, 0, 4]);
+        assert_eq!(armies.reserve_counts[..3], [20, 0, 8]);
+        assert_eq!(armies.active_caps[11..][5..9], [4, 2, 1, 2]);
+        assert_eq!(armies.reserve_counts[11..][5..9], [6, 5, 2, 5]);
+        assert_eq!((armies.team1_formation, armies.team2_formation), (1, 5));
+        assert_eq!((armies.team1_ratio_mode, armies.team2_ratio_mode), (2, 1));
+        assert_eq!((armies.team1_defense, armies.team2_defense), (150, 300));
+    }
+
+    #[test]
+    fn ntsd_has_no_clones_sand_creatures_and_drinks() {
+        let mut bs = BattleSetupScene::new();
+        for formation in 1..=6 {
+            bs.apply_preset(0, formation, 2, 150, Edition::Vanilla);
+            bs.apply_preset(1, formation, 2, 150, Edition::Ntsd);
+            let [vanilla, ntsd] = &bs.teams;
+            for (vanilla, ntsd) in vanilla.units.iter().zip(&ntsd.units) {
+                assert_eq!(vanilla.unit_id, ntsd.unit_id);
+                let expected = if matches!(ntsd.unit_id, 33 | 39 | 122 | 123) {
+                    0
+                } else {
+                    vanilla.total()
+                };
+                assert_eq!(ntsd.total(), expected, "{formation}: {}", ntsd.unit_id);
             }
         }
 
-        // Manual adjust on NTSD forbidden slots must be ignored
-        bs.adjust_unit_count(1, 3, 5, Edition::Ntsd);
-        bs.adjust_unit_count(1, 8, 5, Edition::Ntsd);
-        bs.adjust_unit_count(1, 10, 5, Edition::Ntsd);
-        assert_eq!(bs.teams[1].units[3].reserve_count, 0);
-        assert_eq!(bs.teams[1].units[8].reserve_count, 0);
-        assert_eq!(bs.teams[1].units[10].reserve_count, 0);
+        // They do not come along from another edition.
+        let army = bs.teams[1].clone();
+        bs.apply_preset(1, 6, 2, 150, Edition::Vanilla);
+        assert_ne!(bs.teams[1], army);
+        bs.enter(Edition::Ntsd);
+        assert_eq!(bs.teams[1], army);
+
+        // Nor can they be added one by one.
+        for unit in [2, 4, 9, 10] {
+            bs.adjust_unit_count(1, unit, 5, Edition::Ntsd);
+            assert_eq!(bs.teams[1].units[unit].total(), 0);
+        }
         assert_eq!(bs.teams[1].formation, 6);
 
-        // Adjusting allowed slot 0 works and switches formation to Custom (-1)
+        // Other units can, which turns the formation into a custom one (-1).
         bs.adjust_unit_count(1, 0, 3, Edition::Ntsd);
-        assert_eq!(bs.teams[1].units[0].reserve_count, 15);
+        assert_eq!(bs.teams[1].units[0].reserve_count, 33);
         assert_eq!(bs.teams[1].formation, -1);
     }
 }

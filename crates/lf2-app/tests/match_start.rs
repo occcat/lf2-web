@@ -292,8 +292,10 @@ fn stage_and_survival_mode() {
     let mut survival = choose_mode(GameMode::Stage);
     join(&mut survival, &[1]);
     add_computers(&mut survival, 0);
-    for key in [VirtualKey::Down, VirtualKey::Left] {
-        press(&mut survival, key.as_u8());
+    press(&mut survival, VirtualKey::Down.as_u8());
+    // The entry after the five stages.
+    for _ in 0..5 {
+        press(&mut survival, VirtualKey::Return.as_u8());
     }
     fight(&mut survival);
     assert!(survival.world.is_survival_stage);

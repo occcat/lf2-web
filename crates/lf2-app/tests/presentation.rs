@@ -548,5 +548,8 @@ fn ending_turns_one_page_per_press_and_leads_to_the_menu() {
     assert!(app.in_battle(), "the last page closes first");
     wait(&mut app, 1);
     assert!(!app.in_battle() && !app.world.curtain_active);
-    assert_eq!(app.router.scene, SceneId::Title);
+    // The key that closed the page chooses nothing there.
+    wait(&mut app, 5);
+    assert_eq!(app.router.scene, SceneId::ModeSelect);
+    assert_eq!(app.audio.bgm.wma_path(), "bgm/main.wma");
 }

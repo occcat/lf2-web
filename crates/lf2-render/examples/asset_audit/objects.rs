@@ -310,6 +310,28 @@ impl ObjectAudit<'_> {
     /// Where the port's parser and the original's disagree.
     fn reading(&self, out: &mut Vec<Finding>) {
         let object = self.object;
+        let place = object.place();
+        let values = |differences: Vec<Difference>| {
+            let values = differences.into_iter();
+            let values =
+                values.map(|d| json!({"field": d.field, "port": d.port, "original": d.original}));
+            values.collect::<Vec<_>>()
+        };
+        for (entry, differences) in original::compare_strengths(object.file, &object.original) {
+            let detail = json!({"entry": entry, "values": values(differences)});
+            let finding = Finding::new(
+                "strength-read-differently",
+                Cause::Port,
+                Severity::High,
+                detail,
+            );
+            out.push(finding.at(&place));
+        }
+        let strengths = &object.original.strengths;
+        if !strengths.is_empty() && strengths.values().flatten().all(|value| *value == 0) {
+            let finding = Finding::new("strength-empty", Cause::Data, Severity::Medium, json!({}));
+            out.push(finding.at(&place));
+        }
         for (&id, original) in &object.original.frames {
             let place = object.frame_place(id as u32);
             let mut push = |finding: Finding| out.push(finding.at(&place));
@@ -361,9 +383,7 @@ impl ObjectAudit<'_> {
                     } else {
                         "typo"
                     },
-                    "values": differences.into_iter().map(|d| {
-                        json!({"field": d.field, "port": d.port, "original": d.original})
-                    }).collect::<Vec<_>>(),
+                    "values": values(differences),
                 });
                 let severity = self.weigh(id as u32, severity);
                 push(Finding::new(

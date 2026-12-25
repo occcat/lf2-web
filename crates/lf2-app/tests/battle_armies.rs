@@ -1,7 +1,7 @@
 //! Battle mode from the setup page into the match: who comes in, where, and when it is over.
 
 use lf2_app::scenes::battle_setup::ROW_FIGHT;
-use lf2_app::{CharSlotUi, Lf2App, SceneId, BATTLE_UNIT_IDS};
+use lf2_app::{CharSelectPhase, CharSlotUi, Lf2App, MatchOption, SceneId, BATTLE_UNIT_IDS};
 use lf2_core::{
     CtrlAction, Edition, GameMode, VirtualKey, FACING_RIGHT, MAX_OBJECTS, WINDOW_WIDTH,
 };
@@ -60,10 +60,27 @@ fn press(app: &mut Lf2App, vk: u8) {
     app.step_one_tick();
 }
 
-/// Presses "Fight!", the last row.
-fn fight(app: &mut Lf2App) {
+/// Presses "Fight!", the last row, which leads to the match options.
+fn open_options(app: &mut Lf2App) {
     press(app, VirtualKey::Up.as_u8());
     press(app, attack_key(app));
+    assert_eq!(phase(app), CharSelectPhase::MatchOptions);
+}
+
+fn choose(app: &mut Lf2App, option: MatchOption) {
+    while app.router.char_select.option != option {
+        press(app, VirtualKey::Down.as_u8());
+    }
+    press(app, attack_key(app));
+}
+
+fn phase(app: &Lf2App) -> CharSelectPhase {
+    app.router.char_select.phase
+}
+
+fn fight(app: &mut Lf2App) {
+    open_options(app);
+    choose(app, MatchOption::Fight);
     assert_eq!(app.router.scene, SceneId::Battle);
 }
 
@@ -241,6 +258,86 @@ fn attack_key(app: &Lf2App) -> u8 {
     app.router.control_cfg.players[0].keys[CtrlAction::Attack as usize] as u8
 }
 
+/// "Fight!" on the page opens the options that the other modes have, too (`0x00438b40`).
+#[test]
+fn the_options_of_a_battle_lie_over_the_setup_page() {
+    /// The height at which a text is drawn, if it is.
+    fn height(app: &mut Lf2App, wanted: &str) -> Option<i32> {
+        app.render();
+        let mut commands = app.renderer.commands().iter();
+        commands.find_map(|c| match c {
+            RenderCommand::DrawText { text, y, .. } if text.starts_with(wanted) => Some(*y),
+            _ => None,
+        })
+    }
+    let mut app = setup_page();
+    let attack = attack_key(&app);
+    let music = |app: &Lf2App| app.audio.bgm.track_id();
+    let at_first = music(&app);
+    assert_eq!(phase(&app), CharSelectPhase::Armies);
+    assert_eq!(height(&mut app, "Music: "), None);
+    let defense = height(&mut app, "x 1.0").unwrap();
+
+    open_options(&mut app);
+    assert_eq!(app.router.scene, SceneId::BattleSetup);
+    assert_eq!(app.router.char_select.option, MatchOption::ResetRandom);
+    assert!(height(&mut app, "Music: ").is_some());
+    // The page makes room for them.
+    assert_eq!(height(&mut app, "x 1.0"), Some(defense + 47));
+
+    // Left and right change nothing but the music.
+    let armies = app.router.battle_setup.teams.clone();
+    for option in [MatchOption::Arena, MatchOption::Difficulty] {
+        choose(&mut app, option);
+        let chosen = |app: &Lf2App| {
+            let scene = &app.router.char_select;
+            (scene.selected_bg_id, scene.difficulty)
+        };
+        let before = (chosen(&app), music(&app));
+        press(&mut app, VirtualKey::Right.as_u8());
+        assert_ne!(music(&app), before.1);
+        press(&mut app, VirtualKey::Left.as_u8());
+        assert_eq!((chosen(&app), music(&app)), before);
+        press(&mut app, attack);
+        assert_ne!(chosen(&app), before.0);
+    }
+    assert_eq!(music(&app), at_first);
+
+    // CRAZY! is not among the choices, even when it is unlocked.
+    app.router.input.cheat_lf2net = true;
+    let mut seen = BTreeSet::new();
+    for _ in 0..4 {
+        choose(&mut app, MatchOption::Difficulty);
+        seen.insert(app.router.char_select.difficulty);
+    }
+    assert_eq!(seen, BTreeSet::from([0, 1, 2]));
+
+    // Jump leads back to the armies, and once more to the options.
+    press(&mut app, VirtualKey::Escape.as_u8());
+    assert_eq!(phase(&app), CharSelectPhase::Armies);
+    assert_eq!(app.router.scene, SceneId::BattleSetup);
+    assert_eq!(app.router.battle_setup.cursor, ROW_FIGHT);
+    assert_eq!(app.router.battle_setup.teams, armies);
+    press(&mut app, attack);
+    assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
+
+    // Everybody chooses again, and later finds the armies as they were.
+    choose(&mut app, MatchOption::Arena);
+    choose(&mut app, MatchOption::ResetAll);
+    assert_eq!(app.router.scene, SceneId::CharSelect);
+    assert_eq!(phase(&app), CharSelectPhase::Players);
+    let select = &app.router.char_select;
+    assert!(select.slots.iter().all(|slot| !slot.joined));
+    assert_eq!(select.slots.map(|slot| slot.team)[..2], [1, 2]);
+    assert_eq!(select.selected_bg_id, -1);
+    assert_eq!(app.router.battle_setup.teams, armies);
+
+    let mut app = setup_page();
+    open_options(&mut app);
+    choose(&mut app, MatchOption::Exit);
+    assert_eq!(app.router.scene, SceneId::ModeSelect);
+}
+
 /// A match leads back to the page it was set up on (`0x0041bc90`).
 #[test]
 fn after_a_battle_the_setup_page_is_as_it_was_left() {
@@ -269,7 +366,8 @@ fn after_a_battle_the_setup_page_is_as_it_was_left() {
     app.send_vk_down(attack);
     ticks(&mut app, 2);
     assert_eq!(app.router.scene, SceneId::BattleSetup);
-    assert_eq!(app.router.battle_setup.cursor, ROW_FIGHT);
+    assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
+    assert_eq!(app.router.char_select.option, MatchOption::Fight);
     assert_eq!(app.router.battle_setup.teams, armies);
     assert_eq!(app.router.char_select.slots, seats);
     assert_eq!(app.audio.bgm.wma_path(), music);
@@ -284,10 +382,12 @@ fn after_a_battle_the_setup_page_is_as_it_was_left() {
     let hud = &app.world.battle_hud_ctx;
     assert_eq!((hud.team2_kills_or_deaths, hud.battle_over), (0, 0));
 
-    // F4 gives up a match and leads to the same page. From there, it is one step to the menu.
+    // F4 gives up a match and leads to the same page. From there, it is two steps to the menu.
     press(&mut app, VirtualKey::F4.as_u8());
     ticks(&mut app, 2);
     assert_eq!(app.router.scene, SceneId::BattleSetup);
+    press(&mut app, VirtualKey::Escape.as_u8());
+    assert_eq!(phase(&app), CharSelectPhase::Armies);
     press(&mut app, VirtualKey::Escape.as_u8());
     assert_eq!(app.router.scene, SceneId::ModeSelect);
     assert_eq!(app.audio.bgm.wma_path(), "bgm/main.wma");

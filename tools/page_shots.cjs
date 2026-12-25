@@ -158,6 +158,7 @@ async function main() {
   const browser = await Browser.launch(path.join(out, '.profile'));
   const shots = [];
   const started = new Date().toISOString();
+  const loaded = {}; // What the engine had in fact loaded, by suite and edition.
   try {
     const queue = names.flatMap(suite => editions.map(edition => ({suite, edition})));
     const work = async () => {
@@ -177,6 +178,7 @@ async function main() {
         const optional = /^HTTP 404 \/(favicon\.ico|movesheet\.png|bgm\/.*)$/;
         const problems = [...new Set(page.problems)].filter(text => !optional.test(text));
         if (problems.length) album.fail('(console)', problems.slice(0, 20).join('\n'));
+        (loaded[suite] ||= {})[edition] = page.loaded;
         await page.close();
         shots.push(...album.shots);
         const bad = album.shots.filter(shot => shot.findings.length).length;
@@ -187,7 +189,7 @@ async function main() {
     for (const suite of names) {
       const report = shots.filter(shot => shot.suite === suite);
       fs.writeFileSync(path.join(out, suite + '.json'), JSON.stringify(report, null, 1));
-      fs.writeFileSync(path.join(out, suite + '.run.json'), JSON.stringify({at: started, build, seed: values.seed}, null, 1));
+      fs.writeFileSync(path.join(out, suite + '.run.json'), JSON.stringify({at: started, build, seed: values.seed, loaded: loaded[suite]}, null, 1));
       for (const edition of editions) {
         // Close-ups go on a sheet of their own. Quiet pictures only count when something is wrong with them.
         const pictures = report.filter(shot => shot.file && shot.edition === edition && (!shot.quiet || shot.findings.length));

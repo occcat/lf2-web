@@ -23,6 +23,8 @@ pub const ISSUES: &[(&str, &str)] = &[
         "换色偏移后原版画错，移植版画了原色",
     ),
     ("read-differently", "帧的数值与原版读到的不同"),
+    ("strength-read-differently", "武器强度与原版读到的不同"),
+    ("strength-empty", "武器强度表全是 0"),
     ("frame-not-read", "原版有这一帧，移植版没有"),
     ("frame-only-in-port", "移植版有这一帧，原版没有"),
     ("frame-out-of-range", "帧号超出 0 至 399"),

@@ -326,6 +326,7 @@ impl Digest for WorldEvent {
                 field(sink, "bg_index", bg_index);
             }
             Self::ReturnToMenu => sink.word(6),
+            Self::NextDemo => sink.word(8),
             Self::TournamentMatchFinished => sink.word(7),
         }
     }
@@ -527,7 +528,7 @@ pub(crate) fn hash_simulation(world: &WorldState) -> u64 {
     for (object, &occupied) in slots.iter().zip(exists) {
         if occupied {
             object.digest(&mut hasher);
-            // Tells who controls the partner after the split.
+            // Tells where the score of the partner counts after the split.
             if let Some(partner) = object.hidden_partner().and_then(|slot| slots.get(slot)) {
                 partner.owner.digest(&mut hasher);
             }
@@ -567,7 +568,7 @@ mod tests {
         // Slots without an object still count where the engine looks at them.
         assert!(notices(|w| w.pool.slots[5].x = 1));
         assert!(notices(|w| w.pool.slots[5].click_jump = true));
-        // So does the player of a fighter who is part of a fusion.
+        // So does where the score of a fighter counts who is part of a fusion.
         let fused_with_owner = |owner| {
             let mut world = WorldState::new(Edition::Vanilla);
             world.pool.exists[3] = true;

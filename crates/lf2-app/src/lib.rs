@@ -153,7 +153,10 @@ impl MenuRouter {
             SceneId::Title => self.title.on_enter(&mut self.visual_rng),
             SceneId::Options => self.options.init(&self.control_cfg, vfs),
             SceneId::CharSelect => self.char_select.enter(self.char_select.selected_mode),
-            SceneId::BattleSetup => self.battle_setup.enter(self.edition),
+            SceneId::BattleSetup => {
+                self.battle_setup.enter(self.edition);
+                self.char_select.phase = CharSelectPhase::Armies;
+            }
             SceneId::ReplayBrowser => {
                 if let Some(fs) = vfs {
                     self.replay_browser.refresh_from_vfs(fs);
@@ -246,15 +249,34 @@ impl MenuRouter {
                 actions
             }
             SceneId::BattleSetup => {
-                let slots_copy = self.char_select.slots;
-                let cs = &mut self.char_select;
-                self.battle_setup.update(
-                    self.edition,
-                    &mut self.input,
-                    &self.control_cfg,
-                    &slots_copy,
-                    |dir| cs.cycle_arena_or_stage(dir, backgrounds),
-                )
+                let mouse = (self.input.mouse_x, self.input.mouse_y);
+                if self.char_select.phase == CharSelectPhase::MatchOptions {
+                    let actions = self.char_select.update(
+                        &mut self.input,
+                        &self.control_cfg,
+                        roster,
+                        backgrounds,
+                        &mut world.rng,
+                    );
+                    match self.char_select.phase {
+                        CharSelectPhase::MatchOptions => {}
+                        CharSelectPhase::Armies => self.battle_setup.resume(mouse),
+                        // Everybody left.
+                        _ => self.scene = SceneId::CharSelect,
+                    }
+                    actions
+                } else {
+                    let (fight, actions) = self.battle_setup.update(
+                        self.edition,
+                        &mut self.input,
+                        &self.control_cfg,
+                        &self.char_select.slots,
+                    );
+                    if fight {
+                        (self.char_select).show_options(MatchOption::ResetRandom, mouse);
+                    }
+                    actions
+                }
             }
             SceneId::NetLobby => self.net_lobby.update(
                 self.is_web,
@@ -307,9 +329,7 @@ impl MenuRouter {
                     self.input.clear_fkey_latches();
                 }
                 HostAction::StartDemoBattle => {
-                    if let Some(world) = world.as_deref_mut() {
-                        self.char_select.setup_demo_slots(roster, &mut world.rng);
-                    }
+                    self.char_select.enter_demo();
                     self.change_scene(SceneId::Loading, vfs);
                 }
                 HostAction::SaveControlConfig(cfg) => self.save_controls((**cfg).clone()),

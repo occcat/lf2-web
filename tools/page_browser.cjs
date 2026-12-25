@@ -164,7 +164,7 @@ class Browser {
 
 class Page {
   constructor(browser, session, context, target) {
-    Object.assign(this, {browser, session, context, target, problems: [], blocked: null});
+    Object.assign(this, {browser, session, context, target, problems: [], loaded: [], blocked: null});
   }
 
   send(method, params) { return this.browser.send(method, params, this.session); }
@@ -234,8 +234,10 @@ class Page {
   }
 
   // The engine plays by the rules of the edition whose data it has loaded, whatever the page shows.
+  // `loaded` keeps the editions that were seen here, for the report.
   async wrongEdition() {
     const [shown, loaded] = await this.run('[window.__lf2KateWeb.getEdition(), window.__lf2KateWeb.getState().editionIdx]');
+    if (!this.loaded.includes(EDITIONS[loaded])) this.loaded.push(EDITIONS[loaded]);
     return shown !== EDITIONS[loaded] && `the page shows ${shown}, but the engine has loaded ${EDITIONS[loaded]}`;
   }
 

@@ -409,6 +409,44 @@ fn the_last_chapter_leads_to_the_ending() {
     assert!(game.world.stage_runtime.cleared);
 }
 
+/// The original ignores F1 and F2 there (`0x00416dd0`, `0x00416df0`).
+#[test]
+fn the_ending_cannot_be_paused() {
+    let leaving = |phase: i32| {
+        let mut game = clear_chapter(40);
+        game.world.slots[0].is_human = false;
+        game.world.input_phase = phase;
+        game.until(|world| world.stage_fade > 0);
+        game
+    };
+    for phase in 0..2 {
+        let start = leaving(phase).until(|world| world.curtain_active);
+        // `None` presses nothing. A key pressed in the last two ticks before the ending would take
+        // effect in it.
+        let views = [None, Some(VirtualKey::F1), Some(VirtualKey::F2)].map(|key| {
+            (start - 2..start + 4).map(move |pressed| {
+                let mut game = leaving(phase);
+                let mut silent = false;
+                for tick in 0..start + 30 {
+                    match key {
+                        Some(key) if tick == pressed => game.press(key),
+                        _ => game.tick(),
+                    }
+                    for event in &game.world.world_events {
+                        if let WorldEvent::BgmPause(paused) = event {
+                            silent = *paused;
+                        }
+                    }
+                }
+                assert!(game.world.curtain_active && !game.world.battle_paused && !silent);
+                game.world.survival_runtime.curtain_view()
+            })
+        });
+        let views: Vec<_> = views.into_iter().flatten().collect();
+        assert!(views.iter().all(|view| *view == views[0]), "{views:?}");
+    }
+}
+
 #[test]
 fn survival_revives_the_fallen_and_heals_nobody() {
     let mut game = Match::start(50);

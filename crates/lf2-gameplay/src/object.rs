@@ -5,6 +5,11 @@ use crate::events::HitSpark;
 use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
 use lf2_lua::EntityVars;
 
+/// How many ticks in a row an enemy without HP has been beyond the reach of the players, see
+/// [`OUT_OF_REACH_TICKS`](crate::OUT_OF_REACH_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OutOfReach(pub u16);
+
 /// For how many ticks a character on the ground has been in a move that only a landing ends, see
 /// [`OVERDUE_LANDING_TICKS`](crate::OVERDUE_LANDING_TICKS).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -172,6 +177,7 @@ pub struct Object {
     pub ai_target_z: i32,
     pub follow_order: i32,
     pub input_history: [i32; 5],
+    pub out_of_reach: OutOfReach,
     pub overdue_landing: OverdueLanding,
 
     /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
@@ -314,6 +320,7 @@ impl Object {
             ai_target_z: -1000,
             follow_order: 0,
             input_history: [0; 5],
+            out_of_reach: OutOfReach(0),
             overdue_landing: OverdueLanding(0),
             vars: EntityVars::new(),
             tag: [0; 24],

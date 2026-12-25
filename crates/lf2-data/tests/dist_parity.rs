@@ -11,7 +11,7 @@ use lf2_core::{
 };
 use lf2_data::{
     decode_dat_blob, decrypt_dat, parse_dat_content, parse_dat_content_with_sounds,
-    parse_stage_dat_bytes, repair_missing_skill_links, SoundPathCache,
+    parse_stage_dat_bytes, repair_missing_skill_links, Itr, SoundPathCache,
 };
 use lf2_testkit::dist::DistDir;
 use lf2_testkit::oracle::{self, CppDat, CppLfr, ExternalOracle};
@@ -31,6 +31,10 @@ const FRAMES_CPP_LOST_PARTS_OF: [&str; 8] = [
     "f3d3562adde2faada7ab.dat", // etc.dat of ver3
 ];
 
+/// Distinct files with a `<weapon_strength_list>`. The C++ port only looked for one between
+/// `<bmp_begin>` and `<bmp_end>`, where no file has it, so its checksum counts the words of the list.
+const STRENGTHS_CPP_LOST: usize = 33;
+
 #[test]
 #[ignore = "requires local dist/cas/ real game assets"]
 fn parity_all_380_dat_files_against_cpp_oracle() {
@@ -42,18 +46,25 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
 
     let mut total_present_frames = 0usize;
     let mut read_differently = Vec::new();
+    let mut with_strengths = 0;
 
     for path in &dats {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let raw = fs::read(path).expect("read .dat");
         let dec = decrypt_dat(&raw);
-        let parsed = parse_dat_content(&dec, 0, 0);
+        let mut parsed = parse_dat_content(&dec, 0, 0);
         let present = parsed.frames.present_count();
         total_present_frames += present;
 
         let expected = oracle
             .get(name.as_str())
             .unwrap_or_else(|| panic!("missing {name} in C++ oracle"));
+        if parsed.attacking_itrs != <[Itr; 5]>::default() {
+            // Everything else in the file has to be the same.
+            parsed.attacking_itrs = Default::default();
+            parsed.data_crc = expected.data_crc;
+            with_strengths += 1;
+        }
         let mut actual = CppDat {
             decrypted_len: dec.len(),
             decrypted_hash: fnv1a64(&dec),
@@ -69,6 +80,7 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
     }
 
     assert!(total_present_frames > 39_000);
+    assert_eq!(with_strengths, STRENGTHS_CPP_LOST);
     read_differently.sort();
     assert_eq!(read_differently, FRAMES_CPP_LOST_PARTS_OF);
 }

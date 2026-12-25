@@ -877,6 +877,47 @@ impl DatScanner {
     }
 }
 
+/// What a weapon does in the hand, by the kind of swing (`0x0040EF70`). A field that is left out is 0.
+fn read_weapon_strengths(scan: &mut DatScanner, strengths: &mut [Itr; 5]) {
+    let mut entry = 0;
+    while let Some(word) = scan.next() {
+        match word.as_slice() {
+            b"<weapon_strength_list_end>" => break,
+            // The original would read on for the end of the list, and hang without one.
+            b"<frame>" => {
+                scan.push_back(word);
+                break;
+            }
+            b"entry:" => {
+                scan.read_i32(&mut entry, false);
+                scan.next(); // Its name, which is only there for the reader.
+                continue;
+            }
+            _ => {}
+        }
+        // Entry 0 is never used, because `attacking: 0` is a weapon that only is held.
+        let Some(strength) = usize::try_from(entry)
+            .ok()
+            .and_then(|entry| strengths.get_mut(entry))
+        else {
+            continue;
+        };
+        match word.as_slice() {
+            b"dvx:" => scan.read_i32(&mut strength.dvx, false),
+            b"dvy:" => scan.read_i32(&mut strength.dvy, false),
+            b"fall:" => scan.read_i32(&mut strength.fall, false),
+            b"arest:" => scan.read_u32(&mut strength.arest),
+            b"vrest:" => scan.read_u32(&mut strength.vrest),
+            b"respond:" => scan.read_u32(&mut strength.respond),
+            b"effect:" => scan.read_u32(&mut strength.effect),
+            b"bdefend:" => scan.read_u32(&mut strength.bdefend),
+            b"injury:" => scan.read_i32(&mut strength.injury, false),
+            b"zwidth:" => scan.read_u32(&mut strength.zwidth),
+            _ => false,
+        };
+    }
+}
+
 /// Parses decrypted `.dat` content into a sparse `FileDef` without populating a sound path cache.
 pub fn parse_dat_content(content: &[u8], id: u32, obj_type: u32) -> FileDef {
     parse_dat_content_with_sounds(content, id, obj_type, None, None)
@@ -1058,62 +1099,13 @@ pub fn parse_dat_content_with_sounds(
                     b"weapon_drop_hurt:" => {
                         scan.read_i32(&mut f.weapon_drop_hurt, false);
                     }
-                    b"<weapon_strength_list>" => {
-                        let mut cur_idx = 0i32;
-                        while let Some(wt) = scan.next() {
-                            if wt == b"<weapon_strength_list_end>" {
-                                break;
-                            }
-                            if wt == b"<bmp_end>" || wt == b"<frame>" {
-                                scan.push_back(wt);
-                                break;
-                            }
-                            if wt == b"entry:" {
-                                if scan.read_i32(&mut cur_idx, false) {
-                                    if let Some(maybe) = scan.next() {
-                                        if maybe.ends_with(b":") || maybe.starts_with(b"<") {
-                                            scan.push_back(maybe);
-                                        }
-                                    }
-                                }
-                            } else if (1..=4).contains(&cur_idx) {
-                                let w = &mut f.attacking_itrs[cur_idx as usize];
-                                match wt.as_slice() {
-                                    b"dvx:" => {
-                                        scan.read_i32(&mut w.dvx, false);
-                                    }
-                                    b"dvy:" => {
-                                        scan.read_i32(&mut w.dvy, false);
-                                    }
-                                    b"fall:" => {
-                                        scan.read_i32(&mut w.fall, false);
-                                    }
-                                    b"arest:" => {
-                                        scan.read_u32(&mut w.arest);
-                                    }
-                                    b"vrest:" => {
-                                        scan.read_u32(&mut w.vrest);
-                                    }
-                                    b"respond:" => {
-                                        scan.read_u32(&mut w.respond);
-                                    }
-                                    b"effect:" => {
-                                        scan.read_u32(&mut w.effect);
-                                    }
-                                    b"bdefend:" => {
-                                        scan.read_u32(&mut w.bdefend);
-                                    }
-                                    b"injury:" => {
-                                        scan.read_i32(&mut w.injury, false);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
                     _ => {}
                 }
             }
+        } else if token == b"<weapon_strength_list>" {
+            // Next to the picture section and the frames. Inside the picture section the original
+            // reads over it.
+            read_weapon_strengths(&mut scan, &mut f.attacking_itrs);
         } else if token == b"<frame>" {
             let Some(ftok) = scan.next() else {
                 break;
@@ -1768,6 +1760,66 @@ mod tests {
         assert_eq!(starts(["(0)", "", "(x)", "(9-0)"]), counted, "never read");
     }
 
+    /// Written like the files of the game, where the list comes after the picture section.
+    #[test]
+    fn weapon_strengths_are_read_between_the_pictures_and_the_frames() {
+        let pictures = "file(0-99): a.bmp w: 48 h: 48 row: 10 col: 10\nweapon_hp: 200\n";
+        let list = "<weapon_strength_list>\n\
+             entry: 1 normal\n dvx: 2 fall: 40 vrest: 10 bdefend: 16 injury: 40\n\n\
+             entry: 2 jump\n dvx: 7 dvy: -3 fall: 70 arest: 5 bdefend: 60 injury: 45\n\n\
+             entry: 3 run\n respond: 2 effect: 1 zwidth: 20 injury: 50\n\
+             <weapon_strength_list_end>\n";
+        let frame = "<frame> 0 in_the_sky\n pic: 7 state: 1000 wait: 1 next: 0\n<frame_end>\n";
+        let read =
+            |text: &str| parse_dat_content(text.as_bytes(), 120, lf2_core::TYPE_LIGHT_WEAPON);
+
+        let file = read(&format!(
+            "<bmp_begin>\n{pictures}<bmp_end>\n\n{list}\n{frame}"
+        ));
+        let normal = Itr {
+            dvx: 2,
+            fall: 40,
+            vrest: 10,
+            bdefend: 16,
+            injury: 40,
+            ..Itr::default()
+        };
+        let jump = Itr {
+            dvx: 7,
+            dvy: -3,
+            fall: 70,
+            arest: 5,
+            bdefend: 60,
+            injury: 45,
+            ..Itr::default()
+        };
+        let run = Itr {
+            respond: 2,
+            effect: 1,
+            zwidth: 20,
+            injury: 50,
+            ..Itr::default()
+        };
+        let none = Itr::default();
+        assert_eq!(file.attacking_itrs, [none.clone(), normal, jump, run, none]);
+        assert_eq!((file.weapon_hp, file.sheets.len()), (200, 1));
+        assert_eq!(
+            file.frames.get(0).map(|f| (f.pic, f.state)),
+            Some((7, 1000))
+        );
+
+        // Inside the picture section the original passes over the list.
+        let inside = read(&format!("<bmp_begin>\n{list}{pictures}<bmp_end>\n{frame}"));
+        assert_eq!(inside.attacking_itrs, <[Itr; 5]>::default());
+        assert_eq!((inside.weapon_hp, inside.sheets.len()), (200, 1));
+
+        // Without its end the list stops at the first frame.
+        let open = list.replace("<weapon_strength_list_end>", "");
+        let open = read(&format!("<bmp_begin>\n{pictures}<bmp_end>\n{open}{frame}"));
+        assert_eq!(open.attacking_itrs, file.attacking_itrs);
+        assert!(open.frames.is_present(0));
+    }
+
     #[test]
     fn all_ten_malformed_dat_quirks_parsed_cleanly() {
         let malformed = br#"
@@ -1778,10 +1830,6 @@ small: sprite/sys/mod_s.bmp
 file(0-69): sprite/sys/mod_0.bmp w: 79 h: 79 row: 10 col: 7
 running_frame_rate 3.5
 weapon_hit_sound: data\001.wav
-<weapon_strength_list>
-  entry: 1 Slash
-  dvx: 5 fall: -1 injury: 30
-<weapon_strength_list_end>
 <bmp_end
 <frame> transform
   pic: 999
@@ -1820,8 +1868,6 @@ weapon_hit_sound: data\001.wav
         assert_eq!(pf.sheets.len(), 1);
         assert_eq!(pf.sheets[0].end_idx, 69);
         assert_eq!(pf.running_frame_rate, 3);
-        assert_eq!(pf.attacking_itrs[1].fall, -1);
-        assert_eq!(pf.attacking_itrs[1].injury, 30);
         assert_eq!(pf.weapon_hit_sound_id, 0);
         assert_eq!(
             cache.len(),

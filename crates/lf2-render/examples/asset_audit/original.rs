@@ -69,6 +69,11 @@ const ITR_KEYS: [&str; 19] = [
     "pickedact",
 ];
 
+/// What the strength of a weapon is made of.
+pub const STRENGTH_KEYS: [&str; 10] = [
+    "dvx", "dvy", "fall", "arest", "vrest", "respond", "effect", "bdefend", "injury", "zwidth",
+];
+
 /// The points of a frame that hold numbers, with the words they understand.
 const POINTS: [(&str, &[&str]); 4] = [
     ("opoint", &OPOINT_KEYS),
@@ -117,6 +122,8 @@ impl Frame {
 pub struct File {
     pub sheets: Vec<Sheet>,
     pub frames: BTreeMap<i32, Frame>,
+    /// `<weapon_strength_list>` by entry, in the order of [`STRENGTH_KEYS`].
+    pub strengths: BTreeMap<i32, [i32; 10]>,
     /// Words that look like a setting but mean nothing where they stand: frame, block and word.
     pub unknown: BTreeSet<(i32, String, String)>,
     /// Settings without a number: frame, block and word.
@@ -194,6 +201,7 @@ pub fn read(text: &[u8]) -> File {
     while let Some(word) = scan.word() {
         match word {
             "<bmp_begin>" => read_sheets(&mut scan, &mut file.sheets),
+            "<weapon_strength_list>" => read_strengths(&mut scan, &mut file.strengths),
             "<frame>" => {
                 // Without a number the previous one stays.
                 frame_id = scan.number().unwrap_or(frame_id);
@@ -233,6 +241,25 @@ fn read_sheets(scan: &mut Scan, sheets: &mut Vec<Sheet>) {
             _ => continue,
         };
         *target = scan.number().unwrap_or(*target);
+    }
+}
+
+fn read_strengths(scan: &mut Scan, strengths: &mut BTreeMap<i32, [i32; 10]>) {
+    let mut entry = 0;
+    while let Some(word) = scan.word() {
+        if word == "<weapon_strength_list_end>" {
+            return;
+        }
+        let key = word.strip_suffix(':').unwrap_or_default();
+        if key == "entry" {
+            entry = scan.number().unwrap_or(entry);
+            strengths.entry(entry).or_default();
+            scan.word();
+        } else if let Some(at) = STRENGTH_KEYS.iter().position(|k| *k == key) {
+            if let Some(value) = scan.number() {
+                strengths.entry(entry).or_default()[at] = value;
+            }
+        }
     }
 }
 
@@ -375,6 +402,44 @@ pub fn compare(frame: &FrameDef, file: &FileDef, original: &Frame) -> Vec<Differ
         }
     }
     differences
+}
+
+/// Compares what a weapon does in the hand, by entry. Those neither side knows are left out.
+pub fn compare_strengths(file: &FileDef, original: &File) -> Vec<(i32, Vec<Difference>)> {
+    let port = |entry: i32| {
+        let strength = usize::try_from(entry)
+            .ok()
+            .and_then(|entry| file.attacking_itrs.get(entry));
+        strength.map_or([0; 10], |i| {
+            [
+                i.dvx,
+                i.dvy,
+                i.fall,
+                i.arest as i32,
+                i.vrest as i32,
+                i.respond as i32,
+                i.effect as i32,
+                i.bdefend as i32,
+                i.injury,
+                i.zwidth as i32,
+            ]
+        })
+    };
+    let entries: BTreeSet<i32> = original.strengths.keys().copied().chain(0..5).collect();
+    let compared = entries.into_iter().map(|entry| {
+        let original = original.strengths.get(&entry).copied().unwrap_or_default();
+        let values = STRENGTH_KEYS
+            .iter()
+            .zip(port(entry).into_iter().zip(original));
+        let differences = values.filter(|(_, (port, original))| port != original);
+        let differences = differences.map(|(field, (port, original))| Difference {
+            field: field.to_string(),
+            port,
+            original,
+        });
+        (entry, differences.collect::<Vec<_>>())
+    });
+    compared.filter(|(_, d)| !d.is_empty()).collect()
 }
 
 fn port_values(f: &FrameDef) -> [(&'static str, i32); 56] {

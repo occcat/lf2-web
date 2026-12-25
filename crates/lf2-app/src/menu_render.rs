@@ -6,8 +6,8 @@
 
 use crate::input::InputState;
 use crate::scenes::battle_setup::{
-    format_battle_multiplier, layout, BattleSetupScene, ROW_ARENA, ROW_DEFENSE, ROW_FIGHT,
-    ROW_FORMATION, ROW_TEAM,
+    format_battle_multiplier, layout, BattleSetupScene, ROW_DEFENSE, ROW_FIGHT, ROW_FORMATION,
+    ROW_TEAM,
 };
 use crate::scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
@@ -207,17 +207,6 @@ fn edition_badge_rgb(edition: Edition) -> (u8, u8, u8) {
         Edition::Kate3 => (105, 245, 190),
         Edition::Ntsd => (255, 180, 78),
     }
-}
-
-fn find_background_name(backgrounds: &[BackgroundDef], bg_id: i32) -> &str {
-    if bg_id == -1 {
-        return "Random";
-    }
-    backgrounds
-        .iter()
-        .find(|b| b.id == bg_id)
-        .map(|b| b.name.as_str())
-        .unwrap_or("Lee On Road")
 }
 
 /// Renders `SceneId::Title` (`app.cpp::render_title`).
@@ -711,35 +700,40 @@ pub fn render_char_select(
     }
 
     if char_select.phase == CharSelectPhase::MatchOptions {
-        let stage = char_select.selected_mode == GameMode::Stage;
-        let arena = MatchOption::Arena.area();
-        let chosen = char_select.option.area();
-        if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", true) {
-            let mut draw = |cell: Rect, x, y| {
-                // Black is see-through in this sheet, but only the edge of the panel is meant to be.
-                renderer.fill_color_rect(x, y, cell.w, cell.h, 0);
-                renderer.draw_sprite(sheet, Some(cell), x, y, false, 255);
-            };
-            draw(OPTIONS_CELL, 3, 3);
-            if stage {
-                draw(STAGE_ROW_CELL, arena.x, arena.y);
-            }
-            let cell = chosen_option_cell(char_select.option, stage);
-            draw(cell, chosen.x, chosen.y);
-            renderer.draw_sprite(sheet, Some(OPTIONS_EDGE_CELL), 3, 0x9f, false, 255);
+        render_match_options(renderer, vfs, char_select, backgrounds);
+    }
+}
+
+/// The match options in the upper left corner, over the seats or the armies.
+fn render_match_options(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    char_select: &CharSelectScene,
+    backgrounds: &[BackgroundDef],
+) {
+    let stage = char_select.selected_mode == GameMode::Stage;
+    let arena = MatchOption::Arena.area();
+    let chosen = char_select.option.area();
+    if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", true) {
+        let mut draw = |cell: Rect, x, y| {
+            // Black is see-through in this sheet, but only the edge of the panel is meant to be.
+            renderer.fill_color_rect(x, y, cell.w, cell.h, 0);
+            renderer.draw_sprite(sheet, Some(cell), x, y, false, 255);
+        };
+        draw(OPTIONS_CELL, 3, 3);
+        if stage {
+            draw(STAGE_ROW_CELL, arena.x, arena.y);
         }
-        const VALUE: [u8; 3] = [0x9b, 0x9b, 0xff];
-        let name = char_select.arena_name(backgrounds);
-        // The number of a stage stands in the middle of its field.
-        let name_x = if stage && name.len() == 1 { 0xc2 } else { 0xae };
-        label(renderer, &name, name_x, 0x5b, VALUE);
-        label(
-            renderer,
-            difficulty_name(char_select.difficulty),
-            0xae,
-            0x73,
-            VALUE,
-        );
+        let cell = chosen_option_cell(char_select.option, stage);
+        draw(cell, chosen.x, chosen.y);
+        renderer.draw_sprite(sheet, Some(OPTIONS_EDGE_CELL), 3, 0x9f, false, 255);
+    }
+    let name = char_select.arena_name(backgrounds);
+    // The number of a stage stands in the middle of its field.
+    let name_x = if stage && name.len() == 1 { 0xc2 } else { 0xae };
+    let difficulty = difficulty_name(char_select.difficulty);
+    for (text, x, y) in [(&*name, name_x, 0x5b), (difficulty, 0xae, 0x73)] {
+        renderer.draw_text(text, x, y + 4, 0x9b, 0x9b, 0xff, 1, false);
     }
 }
 
@@ -1265,7 +1259,8 @@ const DRINK_CELLS: [(i32, Rect); 2] = [
 
 /// Renders `SceneId::BattleSetup` like the original (`0x00438B40`): both teams side by side with
 /// their heroes, defense, and for each unit how many are on the field and in reserve. The panel
-/// with the formations lies over the other team while one is being chosen.
+/// with the formations lies over the other team while one is being chosen. The match options push
+/// the page down.
 pub fn render_battle_setup(
     renderer: &mut Lf2Renderer,
     ctx: &MenuRenderContext<'_>,
@@ -1274,10 +1269,20 @@ pub fn render_battle_setup(
 ) {
     const BLACK: u32 = 0;
     let vfs = ctx.vfs;
-    let (page_x, page_y) = layout::PAGE;
+    let options = char_select.phase == CharSelectPhase::MatchOptions;
+    let shift = if options { layout::OPTIONS_SHIFT } else { 0 };
+    let (page_x, page_y) = (layout::PAGE.0, layout::PAGE.1 + shift);
     renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, BLACK);
     if let Some(page) = renderer.load_texture(vfs, "BATTLEMODE.bmp", false) {
-        renderer.draw_sprite(page, None, page_x, page_y, false, 255);
+        if options {
+            let mut y = page_y;
+            for cell in layout::OPTIONS_PAGE_CELLS {
+                renderer.draw_sprite(page, Some(cell), page_x, y, false, 255);
+                y += cell.h;
+            }
+        } else {
+            renderer.draw_sprite(page, None, page_x, page_y, false, 255);
+        }
     }
 
     for (t, team) in battle_setup.teams.iter().enumerate() {
@@ -1306,6 +1311,7 @@ pub fn render_battle_setup(
 
         for (u, unit) in team.units.iter().enumerate() {
             let (x, y) = layout::unit(t, u);
+            let y = y + shift;
             let drink = DRINK_CELLS.iter().find(|(id, _)| *id == unit.unit_id);
             if let Some((_, cell)) = drink {
                 draw_menu_cell(renderer, vfs, *cell, x, y);
@@ -1348,12 +1354,8 @@ pub fn render_battle_setup(
         }
     }
 
-    let arena = layout::arena();
-    let arena_name = find_background_name(ctx.backgrounds, char_select.selected_bg_id);
-    let room = (arena.w as usize - 12) / 8;
-    let arena_name = arena_name.chars().take(room).collect::<String>();
-    for (text, dy) in [("Background:", 4), (&arena_name, 15)] {
-        renderer.draw_text(text, arena.x + 6, arena.y + dy, 255, 255, 255, 1, true);
+    if options {
+        return render_match_options(renderer, vfs, char_select, ctx.backgrounds);
     }
 
     let team = battle_setup.editing_team.min(1);
@@ -1365,7 +1367,6 @@ pub fn render_battle_setup(
     let chosen = match battle_setup.cursor {
         ROW_TEAM => Some(layout::team(team)),
         ROW_DEFENSE => Some(layout::defense(team)),
-        ROW_ARENA => Some(layout::arena()),
         ROW_FIGHT => Some(layout::fight()),
         _ => {
             let panel = layout::panel(team);
@@ -1701,7 +1702,10 @@ pub fn render_non_battle_scene(
             ctx.roster,
         ),
         SceneId::BattleSetup => {
-            render_battle_setup(renderer, ctx, &router.battle_setup, &router.char_select)
+            render_battle_setup(renderer, ctx, &router.battle_setup, &router.char_select);
+            if router.char_select.phase == CharSelectPhase::MatchOptions {
+                render_music_choice(renderer, ctx.music, false);
+            }
         }
         SceneId::NetLobby => render_net_lobby(renderer, &router.net_lobby),
         SceneId::ReplayBrowser => render_replay_browser(renderer, &router.replay_browser),

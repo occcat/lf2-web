@@ -24,8 +24,9 @@ async function toPlayers(page, edition, mode) {
   await inScene(page, 'players');
 }
 
-// `charPhase` in the engine's state JSON: people choose, then how many computers join, then each of those, then the options.
-const PHASE = {players: 0, count: 1, computers: 2, options: 3};
+// `charPhase` in the engine's state JSON: people choose, then how many computers join, then each of those, then the options. A battle has
+// its armies set up before.
+const PHASE = {players: 0, count: 1, computers: 2, options: 3, armies: 4};
 const phase = page => page.run('window.__lf2KateWeb.getState().charPhase');
 const reachPhase = (page, name) => page.until(
   `window.__lf2KateWeb.getState().charPhase === ${PHASE[name]}`, `the ${name} of the character selection`, 12000);
@@ -48,7 +49,15 @@ async function addComputers(page, count, mode) {
     await press(page, {stage: ['KeyJ'], battle: ['KeyJ', 'KeyJ']}[mode]
       || ['KeyJ', ...(i % 2 ? ['KeyD'] : ['KeyA', 'KeyA', 'KeyA']), 'KeyJ']);
   }
+  await reachPhase(page, mode === 'battle' ? 'armies' : 'options');
+}
+
+// From the page with the armies through the match options into the fight.
+async function startBattle(page) {
+  await page.click(397, 486);
   await reachPhase(page, 'options');
+  await page.click(...option('fight'));
+  await inScene(page, 'battle');
 }
 
 const player = (id, team) => id | team << 16;
@@ -101,5 +110,5 @@ const inMatch = async page => {
 
 module.exports = {
   KATE, SCENE, MODES, PHASE, OPTIONS, inScene, titleRow, modeRow, option, countBox, toModes, toPlayers, phase, reachPhase,
-  hurry, lockIn, addComputers, player, lockstep, step, holdClock, play, inMatch,
+  hurry, lockIn, addComputers, startBattle, player, lockstep, step, holdClock, play, inMatch,
 };

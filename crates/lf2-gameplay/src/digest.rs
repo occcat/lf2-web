@@ -7,10 +7,11 @@
 use crate::{
     ArmyDamage, AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
     BattleSkirmishRuntime, BattleUnitSlot, CorpseTimers, HitSpark, LuaDialogueBanner, Object,
-    ObjectPool, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState,
-    SurvivalDifficulty, SurvivalRuntime, TournamentContestant, TournamentController,
-    TournamentDifficulty, TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound,
-    TournamentSeat, TournamentState, WorldEvent, WorldState, STUCK_CORPSE_TICKS,
+    ObjectPool, OutOfReach, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime,
+    StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
+    TournamentController, TournamentDifficulty, TournamentManager, TournamentMatch,
+    TournamentMatchType, TournamentRound, TournamentSeat, TournamentState, WorldEvent, WorldState,
+    OUT_OF_REACH_TICKS, STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -263,6 +264,15 @@ impl Digest for CorpseTimers {
     }
 }
 
+/// Written from half of the limit onwards, for the reasons given above.
+impl Digest for OutOfReach {
+    fn digest(&self, sink: &mut impl Sink) {
+        if self.0 >= OUT_OF_REACH_TICKS / 2 {
+            self.0.digest(sink);
+        }
+    }
+}
+
 impl Digest for Lf2Prng {
     fn digest(&self, sink: &mut impl Sink) {
         field(sink, "table", self.table());
@@ -396,7 +406,7 @@ digest_structs! {
         armor_multiplier, player_index, total_attack, hp_lost, mp_used, owner, kills,
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
-        input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+        input_history, out_of_reach, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
         #[within_tick] walk_frame,
     }
 }
@@ -564,6 +574,9 @@ mod tests {
         assert!(notices(|w| w.pool.slots[3].vrest_of_objects[399] = 1));
         assert!(notices(|w| w.pool.slots[3].holding_jump = true));
         assert!(notices(|w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2));
+        assert!(notices(
+            |w| w.pool.slots[3].out_of_reach.0 = OUT_OF_REACH_TICKS / 2
+        ));
         // Slots without an object still count where the engine looks at them.
         assert!(notices(|w| w.pool.slots[5].x = 1));
         assert!(notices(|w| w.pool.slots[5].click_jump = true));
@@ -588,6 +601,9 @@ mod tests {
         assert!(!notices(|w| w.pool.slots[5].kills = 1));
         assert!(!notices(
             |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1
+        ));
+        assert!(!notices(
+            |w| w.pool.slots[3].out_of_reach.0 = OUT_OF_REACH_TICKS / 2 - 1
         ));
     }
 }

@@ -58,7 +58,7 @@ pub use grapple::{
     world_process_cpoint_sync, world_process_firzen_fusion,
 };
 pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
-pub use object::{Object, ObjectPool};
+pub use object::{Object, ObjectPool, OutOfReach};
 pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
@@ -76,7 +76,7 @@ pub use weapon::{
 };
 pub use world::{
     CorpseTimers, FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent, WorldState,
-    FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, STUCK_CORPSE_TICKS,
+    FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, OUT_OF_REACH_TICKS, STUCK_CORPSE_TICKS,
 };
 
 #[cfg(test)]

@@ -75,7 +75,7 @@ impl Default for StageSpawnEnv<'_> {
 }
 
 /// Units and everything else that comes on during a match use the slots from here on.
-const FIRST_DYNAMIC_SLOT: usize = 20;
+pub(crate) const FIRST_DYNAMIC_SLOT: usize = 20;
 
 /// How many units of one `stage.dat` entry can be on the field at once.
 const MAX_INSTANCES: usize = 40;

@@ -1560,6 +1560,30 @@ jump_distancez 3.0
     }
 
     #[test]
+    fn a_score_board_that_stays_up_is_read_again_when_the_chapter_ends() {
+        let mut host = stage_with_allies(&[1]);
+        host.qa_stage_advance(5, 0);
+        host.world.pool.slots[0].hp = 0;
+        host.world.pool.slots[11].hp = 0;
+        host.qa_stage_advance(110, 0);
+        assert!((101..144).contains(&host.world.round_counter));
+
+        // Somebody stands up again: the count stops, and the board stays.
+        host.world.pool.slots[11].hp = 500;
+        let report = host.qa_stage_advance(30, 0);
+        assert!(report.contains("\"status\":\"running\""), "{report}");
+        assert!(report.contains("\"boards\":[]"), "{report}");
+        assert!(host.stage_run.held_board >= 29, "{report}");
+
+        // The enemies are gone, and the computer walks out, which ends the only chapter.
+        host.world.pool.exists[20..].fill(false);
+        let report = host.qa_stage_advance(600, 0);
+        let (_, boards) = report.split_once("\"boards\":[").expect("score boards");
+        assert_eq!(boards.matches("\"cleared\":true").count(), 1, "{report}");
+        assert_eq!(boards.matches("\"tick\"").count(), 1, "{report}");
+    }
+
+    #[test]
     fn qa_stage_start_advance_and_online_determinism_work() {
         let mut host = QaHost::new();
         populate_synthetic_vfs(&mut host);

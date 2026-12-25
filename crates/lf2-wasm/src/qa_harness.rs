@@ -1566,6 +1566,7 @@ impl QaHost {
             let fallen = self.stage_run.dead_ticks;
             let standing = self.qa_allies_standing();
             let last_round = self.world.round_counter;
+            let was_cleared = self.world.stage_runtime.cleared;
             self.step_one_tick_noop();
             self.stage_run.ticks += 1;
 
@@ -1633,11 +1634,13 @@ impl QaHost {
             } else if round == last_round && (SCORE_BOARD..SCORE_BOARD_WAITS).contains(&round) {
                 self.stage_run.held_board += 1;
             }
-            if team && last_round < SCORE_BOARD && round >= SCORE_BOARD {
+            // A board that went up when everybody had fallen may still be there at the end of the chapter.
+            let cleared = self.world.stage_runtime.cleared;
+            if team && round >= SCORE_BOARD && (last_round < SCORE_BOARD || cleared && !was_cleared)
+            {
                 boards.push(format!(
-                    "{{\"tick\":{},\"stage\":{stage},\"cleared\":{},\"rows\":{}}}",
+                    "{{\"tick\":{},\"stage\":{stage},\"cleared\":{cleared},\"rows\":{}}}",
                     self.stage_run.ticks,
-                    self.world.stage_runtime.cleared,
                     self.qa_team()
                 ));
             }

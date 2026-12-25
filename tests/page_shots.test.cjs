@@ -1,9 +1,14 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const zlib = require('node:zlib');
 const checks = require('../tools/page_checks.cjs');
 const {keyEvent, keyOf} = require('../tools/page_browser.cjs');
 const {followers} = require('../tools/page_seat_scenes.cjs');
+const {describeBuild} = require('../tools/page_shots.cjs');
 
 const {picture, encodePng, decodePng, decodeBmp, blit, fill, parseBackground, composeBackground, compare} = checks;
 
@@ -150,4 +155,30 @@ test('only who turns with every press follows the keys', () => {
   assert.deepEqual(followers(presses, [[1, 1], [0, 0], [1, 1]]), [0, 1]);
   assert.deepEqual(followers(presses, [[0], [0], [0]]), []);
   assert.deepEqual(followers(presses, [[], [], []]), []);
+});
+
+test('the commit is only named for files that are still as they were built', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lf2-build-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const [dist, qa] = [path.join(root, 'dist'), path.join(root, 'target/qa/qa.wasm')];
+  fs.mkdirSync(dist);
+  fs.mkdirSync(path.dirname(qa), {recursive: true});
+  const [commit, main] = ['a'.repeat(40), 'b'.repeat(40)];
+  const notes = {};
+  const build = (file, source) => {
+    fs.writeFileSync(file, file + JSON.stringify(source));
+    notes[path.basename(file)] = {sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'), ...source};
+    fs.writeFileSync(path.join(root, 'target/builds.json'), JSON.stringify(notes));
+  };
+  for (const name of ['index.html', 'online.js', 'lf2_kate.js', 'lf2_kate.wasm']) build(path.join(dist, name), {commit, main: commit, changed: false});
+  assert.equal(describeBuild(dist).text, 'aaaaaaa (on main)');
+
+  build(qa, {commit, main, changed: true});
+  assert.equal(describeBuild(dist, qa).text, 'index.html, online.js, lf2_kate.js from aaaaaaa (on main); ' +
+    'qa.wasm from aaaaaaa (not on main, which it leaves at bbbbbbb, with uncommitted changes)');
+
+  fs.appendFileSync(path.join(dist, 'index.html'), 'edited');
+  assert.equal(describeBuild(dist).text, 'index.html from an unknown commit; online.js, lf2_kate.js, lf2_kate.wasm from aaaaaaa (on main)');
+  fs.rmSync(path.join(root, 'target/builds.json'));
+  assert.equal(describeBuild(dist).text, 'an unknown commit');
 });

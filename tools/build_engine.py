@@ -2,6 +2,8 @@
 """Pure-Rust cross-platform build orchestrator for LF2 Web (Wasm, Headless QA, and 64-bit Desktop)."""
 import argparse
 import gzip
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -24,6 +26,8 @@ WASM_OPT_FLAGS = [
     "--enable-mutable-globals",
     "--enable-nontrapping-float-to-int",
 ]
+# 决定产物内容的文件，有未提交的改动时会记进 target/builds.json。
+SOURCES = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", "crates", "web", "tools/build_engine.py"]
 
 QA_CJS_TEMPLATE = r"""'use strict';
 // Auto-generated pure-Rust headless & visual QA Wasm loader (CommonJS).
@@ -272,6 +276,39 @@ def describe_wasm(wasm_path: Path, optimization: str) -> str:
     return f"{len(data) / 1024:.1f} KB，gzip 后 {packed / 1024:.1f} KB，{optimization}"
 
 
+def git_output(*args) -> str:
+    """The output of a git command in this checkout, empty if it fails or there is no git."""
+    try:
+        result = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def describe_source() -> dict:
+    """The commit that is checked out, where it leaves main, and whether the sources differ from it."""
+    commit = git_output("rev-parse", "HEAD")
+    return {
+        "commit": commit or None,
+        "main": git_output("merge-base", "HEAD", "origin/main") or None,
+        "changed": bool(commit and git_output("status", "--porcelain", "--", *SOURCES)),
+    }
+
+
+def record_build(source: dict, products):
+    """Note where each product comes from. A checkout can move on without being built again, so tools that
+    run a product look here to tell which commit they are testing."""
+    record = ROOT / "target" / "builds.json"
+    try:
+        builds = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        builds = {}
+    for product in products:
+        builds[product.name] = {"sha256": hashlib.sha256(product.read_bytes()).hexdigest(), **source}
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps(builds, indent=1) + "\n", encoding="utf-8")
+
+
 def generate_qa_shims(qa_dir: Path):
     qa_dir.mkdir(parents=True, exist_ok=True)
     (qa_dir / "qa.cjs").write_text(QA_CJS_TEMPLATE, encoding="utf-8")
@@ -348,10 +385,13 @@ def main(argv=None):
     if not (ROOT / "Cargo.toml").is_file():
         sys.exit("未找到工作区 Cargo.toml，请在纯 Rust 引擎工作区根目录运行。")
 
+    source = describe_source()
     if not args.no_web:
         build_web(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, dist_dir=args.dist)
+        record_build(source, [args.dist / name for name in ("lf2_kate.wasm", "lf2_kate.js", "index.html", "online.js")])
     if args.qa:
         build_qa(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, qa_dir=args.qa_dir)
+        record_build(source, [args.qa_dir / "qa.wasm"])
     if args.desktop:
         build_desktop(cargo, release=release, check_only=False)
     elif args.desktop_check:

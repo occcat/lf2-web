@@ -1449,11 +1449,8 @@ impl Lf2App {
         self.router.input.clear_fkey_latches();
         self.router.scene = next;
         let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
-        if next == SceneId::BattleSetup {
-            self.router.battle_setup.resume(mouse);
-        } else {
-            self.router.char_select.resume(mouse);
-        }
+        self.router.battle_setup.resume(mouse);
+        (self.router.char_select).show_options(crate::MatchOption::Fight, mouse);
         self.flush_bgm_commands();
     }
 

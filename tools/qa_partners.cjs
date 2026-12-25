@@ -5,7 +5,9 @@ const {simulate, examine} = require('./qa_skills.cjs');
 
 function setup(c) {
   if (c.character_id === 7 && c.source_frame === 102 && c.target_frame === 280) {
-    return {kind: 'paired-grab', targetId: 1, targetFrame: 130, damage: 100};
+    // The original does 100. Its last two blows miss, because it lifts the target off the screen.
+    // The port leaves the target where it is on purpose.
+    return {kind: 'paired-grab', targetId: 1, targetFrame: 130, damage: 195, original: 100};
   }
   if (c.character_id === 51 && [31, 46].includes(c.target_frame)) {
     return {kind: 'puppet', targetId: 213, targetFrame: c.target_frame === 31 ? 4 : 9, damage: 20};
@@ -39,7 +41,8 @@ async function run() {
   }
   fs.writeFileSync(output, rows.map(r => JSON.stringify(r) + '\n').join(''), {flag: 'wx'});
   const failed = rows.filter(r => !r.confirmed);
-  console.log(JSON.stringify({runs: rows.length, failed: failed.length}));
+  const known = rows.filter(r => r.confirmed && r.fixture.original != null).length;
+  console.log(JSON.stringify({runs: rows.length, failed: failed.length, known}));
   if (!rows.length || failed.length) process.exitCode = 1;
 }
 

@@ -256,13 +256,21 @@ async function modes({page, album, edition, url}) {
   await lockIn(page, 'battle');
   await addComputers(page, 3, 'battle');
   await inScene(page, 'army');
-  for (const row of ['team', 'formation', 'size', 'defense', 'background', 'ok']) {
+  for (const row of ['team', 'formation', 'size', 'defense', 'ok']) {
     await album.game(page, `battle: ${row}`);
     await page.key('ArrowDown');
   }
   // The second team: opens its panel, then takes the large size and the ranged attack.
   for (const [x, y] of [[570, 441], [215, 194], [215, 330]]) await page.click(x, y);
   await album.game(page, 'battle: panel of the second team');
+  await page.click(397, 486);
+  await reachPhase(page, 'options');
+  for (const row of ['resetRandom', 'arena', 'difficulty', 'exit', 'fight', 'resetAll']) {
+    await album.game(page, `battle options: ${row}`);
+    await page.key('ArrowDown');
+  }
+  await page.key('ArrowRight');
+  await album.game(page, 'battle options: next music');
 }
 
 // Rectangles that show something other than the background: the panels, objects and the label at the bottom.

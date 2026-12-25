@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { fighter } = require('../tools/original_parity/bot.cjs');
-const { compare, game } = require('../tools/original_parity/play.cjs');
+const { Port, compare, game, numbers, parse } = require('../tools/original_parity/play.cjs');
 
 const RIGHT = 8, ATTACK = 16, JUMP = 32, DEFEND = 64;
 const me = { slot: 0, id: 1, type: 0, team: 1, x: 100, y: 0, z: 400, frame: 0, left: 0, state: 0, hp: 500, mp: 500, held: 0 };
@@ -41,8 +41,39 @@ test('compare reports the first tick that differs and leaves debris out', async 
   assert.equal(await compare(original, same, {}, () => 0, 20), null);
   const late = side(tick => state([{ ...foe, x: 500 - Math.min(tick, 6) }], { draws: Math.min(tick, 6) }));
   const found = await compare(original, late, {}, () => 0, 20);
-  assert.deepEqual([found.tick, found.draws, found.decisions], [7, [0, 1], ['a/3']]);
-  assert.equal(found.only.original[0], '20 30@493,0,400 f0 right hp500 mp500');
+  assert.deepEqual([found.tick, found.apart], [7, { tick: 7, draws: [0, 1], decisions: ['a/3'] }]);
+  assert.equal(found.only.original[0], '20 30@493,0,400 on foot right hp500 mp500');
+});
+
+test('compare tells where one side first drew more random numbers', async () => {
+  const other = side(tick => state([{ ...foe, hp: tick < 9 ? 500 : 480 }], { draws: tick < 3 ? 0 : 2 }));
+  const original = side(tick => ({ ...state([foe], { draws: tick < 3 ? 0 : 1 }), decisions: [`tick ${tick}`] }));
+  const found = await compare(original, other, {}, () => 0, 20);
+  assert.deepEqual([found.tick, found.apart], [9, { tick: 3, draws: [2, 1], decisions: ['tick 3'] }]);
+});
+
+test('compare does not mind when a fighter goes from walking to standing', async () => {
+  const walks = tick => ({ ...me, state: 1, frame: 5 + tick % 4 }), stands = { ...me, state: 0, frame: 0 };
+  const player = until => side(tick => state([tick < until ? walks(tick) : stands]));
+  assert.equal(await compare(player(4), player(7), {}, () => 0, 20), null);
+  const strikes = side(tick => state([tick < 4 ? walks(tick) : { ...me, state: 3, frame: 60 }]));
+  assert.equal((await compare(strikes, player(7), {}, () => 0, 20)).tick, 4);
+  const crate = tick => ({ ...foe, type: 6, state: 0, frame: tick });
+  assert.equal((await compare(side(tick => state([crate(tick)])), side(() => state([crate(0)])), {}, () => 0, 20)).tick, 1);
+});
+
+test('characters and seeds are lists and ranges, and a mistake is an error', () => {
+  assert.deepEqual(['3', '1,51', '1-4', '1-2,4'].map(numbers), [[3], [1, 51], [1, 2, 3, 4], [1, 2, 4]]);
+  for (const text of ['', '1,', '1-', '4-1', '1 2', 'one', '-1']) assert.throws(() => numbers(text), /no list of numbers/, text);
+  assert.deepEqual(parse(['compare', '--ticks', '9', '1,2']), { values: ['compare', '1,2'], options: { ticks: '9' } });
+  assert.throws(() => parse(['--tick', '9']), /--tick is no option/);
+  assert.throws(() => parse(['--bot']), /--bot is no option, or lacks its value/);
+});
+
+test('a port that is gone fails every question', async () => {
+  const port = new Port('ver3', 'there-is-no-such-program');
+  await assert.rejects(port.start({}), /ENOENT/);
+  await assert.rejects(port.step(0), /ENOENT/);
 });
 
 test('a game that does not move on is stuck, and pauses are measured', async () => {

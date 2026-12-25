@@ -353,7 +353,10 @@ fn battle_mode() {
     join(&mut app, &[1]);
     add_computers(&mut app, 2);
     assert_eq!(app.router.scene, SceneId::BattleSetup);
-    // "Fight!" is the last row.
+    // "Fight!" is the last row, and the first of the options that it leads to.
+    press(&mut app, VirtualKey::Up.as_u8());
+    press_action(&mut app, 1, CtrlAction::Attack);
+    press(&mut app, VirtualKey::Up.as_u8());
     press(&mut app, VirtualKey::Up.as_u8());
     press_action(&mut app, 1, CtrlAction::Attack);
     assert_eq!(app.router.scene, SceneId::Battle);

@@ -304,7 +304,8 @@ fn spark_lifetime_matches_the_sprite_sheet() {
 fn camera_scrolls_in_step_with_interpolated_fighters() {
     let mut app = battle();
     app.set_subtick_interpolation(true);
-    app.visual_interp.capture_prev(&app.world);
+    app.visual_interp
+        .capture_prev(app.db.as_ref().unwrap(), &app.world);
     app.world.camera_x += 12;
     let hash = app.world.state_hash64();
     let dx = |app: &Lf2App, alpha| app.visual_interp.camera_dx(&app.world, alpha);

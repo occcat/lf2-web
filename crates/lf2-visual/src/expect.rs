@@ -6,7 +6,7 @@
 //! from them on purpose are applied as well and reported as [`Departure`].
 
 use lf2_app::battle_render::battle_view_x;
-use lf2_core::{Edition, MemoryVfs, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
+use lf2_core::{Edition, MemoryVfs, BROKEN_WEAPON_DAT, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{AssetDb, BackgroundDef, FileDef, FrameDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{BlendMode, Rect, RenderCommand, TextureCache, TextureId};
@@ -240,14 +240,15 @@ impl Scene<'_> {
         } else {
             0
         };
-        let origin = object.x - self.out.view_x + shake;
+        let (world_x, height, depth) = place(file, object);
+        let origin = world_x - self.out.view_x + shake;
         let mut x = origin - frame.centerx;
         if object.facing != FACING_RIGHT {
             // The width of the plain picture, whatever the recoloured one measures.
             let width = cell_of(file, i64::from(frame.pic)).map_or(0, |(_, cell)| cell.w);
             x = origin + frame.centerx - width;
         }
-        let y = object.z - frame.centery + object.y;
+        let y = depth - frame.centery + height;
         let at_edge = frame.state == SCREEN_SPACE;
         if at_edge {
             x = x.clamp(0, SCREEN_SPACE_LIMIT - 1);
@@ -298,6 +299,17 @@ impl Scene<'_> {
     }
 }
 
+/// Where an object is drawn: x, height and depth. Smoke and debris are first seen before the bounds of
+/// the next tick round their place, so x and depth are taken from the exact one. So is their height,
+/// but not that of others: it can be far off as long as a hit pauses them or somebody holds them.
+pub fn place(file: &FileDef, object: &Object) -> (i32, i32, i32) {
+    let height = match file.id {
+        BROKEN_WEAPON_DAT => object.y_position as i32,
+        _ => object.y,
+    };
+    (object.x_position as i32, height, object.z_position as i32)
+}
+
 /// Everything drawn for the objects of `world`, back to front.
 pub fn battle(
     world: &WorldState,
@@ -311,7 +323,7 @@ pub fn battle(
     let mut order: Vec<usize> = slots
         .filter(|&slot| db.file(world.pool.slots[slot].file_idx).is_some())
         .collect();
-    order.sort_by_key(|&slot| world.pool.slots[slot].z);
+    order.sort_by_key(|&slot| world.pool.slots[slot].z_position as i32);
     let mut scene = Scene {
         world,
         db,
@@ -349,12 +361,13 @@ pub fn battle(
         };
         let frame = file.frames.get(object.frame_id1 as usize);
         if let Some(shadow) = common.shadow.filter(|_| has_shadow(object, file, frame)) {
-            let x = object.x - shadow_w / 2 - scene.out.view_x;
+            let (world_x, _, depth) = place(file, object);
+            let x = world_x - shadow_w / 2 - scene.out.view_x;
             let command = RenderCommand::BlitSprite {
                 texture: shadow,
                 src: None,
                 dst_x: x,
-                dst_y: object.z - shadow_h / 2,
+                dst_y: depth - shadow_h / 2,
                 flip_x: false,
                 alpha: SHADOW_ALPHA,
                 blend: BlendMode::Alpha,

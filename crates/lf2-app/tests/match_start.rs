@@ -19,7 +19,7 @@ use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey, TYPE_CHARACTER};
 use lf2_data::encrypt_dat;
 use lf2_gameplay::WorldLuaBridge;
 use lf2_lua::SimWorldBridge;
-use lf2_render::RenderCommand;
+use lf2_render::{encode_bmp_24bpp_dims, format_hud_status, RenderCommand};
 use lf2_testkit::synthetic::synthetic_vfs;
 
 const DAVIS: u32 = 11;
@@ -183,6 +183,7 @@ fn lineup(app: &mut Lf2App) -> Vec<String> {
         let fighter = &mut pool.slots[slot];
         // Far enough apart to tell whose name tag it is, and a number to recognize the row.
         fighter.x = 50 + 90 * place as i32;
+        fighter.x_position = f64::from(fighter.x);
         fighter.kills = 100 + slot as u32;
     }
     app.world.round_counter = 150;
@@ -347,8 +348,8 @@ fn stage_and_survival_mode() {
     }
 }
 
-#[test]
-fn battle_mode() {
+/// The second player with one computer against another one.
+fn armies() -> Lf2App {
     let mut app = choose_mode(GameMode::Battle);
     join(&mut app, &[1]);
     add_computers(&mut app, 2);
@@ -361,9 +362,14 @@ fn battle_mode() {
     press_action(&mut app, 1, CtrlAction::Attack);
     assert_eq!(app.router.scene, SceneId::Battle);
     assert_eq!(app.world.mode, GameMode::Battle);
+    app
+}
+
+#[test]
+fn battle_mode() {
     // The first four seats start in team 1, but the last computer cannot stay there with everyone.
     assert_eq!(
-        lineup(&mut app),
+        lineup(&mut armies()),
         [
             "slot 10 owner 10 team 1: Com, Com",
             "slot 1 owner 1 team 1: 2P, P2",
@@ -730,6 +736,101 @@ fn any_player_can_leave_a_demo() {
         press(&mut app, VirtualKey::F4.as_u8());
         app.step_one_tick();
         assert_left_for(&mut app, SceneId::ModeSelect);
+    }
+}
+
+/// While the main loop (`0x0041bc90`) is paused, it draws nothing over the fight but "PAUSE" and
+/// the mode. This also goes for the score board, during which a match can still be paused.
+#[test]
+fn a_pause_hides_everything_else_over_the_fight() {
+    const LETTERS: &str = "data/ui/MENU_CLIP3.bmp";
+    const SIGNS: [&str; 4] = ["PAUSE.bmp", "DEMO.bmp", "SCORE_BOARD1.bmp", LETTERS];
+    /// All signs and texts, in the order in which they are drawn. Other pictures have no name.
+    fn picture(app: &mut Lf2App) -> Vec<String> {
+        app.render();
+        let signs = SIGNS.map(|name| app.renderer.get_texture(&app.vfs, name));
+        let commands = app.renderer.commands().iter();
+        let names = commands.map(|c| match c {
+            RenderCommand::BlitSprite { texture, .. } => signs
+                .iter()
+                .position(|sign| *sign == Some(*texture))
+                .map_or("<other>", |sign| SIGNS[sign]),
+            RenderCommand::DrawText { text, .. } | RenderCommand::DrawTextOpaque { text, .. } => {
+                text
+            }
+            _ => "<other>",
+        });
+        names.map(str::to_string).collect()
+    }
+    let demo = || choose_mode(GameMode::Demo);
+    let locked = || {
+        let mut app = versus(&[0], 1);
+        press(&mut app, VirtualKey::F3.as_u8());
+        app.step_one_tick();
+        app
+    };
+    let stage = || {
+        let mut app = choose_mode(GameMode::Stage);
+        join(&mut app, &[0]);
+        add_computers(&mut app, 0);
+        fight(&mut app);
+        app.step_one_tick();
+        app
+    };
+    let decided = || {
+        let mut app = versus(&[0], 1);
+        app.world.round_counter = 150;
+        app
+    };
+    let in_battle = || {
+        let mut app = armies();
+        app.step_one_tick();
+        app
+    };
+    let demo_signs = [
+        "Press F4 or 'Attack' to exit",
+        "http://www.LittleFighter.com",
+        "DEMO.bmp",
+    ];
+    let matches: [(&dyn Fn() -> Lf2App, &[&str]); 5] = [
+        (&demo, &demo_signs),
+        (&locked, &["Function Keys Locked"]),
+        (&stage, &[LETTERS]),
+        (&decided, &["SCORE_BOARD1.bmp"]),
+        (&in_battle, &["Man: "]),
+    ];
+    for (start, usual) in matches {
+        let mut app = start();
+        for name in SIGNS {
+            let dot = encode_bmp_24bpp_dims(1, 1, &[255; 4]).unwrap();
+            app.vfs.write_file(name, dot);
+        }
+        for paused in [false, true, false] {
+            let picture = picture(&mut app);
+            let sign = picture.iter().position(|name| name == "PAUSE.bmp");
+            if paused {
+                // Its letters come one by one, three times for the outline and once in color.
+                let (mode, ..) = format_hud_status(
+                    app.world.mode as i32,
+                    app.world.stage_runtime.current_stage_id as i32,
+                    app.world.difficulty,
+                    false,
+                );
+                assert_eq!(picture[sign.unwrap() + 1..].concat(), mode.repeat(4));
+            } else {
+                assert_eq!(sign, None);
+                for name in usual {
+                    assert!(
+                        picture.iter().any(|shown| shown.starts_with(name)),
+                        "{name}"
+                    );
+                }
+            }
+            press(&mut app, VirtualKey::F1.as_u8());
+            for _ in 0..3 {
+                app.step_one_tick();
+            }
+        }
     }
 }
 

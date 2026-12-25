@@ -29,8 +29,8 @@ pub mod world;
 
 pub use ai::{
     ai_control_object, ai_evaluate_behavior, ai_evaluate_character_special, ai_evaluate_dodge,
-    ai_evaluate_weapon_decision, ai_find_nearest_target, ai_tick, ai_tick_observed,
-    clicks_to_input_state, is_between, AiDifficulty, AiWorldParams,
+    ai_evaluate_weapon_decision, ai_find_nearest_target, clicks_to_input_state, is_between,
+    AiDifficulty, AiWorldParams,
 };
 pub use attack::{attack_process, does_attack_success, process_all_attacks, spawn_projectile};
 pub use battle::{
@@ -75,8 +75,9 @@ pub use weapon::{
     world_validate_weapon_holders, wpoint_sync_single,
 };
 pub use world::{
-    starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PlayerSlotConfig, WorldEvent,
-    WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, STUCK_CORPSE_TICKS,
+    starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PauseTimers, PlayerSlotConfig,
+    WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, MAX_PAUSE_TICKS,
+    PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
 };
 
 #[cfg(test)]

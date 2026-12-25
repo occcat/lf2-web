@@ -156,6 +156,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([Path(c[1]).name for c in by_step["sandbox"][0].commands],
                          ["qa_skills.cjs", "qa_confirm.cjs", "qa_geometry.cjs"])
 
+    def test_partner_moves_of_ntsd_fail_on_their_own(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tasks = {t.name: t for t in qa_sweep.plan_tasks(options(temp, steps=["sandbox"]), "ntsd", [2], [0])}
+        self.assertEqual(set(tasks), {"ntsd.sandbox", "ntsd.partners"})
+        self.assertEqual(len(tasks["ntsd.partners"].commands), 1)
+        self.assertNotIn(tasks["ntsd.partners"].outputs[0], tasks["ntsd.sandbox"].outputs)
+
     def test_steps_can_be_limited(self):
         with tempfile.TemporaryDirectory() as temp:
             tasks = qa_sweep.plan_tasks(options(temp, steps=["anomaly"]), "ntsd", [2], [0])

@@ -242,11 +242,11 @@ def plan_tasks(options, edition, characters, sections):
         [*node, TOOLS / "qa_geometry.cjs", matrix, edition, first_pass, extra],
     ]
     outputs = [first_pass, confirm, extra]
-    if edition == "ntsd":
-        partners = out / "ntsd.partners.jsonl"
-        sandbox.append([*node, TOOLS / "qa_partners.cjs", matrix, partners])
-        outputs.append(partners)
     add("sandbox", "sandbox", sandbox, outputs, characters)
+    if edition == "ntsd":
+        # On its own, because a move that hurts more than expected fails it and must not hide the rest.
+        partners = out / "ntsd.partners.jsonl"
+        add("sandbox", "partners", [[*node, TOOLS / "qa_partners.cjs", matrix, partners]], [partners])
 
     for number, group in enumerate(chunks(characters, options.shards)):
         target = out / f"{edition}.anomaly-{number}.jsonl"
@@ -662,7 +662,9 @@ def main(argv=None):
 
         results = run_all(tasks, options.jobs, lambda task: run_task(task, options.output, options.timeout), progress)
 
-    finished = {result["edition"] for result in results if result["step"] == "sandbox" and result["code"] == 0}
+    finished = {result["edition"] for result in results if result["name"].endswith(".sandbox") and result["code"] == 0}
+    if not (options.output / "ntsd.partners.jsonl").is_file():
+        finished.discard("ntsd")
     plans = ((edition, json.loads((options.output / f"{edition}.matrix.json").read_text(encoding="utf-8"))[edition])
              for edition in options.editions if edition in finished)
     summary = {

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { fighter } = require('../tools/original_parity/bot.cjs');
-const { Port, compare, game } = require('../tools/original_parity/play.cjs');
+const { Port, compare, game, numbers, parse } = require('../tools/original_parity/play.cjs');
 
 const RIGHT = 8, ATTACK = 16, JUMP = 32, DEFEND = 64;
 const me = { slot: 0, id: 1, type: 0, team: 1, x: 100, y: 0, z: 400, frame: 0, left: 0, state: 0, hp: 500, mp: 500, held: 0 };
@@ -60,6 +60,14 @@ test('compare does not mind when a fighter goes from walking to standing', async
   assert.equal((await compare(strikes, player(7), {}, () => 0, 20)).tick, 4);
   const crate = tick => ({ ...foe, type: 6, state: 0, frame: tick });
   assert.equal((await compare(side(tick => state([crate(tick)])), side(() => state([crate(0)])), {}, () => 0, 20)).tick, 1);
+});
+
+test('characters and seeds are lists and ranges, and a mistake is an error', () => {
+  assert.deepEqual(['3', '1,51', '1-4', '1-2,4'].map(numbers), [[3], [1, 51], [1, 2, 3, 4], [1, 2, 4]]);
+  for (const text of ['', '1,', '1-', '4-1', '1 2', 'one', '-1']) assert.throws(() => numbers(text), /no list of numbers/, text);
+  assert.deepEqual(parse(['compare', '--ticks', '9', '1,2']), { values: ['compare', '1,2'], options: { ticks: '9' } });
+  assert.throws(() => parse(['--tick', '9']), /--tick is no option/);
+  assert.throws(() => parse(['--bot']), /--bot is no option, or lacks its value/);
 });
 
 test('a port that is gone fails every question', async () => {

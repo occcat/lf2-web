@@ -16,6 +16,7 @@ mod report;
 mod script;
 mod session;
 mod show;
+mod trail;
 
 use album::Album;
 use cases::Cases;
@@ -220,6 +221,7 @@ fn write(
         ("findings", report::findings(db, totals)),
         ("coverage", report::coverage(db, totals)),
         ("moves", report::failed_moves(db, totals)),
+        ("reached", report::reached(totals)),
         ("frames", report::first_sites(totals, looks, covered)),
         ("summary", summary.clone()),
     ] {

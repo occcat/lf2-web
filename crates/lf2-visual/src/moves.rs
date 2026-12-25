@@ -77,6 +77,23 @@ fn command(name: &'static str, keys: &[Key], target: u32, frame: &FrameDef) -> P
     }
 }
 
+/// Whether the data gives a frame keys of its own.
+pub fn has_commands(frame: &FrameDef) -> bool {
+    let commands = [
+        frame.hit_a,
+        frame.hit_d,
+        frame.hit_j,
+        frame.hit_fa,
+        frame.hit_ua,
+        frame.hit_da,
+        frame.hit_fj,
+        frame.hit_uj,
+        frame.hit_dj,
+        frame.hit_ja,
+    ];
+    commands.iter().any(|&target| target != 0)
+}
+
 /// Everything to try with the fighter in `slot` as it is now.
 pub fn plans(world: &WorldState, file: &FileDef, player: u8) -> Vec<Plan> {
     use Key::{Attack, Defend, Down, Jump, Left, Right, Up};
@@ -86,22 +103,18 @@ pub fn plans(world: &WorldState, file: &FileDef, player: u8) -> Vec<Plan> {
         return Vec::new();
     };
     let falling = FALLING.contains(&fighter.frame_id1);
-    if player > 0 {
-        return if falling {
-            vec![
-                action("recover", tap(0, Jump)),
-                action("recover+A", tap(0, Jump).into_iter().chain(tap(8, Attack))),
-            ]
-        } else {
-            Vec::new()
-        };
+    if player > 0 && falling {
+        return vec![
+            action("recover", tap(0, Jump)),
+            action("recover+A", tap(0, Jump).into_iter().chain(tap(8, Attack))),
+        ];
     }
     let (ahead, back) = if fighter.facing == FACING_RIGHT {
         (Right, Left)
     } else {
         (Left, Right)
     };
-    let mut plans = vec![action("wait", [])];
+    let mut plans = Vec::new();
 
     let commands: [(&'static str, &[Key], u32); 14] = [
         ("A", &[Attack], frame.hit_a),
@@ -127,6 +140,10 @@ pub fn plans(world: &WorldState, file: &FileDef, player: u8) -> Vec<Plan> {
         }
         plans.push(command(name, keys, target % 999, frame));
     }
+    if player > 0 {
+        return plans;
+    }
+    plans.push(action("wait", []));
     if catching {
         // Only some of the frames of a grab lead to a throw.
         let taction = frame.cpoint.taction.unsigned_abs();
@@ -272,5 +289,27 @@ mod tests {
         let (stop, slow_stop) = (file(0, 999), file(1, 999));
         assert!(arrived(&stop, 240, 0) && arrived(&stop, 240, 212));
         assert!(!arrived(&stop, 240, 1) && !arrived(&slow_stop, 240, 0));
+    }
+
+    #[test]
+    fn the_other_fighter_only_uses_the_commands_of_its_frame() {
+        let mut file = FileDef::new(1, 0);
+        let struggling = FrameDef {
+            hit_j: 254,
+            state: STATE_WALKING,
+            ..FrameDef::default()
+        };
+        assert!(has_commands(&struggling) && !has_commands(&FrameDef::default()));
+        file.frames.upsert_frame(130, struggling, &[], &[]);
+        let mut world = WorldState::new(lf2_core::Edition::Ntsd);
+        world.pool.slots[0].frame_id1 = 130;
+        world.pool.slots[1].frame_id1 = 130;
+        let names = |player| {
+            plans(&world, &file, player)
+                .into_iter()
+                .map(|plan| plan.name)
+        };
+        assert_eq!(names(1).collect::<Vec<_>>(), ["J"]);
+        assert!(names(0).any(|name| name == "walk right"));
     }
 }

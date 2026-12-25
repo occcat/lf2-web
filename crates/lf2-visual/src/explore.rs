@@ -8,10 +8,11 @@ use crate::album::{Album, Rank};
 use crate::cases::Cases;
 use crate::check::{Checker, Findings, Kind, Site, Subject};
 use crate::expect::Common;
-use crate::moves::{arrived, plans, Plan};
+use crate::moves::{arrived, has_commands, plans, Plan};
 use crate::plan::{fusion_partner, Job};
 use crate::script::{Key, KeyEvent, Scene, Script};
 use crate::session::{arena, Session, Snapshot};
+use crate::trail::{hold_of, Hold, Trail};
 use lf2_core::{MAX_OBJECTS, STATE_DIZZY, STATE_ICE, TYPE_CHARACTER};
 use lf2_data::BackgroundDef;
 use lf2_render::compose::ATLAS_LAYERS;
@@ -82,12 +83,30 @@ pub struct Tried {
     pub target: u32,
     /// Where it worked.
     pub site: Option<Site>,
+    /// The most hit points it cost the other fighter there.
+    pub damage: i32,
+}
+
+impl Tried {
+    pub fn to(target: u32) -> Self {
+        Self {
+            target,
+            site: None,
+            damage: 0,
+        }
+    }
+
+    pub fn note(&mut self, site: Site, damage: i32) {
+        self.site.get_or_insert(site);
+        self.damage = self.damage.max(damage);
+    }
 }
 
 #[derive(Default)]
 pub struct Outcome {
     pub seen: BTreeMap<FrameKey, Seen>,
     pub moves: BTreeMap<MoveKey, Tried>,
+    pub trail: Trail,
     pub findings: Findings,
     pub poses: usize,
     pub probes: usize,
@@ -190,11 +209,13 @@ impl<'a> Explorer<'a> {
             if fusion_partner(&self.session.db, self.scene.p1) == Some(ally) {
                 self.fuse();
             } else {
-                self.grab(2);
+                self.grab(2, [0, 1]);
             }
         } else if self.scene.item.is_none() {
-            self.grab(0);
+            self.grab(0, [0, 1]);
             self.wear_down();
+            // Being dazed and held comes with moves of its own.
+            self.grab(1, [1, 0]);
         }
         while let Some(node) = self.queue.pop_front() {
             self.expand(&node);
@@ -212,7 +233,14 @@ impl<'a> Explorer<'a> {
         }
         self.script = Script::default();
         self.tick = 0;
+        self.cut();
+    }
+
+    /// The world is about to go on from another tick than the one looked at last.
+    fn cut(&mut self) {
         self.checker.cut();
+        let world = &self.session.app.world;
+        self.outcome.trail.resume(world, &self.session.db);
     }
 
     /// Plays the way to `node` again and keeps the last few states on it, newest first.
@@ -255,33 +283,39 @@ impl<'a> Explorer<'a> {
             if !self.thorough && self.settled.contains(&settled) {
                 continue;
             }
-            let mut site = None;
+            let mut hit = None;
             for &lead in &plan.leads {
                 if let Some((state, tick)) = states.get(lead) {
-                    site = self.probe(node, state, *tick, &plan);
+                    hit = self.probe(node, state, *tick, &plan);
                 }
-                if site.is_some() {
+                if hit.is_some() {
                     break;
                 }
             }
-            if site.is_some() || plan.target.is_none() {
+            if hit.is_some() || plan.target.is_none() {
                 self.settled.insert(settled);
             }
             if let Some(target) = plan.target {
                 let key = (file_id, frame, plan.name);
-                let tried = self
-                    .outcome
-                    .moves
-                    .entry(key)
-                    .or_insert(Tried { target, site: None });
-                tried.site = tried.site.take().or(site);
+                let tried = self.outcome.moves.entry(key).or_insert(Tried::to(target));
+                if let Some((site, damage)) = hit {
+                    tried.note(site, damage);
+                }
             }
         }
     }
 
-    /// Follows `plan` from a state on the way to `node`. Returns where its target came up.
-    fn probe(&mut self, node: &Node, from: &Snapshot, tick: u32, plan: &Plan) -> Option<Site> {
+    /// Follows `plan` from a state on the way to `node`. Returns where its target came up and what
+    /// the other fighter lost from there on.
+    fn probe(
+        &mut self,
+        node: &Node,
+        from: &Snapshot,
+        tick: u32,
+        plan: &Plan,
+    ) -> Option<(Site, i32)> {
         let player = node.pose.player;
+        let opponent = usize::from(player != 1);
         self.session.load(from);
         self.script = node.script.before(tick);
         let fighter = &self.session.app.world.pool.slots[usize::from(player)];
@@ -289,7 +323,7 @@ impl<'a> Explorer<'a> {
         let (file, frame) = (file.map_or(0, |file| file.id), node.pose.frame);
         self.command = format!("P{} {file}:{frame} {}", player + 1, plan.name);
         self.tick = tick;
-        self.checker.cut();
+        self.cut();
         self.outcome.probes += 1;
         // A key still down from the way here has to come up before it counts as pressed again.
         let mut delay = 0;
@@ -313,11 +347,13 @@ impl<'a> Explorer<'a> {
             for (_, key, down) in keys().filter(|&(at, ..)| at == elapsed) {
                 self.hold(player, key, down);
             }
+            let before = self.health(opponent);
             if !self.advance() {
                 break;
             }
             if reached.is_none() && elapsed <= last_key + 2 && self.has_arrived(player, plan) {
-                reached = Some(self.site(usize::from(player)));
+                let site = self.site(usize::from(player));
+                reached = Some((site, before));
             }
             found |= self.fresh;
             quiet = if self.fresh || self.thaws() {
@@ -330,7 +366,12 @@ impl<'a> Explorer<'a> {
                 break;
             }
         }
-        reached
+        let left = self.health(opponent);
+        reached.map(|(site, before)| (site, before - left))
+    }
+
+    fn health(&self, slot: usize) -> i32 {
+        self.session.app.world.pool.slots[slot].hp
     }
 
     fn has_arrived(&self, player: u8, plan: &Plan) -> bool {
@@ -394,7 +435,7 @@ impl<'a> Explorer<'a> {
             let other = &self.session.app.world.pool.slots[1];
             let guards = matches!(other.frame_id1, 110..=112);
             self.hold(1, Key::Defend, guards || tick % 4 < 2);
-            self.approach(0, tick, false);
+            self.approach([0, 1], tick, false);
             if !self.advance() {
                 break;
             }
@@ -402,8 +443,8 @@ impl<'a> Explorer<'a> {
     }
 
     /// Walks up to the other fighter and punches it, or walks into it when `into` is set.
-    fn approach(&mut self, player: u8, tick: u32, into: bool) {
-        let slots = [usize::from(player), 1];
+    fn approach(&mut self, [player, other]: [u8; 2], tick: u32, into: bool) {
+        let slots = [player, other].map(usize::from);
         let [me, other] = slots.map(|slot| self.session.app.world.pool.slots[slot].x);
         let apart = other - me;
         let toward = if apart > 0 { Key::Right } else { Key::Left };
@@ -414,25 +455,26 @@ impl<'a> Explorer<'a> {
         self.hold(player, Key::Attack, punch);
     }
 
-    /// Has `puncher` punch the other fighter until it is dazed, then player 1 walks into it.
-    fn grab(&mut self, puncher: u8) {
+    /// Has `puncher` punch the victim until it is dazed, then the catcher walks into it.
+    fn grab(&mut self, puncher: u8, [catcher, victim]: [u8; 2]) {
         self.restart();
         self.command = "daze and grab".into();
         for tick in 0..GRAB_TICKS {
             let world = &self.session.app.world;
-            if world.pool.slots[0].cpoint_catcher == 1 {
+            if world.pool.slots[usize::from(catcher)].cpoint_catcher == i32::from(victim) {
                 break;
             }
-            let other = &world.pool.slots[1];
+            let other = &world.pool.slots[usize::from(victim)];
             let file = self.session.db.file(other.file_idx);
             let frame = file.and_then(|file| file.frames.get(other.frame_id1 as usize));
             let dazed = frame.is_some_and(|frame| frame.state == STATE_DIZZY);
-            if dazed && puncher != 0 {
+            if dazed && puncher != catcher {
                 for key in Key::ALL {
                     self.hold(puncher, key, false);
                 }
             }
-            self.approach(if dazed { 0 } else { puncher }, tick, dazed);
+            let walker = if dazed { catcher } else { puncher };
+            self.approach([walker, victim], tick, dazed);
             if !self.advance() {
                 break;
             }
@@ -492,6 +534,7 @@ impl<'a> Explorer<'a> {
         };
         let app = &mut self.session.app;
         let expected = self.checker.look(app, &self.bg, &site);
+        self.outcome.trail.look(&app.world, &self.session.db, &site);
         if let Some(cases) = self.cases {
             let common = Common::load(&mut app.renderer.cache, &app.vfs, &self.bg);
             let is_sheet = |id| self.checker.is_sheet(&app.renderer.cache, id);
@@ -594,11 +637,17 @@ impl<'a> Explorer<'a> {
             let Some(file) = self.session.db.file(fighter.file_idx) else {
                 continue;
             };
-            // The other fighter only gets to act while it is falling.
+            // The other fighter only gets to act while it is falling or held.
             let falling = matches!(fighter.frame_id1, 182 | 188);
+            let frame = file.frames.get(fighter.frame_id1 as usize);
+            let struggles = hold_of(world, slot) == Hold::Held && frame.is_some_and(has_commands);
             let picking_up =
                 self.scene.item.is_none() || fighter.weapon_type != 0 || self.known.is_empty();
-            let subject = if player == 0 { picking_up } else { falling };
+            let subject = if player == 0 {
+                picking_up
+            } else {
+                falling || struggles
+            };
             if file.obj_type != TYPE_CHARACTER || !subject || fighter.hp <= 0 {
                 continue;
             }

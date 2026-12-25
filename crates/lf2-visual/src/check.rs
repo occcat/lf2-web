@@ -284,9 +284,17 @@ fn overlap(a: Rect, b: Rect) -> f32 {
     shared(a, b) / smaller.max(1) as f32
 }
 
-fn picture(object: &Object, lies: bool, body: &Body, cell: &Cell, view_x: i32) -> Picture {
+fn picture(
+    file: &FileDef,
+    object: &Object,
+    lies: bool,
+    body: &Body,
+    cell: &Cell,
+    view_x: i32,
+) -> Picture {
     let mirrored = |x: i32, w: i32| if body.flip { body.cell.w - x - w } else { x };
     let left = body.x + view_x;
+    let (x, height, depth) = expect::place(file, object);
     let centre_x = if body.flip {
         body.cell.w as f32 - cell.centre.0
     } else {
@@ -299,7 +307,7 @@ fn picture(object: &Object, lies: bool, body: &Body, cell: &Cell, view_x: i32) -
         held: object.weapon_type < 0 || object.cpoint_caught >= 0,
         lies,
         speed: (object.x_velocity, object.y_velocity),
-        at: (object.x, object.y + object.z),
+        at: (x, height + depth),
         bounds: Rect {
             x: left + mirrored(cell.bounds.x, cell.bounds.w),
             y: body.y + cell.bounds.y,
@@ -600,7 +608,7 @@ impl Checker {
         }
 
         let lies = frame.is_some_and(|frame| frame.state == STATE_LYING);
-        let now = picture(object, lies, body, &cell, expected.view_x);
+        let now = picture(file, object, lies, body, &cell, expected.view_x);
         let before = self.tracks[slot].last.replace(now);
         if let Some(before) = before.filter(|before| before.file == now.file) {
             self.check_motion(file, slot, &before, &now, site);

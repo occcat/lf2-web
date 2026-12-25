@@ -14,6 +14,7 @@ mod reach;
 mod report;
 mod scene;
 mod stage;
+mod whole;
 
 use lf2_core::Edition;
 use lf2_testkit::dist::DistDir;
@@ -72,6 +73,8 @@ fn main() {
                         println!("{name}: {}", stage::write(dir, name, &outcome));
                         let outcome = flow::compare(dir, name, edition, &db);
                         println!("{name}: {}", flow::report(&outcome));
+                        let outcome = whole::compare(dir, name, edition, &db);
+                        println!("{name}: {}", whole::report(&outcome));
                     }
                     _ => panic!("unknown command {command}"),
                 }
@@ -88,11 +91,11 @@ mod tests {
     /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
-        (Edition::Vanilla, 1379),
-        (Edition::Kate1, 2143),
-        (Edition::Kate2, 2278),
-        (Edition::Kate3, 2280),
-        (Edition::Ntsd, 3083),
+        (Edition::Vanilla, 1470),
+        (Edition::Kate1, 2808),
+        (Edition::Kate2, 3029),
+        (Edition::Kate3, 3029),
+        (Edition::Ntsd, 3173),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
@@ -186,5 +189,23 @@ mod tests {
             let details = outcome.different.join("\n");
             assert_eq!(different, departures, "{name}:\n{details}");
         }
+    }
+
+    /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
+    /// `LF2_ORACLE_DIR`. The other editions still differ somewhere in most walks.
+    #[test]
+    #[ignore = "requires dist/ and recordings of the original"]
+    fn whole_ticks_of_a_stage_go_like_in_the_original() {
+        let Some(oracle) = ExternalOracle::open("whole ticks of a stage against the original's")
+        else {
+            return;
+        };
+        let name = Edition::Vanilla.as_str();
+        oracle.file(&format!("original-parity/{name}.flow"));
+        let trace = oracle.file(&format!("original-parity/{name}.whole-trace"));
+        let db = DistDir::locate().load_edition_db(Edition::Vanilla);
+        let outcome = whole::compare(trace.parent().unwrap(), name, Edition::Vanilla, &db);
+        assert_eq!(outcome.different, Vec::<String>::new());
+        assert_eq!((outcome.walks, outcome.agreed), (30, 21_000));
     }
 }

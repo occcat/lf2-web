@@ -1546,11 +1546,13 @@ function icon(name) {
     if (activeManifest) renderCharacterMoves(activeManifest.characters || [], search.value);
   }
 
+  // A label that differs between the editions of a family is listed for each. The first stage of ver2 is on the beach,
+  // and ver3 has no ordinary one, so its button goes to the forest of ver1.
   const editionActions = {
     kate: [
-      ['qaStage1', 'flag', '森林第一关'],
+      ['qaStage1', 'flag', {ver1: '森林第一关', ver2: '海滩第一关', ver3: '森林第一关'}],
       ['qaKateVs', 'swords', '凯特对战首领'],
-      ['qaArticuno', 'snow', '急冻鸟与冰人'],
+      ['qaSorcerer', 'snow', '巫师与冰人'],
       ['qaStage57', 'crown', '隐藏关 5-7']
     ],
     ntsd: [
@@ -1568,7 +1570,7 @@ function icon(name) {
 
   const familyNames = { kate: '凯特大改版', ntsd: '火影忍者版', vanilla: '官方原版' };
   const guides = {
-    kate: ['凯特大改版', '从顶部切换经典闯关、闯关 Plus 和 2xPlus 小游戏。选择「隐藏关 5-7」会自动切换至隐藏模式 I。'],
+    kate: ['凯特大改版', '从顶部切换经典闯关、闯关 Plus 和 2xPlus 小游戏。选择「隐藏关 5-7」会自动切换至隐藏模式 I，在隐藏模式 II 选择「森林第一关」会自动切换至经典闯关。'],
     ntsd: ['NTSD 2.4', '快速开始提供终结之谷、雨隐村与疾风传第一关。多数忍者可以用防御、跳跃和攻击的组合提炼查克拉。'],
     vanilla: ['Little Fighter 2 · v2.0a', '从狮子山森林开始挑战五个大关，或在游戏内进入生存模式。使用「解锁隐藏角色」可以选择额外的兵种与首领。']
   };
@@ -1605,7 +1607,7 @@ function icon(name) {
     document.getElementById('editionGuideContainer').innerHTML =
       `<h3>${guides[family][0]}</h3><p>${guides[family][1]}</p>`;
     document.getElementById('quickActionGroup').innerHTML = editionActions[family]
-      .map(([id, glyph, label]) => `<button id="${id}">${icon(glyph)}${label}</button>`).join('');
+      .map(([id, glyph, label]) => `<button id="${id}">${icon(glyph)}${label[editionKey] ?? label}</button>`).join('');
     if (family === 'kate') {
       document.getElementById('qaStage1').onclick = async () => {
         if (!engineStarted) return;
@@ -1621,7 +1623,7 @@ function icon(name) {
         Module._lf2_web_quick_vs(7, oppId, 2);
         canvas.focus();
       };
-      document.getElementById('qaArticuno').onclick = () => {
+      document.getElementById('qaSorcerer').onclick = () => {
         if (!engineStarted) return;
         unlockAudio();
         const st = window.__lf2KateWeb.getState();

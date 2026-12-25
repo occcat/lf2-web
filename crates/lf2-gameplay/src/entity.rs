@@ -1199,7 +1199,7 @@ pub fn object_frame_advance(
     mode: i32,
     obj_idx: usize,
     difficulty: i32,
-    match_running: bool,
+    moves_cost_mp: bool,
 ) {
     let walk_frame = std::mem::replace(&mut obj.walk_frame, u32::MAX);
     if obj.shaking != 0 && file.obj_type != TYPE_ATTACK {
@@ -1381,7 +1381,7 @@ pub fn object_frame_advance(
             trigger_frame_sound(audio, obj, file, obj.frame_id1);
             if let Some(new_fr) = file.frames.get(obj.frame_id1 as usize) {
                 let fmp = new_fr.mp;
-                if fmp < 0 && match_running {
+                if fmp < 0 && moves_cost_mp {
                     let drain = -fmp;
                     if obj.mp < drain {
                         obj.frame_id1 = new_fr.hit_d;

@@ -234,3 +234,14 @@ impl Tick {
         }
     }
 }
+
+/// Takes the next numbers off a recording.
+pub fn integers<const N: usize>(trace: &mut impl Read) -> [i32; N] {
+    std::array::from_fn(|_| {
+        let mut bytes = [0; 4];
+        trace
+            .read_exact(&mut bytes)
+            .expect("the recording ends too early");
+        i32::from_le_bytes(bytes)
+    })
+}

@@ -31,7 +31,7 @@ use lf2_core::{
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
     KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
-    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
+    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_ROWING,
     STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
     TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
     TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
@@ -131,6 +131,24 @@ impl Default for PauseTimers {
     fn default() -> Self {
         Self([0; MAX_OBJECTS])
     }
+}
+
+/// Ticks that a character may stand on the ground in a move that only a landing ends. After that the
+/// character lands.
+///
+/// Fire and the roll in the air go on until the character comes down. Somebody who is already down
+/// stays like that for good, loses nothing and cannot act. Weak fire sets people alight without
+/// throwing them, some of Kate's fighters can turn from burning into the roll, and her Woody gets
+/// into it when a jump is cut short. The original has no limit, see `docs/original-parity.md`.
+pub const OVERDUE_LANDING_TICKS: u16 = 60;
+
+/// Whether only a landing ends this frame. The engine puts everybody into the same frames for that.
+/// Moves with the same states in frames of their own end by themselves, or with a key.
+const fn waits_for_landing(frame: u32, state: u32) -> bool {
+    matches!(
+        (state, frame),
+        (STATE_ROWING, 100 | 101 | 108 | 109) | (STATE_BURNING, 203..=206)
+    )
 }
 
 /// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
@@ -1442,6 +1460,7 @@ impl WorldState {
             let traits = db.traits(fidx);
 
             if file.obj_type == TYPE_CHARACTER {
+                self.make_up_for_landing(i, file);
                 self.stop_waiting_for_signal(i, file);
             }
             object_physics_tick(
@@ -1637,6 +1656,26 @@ impl WorldState {
         obj.out_of_reach.0 = 0;
         lay_down(obj);
         true
+    }
+
+    /// Counts for [`OVERDUE_LANDING_TICKS`]. Then the character in `slot` gets the speed of a short
+    /// fall, and lands in this tick like everybody else. Hit pauses neither count nor start it over.
+    fn make_up_for_landing(&mut self, slot: usize, file: &FileDef) {
+        let obj = &mut self.pool.slots[slot];
+        let state = file
+            .frames
+            .get(obj.frame_id1 as usize)
+            .map_or(0, |f| f.state);
+        let is_down = obj.y_position > -0.0001 && obj.y_velocity == 0.0;
+        if !(is_down && waits_for_landing(obj.frame_id1, state)) {
+            obj.overdue_landing.0 = 0;
+        } else if obj.shaking == 0 {
+            obj.overdue_landing.0 += 1;
+        }
+        if obj.overdue_landing.0 >= OVERDUE_LANDING_TICKS {
+            obj.overdue_landing.0 = 0;
+            obj.y_velocity = 1.0;
+        }
     }
 
     /// Counts for [`LOST_SIGNAL_TICKS`], and lets the character in `slot` stand up at the limit.

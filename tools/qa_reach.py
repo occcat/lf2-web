@@ -40,7 +40,7 @@ class Reached:
             to_file, to_frame = row["to"]
             if to_file != file:
                 self.forms.add((file, to_file))
-            self.follows[file, frame, hold].add(to_frame)
+            self.follows[file, frame, hold].add(to_frame if to_file == file else (to_file, to_frame))
         self.moves = {(row["file"], row["frame"], row["command"]): row for row in data["moves"]}
 
     def has_form(self, case):
@@ -52,12 +52,17 @@ class Reached:
         file, hold = case["character_id"], case["setup"].get("grabbed") or 0
         if (file, frame, hold) not in self.heights:
             return "pose", None
-        names = COMMANDS.get(case["mechanism"], {}).get(case["command"], ())
+        overridden = case["expected"].get("on_command", {}).get("kind") == "hit_overrides_cpoint"
+        names = COMMANDS.get("hit" if overridden else case["mechanism"], {}).get(
+            "a" if overridden and case["command"] == "throw" else case["command"], ())
         moves = [self.moves[key] for name in names if (key := (file, frame, name)) in self.moves]
         if moves:
             return None, max(move["damage"] for move in moves)
         # Computers and the basic actions are not among the commands, but show what followed.
-        if case["command"] == "automatic" or first_frames(case) & self.follows[file, frame, hold]:
+        follows = self.follows[file, frame, hold]
+        becomes = {effect.get("character_id") for effect in case["expected"]["effects"]} - {None}
+        if case["command"] == "automatic" or first_frames(case) & follows or any(
+                isinstance(to, tuple) and to[0] in becomes for to in follows):
             return None, None
         return "command", None
 
@@ -67,7 +72,7 @@ def first_frames(case):
     expectations = (case.get("target_alternatives") or {case["target_frame"]: case["expected"]}).items()
     frames = set()
     for target, expected in expectations:
-        frames.add(int(target))
+        frames.update(IDLE if int(target) == 0 else [int(target)])
         # A frame without a wait is over in the tick a key leads to it.
         if expected["timing"] and expected["timing"][0][1] == 1:
             frames.update(expected["frames"][1:2] or (IDLE if expected["end"] == "recover" else ()))

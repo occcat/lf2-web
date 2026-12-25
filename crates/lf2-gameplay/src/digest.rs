@@ -7,10 +7,11 @@
 use crate::{
     ArmyDamage, AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
     BattleSkirmishRuntime, BattleUnitSlot, CorpseTimers, HitSpark, LuaDialogueBanner, Object,
-    ObjectPool, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState,
-    SurvivalDifficulty, SurvivalRuntime, TournamentContestant, TournamentController,
-    TournamentDifficulty, TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound,
-    TournamentSeat, TournamentState, WorldEvent, WorldState, STUCK_CORPSE_TICKS,
+    ObjectPool, PauseTimers, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime,
+    StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
+    TournamentController, TournamentDifficulty, TournamentManager, TournamentMatch,
+    TournamentMatchType, TournamentRound, TournamentSeat, TournamentState, WorldEvent, WorldState,
+    MAX_PAUSE_TICKS, STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -149,7 +150,7 @@ macro_rules! digest_ints {
     )+};
 }
 
-digest_ints!(u8, i8, u16, i32, u32, u64, usize, bool);
+digest_ints!(u8, i8, u16, i16, i32, u32, u64, usize, bool);
 digest_ints!(
     Edition,
     GameMode,
@@ -255,6 +256,19 @@ impl Digest for CorpseTimers {
     fn digest(&self, sink: &mut impl Sink) {
         for (slot, &ticks) in self.0.iter().enumerate() {
             if ticks >= STUCK_CORPSE_TICKS / 2 {
+                sink.enter_index(slot);
+                ticks.digest(sink);
+                sink.leave();
+            }
+        }
+    }
+}
+
+/// Written from half of the limit onwards and during a break, for the reasons given above.
+impl Digest for PauseTimers {
+    fn digest(&self, sink: &mut impl Sink) {
+        for (slot, &ticks) in self.0.iter().enumerate() {
+            if !(0..MAX_PAUSE_TICKS / 2).contains(&ticks) {
                 sink.enter_index(slot);
                 ticks.digest(sink);
                 sink.leave();
@@ -481,6 +495,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             last_battle_hud,
             army_fallen,
             corpse_timers,
+            pause_timers,
             tournament_mgr,
             tournament_active_match,
             #[output]
@@ -565,6 +580,8 @@ mod tests {
         assert!(notices(|w| w.pool.slots[3].vrest_of_objects[399] = 1));
         assert!(notices(|w| w.pool.slots[3].holding_jump = true));
         assert!(notices(|w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2));
+        assert!(notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2));
+        assert!(notices(|w| w.pause_timers.0[3] = -1));
         // Slots without an object still count where the engine looks at them.
         assert!(notices(|w| w.pool.slots[5].x = 1));
         assert!(notices(|w| w.pool.slots[5].click_jump = true));
@@ -590,5 +607,6 @@ mod tests {
         assert!(!notices(
             |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1
         ));
+        assert!(!notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2 - 1));
     }
 }

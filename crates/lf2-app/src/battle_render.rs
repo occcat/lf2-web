@@ -386,16 +386,14 @@ pub fn render_battle_world(
         renderer.draw_hud_panels(vfs, &panels, world.counter_12);
     }
 
-    // 5. Pause, Demo & Function-Key banners (0x0041bc90)
+    // 5. Pause, Demo & Function-Key banners (0x0041bc90). A pause hides the others.
     if world.battle_paused {
         if let Some(pause_tex) = renderer.load_texture(vfs, "PAUSE.bmp", true) {
             renderer.draw_sprite(pause_tex, None, 0x168, 0x120, false, 255);
         } else {
             renderer.draw_text("PAUSED", 360, 240, 255, 255, 0, 3, false);
         }
-    }
-
-    if world.mode == GameMode::Demo {
+    } else if world.mode == GameMode::Demo {
         renderer.draw_text_opaque("Press F4 or 'Attack' to exit", 0x262, 0x6e, 0, 0x7d_7d7d, 1);
         renderer.draw_text_opaque("http://www.LittleFighter.com", 5, 0x6e, 0, 0xc8_c8c8, 1);
         if let Some(demo_tex) = renderer.load_texture(vfs, "DEMO.bmp", true) {

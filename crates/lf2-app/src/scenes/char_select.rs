@@ -20,6 +20,8 @@ pub enum CharSelectPhase {
     CpuCount = 1,
     Computers = 2,
     MatchOptions = 3,
+    /// Battle mode: the armies are being set up on their own page, before the options.
+    Armies = 4,
 }
 
 impl CharSelectPhase {
@@ -185,10 +187,11 @@ impl CharSelectScene {
         self.last_mouse = (-1, -1);
     }
 
-    /// Goes back to the options after a match, with everybody still in their seats.
-    pub fn resume(&mut self, mouse: (i16, i16)) {
+    /// Shows the match options, with everybody still in their seats. A mouse that does not move
+    /// leaves the chosen one alone.
+    pub fn show_options(&mut self, chosen: MatchOption, mouse: (i16, i16)) {
         self.phase = CharSelectPhase::MatchOptions;
-        self.option = MatchOption::Fight;
+        self.option = chosen;
         self.last_mouse = mouse;
     }
 
@@ -381,6 +384,7 @@ impl CharSelectScene {
             CharSelectPhase::MatchOptions => {
                 self.update_options(keys, &choices, prng, &pointer, &mut actions);
             }
+            CharSelectPhase::Armies => {}
         }
         actions
     }
@@ -708,17 +712,24 @@ impl CharSelectScene {
             actions.push(HostAction::ChangeMusic(step));
         }
         let clicked = hovered.is_some() && pointer.clicked;
+        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
+        let battle = self.selected_mode == GameMode::Battle;
         if !keys.attack && !clicked {
+            // Back to the armies (`0x00438B40`).
+            if battle && keys.jump {
+                sound(UiSoundId::Cancel);
+                self.phase = CharSelectPhase::Armies;
+            }
             return;
         }
-        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
         match self.option {
             MatchOption::Arena => {
                 self.cycle_arena_or_stage(1, choices.backgrounds);
                 sound(UiSoundId::Ok);
             }
             MatchOption::Difficulty => {
-                self.cycle_difficulty(1, choices.lf2net_unlocked);
+                // Battle mode has no CRAZY! (`0x00438B40`).
+                self.cycle_difficulty(1, choices.lf2net_unlocked && !battle);
                 sound(UiSoundId::Ok);
             }
             MatchOption::Fight => {
@@ -728,10 +739,14 @@ impl CharSelectScene {
             MatchOption::ResetAll => {
                 sound(UiSoundId::Cancel);
                 self.clear_seats();
+                if battle {
+                    (self.selected_bg_id, self.arena_choice_idx) = (-1, 0);
+                }
             }
             MatchOption::ResetRandom => {
                 sound(UiSoundId::Ok);
-                self.draw_fighters(0xea, choices.roster, prng);
+                let draw = if battle { 0x122 } else { 0xea };
+                self.draw_fighters(draw, choices.roster, prng);
             }
             MatchOption::Exit => {
                 sound(UiSoundId::Cancel);

@@ -58,7 +58,7 @@ pub use grapple::{
     world_process_cpoint_sync, world_process_firzen_fusion,
 };
 pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
-pub use object::{Object, ObjectPool, OutOfReach};
+pub use object::{LostSignal, Object, ObjectPool, OutOfReach};
 pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
@@ -76,8 +76,8 @@ pub use weapon::{
 };
 pub use world::{
     starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PauseTimers, PlayerSlotConfig,
-    WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, MAX_PAUSE_TICKS,
-    OUT_OF_REACH_TICKS, PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
+    WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, LOST_SIGNAL_TICKS,
+    MAX_PAUSE_TICKS, OUT_OF_REACH_TICKS, PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
 };
 
 /// Stands for the sources that decide how a match goes, which `build.rs` lists.

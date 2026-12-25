@@ -13,7 +13,7 @@ use lf2_core::{GameMode, ObjSlot, UiSoundId, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::AssetDb;
 
 use crate::survival::SurvivalDifficulty;
-use crate::world::{WorldEvent, WorldState, FIRST_COMPUTER_SLOT};
+use crate::world::{WorldEvent, WorldState, FIRST_COMPUTER_SLOT, MUSIC_STOPS_AT};
 
 /// Slots of the fighters the players chose, their computer allies included.
 const FIGHTER_SLOTS: std::ops::Range<usize> = 0..20;
@@ -198,6 +198,19 @@ impl WorldState {
                 fighter.x_position = 100.0;
             }
         }
+        self.call_off_the_end();
+    }
+
+    /// Everybody is on their feet again, so the match that was as good as lost goes on like any other.
+    ///
+    /// The original keeps the count (`0x00437860`), which the port does not follow on purpose. Behind
+    /// the score board nobody sees the fight, and F7 is out of order. This happens when somebody who
+    /// joined on the way gets up after the last player fell and wins the stage.
+    fn call_off_the_end(&mut self) {
+        if self.round_counter >= MUSIC_STOPS_AT {
+            self.world_events.push(WorldEvent::BgmPause(false));
+        }
+        self.round_counter = 0;
     }
 
     fn step_title_and_arrow(&mut self, db: &AssetDb) {
@@ -377,6 +390,7 @@ impl WorldState {
                 self.pool.exists[slot] = false;
             }
         }
+        self.call_off_the_end();
         self.enter_stage(stage_id);
     }
 

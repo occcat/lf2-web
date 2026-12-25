@@ -630,3 +630,30 @@ fn computers_go_on_as_long_as_somebody_gets_hurt_or_a_player_stands() {
     game.ticks(2 * limit);
     assert_eq!(game.world.round_counter, 0);
 }
+
+#[test]
+fn the_end_of_the_match_is_off_once_the_fallen_get_up() {
+    let mut game = Match::start(0);
+    game.ticks(100);
+    game.world.pool.slots[0].hp = 0;
+    game.until(|world| world.round_counter == 120);
+    // Somebody who joined on the way stands up, and wins the stage behind the score board.
+    let fighter = game.db.file_idx_by_id(FIGHTER).unwrap();
+    let recruit = &mut game.world.pool.slots[33];
+    recruit.reset();
+    (recruit.team, recruit.file_idx, recruit.hp) = (1, fighter, 100);
+    game.world.pool.exists[33] = true;
+    game.ticks(50);
+    assert_eq!(game.world.round_counter, 120, "it stands still");
+    game.win_stage();
+    let mut events = Vec::new();
+    while game.place().0 == 0 {
+        game.tick();
+        events.extend(game.world.world_events.clone());
+    }
+    assert!(game.world.pool.slots[0].hp > 0);
+    assert_eq!(game.world.round_counter, 0);
+    assert!(events.contains(&WorldEvent::BgmPause(false)));
+    game.ticks(200);
+    assert_eq!(game.world.round_counter, 0);
+}

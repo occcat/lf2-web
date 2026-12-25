@@ -94,6 +94,9 @@ impl Default for PauseTimers {
     }
 }
 
+/// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
+pub(crate) const MUSIC_STOPS_AT: i32 = 80;
+
 /// Seats of a match, for humans and computers together.
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
@@ -1089,7 +1092,7 @@ impl WorldState {
             let given_up = self.computer_team.idle >= IDLE_COMPUTER_TICKS && self.recover_cmd != 1;
             if !any_player_alive || given_up || self.stage_runtime.cleared {
                 self.round_counter += 1;
-                if !self.stage_runtime.cleared && self.round_counter == 80 {
+                if !self.stage_runtime.cleared && self.round_counter == MUSIC_STOPS_AT {
                     self.fast_forward = false;
                     self.world_events.push(WorldEvent::BgmPause(true));
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
@@ -1129,7 +1132,7 @@ impl WorldState {
                     self.winning_team = -1;
                 }
                 self.round_counter += 1;
-                if self.round_counter == 80 {
+                if self.round_counter == MUSIC_STOPS_AT {
                     if !matches!(
                         self.mode,
                         GameMode::Vs

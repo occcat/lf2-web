@@ -49,6 +49,8 @@ impl Album {
         in_view(body) && self.tiles().get(&key).is_none_or(|tile| rank < tile.rank)
     }
 
+    /// Keeps the picture of `body` on `screen`, unless another thread has found a better one since
+    /// [`Self::wants`] was asked.
     pub fn add(
         &self,
         key: FrameKey,
@@ -66,7 +68,10 @@ impl Album {
             scale,
             picture: Picture::crop(screen, middle, TILE, scale).pack(),
         };
-        self.tiles().insert(key, tile);
+        let mut tiles = self.tiles();
+        if tiles.get(&key).is_none_or(|kept| rank < kept.rank) {
+            tiles.insert(key, tile);
+        }
     }
 
     /// Frames that something else was drawn over in every picture.
@@ -114,5 +119,45 @@ impl Album {
             .enumerate()
             .map(page)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_render::{Rect, TextureId};
+
+    /// Two threads may both want a frame before either has added it. The better picture stays,
+    /// whichever comes first.
+    #[test]
+    fn a_late_picture_does_not_replace_a_better_one() {
+        let screen = Software794x550Renderer::new();
+        let body = Body {
+            texture: TextureId(0),
+            cell: Rect {
+                x: 0,
+                y: 0,
+                w: 79,
+                h: 79,
+            },
+            x: 100,
+            y: 100,
+            flip: false,
+        };
+        let key = (1, 0);
+        let rank = |covered, number| Rank {
+            covered,
+            other: false,
+            number,
+        };
+        let (worse, better) = (rank(true, 3), rank(false, 7));
+        for order in [[worse, better], [better, worse]] {
+            let album = Album::default();
+            assert!(order.iter().all(|&rank| album.wants(key, rank, &body)));
+            for rank in order {
+                album.add(key, rank, &body, 0, &screen);
+            }
+            assert_eq!(album.tiles()[&key].rank, better);
+        }
     }
 }

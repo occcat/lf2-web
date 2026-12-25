@@ -127,3 +127,17 @@ fn weapons_from_the_sky_and_starting_fighters_are_at_rest() {
     let place = (stick.x_position, stick.z_position);
     assert_eq!(place, (f64::from(stick.x), f64::from(stick.z)));
 }
+
+/// Drawing between two ticks tells the objects that follow each other in a slot apart by this count.
+#[test]
+fn whatever_a_move_releases_counts_as_another_object_in_its_slot() {
+    let db = synthetic_db();
+    let mut world = a_match(&db);
+    let births = [(); 2].map(|()| {
+        world.pool.slots[0].frame_id1 = 59;
+        let ball = first(&mut world, &db, BALL);
+        world.pool.exists[50..].fill(false);
+        ball.births
+    });
+    assert_eq!(births, [1, 2]);
+}

@@ -393,15 +393,10 @@ impl Object {
     /// Resets this slot for something that comes into being during the fight, with the speed that
     /// the original leaves it. Whoever releases it sets another, as a rule not in every direction.
     pub fn reset_newborn(&mut self) {
-        *self = Self {
-            x_velocity: NEWBORN_SPEED,
-            y_velocity: NEWBORN_SPEED,
-            z_velocity: NEWBORN_SPEED,
-            pic_x_gain: NEWBORN_SPEED,
-            y_accl: NEWBORN_SPEED,
-            z_accl: NEWBORN_SPEED,
-            ..Self::new()
-        };
+        self.reset();
+        (self.x_velocity, self.y_velocity, self.z_velocity) =
+            (NEWBORN_SPEED, NEWBORN_SPEED, NEWBORN_SPEED);
+        (self.pic_x_gain, self.y_accl, self.z_accl) = (NEWBORN_SPEED, NEWBORN_SPEED, NEWBORN_SPEED);
     }
 
     /// The exact place, of which `x`, `y` and `z` are the whole pixels.

@@ -28,7 +28,6 @@ pub fn show(args: &Args) -> Result<()> {
     session.open(&scene)?;
     let mut checker = Checker::new(session.db.clone());
     let mut screen = Software794x550Renderer::new();
-    let bg = session.background().clone();
     let mut tiles = Vec::new();
     for tick in 0..=to {
         if tick > 0 {
@@ -42,6 +41,8 @@ pub fn show(args: &Args) -> Result<()> {
             slot,
             command: String::new(),
         };
+        // A stage may lead on to the next chapter.
+        let bg = session.background().clone();
         // Objects outside the picture are only seen when the camera goes to them.
         let world = &mut session.app.world;
         let camera = world.camera_x;

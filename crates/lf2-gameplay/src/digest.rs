@@ -5,7 +5,7 @@
 //! it, so neither [`WorldState::state_hash64`] nor the golden hashes can silently fall behind.
 
 use crate::{
-    AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
+    ArmyDamage, AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
     BattleSkirmishRuntime, BattleUnitSlot, CorpseTimers, HitSpark, LuaDialogueBanner, Object,
     ObjectPool, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState,
     SurvivalDifficulty, SurvivalRuntime, TournamentContestant, TournamentController,
@@ -117,6 +117,14 @@ macro_rules! digest_fields {
         }
     };
     (@one $sink:ident, $name:ident, separate) => {
+        let _ = $name;
+    };
+    // Written before it is read on every tick, so nothing carries over to the next one.
+    (@one $sink:ident, $name:ident, within_tick) => {
+        let _ = $name;
+    };
+    // Follows from the fields that are digested.
+    (@one $sink:ident, $name:ident, derived) => {
         let _ = $name;
     };
 }
@@ -338,12 +346,11 @@ digest_structs! {
         spawned_count, spawned_slots, id, spawn_x, hp, reserve, join_hp, join_reserve, act, spawn_y,
     }
     StageActiveQueueSlot {
-        unit_state, remaining_times, active_obj_slot, cooldown, is_boss, is_soldier,
-        is_ambient_loop,
+        unit_state, total, instances, is_boss, is_soldier,
     }
     StageRuntime {
-        active_queue, current_stage_id, current_phase, phase_ticks, cleared, failed, phase_spawned,
-        phase_has_boss, difficulty, human_players, bound, bg_zmin, bg_zmax, hero_bag,
+        active_queue, current_stage_id, current_phase, phase_ticks, cleared, boss_alive, phase_spawned,
+        phase_clear, difficulty, human_players, bound, bg_zmin, bg_zmax, hero_bag,
         hero_bag_cursor, vars, input_locked,
     }
     SurvivalRuntime {
@@ -356,7 +363,8 @@ digest_structs! {
     BattleSkirmishRuntime { armies, battle_over, winning_team }
     BattleHudContext {
         slot_count, unit_ids, reserve_counts, active_caps, bg_width, bg_zmin, bg_zmax,
-        team1_kills_or_deaths, team2_kills_or_deaths, team1_formation, team2_formation,
+        team1_kills_or_deaths, team2_kills_or_deaths, #[output] damage_taken, team1_formation,
+        team2_formation,
         team1_ratio_mode, team2_ratio_mode, team1_defense, team2_defense, battle_over,
     }
     BattleHudResult {
@@ -390,6 +398,16 @@ digest_structs! {
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
         input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+        #[within_tick] walk_frame,
+    }
+}
+
+/// Adds nothing while no army was hurt, so that the other modes hash as they did without it.
+impl Digest for ArmyDamage {
+    fn digest(&self, sink: &mut impl Sink) {
+        if *self != Self::default() {
+            self.0.digest(sink);
+        }
     }
 }
 
@@ -444,10 +462,12 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             hud_visible,
             stage_camera_bound,
             stage_player_x_bound,
-            stage_go_indicator,
-            stage_go_blink,
-            stage_banner_timer,
-            stage_clear_timer,
+            stage_exit_open,
+            stage_banner_counter,
+            stage_shutter,
+            stage_fade,
+            #[derived]
+            stage_overlay,
             is_survival_stage,
             curtain_active,
             stage_runtime,
@@ -459,7 +479,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             battle_runtime,
             battle_hud_ctx,
             last_battle_hud,
-            battle_troop_death_counted,
+            army_fallen,
             corpse_timers,
             tournament_mgr,
             tournament_active_match,
@@ -540,7 +560,7 @@ mod tests {
         }));
         assert!(notices(|w| w.input_phase = 1));
         assert!(notices(|w| w.slots[7].is_human = true));
-        assert!(notices(|w| w.stage_runtime.phase_has_boss = true));
+        assert!(notices(|w| w.stage_runtime.phase_clear = true));
         assert!(notices(|w| w.pool.exists[4] = true));
         assert!(notices(|w| w.pool.slots[3].vrest_of_objects[399] = 1));
         assert!(notices(|w| w.pool.slots[3].holding_jump = true));

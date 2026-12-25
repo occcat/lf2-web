@@ -9,7 +9,7 @@
 //!    `"1P..8P"` / `"Com"` tag, and `SPARK.bmp` hit flashes
 //! 4. Floating enemy HP bars (`48×6` `#fa5458`, `18px` stacking) + 8-panel top HUD
 //! 5. Pause / Demo / F6–F9 banner / Replay HUD / Battle Mode army HUD
-//! 6. Post-round `SCORE_BOARD1..4.bmp` & Stage/Survival overlays / `"Go ->"` / `"CLEAR!"`
+//! 6. Post-round `SCORE_BOARD1..4.bmp` & Stage & Survival overlays (`stage_hud.rs`)
 //! 7. Ending pages behind a 13-strip curtain & bottom-right mode/difficulty status label
 //! 8. Real-time world-space `F10` hitbox debug overlay (`draw_hitbox_debug_overlay`)
 
@@ -23,6 +23,8 @@ use lf2_render::{
     compute_opponent_hp, get_spark_subrect, EntityRenderView, HudPanelSlot, Lf2Renderer,
     VisibleOpponent,
 };
+
+use crate::stage_hud::draw_stage_hud;
 
 /// Optional host/overlay configuration passed to `render_battle_world`.
 #[derive(Clone, Debug, Default)]
@@ -428,22 +430,16 @@ pub fn render_battle_world(
 
     // 6b. Live Battle Mode army counts & formation overlays (0x0043a860)
     if world.mode == GameMode::Battle {
-        renderer.draw_text_opaque(
+        // Every character of this font is 8 wide, more than those of the original, where the
+        // second line starts at 0x1c2. Narrower gaps make room for both.
+        let [army1, army2] = [
             &world.last_battle_hud.team1_line,
-            10,
-            0x6e,
-            0,
-            0x00ff_b294,
-            1,
-        );
-        renderer.draw_text_opaque(
             &world.last_battle_hud.team2_line,
-            0x1c2,
-            0x6e,
-            0,
-            0x00ad_a6ff,
-            1,
-        );
+        ]
+        .map(|line| line.replace("     ", "   "));
+        let x2 = WINDOW_WIDTH - 10 - 8 * army2.len() as i32;
+        renderer.draw_text_opaque(&army1, 10, 0x6e, 0, 0x00ff_b294, 1);
+        renderer.draw_text_opaque(&army2, x2, 0x6e, 0, 0x00ad_a6ff, 1);
         renderer.draw_text(
             &world.last_battle_hud.team1_formation_line,
             10,
@@ -562,6 +558,17 @@ pub fn render_battle_world(
             if let Some(t) = sb4 {
                 renderer.draw_sprite(t, None, 0x96, footer_y, false, 255);
             }
+            // Men lost and damage taken, for both armies.
+            let armies = &world.battle_hud_ctx;
+            let [damage1, damage2] = armies.damage_taken.0;
+            for (count, x, color) in [
+                (armies.team1_kills_or_deaths, 0xf3, 0xff_afaf),
+                (damage1, 0x143, 0xff_afaf),
+                (armies.team2_kills_or_deaths, 0x1e3, 0xaf_afff),
+                (damage2, 0x233, 0xaf_afff),
+            ] {
+                renderer.draw_text_opaque(&count.to_string(), x, footer_y + 0x17, 0, color, 1);
+            }
             if let Some(t) = sb3 {
                 renderer.draw_sprite(t, None, 0x96, footer_y + 0x2d, false, 255);
             }
@@ -588,57 +595,9 @@ pub fn render_battle_world(
         renderer.draw_text_opaque(&tbuf, 0x244, time_y, 0, 0x00FF_FFFF, 1);
     }
 
-    // 8. Stage / Survival overlays ("STAGE X-Y", ally/enemy Man/HP, "Go ->", banners, "CLEAR!")
+    // 8. Stage & Survival: titles, arrow, the way to the next stage and the status line
     if world.mode == GameMode::Stage {
-        let (mut ally_men, mut ally_hp, mut enemy_men, mut enemy_hp) = (0i32, 0i32, 0i32, 0i32);
-        for i in 0..MAX_OBJECTS {
-            if !world.pool.exists[i] {
-                continue;
-            }
-            let o = &world.pool.slots[i];
-            if o.hp <= 0 {
-                continue;
-            }
-            if db
-                .file(o.file_idx)
-                .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
-            {
-                if o.team == 5 {
-                    enemy_men += 1;
-                    enemy_hp += o.hp;
-                } else {
-                    ally_men += 1;
-                    ally_hp += o.hp;
-                }
-            }
-        }
-
-        let sbuf = if world.is_survival_stage {
-            let s = format!("Survival Stage: {}", world.survival_runtime.current_wave);
-            renderer.draw_text_opaque(&s, 0x154, 0x6e, 0, 0xc8_c8c8, 1);
-            s
-        } else {
-            let sid = world.stage_runtime.current_stage_id;
-            let s = format!("STAGE {}-{}", sid / 10 + 1, sid % 10 + 1);
-            renderer.draw_text_opaque(&s, 0x168, 0x6e, 0, 0xc8_c8c8, 1);
-            s
-        };
-
-        let pbuf = format!("Man: {ally_men:3}      HP: {ally_hp:4}");
-        let ebuf = format!("Man: {enemy_men:3}      HP: {enemy_hp:4}");
-        renderer.draw_text_opaque(&pbuf, 10, 0x6e, 0, 0xff_7878, 1);
-        let enemy_x = WINDOW_WIDTH - 10 - (ebuf.len() as i32) * 8;
-        renderer.draw_text_opaque(&ebuf, enemy_x, 0x6e, 0, 0xff_00ff, 1);
-
-        if world.stage_go_indicator && world.stage_go_blink < 10 {
-            renderer.draw_text_opaque("Go ->", 0x294, 299, 0, 0x00_ffff, 2);
-        }
-        if world.stage_banner_timer > 0 {
-            renderer.draw_text_opaque(&sbuf, 310, 250, 0, 0x00FF_FFFF, 2);
-        }
-        if world.stage_clear_timer > 0 {
-            renderer.draw_text_opaque("CLEAR!", 335, 290, 0, 0x00_ffff, 2);
-        }
+        draw_stage_hud(renderer, vfs, db, world);
     }
 
     // 9. Ending pages and their 13-strip curtain (0x00437220)

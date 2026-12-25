@@ -74,6 +74,36 @@ pub struct SpawnedSampleJson {
     pub frame: u32,
 }
 
+/// One of the two armies in battle mode. In a match these are the numbers above the picture. On the
+/// setup page they are what the match will show once everybody has come in.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ArmyJson {
+    /// `-1` is a custom army, `0..=6` are Zero to Full.
+    pub formation: i32,
+    /// `0..=2` for S, M and L.
+    pub size: i32,
+    /// `100..=300`
+    pub defense: i32,
+    /// Formation, size and defense as the match writes them.
+    pub label: String,
+    /// Those who still stand, with the leaders.
+    pub men: i32,
+    /// Without milk and beer, like `men`.
+    pub reserve: i32,
+    pub dead: i32,
+    pub units: Vec<ArmyUnitJson>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ArmyUnitJson {
+    pub id: i32,
+    /// With the fallen, whose places stay taken until they are gone. Never more than `cap`.
+    pub on_field: i32,
+    pub alive: i32,
+    pub cap: i32,
+    pub reserve: i32,
+}
+
 /// Complete snapshot serialized by [`serialize_state_json`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateJsonSnapshot {
@@ -132,11 +162,13 @@ pub struct StateJsonSnapshot {
     pub camera_x: i32,
     pub battle_elapsed: u32,
 
-    // Entity snapshot arrays (4)
+    // Entity snapshot arrays (5)
     pub human_players: Vec<HumanPlayerJson>,
     pub opponents: Vec<OpponentJson>,
     pub fighters: Vec<FighterJson>,
     pub spawned_sample: Vec<SpawnedSampleJson>,
+    /// Both armies on the setup page and in a match of battle mode, otherwise nothing.
+    pub armies: Vec<ArmyJson>,
 }
 
 impl Default for StateJsonSnapshot {
@@ -194,6 +226,7 @@ impl Default for StateJsonSnapshot {
             opponents: Vec::new(),
             fighters: Vec::new(),
             spawned_sample: Vec::new(),
+            armies: Vec::new(),
         }
     }
 }
@@ -414,6 +447,34 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
             sp.frame
         );
     }
+    out.push_str("],\"armies\":[");
+    for (idx, army) in s.armies.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"formation\":{},\"size\":{},\"defense\":{},\"label\":\"{}\",\"men\":{},\"reserve\":{},\"dead\":{},\"units\":[",
+            army.formation,
+            army.size,
+            army.defense,
+            json_escape(&army.label),
+            army.men,
+            army.reserve,
+            army.dead
+        );
+        for (idx, unit) in army.units.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"id\":{},\"onField\":{},\"alive\":{},\"cap\":{},\"reserve\":{}}}",
+                unit.id, unit.on_field, unit.alive, unit.cap, unit.reserve
+            );
+        }
+        out.push_str("]}");
+    }
     out.push_str("]}");
     out
 }
@@ -579,7 +640,7 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_KEYS: [&str; 52] = [
+    const EXPECTED_KEYS: [&str; 53] = [
         // Scene, cursor, keys & online (13)
         "scene",
         "titleCursor",
@@ -631,11 +692,12 @@ pub(crate) mod tests {
         "activeObjects",
         "cameraX",
         "battleElapsed",
-        // Entity snapshot arrays (4)
+        // Entity snapshot arrays (5)
         "humanPlayers",
         "opponents",
         "fighters",
         "spawnedSample",
+        "armies",
     ];
 
     #[test]
@@ -707,7 +769,7 @@ pub(crate) mod tests {
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let expected_keys: BTreeSet<&str> = EXPECTED_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 52);
+        assert_eq!(actual_keys.len(), 53);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(

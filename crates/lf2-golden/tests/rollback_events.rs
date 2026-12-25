@@ -201,13 +201,16 @@ fn the_end_of_a_versus_match_is_announced_once() {
 fn moving_to_another_stage_changes_the_music_once() {
     let db = Arc::new(synthetic_db(Edition::Vanilla));
     let mut world = arena(&db, GameMode::Stage, 1);
-    world.start_stage(&db, 1);
-    // One hit clears the stage, so when that happens depends on both players' inputs.
-    for enemy in &mut world.pool.slots[20..] {
-        enemy.hp = enemy.hp.min(1);
-        enemy.join_hp = 0;
-        enemy.reserve = 0;
+    world.start_stage(1);
+    while !world.stage_runtime.cleared {
+        world.pool.exists[20..].fill(false);
+        world.step_frame(&db, &FrameInput::default());
     }
+    // Whoever presses a button leaves the results, so that depends on both players' inputs.
+    world.round_counter = 140;
+    world.tick_count = 0;
+    world.audio_events.clear();
+    world.world_events.clear();
     let events = check(&world, &db, 150);
     assert!(events
         .iter()

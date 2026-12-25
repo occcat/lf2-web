@@ -1313,9 +1313,7 @@ pub fn render_battle_setup(
                 draw_small_face(renderer, vfs, entry, x, y);
             }
 
-            // Units that are not in the first wave come in when others have fallen.
-            let on_field = unit.active_cap.min(unit.reserve_count);
-            let reserve = unit.reserve_count - on_field;
+            let (on_field, reserve) = (unit.active_cap, unit.reserve_count);
             let texts = if on_field == 0 {
                 [(0x2e, "0".into(), false), (0x40, "--".into(), false)]
             } else {

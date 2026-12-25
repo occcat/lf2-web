@@ -1906,7 +1906,7 @@ impl WorldState {
                 self.mode as i32,
                 i,
                 i32::from(!self.unlimited_mp),
-                self.round_counter == 0,
+                !self.unlimited_mp,
             );
 
             let mut curr_f = self.pool.slots[i].frame_id1 as i32;

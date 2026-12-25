@@ -54,8 +54,8 @@ pub struct StageOverlay {
 /// How long the players wait at an open exit for computers who do not come (30 s). After that the next
 /// stage begins, and the computers start it at the left like everybody else.
 ///
-/// In 625 matches with computers the last one arrived after 298 ticks at most. The slowest fighter
-/// needs 750 for the widest stage. Computers who had not come after 900 never did.
+/// In two runs of 625 matches with computers the last one arrived after 398 ticks at most. The slowest
+/// fighter needs 750 for the widest stage. Computers who had not come after 900 never did.
 pub const LATE_COMPUTER_TICKS: u16 = 900;
 
 /// How long computers who are on their own may go on without anybody getting hurt (100 s). After that

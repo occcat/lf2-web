@@ -19,6 +19,7 @@ const UNDEFINED: u32 = 100;
 const THROWS_STONE: u32 = 60;
 const THROWS_BALL: u32 = 62;
 const BURNING: u32 = 203;
+const DIZZY: u32 = 226;
 const PUNCH: u32 = 65;
 /// Fighter frame whose `next` is `UNDEFINED`.
 const DEAD_END: u32 = 70;
@@ -81,6 +82,7 @@ id: 0 file: bg\arena.dat
     );
     frame(DEAD_END, 3, 3, UNDEFINED as i32, "");
     frame(BURNING, 18, 3, 203, "");
+    frame(DIZZY, 16, 3, 226, "");
     frame(212, 4, 3, 0, "");
     frame(215, 6, 3, 999, "");
     frame(219, 6, 3, 999, "");
@@ -258,6 +260,33 @@ fn a_held_weapon_survives_an_undefined_frame() {
     }
     assert!(world.pool.exists[stone]);
     assert_eq!(world.pool.slots[stone].frame_id1, UNDEFINED);
+}
+
+/// `0x0041BC90` looks for states 18 and 19 only.
+#[test]
+fn the_dizzy_do_not_smoke() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    for tick in 0..200 {
+        enter_frame(&mut world, 0, if tick % 4 == 3 { 0 } else { DIZZY });
+        world.step_frame(&db, &FrameInput::default());
+        assert_eq!(world.pool.exists.iter().filter(|&&e| e).count(), 1);
+    }
+}
+
+#[test]
+fn new_smoke_drifts_a_little_towards_the_viewer() {
+    let db = synthetic_db();
+    let mut world = world_with_fighter(&db);
+    for frame in [BURNING, 0] {
+        enter_frame(&mut world, 0, frame);
+        world.step_frame(&db, &FrameInput::default());
+    }
+    let smoke = (50..MAX_OBJECTS).filter(|&slot| world.pool.exists[slot]);
+    let speeds: Vec<f64> = smoke
+        .map(|slot| world.pool.slots[slot].z_velocity)
+        .collect();
+    assert_eq!(speeds, [0.1; 7]);
 }
 
 #[test]

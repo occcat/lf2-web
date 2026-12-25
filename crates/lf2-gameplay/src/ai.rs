@@ -2344,7 +2344,6 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_jump = true;
                 }
 
-                // ai_abs_kite_ranged_and_cancel_p6
                 let ed_is_ntsd = db.edition == Edition::Ntsd;
                 let archer_or_ninja =
                     !ed_is_ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
@@ -2358,7 +2357,9 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_attack = true;
                 }
 
-                // Ranged attacks & corner kite
+                // Ranged attacks & corner kite. 0x004094B0 takes no absolute value of the distance in
+                // x, so whoever stands to the right of the target backs off however far it is.
+                let too_close = tgt_x - self_x < 100 && (tgt_z - self_z).abs() < 80;
                 let mut face_attack = false;
                 if self_wtype == 0 && target_state == STATE_DIZZY as i32 && archer_or_ninja {
                     if ((tgt_x - self_vx_i * 2) - self_x).abs() < 350
@@ -2371,9 +2372,7 @@ pub fn ai_control_object(
                     && target_state != STATE_DIZZY as i32
                     && (archer_or_ninja || (!ed_is_ntsd && cid == JAN_DAT))
                 {
-                    let kite = (tgt_x - self_x).abs() < 100
-                        && (tgt_z - self_z).abs() < 80
-                        && rng.next(0x23, skill3 + 2) == 0;
+                    let kite = too_close && rng.next(0x23, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
                         if !(self_follow != 0 && tgt_far) {
                             edge_move(&mut pool.slots[ai_id], tgt_x, width_limit);
@@ -2394,9 +2393,7 @@ pub fn ai_control_object(
                     && ai_id >= 20
                     && self_team != 5
                 {
-                    let kite = (tgt_x - self_x).abs() < 100
-                        && (tgt_z - self_z).abs() < 80
-                        && rng.next(0x26, skill3 + 2) == 0;
+                    let kite = too_close && rng.next(0x26, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
                         if !(self_follow != 0 && tgt_far) {
                             edge_move(&mut pool.slots[ai_id], tgt_x, width_limit);

@@ -35,6 +35,8 @@ const MAX_LEAD: usize = 3;
 const GPU_INTERVAL: usize = 40;
 /// Time to daze the other fighter and grab it.
 const GRAB_TICKS: u32 = 500;
+/// Time for the energy bar to fill up.
+const REST_TICKS: u32 = 900;
 /// Time to wear down a guard.
 const GUARD_TICKS: u32 = 240;
 /// Two fighters stay merged for 4500 ticks.
@@ -280,14 +282,17 @@ impl<'a> Explorer<'a> {
 
     /// Tries the commands of one pose and nothing else.
     fn retry(&mut self, start: Start) {
-        self.return_to(&start.script, start.tick);
-        let pool = &self.session.app.world.pool;
-        let node = Node {
-            pose: Pose::of(start.player, &pool.slots[usize::from(start.player)]),
-            script: start.script,
-            tick: start.tick,
-        };
-        self.expand(&node, true);
+        let slot = usize::from(start.player);
+        // Some moves take more energy than there is so early, so go there once more after a rest.
+        for rest in [0, REST_TICKS] {
+            let (script, tick) = (start.script.later(rest), start.tick + rest);
+            self.return_to(&script, tick);
+            let pose = Pose::of(start.player, &self.session.app.world.pool.slots[slot]);
+            self.expand(&Node { pose, script, tick }, true);
+            if self.outcome.moves.values().all(|it| it.site.is_some()) {
+                break;
+            }
+        }
         self.queue.clear();
     }
 
@@ -313,7 +318,10 @@ impl<'a> Explorer<'a> {
                 ..node.pose
             };
             let settled = (pose, state, plan.name, plan.target.unwrap_or(0));
-            if !self.thorough && self.settled.contains(&settled) {
+            let key = (file_id, frame, plan.name);
+            let done = self.outcome.moves.get(&key);
+            let done = only_commands && done.is_some_and(|tried| tried.site.is_some());
+            if done || !self.thorough && self.settled.contains(&settled) {
                 continue;
             }
             let mut hit = None;
@@ -329,7 +337,6 @@ impl<'a> Explorer<'a> {
                 self.settled.insert(settled);
             }
             if let Some(target) = plan.target {
-                let key = (file_id, frame, plan.name);
                 let tried = self.outcome.moves.entry(key).or_insert(Tried::to(target));
                 if let Some((site, damage)) = hit {
                     tried.note(site, damage);

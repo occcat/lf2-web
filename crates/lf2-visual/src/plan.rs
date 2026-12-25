@@ -10,6 +10,7 @@ use lf2_core::{
 };
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use std::collections::BTreeSet;
+use std::iter;
 
 /// Below a third of the full 500, which is where fighters bleed and last resorts unlock.
 const WEAK: i32 = 150;
@@ -185,21 +186,12 @@ pub fn jobs(edition: Edition, db: &AssetDb, chosen: &[u32], scope: Scope) -> Vec
             };
             add(scene, false);
         }
-        // Someone to daze the opponent for fighters whose own punches do not.
+        // Someone to daze the opponent for fighters whose own punches do not. Whoever turns into the
+        // one it holds needs to get hold of everyone.
         let helpers = roster.iter().filter(|&&id| id != p1 && Some(id) != partner);
-        for &ally in helpers.clone().take(HELPERS) {
-            let ally = Some(ally);
-            add(
-                Scene {
-                    ally,
-                    ..duel.clone()
-                },
-                false,
-            );
-        }
-        // Whoever turns into the one it holds needs to get hold of everyone.
-        if let Some(&ally) = helpers.clone().next().filter(|_| copies(db, p1)) {
-            for &p2 in others {
+        let others = others.filter(|_| copies(db, p1));
+        for &ally in helpers.take(HELPERS) {
+            for p2 in iter::once(main_opponent).chain(others.clone().copied()) {
                 let ally = Some(ally);
                 add(
                     Scene {

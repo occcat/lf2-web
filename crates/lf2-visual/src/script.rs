@@ -56,6 +56,15 @@ impl Script {
         Self(self.0.iter().copied().filter(|e| e.tick < tick).collect())
     }
 
+    /// The same keys, `ticks` later.
+    pub fn later(&self, ticks: u32) -> Self {
+        let later = |event: &KeyEvent| KeyEvent {
+            tick: event.tick + ticks,
+            ..*event
+        };
+        Self(self.0.iter().map(later).collect())
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         if text.is_empty() || text == "-" {
             return Some(Self::default());
@@ -219,6 +228,7 @@ mod tests {
         let script = Script::parse(text).unwrap();
         assert_eq!(script.to_string(), text);
         assert_eq!(script.before(1).to_string(), "0:1D+");
+        assert_eq!(script.later(9).before(10).to_string(), "9:1D+");
         assert_eq!(Script::parse("-").unwrap(), Script::default());
         assert_eq!(Script::default().to_string(), "-");
         for bad in ["0:1D", "0:0D+", "x:1D+", "0:1Q+", "0:1D+-"] {

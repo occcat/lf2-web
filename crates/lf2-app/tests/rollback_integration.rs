@@ -675,6 +675,14 @@ fn local_match_with_an_empty_seat() -> Lf2App {
     seats[4] = seats[1];
     seats[1].joined = false;
     app.enter_battle_from_loading(false);
+    // The players face each other, and the computer is as far back as the first one.
+    let depth = app.world.bg_zmin;
+    for (slot, x, z) in [(0, 250, depth), (1, 450, depth + 40), (2, 580, depth)] {
+        let fighter = &mut app.world.pool.slots[slot];
+        fighter.facing = u8::from(slot > 0);
+        (fighter.x, fighter.x_position) = (x, f64::from(x));
+        (fighter.z, fighter.z_position) = (z, f64::from(z));
+    }
     app
 }
 

@@ -121,7 +121,8 @@ impl QaStageRun {
 }
 
 /// Keys that get a player out of whatever holds them up, besides the one to the right. The game
-/// reads them in every other tick, so each is down for two.
+/// reads them in every other tick, so each is down for two. How often they repeat has no factor in
+/// common with a short loop of frames, or a frame that listens could go by without them each time.
 #[derive(Clone, Copy, Debug, Default)]
 struct UnstickKeys {
     up: bool,
@@ -137,10 +138,10 @@ impl UnstickKeys {
         Self {
             up: step < 90,
             down: (180..270).contains(&step),
-            attack: step % 12 < 2,
-            jump: step % 30 < 2,
+            attack: attempt % 13 < 2,
+            jump: attempt % 31 < 2,
             // With endless MP some moves only stop when the player defends.
-            defend: (15..17).contains(&(step % 30)),
+            defend: (15..17).contains(&(attempt % 31)),
         }
     }
 }
@@ -1592,6 +1593,28 @@ mod tests {
             assert!(read(|keys| keys.attack), "attack from tick {first}");
             assert!(read(|keys| keys.jump), "jump from tick {first}");
             assert!(read(|keys| keys.defend), "defend from tick {first}");
+        }
+    }
+
+    /// Some moves listen in a single frame of their loop, as the running dog of the ninja edition does.
+    #[test]
+    fn a_key_meets_the_one_frame_of_a_loop_that_listens() {
+        for length in 1..=30 {
+            // In a loop of even length only the frames in step with the reading of keys ever listen.
+            let ticks = (0..length).step_by(if length % 2 == 0 { 2 } else { 1 });
+            for listening in ticks {
+                let met = |key: fn(UnstickKeys) -> bool| {
+                    (0..3000)
+                        .step_by(2)
+                        .any(|tick| tick % length == listening && key(UnstickKeys::at(tick)))
+                };
+                assert!(met(|keys| keys.jump), "jump, {listening} of {length}");
+                assert!(met(|keys| keys.defend), "defend, {listening} of {length}");
+                assert!(
+                    length % 13 == 0 || met(|keys| keys.attack),
+                    "attack, {listening} of {length}"
+                );
+            }
         }
     }
 

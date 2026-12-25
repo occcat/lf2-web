@@ -300,9 +300,13 @@ impl Scene<'_> {
 }
 
 /// Where an object is drawn: x, height and depth. Smoke and debris are first seen before the bounds of
-/// the next tick round their place, so x and depth are taken from the exact one.
+/// the next tick round their place, so all three are taken from the exact one.
 pub fn place(object: &Object) -> (i32, i32, i32) {
-    (object.x_position as i32, object.y, object.z_position as i32)
+    (
+        object.x_position as i32,
+        object.y_position as i32,
+        object.z_position as i32,
+    )
 }
 
 /// Everything drawn for the objects of `world`, back to front.

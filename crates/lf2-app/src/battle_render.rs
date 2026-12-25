@@ -56,7 +56,11 @@ impl BattleRenderConfig {
 /// the bounds of the next tick round it, like the smoke of a burning fighter. The original draws
 /// before the frames advance and so never shows it earlier.
 pub(crate) fn drawn_position(obj: &Object) -> (i32, i32, i32) {
-    (obj.x_position as i32, obj.y, obj.z_position as i32)
+    (
+        obj.x_position as i32,
+        obj.y_position as i32,
+        obj.z_position as i32,
+    )
 }
 
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
@@ -652,12 +656,13 @@ mod tests {
             x: 600,
             x_position: 626.7,
             y: -40,
+            y_position: -52.9,
             z: 400,
             z_position: 401.2,
             ..Object::default()
         };
         let view = object_to_render_view(60, &smoke);
-        assert_eq!((view.x, view.y, view.z), (626, -40, 401));
+        assert_eq!((view.x, view.y, view.z), (626, -52, 401));
     }
 
     #[test]

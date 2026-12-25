@@ -4,7 +4,7 @@
 //! Zero mutable statics, zero OS/SDL/DOM dependencies, and `Clone`-based full snapshot/rollback
 //! equivalence (`world_copy == world_stepped_from_snapshot`).
 
-use crate::ai::{ai_tick_observed, AiWorldParams};
+use crate::ai::{ai_control_object, ai_end_endless_move, AiWorldParams};
 use crate::attack::attack_process;
 use crate::battle::{
     step_battle_mode_spawner_and_hud, BattleHudContext, BattleHudResult, BattleSkirmishRuntime,
@@ -83,7 +83,52 @@ impl Default for CorpseTimers {
 /// somebody frozen out there has thawed and gone after 414.
 pub const OUT_OF_REACH_TICKS: u16 = 450;
 
-/// Player slot metadata (`0..8`) used by input dispatch, Stage, Tournament, and Camera.
+/// Ticks in a row that a character may spend in hit pauses before [`PAUSE_BREAK_TICKS`] set in.
+///
+/// Whoever hits and whoever is hit stand still for a few ticks. Nobody can act in that time, not
+/// even fall. Attacks that follow each other fast enough renew the pause before it is over, so two
+/// fighters can hold each other in the air for good, and a beam the one it bounces off. The original
+/// has no limit, see `docs/original-parity.md`.
+///
+/// The number is measured. With it every move of Kate's fighters still ends the same way for somebody
+/// who stands still: whom it would have killed dies, if a little later. 210 and 300 let some live.
+/// What it does end are the pauses of those who block a beam and lose nothing.
+pub const MAX_PAUSE_TICKS: i16 = 330;
+
+/// Ticks without a pause that a character gets after [`MAX_PAUSE_TICKS`]. Hits count as always.
+/// That is enough to drop from the air or to walk out of an attack.
+pub const PAUSE_BREAK_TICKS: i16 = 15;
+
+/// For each object, the ticks it has been in a hit pause, or as a negative number the ticks that are
+/// left of its break.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PauseTimers(pub [i16; MAX_OBJECTS]);
+
+impl Default for PauseTimers {
+    fn default() -> Self {
+        Self([0; MAX_OBJECTS])
+    }
+}
+
+/// Seats of a match, for humans and computers together.
+const SEATS: usize = 8;
+/// The computer of seat 0 fights in this object slot, the others follow.
+const FIRST_COMPUTER_SLOT: usize = 10;
+
+/// The object slot of the fighter who starts the match from `seat`.
+///
+/// This is the rule of the original (`0x00429730`), and `Object::owner` of these fighters is the same
+/// number. Its code tells humans from computers by it: a slot below 10 is a human.
+pub const fn starting_slot(seat: usize, is_human: bool) -> usize {
+    if is_human {
+        seat
+    } else {
+        seat + FIRST_COMPUTER_SLOT
+    }
+}
+
+/// What the player chose for a seat, used by input dispatch, Stage, Tournament, and Camera. See
+/// [`starting_slot`] for where its fighter is.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PlayerSlotConfig {
     pub joined: bool,
@@ -95,7 +140,7 @@ pub struct PlayerSlotConfig {
 /// Pure-data per-tick host input snapshot fed into `WorldState::step_battle_frame`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FrameInput {
-    /// Live human inputs for slots `0..8` (`Some` overrides slot when joined human).
+    /// Live inputs of the humans in seats `0..8`.
     pub slot_inputs: [Option<InputState>; 8],
     /// Lets humans play in all eight seats, as in a rollback match. Otherwise the last four belong
     /// to the AI whatever their configuration says, because the original game has four players.
@@ -140,6 +185,8 @@ pub enum WorldEvent {
         bg_index: usize,
     },
     ReturnToMenu,
+    /// A demo is over and nobody left it, so another one follows.
+    NextDemo,
     /// The result is in `WorldState::tournament_mgr`.
     TournamentMatchFinished,
 }
@@ -227,6 +274,7 @@ pub struct WorldState {
     /// twice.
     pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
+    pub pause_timers: PauseTimers,
     pub tournament_mgr: TournamentManager,
     /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
@@ -321,6 +369,7 @@ impl WorldState {
             last_battle_hud: BattleHudResult::default(),
             army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
+            pause_timers: PauseTimers::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -401,6 +450,7 @@ impl WorldState {
             last_battle_hud,
             army_fallen,
             corpse_timers,
+            pause_timers,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -457,6 +507,7 @@ impl WorldState {
         self.last_battle_hud = BattleHudResult::default();
         self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
+        self.pause_timers = PauseTimers::default();
         self.audio_events.clear();
         self.world_events.clear();
     }
@@ -471,24 +522,25 @@ impl WorldState {
             .set_bg_bounds(bg.width, bg.zboundary_min, bg.zboundary_max);
     }
 
-    /// Spawns a primary fighter into slot `0..8` (or any free slot) and updates `slots[slot]`.
+    /// Spawns the fighter of a seat into its [`starting_slot`] and fills in `slots[seat]`.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_fighter(
         &mut self,
         db: &AssetDb,
-        slot: usize,
+        seat: usize,
         char_id: u32,
         team: u32,
         x: i32,
         z: i32,
         is_human: bool,
     ) -> bool {
-        if slot >= MAX_OBJECTS {
+        if seat >= SEATS {
             return false;
         }
         let Some((fidx, file)) = db.file_by_id(char_id) else {
             return false;
         };
+        let slot = starting_slot(seat, is_human);
         let obj = &mut self.pool.slots[slot];
         obj.reset();
         obj.file_idx = fidx;
@@ -507,14 +559,12 @@ impl WorldState {
         self.pool.exists[slot] = true;
         self.pool.clear_vrest_for_slot(ObjSlot(slot as u16));
 
-        if slot < 8 {
-            self.slots[slot] = PlayerSlotConfig {
-                joined: true,
-                is_human,
-                char_id,
-                team,
-            };
-        }
+        self.slots[seat] = PlayerSlotConfig {
+            joined: true,
+            is_human,
+            char_id,
+            team,
+        };
         true
     }
 
@@ -575,6 +625,8 @@ impl WorldState {
     /// 1:1 Lift of `app.cpp::dispatch_fkey_action` (`0x00416c70..0x00416f60`).
     pub fn dispatch_fkey_action(&mut self, fkey_vk: u8, rec_out: &mut ReplayFrame10) {
         let stage_fkeys_ok = self.can_use_battle_helpers();
+        // The ending is not a part of the match that could be paused (`0x00416dd0`, `0x00416df0`).
+        let can_pause = !self.curtain_active;
         match fkey_vk {
             FKEY_SECRET_LF2NET => {
                 rec_out.unlock_flags |= ReplayUnlockBits::LF2NET;
@@ -586,7 +638,7 @@ impl WorldState {
                 self.cheat_herofighter = !self.cheat_herofighter;
                 self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
-            v if v == VirtualKey::F1 as u8 => {
+            v if v == VirtualKey::F1 as u8 && can_pause => {
                 self.pause_req = 1 - self.pause_state;
                 self.pause_next = self.pause_req;
                 self.battle_paused = self.pause_req == 1;
@@ -594,7 +646,7 @@ impl WorldState {
                     .push(WorldEvent::BgmPause(self.battle_paused));
                 self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
-            v if v == VirtualKey::F2 as u8 => {
+            v if v == VirtualKey::F2 as u8 && can_pause => {
                 self.pause_next = 1;
                 self.pause_req = 0;
                 self.battle_paused = false;
@@ -609,7 +661,10 @@ impl WorldState {
                 self.pause_next = 0;
                 self.battle_paused = false;
                 self.fast_forward = false;
-                if self.mode != GameMode::OneOnOne && self.mode != GameMode::TwoOnTwo {
+                if !matches!(
+                    self.mode,
+                    GameMode::OneOnOne | GameMode::TwoOnTwo | GameMode::Demo
+                ) {
                     self.round_counter = 350;
                 } else {
                     self.round_counter = 0;
@@ -689,31 +744,45 @@ impl WorldState {
     }
 
     /// The seat of the fighter in `slot`, for the slots of those who started the match.
-    ///
-    /// The original keeps player N in slot N and computer N in slot N + 10, so there the slot tells
-    /// the seat. Here fighters fill the slots from the front. With empty seats in between the two
-    /// numbers differ, so never look up `slots` or place something on screen by the slot.
     pub fn seat_in_slot(&self, slot: usize) -> Option<usize> {
-        let seat = usize::try_from(self.pool.slots[slot].owner).ok()?;
-        (slot < 8 && seat < 8).then_some(seat)
+        if slot < SEATS {
+            return Some(slot);
+        }
+        // Lua scripts also put objects into these slots.
+        slot.checked_sub(FIRST_COMPUTER_SLOT)
+            .filter(|&seat| seat < SEATS && self.slots[seat].joined && !self.slots[seat].is_human)
     }
 
     /// Same, but only if a human plays the seat.
     pub fn human_seat_in_slot(&self, slot: usize) -> Option<usize> {
-        self.seat_in_slot(slot)
-            .filter(|&seat| self.slots[seat].joined && self.slots[seat].is_human)
+        (slot < SEATS && self.slots[slot].joined && self.slots[slot].is_human).then_some(slot)
     }
 
-    /// Whether a human plays the seat that `Object::owner` names.
-    fn is_human_seat(&self, owner: i32, input: &FrameInput) -> bool {
-        let seats = if input.eight_humans { 8 } else { 4 };
-        usize::try_from(owner)
-            .is_ok_and(|seat| seat < seats && self.slots[seat].joined && self.slots[seat].is_human)
+    /// The object slots of everyone who started the match and is still there, humans first.
+    pub fn starters(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..FIRST_COMPUTER_SLOT + SEATS)
+            .filter(|&slot| self.pool.exists[slot] && self.seat_in_slot(slot).is_some())
+    }
+
+    /// A free slot for an object that a Lua script creates. The slot of a computer stays reserved
+    /// while it is fused into Firzen, because it comes back there.
+    pub(crate) fn free_slot_for_script(&self) -> Option<ObjSlot> {
+        (FIRST_COMPUTER_SLOT..MAX_OBJECTS)
+            .find(|&slot| !self.pool.exists[slot] && self.seat_in_slot(slot).is_none())
+            .map(|slot| ObjSlot(slot as u16))
+    }
+
+    /// Whether the fighter in `slot` obeys a player.
+    fn is_played(&self, slot: usize, input: &FrameInput) -> bool {
+        let seats = if input.eight_humans { SEATS } else { 4 };
+        slot < seats && self.human_seat_in_slot(slot).is_some()
     }
 
     /// 1:1 Lift of `0x00419a60` (`slot_dispatch_inputs_and_ai`):
-    /// latches human inputs for `0..8`, runs AI on joined CPU slots in `0..8`, and runs
-    /// `ai_tick_observed` / `object_process_hit_fa` across `10..400`.
+    /// latches human inputs for `0..8` and runs AI / `object_process_hit_fa` across `10..400`.
+    ///
+    /// The original never runs the AI below slot 10. The port does if no human plays the seat there.
+    /// No match starts that way, but the QA tools hand over a player's fighter like this.
     #[allow(clippy::too_many_arguments)]
     fn slot_dispatch_inputs_and_ai_observed<O: SimObserver>(
         &mut self,
@@ -721,27 +790,31 @@ impl WorldState {
         input: &FrameInput,
         ai_params: &AiWorldParams,
         clear_mode: i32,
-        input_tick_done: &mut [bool; MAX_OBJECTS],
         local_rec: &mut ReplayFrame10,
         observer: &mut O,
     ) {
         if !input.is_replay_playback {
-            for (i, tick_done) in input_tick_done.iter_mut().enumerate().take(8) {
+            for i in 0..8 {
                 if !self.pool.exists[i] {
+                    // As in the original (`0x004198f0`), the keys reach the slot even if no fighter
+                    // is there. Those who only watch and those whose fighter is gone close the score
+                    // board with them.
+                    if clear_mode == 0 {
+                        let keys = input.slot_inputs[i].unwrap_or_default();
+                        let vacant = &mut self.pool.slots[i];
+                        vacant.click_attack = keys.attack;
+                        vacant.click_jump = keys.jump;
+                    }
                     continue;
                 }
-                let owner_u = self.pool.slots[i].owner;
-
-                if self.is_human_seat(owner_u, input)
-                    && (input.net_active || self.mode != GameMode::Demo)
-                {
+                if self.is_played(i, input) && (input.net_active || self.mode != GameMode::Demo) {
                     let obj = &mut self.pool.slots[i];
                     obj.latch_holding_from_click();
                     if clear_mode == 0 {
                         let inp = if self.stage_runtime.input_locked {
                             InputState::default()
                         } else {
-                            input.slot_inputs[owner_u as usize].unwrap_or_default()
+                            input.slot_inputs[i].unwrap_or_default()
                         };
                         obj.click_up = inp.up;
                         obj.click_down = inp.down;
@@ -753,21 +826,10 @@ impl WorldState {
                         local_rec.inputs[i] = inp.to_packed_byte();
                     }
                 } else if !input.net_active
-                    && owner_u >= 0
-                    && (owner_u as usize) < 8
-                    && self.slots[owner_u as usize].joined
+                    && self.slots[i].joined
                     && db.file(self.pool.slots[i].file_idx).is_some()
                 {
-                    ai_tick_observed(
-                        &mut self.pool,
-                        db,
-                        &mut self.rng,
-                        &mut self.audio_events,
-                        ObjSlot(i as u16),
-                        ai_params,
-                        observer,
-                    );
-                    *tick_done = true;
+                    self.computer_decides(db, i, ai_params, observer);
                 }
             }
         }
@@ -781,15 +843,7 @@ impl WorldState {
                 continue;
             };
             if file.obj_type == TYPE_CHARACTER {
-                ai_tick_observed(
-                    &mut self.pool,
-                    db,
-                    &mut self.rng,
-                    &mut self.audio_events,
-                    ObjSlot(i as u16),
-                    ai_params,
-                    observer,
-                );
+                self.computer_decides(db, i, ai_params, observer);
             } else if file
                 .frames
                 .get(self.pool.slots[i].frame_id1 as usize)
@@ -855,7 +909,6 @@ impl WorldState {
         };
 
         // 2. Per-slot human & AI input dispatch (0x00419a60)
-        let mut input_tick_done = [false; MAX_OBJECTS];
         if !paused {
             let clear_mode = if input.net_active || input.is_replay_playback {
                 self.input_phase
@@ -867,7 +920,6 @@ impl WorldState {
                 input,
                 &ai_params,
                 clear_mode,
-                &mut input_tick_done,
                 &mut local_rec,
                 observer,
             );
@@ -959,7 +1011,8 @@ impl WorldState {
 
         self.step_mode_progression(db);
 
-        if self.round_counter == 145 {
+        // The score board waits for a player, except in a demo, where another one follows.
+        if self.round_counter == 145 && self.mode != GameMode::Demo {
             self.round_counter = 144;
         } else if self.round_counter > 349 {
             self.handle_round_end_reverts(db);
@@ -967,17 +1020,16 @@ impl WorldState {
         }
 
         if self.round_counter >= 144 {
+            let cleared = self.mode == GameMode::Stage && self.stage_runtime.cleared;
             // Without a player nobody would press the key that leads to the next chapter.
-            let mut leave = self.mode == GameMode::Stage
-                && self.stage_runtime.cleared
-                && !self.slots.iter().any(|seat| seat.joined && seat.is_human);
-            for i in 0..8usize {
-                if self.pool.slots[i].click_attack || self.pool.slots[i].click_jump {
-                    leave = true;
-                    break;
-                }
-            }
-            if leave && self.mode == GameMode::Stage && self.stage_runtime.cleared {
+            let unattended = cleared && !self.slots.iter().any(|seat| seat.joined && seat.is_human);
+            let leave = unattended
+                || self.pool.slots[..SEATS]
+                    .iter()
+                    .any(|player| player.click_attack || player.click_jump);
+            if leave && self.mode == GameMode::Demo {
+                self.world_events.push(WorldEvent::ReturnToMenu);
+            } else if leave && cleared {
                 self.stage_fade = 1;
             } else if leave {
                 self.round_counter = 350;
@@ -985,7 +1037,7 @@ impl WorldState {
         }
 
         // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
-        self.step_loop_1(db, &input_tick_done, unlock_chars, observer);
+        self.step_loop_1(db, unlock_chars, observer);
 
         // 7. Per-object Loop 2: physics + 9998 removal + Battle troop death + join/reserve + Rudolf revert
         self.step_loop_2(db);
@@ -997,37 +1049,38 @@ impl WorldState {
             self.step_mid_frame_combat(db, unlock_chars, observer);
         }
 
-        // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
+        // 9. Bounds and camera (0x0041b5d0), then the stage (0x00437860) or the troops of a battle
+        // (0x0043a860). All of it comes before the frames advance, so whoever comes on in this tick
+        // takes part in the rest of it.
+        self.apply_camera_and_stage_bounds(db);
+        match self.mode {
+            GameMode::Stage => self.step_stage(db),
+            GameMode::Battle => {
+                self.battle_hud_ctx.bg_width = self.bg_width;
+                self.battle_hud_ctx.bg_zmin = self.bg_zmin;
+                self.battle_hud_ctx.bg_zmax = self.bg_zmax;
+                self.last_battle_hud = step_battle_mode_spawner_and_hud(
+                    &mut self.pool,
+                    db,
+                    &mut self.rng,
+                    &mut self.battle_hud_ctx,
+                );
+            }
+            _ => {}
+        }
+        world_average_velocities(&mut self.pool);
+        self.break_endless_pauses(db);
+
+        // 10. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
         self.step_loop_3(db, input, observer);
 
-        // 10. F8 sky weapon rain
+        // 11. F8 sky weapon rain
         if self.sky_weapon_cmd == 1 {
             self.spawn_f8_sky_weapons(db);
         }
 
-        // 11. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
+        // 12. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
         self.step_loop_4(db);
-
-        // 11b. Live Battle Mode Army HUD + Reserve Troop Spawner (0x0043a860)
-        if self.mode == GameMode::Battle {
-            self.battle_hud_ctx.bg_width = self.bg_width;
-            self.battle_hud_ctx.bg_zmin = self.bg_zmin;
-            self.battle_hud_ctx.bg_zmax = self.bg_zmax;
-            self.last_battle_hud = step_battle_mode_spawner_and_hud(
-                &mut self.pool,
-                db,
-                &mut self.rng,
-                &mut self.battle_hud_ctx,
-            );
-        }
-
-        // 12. Camera & stage bounds enforcement (0x0041b5d0)
-        self.apply_camera_and_stage_bounds(db);
-
-        // 13. Stage phases, banners and the way to the next stage (0x00437860)
-        if self.mode == GameMode::Stage {
-            self.step_stage(db);
-        }
 
         local_rec
     }
@@ -1211,7 +1264,11 @@ impl WorldState {
                 return;
             }
         }
-        self.world_events.push(WorldEvent::ReturnToMenu);
+        self.world_events.push(if self.mode == GameMode::Demo {
+            WorldEvent::NextDemo
+        } else {
+            WorldEvent::ReturnToMenu
+        });
     }
 
     /// Enters the result into the bracket (`0x00432ab0` in state `0x1c`, `0x00434ab0` in state
@@ -1239,19 +1296,32 @@ impl WorldState {
         self.tournament_mgr.complete_match(m, winner_team);
     }
 
-    fn step_loop_1<O: SimObserver>(
+    /// A computer player only presses its keys here. What they do is up to loop 1, as with anybody's.
+    fn computer_decides<O: SimObserver>(
         &mut self,
         db: &AssetDb,
-        input_tick_done: &[bool; MAX_OBJECTS],
-        unlock_chars: i32,
-        observer: &mut O,
+        slot: usize,
+        params: &AiWorldParams,
+        observer: &O,
     ) {
+        if !observer.computers_decide() {
+            return;
+        }
+        let id = ObjSlot(slot as u16);
+        ai_control_object(&mut self.pool, db, &mut self.rng, id, params);
+        let object = &mut self.pool.slots[slot];
+        if let Some(file) = db.file(object.file_idx) {
+            ai_end_endless_move(object, db.edition, file, &mut self.rng);
+        }
+    }
+
+    fn step_loop_1<O: SimObserver>(&mut self, db: &AssetDb, unlock_chars: i32, observer: &mut O) {
         let stage_w = self.bg_width;
         let z_min = self.bg_zmin;
         let z_max = self.bg_zmax;
-        let match_running = self.round_counter == 0;
+        let moves_cost_mp = !self.unlimited_mp;
 
-        for (i, &tick_done) in input_tick_done.iter().enumerate() {
+        for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
                 continue;
             }
@@ -1260,21 +1330,17 @@ impl WorldState {
                 continue;
             };
 
-            let already_ticked = tick_done || (i >= 10 && file.obj_type == TYPE_CHARACTER);
-            if !already_ticked {
-                let traits = db.traits(fidx);
-                object_input_tick_observed(
-                    &mut self.pool.slots[i],
-                    ObjSlot(i as u16),
-                    file,
-                    traits,
-                    &mut self.rng,
-                    &mut self.audio_events,
-                    match_running,
-                    unlock_chars,
-                    observer,
-                );
-            }
+            object_input_tick_observed(
+                &mut self.pool.slots[i],
+                ObjSlot(i as u16),
+                file,
+                db.traits(fidx),
+                &mut self.rng,
+                &mut self.audio_events,
+                moves_cost_mp,
+                unlock_chars,
+                observer,
+            );
 
             let fid1 = self.pool.slots[i].frame_id1 as usize;
             if let Some(fr) = file.frames.get(fid1) {
@@ -1527,6 +1593,29 @@ impl WorldState {
         true
     }
 
+    /// Counts for [`MAX_PAUSE_TICKS`] and ends the pauses of everybody who has a break. Runs right
+    /// after the attacks of the tick, so that nothing sees the pause they just renewed.
+    fn break_endless_pauses(&mut self, db: &AssetDb) {
+        for (slot, timer) in self.pause_timers.0.iter_mut().enumerate() {
+            let object = &mut self.pool.slots[slot];
+            let is_character = self.pool.exists[slot]
+                && (db.file(object.file_idx)).is_some_and(|f| f.obj_type == TYPE_CHARACTER);
+            if !is_character {
+                *timer = 0;
+            } else if *timer < 0 {
+                *timer += 1;
+                object.shaking = 0;
+            } else if object.shaking == 0 {
+                *timer = 0;
+            } else if *timer < MAX_PAUSE_TICKS {
+                *timer += 1;
+            } else {
+                *timer = 1 - PAUSE_BREAK_TICKS;
+                object.shaking = 0;
+            }
+        }
+    }
+
     /// Which of the two armies in battle mode the object in `slot` belongs to.
     fn army_of(&self, slot: usize) -> Option<usize> {
         let army = usize::try_from(self.pool.slots[slot].player_index).ok()?;
@@ -1568,6 +1657,21 @@ impl WorldState {
                 }
             }
         }
+    }
+
+    /// Where a weapon comes down, on x and z. A stage that is not open to its end gets the weapons in
+    /// the part that players can reach. In the order of the original, whose random numbers it takes.
+    fn draw_sky_drop(&mut self) -> (i32, i32) {
+        let width = match self.stage_player_x_bound {
+            0 => self.bg_width,
+            bound => bound,
+        };
+        let mut place = |length: i32| {
+            let cell = self.rng.next(0, 30);
+            self.rng.next(0, 30) + 30 + cell * ((length - 60) / 30)
+        };
+        let x = place(width);
+        (x, self.bg_zmin + place(self.bg_zmax - self.bg_zmin))
     }
 
     fn step_mid_frame_combat<O: SimObserver>(
@@ -1628,9 +1732,9 @@ impl WorldState {
             for (idx, fp) in db.files.iter().enumerate() {
                 if fp.id >= 100
                     && fp.id < 200
-                    && !(db.edition == Edition::Ntsd && (fp.id == MILK_DAT || fp.id == BEER_DAT))
                     && ((fp.id != MILK_DAT && fp.id != BEER_DAT)
                         || (self.rng.next(0, 2) != 0
+                            && db.edition != Edition::Ntsd
                             && !matches!(
                                 self.mode,
                                 GameMode::Stage
@@ -1645,18 +1749,9 @@ impl WorldState {
             }
             if !cands.is_empty() {
                 if let Some(fs) = self.pool.find_free_slot(50) {
+                    let (sx, sz) = self.draw_sky_drop();
                     let wf_idx = cands[self.rng.next(0, cands.len() as i32) as usize];
                     let wf = db.file(wf_idx).unwrap();
-                    let sx = self.rng.next(0, 30)
-                        + 30
-                        + self.rng.next(0, 30) * ((self.bg_width - 60) / 30);
-                    let zw = if self.bg_zmax > self.bg_zmin + 60 {
-                        self.bg_zmax - self.bg_zmin - 60
-                    } else {
-                        60
-                    };
-                    let sz =
-                        self.rng.next(0, 30) + self.bg_zmin + 30 + self.rng.next(0, 30) * (zw / 30);
                     let w = &mut self.pool.slots[fs.as_usize()];
                     w.reset();
                     w.file_idx = wf_idx;
@@ -1705,51 +1800,6 @@ impl WorldState {
         if self.mode == GameMode::Battle {
             self.battle_runtime.step_simulation();
         }
-
-        // Pre-Loop-3 bounds enforcement
-        let d_z_min = f64::from(self.bg_zmin);
-        let d_z_max = f64::from(self.bg_zmax);
-        let d_stage_w = f64::from(self.bg_width);
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
-            let Some(file) = db.file(self.pool.slots[i].file_idx) else {
-                continue;
-            };
-            let obj = &mut self.pool.slots[i];
-            if file.obj_type == TYPE_CHARACTER {
-                obj.z_position = obj.z_position.clamp(d_z_min, d_z_max);
-            } else {
-                obj.z_position = obj.z_position.clamp(d_z_min - 1.0, d_z_max + 1.0);
-            }
-            obj.z = obj.z_position as i32;
-
-            if file.obj_type == TYPE_ATTACK {
-                if obj.x_position < -300.0 || obj.x_position > d_stage_w + 300.0 {
-                    self.pool.exists[i] = false;
-                }
-            } else if file.obj_type == TYPE_CHARACTER {
-                let x_min = if i < 20 {
-                    if obj.team == 5 {
-                        -300.0
-                    } else {
-                        0.0
-                    }
-                } else {
-                    -100.0
-                };
-                let x_max = if i < 20 { d_stage_w } else { d_stage_w + 100.0 };
-                obj.x_position = obj.x_position.clamp(x_min, x_max);
-            } else if (file.id == MILK_DAT || file.id == BEER_DAT) && obj.player_index > 0 {
-                obj.x_position = obj.x_position.clamp(10.0, d_stage_w - 10.0);
-            } else if (obj.x_position < 0.0 || obj.x_position > d_stage_w) && obj.y == 0 {
-                self.pool.exists[i] = false;
-            }
-            obj.x = obj.x_position as i32;
-        }
-
-        world_average_velocities(&mut self.pool);
     }
 
     fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
@@ -1921,7 +1971,7 @@ impl WorldState {
                 self.mode as i32,
                 i,
                 i32::from(!self.unlimited_mp),
-                self.round_counter == 0,
+                !self.unlimited_mp,
             );
 
             let mut curr_f = self.pool.slots[i].frame_id1 as i32;
@@ -1938,7 +1988,7 @@ impl WorldState {
 
             if !(0..=399).contains(&curr_f) {
                 // protect_living_primary_fighter_curr_f_oob_p6
-                let keep_primary_fighter = i < 8
+                let keep_primary_fighter = self.seat_in_slot(i).is_some()
                     && file.obj_type == TYPE_CHARACTER
                     && self.pool.slots[i].clone < 0
                     && self.pool.slots[i].hp > 0;
@@ -2360,11 +2410,10 @@ impl WorldState {
                 }
                 self.pool.exists[i] = false;
                 continue;
-            } else if i < 8
+            } else if self.is_played(i, input)
                 && self.pool.slots[i].hp > 0
                 && file.obj_type == TYPE_CHARACTER
                 && self.mode != GameMode::Demo
-                && self.is_human_seat(self.pool.slots[i].owner, input)
             {
                 // human_only_team_order_commands_p6: D-J-D-J (100 Come!), D-D-D-D (102 Stay!), D-A-D-A (104 Move!)
                 let hist = self.pool.slots[i].input_history;
@@ -2724,7 +2773,7 @@ impl WorldState {
                     self.pool.exists[idx] = false;
                 }
             } else if file.obj_type == TYPE_CHARACTER {
-                // clamp_runaway_edge_velocity
+                // A protection of the port, the original has none.
                 if obj.x_velocity < -120.0 || obj.x_velocity > 120.0 {
                     obj.x_velocity = 0.0;
                 }
@@ -2734,34 +2783,12 @@ impl WorldState {
                 if obj.z_velocity < -120.0 || obj.z_velocity > 120.0 {
                     obj.z_velocity = 0.0;
                 }
-                if idx < 20 {
-                    let min_x = if obj.team == 5 { -300.0 } else { 0.0 };
-                    if obj.x_position < min_x {
-                        obj.x_position = min_x;
-                        if obj.x_velocity < 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                    if d_bg_w < obj.x_position {
-                        obj.x_position = d_bg_w;
-                        if obj.x_velocity > 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                } else {
-                    if obj.x_position < -100.0 {
-                        obj.x_position = -100.0;
-                        if obj.x_velocity < 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                    if d_bg_w + 100.0 < obj.x_position {
-                        obj.x_position = d_bg_w + 100.0;
-                        if obj.x_velocity > 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                }
+                let (min_x, max_x) = match idx {
+                    20.. => (-100.0, d_bg_w + 100.0),
+                    _ if obj.team == 5 => (-300.0, d_bg_w),
+                    _ => (0.0, d_bg_w),
+                };
+                obj.x_position = obj.x_position.clamp(min_x, max_x);
 
                 if self.stage_player_x_bound > 0
                     && f64::from(self.stage_player_x_bound) < obj.x_position

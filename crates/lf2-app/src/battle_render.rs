@@ -52,15 +52,23 @@ impl BattleRenderConfig {
     }
 }
 
+/// Where to draw an object. Something born while the frames advance has only its exact position until
+/// the bounds of the next tick round it, like the smoke of a stunned fighter. The original draws
+/// before the frames advance and so never shows it earlier.
+pub(crate) fn drawn_position(obj: &Object) -> (i32, i32, i32) {
+    (obj.x_position as i32, obj.y, obj.z_position as i32)
+}
+
 /// Projects a live gameplay `Object` into `lf2-render`'s decoupled `EntityRenderView`.
 #[inline]
 pub fn object_to_render_view(slot: usize, obj: &Object) -> EntityRenderView {
+    let (x, y, z) = drawn_position(obj);
     EntityRenderView {
         slot: slot as u16,
         frame_id: obj.frame_id1,
-        x: obj.x,
-        y: obj.y,
-        z: obj.z,
+        x,
+        y,
+        z,
         gain_x: 0,
         facing: obj.facing,
         pic_no_gain: obj.pic_no_gain,
@@ -91,10 +99,7 @@ pub fn battle_view_x(world: &WorldState, db: &AssetDb, bg_width: i32) -> i32 {
             };
             if file.id != 435
                 || (fx.frame_id1 as usize) >= MAX_FRAMES
-                || fx.owner < 0
-                || (fx.owner as usize) >= 8
-                || !world.slots[fx.owner as usize].joined
-                || !world.slots[fx.owner as usize].is_human
+                || !usize::try_from(fx.owner).is_ok_and(|o| world.human_seat_in_slot(o).is_some())
             {
                 continue;
             }
@@ -146,11 +151,10 @@ fn collect_visible_opponents(
         .local_slot
         .and_then(|s| (s < MAX_OBJECTS && world.pool.exists[s]).then_some(world.pool.slots[s].team))
         .or_else(|| {
-            (0..8usize)
-                .find(|&s| world.pool.exists[s] && world.slots[s].joined && world.slots[s].is_human)
-                .map(|s| world.pool.slots[s].team)
+            // The first human, or in a demo the first computer.
+            let mut fighters = world.starters();
+            fighters.next().map(|s| world.pool.slots[s].team)
         })
-        .or_else(|| world.pool.exists[0].then_some(world.pool.slots[0].team))
         .unwrap_or(1);
 
     let mut pairs: Vec<(EntityRenderView, usize)> = Vec::with_capacity(32);
@@ -234,7 +238,8 @@ pub fn render_battle_world(
                 };
             }
         }
-        world.pool.slots[a].z.cmp(&world.pool.slots[b].z)
+        let depth = |idx: usize| drawn_position(&world.pool.slots[idx]).2;
+        depth(a).cmp(&depth(b))
     });
 
     let shadow_tex = if !active_bg.shadow_path.is_empty() {
@@ -269,9 +274,7 @@ pub fn render_battle_world(
         if let Some(sh_tex) = shadow_tex {
             if world.is_shadow_visible(db, ObjSlot(idx as u16)) {
                 let o = &world.pool.slots[idx];
-                let (sx, sz) = vis_override
-                    .map(|(vx, _, vz)| (vx, vz))
-                    .unwrap_or((o.x, o.z));
+                let (sx, _, sz) = vis_override.unwrap_or_else(|| drawn_position(o));
                 renderer.draw_shadow(sh_tex, sx, sz, view_x, 0, sh_w, sh_h);
             }
         }
@@ -365,11 +368,11 @@ pub fn render_battle_world(
         let mut fallback_small = [""; 8];
 
         for p in 0..8usize {
-            if let Some(seat) = world.seat_in_slot(p).filter(|_| world.pool.exists[p]) {
+            if world.pool.exists[p] {
                 if let Some(f) = db.file(world.pool.slots[p].file_idx) {
-                    primary_views[seat] = object_to_render_view(p, &world.pool.slots[p]);
-                    primary_valid[seat] = true;
-                    primary_small[seat] = f.small.as_str();
+                    primary_views[p] = object_to_render_view(p, &world.pool.slots[p]);
+                    primary_valid[p] = true;
+                    primary_small[p] = f.small.as_str();
                 }
             }
             let fp = p + 10;
@@ -390,16 +393,16 @@ pub fn render_battle_world(
         renderer.draw_hud_panels(vfs, &panels, world.counter_12);
     }
 
-    // 5. Pause, Demo & Function-Key banners (0x0041bc90)
-    if world.battle_paused {
+    // 5. Pause, Demo & Function-Key banners (0x0041bc90). A pause hides everything else that lies
+    // over the fight, except the replay HUD and the mode.
+    let paused = world.battle_paused;
+    if paused {
         if let Some(pause_tex) = renderer.load_texture(vfs, "PAUSE.bmp", true) {
             renderer.draw_sprite(pause_tex, None, 0x168, 0x120, false, 255);
         } else {
             renderer.draw_text("PAUSED", 360, 240, 255, 255, 0, 3, false);
         }
-    }
-
-    if world.mode == GameMode::Demo {
+    } else if world.mode == GameMode::Demo {
         renderer.draw_text_opaque("Press F4 or 'Attack' to exit", 0x262, 0x6e, 0, 0x7d_7d7d, 1);
         renderer.draw_text_opaque("http://www.LittleFighter.com", 5, 0x6e, 0, 0xc8_c8c8, 1);
         if let Some(demo_tex) = renderer.load_texture(vfs, "DEMO.bmp", true) {
@@ -433,7 +436,7 @@ pub fn render_battle_world(
     }
 
     // 6b. Live Battle Mode army counts & formation overlays (0x0043a860)
-    if world.mode == GameMode::Battle {
+    if world.mode == GameMode::Battle && !paused {
         // Every character of this font is 8 wide, more than those of the original, where the
         // second line starts at 0x1c2. Narrower gaps make room for both.
         let [army1, army2] = [
@@ -467,7 +470,7 @@ pub fn render_battle_world(
     }
 
     // 7. Post-round scoreboard (SCORE_BOARD1..4.bmp, WIN_ALIVE, WIN_DEAD, LOSE_DEAD)
-    if (101..350).contains(&world.round_counter) {
+    if (101..350).contains(&world.round_counter) && !paused {
         let mut row_count = 0i32;
         for s in 0..8usize {
             if world.pool.exists[s] || world.pool.exists[s + 10] {
@@ -600,7 +603,7 @@ pub fn render_battle_world(
     }
 
     // 8. Stage & Survival: titles, arrow, the way to the next stage and the status line
-    if world.mode == GameMode::Stage {
+    if world.mode == GameMode::Stage && !paused {
         draw_stage_hud(renderer, vfs, db, world);
     }
 
@@ -641,6 +644,21 @@ pub fn render_battle_world(
 mod tests {
     use super::*;
     use lf2_render::RenderCommand;
+
+    /// The smoke of a stunned fighter spreads at once, though the simulation rounds its place later.
+    #[test]
+    fn a_new_object_is_drawn_at_its_exact_place() {
+        let smoke = Object {
+            x: 600,
+            x_position: 626.7,
+            y: -40,
+            z: 400,
+            z_position: 401.2,
+            ..Object::default()
+        };
+        let view = object_to_render_view(60, &smoke);
+        assert_eq!((view.x, view.y, view.z), (626, -40, 401));
+    }
 
     #[test]
     fn totals_below_zero_keep_their_sign_on_the_score_board() {

@@ -166,6 +166,7 @@ fn the_armies_of_the_setup_page_come_in_behind_their_leaders() {
                     (_, true) => ARENA_WIDTH - 50,
                 };
                 assert_eq!((new.x, new.y), (expected, -300));
+                assert_eq!(new.wait_counter, 1, "already part of this tick");
             }
         }
     }

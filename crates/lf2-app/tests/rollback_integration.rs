@@ -664,9 +664,8 @@ fn every_seat_of_an_eight_player_rollback_match_obeys_its_player() {
     }
 }
 
-/// The first and the third player against a computer in the fifth seat.
-///
-/// The fighters occupy the object slots 0, 1 and 2.
+/// The first and the third player against a computer in the fifth seat. They are in the object slots
+/// 0, 2 and 14.
 fn local_match_with_an_empty_seat() -> Lf2App {
     let mut app = build_app_with_fighters();
     app.quick_vs(11, 10, 99);
@@ -677,7 +676,7 @@ fn local_match_with_an_empty_seat() -> Lf2App {
     app.enter_battle_from_loading(false);
     // The players face each other, and the computer is as far back as the first one.
     let depth = app.world.bg_zmin;
-    for (slot, x, z) in [(0, 250, depth), (1, 450, depth + 40), (2, 580, depth)] {
+    for (slot, x, z) in [(0, 250, depth), (2, 450, depth + 40), (14, 580, depth)] {
         let fighter = &mut app.world.pool.slots[slot];
         fighter.facing = u8::from(slot > 0);
         (fighter.x, fighter.x_position) = (x, f64::from(x));
@@ -731,7 +730,6 @@ fn every_human_is_labelled_with_the_number_of_the_seat() {
             ["1P", "2P", "3P", "4P", "5P", "6P", "7P", "8P"].as_slice(),
             ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"].as_slice(),
         ),
-        // With empty seats in between, the fighters still occupy the first object slots.
         (
             0b1010_0101,
             &["1P", "3P", "6P", "8P"],
@@ -780,7 +778,7 @@ fn every_fighter_uses_the_panel_of_the_seat() {
 fn the_camera_follows_every_human_and_no_computer() {
     // First step towards the point between the first and the third player, if one of them is far
     // to the right. The computer does not count, so then the camera has nowhere to go.
-    for (slot, step) in [(1, 7), (2, 0)] {
+    for (slot, step) in [(2, 7), (14, 0)] {
         let mut app = local_match_with_an_empty_seat();
         assert_eq!(app.world.camera_x, 0);
         app.world.pool.slots[slot].x_position = 2000.0;

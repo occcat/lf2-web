@@ -14,7 +14,7 @@ async function testRematch(edition) {
   const retry = (victim, delay, pause = false) => {
     const before = state();
     assert.equal(before.canRematch, false);
-    m._qa_set_hp(victim, 0);
+    m._qa_set_hp(before.fighters[victim].slot, 0);
     m._qa_ticks(delay);
     assert.equal(state().canRematch, true);
     if (pause) {
@@ -40,8 +40,7 @@ async function testRematch(edition) {
   };
   m._qa_duel(2, 11, 3, 0);
   m._qa_ticks(15);
-  m._qa_set_hp(0, 100);
-  m._qa_set_hp(1, 100);
+  for (const f of state().fighters) m._qa_set_hp(f.slot, 100);
   key(7);
   assert.ok(state().battleElapsed >= 15);
   for (const f of state().fighters.slice(0, 2)) assert.deepEqual([f.hp, f.mp], [500, 500]);
@@ -116,15 +115,16 @@ async function main() {
       m._qa_p2_multi_clone();
     }
     ticks(45);
+    const casterSlot = state().fighters[caster].slot;
     const first = clones();
     assert.equal(first.length, total);
-    for (const o of first) assert.equal(m._qa_master(o.slot), caster);
+    for (const o of first) assert.equal(m._qa_master(o.slot), casterSlot);
     ticks(105);
     const survivors = clones();
     assert.deepEqual(survivors.map(o => o.slot), first.map(o => o.slot));
     assert.ok(survivors.some((o, i) => o.x !== first[i].x));
     assert.ok(state().fighters[1 - caster].hp < 500);
-    m._qa_set_hp(caster, 0);
+    m._qa_set_hp(casterSlot, 0);
     ticks(3);
     assert.equal(clones().length, 0, 'clones must still fall when their master is defeated');
   }

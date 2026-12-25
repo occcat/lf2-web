@@ -2211,9 +2211,11 @@ function updateDrawerScopeButtons() {
       return 240;
     };
 
-    const p1 = (st && st.inBattle && Array.isArray(st.fighters))
-      ? st.fighters.find(f => f.slot === 0 && f.hp > 0)
+    // 1P 没有参战时取排在最前的真人，与引擎的 trigger_p1_frame 一致
+    const lead = st && st.inBattle && Array.isArray(st.fighters)
+      ? st.fighters.find(f => (st.humanPlayers || []).some(p => p.slot === f.slot))
       : null;
+    const p1 = lead && lead.hp > 0 ? lead : null;
 
     // 对局要先加载资源（场景 3），开打 650 毫秒后再出招
     const triggerOnceFighting = frame => {

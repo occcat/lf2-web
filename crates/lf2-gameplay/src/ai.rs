@@ -1,8 +1,7 @@
 //! 1:1 Lift of LF2 AI decision tree & behavior synthesis across all 5 editions
 //! (`0x004094b0`, `0x00403a40`, `0x00408cb0`, `0x004034f0`).
 
-use crate::entity::object_input_tick_observed;
-use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
+use crate::events::InputState;
 use crate::object::{Object, ObjectPool};
 use lf2_core::{
     Edition, Lf2Prng, ObjSlot, BASEBALL_DAT, BAT_DAT, BEER_DAT, BOOMERANG_DAT, DAVIS_DAT, DEEP_DAT,
@@ -15,7 +14,7 @@ use lf2_core::{
     STATE_RUNNING, STATE_STANDING, STATE_WALKING, STICK_DAT, STONE_DAT, TYPE_CHARACTER,
     WOODEN_BOX_DAT, WOODY_DAT,
 };
-use lf2_data::AssetDb;
+use lf2_data::{AssetDb, FileDef};
 
 /// High-level AI difficulty enum (`ai_difficulty_t`).
 #[repr(u32)]
@@ -2458,6 +2457,18 @@ pub fn ai_control_object(
     }
 }
 
+/// Bat in Kate's editions, who has another number than in 2.0a.
+const KATE_BAT_ID: u32 = 56;
+/// The frames his beam repeats. Defend leads out of all of them.
+const KATE_BAT_BEAM: std::ops::RangeInclusive<u32> = 244..=251;
+/// Katian in Kate's second and third edition.
+const KATIAN_ID: u32 = 52;
+/// The frame in which she holds somebody. It is the only one of its kind that neither weakens her
+/// grip nor hurts the one she holds, so it can last for ever.
+const KATIAN_HOLD: u32 = 121;
+/// In every tick one chance in this many to end the move, so it lasts a second on average.
+const END_MOVE_ODDS: i32 = 30;
+
 /// Evaluates AI behavior and returns synthesized `InputState`.
 pub fn ai_evaluate_behavior(
     pool: &mut ObjectPool,
@@ -2484,47 +2495,37 @@ pub fn ai_evaluate_behavior(
     clicks_to_input_state(&pool.slots[ai_id])
 }
 
-/// Executes a full AI decision tick (`ai_control_object` + `object_input_tick_observed`).
-pub fn ai_tick_observed<O: SimObserver>(
-    pool: &mut ObjectPool,
-    db: &AssetDb,
+/// Presses the key that ends a move which Kate's characters keep up until then.
+///
+/// The original picks the special moves of a computer by the number of its character and knows none
+/// of Kate's numbers. [`ai_evaluate_character_special`] fills that gap, and with the moves the
+/// computer needs to know how to end them. Otherwise it goes on for good and nobody else can act.
+pub(crate) fn ai_end_endless_move(
+    object: &mut Object,
+    edition: Edition,
+    file: &FileDef,
     rng: &mut Lf2Prng,
-    audio: &mut Vec<AudioEvent>,
-    ai_slot: ObjSlot,
-    params: &AiWorldParams,
-    observer: &mut O,
 ) {
-    let ai_id = ai_slot.as_usize();
-    if ai_id >= MAX_OBJECTS || !pool.exists[ai_id] {
+    if !edition.is_kate() {
         return;
     }
-    let fidx = pool.slots[ai_id].file_idx;
-    let Some(file) = db.file(fidx) else {
-        return;
-    };
-    ai_control_object(pool, db, rng, ai_slot, params);
-    let traits = db.traits(fidx);
-    object_input_tick_observed(
-        &mut pool.slots[ai_id],
-        ai_slot,
-        file,
-        traits,
-        rng,
-        audio,
-        true,
-        params.unlock_chars,
-        observer,
-    );
-}
-
-/// Non-observed convenience wrapper over `ai_tick_observed`.
-pub fn ai_tick(
-    pool: &mut ObjectPool,
-    db: &AssetDb,
-    rng: &mut Lf2Prng,
-    audio: &mut Vec<AudioEvent>,
-    ai_slot: ObjSlot,
-    params: &AiWorldParams,
-) {
-    ai_tick_observed(pool, db, rng, audio, ai_slot, params, &mut NoopObserver);
+    // Bat's beam costs 1.3 MP a tick, which is less than he recovers when his HP is low.
+    if file.id == KATE_BAT_ID
+        && KATE_BAT_BEAM.contains(&object.frame_id1)
+        && rng.next(0x63, END_MOVE_ODDS) == 0
+    {
+        object.click_defend = true;
+        object.holding_defend = false;
+        object.click_attack = false;
+        object.click_jump = false;
+    }
+    // Whom Katian holds never slips from her hands. Computers strike a target within 80, but at the
+    // edge of the stage the one she holds stays behind and the distance grows beyond that.
+    if file.id == KATIAN_ID && object.frame_id1 == KATIAN_HOLD && rng.next(0x64, END_MOVE_ODDS) == 0
+    {
+        object.click_attack = true;
+        object.holding_attack = false;
+        object.click_defend = false;
+        object.click_jump = false;
+    }
 }

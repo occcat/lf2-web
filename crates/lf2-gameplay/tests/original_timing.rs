@@ -1,10 +1,10 @@
-//! Three timing rules of the original that apply to every object. Between them they decide on which
-//! tick each move hits, so all of its data is balanced around them. The expected values were taken
+//! Timing rules of the original that apply to every object. Three of them decide between them on which
+//! tick each move hits, so all of its data is balanced around them. The last is about whose turn it is. The expected values were taken
 //! from the original's own battle loop, see `docs/original-parity.md`.
 
 use lf2_core::{Edition, GameMode, MemoryVfs, MAX_OBJECTS};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, WorldState};
+use lf2_gameplay::{starting_slot, FrameInput, InputState, SimObserver, WorldState};
 
 const FIGHTER: u32 = 1;
 const STAR: u32 = 219;
@@ -124,8 +124,15 @@ fn a_released_object_runs_at_once_in_a_later_slot() {
 
     // The first free slot comes before that of the star which releases the other one.
     let mut world = world_with_fighter(&db, 0);
-    assert!(world.spawn_fighter(&db, 60, STAR, 1, 600, 400, true));
-    world.pool.slots[60].frame_id1 = STAR_WINDUP;
+    let star = &mut world.pool.slots[60];
+    star.reset();
+    star.file_idx = db.file_idx_by_id(STAR).expect("known id");
+    star.team = 1;
+    star.hp = 500;
+    (star.x, star.z) = (600, 400);
+    (star.x_position, star.z_position) = (600.0, 400.0);
+    star.frame_id1 = STAR_WINDUP;
+    world.pool.exists[60] = true;
     step(&mut world, &db);
     assert_eq!(stars(&world, &db), [(50, STAR_BORN), (60, STAR_WINDUP + 1)]);
     step(&mut world, &db);
@@ -162,4 +169,43 @@ fn a_fighter_in_hit_stop_releases_nothing() {
             (RECOVERY, 0, 1),
         ]
     );
+}
+
+/// Lets a test press the keys of the computers.
+struct NoDecisions;
+
+impl SimObserver for NoDecisions {
+    fn computers_decide(&self) -> bool {
+        false
+    }
+}
+
+/// `0x00419A60` lets every computer decide first. What the keys do comes later and goes by slot
+/// (`0x00413080` in `0x0041BC90`), so the human in slot 0 draws the first punch.
+#[test]
+fn everybody_acts_by_slot_once_all_computers_have_decided() {
+    let computer = starting_slot(1, false);
+    let db = synthetic_db();
+    let mut different = 0;
+    for seed in 0..20 {
+        let mut world = world_with_fighter(&db, 0);
+        assert!(world.spawn_fighter(&db, 1, FIGHTER, 2, 900, 400, false));
+        world.rng.reseed(seed);
+        let mut draws = world.rng.clone();
+        world.pool.slots[computer].click_attack = true;
+        let mut input = FrameInput::default();
+        input.slot_inputs[0] = Some(InputState {
+            attack: true,
+            ..Default::default()
+        });
+        world.step_battle_frame(&db, &input, &mut NoDecisions);
+        let punches = [0, computer].map(|slot| world.pool.slots[slot].frame_id1);
+        assert_eq!(
+            punches,
+            [(); 2].map(|()| draws.next(0, 2) as u32 * 5 + CAST),
+            "{seed}"
+        );
+        different += u32::from(punches[0] != punches[1]);
+    }
+    assert!(different > 0, "no seed tells the two apart");
 }

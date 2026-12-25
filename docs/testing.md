@@ -101,7 +101,7 @@ python tools/full_check.py assets --expect dist
 | --- | --- | --- |
 | `dist` | `dist/` 的 `cas/` 与 `manifests/`，数据文件要与录制黄金哈希时相同 | 目录不存在时跳过整个作业，某一版数据不同时跳过那一版的黄金哈希 |
 | `bgm` | `dist/bgm/` 的背景音乐 | 真实 MP3 解码，资源审计里关卡音乐是否存在 |
-| `oracle` | `LF2_ORACLE_DIR` 指向的外部对照 | 下面四项对照：关卡数据、招式、关卡的出场条目、关卡的进程 |
+| `oracle` | `LF2_ORACLE_DIR` 指向的外部对照 | 下面五项对照：关卡数据、招式，以及关卡的出场条目、进程和整帧 |
 
 直接运行 `cargo test` 时，没有 `dist/` 的用例会失败并说明找不到目录。
 
@@ -111,7 +111,7 @@ python tools/full_check.py assets --expect dist
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-data --release --locked --test dist_parity -- --ignored
 ```
 
-同一目录下的 `original-parity/` 存放原版战斗循环的逐帧记录，用来核对招式、关卡的出场与进程同原版一致的程度有没有退步。记录的生成方法和可信范围见[与原版逐帧对拍](original-parity.md)。
+同一目录下的 `original-parity/` 存放原版战斗循环的逐帧记录，用来核对招式，以及关卡的出场、进程和整帧同原版一致的程度有没有退步。记录的生成方法和可信范围见[与原版逐帧对拍](original-parity.md)。
 
 ```bash
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release --locked --example original_parity -- --ignored
@@ -120,7 +120,7 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 | 环境变量 | 含义 | 未设置 | 已设置但无效 |
 | --- | --- | --- | --- |
 | `LF2_DIST_DIR` | `dist/` 的绝对路径，其中要有 `cas/` 与 `manifests/` | 从所在 crate 逐级向上查找，在 `.worktree/` 中也能找到主工作区的 `dist/` | 测试失败，不会改用其他目录 |
-| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED[oracle]: …` 并跳过这四项对照，其余检查照常 | 缺少所需文件时测试失败 |
+| `LF2_ORACLE_DIR` | 外部对照目录的绝对路径 | 打印 `SKIPPED[oracle]: …` 并跳过这五项对照，其余检查照常 | 缺少所需文件时测试失败 |
 
 空值视为未设置。cargo 在各 crate 目录里运行测试，相对路径会指向错误的位置。`tools/stress_wasm.cjs` 不会向上查找，在 worktree 中使用时要设置 `LF2_DIST_DIR`。
 
@@ -292,7 +292,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 
 `character_selection` 从标题界面按键走完选人：选人物和队伍、倒数、电脑人数、逐个给电脑选、对局选项，以及每一步的返回。它还检查对局至少有两方，不会一开始就结算。
 
-`match_start` 从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。黄金场景直接指定槽位，发现不了这类改动。移植版的槽位规则与原版不同，注释里以 `Original:` 开头的是原版的结果。
+`match_start` 从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。另从开战走到结算，确认四名键盘玩家不论是否参战都能关闭结算榜，电脑不能，演示局会自动接下一局。槽位规则与原版相同：第 N 席的真人在 N 号槽位，电脑在 N+10 号，照抄原版的判断才成立。黄金场景不经过开战流程，发现不了开战时的分配错误。注释里以 `Original:` 开头的是移植版与原版仍不相同的地方。
 
 ## 联机回归
 

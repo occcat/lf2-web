@@ -205,6 +205,7 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 
 - 需要有独立显卡或核显的机器，没有真实显卡时会报「GPU 没有画这个画面」。`online` 还需要先安装 `relay` 的依赖。Chrome 不在默认位置时用环境变量 `CHROME_PATH` 指定。
 - 本机 `dist/` 要有网页构建产物。游戏资源不在同一个目录时用 `--assets` 指定。
+- 第一行输出写明网页和引擎是从哪个提交构建的、在不在 `main` 上，`<组>.run.json` 里也有一份，报告问题时照抄。依据是 `tools/build_engine.py` 构建时写的 `target/builds.json`；构建之后切换过提交不影响，产物被换过就显示 `an unknown commit`。
 - 随机角色、随机地图和菜单壁纸由种子决定，默认 `--seed 1`。种子相同时出场的角色和地图相同，对局里每张截图停在哪一帧仍可能差几帧。
 - 每组每个版本约 `20–80 秒`，`seats`、`matches`、`championships` 约 `2–4 分钟`，`stages` 每个版本数分钟。默认五个版本同时跑，占用约 5 个核心和较多显存。
 - `--qa target/qa/qa.wasm` 用 QA 版引擎代替正式引擎，因为只有它能直接进入某一关、由电脑代打。`stages` 可以用 `--only 0,1,2` 指定关卡编号。

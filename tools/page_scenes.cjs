@@ -266,10 +266,12 @@ async function modes({page, album, edition, url}) {
 }
 
 // Rectangles that show something other than the background: the panels, objects and the label at the bottom.
+// The name of a fighter who is out of view stays at the edge.
 function coveredAreas({fighters, spawnedSample, cameraX}) {
+  const near = x => Math.min(Math.max(x - cameraX, 0), WIDTH);
   return [
     [0, 0, WIDTH, 128], [430, 526, WIDTH, HEIGHT],
-    ...fighters.map(({x, y, z}) => [x - cameraX - 75, z + y - 130, x - cameraX + 75, z + 24]),
+    ...fighters.map(({x, y, z}) => [near(x) - 75, z + y - 130, near(x) + 75, z + 24]),
     ...(spawnedSample || []).map(({x}) => [x - cameraX - 60, 0, x - cameraX + 60, HEIGHT]),
   ];
 }

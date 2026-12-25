@@ -3,6 +3,7 @@
 //        [--jobs 5] [--only 1,7] [--qa target/qa/qa.wasm]
 // `--assets` is where cas/ and manifests/ are, if not in --dist. `--only` limits the maps of `backgrounds`.
 // The suites are in page_scenes.cjs and page_web_scenes.cjs. Findings are printed and never fail the command.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {parseArgs} = require('node:util');
@@ -93,6 +94,27 @@ class Album {
   }
 }
 
+// Which commits the served files were built from. A checkout may have moved on since then, so this goes by the note
+// that tools/build_engine.py leaves, and only as long as the files are still the ones in the note.
+function describeBuild(dist, qa) {
+  const from = (file, note) => {
+    const name = path.basename(file);
+    let build;
+    try { build = JSON.parse(fs.readFileSync(note, 'utf8'))[name]; } catch {}
+    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    if (build?.sha256 !== sha256 || !build.commit) return {name, sha256, from: 'an unknown commit'};
+    const {commit, main, changed} = build;
+    const place = main === commit ? 'on main' : `not on main${main ? `, which it leaves at ${main.slice(0, 7)}` : ''}`;
+    return {name, sha256, commit, main, changed, from: `${commit.slice(0, 7)} (${place}${changed ? ', with uncommitted changes' : ''})`};
+  };
+  const files = ['index.html', 'online.js', 'lf2_kate.js'].map(name => from(path.join(dist, name), path.join(dist, '../target/builds.json')));
+  files.push(qa ? from(qa, path.join(path.dirname(qa), '../builds.json')) : from(path.join(dist, 'lf2_kate.wasm'), path.join(dist, '../target/builds.json')));
+  const places = [...new Set(files.map(file => file.from))];
+  const text = places.length === 1 ? places[0]
+    : places.map(place => `${files.filter(file => file.from === place).map(file => file.name).join(', ')} from ${place}`).join('; ');
+  return {text, files};
+}
+
 // Lays pictures out with their captions, to look at many of them at once.
 async function contactSheet(browser, server, shots, {columns, width}) {
   const page = await browser.open();
@@ -129,16 +151,19 @@ async function main() {
   const out = path.resolve(values.out);
   const assets = path.resolve(values.assets || values.dist);
   fs.mkdirSync(out, {recursive: true});
+  const build = describeBuild(path.resolve(values.dist), values.qa && path.resolve(values.qa));
+  console.log(`built from ${build.text}`);
   const server = await serve([path.resolve(values.dist), assets, out],
     values.qa ? {'/lf2_kate.wasm': path.resolve(values.qa)} : {});
   const browser = await Browser.launch(path.join(out, '.profile'));
   const shots = [];
+  const started = new Date().toISOString();
   try {
     const queue = names.flatMap(suite => editions.map(edition => ({suite, edition})));
     const work = async () => {
       for (let job; (job = queue.shift());) {
         const {suite, edition} = job;
-        const started = Date.now();
+        const begun = Date.now();
         const album = new Album(out, suite, edition);
         const page = await browser.open();
         try {
@@ -155,13 +180,14 @@ async function main() {
         await page.close();
         shots.push(...album.shots);
         const bad = album.shots.filter(shot => shot.findings.length).length;
-        console.log(`${suite} ${edition}: ${album.shots.length} pictures, ${bad} with findings, ${((Date.now() - started) / 1000).toFixed(1)} s`);
+        console.log(`${suite} ${edition}: ${album.shots.length} pictures, ${bad} with findings, ${((Date.now() - begun) / 1000).toFixed(1)} s`);
       }
     };
     await Promise.all(Array.from({length: Number(values.jobs)}, work));
     for (const suite of names) {
       const report = shots.filter(shot => shot.suite === suite);
       fs.writeFileSync(path.join(out, suite + '.json'), JSON.stringify(report, null, 1));
+      fs.writeFileSync(path.join(out, suite + '.run.json'), JSON.stringify({at: started, build, seed: values.seed}, null, 1));
       for (const edition of editions) {
         // Close-ups go on a sheet of their own. Quiet pictures only count when something is wrong with them.
         const pictures = report.filter(shot => shot.file && shot.edition === edition && (!shot.quiet || shot.findings.length));
@@ -187,4 +213,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = {GameData, EDITIONS};
+module.exports = {GameData, EDITIONS, describeBuild};

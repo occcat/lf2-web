@@ -19,11 +19,11 @@ ver3/brawl 420 trace=687253c95198a27b hash64=dacf162db6a9a25e world=8c1ac71f2672
 ver3/brawl 480 trace=53f7bee3762777ce hash64=1888b839e8771380 world=0c850f2027020d01 live=a19ac6231bda403c residue=0630b73376f01756
 ver3/brawl 540 trace=29de733d23d95752 hash64=f1acf3ffabf09358 world=04476be097e9cc22 live=0a9d7bfc7be15dd0 residue=058590f3a283667e
 ver3/brawl 600 trace=e1867d99cc40ce69 hash64=10e1a9793e8dae66 world=aa52164ec06497b1 live=1dbcebc6251e8fe4 residue=c1824c6982cc1512
-ver3/brawl 660 trace=97f2b013100e46a9 hash64=1709b32deef7b611 world=527716f0610b7b9c live=e22805052c3b89a4 residue=21766c28fdd86259
-ver3/brawl 720 trace=6cfcac4d6fc2f255 hash64=a33b604032a3b1b3 world=a484d269c54b8dd2 live=9a43d33d98865294 residue=4a0f5f94501fc3f1
-ver3/brawl 780 trace=231d3739fe8724a2 hash64=e9afe693bbd252be world=91415881edf455f9 live=96929b112ec5b460 residue=50435fcecb6e7512
-ver3/brawl 840 trace=8a422d68351e4754 hash64=481a674c78586002 world=f87affbc3bdd3a35 live=39e311d24a53cfa7 residue=7d3f1df1b0db8064
-ver3/brawl 900 trace=c1ee62b789b355a7 hash64=1272176376c5c2ff world=54608a877621bc42 live=c11c402d911c1840 residue=b7a2884a9d46d28d
+ver3/brawl 660 trace=55e2e75eb4fc24f9 hash64=a719b9015b862da6 world=4b3da3d7a5c8c584 live=dd7d5691be3c5b69 residue=7e27825e65c189be
+ver3/brawl 720 trace=a85464c838b13b2f hash64=4b5f69af1678504b world=fedef4a6cb73653f live=74339e33685ec833 residue=fe52d813968189fe
+ver3/brawl 780 trace=ac9f4eb123984c72 hash64=1bac3d16b55a1394 world=3df9a275e5bc6fd0 live=9b0fc02463828199 residue=8d363dad76aa6e84
+ver3/brawl 840 trace=d5ccb9655e53a23b hash64=d1039553d27dbfdf world=aec478cf7d9ea8d4 live=c58cb7252c90c48a residue=50d23cbaa5f776c5
+ver3/brawl 900 trace=f4c2050cdbb4a37a hash64=00aaba3d16042285 world=b527c721e32e0de4 live=bfb7c03813c2fa9e residue=ba45530a7f8c44a4
 ver3/fusion 42 trace=b2c0758517676584 hash64=dc23b6ba3cdc0654 world=e0de79095bb7e8aa live=3d61c4cecbb4884d residue=97adfdec3055e8f3
 ver3/fusion 84 trace=b8175f52e45fa7bf hash64=dfd46b230616e368 world=b70685b30ed4fc54 live=1075ac8fb7aeb93e residue=dfa00051ec9bd6ae
 ver3/fusion 126 trace=cc77872f6eeb7634 hash64=ff50904cdef87f5d world=45e69cee5596e120 live=b4f9492026cfe8e3 residue=dabb7a47683b8009

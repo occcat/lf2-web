@@ -478,10 +478,9 @@ async function stages({page, album, data, edition, url, qa, only}) {
           break;
         }
         if (now.status !== 'running') {
-          // The special stages of ver3 end with everybody struck down and the scores.
           if (now.status === 'cleared' || now.status === 'finale') {
             over = true;
-            await ending(page, album, label);
+            await ending(page, album, data, label);
           }
           break;
         }
@@ -532,7 +531,7 @@ async function stages({page, album, data, edition, url, qa, only}) {
 }
 
 // What comes after the last stage of a chapter: every page of the ending, turned with the attack key, until the menu is back.
-async function ending(page, album, label) {
+async function ending(page, album, data, label) {
   const ticks = (count, attack = false) => page.run((count, attack) => {
     const key = window.__lf2KateWeb.getState().playerKeys[0][4];
     if (attack) { Module._lf2_web_send_vk(key, 1); Module._qa_ticks(3); }
@@ -540,6 +539,13 @@ async function ending(page, album, label) {
     Module._qa_ticks(count);
     Module._qa_render();
   }, count, attack);
+  // The special stages of ver3 strike everybody down and show the results, which computers cannot leave.
+  await ticks(1);
+  if ((await page.state()).fighters.every(({hp}) => hp <= 0)) {
+    await ticks(150);
+    const {image, problems} = await board(page, data);
+    return album.add(`${label} results`, image, problems);
+  }
   let last = null;
   const look = async name => {
     const {scene} = await page.state();

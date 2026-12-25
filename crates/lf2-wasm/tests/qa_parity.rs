@@ -272,3 +272,32 @@ fn real_ntsd_transform_does_not_grab_the_dummy() {
         assert!(!out.contains("\"error\":"), "repeat {repeat}: {out}");
     }
 }
+
+/// The weak player falls sooner or later, and the computers are strong enough to go on alone.
+#[test]
+#[ignore = "requires local dist/manifests/ real game assets"]
+fn real_team_with_computers_reaches_the_second_chapter() {
+    let mut host = QaHost::new();
+    DistDir::locate().load_into(Edition::Vanilla, DATA_EXTENSIONS, &mut host.vfs);
+    assert!(host.qa_init(Edition::Vanilla as i32) >= 20);
+    host.qa_stage_allies(&[52, 51, 50]);
+    assert_eq!(host.qa_stage_start(30, 0, 1, 2, 0, 1, 0), 1);
+    let report = host.qa_stage_advance(30_000, 5);
+    assert!(report.contains("\"status\":\"section-goal\""), "{report}");
+    assert!(report.contains("\"fromStage\":4,"), "{report}");
+    assert!(report.contains("\"stage\":10,"), "{report}");
+
+    // One score board, after the first chapter, with a line for each of the four.
+    let (_, boards) = report.split_once("\"boards\":[").expect("score boards");
+    let (board, _) = boards.split_once("]}]").expect("exactly one score board");
+    assert!(board.contains("\"stage\":4,\"cleared\":true"), "{board}");
+    assert_eq!(board.matches("\"kills\":").count(), 4, "{board}");
+    assert!(!board.contains("\"id\":null"), "{board}");
+
+    // The next chapter finds all four at the left, and well again.
+    assert_eq!(host.world.starters().count(), 4);
+    for slot in host.world.starters() {
+        let fighter = &host.world.pool.slots[slot];
+        assert!(fighter.hp == 500 && fighter.x < 80, "slot {slot}");
+    }
+}

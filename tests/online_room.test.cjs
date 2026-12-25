@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const {pathToFileURL} = require('node:url');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
@@ -90,7 +91,7 @@ function pageOf(rooms) {
 
 // A host and a guest in the same room, with nothing on the way.
 async function room() {
-  const {Rooms} = await import(path.join(root, 'relay/rooms.mjs'));
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
   const rooms = new Rooms(), host = pageOf(rooms), guest = pageOf(rooms);
   const enter = async (page, name, button, code) => {
     page.get('onlineToggle').onclick();

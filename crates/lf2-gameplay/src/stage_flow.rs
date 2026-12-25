@@ -328,6 +328,12 @@ impl WorldState {
             self.stage_overlay = StageOverlay::default();
             self.curtain_active = true;
             self.survival_runtime.reset();
+            // A pause takes up to two ticks to begin. In the original one that begins now never ends.
+            if self.pause_req == 1 || self.pause_next == 1 {
+                (self.pause_req, self.pause_next) = (0, 0);
+                self.battle_paused = false;
+                self.world_events.push(WorldEvent::BgmPause(false));
+            }
         }
     }
 

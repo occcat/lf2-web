@@ -414,8 +414,11 @@ def comparable(row):
 
 
 def describe_enemies(run):
-    """Name what keeps a stuck phase open: living enemies, then fallen ones waiting to be recruited."""
-    living = [f"{e['id']}@{e['frame']} hp{e['hp']}" for e in run["enemies"]]
+    """Name what keeps a stuck phase open: enemies that stand, then fallen ones waiting to be recruited.
+
+    Kate's editions time their scenes with characters that come on with 0 hp.
+    """
+    living = [f"{e['id']}@{e['frame']} hp{e['hp']}" for e in run["enemies"] if e["hp"] > 0 or e.get("maxHp") == 0]
     fallen = [f"{e['id']}@{e['frame']} 倒地待加入" for e in run["fallen"]]
     return "，".join(living + fallen) or "无"
 

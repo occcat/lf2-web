@@ -209,14 +209,14 @@ target/desktop/lf2-visual show --scene 'ntsd p1=37 p2=36' --script '0:1R+,0:1A+,
 
 ```bash
 node tools/qa_stage.cjs --edition vanilla --fighters 52 --seeds 1,2,3 --assisted --require-clear
-node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 9 --difficulty 2 --budget 450000 --assisted --require-clear
-node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 2,3,4 --budget 35000 --assisted --stop-after 1 --require-clear
+node tools/qa_stage.cjs --edition vanilla --fighters 52 --start 50 --seeds 6 --difficulty 2 --budget 300000 --assisted --require-clear
+node tools/qa_stage.cjs --edition ver3 --fighters 52 --start 20 --seeds 1,3 --budget 90000 --assisted --stop-after 1 --require-clear
 node tools/qa_stage_music.cjs
 ```
 
 | 参数 | 含义 |
 | --- | --- |
-| `--assisted` | 开局 F6（无限魔力），受伤后按 F7（回满）。省略时记录无辅助结果 |
+| `--assisted` | 受伤后按 F7（体力与魔力回满），不会阵亡。省略时记录无辅助结果 |
 | `--difficulty` | 1 为普通，2 为简单 |
 | `--start` | 内部小关编号，如 20 表示第三大关起点 |
 | `--stall 10000` | 同一阶段停留超过这么多帧就以 `stalled` 结束，默认不启用 |
@@ -224,9 +224,18 @@ node tools/qa_stage_music.cjs
 | `--audit` | 结果附带整局的对象池水位与异常审计 |
 | `--require-clear` | 未达到设定的通关、分段或生存目标时返回非零退出码 |
 
-`--assisted` 的结果不代表普通对局。魔力不再限制出招，分身、召唤和弹幕会一直叠加，对象数远高于正常水平。对象位占满、敌人生不出来这类问题只在开着它时出现的，要去掉它再跑一遍，并注明是否只在无限魔力下复现。
+`--assisted` 的结果不代表普通对局。它不开 F6：有些敌人的光束要等魔力耗尽才停，无限魔力会让这种关卡永远打不完。
 
-主线由引擎 AI 和普通键位操作推进。仅看到敌人数量归零不足以证明过关，需保留阶段迁移与终局记录。2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后的出口。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
+主线由引擎 AI 和普通键位操作推进，过关流程与[原版一致](original-parity.md#关卡的进程)：
+
+- 清空一小关后要走出右边，夹具会替玩家按住右键，被挡住时跳跃、绕行。一大关结束时再按一次键。
+- 僵持约 1000 帧后，夹具从引擎 AI 手里接过角色。AI 不打躺着的目标，也够不到藏在空中的，夹具会轮换出拳、招式、跑步攻击和跳跃攻击。
+- `enemySample` 列出场上仍然存在的全部敌方人物，体力为 0 的也在内，因为决定推进的是「存在」。
+- 状态 `finale` 出现在凯特三版的三个特殊小节：最后由一个体力为 0 的人物打倒所有玩家并给出成绩，这就是正常结局。
+
+`stalled` 只说明停留得久。看 `enemySample` 里的体力有没有变化，区分「还在打」和「打不到」。仅看到敌人数量归零也不足以证明过关，需保留阶段迁移与终局记录。
+
+2xPlus 音乐盒的说明对象会循环，专用脚本分别验证等待和按一次 F9 后走出去。F9 清场不计战斗胜利。测试输出只在本机保留，向公开仓库提交时仅附脱敏统计。
 
 ## 流畅度压测
 

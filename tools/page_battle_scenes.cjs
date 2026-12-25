@@ -474,7 +474,8 @@ async function stages({page, album, data, edition, url, qa, only}) {
           break;
         }
         if (now.status !== 'running') {
-          if (now.status === 'cleared') {
+          // The special stages of ver3 end with everybody struck down and the scores.
+          if (now.status === 'cleared' || now.status === 'finale') {
             over = true;
             await ending(page, album, label);
           }

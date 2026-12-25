@@ -147,7 +147,7 @@ fn survey(edition: Edition, db: &AssetDb) -> Census {
             let id = roster[(n * 2 + slot) % roster.len()];
             assert!(world.spawn_fighter(db, slot, id, 1, 200 + 80 * slot as i32, z, false));
         }
-        world.start_stage(db, stage);
+        world.start_stage(stage);
         play(&mut world, STAGE_TICKS);
     }
     census
@@ -402,7 +402,7 @@ fn replay_references(edition: Edition, db: &AssetDb) -> Vec<String> {
                 }
                 let mut world = duel(edition, db, db.roster[1].id);
                 world.pool.slots[1].team = 1;
-                world.start_stage(db, stage.id);
+                world.start_stage(stage.id);
                 world.pool.exists[8..].fill(false);
                 world.stage_runtime.current_phase = number as u32;
                 // Entries with a small `ratio` only show up for a full party.

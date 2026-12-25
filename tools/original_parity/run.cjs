@@ -112,6 +112,103 @@ function enterPhase(game, heroes, line, write) {
   for (let t = 0; t < +ticks; t++) { x.tick(); state(); }
 }
 
+/** Writes the stages into the data block, where the original's loader leaves them. */
+function loadStages(game, lines) {
+  const { x, bytes, view } = game;
+  const stageAt = stage => x.data() + stage * 0x149b08 + 0x7d0;
+  for (let stage = 0; stage < 60; stage++) view.setInt32(stageAt(stage), -1, true);
+  for (const line of lines) {
+    const [, stage, phase, bound, next, music, entries] = line.split('\t');
+    view.setInt32(stageAt(+stage), +phase + 1, true);
+    const at = stageAt(+stage) + phase * 0x34c0;
+    bytes.fill(0, at + 8, at + 0x34c4);
+    view.setInt32(at + 8, +bound, true);
+    bytes[at + 12] = +music;
+    view.setInt32(at + 0x34c0, +next, true);
+    for (let e = 0; e < 60; e++) view.setInt32(at + 0x40 + e * ENTRY + 0xac, -1, true);
+    entries.split(';').filter(Boolean).forEach((entry, e) => {
+      const values = entry.split(',').map(Number), record = at + 0x40 + e * ENTRY;
+      values.slice(0, 9).forEach((v, i) => view.setInt32(record + 0xac + 4 * i, v, true));
+      view.setFloat64(record + 0xd0, values[9], true);
+      view.setInt32(record + 0xd8, values[10], true);
+    });
+  }
+}
+
+const HELD = [0x30c, 0x314, 0x310, 0x304, 0x3fc, 0x400];
+
+/**
+ * Goes from a stage to the end of its chapter. Nobody fights: `flow.rs` lists what happens instead,
+ * and does the same to the port.
+ */
+function playStages(game, heroes, line, write) {
+  const { x, bytes, view, files, fresh, buffer } = game;
+  const [, stage, difficulty, players, random, arena, life, fighters, others, limit] = line.split('\t');
+  const lists = s => s.split(';').filter(Boolean).map(e => e.split(',').map(Number));
+  const int = (slot, at) => view.getInt32(x.object(slot) + at, true);
+  const set = (slot, at, v) => view.setInt32(x.object(slot) + at, v, true);
+  const place = (slot, v) => { set(slot, 0x10, v); view.setFloat64(x.object(slot) + 0x58, v, true); };
+  const fighter = slot => view.getInt32(int(slot, 0x368) + 0x6f8, true) === 0;
+  bytes.set(fresh, x.globals_begin());
+  const [width, ...depth] = arena.split(',').map(Number);
+  x.reset(width, ...depth);
+  x.begin_stage(+stage, +difficulty, +players, ...random.split(',').map(Number));
+  heroes.forEach((id, i) => view.setInt32(x.heroes() + 4 * i, id, true));
+  for (const [slot, id, frame] of lists(fighters)) {
+    x.spawn(slot, files.get(id), 200, 0, depth[0], frame, 0, 1);
+    set(slot, 0x308, 100);
+  }
+  for (const [slot, id, clone, held] of lists(others)) {
+    x.spawn(slot, files.get(id), 300, 0, depth[0], 0, 0, 1);
+    set(slot, 0x2f4, clone); set(slot, 0x98, held);
+  }
+  const age = new Int32Array(400), state = () => new Int32Array(x.memory.buffer, x.stage_state(), 12);
+  const put = values => write(Buffer.from(Int32Array.from(values).buffer));
+  let last = Buffer.alloc(0), since = 0, before = '';
+  for (let t = 1; t <= +limit; t++) {
+    const bound = state()[9];
+    for (let slot = 20; slot < 400; slot++) {
+      const enemy = x.exists(slot, -1) && fighter(slot) && int(slot, 0x364) === 5;
+      age[slot] = enemy ? age[slot] + 1 : 0;
+      if (!enemy || age[slot] < +life + slot * 7 % 5) continue;
+      const join = int(slot, 0x314);
+      if (join > 0) {
+        set(slot, 0x364, 1); set(slot, 0x314, 0); set(slot, 0x30c, int(slot, 0x310));
+        for (const at of [0x2fc, 0x300, 0x304]) set(slot, at, join);
+      } else x.exists(slot, 0);
+    }
+    for (const [slot, , , speed, hurt] of lists(fighters)) {
+      if (t % 5 === 0) {
+        set(slot, 0x2fc, Math.max(0, int(slot, 0x2fc) - hurt));
+        set(slot, 0x300, Math.max(0, int(slot, 0x300) - Math.trunc(hurt / 3)));
+      }
+      const at = int(slot, 0x10) + (int(slot, 0x2fc) > 0 ? speed : 0);
+      place(slot, Math.min(at, bound > 0 ? bound : width));
+    }
+    const [ended, counter] = [state()[6], state()[11]];
+    if (ended > 0) x.set_round(ended === 3 || counter + 1 >= 144 ? 3 : 1, counter + 1);
+
+    const notes = x.tick_stage(), now = state(), count = view.getInt32(notes, true);
+    put([1, ...now, count]);
+    write(Buffer.from(bytes.slice(notes + 4, notes + 4 + 16 * count)));
+    const size = x.snapshot(buffer + 4);
+    view.setUint16(buffer, size / 96, true); view.setUint16(buffer + 2, x.random_count(), true);
+    let objects = Buffer.from(bytes.slice(buffer, buffer + 4 + size));
+    for (let i = 0; i < size / 96; i++) {
+      const slot = view.getUint16(buffer + 4 + 96 * i, true);
+      objects = Buffer.concat([objects, Buffer.from(Int32Array.from(HELD.map(at => int(slot, at))).buffer)]);
+    }
+    put([objects.equals(last) ? 0 : 1]);
+    if (!objects.equals(last)) write(objects);
+    last = objects;
+    const place_ = `${now[0]}:${now[1]}:${now[6]}`;
+    since = place_ === before ? since + 1 : 0;
+    before = place_;
+    if (now[11] === 350 || since > 1000) break;
+  }
+  put([0]);
+}
+
 const [wasmPath, dir, ...editions] = process.argv.slice(2);
 if (!editions.length) { console.error('usage: run.cjs <original.wasm> <dir> <edition>...'); process.exit(2); }
 const wasm = new WebAssembly.Module(fs.readFileSync(wasmPath));
@@ -129,7 +226,10 @@ for (const edition of editions) {
   const read = from => fs.readFileSync(at(from), 'utf8').split('\n').filter(Boolean);
   const [bag, ...phases] = read('stages');
   const heroes = bag.split('\t').slice(1).map(Number);
+  loadStages(game, read('flow').filter(line => line.startsWith('stage\t')));
+  const walks = read('flow').filter(line => line.startsWith('walk'));
+  const walked = record('flow-trace', walks, (line, write) => playStages(game, heroes, line, write));
   const entered = record('stage-trace', phases, (line, write) => enterPhase(game, heroes, line, write));
   const scenes = fs.existsSync(at('scenes')) ? record('trace', read('scenes'), (line, write) => play(game, line, write)) : 0;
-  console.log(`${edition}: ${game.files.size} objects, ${entered} phases, ${scenes} scenes`);
+  console.log(`${edition}: ${game.files.size} objects, ${entered} phases, ${walked} chapters, ${scenes} scenes`);
 }

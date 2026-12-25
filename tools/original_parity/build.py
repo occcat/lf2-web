@@ -20,7 +20,7 @@ REAL = """
 004034e0 004171c0 004061d0 0040e490 0040d960 0040e2d0 00417200 00417400 004196f0 0042e100
 00413080 0040e170 0040e450 00412800 004128f0 004129e0 00412ac0 00412ba0 00412c90 00412d80
 00412e60 00412f40 00418c30 004187b0 00417f80 00406a20 00406ba0 00403270 004064d0 00419380
-00419a60 0041b5d0 00417170 0041bc90 00437400
+00419a60 0041b5d0 00417170 0041bc90 00437400 00437860 00436fc0
 """.split()
 
 SLOT = "*(int *)(in_ECX + 0x194 + ({}) * 4)"  # the object pointer in a slot
@@ -50,6 +50,10 @@ FTOL = {
     + [field("iVar15", o) for o in POS],
     # The factor is not in the decompilation; 1.5 for -1 and 0.75 for 2 are the port's.
     "00437400": ["(int)((double)(int)param_1 * (_DAT_00450c30 == -1 ? 1.5 : 0.75))"],
+    # `ratio:` per player, first times `times:`. That it is multiplied by the players who joined is
+    # the port's. So is that nothing comes of the first one, which only runs in difficulty -1.
+    "00437860": ["0"]
+    + [f"(int)({times}*(double *)(puVar12 + 0x34) * joined_players)" for times in ("(double)(int)puVar12[0x2e] * ", "")],
 }
 # Ranges of the random draws whose arguments were lost, in source order. They were matched with the
 # port draw by draw, so they are the one input here that is not independent evidence.
@@ -60,6 +64,14 @@ RANDOM = {
         7 7 11 11 11  4 4 4 4 4 4  2 2 2  4 4 4 4  2 2  2  4  4 4 4 11  4 4 4 11  4
         81 81  29 39 4 29 59  2 30 30
     """.split()],
+}
+# Calls that say what a stage shows and plays. They only leave a note, see `note` below.
+NOTED = {
+    "0043f010": "(x, y, picture, ...) note(1, x, y, picture)",
+    "00415160": "(x, y, w, h, color) note(2, x, y, h)",
+    "00401a30": "(...) note(3, 0, 0, 0)",  # a short sound
+    "00402020": "(path) note(4, 0, 0, 0)",  # music
+    "00402100": "(...) note(5, 0, 0, 0)",  # silence
 }
 # x87 registers that survive a call, by function.
 LEFTOVER = {
@@ -79,6 +91,7 @@ CALLS = {
     "00413080": [("*piVar12", "DAT_00451160,(int)local_608")],
     "00403270": [("in_ECX", "(int)local_608,(int *)1"), ("in_ECX", "(int)local_608,(int *)2")],
     "0041b5d0": [("in_ECX", "0,DAT_00451160")],
+    "00437860": [("in_ECX", "0,&no_menu")],  # never reached outside stage mode
 }
 
 
@@ -243,6 +256,12 @@ static int overflows(int a, int b) { int r; return __builtin_sub_overflow(a, b, 
 #define operator_new(n) ((void *)0)
 static int ECX;
 static int nothing() { return 0; }
+static int no_menu, joined_players, notes_[1 + 4 * 64];
+static int note(int kind, int a, int b, int c) {
+  int at = notes_[0];
+  if (at < 64) { int *n = notes_ + 1 + 4 * at; n[0] = kind; n[1] = a; n[2] = b; n[3] = c; notes_[0] = at + 1; }
+  return 0;
+}
 static code *PostMessageA_exref = nothing, *sprintf_exref = nothing;
 static void *ExceptionList; static int LAB_00445eba;
 static struct { char field_0xe3f8, field_0xe3fc; } Rsrc_Bitmap_MENU_CLIP3_404;
@@ -258,6 +277,9 @@ ARRAYS = {
     "DAT_00453ff2": ("char", 512), "DAT_00453ff3": ("char", 512), "DAT_00453ff4": ("char", 512),
     "DAT_00450b50": ("int", 16), "DAT_004514e0": ("int", 400), "DAT_0044d324": ("int", 10),
 }
+
+# Globals whose comparisons are unsigned: a phase of -1 is beyond every other one, for example.
+UNSIGNED = {"DAT_0044fb6c", "DAT_00450ba4"}
 
 INTERFACE = r"""
 static char data_[0x4d82400] __attribute__((aligned(16)));
@@ -299,6 +321,26 @@ EXPORT("phase") int phase(int bound, int difficulty, int index_i, int index_j) {
 }
 /* Brings on one entry of a phase, 0xe0 bytes as the stage loader leaves them. Returns its slot. */
 EXPORT("enter") int enter(int entry) { ECX = (int)global_; FUN_00437400((int *)entry, 0); return I(entry, 0xc); }
+/* A match in stage mode, as 0x00429730 leaves it before the first tick. */
+EXPORT("begin_stage") void begin_stage(int stage, int difficulty, int players, int index_i, int index_j) {
+  DAT_00450b94 = stage; _DAT_00450c30 = difficulty; joined_players = players;
+  DAT_00450c34 = index_i; DAT_00450bcc = index_j;
+  DAT_0044fb6c = DAT_0044f880 = DAT_0044d34c = -1; DAT_00450b9c = 70;
+}
+/* The end of a tick in stage mode. Everything else of a tick is up to the driver. */
+EXPORT("tick_stage") int tick_stage(void) {
+  int menu = 0; notes_[0] = 0; ECX = (int)global_; FUN_00437860(0, &menu); return (int)notes_;
+}
+EXPORT("heroes") int heroes(void) { return (int)&DAT_0044d324; }
+/* Stage, phase, clear, exit, counter, shutter, ending, boss, camera bound, player bound, camera, round. */
+EXPORT("stage_state") int stage_state(void) {
+  static int s[12];
+  s[0] = DAT_00450b94; s[1] = DAT_0044fb6c; s[2] = DAT_00451b34; s[3] = DAT_00450bac; s[4] = DAT_00450b9c;
+  s[5] = DAT_00450ba4; s[6] = DAT_00450ba8; s[7] = DAT_00451b30; s[8] = DAT_00450bb0; s[9] = DAT_00450bb4;
+  s[10] = DAT_00450bc4; s[11] = DAT_00450bdc; return (int)s;
+}
+EXPORT("set_round") void set_round(int ended, int counter) { DAT_00450ba8 = ended; DAT_00450bdc = counter; }
+EXPORT("exists") int exists(int slot, int value) { if (value >= 0) global_[4 + slot] = value; return global_[4 + slot]; }
 EXPORT("object") int object(int slot) { return (int)pool_[slot]; }
 /* One 96-byte record per object, the layout read by crates/lf2-gameplay/examples/original_parity. */
 EXPORT("snapshot") int snapshot(char *p) {
@@ -325,20 +367,23 @@ def main():
     root, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
     body = "\n".join(prepare(root, a) for a in REAL)
-    signatures = re.findall(r"^((?:void|int|undefined4) +FUN_[0-9a-f]+\([^{]*?\))\s*\{", body, flags=re.M)
+    signatures = re.findall(r"^((?:void|int \*|int|undefined4) +FUN_[0-9a-f]+\([^{]*?\))\s*\{", body, flags=re.M)
     defined = {re.search(r"FUN_[0-9a-f]+", s)[0] for s in signatures}
-    stubs = sorted(set(re.findall(r"FUN_[0-9a-f]+", body)) - defined)
+    noted = {"FUN_" + a for a in NOTED}
+    stubs = sorted(set(re.findall(r"FUN_[0-9a-f]+", body)) - defined - noted)
     assert len(defined) == len(REAL), sorted({"FUN_" + a for a in REAL} - defined)
     scalars = sorted(set(re.findall(r"\b_?DAT_[0-9a-f]+", body)) - set(ARRAYS))
     # Every global lives in one struct, so that the driver can put them all back between scenes.
     chars = re.compile(r"DAT_004553|DAT_0045547|DAT_0044f1a|DAT_0044d04")
     glob = "static struct {\n"
-    glob += "".join(f"  {'char' if chars.match(d) else 'int'} v{d};\n" for d in scalars)
+    kinds = {d: "uint" if d in UNSIGNED else "char" if chars.match(d) else "int" for d in scalars}
+    glob += "".join(f"  {kind} v{d};\n" for d, kind in kinds.items())
     glob += "".join(f"  {t} v{d}[{n}];\n" for d, (t, n) in ARRAYS.items()) + "} globals;\n"
     glob += "".join(f"#define {d} globals.v{d}\n" for d in scalars)
     glob += "".join(f"#define {d} globals.v{d}{'' if d == 'DAT_0044ff90' else '[0]'}\n" for d in ARRAYS)
     code = PRELUDE + glob
     code += "".join(f"#define {s}(...) 0\n" for s in stubs)
+    code += "".join(f"#define FUN_{a}{definition}\n" for a, definition in NOTED.items())
     code += "".join(f"{s};\n" for s in signatures)
     body = body.replace("(&DAT_0044ff90)", "(DAT_0044ff90)")
     absolute = re.findall(r"(?<!_)\b0x4[45][0-9a-f]{4}\b", body)

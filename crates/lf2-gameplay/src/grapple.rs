@@ -601,7 +601,7 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                 let p_idx = ps.as_usize();
                 if p_idx < MAX_OBJECTS && p_idx != i {
                     if let Some((p_fidx, p_file)) = db.file_by_id(partner_id) {
-                        // Its player goes on controlling it, and `owner` tells who that is.
+                        // `owner` tells where its score counts, which stays the same.
                         let owner = pool.slots[p_idx].owner;
                         pool.slots[p_idx].reset();
                         pool.slots[p_idx].owner = owner;

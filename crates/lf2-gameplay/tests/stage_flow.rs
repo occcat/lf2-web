@@ -276,18 +276,20 @@ fn the_arrow_blinks_when_the_bound_moves() {
 fn everybody_alive_has_to_walk_out_on_the_right() {
     let mut game = Match::start(0);
     let db = synthetic_db();
-    for slot in 1..4 {
+    // Computers of the seats 1 to 3.
+    let allies = [11, 12, 13];
+    for (seat, slot) in (1..).zip(allies) {
         assert!(game
             .world
-            .spawn_fighter(&db, slot, FIGHTER, 1, 300, 400, false));
+            .spawn_fighter(&db, seat, FIGHTER, 1, 300, 400, false));
         game.world.pool.slots[slot].hp = 100;
     }
-    game.world.pool.slots[3].hp = 0;
+    game.world.pool.slots[13].hp = 0;
     game.win_stage();
     assert_eq!(game.world.stage_player_x_bound, 0, "the way is free");
     for x in [1199, 1200] {
-        for slot in 0..3 {
-            game.move_to(slot, if slot == 1 { x } else { 1300 });
+        for slot in [0, 11, 12] {
+            game.move_to(slot, if slot == 11 { x } else { 1300 });
         }
         // The computer's fighters would walk on by themselves.
         game.world.step_stage(&db);

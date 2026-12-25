@@ -23,6 +23,11 @@ function passed(expected, result) {
   return expected.timing[0]?.[1] === 1 && expected.frames.length > 1 && expected.frames[1] === result.frames[0];
 }
 
+// A move that is this one frame leaves nothing behind that would tell whether the key did it.
+function unseen(expected) {
+  return expected.timing[0]?.[1] === 1 && expected.frames.length === 1;
+}
+
 function examine(plan, c, result) {
   if (result.error) return [result.error];
   const flags = [];
@@ -36,7 +41,8 @@ function examine(plan, c, result) {
   if (c.target_alternatives) {
     const options = Object.keys(c.target_alternatives).map(Number);
     const found = [...result.entries, ...result.frames].find(frame => options.includes(frame)) ??
-      options.find(frame => passed(c.target_alternatives[frame], result));
+      options.find(frame => passed(c.target_alternatives[frame], result)) ??
+      options.find(frame => unseen(c.target_alternatives[frame]));
     if (found == null) flags.push('input');
     else expected = c.target_alternatives[found];
   } else if (c.keys.length && !result.entries.includes(expected.on_command?.target_frame ?? c.target_frame)) {

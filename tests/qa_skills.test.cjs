@@ -21,3 +21,12 @@ test('a key that does nothing is still reported', () => {
   assert.deepEqual(flags(punch(1), [0, 61]), ['input'], 'reached later, not by the key');
   assert.deepEqual(flags(punch(4), [61, 0]), ['input'], 'a first frame that lasts has to be seen');
 });
+
+test('a move of one frame without a wait cannot be seen, so it is not held against it', () => {
+  const guard = {...move(110, 0, 1), frames: [110], timing: [[110, 1]]};
+  const c = {...punch(4), target_alternatives: {110: guard}};
+  assert.deepEqual(flags(c, [0, 1]), []);
+  const seen = {...c, target_alternatives: {110: guard, 65: move(65, 66, 1)}};
+  seen.target_alternatives[65].spawns = [{frame: 66, oid: 7}];
+  assert.deepEqual(flags(seen, [66, 0]), ['spawn'], 'a move that shows up comes first');
+});

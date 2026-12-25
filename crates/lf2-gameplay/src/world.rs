@@ -734,8 +734,8 @@ impl WorldState {
             for (i, tick_done) in input_tick_done.iter_mut().enumerate().take(8) {
                 if !self.pool.exists[i] {
                     // As in the original (`0x004198f0`), the keys reach the slot even if no fighter
-                    // is there. The players of a demo and those whose fighter is gone close the
-                    // score board with them.
+                    // is there. Those who only watch and those whose fighter is gone close the score
+                    // board with them.
                     if clear_mode == 0 {
                         let keys = input.slot_inputs[i].unwrap_or_default();
                         let vacant = &mut self.pool.slots[i];

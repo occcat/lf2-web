@@ -2170,14 +2170,9 @@ impl Lf2App {
         } else {
             Vec::new()
         };
-        let mut slot_inputs = [None; 8];
-        for (p, slot) in slot_inputs.iter_mut().enumerate().take(4) {
-            // Nobody plays in a demo, but any of the players can leave it.
-            let demo = self.world.mode == GameMode::Demo;
-            if demo || (self.world.slots[p].joined && self.world.slots[p].is_human) {
-                *slot = Some(self.sample_player_input(p));
-            }
-        }
+        // Also of those who did not join, because the keys of every player close the score board.
+        let slot_inputs =
+            std::array::from_fn(|seat| (seat < 4).then(|| self.sample_player_input(seat)));
         let (input, ctrl) = (&self.router.input, &self.router.control_cfg);
         let curtain_action_pressed = input.is_vk_just_pressed(VirtualKey::Space)
             || input.is_vk_just_pressed(VirtualKey::Return)

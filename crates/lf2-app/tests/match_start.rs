@@ -746,6 +746,22 @@ fn the_score_board_waits_for_a_player_and_not_for_a_computer() {
     app.step_one_tick();
     assert_left_for(&mut app, SceneId::CharSelect);
 
+    // So can those who only watch.
+    for (seat, action) in [
+        (1, CtrlAction::Attack),
+        (2, CtrlAction::Jump),
+        (3, CtrlAction::Attack),
+    ] {
+        let mut app = versus(&[0], 1);
+        press_action(&mut app, seat, action);
+        wait_for_the_score_board(&mut app);
+        press_action(&mut app, seat, CtrlAction::Defend);
+        assert_eq!(app.router.scene, SceneId::Battle);
+        press_action(&mut app, seat, action);
+        app.step_one_tick();
+        assert_left_for(&mut app, SceneId::CharSelect);
+    }
+
     // A player whose fighter is gone, for instance in a fusion, can close it too. The keys they held
     // at that moment do not.
     let mut app = versus(&[0, 1], 0);

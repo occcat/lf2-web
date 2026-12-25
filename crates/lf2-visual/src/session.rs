@@ -122,7 +122,6 @@ impl Session {
                 is_ready: true,
                 roster_idx,
                 team,
-                ..Default::default()
             };
         }
         app.router.char_select.selected_mode = GameMode::Vs;

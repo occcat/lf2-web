@@ -283,10 +283,12 @@ async function stallTest(ms = 500, midway = () => {}) {
 改动选人、开战流程，或按槽位区分真人与电脑的代码时，先跑下面的用例，数秒完成，不需要游戏资源：
 
 ```bash
-cargo test -p lf2-app --locked --test match_start
+cargo test -p lf2-app --locked --test character_selection --test match_start
 ```
 
-它从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。黄金场景直接指定槽位，发现不了这类改动。移植版的槽位规则与原版不同，注释里以 `Original:` 开头的是原版的结果。
+`character_selection` 从标题界面按键走完选人：选人物和队伍、倒数、电脑人数、逐个给电脑选、对局选项，以及每一步的返回。它还检查对局至少有两方，不会一开始就结算。
+
+`match_start` 从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。黄金场景直接指定槽位，发现不了这类改动。移植版的槽位规则与原版不同，注释里以 `Original:` 开头的是原版的结果。
 
 ## 联机回归
 

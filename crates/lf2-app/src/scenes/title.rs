@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn title_row1_web_vs_desktop_and_row4_kate_modal() {
         let ctrl = ControlConfig::authentic_defaults();
-        let slots = CharSlotUi::default_char_select_slots();
+        let slots = [CharSlotUi::default(); 8];
         let mut title = TitleScene::new();
         title.cursor = 1;
 

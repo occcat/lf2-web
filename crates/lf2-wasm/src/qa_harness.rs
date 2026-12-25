@@ -250,7 +250,6 @@ impl QaHost {
             is_ready: true,
             roster_idx: r0,
             team: 1,
-            ..Default::default()
         };
         self.app.router.char_select.slots[seat_idx] = lf2_app::CharSlotUi {
             joined: true,
@@ -258,7 +257,6 @@ impl QaHost {
             is_ready: true,
             roster_idx: r1,
             team: 2,
-            ..Default::default()
         };
         self.app.router.char_select.selected_mode = lf2_core::GameMode::Vs;
         self.app.router.char_select.selected_bg_id = if random { -1 } else { 2 };

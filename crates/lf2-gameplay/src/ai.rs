@@ -1,8 +1,7 @@
 //! 1:1 Lift of LF2 AI decision tree & behavior synthesis across all 5 editions
 //! (`0x004094b0`, `0x00403a40`, `0x00408cb0`, `0x004034f0`).
 
-use crate::entity::object_input_tick_observed;
-use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
+use crate::events::InputState;
 use crate::object::{Object, ObjectPool};
 use lf2_core::{
     Edition, Lf2Prng, ObjSlot, BASEBALL_DAT, BAT_DAT, BEER_DAT, BOOMERANG_DAT, DAVIS_DAT, DEEP_DAT,
@@ -2345,7 +2344,6 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_jump = true;
                 }
 
-                // ai_abs_kite_ranged_and_cancel_p6
                 let ed_is_ntsd = db.edition == Edition::Ntsd;
                 let archer_or_ninja =
                     !ed_is_ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
@@ -2359,7 +2357,9 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_attack = true;
                 }
 
-                // Ranged attacks & corner kite
+                // Ranged attacks & corner kite. 0x004094B0 takes no absolute value of the distance in
+                // x, so whoever stands to the right of the target backs off however far it is.
+                let too_close = tgt_x - self_x < 100 && (tgt_z - self_z).abs() < 80;
                 let mut face_attack = false;
                 if self_wtype == 0 && target_state == STATE_DIZZY as i32 && archer_or_ninja {
                     if ((tgt_x - self_vx_i * 2) - self_x).abs() < 350
@@ -2372,9 +2372,7 @@ pub fn ai_control_object(
                     && target_state != STATE_DIZZY as i32
                     && (archer_or_ninja || (!ed_is_ntsd && cid == JAN_DAT))
                 {
-                    let kite = (tgt_x - self_x).abs() < 100
-                        && (tgt_z - self_z).abs() < 80
-                        && rng.next(0x23, skill3 + 2) == 0;
+                    let kite = too_close && rng.next(0x23, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
                         if !(self_follow != 0 && tgt_far) {
                             edge_move(&mut pool.slots[ai_id], tgt_x, width_limit);
@@ -2395,9 +2393,7 @@ pub fn ai_control_object(
                     && ai_id >= 20
                     && self_team != 5
                 {
-                    let kite = (tgt_x - self_x).abs() < 100
-                        && (tgt_z - self_z).abs() < 80
-                        && rng.next(0x26, skill3 + 2) == 0;
+                    let kite = too_close && rng.next(0x26, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
                         if !(self_follow != 0 && tgt_far) {
                             edge_move(&mut pool.slots[ai_id], tgt_x, width_limit);
@@ -2501,7 +2497,12 @@ pub fn ai_evaluate_behavior(
 /// The original picks the special moves of a computer by the number of its character and knows none
 /// of Kate's numbers. [`ai_evaluate_character_special`] fills that gap, and with the moves the
 /// computer needs to know how to end them. Otherwise it goes on for good and nobody else can act.
-fn ai_end_endless_move(object: &mut Object, edition: Edition, file: &FileDef, rng: &mut Lf2Prng) {
+pub(crate) fn ai_end_endless_move(
+    object: &mut Object,
+    edition: Edition,
+    file: &FileDef,
+    rng: &mut Lf2Prng,
+) {
     if !edition.is_kate() {
         return;
     }
@@ -2524,50 +2525,4 @@ fn ai_end_endless_move(object: &mut Object, edition: Edition, file: &FileDef, rn
         object.click_defend = false;
         object.click_jump = false;
     }
-}
-
-/// Executes a full AI decision tick (`ai_control_object` + `object_input_tick_observed`).
-pub fn ai_tick_observed<O: SimObserver>(
-    pool: &mut ObjectPool,
-    db: &AssetDb,
-    rng: &mut Lf2Prng,
-    audio: &mut Vec<AudioEvent>,
-    ai_slot: ObjSlot,
-    params: &AiWorldParams,
-    observer: &mut O,
-) {
-    let ai_id = ai_slot.as_usize();
-    if ai_id >= MAX_OBJECTS || !pool.exists[ai_id] {
-        return;
-    }
-    let fidx = pool.slots[ai_id].file_idx;
-    let Some(file) = db.file(fidx) else {
-        return;
-    };
-    ai_control_object(pool, db, rng, ai_slot, params);
-    ai_end_endless_move(&mut pool.slots[ai_id], db.edition, file, rng);
-    let traits = db.traits(fidx);
-    object_input_tick_observed(
-        &mut pool.slots[ai_id],
-        ai_slot,
-        file,
-        traits,
-        rng,
-        audio,
-        true,
-        params.unlock_chars,
-        observer,
-    );
-}
-
-/// Non-observed convenience wrapper over `ai_tick_observed`.
-pub fn ai_tick(
-    pool: &mut ObjectPool,
-    db: &AssetDb,
-    rng: &mut Lf2Prng,
-    audio: &mut Vec<AudioEvent>,
-    ai_slot: ObjSlot,
-    params: &AiWorldParams,
-) {
-    ai_tick_observed(pool, db, rng, audio, ai_slot, params, &mut NoopObserver);
 }

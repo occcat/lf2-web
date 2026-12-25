@@ -29,8 +29,8 @@ pub mod world;
 
 pub use ai::{
     ai_control_object, ai_evaluate_behavior, ai_evaluate_character_special, ai_evaluate_dodge,
-    ai_evaluate_weapon_decision, ai_find_nearest_target, ai_tick, ai_tick_observed,
-    clicks_to_input_state, is_between, AiDifficulty, AiWorldParams,
+    ai_evaluate_weapon_decision, ai_find_nearest_target, clicks_to_input_state, is_between,
+    AiDifficulty, AiWorldParams,
 };
 pub use attack::{attack_process, does_attack_success, process_all_attacks, spawn_projectile};
 pub use battle::{

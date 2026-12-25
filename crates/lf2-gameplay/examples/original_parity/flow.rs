@@ -13,7 +13,7 @@
 
 use crate::{
     report::difference,
-    scene::{numbers, Tick},
+    scene::{integers, numbers, Tick},
 };
 use lf2_core::{Edition, MAX_OBJECTS, TYPE_CHARACTER, TYPE_LIGHT_WEAPON};
 use lf2_data::{AssetDb, BackgroundDef, PhaseIr};
@@ -40,17 +40,17 @@ const LIFE: i32 = 4;
 const LIMITS: [i32; 2] = [12_000, 1_500];
 const KEY_AFTER: i32 = 144;
 
-struct Walk {
-    name: String,
+pub struct Walk {
+    pub name: String,
     stage: u32,
     difficulty: i32,
     players: usize,
     random: [i32; 2],
-    arena: [i32; 3],
+    pub arena: [i32; 3],
     /// Slot, id, frame, speed, HP lost.
-    fighters: Vec<[i32; 5]>,
+    pub fighters: Vec<[i32; 5]>,
     /// Slot, id, `clone`, `weapon_type`.
-    others: Vec<[i32; 4]>,
+    pub others: Vec<[i32; 4]>,
 }
 
 fn phase_line(stage: u32, number: usize, phase: &PhaseIr) -> String {
@@ -130,7 +130,7 @@ pub fn list(db: &AssetDb) -> String {
     out
 }
 
-fn parse(text: &str) -> impl Iterator<Item = Walk> + '_ {
+pub fn parse(text: &str) -> impl Iterator<Item = Walk> + '_ {
     let walks = text.lines().filter(|line| line.starts_with("walk "));
     walks.map(|line| {
         let columns: Vec<&str> = line.split('\t').collect();
@@ -177,16 +177,6 @@ struct View {
     sounds: [usize; 3],
 }
 
-fn integers<const N: usize>(trace: &mut impl Read) -> [i32; N] {
-    std::array::from_fn(|_| {
-        let mut bytes = [0; 4];
-        trace
-            .read_exact(&mut bytes)
-            .expect("the recording ends too early");
-        i32::from_le_bytes(bytes)
-    })
-}
-
 /// The rest of the record that a tick begins with.
 fn read_view(trace: &mut impl Read) -> View {
     let [state @ .., _, notes]: [i32; STATE.len() + 2] = integers(trace);
@@ -227,7 +217,7 @@ fn held(world: &WorldState, slot: usize) -> [i32; HELD] {
     ]
 }
 
-fn is_enemy(world: &WorldState, db: &AssetDb, slot: usize) -> bool {
+pub fn is_enemy(world: &WorldState, db: &AssetDb, slot: usize) -> bool {
     let object = &world.pool.slots[slot];
     let file = db.file(object.file_idx);
     world.pool.exists[slot]
@@ -236,7 +226,7 @@ fn is_enemy(world: &WorldState, db: &AssetDb, slot: usize) -> bool {
 }
 
 impl Walk {
-    fn begin(&self, db: &AssetDb, edition: Edition) -> WorldState {
+    pub fn begin(&self, db: &AssetDb, edition: Edition) -> WorldState {
         let mut world = WorldState::new(edition);
         world.difficulty = self.difficulty;
         let [width, zboundary_min, zboundary_max] = self.arena;

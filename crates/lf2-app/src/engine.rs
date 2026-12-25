@@ -138,6 +138,14 @@ impl Default for Lf2App {
     }
 }
 
+/// The side of an object in `slot`. "Independent" fighters are each on their own (`0x00429730`).
+const fn battle_team(team: i32, slot: usize) -> u32 {
+    match team {
+        ..=0 => slot as u32 + 10,
+        _ => team as u32,
+    }
+}
+
 impl Lf2App {
     pub fn new(edition: Edition, is_web: bool) -> Self {
         let mut router = MenuRouter::new(edition, is_web);
@@ -1060,7 +1068,6 @@ impl Lf2App {
             is_ready: true,
             roster_idx: r1,
             team: 1,
-            ..Default::default()
         };
         self.router.char_select.slots[1] = CharSlotUi {
             joined: true,
@@ -1068,7 +1075,6 @@ impl Lf2App {
             is_ready: true,
             roster_idx: r2,
             team: 2,
-            ..Default::default()
         };
         self.router.char_select.selected_mode = GameMode::Vs;
         self.router.char_select.selected_bg_id = bg_id;
@@ -1092,7 +1098,6 @@ impl Lf2App {
             is_ready: true,
             roster_idx: r1,
             team: 1,
-            ..Default::default()
         };
         self.router.char_select.selected_mode = GameMode::Stage;
         self.router.char_select.selected_stage_choice = stage_choice;
@@ -1245,23 +1250,27 @@ impl Lf2App {
                 continue;
             };
 
-            let x = if selected_mode == GameMode::Stage {
-                50 + self.world.rng.next(0xdf + i as u32, 30)
-            } else if num_fighters == 0 {
-                250
-            } else {
-                450 + ((num_fighters as i32) - 1) * 130
-            };
-            let z = z_mid
-                + if num_fighters.is_multiple_of(2) {
-                    -20
+            let (x, z, facing) = if matches!(selected_mode, GameMode::Vs | GameMode::Stage) {
+                let (draw_x, draw_z) = if ui_slot.is_human {
+                    (0xdd, 0xde)
                 } else {
-                    20
+                    (0xdb, 0xdc)
                 };
-            let facing = if selected_mode == GameMode::Stage || num_fighters == 0 {
-                FACING_RIGHT
+                let world = &mut self.world;
+                let x = world.bg_width / 4 + world.rng.next(draw_x, world.bg_width / 2);
+                let depth = world.bg_zmax - world.bg_zmin;
+                let z = world.bg_zmin + world.rng.next(draw_z, depth);
+                (x, z, FACING_RIGHT)
+            } else if num_fighters == 0 {
+                (250, z_mid - 20, FACING_RIGHT)
             } else {
-                FACING_LEFT
+                let z = z_mid
+                    + if num_fighters.is_multiple_of(2) {
+                        -20
+                    } else {
+                        20
+                    };
+                (320 + num_fighters as i32 * 130, z, FACING_LEFT)
             };
 
             // Everyone comes to a championship match as the last one left them.
@@ -1275,13 +1284,17 @@ impl Lf2App {
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
-            obj.team = ui_slot.team.max(0) as u32;
+            obj.team = battle_team(ui_slot.team, num_fighters);
             obj.owner = i as i32;
             obj.hp = hp;
             obj.dark_hp = hp;
             obj.max_hp = hp;
             obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
-            obj.mp = 500;
+            obj.mp = if selected_mode == GameMode::Vs {
+                200
+            } else {
+                500
+            };
             obj.blink_time = 75;
             obj.x = x;
             obj.y = 0;
@@ -1297,13 +1310,21 @@ impl Lf2App {
                 joined: true,
                 is_human: ui_slot.is_human,
                 char_id: entry.id,
-                team: ui_slot.team.max(0) as u32,
+                team: battle_team(ui_slot.team, num_fighters),
             };
             num_fighters += 1;
         }
 
         if selected_mode == GameMode::Battle {
             self.deploy_armies(&db);
+        }
+
+        // On a stage they all enter from the left.
+        if selected_mode == GameMode::Stage {
+            for fighter in &mut self.world.pool.slots[..num_fighters] {
+                fighter.x = 50 + self.world.rng.next(0xdf, 30);
+                fighter.x_position = f64::from(fighter.x);
+            }
         }
 
         self.world.camera_x = 0;
@@ -1316,7 +1337,8 @@ impl Lf2App {
                 self.audio.bgm.on_stage_start((stage_id / 10 + 1) as i32);
             }
         } else {
-            self.audio.bgm.play("bgm/stage1.wma");
+            let lot = self.router.visual_rng.next_u32();
+            self.audio.bgm.play_choice(lot);
         }
 
         self.router.scene = SceneId::Battle;
@@ -1362,8 +1384,9 @@ impl Lf2App {
         world.battle_hud_ctx = armies;
     }
 
+    /// Leaves the match for the choice of the mode, which is the main menu of the original.
     pub fn return_to_menu(&mut self) {
-        self.return_to(SceneId::Title);
+        self.return_to(SceneId::ModeSelect);
     }
 
     /// Leaves the match for a page that has the music of the menu.
@@ -1387,33 +1410,26 @@ impl Lf2App {
         self.request_redraw();
     }
 
-    /// Where the players go once their match is over (`0x0041bc90`).
+    /// Where the players go once their match is over (`0x0041bc90`). Where they set it up, everybody
+    /// is still in their seats, and the music of the match goes on.
     fn leave_finished_match(&mut self, next: SceneId) {
-        match next {
-            SceneId::BattleSetup => self.return_to_battle_setup(),
-            page => self.return_to(page),
+        if !matches!(next, SceneId::BattleSetup | SceneId::CharSelect) {
+            return self.return_to(next);
         }
-    }
-
-    /// Back to the setup page, ready for the same fight again. Leaders that were drawn at random
-    /// stay the same ones. The music of the match goes on.
-    fn return_to_battle_setup(&mut self) {
+        if self.world.mode == GameMode::Stage {
+            // The options name the stage that the players got to.
+            let chapter = self.world.stage_runtime.current_stage_id / 10;
+            self.router.char_select.selected_stage_choice = chapter as i32;
+        }
         self.close_match();
-        for (seat, &drawn) in self
-            .router
-            .char_select
-            .slots
-            .iter_mut()
-            .zip(&self.round_roster)
-        {
-            if seat.joined {
-                seat.roster_idx = drawn;
-            }
-        }
         self.router.input.clear_fkey_latches();
-        self.router.scene = SceneId::BattleSetup;
+        self.router.scene = next;
         let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
-        self.router.battle_setup.resume(mouse);
+        if next == SceneId::BattleSetup {
+            self.router.battle_setup.resume(mouse);
+        } else {
+            self.router.char_select.resume(mouse);
+        }
         self.flush_bgm_commands();
     }
 
@@ -1517,7 +1533,6 @@ impl Lf2App {
                 is_ready: true,
                 roster_idx: r_idx,
                 team: team as i32,
-                ..Default::default()
             };
             teams |= 1u32 << team;
         }
@@ -1774,7 +1789,6 @@ impl Lf2App {
                 is_ready: true,
                 roster_idx: r_idx,
                 team,
-                ..Default::default()
             };
             if slot != local_slot as usize {
                 remote_peers.push(RemotePeerConfig {
@@ -2244,9 +2258,11 @@ impl Lf2App {
                 }
                 WorldEvent::ReturnToMenu => {
                     if !self.online.active {
+                        let ended = self.world.survival_runtime.is_curtain_finished();
                         next_scene = Some(match self.world.mode {
                             GameMode::Battle => SceneId::BattleSetup,
-                            _ => SceneId::Title,
+                            GameMode::Vs | GameMode::Stage if !ended => SceneId::CharSelect,
+                            _ => SceneId::ModeSelect,
                         });
                     }
                 }
@@ -2366,6 +2382,14 @@ impl Lf2App {
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);
+                }
+                HostAction::ChangeMusic(step) => {
+                    if self.router.char_select.selected_mode == GameMode::Stage {
+                        self.audio.bgm.toggle();
+                    } else {
+                        self.audio.bgm.choose(*step);
+                    }
+                    self.flush_bgm_commands();
                 }
                 // The setup page may still have the music of the last match.
                 HostAction::ChangeScene(SceneId::ModeSelect)
@@ -2540,6 +2564,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            music: self.audio.bgm.track_id(),
             championship: &self.world.tournament_mgr,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);

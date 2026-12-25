@@ -33,7 +33,9 @@ async function testRematch(edition) {
       assert.equal(after.stagePhase, 0);
     }
     for (const f of after.fighters.slice(0, after.stageMode ? 1 : 2)) {
-      assert.deepEqual([f.hp, f.mp], [500, 500]);
+      assert.equal(f.hp, 500);
+      const start = after.stageMode ? 500 : 200;
+      assert.ok(f.mp >= start && f.mp <= start + 10, `mana ${f.mp}`);
     }
   };
   m._qa_duel(2, 11, 3, 0);

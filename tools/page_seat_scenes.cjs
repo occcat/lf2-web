@@ -1,14 +1,15 @@
 // Whether everybody who plays steers the fighter they chose with their own keys, and nobody else's, in every mode.
 const {sleep, keyEvent, keyOf} = require('./page_browser.cjs');
 const {
-  SCENE, MODES, inScene, modeRow, optionRow, toModes, toPlayers, reachPhase, holdClock, play, inMatch,
+  SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, reachPhase, hurry, addComputers, holdClock, play, inMatch,
 } = require('./page_steps.cjs');
 
 // The place of each key in `playerKeys` of the state JSON.
-const KEY = {up: 0, down: 1, left: 2, right: 3, attack: 4, jump: 5};
+const KEY = {up: 0, down: 1, left: 2, right: 3, attack: 4, jump: 5, defend: 6};
 const PRESSES = ['left', 'right', 'left', 'right'];
 // What the key can lead to in every edition: attacks with and without a weapon, drinking, and picking something up.
 const attacks = ({frame}) => (frame >= 20 && frame <= 99) || (frame >= 115 && frame <= 117);
+const free = ({frame}) => frame < 20; // Standing, walking or running.
 const ATTEMPTS = 12; // Nobody can turn while they are hit or on the ground.
 const TOUGH = 5000; // Enough health to survive while the keys are tried.
 const F7 = 118;
@@ -43,35 +44,41 @@ async function keyProblems(page, chosen, wait) {
     const own = chosen[player];
     const right = moved => (own === undefined ? !moved.length
       : moved.length === 1 && (own === null ? moved[0].owner === player : moved[0].id === own));
+    // In a stage the enemies do not wait. Whoever is hit all the time says nothing about the keys.
     const frames = [];
-    let moved;
+    let moved, ready = false;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const states = [];
       for (const side of PRESSES) states.push(people(await hold(page, playerKeys[player][KEY[side]], wait)));
       moved = followers(PRESSES, states.map(all => all.map(({facing}) => facing))).map(who => states[0][who]);
+      ready ||= states.every(all => all.some(one => (own === null ? one.owner === player : one.id === own) && free(one)));
       if (right(moved)) break;
       await wait(15);
     }
     if (!right(moved)) {
+      if (own !== undefined && !moved.length && !ready) continue;
       problems.push(`the keys of player ${player + 1} move ${moved.map(({id}) => id).join(' and ') || 'nobody'}`
         + (own === undefined ? '' : ` instead of ${own ?? 'their fighter'}`));
       continue;
     }
     if (own === undefined) continue;
     const {owner} = moved[0];
+    ready = false;
     for (let attempt = 0; attempt < ATTEMPTS && !frames.some(attacks); attempt++) {
       // Some need a moment, so look again when the key is up.
       const during = await hold(page, playerKeys[player][KEY.attack], wait);
+      ready ||= people(during).some(one => one.owner === owner && free(one));
       for (const state of [during, await page.state()]) frames.push(...people(state).filter(one => one.owner === owner));
       await wait(15);
     }
-    if (!frames.some(attacks)) problems.push(`${own} does not attack with the key of player ${player + 1}: ${frames.map(({frame}) => frame)}`);
+    if (!frames.some(attacks) && ready) problems.push(`${own} does not attack with the key of player ${player + 1}: ${frames.map(({frame}) => frame)}`);
   }
   return problems;
 }
 
-// Every one of `players` joins with their own keys and takes a fighter that nobody else has. `up` changes the team that often.
-async function join(page, players, up = 0) {
+// Every one of `players` joins with their own keys and takes a fighter that nobody else has. `teams` says how often each
+// changes the team: a versus match offers "Independent" first, then team 1.
+async function join(page, players, teams = []) {
   const {playerKeys} = await page.state();
   const press = (player, key) => page.key(keyOf(playerKeys[player][KEY[key]]), {after: 120});
   for (const player of players) await press(player, 'attack');
@@ -80,9 +87,13 @@ async function join(page, players, up = 0) {
   if (Object.keys(chosen).join() !== players.join() || new Set(Object.values(chosen)).size !== players.length) {
     throw new Error('Not everybody has a fighter of their own: ' + JSON.stringify(chosen));
   }
-  for (const player of players) for (let i = 0; i < up; i++) await press(player, 'up');
-  for (const player of players) await press(player, 'attack');
-  await press(players[0], 'jump');
+  for (const [i, player] of players.entries()) {
+    await press(player, 'attack');
+    for (let n = 0; n < (teams[i] || 0); n++) await press(player, 'right');
+    await press(player, 'attack');
+  }
+  await hurry(page, keyOf(playerKeys[players[0]][KEY.jump]));
+  await reachPhase(page, 'count');
   return chosen;
 }
 
@@ -133,29 +144,29 @@ async function seats({page, album, edition, url, qa}) {
     await holdClock(page);
     await play(page, 40);
   };
-  const computers = async count => {
-    await reachPhase(page, 1);
-    await page.click(280 + 30 * count + 10, 293);
-  };
-
-  // Everybody together, the others without the first player, and somebody alone whose team the computer could get as well.
-  for (const [players, up] of [[[0, 1, 2, 3], 0], [[1, 2, 3], 0], [[2], 0], [[0], 1]]) {
+  // Everybody together, the others without the first player, and somebody alone who sits behind the computer or took team 2.
+  for (const [players, teams] of [[[0, 1, 2, 3], [1, 2, 1, 2]], [[1, 2, 3], []], [[2], [1]], [[0], [2]]]) {
     await page.start(url);
     await toPlayers(page, edition, 'vs');
-    const chosen = await join(page, players, up);
-    await computers(players.length > 1 ? 0 : 1);
-    await reachPhase(page, 2);
-    await page.click(...optionRow(0));
+    const chosen = await join(page, players, teams);
+    if (players.length > 1) await addComputers(page, 0, 'vs');
+    else {
+      // The computer keeps the team it is offered first. The player confirms it with their own key.
+      await page.key('Enter');
+      const attack = keyOf((await page.state()).playerKeys[players[0]][KEY.attack]);
+      for (const key of [attack, attack]) await page.key(key);
+      await reachPhase(page, 'options');
+    }
+    await page.click(...option('fight'));
     await fight();
-    await check(`vs with ${players.map(player => player + 1).join(' ')}${up ? ' in team 2' : ''}`, chosen);
+    await check(`vs with ${players.map(player => player + 1).join(' ')}${teams.length ? ` in team ${teams.join(' ')}` : ''}`, chosen);
   }
 
   await page.start(url);
   await toPlayers(page, edition, 'vs');
   const pair = await join(page, [0, 1]);
-  await computers(0);
-  await reachPhase(page, 2);
-  await page.click(...optionRow(0));
+  await addComputers(page, 0, 'vs');
+  await page.click(...option('fight'));
   await fight();
   if (qa) await health(page, (await page.state()).fighters.slice(1), 1);
   if (await win(page, 0)) {
@@ -169,9 +180,9 @@ async function seats({page, album, edition, url, qa}) {
     await page.start(url);
     await toPlayers(page, edition, 'stage');
     const team = await join(page, [0, 1, 2, 3]);
-    await reachPhase(page, 2);
-    for (let i = 0; i < 5 && name === 'survival'; i++) await page.click(...optionRow(1)); // It comes after the five chapters.
-    await page.click(...optionRow(0));
+    await addComputers(page, 0, 'stage');
+    for (let i = 0; i < 5 && name === 'survival'; i++) await page.click(...option('arena')); // It comes after the five chapters.
+    await page.click(...option('fight'));
     await fight();
     if ((await page.state()).survivalWave > 0 !== (name === 'survival')) album.fail(name, 'another choice has started');
     await check(`${name} with 1 2 3 4`, team);
@@ -179,10 +190,10 @@ async function seats({page, album, edition, url, qa}) {
 
   await page.start(url);
   await toPlayers(page, edition, 'battle');
-  const heroes = await join(page, [0, 1, 2, 3]);
-  await computers(0);
+  const heroes = await join(page, [0, 1, 2, 3], [0, 1, 0, 1]); // Everybody starts in team 1.
+  await addComputers(page, 0, 'battle');
   await inScene(page, 'army');
-  await page.click(397, 128 + 44 * 5 + 16);
+  await page.click(397, 486);
   await fight();
   await check('battle with 1 2 3 4', heroes);
 
@@ -257,4 +268,4 @@ async function tournament({page, album, edition, url, qa}, mode, check) {
   if (!qa) album.note(mode, 'the match after a victory needs --qa');
 }
 
-module.exports = {seats, followers, keyProblems, stopped, running};
+module.exports = {seats, followers, keyProblems, stopped, running, KEY, people, join};

@@ -8,7 +8,10 @@ const inScene = (page, name) => page.until(
   `window.__lf2KateWeb.getState().scene === ${SCENE[name]}`, `the ${name} scene`, name === 'battle' ? 90000 : 8000);
 const titleRow = (edition, row) => [400, (KATE.has(edition) ? 164 + 32 * row : 216 + 34 * row) + 14];
 const modeRow = row => [415, 208 + 30 * row + 12];
-const optionRow = row => [397, 210 + 38 * row + 15];
+// The match options, from top to bottom.
+const OPTIONS = {fight: 26, resetAll: 49, resetRandom: 74, arena: 98, difficulty: 122, exit: 146};
+const option = name => [155, OPTIONS[name]];
+const countBox = count => [280 + 30 * count + 10, 293];
 
 async function toModes(page, edition) {
   await page.click(...titleRow(edition, 0));
@@ -21,9 +24,32 @@ async function toPlayers(page, edition, mode) {
   await inScene(page, 'players');
 }
 
+// `charPhase` in the engine's state JSON: people choose, then how many computers join, then each of those, then the options.
+const PHASE = {players: 0, count: 1, computers: 2, options: 3};
 const phase = page => page.run('window.__lf2KateWeb.getState().charPhase');
-const reachPhase = (page, wanted) => page.until(
-  `window.__lf2KateWeb.getState().charPhase === ${wanted}`, `phase ${wanted} of the character selection`, 12000);
+const reachPhase = (page, name) => page.until(
+  `window.__lf2KateWeb.getState().charPhase === ${PHASE[name]}`, `the ${name} of the character selection`, 12000);
+const press = async (page, keys) => { for (const key of keys) await page.key(key); };
+// Everybody who joined is ready. Takes the rest of the time for others to join away.
+const hurry = (page, jump = 'KeyK') => press(page, Array(5).fill(jump));
+
+// The first player joins and takes what is offered: a fighter drawn by lot, in team 1 where there are teams.
+async function lockIn(page, mode) {
+  await press(page, {stage: ['KeyJ', 'KeyJ'], battle: ['KeyJ', 'KeyJ', 'KeyJ']}[mode] || ['KeyJ', 'KeyJ', 'KeyD', 'KeyJ']);
+  await hurry(page);
+  await reachPhase(page, 'count');
+}
+
+// Adds computers with fighters drawn by lot. In a versus match they join team 2 and team 1 by turns.
+async function addComputers(page, count, mode) {
+  await reachPhase(page, 'count');
+  await page.click(...countBox(count));
+  for (let i = 0; i < count; i++) {
+    await press(page, {stage: ['KeyJ'], battle: ['KeyJ', 'KeyJ']}[mode]
+      || ['KeyJ', ...(i % 2 ? ['KeyD'] : ['KeyA', 'KeyA', 'KeyA']), 'KeyJ']);
+  }
+  await reachPhase(page, 'options');
+}
 
 const player = (id, team) => id | team << 16;
 
@@ -74,6 +100,6 @@ const inMatch = async page => {
 };
 
 module.exports = {
-  KATE, SCENE, MODES, inScene, titleRow, modeRow, optionRow, toModes, toPlayers, phase, reachPhase, player, lockstep, step,
-  holdClock, play, inMatch,
+  KATE, SCENE, MODES, PHASE, OPTIONS, inScene, titleRow, modeRow, option, countBox, toModes, toPlayers, phase, reachPhase,
+  hurry, lockIn, addComputers, player, lockstep, step, holdClock, play, inMatch,
 };

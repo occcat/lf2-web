@@ -20,7 +20,6 @@ fn seat_fighters(app: &mut Lf2App) {
             is_human: seat == 0,
             roster_idx: picks[seat],
             team: 1 + seat as i32 % 2,
-            ..CharSlotUi::default()
         };
     }
 }

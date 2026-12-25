@@ -333,9 +333,10 @@ impl RollbackMatchSession {
         if let Some(desync) = self.session.last_desync {
             let player = desync.peer_id.0 + 1;
             let text = match desync.cause {
-                DesyncCause::OtherVersion { .. } => {
+                DesyncCause::OtherVersion { .. } | DesyncCause::OtherEngine => {
                     format!("Player {player} runs another version of the game!")
                 }
+                DesyncCause::OtherData => format!("Player {player} has other game data files!"),
                 DesyncCause::StateHash { .. } | DesyncCause::RollbackOutOfReach => {
                     format!("Out of sync with player {player}! Please start a new match.")
                 }
@@ -388,8 +389,9 @@ impl RollbackMatchSession {
         let r = &self.last_report;
         let h32 = self.session.sim.world.state_hash32();
         let desync = self.session.last_desync.is_some();
+        let game = self.session.game();
         format!(
-            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"stalledTicks\":{},\"stateHash32\":{},\"subtickInterp\":{}}}",
+            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"stalledTicks\":{},\"stateHash32\":{},\"engine\":\"{:08x}\",\"data\":\"{:08x}\",\"subtickInterp\":{}}}",
             self.local_slot,
             self.player_mask,
             self.session.sim.world.tick_count,
@@ -405,6 +407,8 @@ impl RollbackMatchSession {
             desync,
             r.stall.map_or(0, |stall| stall.waited_ticks),
             h32,
+            game.engine,
+            game.data,
             subtick_interp
         )
     }

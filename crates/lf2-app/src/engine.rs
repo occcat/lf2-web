@@ -39,12 +39,14 @@ use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     starting_slot, step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot,
     NoopObserver, PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
-    WorldRollbackSim, WorldState,
+    WorldRollbackSim, WorldState, ENGINE_FINGERPRINT,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
-use lf2_net::{PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue};
+use lf2_net::{
+    GameIdentity, PeerId, RemotePeerConfig, SessionConfig, TickReport, WasmDatagramQueue,
+};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 use lf2_stream::{MountedPack, PendingMountQueue, StreamError};
 
@@ -1762,6 +1764,15 @@ impl Lf2App {
     // Stage-2 Sub-5ms GGPO Deterministic Rollback Netplay (`lf2-net`)
     // =========================================================================
 
+    /// What everybody in a rollback match has to have in common with us.
+    pub fn game_identity(&self) -> GameIdentity {
+        GameIdentity {
+            edition: self.edition().as_index() as u8,
+            engine: ENGINE_FINGERPRINT,
+            data: self.db.as_ref().map_or(0, |db| db.gameplay_digest),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_rollback_with_transport(
         &mut self,
@@ -1856,6 +1867,7 @@ impl Lf2App {
             local_players: vec![local_slot as usize],
             remote_peers,
             spectator_delay_frames: 2,
+            game: self.game_identity(),
         };
 
         self.visual_interp.enabled = true;

@@ -1507,6 +1507,21 @@ impl WorldState {
         }
     }
 
+    /// Where a weapon comes down, on x and z. A stage that is not open to its end gets the weapons in
+    /// the part that players can reach. In the order of the original, whose random numbers it takes.
+    fn draw_sky_drop(&mut self) -> (i32, i32) {
+        let width = match self.stage_player_x_bound {
+            0 => self.bg_width,
+            bound => bound,
+        };
+        let mut place = |length: i32| {
+            let cell = self.rng.next(0, 30);
+            self.rng.next(0, 30) + 30 + cell * ((length - 60) / 30)
+        };
+        let x = place(width);
+        (x, self.bg_zmin + place(self.bg_zmax - self.bg_zmin))
+    }
+
     fn step_mid_frame_combat<O: SimObserver>(
         &mut self,
         db: &AssetDb,
@@ -1565,9 +1580,9 @@ impl WorldState {
             for (idx, fp) in db.files.iter().enumerate() {
                 if fp.id >= 100
                     && fp.id < 200
-                    && !(db.edition == Edition::Ntsd && (fp.id == MILK_DAT || fp.id == BEER_DAT))
                     && ((fp.id != MILK_DAT && fp.id != BEER_DAT)
                         || (self.rng.next(0, 2) != 0
+                            && db.edition != Edition::Ntsd
                             && !matches!(
                                 self.mode,
                                 GameMode::Stage
@@ -1582,21 +1597,7 @@ impl WorldState {
             }
             if !cands.is_empty() {
                 if let Some(fs) = self.pool.find_free_slot(50) {
-                    // Within the bound of a stage, so that the players can get it. The place is drawn
-                    // before the weapon.
-                    let width = match self.stage_player_x_bound {
-                        0 => self.bg_width,
-                        bound => bound,
-                    };
-                    let depth = if self.bg_zmax > self.bg_zmin + 60 {
-                        self.bg_zmax - self.bg_zmin - 60
-                    } else {
-                        60
-                    };
-                    let steps = self.rng.next(0, 30);
-                    let sx = self.rng.next(0, 30) + 30 + steps * ((width - 60) / 30);
-                    let steps = self.rng.next(0, 30);
-                    let sz = self.rng.next(0, 30) + self.bg_zmin + 30 + steps * (depth / 30);
+                    let (sx, sz) = self.draw_sky_drop();
                     let wf_idx = cands[self.rng.next(0, cands.len() as i32) as usize];
                     let wf = db.file(wf_idx).unwrap();
                     let w = &mut self.pool.slots[fs.as_usize()];

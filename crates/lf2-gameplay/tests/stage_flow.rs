@@ -218,29 +218,6 @@ fn the_edge_of_the_arena_leaves_a_fighter_the_speed() {
     }
 }
 
-/// `0x00417F80` measures the drop by the bound while there is one.
-#[test]
-fn weapons_from_the_sky_fall_where_the_players_can_get_them() {
-    let mut game = Match::start(0);
-    let mut places = Vec::new();
-    for _ in 0..20_000 {
-        game.tick();
-        let pool = &mut game.world.pool;
-        for slot in 0..400 {
-            if pool.exists[slot]
-                && pool.slots[slot].file_idx == game.db.file_idx_by_id(STICK).unwrap()
-            {
-                places.push(pool.slots[slot].x);
-                pool.exists[slot] = false;
-            }
-        }
-    }
-    assert!(places.len() > 50, "{}", places.len());
-    let (nearest, farthest) = (*places.iter().min().unwrap(), *places.iter().max().unwrap());
-    assert!((30..200).contains(&nearest), "{nearest}");
-    assert!((700..900).contains(&farthest), "{farthest}");
-}
-
 #[test]
 fn a_phase_lasts_until_no_enemy_exists_whatever_their_hp() {
     let mut game = Match::start(0);

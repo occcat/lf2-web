@@ -36,10 +36,10 @@ pub use menu_render::{
     RecordingNotifyState,
 };
 pub use scenes::battle_setup::{
-    calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,
-    format_battle_formation, format_battle_multiplier, is_ntsd_forbidden_slot,
-    is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup, BattleUnitSlot,
-    BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP, BATTLE_UNIT_IDS,
+    cycle_battle_multiplier_next, cycle_battle_multiplier_prev, format_battle_formation,
+    format_battle_multiplier, is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup,
+    BattleUnitSlot, BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
+    BATTLE_UNIT_IDS,
 };
 pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
@@ -144,12 +144,11 @@ impl MenuRouter {
 
     /// Transitions directly to `next_scene`, running standard enter hooks and clearing battle F-key latches.
     pub fn change_scene(&mut self, next_scene: SceneId, vfs: Option<&MemoryVfs>) {
-        let from = std::mem::replace(&mut self.scene, next_scene);
+        self.scene = next_scene;
         self.input.clear_fkey_latches();
         match next_scene {
             SceneId::Title => self.title.on_enter(&mut self.visual_rng),
             SceneId::Options => self.options.init(&self.control_cfg, vfs),
-            SceneId::CharSelect if from == SceneId::Battle => self.char_select.resume(),
             SceneId::CharSelect => self.char_select.enter(self.char_select.selected_mode),
             SceneId::BattleSetup => self.battle_setup.enter(self.edition),
             SceneId::ReplayBrowser => {
@@ -415,7 +414,7 @@ mod tests {
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 52);
+        assert_eq!(obj.len(), 53);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

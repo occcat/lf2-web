@@ -469,6 +469,7 @@ fn a_match_returns_to_its_options() {
         assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
         assert_eq!(app.router.char_select.option, MatchOption::Fight);
         assert_eq!(app.router.char_select.slots, chosen);
+        assert_eq!(app.audio.bgm.wma_path(), "bgm/stage1.wma");
     }
 }
 

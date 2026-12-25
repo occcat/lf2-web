@@ -5,7 +5,7 @@
 //! it, so neither [`WorldState::state_hash64`] nor the golden hashes can silently fall behind.
 
 use crate::{
-    AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
+    ArmyDamage, AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
     BattleSkirmishRuntime, BattleUnitSlot, CorpseTimers, HitSpark, LuaDialogueBanner, Object,
     ObjectPool, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState,
     SurvivalDifficulty, SurvivalRuntime, TournamentContestant, TournamentController,
@@ -349,7 +349,7 @@ digest_structs! {
     }
     StageRuntime {
         active_queue, current_stage_id, current_phase, phase_ticks, cleared, failed, phase_spawned,
-        phase_has_boss, difficulty, human_players, bg_width, bg_zmin, bg_zmax, hero_bag,
+        phase_has_boss, difficulty, human_players, bound, bg_zmin, bg_zmax, hero_bag,
         hero_bag_cursor, vars, input_locked,
     }
     SurvivalRuntime {
@@ -362,7 +362,8 @@ digest_structs! {
     BattleSkirmishRuntime { armies, battle_over, winning_team }
     BattleHudContext {
         slot_count, unit_ids, reserve_counts, active_caps, bg_width, bg_zmin, bg_zmax,
-        team1_kills_or_deaths, team2_kills_or_deaths, team1_formation, team2_formation,
+        team1_kills_or_deaths, team2_kills_or_deaths, #[output] damage_taken, team1_formation,
+        team2_formation,
         team1_ratio_mode, team2_ratio_mode, team1_defense, team2_defense, battle_over,
     }
     BattleHudResult {
@@ -396,6 +397,15 @@ digest_structs! {
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
         input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+    }
+}
+
+/// Adds nothing while no army was hurt, so that the other modes hash as they did without it.
+impl Digest for ArmyDamage {
+    fn digest(&self, sink: &mut impl Sink) {
+        if *self != Self::default() {
+            self.0.digest(sink);
+        }
     }
 }
 
@@ -465,7 +475,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             battle_runtime,
             battle_hud_ctx,
             last_battle_hud,
-            battle_troop_death_counted,
+            army_fallen,
             corpse_timers,
             tournament_mgr,
             tournament_active_match,

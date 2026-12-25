@@ -37,7 +37,7 @@ pub use battle::{
     calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,
     format_battle_formation, format_battle_multiplier, format_battle_replay_filename,
     format_battle_status_hud, format_stage_hud, format_survival_stage_hud,
-    step_battle_mode_spawner_and_hud, BattleArchetype, BattleArmy, BattleHudContext,
+    step_battle_mode_spawner_and_hud, ArmyDamage, BattleArchetype, BattleArmy, BattleHudContext,
     BattleHudResult, BattleSkirmishRuntime, BattleUnitSlot, BATTLE_MULTIPLIER_MAX,
     BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
 };

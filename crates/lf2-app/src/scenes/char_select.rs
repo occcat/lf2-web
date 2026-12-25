@@ -186,10 +186,10 @@ impl CharSelectScene {
     }
 
     /// Goes back to the options after a match, with everybody still in their seats.
-    pub fn resume(&mut self) {
+    pub fn resume(&mut self, mouse: (i16, i16)) {
         self.phase = CharSelectPhase::MatchOptions;
         self.option = MatchOption::Fight;
-        self.last_mouse = (-1, -1);
+        self.last_mouse = mouse;
     }
 
     /// Resets arena/stage selection defaults (used during edition hot-reload).

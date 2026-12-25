@@ -67,6 +67,32 @@ impl Default for CorpseTimers {
     }
 }
 
+/// Ticks in a row that a character may spend in hit pauses before [`PAUSE_BREAK_TICKS`] set in.
+///
+/// Whoever hits and whoever is hit stand still for a few ticks. Nobody can act in that time, not
+/// even fall. Attacks that follow each other fast enough renew the pause before it is over, so two
+/// fighters can hold each other in the air for good, and a beam the one it bounces off. The original
+/// has no limit, see `docs/original-parity.md`.
+///
+/// No move that ends by itself holds anybody for longer than 201 ticks, so this cuts only those that
+/// go on until a key is pressed.
+pub const MAX_PAUSE_TICKS: i16 = 210;
+
+/// Ticks without a pause that a character gets after [`MAX_PAUSE_TICKS`]. Hits count as always.
+/// That is enough to drop from the air or to walk out of an attack.
+pub const PAUSE_BREAK_TICKS: i16 = 15;
+
+/// For each object, the ticks it has been in a hit pause, or as a negative number the ticks that are
+/// left of its break.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PauseTimers(pub [i16; MAX_OBJECTS]);
+
+impl Default for PauseTimers {
+    fn default() -> Self {
+        Self([0; MAX_OBJECTS])
+    }
+}
+
 /// Player slot metadata (`0..8`) used by input dispatch, Stage, Tournament, and Camera.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PlayerSlotConfig {
@@ -211,6 +237,7 @@ pub struct WorldState {
     /// twice.
     pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
+    pub pause_timers: PauseTimers,
     pub tournament_mgr: TournamentManager,
     /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
@@ -289,6 +316,7 @@ impl WorldState {
             last_battle_hud: BattleHudResult::default(),
             army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
+            pause_timers: PauseTimers::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -369,6 +397,7 @@ impl WorldState {
             last_battle_hud,
             army_fallen,
             corpse_timers,
+            pause_timers,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -425,6 +454,7 @@ impl WorldState {
         self.last_battle_hud = BattleHudResult::default();
         self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
+        self.pause_timers = PauseTimers::default();
         self.audio_events.clear();
         self.world_events.clear();
     }
@@ -965,6 +995,8 @@ impl WorldState {
             self.step_mid_frame_combat(db, unlock_chars, observer);
         }
 
+        self.break_endless_pauses(db);
+
         // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
         self.step_loop_3(db, input, observer);
 
@@ -1462,6 +1494,29 @@ impl WorldState {
         (obj.x_velocity, obj.y_velocity, obj.z_velocity) = (0.0, 0.0, 0.0);
         (obj.pic_x_gain, obj.y_accl, obj.z_accl) = (0.0, 0.0, 0.0);
         true
+    }
+
+    /// Counts for [`MAX_PAUSE_TICKS`] and ends the pauses of everybody who has a break. Runs right
+    /// after the attacks of the tick, so that nothing sees the pause they just renewed.
+    fn break_endless_pauses(&mut self, db: &AssetDb) {
+        for (slot, timer) in self.pause_timers.0.iter_mut().enumerate() {
+            let object = &mut self.pool.slots[slot];
+            let is_character = self.pool.exists[slot]
+                && (db.file(object.file_idx)).is_some_and(|f| f.obj_type == TYPE_CHARACTER);
+            if !is_character {
+                *timer = 0;
+            } else if *timer < 0 {
+                *timer += 1;
+                object.shaking = 0;
+            } else if object.shaking == 0 {
+                *timer = 0;
+            } else if *timer < MAX_PAUSE_TICKS {
+                *timer += 1;
+            } else {
+                *timer = 1 - PAUSE_BREAK_TICKS;
+                object.shaking = 0;
+            }
+        }
     }
 
     /// Which of the two armies in battle mode the object in `slot` belongs to.

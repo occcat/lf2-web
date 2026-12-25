@@ -1534,12 +1534,16 @@ impl WorldState {
                     self.pool.slots[i].file_idx = orig_fidx;
                     self.pool.slots[i].frame_id1 = 245;
                     self.pool.slots[i].uid = -1;
+                    // The colours of whoever he became along the way. Not so in the original, which
+                    // shows him in the wrong poses from here on, see `docs/original-parity.md`.
+                    self.pool.slots[i].pic_no_gain = 0;
                     for c in 0..MAX_OBJECTS {
                         if self.pool.exists[c]
                             && self.pool.slots[c].clone == i as i32
                             && self.pool.slots[c].hp > 0
                         {
                             self.pool.slots[c].file_idx = orig_fidx;
+                            self.pool.slots[c].pic_no_gain = 0;
                             self.pool.slots[c].frame_id1 =
                                 if self.pool.slots[c].y < 0 { 212 } else { 0 };
                         }

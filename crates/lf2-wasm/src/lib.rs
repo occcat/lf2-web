@@ -998,6 +998,17 @@ pub extern "C" fn lf2_qa_stage_phase_count(stage: i32) -> i32 {
     with_host(|host| host.qa_stage_phase_count(stage))
 }
 
+/// Computers who start the next stage match on the side of the player. Negative ids are left out.
+#[cfg(feature = "qa")]
+#[no_mangle]
+pub extern "C" fn lf2_qa_stage_allies(first: i32, second: i32, third: i32) {
+    let allies: Vec<i32> = [first, second, third]
+        .into_iter()
+        .filter(|&id| id >= 0)
+        .collect();
+    with_host(|host| host.qa_stage_allies(&allies));
+}
+
 #[cfg(feature = "qa")]
 #[no_mangle]
 pub extern "C" fn lf2_qa_stage_start(
@@ -1483,6 +1494,69 @@ jump_distancez 3.0
             hash(&report, "liveHash")
         };
         assert_ne!(fused_with_owner(1), fused_with_owner(2));
+    }
+
+    fn stage_with_allies(allies: &[i32]) -> QaHost {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_stage_allies(allies);
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 0, 1, 0), 1);
+        host
+    }
+
+    #[test]
+    fn computers_join_the_player_for_one_stage_match() {
+        let mut host = stage_with_allies(&[1, 11]);
+        let seated = |host: &QaHost, slot: usize| {
+            let fighter = &host.world.pool.slots[slot];
+            (host.world.pool.exists[slot], fighter.team, fighter.owner)
+        };
+        assert_eq!(seated(&host, 11), (true, 1, 11));
+        assert_eq!(seated(&host, 12), (true, 1, 12));
+        assert!(host.world.slots[0].is_human && !host.world.slots[1].is_human);
+        let report = host.qa_stage_advance(10, 0);
+        for part in [
+            "\"team\":[{\"seat\":0,\"slot\":0,\"id\":11,",
+            "{\"seat\":1,\"slot\":11,\"id\":1,",
+            "{\"seat\":2,\"slot\":12,\"id\":11,",
+            "\"boards\":[]",
+        ] {
+            assert!(report.contains(part), "{part} is missing: {report}");
+        }
+
+        // The next match is played alone again, and says nothing about a team.
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 0, 1, 0), 1);
+        assert!(!host.world.pool.exists[11] && !host.world.slots[1].joined);
+        assert!(!host.qa_stage_advance(10, 0).contains("\"team\""));
+
+        // So is the one after a computer whom the menu does not offer.
+        host.qa_stage_allies(&[99]);
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 0, 1, 0), -1);
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 0, 1, 0), 1);
+        assert!(!host.world.pool.exists[11]);
+    }
+
+    #[test]
+    fn a_match_goes_on_until_the_last_computer_falls_and_the_scores_are_up() {
+        let mut host = stage_with_allies(&[1]);
+        host.qa_stage_advance(5, 0);
+        host.world.pool.slots[0].hp = 0;
+        let report = host.qa_stage_advance(400, 0);
+        assert!(report.contains("\"status\":\"running\""), "{report}");
+        assert!(report.contains("\"down\":400,"), "{report}");
+        assert_eq!(host.world.round_counter, 0);
+
+        host.world.pool.slots[11].hp = 0;
+        let report = host.qa_stage_advance(400, 0);
+        assert!(report.contains("\"status\":\"defeat\""), "{report}");
+        assert!(report.contains("\"round\":144,"), "{report}");
+        let (_, board) = report.split_once("\"boards\":[").expect("a score board");
+        assert!(board.contains("\"cleared\":false"), "{board}");
+        assert_eq!(board.matches("\"seat\"").count(), 2, "{board}");
+        let kills = host.world.pool.slots[11].kills;
+        assert!(kills > 0, "the computer went on fighting: {board}");
+        assert!(board.contains(&format!("\"kills\":{kills},")), "{board}");
     }
 
     #[test]

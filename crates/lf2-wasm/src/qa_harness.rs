@@ -12,7 +12,9 @@ use lf2_core::{
     CtrlAction, Edition, ObjSlot, ReplayFrame10, VirtualKey, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS,
     STATE_FALLING, STATE_LYING, STATE_PICKED_CAUGHT, TYPE_CHARACTER, TYPE_CRIMINAL,
 };
-use lf2_gameplay::{initiate_grapple, world_process_firzen_fusion, Object, SimObserver};
+use lf2_gameplay::{
+    initiate_grapple, starting_slot, world_process_firzen_fusion, Object, SimObserver,
+};
 use lf2_render::Camera;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -100,6 +102,11 @@ pub struct QaStageRun {
     pub assisted: bool,
     pub cpu: bool,
     pub wave_goal: u32,
+    /// Computers who started on the side of the player. Only with them does a run report on the
+    /// team, and a lost match goes on until the score board is up.
+    pub allies: usize,
+    /// Ticks since the way out opened.
+    pub exit_ticks: i32,
     pub last_hp: i32,
     pub last_stage: u32,
     pub last_phase: u32,
@@ -146,6 +153,11 @@ impl UnstickKeys {
     }
 }
 
+/// The score board is drawn from this tick of `round_counter` on.
+const SCORE_BOARD: i32 = 101;
+/// Where `round_counter` stops until a player presses a key.
+const SCORE_BOARD_WAITS: i32 = 144;
+
 /// Unified pure-Rust Wasm + QA host wrapping [`Lf2App`] (zero `unsafe`).
 pub struct QaHost {
     pub app: Lf2App,
@@ -158,6 +170,8 @@ pub struct QaHost {
 
     // Stage QA state (tests/qa_stage.inc)
     pub stage_run: QaStageRun,
+    /// Computers who start the next stage match with the player.
+    stage_allies: Vec<i32>,
 
     /// Per-tick anomaly report, idle until `qa_audit_begin`.
     #[cfg(any(test, feature = "qa"))]
@@ -194,6 +208,7 @@ impl QaHost {
             visual_requested: BTreeSet::new(),
             visual_records: Vec::new(),
             stage_run: QaStageRun::default(),
+            stage_allies: Vec::new(),
             #[cfg(any(test, feature = "qa"))]
             audit: QaAudit::default(),
         }
@@ -1070,6 +1085,37 @@ impl QaHost {
             .unwrap_or(0)
     }
 
+    /// Computers who take the seats after the player in the next [`Self::qa_stage_start`], as if they
+    /// had been chosen in the menu. Later matches start without them.
+    pub fn qa_stage_allies(&mut self, characters: &[i32]) {
+        self.stage_allies = characters.to_vec();
+    }
+
+    /// Starts a stage like [`Lf2App::quick_stage`], with `allies` on the side of the player.
+    fn start_stage_with(&mut self, character: i32, allies: &[i32], stage_choice: i32) {
+        if allies.is_empty() {
+            self.quick_stage(character, stage_choice);
+            return;
+        }
+        self.ensure_ui_sounds_loaded();
+        self.unlock_lf2net();
+        let team = std::iter::once(character).chain(allies.iter().copied());
+        let mut seats = [lf2_app::CharSlotUi::default(); 8];
+        for (seat, (slot, id)) in seats.iter_mut().zip(team).enumerate() {
+            *slot = lf2_app::CharSlotUi {
+                joined: true,
+                is_human: seat == 0,
+                is_ready: true,
+                roster_idx: self.roster_index_for_id(id).unwrap_or(1),
+                team: 1,
+            };
+        }
+        self.router.char_select.slots = seats;
+        self.router.char_select.selected_mode = lf2_core::GameMode::Stage;
+        self.router.char_select.selected_stage_choice = stage_choice;
+        self.enter_battle_from_loading(false);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn qa_stage_start(
         &mut self,
@@ -1081,17 +1127,20 @@ impl QaHost {
         cpu: i32,
         wave_goal: u32,
     ) -> i32 {
+        let allies = std::mem::take(&mut self.stage_allies);
         if self.db.is_none() || stage < 0 || character < 0 {
             return 0;
         }
         // Summons and templates never appear in the character menu, so nobody can play them.
-        if self.roster_index_for_id(character).is_none() {
+        let mut team = std::iter::once(&character).chain(&allies);
+        if team.any(|&id| self.roster_index_for_id(id).is_none()) {
             return -1;
         }
         self.stage_run = QaStageRun {
             assisted: assisted != 0,
             cpu: cpu != 0,
             wave_goal,
+            allies: allies.len(),
             ..Default::default()
         };
         self.reset_input();
@@ -1103,7 +1152,7 @@ impl QaHost {
             .load_table(&table, seed.wrapping_mul(83), seed.wrapping_mul(211));
         self.router.char_select.difficulty = difficulty;
         self.world.difficulty = difficulty;
-        self.quick_stage(character, stage + 100);
+        self.start_stage_with(character, &allies, stage + 100);
 
         let Some(db) = self.app.db.as_ref() else {
             return 0;
@@ -1372,6 +1421,61 @@ impl QaHost {
         (living, hp)
     }
 
+    /// The seats of the team and the object slots they started in.
+    fn qa_team_slots(&self) -> impl Iterator<Item = (usize, usize)> {
+        (0..=self.stage_run.allies).map(|seat| (seat, starting_slot(seat, seat == 0)))
+    }
+
+    /// Computers of the team who are still on their feet.
+    fn qa_allies_standing(&self) -> usize {
+        let pool = &self.world.pool;
+        self.qa_team_slots()
+            .skip(1)
+            .filter(|&(_, slot)| pool.exists[slot] && pool.slots[slot].hp > 0)
+            .count()
+    }
+
+    /// Everybody of the team with what the score board says about them. Somebody who is not there has
+    /// no `id`; `fused` tells whether they are part of another fighter at the moment.
+    fn qa_team(&self) -> String {
+        let pool = &self.world.pool;
+        let mut out = String::from("[");
+        for (seat, slot) in self.qa_team_slots() {
+            if seat > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"seat\":{seat},\"slot\":{slot}");
+            let object = &pool.slots[slot];
+            let file = self.db.as_ref().and_then(|db| db.file(object.file_idx));
+            if let Some(file) = file.filter(|_| pool.exists[slot]) {
+                let _ = write!(
+                    out,
+                    ",\"id\":{},\"hp\":{},\"x\":{},\"y\":{},\"z\":{},\"frame\":{},\"kills\":{},\"attack\":{},\"lost\":{},\"mp\":{},\"picked\":{}}}",
+                    file.id,
+                    object.hp,
+                    object.x,
+                    object.y,
+                    object.z,
+                    object.frame_id1,
+                    object.kills as i32,
+                    object.total_attack as i32,
+                    object.hp_lost as i32,
+                    object.mp_used as i32,
+                    object.get_weapon_counter as i32
+                );
+            } else {
+                let fused = (0..MAX_OBJECTS).any(|other| {
+                    pool.exists[other]
+                        && pool.slots[other].fusion_state == 1
+                        && pool.slots[other].fusion_partner == Some(ObjSlot(slot as u16))
+                });
+                let _ = write!(out, ",\"id\":null,\"fused\":{fused}}}");
+            }
+        }
+        out.push(']');
+        out
+    }
+
     fn tap_vk(&mut self, vk: u8) {
         self.send_vk_down(vk);
         self.send_vk_up(vk);
@@ -1380,6 +1484,8 @@ impl QaHost {
     pub fn qa_stage_advance(&mut self, budget: i32, stop_after: i32) -> String {
         let mut events = String::new();
         let mut has_event = false;
+        let mut boards = Vec::new();
+        let team = self.stage_run.allies > 0;
 
         for _ in 0..budget.max(0) {
             if !self.stage_run.status.is_empty() {
@@ -1422,8 +1528,10 @@ impl QaHost {
             } else {
                 None
             };
-            let human =
+            let mut human =
                 crossing || target.is_some() || !self.stage_run.cpu || self.world.curtain_active;
+            // The score board belongs to the player, and the key that leads to the next chapter too.
+            human |= team && (self.world.stage_runtime.cleared || self.world.round_counter > 0);
             self.world.slots[0].is_human = human;
 
             self.qa_stage_keyboard(target, crossing);
@@ -1445,6 +1553,15 @@ impl QaHost {
                 }
             }
 
+            self.stage_run.exit_ticks = if crossing {
+                self.stage_run.exit_ticks + 1
+            } else {
+                0
+            };
+            // Everybody gets up again in the next section, so look who had fallen before it starts.
+            let fallen = self.stage_run.dead_ticks;
+            let standing = self.qa_allies_standing();
+            let last_round = self.world.round_counter;
             self.step_one_tick_noop();
             self.stage_run.ticks += 1;
 
@@ -1473,7 +1590,7 @@ impl QaHost {
                 has_event = true;
                 let _ = write!(
                     events,
-                    "{{\"tick\":{},\"fromStage\":{},\"fromPhase\":{},\"stage\":{},\"phase\":{},\"wave\":{},\"hp\":{}}}",
+                    "{{\"tick\":{},\"fromStage\":{},\"fromPhase\":{},\"stage\":{},\"phase\":{},\"wave\":{},\"hp\":{}",
                     self.stage_run.ticks,
                     self.stage_run.last_stage,
                     self.stage_run.last_phase,
@@ -1482,6 +1599,14 @@ impl QaHost {
                     wave,
                     self.stage_run.last_hp
                 );
+                if team {
+                    let exit = self.stage_run.exit_ticks;
+                    let _ = write!(
+                        events,
+                        ",\"down\":{fallen},\"standing\":{standing},\"exit\":{exit}"
+                    );
+                }
+                events.push('}');
                 if stage != self.stage_run.last_stage {
                     self.stage_run.completed_sections += 1;
                 }
@@ -1499,6 +1624,16 @@ impl QaHost {
                 self.stage_run.round_ticks = 0;
             }
 
+            if team && last_round < SCORE_BOARD && round >= SCORE_BOARD {
+                boards.push(format!(
+                    "{{\"tick\":{},\"stage\":{stage},\"cleared\":{},\"rows\":{}}}",
+                    self.stage_run.ticks,
+                    self.world.stage_runtime.cleared,
+                    self.qa_team()
+                ));
+            }
+
+            let over = if team { SCORE_BOARD_WAITS } else { 80 };
             if self.world.curtain_active && self.world.stage_runtime.cleared {
                 self.stage_run.status = "cleared".to_string();
             } else if self.world.is_survival_stage
@@ -1508,13 +1643,16 @@ impl QaHost {
                 self.stage_run.status = "wave-goal".to_string();
             } else if stop_after > 0 && self.stage_run.completed_sections >= stop_after {
                 self.stage_run.status = "section-goal".to_string();
-            } else if round >= 80
+            } else if round >= over
                 && self.stage_run.last_hp <= 0
                 && !self.world.stage_runtime.cleared
             {
                 let finale = self.qa_stage_finale();
                 self.stage_run.status = if finale { "finale" } else { "defeat" }.to_string();
-            } else if self.stage_run.dead_ticks >= 1800 && crossing {
+            } else if self.stage_run.dead_ticks >= 1800
+                && crossing
+                && self.qa_allies_standing() == 0
+            {
                 self.stage_run.status = "defeat-at-go".to_string();
             } else if self.stage_run.round_ticks >= 180 {
                 self.stage_run.status = "ending-stalled".to_string();
@@ -1565,6 +1703,15 @@ impl QaHost {
                     p.frame_id1
                 );
             }
+        }
+        if team {
+            let (down, exit) = (self.stage_run.dead_ticks, self.stage_run.exit_ticks);
+            let _ = write!(
+                out,
+                ",\"down\":{down},\"exit\":{exit},\"team\":{},\"boards\":[{}]",
+                self.qa_team(),
+                boards.join(",")
+            );
         }
         let _ = write!(out, ",\"enemySample\":[{details}],\"events\":[{events}]}}");
         out

@@ -378,7 +378,7 @@ class SummaryTests(unittest.TestCase):
                           first["boards"], first["board_problems"]), (1, 400, 1, 70, 1, 2, []))
         self.assertEqual(second["status"], "stalled")
         for text in ("| Deep (1) + John (2) | 0 | 否 | 2 | 2 1 | 1 0 | 1 | 400 | 1 | 70 | 44 | defeat×1 stalled×1 |",
-                     "| 电脑 2 hp9，途中加入 7 hp8 | 已清完，没走出右边（出口 800）：电脑 2（x 300，帧 7） |"):
+                     "| 电脑 2 hp9，途中加入 1 人 | 已清完，没走出右边（出口 800）：电脑 2（x 300，帧 7） |"):
             self.assertIn(text, markdown)
 
     def test_score_boards_are_checked(self):

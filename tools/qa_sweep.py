@@ -40,8 +40,8 @@ TEAMS = {
     "ver3": ((7, 52), (3, 8, 2), (10, 6, 5, 4), (30, 51, 60, 55), (52, 30, 31)),
     "ntsd": ((2, 11), (16, 1, 3), (7, 14, 12, 5), (30, 50, 9, 38), (50, 30, 31)),
 }
-# Far beyond what anybody can reach within the budget of a run.
-SCORE_LIMIT = 1_000_000
+# Out of reach within the budget of a run, even for somebody who is healed all the time.
+SCORE_LIMIT = 100_000_000
 SHEET = re.compile(r"(?<!\S)file\S*\s+(\S+)\s+w:\s*(\d+)\s+h:\s*(\d+)\s+row:\s*(\d+)\s+col:\s*(\d+)")
 STAGE_ID = re.compile(r"<stage>\s*id:\s*(\d+)")
 STAGE_SPAWN = re.compile(r"\bid:\s*(\d+)[^\n]*?\bact:\s*(\d+)")
@@ -464,7 +464,7 @@ def board_problems(row):
 
 
 def team_outcome(row):
-    """Condense one run with computers. A section counts as carried if they ended it without the player."""
+    """Condense one run with computers. A section counts as carried if it ended without the player."""
     if not row.get("team"):
         return {"carried": 0, "alone": 0, "lost_allies": 0, "exit": 0, "chapters": 0, "boards": 0,
                 "board_problems": [], "down": 0, "exit_at": 0, "held": 0, "team": [], "standing": []}
@@ -617,11 +617,13 @@ def render_teams(runs, name):
              " ".join(f"{status}×{count}" for status, count in Counter(run["status"] for run in group).items()))
             for (team, start, assisted), group in groups.items()]
     lines = ["带电脑队友的闯关，第一名是玩家：", "", table(
-        ("队伍", "起点", "辅助", "局数", "各局通过小关", "各局战绩榜（过关）", "玩家倒下后由电脑打完", "其中最久（帧）",
+        ("队伍", "起点", "辅助", "局数", "各局通过小关", "各局战绩榜（过关）", "玩家倒下后由同伴打完", "其中最久（帧）",
          "有电脑倒下的小关", "出口最久没走完（帧）", "战绩榜后面还在打（帧）", "结果"), rows), ""]
     def standing(run):
-        roles = {None: "途中加入", 0: "玩家"}
-        return "，".join(f"{roles.get(f['seat'], '电脑')} {f['id']} hp{f['hp']}" for f in run["standing"]) or "无"
+        seated = [f"{'电脑' if f['seat'] else '玩家'} {f['id']} hp{f['hp']}"
+                  for f in run["standing"] if f["seat"] is not None]
+        joined = len(run["standing"]) - len(seated)
+        return "，".join(seated + ([f"途中加入 {joined} 人"] if joined else [])) or "无"
 
     if stuck := [run for run in runs if run["status"] in (*STUCK, "ending-stalled", "left-battle")]:
         lines += [table(("停住的队伍", "起点", "种子", "位置", "玩家倒下（帧）", "还站着的己方", "剩余敌人"),

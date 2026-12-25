@@ -18,6 +18,7 @@ use lf2_net::MatchLobby;
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::saved_controls;
 use crate::sfx::SfxSender;
 
 /// Production 64-bit native host wrapping [`Lf2App`].
@@ -32,6 +33,8 @@ pub struct AppDesktopHost {
     mounted_files: usize,
     pending_bgm: VecDeque<BgmCommand>,
     fullscreen_toggle: bool,
+    /// Where the player's control settings are kept. Without a place they last for this run.
+    controls_dir: Option<PathBuf>,
 }
 
 impl AppDesktopHost {
@@ -63,6 +66,7 @@ impl AppDesktopHost {
             mounted_files,
             pending_bgm: VecDeque::new(),
             fullscreen_toggle: false,
+            controls_dir: None,
         };
         host.drain_app_events();
         host
@@ -82,6 +86,36 @@ impl AppDesktopHost {
 
     pub fn manifest_loaded(&self) -> bool {
         self.app.manifest_loaded
+    }
+
+    /// Goes back to the control settings that the player saved in an earlier run, and keeps new ones
+    /// in the same directory.
+    pub fn keep_controls_in(&mut self, dir: PathBuf) {
+        let edition = self.app.edition;
+        let file = saved_controls::file(&dir, edition);
+        let text = saved_controls::read(&dir, edition).unwrap_or_else(|err| {
+            eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
+            Some(String::new())
+        });
+        if text.is_some_and(|text| !self.app.restore_controls(&text)) {
+            let file = file.display();
+            eprintln!("[lf2-desktop] {file} has no usable controls, the default ones are in use");
+        }
+        self.controls_dir = Some(dir);
+    }
+
+    fn write_controls(&mut self, edition: Edition, text: &str) {
+        let written = match &self.controls_dir {
+            Some(dir) => saved_controls::write(dir, edition, text).map_err(|err| {
+                let file = saved_controls::file(dir, edition);
+                format!("cannot write {}: {err}", file.display())
+            }),
+            None => Err("there is no directory for the controls".into()),
+        };
+        if let Err(err) = written {
+            eprintln!("[lf2-desktop] {err}");
+            self.app.controls_not_kept();
+        }
     }
 
     /// Spawns a non-blocking background thread to stream, verify (all 4 security guards),
@@ -137,6 +171,9 @@ impl AppDesktopHost {
                         .push_back(BgmCommand::SetVolume(v.clamp(0, 100) as u8));
                 }
                 HostCallbackEvent::ToggleFullscreen => self.fullscreen_toggle ^= true,
+                HostCallbackEvent::ControlsSaved { edition, text } => {
+                    self.write_controls(edition, &text);
+                }
                 HostCallbackEvent::NetHost { port } => self.host_from_menu(port),
                 HostCallbackEvent::NetConnect { ip, port } => self.join_from_menu(&ip, port),
                 HostCallbackEvent::NetCancel => self.lobby = None,
@@ -414,8 +451,10 @@ fn mount_raw_directory(root: &Path, vfs: &mut MemoryVfs) -> Result<usize, String
 mod tests {
     use super::*;
     use crate::host::FB_BYTE_LEN;
-    use lf2_app::scenes::options::FULLSCREEN_BUTTON;
+    use lf2_app::scenes::options::{key_box, FULLSCREEN_BUTTON, SAVE_BUTTON};
     use lf2_app::SceneId;
+    use lf2_core::CtrlAction;
+    use lf2_render::Rect;
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
@@ -442,5 +481,67 @@ mod tests {
         assert!(host.tick(33.0));
         assert!(host.take_fullscreen_toggle());
         assert!(!host.take_fullscreen_toggle(), "reported once");
+    }
+
+    #[test]
+    fn control_settings_are_there_again_in_the_next_run() {
+        let root = std::env::temp_dir().join(format!("lf2_controls_test_{}", std::process::id()));
+        let dir = root.join("made/when/needed");
+        let start = |edition, dir: &Path| {
+            let mut host = AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), edition)
+                .expect("graceful startup without assets");
+            host.keep_controls_in(dir.to_path_buf());
+            host
+        };
+        let up = |host: &AppDesktopHost| host.app.router.control_cfg.action_key(0, CtrlAction::Up);
+        let notice = |host: &AppDesktopHost| host.app.router.title.notice;
+        let click = |host: &mut AppDesktopHost, area: Rect| {
+            for buttons in [1, 0] {
+                host.on_mouse(area.x, area.y, buttons);
+                assert!(host.tick(33.0));
+            }
+        };
+        let change_up_to_t = |host: &mut AppDesktopHost| {
+            host.app.router.change_scene(SceneId::Options, None);
+            click(host, key_box(0, 0));
+            host.on_key(b'T', true);
+            host.on_key(b'T', false);
+            click(host, SAVE_BUTTON);
+            assert_eq!(host.app.router.scene, SceneId::Title);
+            assert_eq!(up(host), i32::from(b'T'));
+        };
+
+        let mut host = start(Edition::Kate1, &dir);
+        let default = up(&host);
+        assert_ne!(default, i32::from(b'T'));
+        assert!(!dir.exists(), "nothing was saved yet");
+        change_up_to_t(&mut host);
+        assert_eq!(notice(&host), None);
+
+        let host = start(Edition::Kate1, &dir);
+        assert_eq!((up(&host), notice(&host)), (i32::from(b'T'), None));
+        let host = start(Edition::Kate2, &dir);
+        assert_eq!((up(&host), notice(&host)), (default, None), "has its own");
+
+        // Half of the file is missing.
+        let file = saved_controls::file(&dir, Edition::Kate1);
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing but the file"
+        );
+        fs::write(&file, &text[..text.len() / 2]).unwrap();
+        let mut host = start(Edition::Kate1, &dir);
+        assert_eq!(up(&host), default);
+        assert!(notice(&host).unwrap().contains("cannot be read"));
+        change_up_to_t(&mut host);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+        // A file stands where the directory should be.
+        let mut host = start(Edition::Kate1, &file);
+        change_up_to_t(&mut host);
+        assert!(notice(&host).unwrap().contains("could not be stored"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

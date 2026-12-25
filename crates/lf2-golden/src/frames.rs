@@ -68,7 +68,7 @@ pub const SCENES: &[FrameScene] = &[
     },
     FrameScene {
         name: "curtain",
-        frames: 2,
+        frames: 5,
         draw: draw_curtain,
     },
     FrameScene {
@@ -425,11 +425,18 @@ fn draw_hud(studio: &mut Studio<'_>, frame: u32) {
     studio.renderer.draw_opponent_hp(&bars);
 }
 
+/// One page per frame: closing, open with the arrow, opening, open without it, nearly open.
 fn draw_curtain(studio: &mut Studio<'_>, frame: u32) {
-    studio.renderer.fill_surface(0x0011_2233);
-    studio
-        .renderer
-        .draw_curtain_wipe(&studio.assets.vfs, 4 + 7 * frame as i32);
+    let (strip_height, arrow) =
+        [(12, false), (0, true), (6, false), (0, false), (1, false)][frame as usize];
+    let r = &mut studio.renderer;
+    r.fill_surface(0x0011_2233);
+    r.draw_ending(
+        &studio.assets.vfs,
+        Some(frame as usize),
+        strip_height,
+        arrow,
+    );
 }
 
 /// Moments from the `brawl` scenario, composed in the order the game draws a battle.

@@ -49,11 +49,7 @@ pub use scenes::net_lobby::{
 pub use scenes::options::{OptionsSubstate, OptionsUi};
 pub use scenes::replay_browser::ReplayBrowserScene;
 pub use scenes::title::{TitleLayout, TitleScene, TITLE_ITEMS, TITLE_ITEM_COUNT};
-pub use scenes::tournament::{
-    ReplayTimestamp, TournamentContestant, TournamentController, TournamentDifficulty,
-    TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound, TournamentScene,
-    TournamentState,
-};
+pub use scenes::tournament::TournamentScene;
 pub use scenes::{
     cycle_difficulty_value, default_fallback_roster, difficulty_name, is_roster_entry_selectable,
     step_roster_index, CharSlotUi, HostAction, SceneId,
@@ -64,8 +60,9 @@ pub use state_json::{
 };
 pub use stream_mount::PackStagingSession;
 
-use lf2_core::{ControlConfig, Edition, GameMode, Lf2Prng, MemoryVfs, VisualRng};
+use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, VisualRng};
 use lf2_data::{BackgroundDef, RosterEntry};
+use lf2_gameplay::{TournamentMatchType, WorldState};
 
 /// Cohesive non-battle scene router tying together all menu scenes, [`InputState`],
 /// [`ControlConfig`], and [`StateJsonSnapshot`] generation.
@@ -76,6 +73,9 @@ pub struct MenuRouter {
     pub is_web: bool,
     pub p1_preset: i32,
     pub control_cfg: ControlConfig,
+    /// What the player saved on the controls screen, by [`Edition::as_index`]. In an edition
+    /// without any, preset 2 stands for the `data/control.txt` of the edition.
+    saved_controls: [Option<ControlConfig>; 5],
     pub input: InputState,
     pub visual_rng: VisualRng,
     pub title: TitleScene,
@@ -102,6 +102,7 @@ impl MenuRouter {
             is_web,
             p1_preset: 0,
             control_cfg: ControlConfig::authentic_defaults(),
+            saved_controls: Default::default(),
             input: InputState::new(),
             visual_rng: VisualRng::new(0x1F20_2026),
             title: TitleScene::new(),
@@ -118,9 +119,24 @@ impl MenuRouter {
     /// Applies one of the 3 non-overlapping 4P web presets and syncs Options UI.
     pub fn apply_p1_key_preset(&mut self, preset_id: i32, vfs: Option<&MemoryVfs>) {
         self.p1_preset = preset_id;
-        self.control_cfg.apply_web_preset(preset_id, vfs);
+        match self.saved_controls() {
+            Some(saved) if !matches!(preset_id, 0 | 1) => self.control_cfg = saved.clone(),
+            _ => self.control_cfg.apply_web_preset(preset_id, vfs),
+        }
         self.options.cfg = self.control_cfg.clone();
         self.input.reset();
+    }
+
+    /// What the player saved on the controls screen in the current edition.
+    pub fn saved_controls(&self) -> Option<&ControlConfig> {
+        self.saved_controls[self.edition.as_index() as usize].as_ref()
+    }
+
+    /// Plays with `cfg` from now on. Preset 2 stands for it in the current edition.
+    pub fn save_controls(&mut self, cfg: ControlConfig) {
+        self.saved_controls[self.edition.as_index() as usize] = Some(cfg.clone());
+        self.control_cfg = cfg;
+        self.p1_preset = 2;
     }
 
     /// Transitions directly to `next_scene`, running standard enter hooks and clearing battle F-key latches.
@@ -149,7 +165,7 @@ impl MenuRouter {
                 self.options
                     .handle_key_down(vk, shift_down, caps_lock, &self.control_cfg);
             if consumed {
-                self.apply_internal_actions(&acts, &[], None);
+                self.apply_internal_actions(&acts, &[], None, None);
                 return acts;
             }
         }
@@ -172,9 +188,8 @@ impl MenuRouter {
         &mut self,
         roster: &[RosterEntry],
         backgrounds: &[BackgroundDef],
-        prng: &mut Lf2Prng,
+        world: &mut WorldState,
         vfs: Option<&MemoryVfs>,
-        ts: ReplayTimestamp,
     ) -> Vec<HostAction> {
         let actions = match self.scene {
             SceneId::Title => self.title.update(
@@ -203,14 +218,24 @@ impl MenuRouter {
                 self.options
                     .update(&mut self.input, &self.control_cfg, &self.char_select.slots)
             }
-            SceneId::Tournament => self.tournament.update(
-                &mut self.input,
-                &self.control_cfg,
-                roster,
-                &mut self.char_select.slots,
-                prng,
-                ts,
-            ),
+            SceneId::Tournament => {
+                let actions = self.tournament.update(
+                    &mut self.input,
+                    &self.control_cfg,
+                    roster,
+                    &mut self.char_select.slots,
+                    world,
+                );
+                if actions.contains(&HostAction::ChangeScene(SceneId::Loading)) {
+                    let mgr = &world.tournament_mgr;
+                    self.char_select.selected_mode = match mgr.match_type {
+                        TournamentMatchType::OneOnOne => GameMode::OneOnOne,
+                        TournamentMatchType::TwoOnTwo => GameMode::TwoOnTwo,
+                    };
+                    self.char_select.difficulty = mgr.difficulty as i32;
+                }
+                actions
+            }
             SceneId::BattleSetup => {
                 let slots_copy = self.char_select.slots;
                 let cs = &mut self.char_select;
@@ -236,7 +261,7 @@ impl MenuRouter {
             SceneId::Loading | SceneId::Battle => Vec::new(),
         };
 
-        self.apply_internal_actions(&actions, roster, vfs);
+        self.apply_internal_actions(&actions, roster, Some(world), vfs);
         self.input.end_tick();
         actions
     }
@@ -245,6 +270,7 @@ impl MenuRouter {
         &mut self,
         actions: &[HostAction],
         roster: &[RosterEntry],
+        mut world: Option<&mut WorldState>,
         vfs: Option<&MemoryVfs>,
     ) {
         for act in actions {
@@ -256,7 +282,9 @@ impl MenuRouter {
                 }
                 HostAction::EnterTournament(mode) => {
                     let p1 = self.control_cfg.players[0].name.clone();
-                    self.tournament.enter(*mode, roster, &p1);
+                    if let Some(world) = world.as_deref_mut() {
+                        self.tournament.enter(*mode, roster, &p1, world);
+                    }
                     self.scene = SceneId::Tournament;
                     self.input.clear_fkey_latches();
                 }
@@ -273,11 +301,7 @@ impl MenuRouter {
                     self.char_select.enter_demo();
                     self.change_scene(SceneId::Loading, vfs);
                 }
-                HostAction::SaveControlConfig(cfg) => {
-                    self.control_cfg = (**cfg).clone();
-                    // The saved file is what preset 2 loads.
-                    self.p1_preset = 2;
-                }
+                HostAction::SaveControlConfig(cfg) => self.save_controls((**cfg).clone()),
                 _ => {}
             }
         }
@@ -337,34 +361,45 @@ mod tests {
             [104, 98, 100, 102, 101, 96, 107]
         );
 
-        // Keys saved on the controls screen are used at once and belong to preset 2.
+        // Keys saved on the controls screen are used at once and belong to preset 2 of this edition.
         router.apply_p1_key_preset(1, Some(&vfs));
+        let own_guard = file.players[3].keys[CtrlAction::Defend as usize];
         file.players[3].keys[CtrlAction::Defend as usize] = b'Q' as i32;
         let save = HostAction::SaveControlConfig(Box::new(file));
-        router.apply_internal_actions(&[save], &[], None);
+        router.apply_internal_actions(&[save], &[], None, None);
         assert_eq!(state(&router).player_keys[3][6], b'Q' as i32);
         assert_eq!(state(&router).p1_preset, 2);
+        for (edition, preset, guard) in [
+            (Edition::Vanilla, 0, b'U' as i32),
+            (Edition::Vanilla, 2, b'Q' as i32),
+            (Edition::Ntsd, 2, own_guard),
+            (Edition::Vanilla, 2, b'Q' as i32),
+        ] {
+            router.edition = edition;
+            router.apply_p1_key_preset(preset, Some(&vfs));
+            assert_eq!(state(&router).player_keys[3][6], guard);
+        }
     }
 
     #[test]
     fn menu_router_walks_title_mode_select_char_select_to_battle_setup_and_serializes_json() {
         let roster = default_fallback_roster();
         let bgs = vec![];
-        let mut prng = Lf2Prng::new();
+        let mut world = WorldState::new(Edition::Kate1);
         let mut router = MenuRouter::new(Edition::Kate1, true);
         router.apply_p1_key_preset(0, None);
 
         // Title -> ModeSelect (Enter on row 0)
         router.on_key_down(VirtualKey::Return.as_u8(), false, false);
         router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.scene, SceneId::ModeSelect);
 
         // Move to Battle Mode (index 4 in VISIBLE_MODES) and confirm -> CharSelect
         router.mode_select.cursor = 4;
         router.on_key_down(VirtualKey::Return.as_u8(), false, false);
         router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.scene, SceneId::CharSelect);
         assert_eq!(router.char_select.selected_mode, GameMode::Battle);
 
@@ -372,15 +407,15 @@ mod tests {
         for &vk in b"JJK" {
             router.on_key_down(vk, false, false);
             router.on_key_up(vk);
-            router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+            router.tick_menu(&roster, &bgs, &mut world, None);
         }
         // One tick to transition from countdown==0 -> CpuCount
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.char_select.phase, CharSelectPhase::CpuCount);
 
         router.on_key_down(VirtualKey::Return.as_u8(), false, false);
         router.on_key_up(VirtualKey::Return.as_u8());
-        router.tick_menu(&roster, &bgs, &mut prng, None, ReplayTimestamp::default());
+        router.tick_menu(&roster, &bgs, &mut world, None);
         assert_eq!(router.scene, SceneId::BattleSetup);
 
         let snap = router.build_base_state_snapshot(&roster);

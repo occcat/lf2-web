@@ -77,6 +77,7 @@ async function createModule(opts = {}) {
       js_show_kate_modal() { globalThis.window?.__lf2ShowKateModal?.(); },
       js_open_online() { globalThis.window?.__lf2OpenOnline?.(); },
       js_toggle_fullscreen() {},
+      js_controls_saved() { return 1; },
       js_now_ms() { return performance.now(); },
       js_log(_level, _ptr, _len) {},
     },

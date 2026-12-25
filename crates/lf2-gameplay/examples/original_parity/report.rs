@@ -67,7 +67,7 @@ fn same(a: f64, b: f64) -> bool {
 }
 
 /// The first difference within a tick, most telling kind first.
-fn difference(original: &Tick, port: &Tick) -> Option<(&'static str, String)> {
+pub fn difference(original: &Tick, port: &Tick) -> Option<(&'static str, String)> {
     let mut found: Option<(usize, &'static str, String)> = None;
     let mut note = |rank: usize, kind: &'static str, detail: String| {
         if found.as_ref().is_none_or(|(best, ..)| rank < *best) {

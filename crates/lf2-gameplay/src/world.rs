@@ -22,7 +22,7 @@ use crate::object::ObjectPool;
 use crate::stage::StageRuntime;
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
-use crate::tournament::{TournamentManager, TournamentMatch, TournamentState};
+use crate::tournament::{TournamentManager, TournamentMatch};
 use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
 use lf2_core::{
     Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
@@ -41,16 +41,16 @@ use lf2_data::{AssetDb, BackgroundDef};
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
 pub const FKEY_SECRET_HEROFIGHTER: u8 = 0xFF;
 
-/// Stage mode: for how many ticks a dead enemy that still has to change sides or come back may be
-/// kept from lying down. After that it is treated as lying.
+/// Stage mode: for how many ticks attacks may keep a dead enemy from lying down. After that it is
+/// treated as lying: it changes sides, comes back or disappears.
 ///
-/// This is a safeguard of the port, not a rule of the original. There such an enemy leaves the fight
-/// only from a lying frame, so the stage hangs in 2.0a too when attacks keep the body in the air for
-/// good. Kate's editions have attacks that do. Whether the executables they shipped with differ could
-/// not be checked.
+/// This is a safeguard of the port, not a rule of the original. There a dead enemy leaves the fight
+/// only from a lying frame, so the stage hangs in 2.0a too when attacks hold the body for good, or
+/// when such bodies fill all slots and the next enemies cannot come. Kate's editions have attacks
+/// that do. Whether the executables they shipped with differ could not be checked.
 ///
-/// The limit leaves ordinary fights alone. Among 26560 such bodies in 2960 matches of all editions,
-/// the longest that one was kept up and still came down by itself was 1087 ticks.
+/// The limit leaves ordinary fights alone. Without it, bodies held for longer turned up in 12 of
+/// 2500 matches, and in those looked at an attack that never ended was hitting them all the time.
 pub const STUCK_CORPSE_TICKS: u16 = 1500;
 
 /// For each object, the ticks counted towards [`STUCK_CORPSE_TICKS`].
@@ -109,7 +109,7 @@ pub struct FrameInput {
     pub net_active: bool,
     /// Function/secret key triggers pressed this tick (`VirtualKey::F1..F9 as u8`, `0xFE`, `0xFF`).
     pub fkeys: Vec<u8>,
-    /// True when Space / Enter / Attack / Jump is pressed during Survival/Stage end curtain.
+    /// True on the tick Space / Enter / Attack / Jump goes down, to turn a page of the ending.
     pub curtain_action_pressed: bool,
 }
 
@@ -140,10 +140,8 @@ pub enum WorldEvent {
     ReturnToMenu,
     /// A demo is over and nobody left it, so another one follows.
     NextDemo,
-    TournamentMatchFinished {
-        winner_team: i32,
-        survivor_hps: Vec<i32>,
-    },
+    /// The result is in `WorldState::tournament_mgr`.
+    TournamentMatchFinished,
 }
 
 /// Complete, self-contained deterministic LF2 simulation state (zero mutable statics).
@@ -221,6 +219,7 @@ pub struct WorldState {
     pub battle_troop_death_counted: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub tournament_mgr: TournamentManager,
+    /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
 
     // Per-tick deterministic output event buffers (drained/cleared each tick)
@@ -959,7 +958,9 @@ impl WorldState {
             let mut action = input.curtain_action_pressed;
             if !action {
                 for p in 0..8usize {
-                    if self.pool.slots[p].click_attack {
+                    let slot = &self.pool.slots[p];
+                    // A new press only, so holding the key does not skip through the pages.
+                    if slot.click_attack && !slot.holding_attack {
                         action = true;
                         break;
                     }
@@ -1438,36 +1439,9 @@ impl WorldState {
         self.round_counter = 0;
 
         if matches!(self.mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
-            if let Some(mut active_match) = self.tournament_active_match.take() {
-                let winner_team = if self.winning_team == 2 { 2 } else { 1 };
-                let win_len = if winner_team == 1 {
-                    active_match.team1_slots.len()
-                } else {
-                    active_match.team2_slots.len()
-                };
-                let t1_len = active_match.team1_slots.len();
-                let mut survivor_hps = Vec::with_capacity(win_len);
-                for k in 0..win_len {
-                    let seat = if winner_team == 1 { k } else { t1_len + k };
-                    let slot = self
-                        .starters()
-                        .find(|&slot| self.seat_in_slot(slot) == Some(seat));
-                    survivor_hps.push(slot.map_or(100, |slot| self.pool.slots[slot].hp.max(1)));
-                }
-                self.tournament_mgr.complete_human_match(
-                    &mut active_match,
-                    winner_team,
-                    &survivor_hps,
-                );
-                self.tournament_mgr.state = if self.tournament_mgr.is_tournament_finished() {
-                    TournamentState::Victory
-                } else {
-                    TournamentState::Ladder
-                };
-                self.world_events.push(WorldEvent::TournamentMatchFinished {
-                    winner_team,
-                    survivor_hps,
-                });
+            if let Some(active_match) = self.tournament_active_match.take() {
+                self.finish_tournament_match(active_match);
+                self.world_events.push(WorldEvent::TournamentMatchFinished);
                 return;
             }
         }
@@ -1476,6 +1450,31 @@ impl WorldState {
         } else {
             WorldEvent::ReturnToMenu
         });
+    }
+
+    /// Enters the result into the bracket (`0x00432ab0` in state `0x1c`, `0x00434ab0` in state
+    /// `0x80`).
+    ///
+    /// Everybody keeps the health that they could recover. In a match of two against two, whoever
+    /// fell only keeps half of it.
+    fn finish_tournament_match(&mut self, mut m: TournamentMatch) {
+        for slot in 0..MAX_OBJECTS {
+            let sitting = self.seat_in_slot(slot).filter(|_| self.pool.exists[slot]);
+            let Some(seat) = sitting.and_then(|seat| m.seats[seat].as_mut()) else {
+                continue;
+            };
+            let fighter = &self.pool.slots[slot];
+            let fell = self.mode == GameMode::TwoOnTwo && fighter.hp < 1;
+            let hp = fighter.dark_hp / if fell { 2 } else { 1 };
+            self.tournament_mgr.contestants[seat.contestant as usize].hp = hp.max(1);
+            seat.transformed_to_id = fighter.transformed_to_id;
+        }
+        let winner_team = match self.winning_team {
+            team @ 1..=2 => team,
+            // Nobody is left standing.
+            _ => self.rng.next(0x100, 2) + 1,
+        };
+        self.tournament_mgr.complete_match(m, winner_team);
     }
 
     fn step_loop_1<O: SimObserver>(
@@ -1717,20 +1716,20 @@ impl WorldState {
     /// Counts for [`STUCK_CORPSE_TICKS`]. Puts the body in `slot` on the ground and returns `true`
     /// once the limit is reached.
     ///
-    /// Only ticks in the air or in a hit pause count. Some of Kate's bosses play a scene of almost
-    /// 600 ticks on the ground between their last hit and lying down.
+    /// Only ticks in the air or in a hit pause count, and the pause of whoever was hit is negative.
+    /// Some of Kate's bosses play a scene of almost 600 ticks on the ground between their last hit
+    /// and lying down.
     fn settle_stuck_corpse(&mut self, slot: usize, obj_type: u32, state: u32) -> bool {
         let obj = &mut self.pool.slots[slot];
         let waits_to_lie = self.mode == GameMode::Stage
             && obj_type == TYPE_CHARACTER
             && obj.team == 5
             && obj.hp <= 0
-            && (obj.join_hp > 0 || obj.reserve >= 2)
             && state != STATE_LYING;
         let timer = &mut self.corpse_timers.0[slot];
         if !waits_to_lie {
             *timer = 0;
-        } else if obj.y < 0 || obj.shaking > 0 {
+        } else if obj.y < 0 || obj.shaking != 0 {
             *timer += 1;
         }
         if *timer < STUCK_CORPSE_TICKS {

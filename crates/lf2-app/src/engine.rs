@@ -18,9 +18,7 @@ use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState
 use crate::scenes::{
     default_fallback_roster,
     demo::{DemoMatch, DEMO_MP},
-    standard_heroes,
-    tournament::ReplayTimestamp,
-    CharSlotUi, HostAction, SceneId,
+    random_arena, standard_heroes, CharSlotUi, HostAction, SceneId,
 };
 use crate::state_json::{
     build_human_players_json, serialize_state_json, FighterJson, OpponentJson, SpawnedSampleJson,
@@ -64,6 +62,12 @@ pub enum HostCallbackEvent {
     ShowKateModal,
     OpenOnline,
     ToggleFullscreen,
+    /// The player saved the control settings of this edition. The host keeps the text for
+    /// [`Lf2App::restore_controls`], and calls [`Lf2App::controls_not_kept`] if it cannot.
+    ControlsSaved {
+        edition: Edition,
+        text: String,
+    },
     /// Wait on this UDP port for an opponent. Answered through [`Lf2App::router`]'s `net_lobby`.
     NetHost {
         port: u16,
@@ -322,8 +326,10 @@ impl Lf2App {
         self.audio.set_sound_paths(db.sound_paths.clone());
         self.ensure_ui_sounds_loaded();
 
-        // Step 4: Load control.txt if present and re-apply P1 preset
-        if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
+        // Step 4: Take the controls the player saved, or control.txt if present, and re-apply P1 preset
+        if let Some(saved) = self.router.saved_controls() {
+            self.router.control_cfg = saved.clone();
+        } else if let Some(raw_ctrl) = self.vfs.read_file("data/control.txt") {
             let text = String::from_utf8_lossy(raw_ctrl);
             if let Ok(parsed) = ControlConfig::parse(&text) {
                 self.router.control_cfg = parsed;
@@ -686,6 +692,30 @@ impl Lf2App {
             return;
         }
         self.router.apply_p1_key_preset(preset_id, Some(&self.vfs));
+        self.request_redraw();
+    }
+
+    /// Goes back to the control settings that the player saved in the loaded edition, as the host
+    /// kept them. Damaged text changes nothing. The title screen says so.
+    pub fn restore_controls(&mut self, text: &str) -> bool {
+        self.request_redraw();
+        match ControlConfig::parse_saved(text) {
+            Ok(cfg) => {
+                self.router.save_controls(cfg);
+                true
+            }
+            Err(_) => {
+                let notice = "Your saved controls cannot be read. The default controls are in use.";
+                self.router.title.notice = Some(notice);
+                false
+            }
+        }
+    }
+
+    /// The host has no place for the control settings that were just saved.
+    pub fn controls_not_kept(&mut self) {
+        let notice = "Your controls could not be stored. They are lost when you close the game.";
+        self.router.title.notice = Some(notice);
         self.request_redraw();
     }
 
@@ -1092,13 +1122,7 @@ impl Lf2App {
             demo.as_ref().map_or(selected_bg_id, |demo| demo.bg_id)
         };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
-            let pool_count = (db.backgrounds.len() + 1) as i32;
-            let pick = self.world.rng.next(0xda, pool_count).max(0) as usize;
-            chosen_bg_id = if pick < db.backgrounds.len() {
-                db.backgrounds[pick].id
-            } else {
-                99
-            };
+            chosen_bg_id = random_arena(&mut self.world.rng, &db).id;
         }
         self.round_bg_id = chosen_bg_id;
 
@@ -1159,6 +1183,11 @@ impl Lf2App {
         let roster = db.roster.as_slice();
         let std_heroes = standard_heroes(roster);
 
+        // Left behind if the player went from a championship straight to another match.
+        if !matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
+            self.world.tournament_active_match = None;
+        }
+
         let mut num_fighters = 0usize;
         for i in 0..8usize {
             let ui_slot = self.router.char_select.slots[i];
@@ -1218,6 +1247,13 @@ impl Lf2App {
                 None => (x, z, facing, 500),
             };
 
+            // Everyone comes to a championship match as the last one left them.
+            let contestant = self.world.tournament_active_match.as_ref();
+            let contestant = contestant.and_then(|m| m.seats[i]);
+            let hp = contestant.map_or(500, |seat| {
+                self.world.tournament_mgr.contestants[seat.contestant as usize].hp
+            });
+
             let slot = starting_slot(i, ui_slot.is_human);
             let obj = &mut self.world.pool.slots[slot];
             obj.reset();
@@ -1225,9 +1261,10 @@ impl Lf2App {
             obj.weapon_hp = file.weapon_hp;
             obj.team = ui_slot.team.max(0) as u32;
             obj.owner = slot as i32;
-            obj.hp = 500;
-            obj.dark_hp = 500;
-            obj.max_hp = 500;
+            obj.hp = hp;
+            obj.dark_hp = hp;
+            obj.max_hp = hp;
+            obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
             obj.mp = mp;
             obj.blink_time = 75;
             obj.x = x;
@@ -1322,12 +1359,16 @@ impl Lf2App {
     }
 
     pub fn return_to_menu(&mut self) {
+        self.leave_battle(SceneId::Title);
+    }
+
+    fn leave_battle(&mut self, next: SceneId) {
         self.cancel_prewarm();
         self.world.reset_match();
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.router.change_scene(next, Some(&self.vfs));
         // The key that closed the score board must not choose something here as well. The original
         // forgets all keys at this point (`0x00431c70`).
         self.router.input.ignore_held_menu_keys();
@@ -1926,7 +1967,7 @@ impl Lf2App {
             );
         }
 
-        if self.apply_world_events(world_events, false) {
+        if self.apply_world_events(world_events, false).is_some() {
             if let Some(rb) = self.rollback.as_mut() {
                 rb.finish();
             }
@@ -2056,12 +2097,11 @@ impl Lf2App {
                 *slot = Some(self.sample_player_input(p));
             }
         }
-        let curtain_action_pressed = self.router.input.is_key_down(VirtualKey::Space.as_u8())
-            || self.router.input.is_key_down(VirtualKey::Return.as_u8())
-            || (0..4).any(|p| {
-                let inp = self.sample_player_input(p);
-                inp.attack || inp.jump
-            });
+        let (input, ctrl) = (&self.router.input, &self.router.control_cfg);
+        let curtain_action_pressed = input.is_vk_just_pressed(VirtualKey::Space)
+            || input.is_vk_just_pressed(VirtualKey::Return)
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
+            || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Jump);
         FrameInput {
             slot_inputs,
             fkeys,
@@ -2113,17 +2153,21 @@ impl Lf2App {
 
         let events = std::mem::take(&mut self.world.world_events);
         let next_demo = events.contains(&WorldEvent::NextDemo);
-        if self.apply_world_events(events, suppress_audio) {
-            self.return_to_menu();
+        if let Some(next) = self.apply_world_events(events, suppress_audio) {
+            self.leave_battle(next);
         } else if next_demo {
             self.start_next_demo();
         }
         Some(rec)
     }
 
-    /// Does what the simulation asked of its host. Returns whether to go back to the menu.
-    fn apply_world_events(&mut self, events: Vec<WorldEvent>, suppress_audio: bool) -> bool {
-        let mut should_return = false;
+    /// Does what the simulation asked of its host. Returns the scene to go to if the match is over.
+    fn apply_world_events(
+        &mut self,
+        events: Vec<WorldEvent>,
+        suppress_audio: bool,
+    ) -> Option<SceneId> {
+        let mut next_scene = None;
         let mut extra_sfx = false;
         for ev in events {
             match ev {
@@ -2172,18 +2216,19 @@ impl Lf2App {
                 }
                 WorldEvent::ReturnToMenu => {
                     if !self.online.active {
-                        should_return = true;
+                        next_scene = Some(SceneId::Title);
                     }
                 }
                 // The caller starts the next demo.
-                WorldEvent::NextDemo | WorldEvent::TournamentMatchFinished { .. } => {}
+                WorldEvent::NextDemo => {}
+                WorldEvent::TournamentMatchFinished => next_scene = Some(SceneId::Tournament),
             }
         }
         if extra_sfx && !suppress_audio {
             self.audio.flush_queued_sounds(Some(&self.vfs));
         }
         self.flush_bgm_commands();
-        should_return
+        next_scene
     }
 
     /// Steps one local simulation tick with a custom [`SimObserver`].
@@ -2256,9 +2301,8 @@ impl Lf2App {
                 let acts = self.router.tick_menu(
                     &roster_owned,
                     &bgs_owned,
-                    &mut self.world.rng,
+                    &mut self.world,
                     Some(&self.vfs),
-                    ReplayTimestamp::default(),
                 );
                 self.handle_host_actions(&acts);
                 None
@@ -2282,8 +2326,10 @@ impl Lf2App {
                     self.host_events.push(HostCallbackEvent::OpenOnline);
                 }
                 HostAction::SaveControlConfig(cfg) => {
-                    let txt = cfg.to_control_txt();
-                    self.vfs.write_file("data/control.txt", txt.into_bytes());
+                    self.host_events.push(HostCallbackEvent::ControlsSaved {
+                        edition: self.edition,
+                        text: cfg.to_control_txt(),
+                    });
                 }
                 HostAction::ToggleFullscreen => {
                     self.host_events.push(HostCallbackEvent::ToggleFullscreen);
@@ -2457,6 +2503,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            championship: &self.world.tournament_mgr,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
     }

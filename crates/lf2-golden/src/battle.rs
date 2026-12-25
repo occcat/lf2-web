@@ -6,8 +6,8 @@ use crate::record::Record;
 use lf2_core::{GameMode, VirtualKey};
 use lf2_data::AssetDb;
 use lf2_gameplay::{
-    starting_slot, FrameInput, InputState, TournamentController, TournamentMatch,
-    TournamentMatchType, WorldEvent, WorldState,
+    starting_slot, FrameInput, InputState, TournamentController, TournamentMatchType, WorldEvent,
+    WorldState,
 };
 
 /// One participant: `(character id, team, x, z, scripted human)`. The place in the list is the seat.
@@ -131,15 +131,11 @@ pub const SCENARIOS: &[Scenario] = &[
                 rng,
                 ..
             } = &mut game.world;
-            tournament_mgr.init(TournamentMatchType::Match1On1, 8);
-            tournament_mgr.set_contestant(0, 8, TournamentController::Human, false, "");
-            tournament_mgr.autofill_from_asset_db(game.db, rng);
-            *tournament_active_match = Some(TournamentMatch {
-                team1_slots: vec![0],
-                team2_slots: vec![1],
-                is_cpu_vs_cpu: false,
-                ..TournamentMatch::default()
-            });
+            tournament_mgr.init(TournamentMatchType::OneOnOne, 8);
+            tournament_mgr.contestants[0].controller = TournamentController::Human;
+            tournament_mgr.contestants[0].set_character(8, "");
+            tournament_mgr.autofill_randoms(&game.db.tournament_candidates(), rng);
+            *tournament_active_match = tournament_mgr.find_next_match();
         },
         ..DEFAULTS
     },
@@ -280,7 +276,7 @@ impl<'a> Match<'a> {
         let finished = self.world.world_events.iter().any(|event| {
             matches!(
                 event,
-                WorldEvent::ReturnToMenu | WorldEvent::TournamentMatchFinished { .. }
+                WorldEvent::ReturnToMenu | WorldEvent::TournamentMatchFinished
             )
         });
         if finished {

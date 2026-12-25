@@ -3,9 +3,9 @@
 //! The draws come from the generator of the engine and in the order of the original, so that a
 //! generator in the same state always gives the same match.
 
-use crate::scenes::{standard_heroes, CharSlotUi};
+use crate::scenes::{random_arena, standard_heroes, CharSlotUi};
 use lf2_core::Lf2Prng;
-use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
+use lf2_data::{AssetDb, RosterEntry};
 use lf2_gameplay::starting_slot;
 
 const SEATS: usize = 8;
@@ -28,7 +28,7 @@ impl DemoMatch {
     /// `last_fighters` are the roster indices that the seats had in the previous match, or 0.
     pub fn draw(rng: &mut Lf2Prng, db: &AssetDb, last_fighters: [usize; SEATS]) -> Self {
         let music = rng.next(2, 8) + 1;
-        let arena = draw_arena(rng, db);
+        let arena = random_arena(rng, db);
         let fighters = draw_fighters(rng, &db.roster, last_fighters);
         // The original also places the fighters who then do not take part.
         let positions = fighters.map(|_| {
@@ -51,17 +51,6 @@ impl DemoMatch {
             positions,
         }
     }
-}
-
-/// Any arena but the last three, which are templates for people who make their own, or the built-in
-/// one.
-fn draw_arena<'a>(rng: &mut Lf2Prng, db: &'a AssetDb) -> &'a BackgroundDef {
-    let count = db.backgrounds.len() as i32;
-    let pick = rng.next(0xe0, count - 2);
-    let listed = db.backgrounds.get(pick as usize);
-    listed
-        .filter(|_| pick != count - 3)
-        .unwrap_or(&db.default_arena)
 }
 
 /// Eight different fighters. Whoever was in the previous match rests, until their seat is drawn
@@ -138,6 +127,7 @@ fn draw_teams(rng: &mut Lf2Prng) -> [Option<i32>; SEATS] {
 mod tests {
     use super::*;
     use lf2_core::Edition;
+    use lf2_data::BackgroundDef;
     use std::collections::BTreeSet;
 
     /// `heroes` fighters between a "Random" entry and one that is not a hero, and `arenas` arenas.
@@ -242,14 +232,12 @@ mod tests {
     }
 
     #[test]
-    fn arenas_are_all_but_the_templates() {
+    fn every_arena_and_the_built_in_one_can_be_drawn() {
         let drawn = |arenas| -> BTreeSet<i32> {
             let demos = draw_many(&db(10, arenas));
             demos.iter().map(|demo| demo.bg_id).collect()
         };
-        assert_eq!(drawn(12), (100..109).chain([99]).collect());
-        assert_eq!(drawn(3), [99].into());
-        assert_eq!(drawn(1), [100].into());
+        assert_eq!(drawn(12), (99..112).collect());
         assert_eq!(drawn(0), [99].into());
 
         for demo in draw_many(&db(10, 12)) {

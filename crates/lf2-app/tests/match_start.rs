@@ -298,10 +298,8 @@ fn modes_that_choose_the_fighters_themselves() {
     assert_eq!(
         lineup(&mut choose_mode(GameMode::Demo)),
         [
-            "slot 10 owner 10 team 1: Com, Com",
-            "slot 11 owner 11 team 1: Com, Com",
-            "slot 12 owner 12 team 2: Com, Com",
-            "slot 13 owner 13 team 2: Com, Com",
+            "slot 10 owner 10 team 10: Com, Com",
+            "slot 11 owner 11 team 11: Com, Com",
         ]
     );
 
@@ -318,10 +316,10 @@ fn modes_that_choose_the_fighters_themselves() {
     assert_eq!(
         lineup(&mut championship),
         [
-            // Original: the human takes the seat whose attack key accepts the match, the first one
-            // here. The team is 10 + the place in the bracket.
-            "slot 10 owner 10 team 1: Com, Com",
-            "slot 1 owner 1 team 2: 2P, P2",
+            // The human keeps the first seat on either side of the bracket, see `championship.rs`.
+            // Original: the team is 10 + the place in the bracket.
+            "slot 0 owner 0 team 2: 1P, P1",
+            "slot 11 owner 11 team 1: Com, Com",
         ]
     );
 }

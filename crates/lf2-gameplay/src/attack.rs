@@ -2073,11 +2073,13 @@ fn apply_catch_grab(
         .get(c_act as usize)
         .map(|f| (f.centerx, f.centery, f.cpoint.x))
         .unwrap_or((0, 0, 0));
-    let (vf_cx, vf_cy, inj_cpx) = inj_file
+    let (vf_cy, inj_cpx) = inj_file
         .frames
         .get(v_act as usize)
-        .map(|f| (f.centerx, f.centery, f.cpoint.x))
-        .unwrap_or((0, 0, 0));
+        .map(|f| (f.centery, f.cpoint.x))
+        .unwrap_or((0, 0));
+    // `0x0042E100` looks this one up in the file of whoever catches, for both kinds of catch.
+    let vf_cx = att_file.frames.get(v_act as usize).map_or(0, |f| f.centerx);
 
     attacker.x_position = f64::from(attacker.x);
     attacker.y_position = f64::from(attacker.y);

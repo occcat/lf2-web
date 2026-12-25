@@ -179,6 +179,8 @@ LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release -
 
 另有一条决定谁先行动：每帧先由所有电脑各自决定按键（`0x00419A60`），之后才按槽位逐个处理按键（`0x00413080`），真人和电脑一视同仁。同一帧里都出拳时，槽位靠前的先取随机数。移植版在 `world.rs` 的 `computer_decides` 与 `step_loop_1`。
 
+出招是否耗蓝，原版对所有人只看有没有开无限魔力（F6，`0x0044D034`）：开着时一律不耗，没开时一律照耗，对局结束之后也一样。
+
 `cargo test -p lf2-gameplay --locked --test original_timing` 用合成数据逐条固定上面四条，不需要资源。自己写测试数据时，不要让角色直接从带 `opoint` 的帧起手，先经过一个 `wait: 0` 的空帧。
 
 ## 比较什么

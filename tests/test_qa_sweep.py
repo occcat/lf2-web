@@ -312,6 +312,37 @@ class SummaryTests(unittest.TestCase):
                      "30@7 hp5，33@240 倒地待加入"):
             self.assertIn(text, markdown)
 
+    def test_findings_from_unconfirmed_poses_are_counted_apart(self):
+        starts = {"seen": {"kind": "keys", "damage": 0}, "placed": {"kind": "posed", "reason": "pose"}}
+        plan = {"cases": [{"case_id": name, "start": start} for name, start in starts.items()], "basic_cases": []}
+        ghost = {"id": 9, "frame": 3, "type": 3, "objects": 1, "ticks": 4}
+        run = {"edition": "vanilla", "character": 1, "index": 0, "seed": 1, "held": 1}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / "vanilla.matrix.json").write_text(json.dumps({"vanilla": plan}), encoding="utf-8")
+            self.write(out / "vanilla.anomaly-0.jsonl", [
+                *({**run, "case_id": name, "report": audit(frozen=[ghost])} for name in ("placed", "placed", "seen")),
+                {**run, "case_id": "placed", "trap": "unreachable"},
+            ])
+            self.write(out / "vanilla.stage-1-0.stage.jsonl", [stage_row(1, 0, 1, audit=audit(frozen=[ghost]))])
+            result = self.summarize(out)
+        finding, = result["findings"]
+        self.assertEqual((finding["runs"], finding["posed"]), (4, 2))
+        self.assertEqual(finding["sources"][0]["case_id"], "seen", "a match gets to this one")
+        self.assertIn("执行中断 1 局，其中摆位 1 局",
+                      qa_sweep.render_markdown({"tasks": [], "editions": {"vanilla": result}}, {}))
+
+    def test_moves_are_shown_by_how_they_start(self):
+        row = {"cases": 3, "runs": 15, "errors": {}, "damaged": 2, "candidates": 1, "five_hits": 1, "lifted": [],
+               "partner_hits": 0, "unconfirmed": [], "invalid": 0}
+        lines = qa_sweep.render_skills({
+            "skills": 4, "basic": 1, "starts": {"keys": row, "posed": {**row, "cases": 2, "errors": {"trap": 7}}},
+            "reasons": {"form": 2}, "only_placed_damage": ["x"]})
+        text = "\n".join(lines)
+        for part in ("| 按键走得到 | 3 | 15 | 0 |", "| 摆位，未确认可达 | 2 | 15 | 7 |", "没见过这个变身 2 例",
+                     "没伤到人的 1 例"):
+            self.assertIn(part, text)
+
     def test_stuck_runs_say_what_they_wait_for(self):
         def describe(**row):
             return qa_sweep.describe_enemies(qa_sweep.stage_outcome(
@@ -419,6 +450,19 @@ class OptionTests(unittest.TestCase):
             parsed = qa_sweep.read_options([str(link), str(Path(temp) / "out"), "--editions", "ntsd,vanilla"])
             self.assertEqual(parsed.dist, real.resolve())
             self.assertEqual(parsed.editions, ["ntsd", "vanilla"])
+
+    def test_results_of_an_unchecked_matrix_are_not_mixed_with_checked_ones(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            matrix = out / "ver1.matrix.json"
+            matrix.write_text('{"ver1": {"cases": [{"case_id": "a"}]}}', encoding="utf-8")
+            chosen = Namespace(output=out, dist=out, reached=None)
+            qa_sweep.write_matrix(chosen, "ver1", {})
+            chosen.reached = out
+            with self.assertRaises(SystemExit):
+                qa_sweep.write_matrix(chosen, "ver1", {})
+            matrix.write_text('{"ver1": {"cases": [{"case_id": "a", "start": {"kind": "keys"}}]}}', encoding="utf-8")
+            qa_sweep.write_matrix(chosen, "ver1", {})
 
     def test_character_filter_keeps_roster_order(self):
         manifest = {"characters": [{"id": 9}, {"id": 1}, {"id": 5}]}

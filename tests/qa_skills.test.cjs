@@ -30,3 +30,18 @@ test('a move of one frame without a wait cannot be seen, so it is not held again
   seen.target_alternatives[65].spawns = [{frame: 66, oid: 7}];
   assert.deepEqual(flags(seen, [66, 0]), ['spawn'], 'a move that shows up comes first');
 });
+
+test('an object is only due from a frame that the move goes on to', () => {
+  const c = punch(1);
+  const spawning = frame => {
+    c.target_alternatives[60].spawns = [{frame, oid: 7}];
+    return c;
+  };
+  assert.deepEqual(flags(spawning(60), [60, 61, 0]), []);
+  assert.deepEqual(flags(spawning(61), [60, 61, 0]), ['spawn']);
+  const single = {...punch(1), keys: [], target_alternatives: undefined};
+  single.expected.spawns = [{frame: 60, oid: 7}];
+  assert.deepEqual(flags(single, [60, 61, 0]), []);
+  single.expected.spawns.push({frame: 61, oid: 8});
+  assert.deepEqual(flags(single, [60, 61, 0]), ['spawn']);
+});

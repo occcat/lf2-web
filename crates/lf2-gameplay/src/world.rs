@@ -74,9 +74,10 @@ impl Default for CorpseTimers {
 /// fighters can hold each other in the air for good, and a beam the one it bounces off. The original
 /// has no limit, see `docs/original-parity.md`.
 ///
-/// No move that ends by itself holds anybody for longer than 201 ticks, so this cuts only those that
-/// go on until a key is pressed.
-pub const MAX_PAUSE_TICKS: i16 = 210;
+/// No move that ends by itself holds anybody for longer than 294 ticks, and the slowest one that
+/// goes on until a key is pressed, Firzen's cannon, takes 331 to kill. So this saves nobody whom a
+/// single move would have killed.
+pub const MAX_PAUSE_TICKS: i16 = 330;
 
 /// Ticks without a pause that a character gets after [`MAX_PAUSE_TICKS`]. Hits count as always.
 /// That is enough to drop from the air or to walk out of an attack.

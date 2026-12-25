@@ -281,7 +281,7 @@ mod tests {
     /// Presses and releases `vk`, then runs one tick.
     fn tap(lobby: &mut NetLobbyScene, input: &mut InputState, vk: u8) -> Vec<HostAction> {
         let ctrl = ControlConfig::authentic_defaults();
-        let slots = CharSlotUi::default_char_select_slots();
+        let slots = [CharSlotUi::default(); 8];
         input.on_key_down(vk, false);
         lobby.on_key_down(vk);
         input.on_key_up(vk);

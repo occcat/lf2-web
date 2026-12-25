@@ -4,7 +4,9 @@ const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const checks = require('./page_checks.cjs');
 const {Browser, sleep, keyEvent, keyOf} = require('./page_browser.cjs');
-const {SCENE, titleRow, optionRow, inScene, toModes, toPlayers, reachPhase, lockstep, step, player} = require('./page_steps.cjs');
+const {
+  SCENE, titleRow, option, inScene, toModes, toPlayers, lockIn, addComputers, lockstep, step, player,
+} = require('./page_steps.cjs');
 const {keyProblems, running} = require('./page_seat_scenes.cjs');
 
 const {WIDTH, HEIGHT} = checks;
@@ -310,12 +312,8 @@ async function controls({page, album, edition, url}) {
 
   // From the menus into a match, with the loading screen, and the function keys there.
   await toPlayers(page, edition, 'vs');
-  await page.key('KeyJ');
-  await page.key('KeyJ');
-  await page.key('KeyK');
-  await reachPhase(page, 1);
-  await page.click(280 + 30 * 3 + 10, 293);
-  await reachPhase(page, 2);
+  await lockIn(page, 'vs');
+  await addComputers(page, 3, 'vs');
   // The loading screen may be gone after a few frames, so the page itself has to catch it.
   await page.run(loading => {
     window.__loading = [];
@@ -333,7 +331,7 @@ async function controls({page, album, edition, url}) {
     };
     look();
   }, SCENE.loading);
-  await page.click(...optionRow(0));
+  await page.click(...option('fight'));
   await inScene(page, 'battle');
   const caught = await page.run('__loading.filter((_, i, all) => i === 0 || i === all.length >> 1 || i === all.length - 1)');
   if (!caught.length) album.fail('loading', 'the loading screen was never there');

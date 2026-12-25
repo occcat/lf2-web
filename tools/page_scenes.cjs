@@ -1,8 +1,9 @@
 // The scenes tools/page_shots.cjs takes pictures of. Each suite drives one page in one edition.
 const checks = require('./page_checks.cjs');
-const {sleep} = require('./page_browser.cjs');
+const {sleep, keyOf} = require('./page_browser.cjs');
 const {
-  KATE, SCENE, MODES, inScene, titleRow, modeRow, optionRow, toModes, toPlayers, phase, reachPhase, player, lockstep, step,
+  KATE, SCENE, MODES, PHASE, OPTIONS, inScene, titleRow, modeRow, option, countBox, toModes, toPlayers, phase, reachPhase,
+  lockIn, addComputers, player, lockstep, step,
 } = require('./page_steps.cjs');
 
 const {WIDTH, HEIGHT} = checks;
@@ -126,17 +127,14 @@ async function players({page, album, edition, url}) {
   await toPlayers(page, edition, 'vs');
   await page.hover(20, 540);
   await album.game(page, 'nobody joined');
-  const attacks = ['KeyJ', 'Numpad1', 'Numpad7', 'KeyR'];
+  const {playerKeys} = await page.state();
+  const [ATTACK, JUMP] = [4, 5];
   for (let player = 0; player < 4; player++) {
-    await page.key(attacks[player]);
+    await page.key(keyOf(playerKeys[player][ATTACK]));
     const joined = (await page.state()).humanPlayers.length;
     await album.game(page, `${player + 1} joined`, [joined !== player + 1 && `${joined} players are in`]);
   }
-  for (let team = 2; team <= 5; team++) {
-    await page.key('KeyW');
-    await album.game(page, `team changed ${team - 1} times`);
-  }
-  for (let player = 1; player < 4; player++) await page.key(['', 'Numpad3', 'NumpadAdd', 'KeyU'][player]);
+  for (let player = 1; player < 4; player++) await page.key(keyOf(playerKeys[player][JUMP]));
   await album.game(page, 'only player 1 left', [(await page.state()).humanPlayers.length !== 1 && 'the others did not leave']);
 
   // Every fighter a player can choose, before and after unlocking the hidden ones.
@@ -154,61 +152,71 @@ async function players({page, album, edition, url}) {
   }
 
   await page.key('KeyJ');
+  for (const wanted of [0, 1, 2, 3, 4]) {
+    const [{team}] = (await page.state()).humanPlayers;
+    await album.game(page, `team ${wanted}`, [team !== wanted && `the state says team ${team}`]);
+    await page.key(wanted < 4 ? 'KeyD' : 'KeyJ');
+  }
   for (let second = 0; second < 5; second++) {
     await album.game(page, `countdown after ${second} s`);
     await sleep(900);
   }
-  await reachPhase(page, 1);
-  for (let count = 0; count <= 7; count++) {
-    await page.hover(280 + 30 * count + 10, 293);
+  await reachPhase(page, 'count');
+  // Somebody alone needs at least one to fight against.
+  for (let count = 1; count <= 7; count++) {
+    await page.hover(...countBox(count));
     await album.game(page, `${count} computer players`);
   }
-  await page.click(280 + 30 * 7 + 10, 293);
-  await reachPhase(page, 2);
-  for (let row = 0; row < 4; row++) {
-    await page.hover(...optionRow(row));
-    await album.game(page, `match options row ${row}`);
+  await page.click(...countBox(7));
+  await reachPhase(page, 'computers');
+  for (let computer = 1; computer <= 7; computer++) {
+    await page.key('KeyD');
+    await album.game(page, `computer ${computer}: fighter`);
+    await page.key('KeyJ');
+    await album.game(page, `computer ${computer}: team`);
+    await page.key('KeyJ');
+  }
+  await reachPhase(page, 'options');
+  for (const name of Object.keys(OPTIONS)) {
+    await page.hover(...option(name));
+    await album.game(page, `match option ${name}`);
   }
   const maps = (await page.state()).bgCount + 2;
-  await page.hover(...optionRow(1));
   for (let i = 0; i < maps; i++) {
-    await page.click(...optionRow(1));
-    await album.game(page, `background choice ${i}`, [], {crop: [230, 200, 570, 370]});
+    await page.click(...option('arena'));
+    await album.game(page, `background choice ${i}`, [], {crop: [0, 0, 320, 180]});
   }
-  await page.hover(...optionRow(2));
   for (let i = 0; i < 4; i++) {
-    await page.click(...optionRow(2));
-    await album.game(page, `difficulty choice ${i}`, [], {crop: [230, 200, 570, 370]});
+    await page.click(...option('difficulty'));
+    await album.game(page, `difficulty choice ${i}`, [], {crop: [0, 0, 320, 180]});
   }
-  await page.click(...optionRow(3));
+  await page.click(...option('resetAll'));
   await sleep(200);
-  await album.game(page, 'back from match options', [await phase(page) !== 0 && 'back does not return to the players']);
+  await album.game(page, 'reset all', [await phase(page) !== PHASE.players && 'the players do not choose again']);
 }
 
 // The other modes up to the moment the match would start.
 async function modes({page, album, edition, url}) {
   await page.start(url);
-  const lockIn = async () => {
-    await page.key('KeyJ');
-    await page.key('KeyJ');
-    await page.key('KeyK');
-  };
   const leave = async () => {
     for (let i = 0; i < 8 && (await page.state()).scene !== SCENE.title; i++) {
-      if ((await page.state()).scene === SCENE.modes) await page.click(...modeRow(MODES.quit));
-      else await page.key('KeyL', {after: 200}); // Defend goes back everywhere.
+      const {scene} = await page.state();
+      if (scene === SCENE.modes) await page.click(...modeRow(MODES.quit));
+      else if (scene === SCENE.players) await page.click(...option('exit'));
+      else await page.key('KeyL', {after: 200}); // Defend goes back from the others.
     }
     if ((await page.state()).scene !== SCENE.title) throw new Error('No way back to the title');
   };
 
   await toPlayers(page, edition, 'stage');
   await album.game(page, 'stage: players');
-  await lockIn();
-  await reachPhase(page, 2);
-  await page.hover(...optionRow(1));
+  await lockIn(page, 'stage');
+  await album.game(page, 'stage: number of computers');
+  await addComputers(page, 1, 'stage');
+  await page.hover(...option('arena'));
   for (let i = 0; i < 7; i++) {
     await album.game(page, `stage: choice ${i}`);
-    await page.click(...optionRow(1));
+    await page.click(...option('arena'));
   }
   await leave();
 
@@ -244,9 +252,8 @@ async function modes({page, album, edition, url}) {
 
   await toPlayers(page, edition, 'battle');
   await album.game(page, 'battle: players');
-  await lockIn();
-  await reachPhase(page, 1);
-  await page.click(280 + 30 * 3 + 10, 293);
+  await lockIn(page, 'battle');
+  await addComputers(page, 3, 'battle');
   await inScene(page, 'army');
   for (const row of ['team', 'formation', 'size', 'defense', 'background', 'ok']) {
     await album.game(page, `battle: ${row}`);

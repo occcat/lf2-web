@@ -251,7 +251,6 @@ impl QaHost {
             is_ready: true,
             roster_idx: r0,
             team: 1,
-            ..Default::default()
         };
         self.app.router.char_select.slots[seat] = lf2_app::CharSlotUi {
             joined: true,
@@ -259,7 +258,6 @@ impl QaHost {
             is_ready: true,
             roster_idx: r1,
             team: 2,
-            ..Default::default()
         };
         self.app.router.char_select.selected_mode = lf2_core::GameMode::Vs;
         self.app.router.char_select.selected_bg_id = if random { -1 } else { 2 };
@@ -269,13 +267,17 @@ impl QaHost {
     pub fn qa_duel(&mut self, player: i32, target: i32, seat: i32, depth: i32) {
         let seat = seat.clamp(0, 7) as usize;
         self.start_duel(player, target, seat);
-        if self.app.world.pool.exists[0] && self.app.world.pool.exists[seat] {
-            let az = self.app.world.pool.slots[0].z;
-            self.app.world.pool.slots[0].blink_time = 0;
-            let b = &mut self.app.world.pool.slots[seat];
-            b.z = az + depth;
-            b.z_position = f64::from(b.z);
-            b.blink_time = 0;
+        // The two always stand in the same places, whatever the rules for the start of a match say.
+        let middle = (self.app.world.bg_zmin + self.app.world.bg_zmax) / 2;
+        for (slot, x, z, facing) in [
+            (0, 250, middle - 20, 0),
+            (seat, 450, middle - 20 + depth, 1),
+        ] {
+            if self.app.world.pool.exists[slot] {
+                let fighter = &mut self.app.world.pool.slots[slot];
+                Self::place_obj(fighter, x, 0, z, facing);
+                fighter.mp = 500;
+            }
         }
     }
 

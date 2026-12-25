@@ -12,7 +12,8 @@
 //! say what the original does there.
 
 use lf2_app::{
-    compute_world_visible_opponents, CharSelectPhase, CharSlotUi, Lf2App, SceneId, VISIBLE_MODES,
+    compute_world_visible_opponents, CharSelectPhase, Lf2App, MatchOption, SceneId, SeatStep,
+    VISIBLE_MODES,
 };
 use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey, TYPE_CHARACTER};
 use lf2_data::encrypt_dat;
@@ -71,17 +72,39 @@ fn choose_mode(mode: GameMode) -> Lf2App {
     app
 }
 
-/// Lets `humans` join, given by the number of the seat from 0, and confirms the characters.
+/// Confirms the fighter of a seat and, in versus mode, puts it into team 1 or 2 by turns. The last
+/// computer takes the other team if everybody else is on the same side.
+fn choose(app: &mut Lf2App, seat: usize, player: usize) {
+    press_action(app, player, CtrlAction::Attack);
+    let char_select = &app.router.char_select;
+    if char_select.selected_mode == GameMode::Stage {
+        return;
+    }
+    if char_select.selected_mode == GameMode::Vs {
+        for _ in 0..5 {
+            if app.router.char_select.slots[seat].team != 1 + seat as i32 % 2 {
+                press_action(app, player, CtrlAction::Right);
+            }
+        }
+    }
+    press_action(app, player, CtrlAction::Attack);
+}
+
+/// Lets `humans` join, given by the number of the seat from 0, and waits for the next question.
 fn join(app: &mut Lf2App, humans: &[usize]) {
     assert_eq!(app.router.scene, SceneId::CharSelect);
-    for action in [CtrlAction::Attack, CtrlAction::Attack, CtrlAction::Jump] {
-        for &seat in humans {
-            press_action(app, seat, action);
-        }
+    for &seat in humans {
+        press_action(app, seat, CtrlAction::Attack);
+    }
+    for &seat in humans {
+        choose(app, seat, seat);
+    }
+    while app.router.char_select.phase == CharSelectPhase::Players {
+        app.step_one_tick();
     }
 }
 
-/// Answers the question for the number of computers, which stage and survival mode do not ask.
+/// Answers the question for the number of computers and chooses for each of them.
 fn add_computers(app: &mut Lf2App, count: i32) {
     assert_eq!(app.router.char_select.phase, CharSelectPhase::CpuCount);
     let more = count - app.router.char_select.cpu_count;
@@ -94,11 +117,25 @@ fn add_computers(app: &mut Lf2App, count: i32) {
         press(app, key.as_u8());
     }
     press(app, VirtualKey::Return.as_u8());
+    let player = app
+        .router
+        .char_select
+        .slots
+        .iter()
+        .position(|s| s.joined && s.is_human);
+    for seat in 0..8 {
+        if app.router.char_select.seat_step(seat) == SeatStep::Fighter {
+            choose(app, seat, player.unwrap());
+        }
+    }
 }
 
 /// Confirms "Fight!", the first of the match options.
 fn fight(app: &mut Lf2App) {
     assert_eq!(app.router.char_select.phase, CharSelectPhase::MatchOptions);
+    while app.router.char_select.option != MatchOption::Fight {
+        press(app, VirtualKey::Up.as_u8());
+    }
     press(app, VirtualKey::Return.as_u8());
     assert_eq!(app.router.scene, SceneId::Battle);
 }
@@ -113,8 +150,7 @@ fn versus(humans: &[usize], computers: i32) -> Lf2App {
 
 /// Starts stage 1 (`map` 0) or survival mode (`map` 50) in an online room, on the first seat.
 ///
-/// A room seats its members first and its computers after them. It is the only way to get computer
-/// allies in these modes, because the port's menu does not ask for them. The original's does.
+/// A room seats its members first and its computers after them.
 fn online_stage(map: i32, humans: usize, computers: usize) -> Lf2App {
     let mut app = app();
     let slots = std::array::from_fn(|seat| match seat {
@@ -214,7 +250,7 @@ fn versus_mode() {
     assert_eq!(
         lineup(&mut versus(&[2], 1)),
         [
-            "slot 10 owner 10 team 1: Com, Com",
+            "slot 10 owner 10 team 2: Com, Com",
             "slot 2 owner 2 team 1: 3P, P3",
         ]
     );
@@ -230,11 +266,48 @@ fn versus_mode() {
     );
 }
 
+/// The fighters start at random places in the middle of the arena, facing right, with little mana.
+/// On a stage they come from the left with all of it (`0x00429730`).
+#[test]
+fn places_and_mana_at_the_start() {
+    for mode in [GameMode::Vs, GameMode::Stage] {
+        let mut app = choose_mode(mode);
+        join(&mut app, &[1, 2]);
+        add_computers(&mut app, 2);
+        app.router.char_select.selected_bg_id = app.db.as_ref().unwrap().backgrounds[0].id;
+        let mut rng = app.world.rng.clone();
+        fight(&mut app);
+
+        let world = &app.world;
+        let (width, depth) = (world.bg_width, world.bg_zmax - world.bg_zmin);
+        // Seat by seat, humans and computers alike: first `x`, then `z`.
+        let mut places = [0; 4].map(|_| {
+            let x = width / 4 + rng.next(0, width / 2);
+            (x, world.bg_zmin + rng.next(0, depth))
+        });
+        if mode == GameMode::Stage {
+            // These go by slot: first the humans, then the computers.
+            for seat in [1, 2, 0, 3] {
+                places[seat].0 = 50 + rng.next(0, 30);
+            }
+        }
+        let fighters = [0, 1, 2, 3].map(|seat| &world.pool.slots[slot_of_seat(&app, seat)]);
+        assert_eq!(fighters.map(|fighter| (fighter.x, fighter.z)), places);
+        for fighter in fighters {
+            assert_eq!(fighter.x_position, f64::from(fighter.x));
+            assert_eq!(fighter.z_position, f64::from(fighter.z));
+            assert_eq!((fighter.y, fighter.facing), (0, 0));
+            let mana = if mode == GameMode::Vs { 200 } else { 500 };
+            assert_eq!((fighter.hp, fighter.mp), (500, mana));
+        }
+    }
+}
+
 #[test]
 fn stage_and_survival_mode() {
     let mut stage = choose_mode(GameMode::Stage);
     join(&mut stage, &[0, 2]);
-    // Original: asks for the number of computers here, from none to one for every empty seat.
+    add_computers(&mut stage, 1);
     fight(&mut stage);
     assert_eq!(stage.world.mode, GameMode::Stage);
     assert!(!stage.world.is_survival_stage);
@@ -242,19 +315,20 @@ fn stage_and_survival_mode() {
         lineup(&mut stage),
         [
             "slot 0 owner 0 team 1: 1P, P1",
+            "slot 11 owner 11 team 1: Com, Com",
             "slot 2 owner 2 team 1: 3P, P3",
         ]
     );
 
     let mut survival = choose_mode(GameMode::Stage);
     join(&mut survival, &[1]);
-    for key in [VirtualKey::Down, VirtualKey::Left, VirtualKey::Up] {
+    add_computers(&mut survival, 0);
+    for key in [VirtualKey::Down, VirtualKey::Left] {
         press(&mut survival, key.as_u8());
     }
     fight(&mut survival);
     assert!(survival.world.is_survival_stage);
-    // Original: team 1 by default.
-    assert_eq!(lineup(&mut survival), ["slot 1 owner 1 team 2: 2P, P2"]);
+    assert_eq!(lineup(&mut survival), ["slot 1 owner 1 team 1: 2P, P2"]);
 
     for map in [0, 50] {
         let mut room = online_stage(map, 2, 2);
@@ -282,13 +356,13 @@ fn battle_mode() {
     press_action(&mut app, 1, CtrlAction::Attack);
     assert_eq!(app.router.scene, SceneId::Battle);
     assert_eq!(app.world.mode, GameMode::Battle);
-    // Original: the first four seats are team 1 by default, the others team 2.
+    // The first four seats start in team 1, but the last computer cannot stay there with everyone.
     assert_eq!(
         lineup(&mut app),
         [
             "slot 10 owner 10 team 1: Com, Com",
-            "slot 1 owner 1 team 2: 2P, P2",
-            "slot 12 owner 12 team 1: Com, Com",
+            "slot 1 owner 1 team 1: 2P, P2",
+            "slot 12 owner 12 team 2: Com, Com",
         ]
     );
 }
@@ -338,7 +412,9 @@ fn firen_and_computer_freeze() -> (Lf2App, usize, usize) {
     assert_eq!(pool.slots[firen].team, pool.slots[freeze].team);
     // The enemy is ahead of both, so that the computer has no reason to turn around.
     let enemy = slot_of_seat(&app, 1);
-    app.world.pool.slots[enemy].x_position = 1500.0;
+    let enemy = &mut app.world.pool.slots[enemy];
+    (enemy.x, enemy.x_position) = (1500, 1500.0);
+    (enemy.z, enemy.z_position) = (400, 400.0);
     (app, firen, freeze)
 }
 
@@ -379,25 +455,13 @@ fn a_human_fuses_with_a_standing_computer_ally_and_controls_firzen() {
 }
 
 /// F7 in stage mode (`0x0041bc90`) heals the slots below 8 in team 1.
-///
-/// Players cannot get here at present: only online rooms have computer allies in stage mode, and they
-/// have no function keys. It takes effect as soon as the menu asks for computers as the original does.
 #[test]
 fn f7_in_stage_mode_does_not_heal_computer_allies() {
-    let mut app = app();
-    let char_select = &mut app.router.char_select;
-    char_select.selected_mode = GameMode::Stage;
-    for seat in 0..2 {
-        char_select.slots[seat] = CharSlotUi {
-            joined: true,
-            is_human: seat == 0,
-            roster_idx: 1,
-            team: 1,
-            ..CharSlotUi::default()
-        };
-    }
+    let mut app = choose_mode(GameMode::Stage);
     app.unlock_lf2net();
-    app.enter_battle_from_loading(false);
+    join(&mut app, &[0]);
+    add_computers(&mut app, 1);
+    fight(&mut app);
     let (human, computer) = (slot_of_seat(&app, 0), slot_of_seat(&app, 1));
     for slot in [human, computer] {
         app.world.pool.slots[slot].hp = 100;
@@ -610,12 +674,14 @@ fn demos_follow_each_other() {
 }
 
 /// The match is over, and the key that ended it does nothing else, however long it is held.
-fn assert_back_at_the_title(app: &mut Lf2App) {
-    assert_eq!(app.router.scene, SceneId::Title);
+fn assert_left_for(app: &mut Lf2App, menu: SceneId) {
+    assert_eq!(app.router.scene, menu);
+    let step = app.router.char_select.phase;
     for _ in 0..10 {
         app.step_one_tick();
     }
-    assert_eq!(app.router.scene, SceneId::Title);
+    assert_eq!(app.router.scene, menu);
+    assert_eq!(app.router.char_select.phase, step);
 }
 
 #[test]
@@ -629,7 +695,7 @@ fn any_player_can_leave_a_demo() {
             wait_for_the_score_board(&mut app);
             app.send_vk_down(vk);
             app.step_one_tick();
-            assert_back_at_the_title(&mut app);
+            assert_left_for(&mut app, SceneId::Title);
             // Pressed again, the keys of the first player work as usual.
             if seat == 0 && action == CtrlAction::Attack {
                 app.send_vk_up(vk);
@@ -658,7 +724,7 @@ fn any_player_can_leave_a_demo() {
         }
         press(&mut app, VirtualKey::F4.as_u8());
         app.step_one_tick();
-        assert_back_at_the_title(&mut app);
+        assert_left_for(&mut app, SceneId::Title);
     }
 }
 
@@ -676,7 +742,7 @@ fn the_score_board_waits_for_a_player_and_not_for_a_computer() {
     app.send_vk_down(app.router.control_cfg.players[0].keys[CtrlAction::Attack as usize] as u8);
     app.step_one_tick();
     app.step_one_tick();
-    assert_back_at_the_title(&mut app);
+    assert_left_for(&mut app, SceneId::CharSelect);
 
     // A player whose fighter is gone, for instance in a fusion, can close it too. The keys they held
     // at that moment do not.
@@ -690,7 +756,7 @@ fn the_score_board_waits_for_a_player_and_not_for_a_computer() {
     assert_eq!(app.router.scene, SceneId::Battle);
     press_action(&mut app, 1, CtrlAction::Jump);
     app.step_one_tick();
-    assert_eq!(app.router.scene, SceneId::Title);
+    assert_left_for(&mut app, SceneId::CharSelect);
 }
 
 /// Whoever fell gets up at the start of the next stage, and everyone still has their own keys. If all
@@ -700,6 +766,7 @@ fn the_next_stage_brings_back_everyone_with_their_own_keys() {
     for fallen in [&[1, 3][..], &[0, 1, 2, 3]] {
         let mut app = choose_mode(GameMode::Stage);
         join(&mut app, &[0, 1, 2, 3]);
+        add_computers(&mut app, 0);
         fight(&mut app);
         let slots = [0, 1, 2, 3].map(|seat| slot_of_seat(&app, seat));
         app.step_one_tick();

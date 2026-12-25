@@ -71,46 +71,15 @@ impl SceneId {
 }
 
 /// One of the 8 character selection / battle participant slots.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct CharSlotUi {
     pub joined: bool,
     pub is_ready: bool,
     pub is_human: bool,
+    /// 0 stands for a fighter drawn by lot.
     pub roster_idx: usize,
+    /// 0 is "Independent", on nobody's side.
     pub team: i32,
-    pub countdown: i32,
-    pub countdown_timer: i32,
-}
-
-impl Default for CharSlotUi {
-    fn default() -> Self {
-        Self {
-            joined: false,
-            is_ready: false,
-            is_human: false,
-            roster_idx: 0,
-            team: 1,
-            countdown: 5,
-            countdown_timer: 0,
-        }
-    }
-}
-
-impl CharSlotUi {
-    /// Initial 8-slot configuration when entering `SceneId::CharSelect`.
-    pub fn default_char_select_slots() -> [Self; 8] {
-        let mut slots = [Self::default(); 8];
-        for (i, slot) in slots.iter_mut().enumerate() {
-            slot.joined = false;
-            slot.is_ready = false;
-            slot.is_human = i < 4;
-            slot.roster_idx = if i == 0 { 1 } else { 0 };
-            slot.team = if i % 2 == 0 { 1 } else { 2 };
-            slot.countdown = 5;
-            slot.countdown_timer = 0;
-        }
-        slots
-    }
 }
 
 /// Host-agnostic side-effect commands emitted by scene state machines.

@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(VISIBLE_MODES[6], GameMode::Quit);
 
         let ctrl = ControlConfig::authentic_defaults();
-        let slots = CharSlotUi::default_char_select_slots();
+        let slots = [CharSlotUi::default(); 8];
         let mut ms = ModeSelectScene::new();
         let mut inp = InputState::new();
 
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn tournament_and_demo_rows_emit_dedicated_actions() {
         let ctrl = ControlConfig::authentic_defaults();
-        let slots = CharSlotUi::default_char_select_slots();
+        let slots = [CharSlotUi::default(); 8];
         let mut ms = ModeSelectScene { cursor: 2 };
         let mut inp = InputState::new();
         inp.on_key_down(VirtualKey::Return.as_u8(), false);

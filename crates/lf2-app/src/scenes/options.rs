@@ -392,7 +392,7 @@ mod tests {
     fn options_name_editing_and_virtual_defend_exit_guard() {
         let mut live = ControlConfig::authentic_defaults();
         live.apply_web_preset(0, None); // P1 Defend = 'L'
-        let slots = CharSlotUi::default_char_select_slots();
+        let slots = [CharSlotUi::default(); 8];
         let mut ui = OptionsUi::new();
         ui.init(&live, None);
 

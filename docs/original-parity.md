@@ -122,7 +122,7 @@ node tools/original_parity/play.cjs compare <目录> vanilla 0 1,11 1-4
 node tools/original_parity/play.cjs survey <目录> ver3 0 1,2,51 1-8 --side original
 ```
 
-位置参数依次是版本、关卡（0 是第一大关第一节）、角色、种子，后两项可以写多个。其余选项见 [play.cjs](../tools/original_parity/play.cjs) 开头，打法见 [bot.cjs](../tools/original_parity/bot.cjs)。`survey` 默认跑移植版，加 `--side original` 跑原版，每局报告：
+位置参数依次是版本、关卡（0 是第一大关第一节）、角色、种子。角色和种子可以写多个，写法相同：`1,51`、`1-4` 或 `1-2,4`，写错会报错。其余选项见 [play.cjs](../tools/original_parity/play.cjs) 开头，打法见 [bot.cjs](../tools/original_parity/bot.cjs)。`survey` 默认跑移植版，加 `--side original` 跑原版，每局报告：
 
 | 数字 | 含义 |
 | --- | --- |

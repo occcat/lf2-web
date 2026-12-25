@@ -16,8 +16,8 @@ use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
-    battle_setup::format_battle_formation, default_fallback_roster, tournament::ReplayTimestamp,
-    CharSlotUi, HostAction, SceneId,
+    battle_setup::format_battle_formation, default_fallback_roster, random_arena, CharSlotUi,
+    HostAction, SceneId,
 };
 use crate::state_json::{
     build_human_players_json, serialize_state_json, ArmyJson, ArmyUnitJson, FighterJson,
@@ -1116,13 +1116,7 @@ impl Lf2App {
             selected_bg_id
         };
         if chosen_bg_id == -1 && !db.backgrounds.is_empty() {
-            let pool_count = (db.backgrounds.len() + 1) as i32;
-            let pick = self.world.rng.next(0xda, pool_count).max(0) as usize;
-            chosen_bg_id = if pick < db.backgrounds.len() {
-                db.backgrounds[pick].id
-            } else {
-                99
-            };
+            chosen_bg_id = random_arena(&mut self.world.rng, &db).id;
         }
         self.round_bg_id = chosen_bg_id;
 
@@ -1189,6 +1183,11 @@ impl Lf2App {
             .map(|(i, _)| i)
             .collect();
 
+        // Left behind if the player went from a championship straight to another match.
+        if !matches!(selected_mode, GameMode::OneOnOne | GameMode::TwoOnTwo) {
+            self.world.tournament_active_match = None;
+        }
+
         let mut num_fighters = 0usize;
         for i in 0..8usize {
             let ui_slot = self.router.char_select.slots[i];
@@ -1243,15 +1242,23 @@ impl Lf2App {
                 (320 + num_fighters as i32 * 130, z, FACING_LEFT)
             };
 
+            // Everyone comes to a championship match as the last one left them.
+            let contestant = self.world.tournament_active_match.as_ref();
+            let contestant = contestant.and_then(|m| m.seats[i]);
+            let hp = contestant.map_or(500, |seat| {
+                self.world.tournament_mgr.contestants[seat.contestant as usize].hp
+            });
+
             let obj = &mut self.world.pool.slots[num_fighters];
             obj.reset();
             obj.file_idx = fidx;
             obj.weapon_hp = file.weapon_hp;
             obj.team = battle_team(ui_slot.team, num_fighters);
             obj.owner = i as i32;
-            obj.hp = 500;
-            obj.dark_hp = 500;
-            obj.max_hp = 500;
+            obj.hp = hp;
+            obj.dark_hp = hp;
+            obj.max_hp = hp;
+            obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
             obj.mp = if selected_mode == GameMode::Vs {
                 200
             } else {
@@ -1346,8 +1353,13 @@ impl Lf2App {
     }
 
     pub fn return_to_menu(&mut self) {
+        self.return_to(SceneId::Title);
+    }
+
+    /// Leaves the match for a page that has the music of the menu.
+    fn return_to(&mut self, page: SceneId) {
         self.close_match();
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.router.change_scene(page, Some(&self.vfs));
         self.audio.bgm.play(MENU_MUSIC);
         self.flush_bgm_commands();
     }
@@ -1358,22 +1370,21 @@ impl Lf2App {
         self.audio.stop_all();
         self.audio.set_kate_bgm_paused(false);
         self.audio.bgm.set_paused(false);
+        // The key that closed the score board must not choose something on the next page as well, not
+        // even if it repeats because it is still down. The original forgets all keys at this point
+        // (`0x00431c70`).
+        self.router.input.ignore_held_menu_keys();
         self.request_redraw();
     }
 
-    /// Where the players go once their match is over (`0x0041bc90`): back to where they set it up,
-    /// with the same fighters and the music of the match. The ending of the game and the other modes
-    /// lead to the menu.
-    fn leave_finished_match(&mut self) {
-        let ended = self.world.survival_runtime.is_curtain_finished();
-        let next = match self.world.mode {
-            GameMode::Battle => SceneId::BattleSetup,
-            GameMode::Vs | GameMode::Stage if !ended => SceneId::CharSelect,
-            _ => return self.return_to_menu(),
-        };
+    /// Where the players go once their match is over (`0x0041bc90`). Where they set it up, everybody
+    /// is still in their seats, and the music of the match goes on.
+    fn leave_finished_match(&mut self, next: SceneId) {
+        if !matches!(next, SceneId::BattleSetup | SceneId::CharSelect) {
+            return self.return_to(next);
+        }
         self.close_match();
-        // The key that closed the score board must not start the next match.
-        self.reset_input();
+        self.router.input.clear_fkey_latches();
         self.router.scene = next;
         let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
         if next == SceneId::BattleSetup {
@@ -1963,7 +1974,7 @@ impl Lf2App {
             );
         }
 
-        if self.apply_world_events(world_events, false) {
+        if self.apply_world_events(world_events, false).is_some() {
             if let Some(rb) = self.rollback.as_mut() {
                 rb.finish();
             }
@@ -2146,15 +2157,19 @@ impl Lf2App {
         }
 
         let events = std::mem::take(&mut self.world.world_events);
-        if self.apply_world_events(events, suppress_audio) {
-            self.leave_finished_match();
+        if let Some(next) = self.apply_world_events(events, suppress_audio) {
+            self.leave_finished_match(next);
         }
         Some(rec)
     }
 
-    /// Does what the simulation asked of its host. Returns whether the match is over.
-    fn apply_world_events(&mut self, events: Vec<WorldEvent>, suppress_audio: bool) -> bool {
-        let mut should_return = false;
+    /// Does what the simulation asked of its host. Returns the scene to go to if the match is over.
+    fn apply_world_events(
+        &mut self,
+        events: Vec<WorldEvent>,
+        suppress_audio: bool,
+    ) -> Option<SceneId> {
+        let mut next_scene = None;
         let mut extra_sfx = false;
         for ev in events {
             match ev {
@@ -2203,17 +2218,22 @@ impl Lf2App {
                 }
                 WorldEvent::ReturnToMenu => {
                     if !self.online.active {
-                        should_return = true;
+                        let ended = self.world.survival_runtime.is_curtain_finished();
+                        next_scene = Some(match self.world.mode {
+                            GameMode::Battle => SceneId::BattleSetup,
+                            GameMode::Vs | GameMode::Stage if !ended => SceneId::CharSelect,
+                            _ => SceneId::Title,
+                        });
                     }
                 }
-                WorldEvent::TournamentMatchFinished { .. } => {}
+                WorldEvent::TournamentMatchFinished => next_scene = Some(SceneId::Tournament),
             }
         }
         if extra_sfx && !suppress_audio {
             self.audio.flush_queued_sounds(Some(&self.vfs));
         }
         self.flush_bgm_commands();
-        should_return
+        next_scene
     }
 
     /// Steps one local simulation tick with a custom [`SimObserver`].
@@ -2286,9 +2306,8 @@ impl Lf2App {
                 let acts = self.router.tick_menu(
                     &roster_owned,
                     &bgs_owned,
-                    &mut self.world.rng,
+                    &mut self.world,
                     Some(&self.vfs),
-                    ReplayTimestamp::default(),
                 );
                 self.handle_host_actions(&acts);
                 None
@@ -2496,6 +2515,7 @@ impl Lf2App {
             frame_counter: self.frame_counter,
             loading: &self.loading_state,
             recording: &self.recording_notify,
+            championship: &self.world.tournament_mgr,
         };
         render_non_battle_scene(&self.router, &mut self.renderer, &ctx);
     }

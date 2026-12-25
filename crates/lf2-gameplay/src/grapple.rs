@@ -5,7 +5,7 @@ use crate::events::{NoopObserver, SimObserver};
 use crate::object::ObjectPool;
 use lf2_core::{
     ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, STATE_CATCHING, STATE_LYING,
-    STATE_PICKED_CAUGHT, STATE_RUNNING, TYPE_ATTACK,
+    STATE_PICKED_CAUGHT, STATE_RUNNING,
 };
 use lf2_data::{AssetDb, CPOINT_THROWVX_SENTINEL};
 
@@ -61,8 +61,8 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
     };
     let cp = &catcher_frame.cpoint;
 
-    // Allow STATE_CATCHING (9) and TYPE_ATTACK VFX catchers (e.g. NTSD rasenshuriken state 9/18)
-    if cp.kind != 1 || (catcher_frame.state != STATE_CATCHING && c_file.obj_type != TYPE_ATTACK) {
+    // Projectiles are no exception: nothing leads to the frame NTSD's rasenshuriken (229) catches on.
+    if cp.kind != 1 || catcher_frame.state != STATE_CATCHING {
         return;
     }
 
@@ -159,23 +159,16 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
                 (va_cpx - vc_cx) + world_cx
             };
 
-            // NTSD y: -999 sentinel preserves victim's altitude during vortex/jutsu locks
-            if cp.y > -500 {
-                let world_cy = catcher.y - catcher_frame.centery + cp.y;
-                victim.y = (vc_cy - va_cpy) + world_cy;
-            }
+            let world_cy = catcher.y - catcher_frame.centery + cp.y;
+            victim.y = (vc_cy - va_cpy) + world_cy;
 
             victim.z = catcher.z;
             if cp.cover() % 10 == 0 {
                 victim.z -= 1;
-                if cp.y > -500 {
-                    victim.y += 1;
-                }
+                victim.y += 1;
             } else {
                 victim.z += 1;
-                if cp.y > -500 {
-                    victim.y -= 1;
-                }
+                victim.y -= 1;
             }
 
             let face_mode = cp.cover() / 10;
@@ -378,10 +371,8 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                 // Use obj's current file_idx (which may have just changed on Rudolf copy!)
                 if let Some(cur_file) = db.file(obj.file_idx) {
                     if let Some(f1) = cur_file.frames.get_or_blank(obj.frame_id1 as usize) {
-                        if cp.y > -500 {
-                            victim.y = (obj.y - f1.centery) + cp.y;
-                            victim.y_position = f64::from(victim.y);
-                        }
+                        victim.y = (obj.y - f1.centery) + cp.y;
+                        victim.y_position = f64::from(victim.y);
                         victim.x = if obj.facing == FACING_RIGHT {
                             (obj.x - f1.centerx) + cp.x
                         } else {

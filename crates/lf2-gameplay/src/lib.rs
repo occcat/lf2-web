@@ -724,7 +724,7 @@ name: Fighter
             "Stunless DoT (fall < 0) + SuperArmor keeps standing"
         );
 
-        // 3. cpoint y: -999 preserves victim altitude
+        // 3. cpoint y: -999 hides the victim far above the screen
         let mut pool3 = ObjectPool::new();
         pool3.slots[0].file_idx = davis_idx;
         pool3.slots[0].frame_id1 = 121;
@@ -744,8 +744,9 @@ name: Fighter
 
         world_process_cpoint_sync(&mut pool3, &db);
         assert_eq!(
-            pool3.slots[1].y, -120,
-            "cpoint y <= -500 must preserve victim altitude"
+            pool3.slots[1].y,
+            (79 - 40) + (-79 - 999) + 1,
+            "a catch point above the screen takes the victim along"
         );
 
         // 4. weaponact >= 400 despawns held weapon cleanly

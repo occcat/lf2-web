@@ -77,3 +77,22 @@ fn what_an_attack_breaks_up_into_starts_in_its_exact_place() {
         assert!(places.iter().all(|&at| at == PLACE), "{hit_fa} {places:?}");
     }
 }
+
+/// The number that chooses one of Firzen's two balls is drawn once there is room for it.
+#[test]
+fn a_full_scene_takes_no_random_number_for_a_ball_that_cannot_appear() {
+    let db = synthetic_db();
+    let draws = |full: bool| {
+        let mut pool = about_to_break_up(&db, FIRZEN_BALLS);
+        if full {
+            pool.exists[50..].fill(true);
+        }
+        let mut rng = Lf2Prng::new();
+        let before = (rng.index_i(), rng.index_j());
+        object_process_hit_fa(&mut pool, &db, &mut rng, ObjSlot(SEED_SLOT as u16));
+        assert!(!pool.exists[SEED_SLOT], "gone in any case");
+        (rng.index_i(), rng.index_j()) != before
+    };
+    assert!(draws(false));
+    assert!(!draws(true));
+}

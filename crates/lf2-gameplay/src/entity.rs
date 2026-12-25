@@ -488,6 +488,11 @@ pub fn object_process_hit_fa(
                 };
                 if is_enemy {
                     spawned += 1;
+                    // Which ball comes out is drawn only once there is room for it.
+                    if pool.find_free_slot(50).is_none() {
+                        last_ok = false;
+                        break;
+                    }
                     let spawn_fid = if hit_fa == 6 {
                         JAN_CHASE_DAT
                     } else {

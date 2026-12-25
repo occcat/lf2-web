@@ -1,9 +1,9 @@
 //! A catcher whose pair is gone returns to frame 0, whatever its type (`0x00418C30`). Projectile
 //! grabs are written around that rule: their frame 0 is where the grab winds down.
 
-use lf2_core::{Edition, GameMode, MemoryVfs, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
+use lf2_core::{Edition, GameMode, MemoryVfs, ObjSlot, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, WorldState};
+use lf2_gameplay::{cpoint_chain_single, FrameInput, WorldState};
 use lf2_testkit::dist::DistDir;
 
 const FIGHTER: u32 = 1;
@@ -52,6 +52,7 @@ id: 0 file: bg\arena.dat
               cpoint: kind: 2 x: 40 y: 40 cpoint_end: <frame_end>\n\
               <frame> 180 falling pic: 2 state: 12 wait: 3 next: 0 centerx: 40 centery: 79 <frame_end>\n\
               <frame> 230 lying pic: 3 state: 14 wait: 30 next: 219 centerx: 40 centery: 79 <frame_end>\n\
+              <frame> 212 jumping pic: 5 state: 4 wait: 1 next: 0 centerx: 40 centery: 79 <frame_end>\n\
               <frame> 219 crouch pic: 4 state: 6 wait: 3 next: 999 centerx: 40 centery: 79 <frame_end>\n",
         ),
     );
@@ -161,6 +162,32 @@ fn a_projectile_ends_its_grab_once_the_victim_is_gone() {
         }
         steps(&mut world, &db, 4);
         assert!(!world.pool.exists[crow], "victim on {frame:?}: still held");
+    }
+}
+
+/// `0x00418C30` lifts whoever is let go to -2 in the exact height only. The whole one, which is drawn
+/// and hit, follows with the next movement. A hit pause puts that off.
+#[test]
+fn whoever_is_let_go_keeps_the_whole_height_until_the_next_movement() {
+    const LET_GO: u32 = 212;
+    let db = synthetic_db();
+    for pause in [0, -3] {
+        let (mut world, crow) = held_by(&db, CROW);
+        steps(&mut world, &db, 10);
+        world.pool.exists[crow] = false;
+        let victim = &mut world.pool.slots[0];
+        (victim.y, victim.y_position, victim.shaking) = (28, 28.0, pause);
+        cpoint_chain_single(&mut world.pool, &db, ObjSlot(0));
+        let victim = &world.pool.slots[0];
+        assert_eq!((victim.frame_id1, victim.y_velocity), (LET_GO, -3.0));
+        assert_eq!((victim.y_position, victim.y), (-2.0, 28), "pause {pause}");
+
+        let still = (0..10).take_while(|_| {
+            steps(&mut world, &db, 1);
+            world.pool.slots[0].y == 28
+        });
+        assert_eq!(still.count(), pause.unsigned_abs() as usize);
+        assert!(world.pool.slots[0].y < 0, "pause {pause}");
     }
 }
 

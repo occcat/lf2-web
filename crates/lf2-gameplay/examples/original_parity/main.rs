@@ -92,9 +92,9 @@ mod tests {
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
         (Edition::Vanilla, 1502),
-        (Edition::Kate1, 2956),
-        (Edition::Kate2, 3195),
-        (Edition::Kate3, 3195),
+        (Edition::Kate1, 2961),
+        (Edition::Kate2, 3200),
+        (Edition::Kate3, 3200),
         (Edition::Ntsd, 3415),
     ];
 

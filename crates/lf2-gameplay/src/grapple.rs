@@ -460,9 +460,9 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                 obj.frame_id1 = 212;
                 obj.wait_counter = 0;
                 obj.y_velocity = -3.0;
+                // `y` follows with the next movement, which a hit pause puts off.
                 if obj.y_position > -2.0 {
                     obj.y_position = -2.0;
-                    obj.y = -2;
                 }
             }
         }

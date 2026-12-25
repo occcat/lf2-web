@@ -135,6 +135,25 @@ function loadStages(game, lines) {
   }
 }
 
+const integers = values => Buffer.from(Int32Array.from(values).buffer);
+
+/** A match in stage mode before its first tick, with nobody in it, and what `line` says about it. */
+function beginWalk(game, heroes, line) {
+  const { x, bytes, view, fresh } = game;
+  const [, stage, difficulty, players, random, arena, life, fighters, others, limit] = line.split('\t');
+  const lists = s => s.split(';').filter(Boolean).map(e => e.split(',').map(Number));
+  const int = (slot, at) => view.getInt32(x.object(slot) + at, true);
+  const set = (slot, at, v) => view.setInt32(x.object(slot) + at, v, true);
+  const isFighter = slot => view.getInt32(int(slot, 0x368) + 0x6f8, true) === 0;
+  const isEnemy = slot => x.exists(slot, -1) && isFighter(slot) && int(slot, 0x364) === 5;
+  bytes.set(fresh, x.globals_begin());
+  const [width, ...depth] = arena.split(',').map(Number);
+  x.reset(width, ...depth);
+  x.begin_stage(+stage, +difficulty, +players, ...random.split(',').map(Number));
+  heroes.forEach((id, i) => view.setInt32(x.heroes() + 4 * i, id, true));
+  return { int, set, isEnemy, width, depth, fighters: lists(fighters), others: lists(others), life: +life, limit: +limit };
+}
+
 const HELD = [0x30c, 0x314, 0x310, 0x304, 0x3fc, 0x400];
 
 /**
@@ -142,42 +161,33 @@ const HELD = [0x30c, 0x314, 0x310, 0x304, 0x3fc, 0x400];
  * and does the same to the port.
  */
 function playStages(game, heroes, line, write) {
-  const { x, bytes, view, files, fresh, buffer } = game;
-  const [, stage, difficulty, players, random, arena, life, fighters, others, limit] = line.split('\t');
-  const lists = s => s.split(';').filter(Boolean).map(e => e.split(',').map(Number));
-  const int = (slot, at) => view.getInt32(x.object(slot) + at, true);
-  const set = (slot, at, v) => view.setInt32(x.object(slot) + at, v, true);
+  const { x, bytes, view, files, buffer } = game;
+  const { int, set, isEnemy, width, depth, fighters, others, life, limit } = beginWalk(game, heroes, line);
   const place = (slot, v) => { set(slot, 0x10, v); view.setFloat64(x.object(slot) + 0x58, v, true); };
-  const fighter = slot => view.getInt32(int(slot, 0x368) + 0x6f8, true) === 0;
-  bytes.set(fresh, x.globals_begin());
-  const [width, ...depth] = arena.split(',').map(Number);
-  x.reset(width, ...depth);
-  x.begin_stage(+stage, +difficulty, +players, ...random.split(',').map(Number));
-  heroes.forEach((id, i) => view.setInt32(x.heroes() + 4 * i, id, true));
-  for (const [slot, id, frame] of lists(fighters)) {
+  for (const [slot, id, frame] of fighters) {
     x.spawn(slot, files.get(id), 200, 0, depth[0], frame, 0, 1);
     set(slot, 0x308, 100);
   }
-  for (const [slot, id, clone, held] of lists(others)) {
+  for (const [slot, id, clone, held] of others) {
     x.spawn(slot, files.get(id), 300, 0, depth[0], 0, 0, 1);
     set(slot, 0x2f4, clone); set(slot, 0x98, held);
   }
   const age = new Int32Array(400), state = () => new Int32Array(x.memory.buffer, x.stage_state(), 12);
-  const put = values => write(Buffer.from(Int32Array.from(values).buffer));
+  const put = values => write(integers(values));
   let last = Buffer.alloc(0), since = 0, before = '';
-  for (let t = 1; t <= +limit; t++) {
+  for (let t = 1; t <= limit; t++) {
     const bound = state()[9];
     for (let slot = 20; slot < 400; slot++) {
-      const enemy = x.exists(slot, -1) && fighter(slot) && int(slot, 0x364) === 5;
+      const enemy = isEnemy(slot);
       age[slot] = enemy ? age[slot] + 1 : 0;
-      if (!enemy || age[slot] < +life + slot * 7 % 5) continue;
+      if (!enemy || age[slot] < life + slot * 7 % 5) continue;
       const join = int(slot, 0x314);
       if (join > 0) {
         set(slot, 0x364, 1); set(slot, 0x314, 0); set(slot, 0x30c, int(slot, 0x310));
         for (const at of [0x2fc, 0x300, 0x304]) set(slot, at, join);
       } else x.exists(slot, 0);
     }
-    for (const [slot, , , speed, hurt] of lists(fighters)) {
+    for (const [slot, , , speed, hurt] of fighters) {
       if (t % 5 === 0) {
         set(slot, 0x2fc, Math.max(0, int(slot, 0x2fc) - hurt));
         set(slot, 0x300, Math.max(0, int(slot, 0x300) - Math.trunc(hurt / 3)));
@@ -196,7 +206,7 @@ function playStages(game, heroes, line, write) {
     let objects = Buffer.from(bytes.slice(buffer, buffer + 4 + size));
     for (let i = 0; i < size / 96; i++) {
       const slot = view.getUint16(buffer + 4 + 96 * i, true);
-      objects = Buffer.concat([objects, Buffer.from(Int32Array.from(HELD.map(at => int(slot, at))).buffer)]);
+      objects = Buffer.concat([objects, integers(HELD.map(at => int(slot, at)))]);
     }
     put([objects.equals(last) ? 0 : 1]);
     if (!objects.equals(last)) write(objects);
@@ -209,12 +219,50 @@ function playStages(game, heroes, line, write) {
   put([0]);
 }
 
+const WHOLE_TICKS = 700;
+
+/**
+ * Whole ticks in stage mode, without computer players: `whole.rs` lists what happens in them. The
+ * compiled original can run into memory that is not its own. It is of no use then, and this returns false.
+ */
+function playWhole(game, heroes, line, write) {
+  const { x, bytes, view, files, buffer } = game;
+  const { int, set, isEnemy, depth, ...walk } = beginWalk(game, heroes, line);
+  const players = walk.fighters.filter(([slot]) => slot < 8);
+  for (const [slot, id] of players) {
+    x.spawn(slot, files.get(id), 200, 0, depth[0] + 20, 0, 0, 1);
+    set(slot, 0x308, 100);
+  }
+  for (let t = 1; t <= WHOLE_TICKS; t++) {
+    for (let slot = 20; t % 90 === 80 && slot < 400; slot++) {
+      if (isEnemy(slot)) for (const at of [0x2fc, 0x300]) set(slot, at, 0);
+    }
+    for (const [slot, , , speed] of players) {
+      const at = view.getFloat64(x.object(slot) + 0x58, true) + speed;
+      view.setFloat64(x.object(slot) + 0x58, at, true); set(slot, 0x10, Math.trunc(at));
+    }
+    try {
+      x.tick();
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      write(integers([-1]));
+      return false;
+    }
+    const state = new Int32Array(x.memory.buffer, x.stage_state(), 12);
+    write(integers([1, state[0], state[1], state[9], state[10]]));
+    const size = x.snapshot(buffer + 4);
+    view.setUint16(buffer, size / 96, true); view.setUint16(buffer + 2, x.random_count(), true);
+    write(Buffer.from(bytes.slice(buffer, buffer + 4 + size)));
+  }
+  write(integers([0]));
+  return true;
+}
+
 const [wasmPath, dir, ...editions] = process.argv.slice(2);
 if (!editions.length) { console.error('usage: run.cjs <original.wasm> <dir> <edition>...'); process.exit(2); }
 const wasm = new WebAssembly.Module(fs.readFileSync(wasmPath));
 for (const edition of editions) {
   const at = ext => path.join(dir, `${edition}.${ext}`);
-  const game = load(wasm, at('image'));
   const record = (to, lines, play) => {
     const out = fs.openSync(at(to), 'w');
     let chunks = [], size = 0;
@@ -226,9 +274,15 @@ for (const edition of editions) {
   const read = from => fs.readFileSync(at(from), 'utf8').split('\n').filter(Boolean);
   const [bag, ...phases] = read('stages');
   const heroes = bag.split('\t').slice(1).map(Number);
-  loadStages(game, read('flow').filter(line => line.startsWith('stage\t')));
+  const start = () => {
+    const game = load(wasm, at('image'));
+    loadStages(game, read('flow').filter(line => line.startsWith('stage\t')));
+    return game;
+  };
+  let game = start();
   const walks = read('flow').filter(line => line.startsWith('walk'));
   const walked = record('flow-trace', walks, (line, write) => playStages(game, heroes, line, write));
+  record('whole-trace', walks, (line, write) => { if (!playWhole(game, heroes, line, write)) game = start(); });
   const entered = record('stage-trace', phases, (line, write) => enterPhase(game, heroes, line, write));
   const scenes = fs.existsSync(at('scenes')) ? record('trace', read('scenes'), (line, write) => play(game, line, write)) : 0;
   console.log(`${edition}: ${game.files.size} objects, ${entered} phases, ${walked} chapters, ${scenes} scenes`);

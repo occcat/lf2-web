@@ -237,8 +237,8 @@ fn weapons_from_the_sky_fall_where_the_players_can_get_them() {
     }
     assert!(places.len() > 50, "{}", places.len());
     let (nearest, farthest) = (*places.iter().min().unwrap(), *places.iter().max().unwrap());
-    assert!(nearest >= 30 && nearest < 200, "{nearest}");
-    assert!(farthest > 700 && farthest < 900, "{farthest}");
+    assert!((30..200).contains(&nearest), "{nearest}");
+    assert!((700..900).contains(&farthest), "{farthest}");
 }
 
 #[test]

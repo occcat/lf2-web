@@ -2502,7 +2502,9 @@ pub fn ai_tick_observed<O: SimObserver>(
     let Some(file) = db.file(fidx) else {
         return;
     };
-    ai_control_object(pool, db, rng, ai_slot, params);
+    if observer.computers_decide() {
+        ai_control_object(pool, db, rng, ai_slot, params);
+    }
     let traits = db.traits(fidx);
     object_input_tick_observed(
         &mut pool.slots[ai_id],

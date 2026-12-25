@@ -37,7 +37,7 @@ cargo run --release -p lf2-gameplay --example original_parity -- compare <目录
 | `build.py` | `original.wasm`，原版的战斗循环 |
 | `scenes.py` | `<版本>.scenes`，每行一个场景：初始对象、改写的字段、按键。招式取自 `qa_moves.py` 的矩阵，每招四种摆位，各 200 帧 |
 | `export` | `<版本>.image`，移植版解析出的数据按原版的内存布局写出，附随机数表。`<版本>.stages`，全部关卡的出场条目。`<版本>.flow`，从每一大关开头走到结尾的路线 |
-| `run.cjs` | `<版本>.trace`，原版每帧的全部对象。`<版本>.stage-trace`，原版的出场结果。`<版本>.flow-trace`，原版每帧的关卡进程。没有 `<版本>.scenes` 时只记录后两样 |
+| `run.cjs` | `<版本>.trace`，原版每帧的全部对象。`<版本>.stage-trace`，原版的出场结果。`<版本>.flow-trace`，原版每帧的关卡进程。`<版本>.whole-trace`，原版在闯关模式里跑完整一帧的结果。没有 `<版本>.scenes` 时只记录后三样 |
 | `compare` | `<版本>.tsv`，每个场景的第一处分歧，以及首次命中、伤害、招式长度、对象数两边各是多少 |
 
 最后三步可以一次写多个版本。查看某个场景两边每帧的状态：
@@ -96,9 +96,27 @@ cargo run --release -p lf2-gameplay --example original_parity -- stages <目录>
 
 **已知的分歧有 17 条路线**，写在 [main.rs](../crates/lf2-gameplay/examples/original_parity/main.rs) 的 `DEPARTURES` 里，都是有意保留的，原因见[有意保留的例外](#有意保留的例外)。
 
+这项比较每帧只调用关卡函数本身，发现不了它在一帧里排错了位置，那由下面的整帧比较负责。
+
+### 关卡的整帧
+
+`stages` 命令最后在闯关模式里跑完整的一帧，核对边界、镜头、关卡推进、天上掉武器和走帧的先后。开局与上面的路线相同，场上只留玩家，每条路线 700 帧。原版一侧没有电脑 AI，所以移植版也不让电脑角色按键。玩家以固定的速度往右走，第 80 帧和之后每隔 90 帧，场上的敌人一起倒下。每帧比较全部对象、等待计数、随机数位置、小节、玩家的边界和镜头。
+
+| 版本 | 完全一致的路线 | 首次分歧之前的帧数 |
+| --- | --- | --- |
+| vanilla | 30 / 30 | 21000 / 21000 |
+| ver1 | 0 / 25 | 3885 / 17500 |
+| ver2 | 5 / 25 | 6115 / 17166 |
+| ver3 | 14 / 25 | 13183 / 17500 |
+| ntsd | 2 / 25 | 4670 / 17500 |
+
+**vanilla 应当全部一致**。其余四版没有逐条查明，每条路线最先出现的分歧是这几类：ver1 和 ver2 全是 998 号（加入标记）的横向位置，差不到一个像素；ver3 主要是 999 号（碎片）的速度；ntsd 是掉落武器的种类、随机数和蓝量。ver2 隐藏关有一条路线，编译出的原版自己越界停下，记录到那里为止，输出里写作 `broken off by the original`。
+
+混战出兵 `0x0043A860` 没有编译进来。它在一帧里的位置照原版的调用次序安排，没有对拍。
+
 ### 防止退步的用例
 
-`original_parity` 示例自带三个 `#[ignore]` 用例。一个核对每个版本与原版完全一致的场景数没有减少，一个核对出场条目全部一致，一个核对关卡进程除已知的分歧外全部一致。把 `<目录>` 里的 `<版本>.scenes`、`<版本>.trace`、`<版本>.stages`、`<版本>.stage-trace`、`<版本>.flow` 与 `<版本>.flow-trace` 放进 `LF2_ORACLE_DIR/original-parity/` 后运行：
+`original_parity` 示例自带四个 `#[ignore]` 用例。一个核对每个版本与原版完全一致的场景数没有减少，一个核对出场条目全部一致，一个核对关卡进程除已知的分歧外全部一致，一个核对 vanilla 的关卡整帧全部一致。把 `<目录>` 里的 `<版本>.scenes`、`<版本>.trace`、`<版本>.stages`、`<版本>.stage-trace`、`<版本>.flow`、`<版本>.flow-trace` 与 `vanilla.whole-trace` 放进 `LF2_ORACLE_DIR/original-parity/` 后运行：
 
 ```bash
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release --locked --example original_parity -- --ignored

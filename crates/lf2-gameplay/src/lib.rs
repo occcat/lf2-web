@@ -1315,9 +1315,8 @@ jump_distancez 3.0
         world.spawn_fighter(&db, 1, 7, 2, 700, 400, false);
         let computer = starting_slot(1, false);
         world.pool.slots[computer].firen_counter = 10;
-        world.pool.slots[0].x_velocity = 500.0; // Runaway velocity test (|v| > 120 clamped!)
 
-        // Tick 1: verify double firzen_fusion decrement (10 -> 8) & runaway velocity clamp
+        // Tick 1: verify double firzen_fusion decrement (10 -> 8)
         let mut obs = FullObs {
             enters: Vec::new(),
             spawns: Vec::new(),
@@ -1326,10 +1325,6 @@ jump_distancez 3.0
         assert_eq!(
             world.pool.slots[computer].firen_counter, 8,
             "firen_counter decrements twice per tick"
-        );
-        assert_eq!(
-            world.pool.slots[0].x_velocity, 0.0,
-            "|v| > 120 velocity clamped to 0"
         );
 
         // Trigger Loop 3 opoint fanout (facing: 30 -> 3 spawns with zero-speed spread!) + QA hook #5

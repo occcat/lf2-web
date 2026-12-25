@@ -1476,6 +1476,7 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
         }
         NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting => {
             renderer.draw_text(&net_lobby.status_msg, 220, 240, 255, 255, 180, 1, true);
+            renderer.draw_text(&net_lobby.hint, 220, 265, 255, 140, 140, 1, true);
             renderer.draw_text("Press ESC to cancel", 300, 300, 180, 200, 235, 1, true);
         }
         NetLobbyState::Menu | NetLobbyState::Connected | NetLobbyState::Error => {

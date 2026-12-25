@@ -13,7 +13,7 @@ use crate::lua_bridge::{
 use crate::ruleset::{EditionRuleset, FileTraits};
 use crate::stage_dat::{parse_stage_dat_bytes, StageCatalog};
 use crate::DataError;
-use lf2_core::{Edition, FileIdx, MemoryVfs, MAX_FILES, RANDOM_ROSTER_ID, TYPE_CHARACTER};
+use lf2_core::{Edition, FileIdx, Fnv1a64, MemoryVfs, MAX_FILES, RANDOM_ROSTER_ID, TYPE_CHARACTER};
 use lf2_lua::{EntityKind, EntityScriptDef, LuaSandbox, SandboxError, StageScriptDef};
 use std::collections::HashMap;
 
@@ -42,6 +42,10 @@ pub struct AssetDb {
     pub sound_paths: Vec<String>,
     pub roster: Vec<RosterEntry>,
     pub data_crc: i32,
+    /// Stands for the files that decide how a match goes: `data.txt`, the objects, the arenas and
+    /// the stages, as they are once decrypted. Two players need the same ones to play together.
+    /// Pictures, sounds and Lua mods do not count. `0` without such files.
+    pub gameplay_digest: u32,
     /// Dynamic Lua entity string ID indexed by allocated numeric `FileDef::id`.
     pub lua_entity_ids: HashMap<u32, String>,
     /// Reverse lookup from Lua string ID (e.g. `"shadow_blade"`) to allocated numeric ID.
@@ -67,6 +71,14 @@ impl AssetDb {
         let manifest_bytes = decode_plaintext_or_compressed(raw_manifest)?;
         let manifest_str = String::from_utf8_lossy(&manifest_bytes);
 
+        let mut digest = Fnv1a64::new();
+        digest.write_i32(edition.as_index());
+        let mut count = |plain: &[u8]| {
+            digest.write_u32(plain.len() as u32);
+            digest.write(plain);
+        };
+        count(&manifest_bytes);
+
         let mut total_crc = 0i32;
         let manifest = DataTxt::parse(&manifest_str, Some(&mut total_crc))?;
         let ruleset = EditionRuleset::for_edition(edition);
@@ -85,6 +97,7 @@ impl AssetDb {
             };
             let is_dat = has_dat_extension(&entry.file);
             let plain = decode_dat_blob(raw, is_dat)?;
+            count(&plain);
             let mut file_def = parse_dat_content_with_sounds(
                 &plain,
                 entry.id as u32,
@@ -110,6 +123,7 @@ impl AssetDb {
             };
             let is_dat = has_dat_extension(&bg_entry.file);
             let plain = decode_dat_blob(raw, is_dat)?;
+            count(&plain);
             let text = String::from_utf8_lossy(&plain);
             let mut bg = BackgroundDef::parse_content(&text, Some(&mut total_crc));
             bg.id = bg_entry.id;
@@ -120,6 +134,7 @@ impl AssetDb {
             if let Some(raw_stage) = vfs.read_file(sp) {
                 let is_dat = has_dat_extension(sp);
                 let plain = decode_dat_blob(raw_stage, is_dat)?;
+                count(&plain);
                 parse_stage_dat_bytes(&plain)
             } else {
                 StageCatalog::default()
@@ -143,6 +158,7 @@ impl AssetDb {
             sound_paths: sound_cache.paths().to_vec(),
             roster,
             data_crc: total_crc,
+            gameplay_digest: digest.finish32(),
             lua_entity_ids: HashMap::new(),
             lua_name_to_id: HashMap::new(),
             lua_stage_ids: HashMap::new(),
@@ -173,6 +189,7 @@ impl AssetDb {
             sound_paths: Vec::new(),
             roster,
             data_crc: 0,
+            gameplay_digest: 0,
             lua_entity_ids: HashMap::new(),
             lua_name_to_id: HashMap::new(),
             lua_stage_ids: HashMap::new(),
@@ -764,5 +781,51 @@ id: 4 file: bg\hkc.dat
         // Tournament candidates exclude RANDOM_ROSTER_ID and id==99
         let tourney_ids: Vec<u32> = db.tournament_candidates().iter().map(|r| r.id).collect();
         assert_eq!(tourney_ids, vec![11]);
+    }
+
+    #[test]
+    fn the_gameplay_digest_only_depends_on_files_that_decide_a_match() {
+        const OBJECTS: &str = "<object>\nid: 1 type: 0 file: data\\deep.dat\n<object_end>\n\
+                               <background>\nid: 0 file: bg\\arena.dat\n<background_end>\n";
+        let mut vfs = MemoryVfs::new();
+        let files = [
+            ("data/data.txt", OBJECTS),
+            ("data/deep.dat", "<bmp_begin>\nname: Deep\n<bmp_end>\n"),
+            ("bg/arena.dat", "name: Arena\nwidth: 2400\n"),
+            ("data/stage.dat", "<stage> id: 0 <stage_end>\n"),
+            ("sprite/deep.bmp", "a picture"),
+            ("data/hit.wav", "a sound"),
+            ("data/unused.dat", "<bmp_begin>\nname: Nobody\n<bmp_end>\n"),
+        ];
+        let write = |vfs: &mut MemoryVfs, path: &str, text: &str| {
+            let secret = path.ends_with(".dat");
+            let bytes = text.as_bytes();
+            vfs.write_file(
+                path,
+                if secret {
+                    encrypt_dat(bytes)
+                } else {
+                    bytes.into()
+                },
+            );
+        };
+        for (path, text) in files {
+            write(&mut vfs, path, text);
+        }
+        let digest = |edition, vfs: &MemoryVfs| {
+            let stages = Some("data/stage.dat");
+            let db = AssetDb::load_from_vfs(edition, vfs, "data/data.txt", stages);
+            db.expect("load AssetDb").gameplay_digest
+        };
+        let before = digest(Edition::Vanilla, &vfs);
+        assert_ne!(before, 0);
+        assert_ne!(before, digest(Edition::Ntsd, &vfs));
+        for (path, text) in files {
+            write(&mut vfs, path, &format!("{text}\n"));
+            let counts = files[..4].iter().any(|(name, _)| *name == path);
+            assert_eq!(digest(Edition::Vanilla, &vfs) != before, counts, "{path}");
+            write(&mut vfs, path, text);
+        }
+        assert_eq!(before, digest(Edition::Vanilla, &vfs));
     }
 }

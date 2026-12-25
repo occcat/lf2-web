@@ -11,13 +11,14 @@
 //!    correction without altering integer simulation coordinates or `state_hash64`.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use lf2_app::rollback::RollbackTransport;
 use lf2_app::{HostCallbackEvent, Lf2App, RollbackMatchSession};
 use lf2_audio::PcmSample;
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
-use lf2_gameplay::{AudioEvent, RollbackAudioTrigger, WorldState};
+use lf2_gameplay::{AudioEvent, RollbackAudioTrigger, WorldState, ENGINE_FINGERPRINT};
 use lf2_net::{
     encode_relay_control, NetTransport, PeerId, UdpRoomRelay, UdpTransport, DATAGRAM_BYTES,
     MAX_ROLLBACK_FRAMES, RELAY_CMD_ACK, RELAY_CMD_JOIN,
@@ -385,6 +386,31 @@ fn a_peer_with_another_version_is_named() {
     let (text, _) = duel.session(0).notice().unwrap();
     assert_eq!(text, "Player 2 runs another version of the game!");
     assert_eq!(duel.stats(0)["desync"], true);
+}
+
+/// Nobody finds each other in a lobby when a match goes through a relay, or in the browser.
+#[test]
+fn a_peer_with_other_game_data_is_named() {
+    let mut duel = Duel::new();
+    let [ours, theirs] = [0, 1].map(|slot| duel.stats(slot));
+    assert_eq!(ours["engine"], format!("{ENGINE_FINGERPRINT:08x}"));
+    assert_eq!(
+        (&ours["engine"], &ours["data"]),
+        (&theirs["engine"], &theirs["data"])
+    );
+
+    let app = &mut duel.apps[1];
+    app.rollback_end();
+    Arc::make_mut(app.db.as_mut().unwrap()).gameplay_digest += 1;
+    assert!(app.rollback_begin(0, 99, 1, 0xCAFE_BABE, 1, 0b11));
+    duel.rounds(30);
+    for slot in 0..2 {
+        let (text, _) = duel.session(slot).notice().unwrap();
+        assert!(text.starts_with(&format!("Player {} has other game data files!", 2 - slot)));
+        assert_eq!(duel.stats(slot)["desync"], true);
+        assert_eq!(duel.stats(slot)["confirmedTick"], 0);
+    }
+    assert_ne!(duel.stats(0)["data"], duel.stats(1)["data"]);
 }
 
 /// Changes both simulations alike.

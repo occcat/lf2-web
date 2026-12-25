@@ -29,9 +29,9 @@ use lf2_core::{
     Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
     UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
-    FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, JULIAN_DAT, KNIFE_DAT,
-    LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS, MILK_DAT,
-    RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_ROWING,
+    FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
+    KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
+    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_ROWING,
     STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
     TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
     TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
@@ -82,6 +82,29 @@ impl Default for CorpseTimers {
 /// back in did so within 377. Eleven beaten enemies who were about to vanish or to join took longer,
 /// up to 686 ticks. The limit only brings that same end sooner.
 pub const OUT_OF_REACH_TICKS: u16 = 450;
+
+/// Ticks that a character may wait for a signal, see [`waits_for_signal`]. After that it stands.
+///
+/// NTSD's Itachi waits like this in frame 152 of his Tsukuyomi for the crow he sent out. If the
+/// victim gets away just then, mostly by a blow from somebody else, the crow has nobody to hold,
+/// vanishes and never gives the sign. He stands there for good, no key does anything and nobody can
+/// hit him. When he is an enemy the stage hangs. 2.0a does the same with this data. The signal
+/// takes 6 or 7 ticks when it comes, see `docs/original-parity.md`.
+pub const LOST_SIGNAL_TICKS: u16 = 60;
+
+/// Whether only a signal ends this frame. It leads back to itself, has no body that somebody could
+/// strike, and carries an attack that takes the attacker to another frame on contact (`kind: 8`).
+/// The signal is an object that appears where that attack is, far away from the fight.
+fn waits_for_signal(file: &FileDef, frame: u32) -> bool {
+    file.frames.get(frame as usize).is_some_and(|data| {
+        data.next == frame as i32
+            && data.bdys(&file.frames).is_empty()
+            && data
+                .itrs(&file.frames)
+                .iter()
+                .any(|itr| itr.kind == ITR_HEAL)
+    })
+}
 
 /// Ticks in a row that a character may spend in hit pauses before [`PAUSE_BREAK_TICKS`] set in.
 ///
@@ -1438,6 +1461,7 @@ impl WorldState {
 
             if file.obj_type == TYPE_CHARACTER {
                 self.make_up_for_landing(i, file);
+                self.stop_waiting_for_signal(i, file);
             }
             object_physics_tick(
                 &mut self.pool.slots[i],
@@ -1555,12 +1579,16 @@ impl WorldState {
                     self.pool.slots[i].file_idx = orig_fidx;
                     self.pool.slots[i].frame_id1 = 245;
                     self.pool.slots[i].uid = -1;
+                    // The colours of whoever he became along the way. Not so in the original, which
+                    // shows him in the wrong poses from here on, see `docs/original-parity.md`.
+                    self.pool.slots[i].pic_no_gain = 0;
                     for c in 0..MAX_OBJECTS {
                         if self.pool.exists[c]
                             && self.pool.slots[c].clone == i as i32
                             && self.pool.slots[c].hp > 0
                         {
                             self.pool.slots[c].file_idx = orig_fidx;
+                            self.pool.slots[c].pic_no_gain = 0;
                             self.pool.slots[c].frame_id1 =
                                 if self.pool.slots[c].y < 0 { 212 } else { 0 };
                         }
@@ -1647,6 +1675,20 @@ impl WorldState {
         if obj.overdue_landing.0 >= OVERDUE_LANDING_TICKS {
             obj.overdue_landing.0 = 0;
             obj.y_velocity = 1.0;
+        }
+    }
+
+    /// Counts for [`LOST_SIGNAL_TICKS`], and lets the character in `slot` stand up at the limit.
+    fn stop_waiting_for_signal(&mut self, slot: usize, file: &FileDef) {
+        let obj = &mut self.pool.slots[slot];
+        if !waits_for_signal(file, obj.frame_id1) {
+            obj.lost_signal.0 = 0;
+            return;
+        }
+        obj.lost_signal.0 += 1;
+        if obj.lost_signal.0 >= LOST_SIGNAL_TICKS {
+            obj.lost_signal.0 = 0;
+            obj.frame_id1 = 0;
         }
     }
 

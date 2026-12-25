@@ -116,8 +116,9 @@ async function boot({page, album, edition, url, browser}) {
     await broken.intercept(rule);
     await broken.go(url);
     const told = await broken.until('/出错|失败|error/i.test(document.getElementById("bootTitle")?.textContent + document.getElementById("bootSub")?.textContent) || window.__lf2KateWeb?.isReady()', 'a message', 15000).catch(() => false);
+    await sleep(1000); // Nothing that is still under way may cover the reason.
     const text = await broken.run('document.getElementById("bootTitle").textContent + " / " + document.getElementById("bootSub").textContent');
-    await pageShot(broken, album, what, [!told && `no message: ${text}`], {text});
+    await pageShot(broken, album, what, [!told && `no message: ${text}`, !/刷新页面重试。$/.test(text) && `no advice: ${text}`], {text});
     await broken.close();
   }
 }

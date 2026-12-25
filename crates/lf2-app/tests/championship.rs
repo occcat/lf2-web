@@ -168,7 +168,7 @@ fn finish(app: &mut Lf2App, health: impl Fn(i32) -> (i32, i32)) {
         }
     };
     set_health(app);
-    // From the next tick on, attack closes the score board. The attacks of a computer do as well.
+    // From the next tick on, attack closes the score board.
     while app.world.round_counter < 143 {
         app.step_one_tick();
     }

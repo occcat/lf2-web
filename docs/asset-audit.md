@@ -31,7 +31,7 @@ cargo run --release -p lf2-render --example asset_audit -- <目录>
 
 ## 查什么
 
-- **读法**：[original.rs](../crates/lf2-render/examples/asset_audit/original.rs) 按原版 `0x0040ef70` 的规则另写了一个读取器，逐帧与移植版比较。原版按空白分词，漏写名字、写坏的结尾标记、重复的帧、连写的数字在两边可能读出不同的结果。
+- **读法**：[original.rs](../crates/lf2-render/examples/asset_audit/original.rs) 按原版 `0x0040ef70` 的规则另写了一个读取器，逐帧、逐条武器强度与移植版比较。原版按空白分词，漏写名字、写坏的结尾标记、重复的帧、连写的数字在两边可能读出不同的结果。
 - **取图**：每一帧的图格，连同换色偏移后的图格，与原版的编号规则比较；再看图格是否在贴图之内、是否全透明。
 - **错位**：同一张图在不同帧的中心点、只偏一帧的跳动、站立时脚离地面的高度、手持武器与流血点离身体的距离。阈值在 [placement.rs](../crates/lf2-render/examples/asset_audit/placement.rs) 开头。
 - **引用**：`next`、`hit_*`、抓取、持械、生成的物件与起始帧、音效。

@@ -106,6 +106,15 @@ fn new_world(edition: Edition, db: &AssetDb, seed: u32) -> WorldState {
     world
 }
 
+/// Spawns a fighter into a slot of the humans and hands it to the computer.
+///
+/// The tests look for the fighters there, and F7 heals nobody else in a stage.
+fn spawn_ai_player(world: &mut WorldState, db: &AssetDb, slot: usize, id: u32, team: u32, x: i32) {
+    let z = (world.bg_zmin + world.bg_zmax) / 2;
+    assert!(world.spawn_fighter(db, slot, id, team, x, z, true));
+    world.slots[slot].is_human = false;
+}
+
 /// Plays every battle and stage of one edition and returns what it saw on undefined frames.
 fn survey(edition: Edition, db: &AssetDb) -> Census {
     let idle = FrameInput::default();
@@ -132,20 +141,19 @@ fn survey(edition: Edition, db: &AssetDb) -> Census {
         let mut world = new_world(edition, db, round as u32 + 1);
         world.mode = GameMode::Vs;
         let (width, z) = (world.bg_width, (world.bg_zmin + world.bg_zmax) / 2);
-        for slot in 0..8 {
-            let id = roster[(start + slot) % roster.len()];
-            let x = width * (slot as i32 + 1) / 9;
-            assert!(world.spawn_fighter(db, slot, id, slot as u32 % 2 + 1, x, z, false));
+        for seat in 0..8 {
+            let id = roster[(start + seat) % roster.len()];
+            let x = width * (seat as i32 + 1) / 9;
+            assert!(world.spawn_fighter(db, seat, id, seat as u32 % 2 + 1, x, z, false));
         }
         play(&mut world, BATTLE_TICKS);
     }
 
     for (n, stage) in STAGES.into_iter().enumerate() {
         let mut world = new_world(edition, db, n as u32 + 101);
-        let z = (world.bg_zmin + world.bg_zmax) / 2;
         for slot in 0..2 {
             let id = roster[(n * 2 + slot) % roster.len()];
-            assert!(world.spawn_fighter(db, slot, id, 1, 200 + 80 * slot as i32, z, false));
+            spawn_ai_player(&mut world, db, slot, id, 1, 200 + 80 * slot as i32);
         }
         world.start_stage(stage);
         play(&mut world, STAGE_TICKS);
@@ -216,11 +224,11 @@ fn is_undefined(file: &FileDef, frame: u32) -> bool {
 fn duel(edition: Edition, db: &AssetDb, left: u32) -> WorldState {
     let mut world = new_world(edition, db, 1);
     world.mode = GameMode::Vs;
-    let (x, z) = (world.bg_width / 2, (world.bg_zmin + world.bg_zmax) / 2);
+    let x = world.bg_width / 2;
     let right = db.roster.iter().map(|r| r.id);
     let right = right.filter(|&id| id != RANDOM_ROSTER_ID).max().unwrap();
-    assert!(world.spawn_fighter(db, 0, left, 1, x - 150, z, false));
-    assert!(world.spawn_fighter(db, 1, right, 2, x + 150, z, false));
+    spawn_ai_player(&mut world, db, 0, left, 1, x - 150);
+    spawn_ai_player(&mut world, db, 1, right, 2, x + 150);
     world
 }
 

@@ -8,7 +8,8 @@ const BAT: u32 = 56;
 const KATIAN: u32 = 52;
 const DEEP: u32 = 1;
 const PLAYER: usize = 0;
-const COMPUTER: usize = 10;
+/// Where a computer in seat 1 fights. A human in that seat has slot 1.
+const COMPUTER: usize = 11;
 const BEAM: std::ops::RangeInclusive<u32> = 244..=251;
 const BEAM_END: u32 = 252;
 /// Katian holds somebody and waits, which only she can do without an end.
@@ -77,7 +78,8 @@ fn fight(db: &AssetDb, foe: u32, slot: usize, frame: u32) -> WorldState {
     world.mode = GameMode::Vs;
     world.set_background(&db.backgrounds[0], 0);
     assert!(world.spawn_fighter(db, PLAYER, DEEP, 1, 300, 420, true));
-    assert!(world.spawn_fighter(db, slot, foe, 2, 700, 420, slot < COMPUTER));
+    assert!(world.spawn_fighter(db, 1, foe, 2, 700, 420, slot != COMPUTER));
+    assert_eq!(world.pool.slots[slot].owner, slot as i32);
     let foe = &mut world.pool.slots[slot];
     (foe.frame_id1, foe.frame_id2) = (frame, frame);
     world

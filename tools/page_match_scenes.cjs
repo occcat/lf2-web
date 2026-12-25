@@ -1,7 +1,7 @@
 // Whole matches the way people play them: from the title screen to what comes after the results, with nothing but the keys
 // and the mouse. No shortcut of the engine is used to get anywhere, unlike in the scenes of page_battle_scenes.cjs.
 const {keyEvent, keyOf} = require('./page_browser.cjs');
-const {SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, addComputers, holdClock, play} = require('./page_steps.cjs');
+const {SCENE, MODES, inScene, modeRow, option, toModes, toPlayers, reachPhase, addComputers, holdClock, play} = require('./page_steps.cjs');
 const {KEY, people, keyProblems, stopped, join} = require('./page_seat_scenes.cjs');
 
 const ATTACK = 'KeyJ';
@@ -345,7 +345,10 @@ async function matches({page, album, data, edition, url, qa}) {
       offered && String([men, reserve]) !== String(offered) && `army ${team + 1} has ${men} and ${reserve}, not ${offered}`,
       choices.length && label === 'Balanced(S)' && `army ${team + 1} has not changed`,
     ]), {armies: words(chosen)});
-    await press('down', 5);
+    await press('down', 4);
+    await press('attack');
+    await reachPhase(page, 'options');
+    await press('up', 2);
     await press('attack');
     await inScene(page, 'battle');
     await holdClock(page);

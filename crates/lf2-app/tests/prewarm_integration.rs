@@ -193,7 +193,15 @@ fn a_battle_waits_until_everything_it_may_show_is_decoded() {
     assert_ne!(app.world.state_hash64(), world);
     let ready = decoded(&app);
     fight(&mut app, 30);
-    let balls = app.world.pool.exists.iter().skip(8).filter(|&&e| e).count();
+    // Everyone who started the match is in front of slot 20.
+    let balls = app
+        .world
+        .pool
+        .exists
+        .iter()
+        .skip(20)
+        .filter(|&&e| e)
+        .count();
     assert!(balls > 0, "the ball was thrown");
     assert_eq!(decoded(&app), ready, "nothing is decoded during the battle");
     let unused = |path: &str| app.renderer.cache.get_texture(&app.vfs, path).is_none();

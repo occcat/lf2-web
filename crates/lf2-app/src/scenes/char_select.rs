@@ -20,6 +20,8 @@ pub enum CharSelectPhase {
     CpuCount = 1,
     Computers = 2,
     MatchOptions = 3,
+    /// Battle mode: the armies are being set up on their own page, before the options.
+    Armies = 4,
 }
 
 impl CharSelectPhase {
@@ -185,10 +187,11 @@ impl CharSelectScene {
         self.last_mouse = (-1, -1);
     }
 
-    /// Goes back to the options after a match, with everybody still in their seats.
-    pub fn resume(&mut self, mouse: (i16, i16)) {
+    /// Shows the match options, with everybody still in their seats. A mouse that does not move
+    /// leaves the chosen one alone.
+    pub fn show_options(&mut self, chosen: MatchOption, mouse: (i16, i16)) {
         self.phase = CharSelectPhase::MatchOptions;
-        self.option = MatchOption::Fight;
+        self.option = chosen;
         self.last_mouse = mouse;
     }
 
@@ -237,42 +240,10 @@ impl CharSelectScene {
         (least, 8 - humans().count() as i32)
     }
 
-    /// Configures 4 distinct AI standard heroes (`1..=29`) on alternating teams for Demo mode.
-    pub fn setup_demo_slots(&mut self, roster: &[RosterEntry], prng: &mut Lf2Prng) {
-        self.selected_mode = GameMode::Demo;
-        self.selected_bg_id = -1;
-
-        let mut std_heroes = standard_heroes(roster);
-        if std_heroes.is_empty() && roster.len() > 1 {
-            std_heroes.push(1);
-        }
-
-        for slot in &mut self.slots {
-            slot.joined = false;
-            slot.is_ready = false;
-            slot.is_human = false;
-        }
-
-        if std_heroes.is_empty() {
-            return;
-        }
-
-        let mut used = vec![false; std_heroes.len()];
-        for i in 0..4 {
-            let mut pick = prng.next(0xe1 + i as u32, std_heroes.len() as i32) as usize;
-            for _ in 0..std_heroes.len() {
-                if !used[pick] {
-                    break;
-                }
-                pick = (pick + 1) % std_heroes.len();
-            }
-            used[pick] = true;
-            self.slots[i].joined = true;
-            self.slots[i].is_ready = true;
-            self.slots[i].is_human = false;
-            self.slots[i].roster_idx = std_heroes[pick];
-            self.slots[i].team = if i % 2 == 0 { 1 } else { 2 };
-        }
+    /// Clears all seats for a demo, whose fighters are drawn when the match begins.
+    pub fn enter_demo(&mut self) {
+        self.enter(GameMode::Demo);
+        self.slots = [CharSlotUi::default(); 8];
     }
 
     /// Returns selectable background IDs: `[-1 (Random), 99 (Lee On Road), manifest IDs != 99...]`.
@@ -381,6 +352,7 @@ impl CharSelectScene {
             CharSelectPhase::MatchOptions => {
                 self.update_options(keys, &choices, prng, &pointer, &mut actions);
             }
+            CharSelectPhase::Armies => {}
         }
         actions
     }
@@ -708,17 +680,24 @@ impl CharSelectScene {
             actions.push(HostAction::ChangeMusic(step));
         }
         let clicked = hovered.is_some() && pointer.clicked;
+        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
+        let battle = self.selected_mode == GameMode::Battle;
         if !keys.attack && !clicked {
+            // Back to the armies (`0x00438B40`).
+            if battle && keys.jump {
+                sound(UiSoundId::Cancel);
+                self.phase = CharSelectPhase::Armies;
+            }
             return;
         }
-        let mut sound = |id| actions.push(HostAction::PlayUiSound(id));
         match self.option {
             MatchOption::Arena => {
                 self.cycle_arena_or_stage(1, choices.backgrounds);
                 sound(UiSoundId::Ok);
             }
             MatchOption::Difficulty => {
-                self.cycle_difficulty(1, choices.lf2net_unlocked);
+                // Battle mode has no CRAZY! (`0x00438B40`).
+                self.cycle_difficulty(1, choices.lf2net_unlocked && !battle);
                 sound(UiSoundId::Ok);
             }
             MatchOption::Fight => {
@@ -728,10 +707,14 @@ impl CharSelectScene {
             MatchOption::ResetAll => {
                 sound(UiSoundId::Cancel);
                 self.clear_seats();
+                if battle {
+                    (self.selected_bg_id, self.arena_choice_idx) = (-1, 0);
+                }
             }
             MatchOption::ResetRandom => {
                 sound(UiSoundId::Ok);
-                self.draw_fighters(0xea, choices.roster, prng);
+                let draw = if battle { 0x122 } else { 0xea };
+                self.draw_fighters(draw, choices.roster, prng);
             }
             MatchOption::Exit => {
                 sound(UiSoundId::Cancel);

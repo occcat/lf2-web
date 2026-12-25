@@ -274,7 +274,7 @@ fn players_choose_for_each_computer() {
     assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
     fight(&mut app);
     // "Independent" is 10 + the object slot.
-    assert_eq!(teams(&app), [1, 2, 1, 1, 14]);
+    assert_eq!(teams(&app), [1, 1, 2, 1, 24]);
     assert_eq!(over_after(&mut app), None);
 }
 
@@ -299,7 +299,7 @@ fn computers_do_not_end_up_with_everybody_on_one_side() {
     let mut app = versus(&[(2, 1)]);
     press(&mut app, 2, &[Attack, Attack, Right, Attack]);
     fight(&mut app);
-    assert_eq!(teams(&app), [2, 1]);
+    assert_eq!(teams(&app), [1, 2]);
     assert_eq!(over_after(&mut app), None);
 
     // Only the last one is limited. It moves on from a team that was fine before.
@@ -653,5 +653,5 @@ fn the_mouse_can_do_the_same() {
     assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
     click(&mut app, middle(MatchOption::Fight.area()));
     assert_eq!(app.router.scene, SceneId::Battle);
-    assert_eq!(teams(&app), [10, 11, 12]);
+    assert_eq!(teams(&app), [10, 21, 22]);
 }

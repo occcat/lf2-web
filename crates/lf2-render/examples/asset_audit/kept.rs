@@ -9,7 +9,7 @@ const REASONS: &str = "docs/original-parity.md";
 type Place = (&'static [Edition], u32, &'static [u32]);
 
 /// Editions, object and frames of what the authors mistyped and only the port reads as meant.
-pub const FRAMES: [Place; 8] = [
+pub const FRAMES: [Place; 16] = [
     // The number is missing.
     (&[Kate2, Kate3], 30, &[319]),
     // The name is missing.
@@ -21,6 +21,16 @@ pub const FRAMES: [Place; 8] = [
     (&[Kate1, Kate2, Kate3], 225, &[153, 154, 173, 174]),
     (&[Ntsd], 10, &[292, 293]),
     (&[Ntsd], 416, &[66, 67]),
+    // The end of an attack is missing, so that the original reads on into the next frame.
+    (&[Ntsd], 500, &[48, 49]),
+    (&[Ntsd], 501, &[48, 49]),
+    (&[Ntsd], 502, &[48, 49]),
+    (&[Ntsd], 120, &[49]),
+    (&[Ntsd], 506, &[49]),
+    // `wait:01` without a space, and frames that have no `wait:` at all. Both read as 1, not 0.
+    (&[Ntsd], 200, &[86]),
+    (&[Ntsd], 401, &[30, 40]),
+    (&[Ntsd], 422, &[49]),
 ];
 
 pub fn mark(edition: Edition, findings: &mut [Finding]) {

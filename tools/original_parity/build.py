@@ -210,12 +210,14 @@ def stage_bounds(text):
     The names are therefore set at the head of each iteration to what each use means: -300 and
     width+300 for projectiles, -100 and width+100 for characters in slots 20 and up.
 
-    The camera follows the seats of human players, in the table that 0x00419a60 reads from its start.
+    The camera follows the seats of human players, a table that it reads from the second one. Here it
+    has one of its own, because 0x00419a60 would take a human's keys from a keyboard that is not there
+    and clear those that the driver has given.
     """
     second = "piVar11 = &DAT_00450b50;"
     if second not in text:
         sys.exit("0041b5d0: the table of human players is not where it was")
-    text = text.replace(second, "piVar11 = &DAT_00450b4c + 1;")
+    text = text.replace(second, "piVar11 = &DAT_00450b50 + 1;")
     head = "do {\n    fVar15 = 1; fVar12 = -300; fVar13 = -100; fVar16 = 100;"
     return text.replace("do {", head, 1)
 
@@ -282,7 +284,7 @@ ARRAYS = {
     "DAT_00457588": ("int", 400), "DAT_00453e10": ("int", 80), "DAT_00450b4c": ("int", 16),
     "DAT_00455378": ("char", 512), "DAT_00453ff0": ("char", 512), "DAT_00453ff1": ("char", 512),
     "DAT_00453ff2": ("char", 512), "DAT_00453ff3": ("char", 512), "DAT_00453ff4": ("char", 512),
-    "DAT_004514e0": ("int", 400), "DAT_0044d324": ("int", 10),
+    "DAT_00450b50": ("int", 16), "DAT_004514e0": ("int", 400), "DAT_0044d324": ("int", 10),
 }
 
 # Globals whose comparisons are unsigned: a phase of -1 is beyond every other one, for example.
@@ -333,8 +335,7 @@ EXPORT("begin_stage") void begin_stage(int stage, int difficulty, int players, i
   DAT_00450b94 = stage; _DAT_00450c30 = difficulty; joined_players = players;
   DAT_00450c34 = index_i; DAT_00450bcc = index_j;
   DAT_0044fb6c = DAT_0044f880 = DAT_0044d34c = -1; DAT_00450b9c = 70; DAT_00451160 = 1;
-  /* Humans have a number above 0. Those above 4 have no keys on this keyboard. */
-  for (int seat = 0; seat < 8; seat++) (&DAT_00450b4c)[seat] = seat < players ? 5 : 0;
+  for (int seat = 0; seat < 8; seat++) (&DAT_00450b50)[seat] = seat < players;  /* for the camera */
 }
 /* The part of a tick that directs a stage. Everything else is up to the driver. */
 EXPORT("tick_stage") int tick_stage(void) {

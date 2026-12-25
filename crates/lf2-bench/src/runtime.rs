@@ -83,7 +83,7 @@ pub fn edition_tick_case(mut app: Lf2App) -> Case {
     assert!(app.in_battle());
     let start = app.world.clone();
     let mut ticks = 0;
-    Case::new(format!("sim/{}/tick", app.edition.as_str()), move || {
+    Case::new(format!("sim/{}/tick", app.edition().as_str()), move || {
         if ticks == 256 {
             app.world.clone_from(&start);
             ticks = 0;
@@ -113,7 +113,7 @@ pub fn edition_rollback_cases(app: &Lf2App) -> Vec<Case> {
     }
     let world = fought.world;
     let sim = move || WorldRollbackSim::new(world.clone(), Arc::clone(&db));
-    let name = |case: &str| format!("rollback/{}/{case}", app.edition.as_str());
+    let name = |case: &str| format!("rollback/{}/{case}", app.edition().as_str());
 
     // A session cycles through a ring of snapshots, so the next buffer is rarely still cached.
     let snapshots = |sim: &WorldRollbackSim| -> Vec<_> {

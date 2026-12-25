@@ -86,7 +86,8 @@ pub enum HostCallbackEvent {
 /// Complete, zero-`unsafe`, host-agnostic LF2 engine instance driving both WebAssembly and Desktop.
 pub struct Lf2App {
     pub vfs: MemoryVfs,
-    pub edition: Edition,
+    /// See [`Self::set_edition_index`]. [`Self::edition`] is the one that is being played.
+    next_edition: Edition,
     pub is_web: bool,
     pub db: Option<Arc<AssetDb>>,
     pub manifest_loaded: bool,
@@ -156,7 +157,7 @@ impl Lf2App {
 
         Self {
             vfs: MemoryVfs::new(),
-            edition,
+            next_edition: edition,
             is_web,
             db: None,
             manifest_loaded: false,
@@ -195,6 +196,13 @@ impl Lf2App {
             vfs_read_scratch: Vec::new(),
             json_cstr_buf: b"{}\0".to_vec(),
         }
+    }
+
+    /// The edition of the menus, the game data and the match. All three always agree, because only
+    /// [`Self::load_edition_internal`] changes it.
+    #[inline]
+    pub fn edition(&self) -> Edition {
+        self.router.edition()
     }
 
     #[inline]
@@ -326,14 +334,13 @@ impl Lf2App {
         if self.online.active {
             return false;
         }
-        self.load_edition_internal(self.edition, true) > 0
+        self.load_edition_internal(self.next_edition, true) > 0
     }
 
     /// Loads `data/data.txt` & `data/stage.dat` for `edition`, returning loaded `.dat` count.
     ///
     /// Used by both `reload_edition_assets` (with title BGM & initial render) and headless `qa_init`.
     pub fn load_edition_internal(&mut self, edition: Edition, enter_title_with_bgm: bool) -> i32 {
-        self.edition = edition;
         self.request_redraw();
         // Step 1: Tear down previous audio/textures cleanly
         self.cancel_prewarm();
@@ -343,7 +350,14 @@ impl Lf2App {
         self.audio.clear_item_sounds();
         self.ui_sounds_loaded = false;
         self.renderer.clear_textures();
+
+        // Nothing of the previous edition may stay, even if there are no files to load.
+        self.next_edition = edition;
         self.router.edition = edition;
+        self.world = WorldState::new(edition);
+        self.refill_random_table();
+        self.db = None;
+        self.manifest_loaded = false;
 
         // Step 2: Parse data.txt, all object .dat files, backgrounds, stage.dat, and dynamic roster
         let db = match AssetDb::load_from_vfs(
@@ -354,8 +368,6 @@ impl Lf2App {
         ) {
             Ok(db) => db,
             Err(_) => {
-                self.db = None;
-                self.manifest_loaded = false;
                 self.flush_bgm_commands();
                 return 0;
             }
@@ -377,9 +389,7 @@ impl Lf2App {
         let preset = self.router.p1_preset;
         self.router.apply_p1_key_preset(preset, Some(&self.vfs));
 
-        // Step 5: Reset simulation world & arena bounds
-        self.world = WorldState::new(edition);
-        self.refill_random_table();
+        // Step 5: Set the arena bounds of the new simulation world
         if let Some(bg) = db.backgrounds.first() {
             self.active_bg_id = bg.id;
             self.world.set_background(bg, 0);
@@ -410,7 +420,7 @@ impl Lf2App {
     /// Ensures `self.db` exists (creating an empty [`AssetDb`] for pure-Lua `.dat`-free mods).
     pub fn ensure_db(&mut self) -> &mut AssetDb {
         if self.db.is_none() {
-            let db = AssetDb::empty(self.edition);
+            let db = AssetDb::empty(self.edition());
             self.world.set_background(&db.default_arena, 0);
             self.db = Some(Arc::new(db));
             self.manifest_loaded = true;
@@ -424,7 +434,7 @@ impl Lf2App {
             return 0;
         }
         if self.db.is_none() {
-            let db = AssetDb::empty(self.edition);
+            let db = AssetDb::empty(self.edition());
             self.world.set_background(&db.default_arena, 0);
             self.db = Some(Arc::new(db));
             self.manifest_loaded = true;
@@ -718,13 +728,12 @@ impl Lf2App {
     // Input & Web Control Bridge (25 lf2_web_* methods)
     // =========================================================================
 
+    /// Chooses the edition for the next [`Self::startup`] or [`Self::reload_edition_assets`]. Until
+    /// then the loaded one stays in use.
     pub fn set_edition_index(&mut self, idx: i32) {
-        if self.online.active {
-            return;
+        if !self.online.active {
+            self.next_edition = Edition::from_index(idx);
         }
-        self.edition = Edition::from_index(idx);
-        self.router.edition = self.edition;
-        self.request_redraw();
     }
 
     pub fn apply_p1_preset(&mut self, preset_id: i32) {
@@ -1436,7 +1445,7 @@ impl Lf2App {
     /// Each of them has to start from the same world, whatever was played on it before. A reset
     /// match keeps leftovers in the object slots and the stage, and the engine reads some of them.
     fn create_shared_world(&mut self, seed: u32) {
-        self.world = WorldState::new(self.edition);
+        self.world = WorldState::new(self.edition());
         let tbl = *self.world.rng.table();
         self.world
             .rng
@@ -1670,7 +1679,7 @@ impl Lf2App {
             return 0;
         };
         compute_online_hash(
-            self.edition,
+            self.edition(),
             db,
             &self.online,
             &self.world,
@@ -2357,7 +2366,7 @@ impl Lf2App {
                 }
                 HostAction::SaveControlConfig(cfg) => {
                     self.host_events.push(HostCallbackEvent::ControlsSaved {
-                        edition: self.edition,
+                        edition: self.edition(),
                         text: cfg.to_control_txt(),
                     });
                 }
@@ -2577,6 +2586,9 @@ impl Lf2App {
     pub fn build_state_json(&self) -> String {
         let roster = self.roster();
         let mut snap: StateJsonSnapshot = self.router.build_base_state_snapshot(roster);
+        if let Some(db) = self.db.as_ref() {
+            snap.edition_idx = db.edition.as_index();
+        }
 
         snap.online = self.online.active;
         snap.local_slot = if self.online.active {

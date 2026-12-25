@@ -133,7 +133,7 @@ pub fn edition_cases(app: &mut Lf2App) -> Vec<Case> {
 
     // Texture ids stay valid because nothing above unloads a texture between two recordings.
     let cache = Rc::new(app.renderer.cache.clone());
-    let edition = app.edition.as_str();
+    let edition = app.edition().as_str();
     recorded
         .into_iter()
         .map(|(name, frames)| {

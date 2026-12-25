@@ -6,12 +6,13 @@
 
 use crate::{
     ArmyDamage, AudioEvent, BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult,
-    BattleSkirmishRuntime, BattleUnitSlot, CorpseTimers, HitSpark, LuaDialogueBanner, Object,
-    ObjectPool, PauseTimers, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime,
-    StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
+    BattleSkirmishRuntime, BattleUnitSlot, ComputerTeam, CorpseTimers, HitSpark, LuaDialogueBanner,
+    Object, ObjectPool, OutOfReach, PauseTimers, PlayerSlotConfig, StageActiveQueueSlot,
+    StageRuntime, StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
     TournamentController, TournamentDifficulty, TournamentManager, TournamentMatch,
     TournamentMatchType, TournamentRound, TournamentSeat, TournamentState, WorldEvent, WorldState,
-    MAX_PAUSE_TICKS, STUCK_CORPSE_TICKS,
+    IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS, MAX_PAUSE_TICKS, OUT_OF_REACH_TICKS,
+    STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -122,6 +123,10 @@ macro_rules! digest_fields {
     };
     // Written before it is read on every tick, so nothing carries over to the next one.
     (@one $sink:ident, $name:ident, within_tick) => {
+        let _ = $name;
+    };
+    // Tells the objects apart for drawing. Golden hashes leave it out as well.
+    (@one $sink:ident, $name:ident, identity) => {
         let _ = $name;
     };
     // Follows from the fields that are digested.
@@ -264,6 +269,15 @@ impl Digest for CorpseTimers {
     }
 }
 
+/// Written from half of the limit onwards, for the reasons given above.
+impl Digest for OutOfReach {
+    fn digest(&self, sink: &mut impl Sink) {
+        if self.0 >= OUT_OF_REACH_TICKS / 2 {
+            self.0.digest(sink);
+        }
+    }
+}
+
 /// Written from half of the limit onwards and during a break, for the reasons given above.
 impl Digest for PauseTimers {
     fn digest(&self, sink: &mut impl Sink) {
@@ -273,6 +287,19 @@ impl Digest for PauseTimers {
                 ticks.digest(sink);
                 sink.leave();
             }
+        }
+    }
+}
+
+/// The same again: only computers who are about to be left behind or given up show up in the hash.
+impl Digest for ComputerTeam {
+    fn digest(&self, sink: &mut impl Sink) {
+        let Self { late, idle } = self;
+        if *late >= LATE_COMPUTER_TICKS / 2 {
+            field(sink, "late", late);
+        }
+        if *idle >= IDLE_COMPUTER_TICKS / 2 {
+            field(sink, "idle", idle);
         }
     }
 }
@@ -395,6 +422,7 @@ digest_structs! {
         state, match_type, difficulty, current_round, contestants, seed_order, match_history,
     }
     Object {
+        #[identity] births,
         file_idx, move_counter, dash_counter, blink_time, x, y, z, attacks, pic_x_gain, y_accl,
         z_accl, x_velocity, y_velocity, z_velocity, x_position, y_position, z_position, frame_id1,
         frame_id2, frame_id3, frame_id4, facing, cpoint_hurt, wait_counter, cpoint_catcher,
@@ -411,7 +439,7 @@ digest_structs! {
         armor_multiplier, player_index, total_attack, hp_lost, mp_used, owner, kills,
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
-        input_history, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+        input_history, out_of_reach, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
         #[within_tick] walk_frame,
     }
 }
@@ -496,6 +524,7 @@ pub fn digest_outside_the_pool(world: &WorldState, sink: &mut impl Sink) {
             army_fallen,
             corpse_timers,
             pause_timers,
+            computer_team,
             tournament_mgr,
             tournament_active_match,
             #[output]
@@ -582,6 +611,11 @@ mod tests {
         assert!(notices(|w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2));
         assert!(notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2));
         assert!(notices(|w| w.pause_timers.0[3] = -1));
+        assert!(notices(
+            |w| w.pool.slots[3].out_of_reach.0 = OUT_OF_REACH_TICKS / 2
+        ));
+        assert!(notices(|w| w.computer_team.late = LATE_COMPUTER_TICKS / 2));
+        assert!(notices(|w| w.computer_team.idle = IDLE_COMPUTER_TICKS / 2));
         // Slots without an object still count where the engine looks at them.
         assert!(notices(|w| w.pool.slots[5].x = 1));
         assert!(notices(|w| w.pool.slots[5].click_jump = true));
@@ -603,10 +637,20 @@ mod tests {
         assert!(!notices(|w| w.hud_visible = false));
         assert!(!notices(|w| w.world_events.push(WorldEvent::ReturnToMenu)));
         assert!(!notices(|w| w.pool.slots[3].spark_count = 1));
+        assert!(!notices(|w| w.pool.slots[3].births = 1));
         assert!(!notices(|w| w.pool.slots[5].kills = 1));
         assert!(!notices(
             |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1
         ));
         assert!(!notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2 - 1));
+        assert!(!notices(
+            |w| w.pool.slots[3].out_of_reach.0 = OUT_OF_REACH_TICKS / 2 - 1
+        ));
+        assert!(!notices(
+            |w| w.computer_team.late = LATE_COMPUTER_TICKS / 2 - 1
+        ));
+        assert!(!notices(
+            |w| w.computer_team.idle = IDLE_COMPUTER_TICKS / 2 - 1
+        ));
     }
 }

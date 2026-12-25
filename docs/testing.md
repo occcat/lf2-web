@@ -304,10 +304,11 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
-- 改动联机开局、回滚联机或模拟状态时，先跑下面两条。都不需要游戏资源，也不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
+- 改动联机开局、回滚联机或模拟状态时，先跑下面三条。都不需要游戏资源，也不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
 
   ```bash
   cargo test -p lf2-net -p lf2-app --locked
+  cargo test -p lf2-gameplay --locked --test engine_fingerprint
   cargo test -p lf2-golden --locked --test rollback_events --test rollback_state
   ```
 
@@ -316,12 +317,14 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
   | `lf2-net` 的 `network_outage` | 输入窗口。断网、延迟尖峰、单向延迟、丢包和乱序后不失步，无法恢复时明确报告 |
   | `lf2-golden` 的 `rollback_events` | 事件去重。音效、配乐切换和返回菜单不重不漏，与没有回滚过的同一局相同 |
   | `lf2-golden` 的 `rollback_state` | 快照等价。每 8 帧做一次最深回滚后状态逐字段相同，不进状态哈希的内容不影响战局 |
+  | `lf2-gameplay` 的 `engine_fingerprint` | 引擎指纹。同一份源码算两次相同，换行符和文件顺序不影响，只含决定战局的四个 crate |
   | `lf2-app` 的 `rollback_integration` | 八席。八个实例互联，每席只听自己的按键，标签与席位对应，另含等待和失步提示 |
   | `lf2-app` 的 `lockstep` | 锁步联机。两端先各自玩过不同内容，再打同一局对战、闯关和生存，每帧的完整状态哈希相同 |
 
-- 新旧版本不能互相回滚联机。`state_hash64` 的算法变了，首次对账就会判为不同步。模拟规则变了，会在两端结果分叉后判为不同步。验证时各端使用同一次构建，改动这两处时在 PR 中写明不兼容。
+- 新旧版本不能互相回滚联机。模拟规则或 `state_hash64` 的算法变了，引擎指纹随之改变，双方开局时就会得到[版本不同的提示](online.md#版本不同时)，不需要递增协议版本。验证时各端使用同一次构建。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
+- 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
 
 ```bash
 for ed in vanilla ver1 ver2 ver3 ntsd; do

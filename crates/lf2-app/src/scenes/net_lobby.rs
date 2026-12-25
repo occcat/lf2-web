@@ -87,6 +87,8 @@ pub struct NetLobbyScene {
     pub cursor: i32,
     pub local_ip: String,
     pub status_msg: String,
+    /// What a host has to know while it waits, below [`Self::status_msg`].
+    pub hint: String,
     pub ip_input: NetIpInput,
     pub default_port: u16,
 }
@@ -104,6 +106,7 @@ impl NetLobbyScene {
             cursor: 0,
             local_ip: String::from("127.0.0.1"),
             status_msg: String::new(),
+            hint: String::new(),
             ip_input: NetIpInput::default(),
             default_port: DEFAULT_NET_PORT,
         }
@@ -143,6 +146,7 @@ impl NetLobbyScene {
             return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
         }
         self.state = NetLobbyState::HostWaiting;
+        self.hint.clear();
         self.status_msg = format!("Waiting for opponent on {}:{}", self.local_ip, port);
         vec![HostAction::NetStartHost { port }]
     }
@@ -155,6 +159,7 @@ impl NetLobbyScene {
             return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
         }
         self.state = NetLobbyState::ClientConnecting;
+        self.hint.clear();
         self.status_msg = format!("Connecting to {ip}:{port}...");
         vec![HostAction::NetConnectClient {
             ip: ip.to_string(),

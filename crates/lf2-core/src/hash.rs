@@ -47,6 +47,12 @@ impl Fnv1a64 {
     pub const fn finish(&self) -> u64 {
         self.0
     }
+
+    /// Both halves of the hash folded into one.
+    #[inline]
+    pub const fn finish32(&self) -> u32 {
+        (self.0 ^ (self.0 >> 32)) as u32
+    }
 }
 
 /// Computes the 64-bit FNV-1a hash of a byte slice.

@@ -3,7 +3,9 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, VirtualKey};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, InputState, WorldEvent, WorldState};
+use lf2_gameplay::{
+    FrameInput, InputState, WorldEvent, WorldState, IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS,
+};
 
 const FIGHTER: u32 = 1;
 const ENEMY: usize = 20;
@@ -14,6 +16,10 @@ const WIDTH: i32 = 3000;
 const WITHOUT_BODY: u32 = 102;
 const WITH_BODY: u32 = 100;
 const SOON_OVER: u32 = 101;
+const HITTING: u32 = 103;
+const LYING: u32 = 230;
+/// The computer of the second seat.
+const COMPUTER: usize = 11;
 
 /// Two stages in the first chapter, one in each of the next two, and the last chapter.
 const STAGES: &str = "
@@ -74,11 +80,14 @@ fn synthetic_db() -> AssetDb {
         (16, 2),
         (WITH_BODY, 3),
         (SOON_OVER, 3),
+        (HITTING, 3),
+        (LYING, 14),
     ]
     .map(|(frame, state)| {
         let next = if frame == SOON_OVER { 0 } else { frame };
         let body = match frame {
             WITH_BODY => "bdy: kind: 0 x: 20 y: 18 w: 43 h: 62 bdy_end:",
+            HITTING => "itr: kind: 0 x: 20 y: 18 w: 80 h: 62 injury: 1 vrest: 90 itr_end:",
             _ => "",
         };
         format!(
@@ -87,7 +96,11 @@ fn synthetic_db() -> AssetDb {
         )
     })
     .concat();
-    let object = format!("<bmp_begin>\nname: X\n<bmp_end>\n{frames}");
+    // A file without these speeds gets 3000, which takes a fighter across the arena in one step.
+    let object = format!(
+        "<bmp_begin>\nname: X\nwalking_speed 4\nwalking_speedz 2\nrunning_speed 8\n\
+         running_speedz 1\n<bmp_end>\n{frames}"
+    );
     for file in ["data/f.dat", "data/stick.dat"] {
         vfs.write_file(file, encrypt_dat(object.as_bytes()));
     }
@@ -116,6 +129,15 @@ impl Match {
         (world.slots[0].joined, world.slots[0].is_human) = (true, true);
         world.start_stage(stage);
         Self { db, world }
+    }
+
+    /// The same with a computer next to the player.
+    fn start_with_computer(stage: u32) -> Self {
+        let mut game = Self::start(stage);
+        let (db, world) = (&game.db, &mut game.world);
+        assert!(world.spawn_fighter(db, 1, FIGHTER, 1, 300, 400, false));
+        world.slots[1].joined = true;
+        game
     }
 
     fn tick(&mut self) {
@@ -495,4 +517,147 @@ fn survival_revives_the_fallen_and_heals_nobody() {
     });
     assert_eq!(vitals, [(5, 5, 100), (70, 0, 500)]);
     assert_eq!(game.world.mode, GameMode::Stage);
+}
+
+/// The way out is open, the player has reached it, and the computer is in a move that never ends.
+fn computer_stays_behind() -> Match {
+    let mut game = Match::start_with_computer(0);
+    game.win_stage();
+    game.move_to(0, 1300);
+    game.move_to(COMPUTER, 500);
+    game.world.pool.slots[COMPUTER].frame_id1 = WITH_BODY;
+    game
+}
+
+#[test]
+fn the_players_leave_a_computer_behind_who_never_comes() {
+    let limit = usize::from(LATE_COMPUTER_TICKS);
+    let mut game = computer_stays_behind();
+    game.ticks(limit - 1);
+    assert_eq!(game.world.stage_shutter, 0, "too early");
+    assert_eq!(game.world.pool.slots[COMPUTER].x, 500);
+    game.tick();
+    assert!(game.world.stage_shutter > 0);
+    game.until(|world| world.stage_runtime.current_stage_id == 1);
+    let fighters = [0, COMPUTER].map(|slot| &game.world.pool.slots[slot]);
+    assert!(fighters.iter().all(|f| f.hp > 0 && (50..80).contains(&f.x)));
+    assert_eq!(game.world.computer_team.late, 0, "for the next exit");
+
+    // The wait starts over when a player walks back in.
+    let mut game = computer_stays_behind();
+    game.ticks(limit - 1);
+    game.move_to(0, 1000);
+    game.tick();
+    game.move_to(0, 1300);
+    game.ticks(limit - 1);
+    assert_eq!(game.world.stage_shutter, 0);
+}
+
+#[test]
+fn nobody_goes_on_without_a_player_who_is_still_on_the_way() {
+    let mut game = computer_stays_behind();
+    assert!(game
+        .world
+        .spawn_fighter(&game.db, 2, FIGHTER, 1, 700, 400, true));
+    game.ticks(2 * usize::from(LATE_COMPUTER_TICKS));
+    assert_eq!(game.world.stage_shutter, 0);
+    assert_eq!(game.place(), (0, 2));
+}
+
+/// The player has fallen, and the computer faces an enemy with `hp` in `frame`.
+fn computer_alone(hp: i32, frame: u32) -> Match {
+    let mut game = Match::start_with_computer(0);
+    game.ticks(100);
+    game.world.pool.slots[0].hp = 0;
+    let enemy = &mut game.world.pool.slots[ENEMY];
+    (enemy.hp, enemy.dark_hp, enemy.frame_id1) = (hp, hp, frame);
+    game
+}
+
+/// Nobody does anything until the limit is reached. Then the match ends like any other that is lost.
+fn is_lost_in_the_end(mut game: Match) {
+    let limit = usize::from(IDLE_COMPUTER_TICKS);
+    game.ticks(limit);
+    assert_eq!(game.world.round_counter, 0, "too early");
+    game.ticks(79);
+    game.world.world_events.clear();
+    game.tick();
+    assert_eq!(game.world.round_counter, 80);
+    let music_stops = WorldEvent::BgmPause(true);
+    assert!(game.world.world_events.contains(&music_stops));
+    // A late hit changes nothing any more.
+    game.world.pool.slots[ENEMY].hp_lost += 10;
+    game.ticks(200);
+    assert_eq!(game.world.round_counter, 144, "it waits for a key");
+    assert!(game.world.pool.slots[COMPUTER].hp > 0);
+
+    let mut input = FrameInput::default();
+    input.slot_inputs[0] = Some(InputState {
+        attack: true,
+        ..Default::default()
+    });
+    game.world.step_frame(&game.db, &input);
+    game.tick();
+    let events = &game.world.world_events;
+    assert!(events.contains(&WorldEvent::ReturnToMenu), "{events:?}");
+}
+
+#[test]
+fn a_computer_who_leaves_an_enemy_without_hp_alone_loses_the_match() {
+    is_lost_in_the_end(computer_alone(0, WITHOUT_BODY));
+}
+
+#[test]
+fn a_computer_who_waits_for_an_enemy_to_get_up_loses_the_match() {
+    is_lost_in_the_end(computer_alone(50, LYING));
+}
+
+#[test]
+fn computers_go_on_as_long_as_somebody_gets_hurt_or_a_player_stands() {
+    let limit = usize::from(IDLE_COMPUTER_TICKS);
+    let mut game = computer_alone(50, WITH_BODY);
+    game.world.pool.slots[COMPUTER].frame_id1 = WITHOUT_BODY;
+    game.ticks(limit - 1);
+    assert_eq!(usize::from(game.world.computer_team.idle), limit - 1);
+    game.move_to(COMPUTER, 500);
+    game.move_to(ENEMY, 520);
+    game.world.pool.slots[ENEMY].z = game.world.pool.slots[COMPUTER].z;
+    game.world.pool.slots[ENEMY].z_position = game.world.pool.slots[COMPUTER].z_position;
+    game.world.pool.slots[COMPUTER].frame_id1 = HITTING;
+    game.tick();
+    assert_eq!(game.world.pool.slots[ENEMY].hp_lost, 1);
+    assert_eq!(game.world.computer_team.idle, 0);
+
+    let mut game = computer_alone(50, LYING);
+    game.ticks(limit - 1);
+    game.world.pool.slots[0].hp = 1;
+    game.ticks(2 * limit);
+    assert_eq!(game.world.round_counter, 0);
+}
+
+#[test]
+fn the_end_of_the_match_is_off_once_the_fallen_get_up() {
+    let mut game = Match::start(0);
+    game.ticks(100);
+    game.world.pool.slots[0].hp = 0;
+    game.until(|world| world.round_counter == 120);
+    // Somebody who joined on the way stands up, and wins the stage behind the score board.
+    let fighter = game.db.file_idx_by_id(FIGHTER).unwrap();
+    let recruit = &mut game.world.pool.slots[33];
+    recruit.reset();
+    (recruit.team, recruit.file_idx, recruit.hp) = (1, fighter, 100);
+    game.world.pool.exists[33] = true;
+    game.ticks(50);
+    assert_eq!(game.world.round_counter, 120, "it stands still");
+    game.win_stage();
+    let mut events = Vec::new();
+    while game.place().0 == 0 {
+        game.tick();
+        events.extend(game.world.world_events.clone());
+    }
+    assert!(game.world.pool.slots[0].hp > 0);
+    assert_eq!(game.world.round_counter, 0);
+    assert!(events.contains(&WorldEvent::BgmPause(false)));
+    game.ticks(200);
+    assert_eq!(game.world.round_counter, 0);
 }

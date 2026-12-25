@@ -18,9 +18,9 @@ use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::{
     world_process_cpoint_chain_observed, world_process_cpoint_sync, world_process_firzen_fusion,
 };
-use crate::object::ObjectPool;
-use crate::stage::StageRuntime;
-use crate::stage_flow::StageOverlay;
+use crate::object::{Object, ObjectPool};
+use crate::stage::{StageRuntime, FIRST_DYNAMIC_SLOT};
+use crate::stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS};
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch};
@@ -36,7 +36,7 @@ use lf2_core::{
     TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
     WOODEN_BOX_DAT,
 };
-use lf2_data::{AssetDb, BackgroundDef};
+use lf2_data::{AssetDb, BackgroundDef, FileDef};
 
 /// Secret cheat virtual-key codes matching `app.cpp::dispatch_fkey_action`.
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
@@ -67,6 +67,22 @@ impl Default for CorpseTimers {
     }
 }
 
+/// Stage mode: for how many ticks in a row an enemy without HP may show itself where no player can
+/// walk. After that it is treated as lying, as with [`STUCK_CORPSE_TICKS`].
+///
+/// This is a safeguard of the port as well. Kate's editions bring on enemies with 0 HP who perform a
+/// move and are gone after it. A few of those moves only end when somebody hits them, and beyond the
+/// bound hardly anything does, so the stage hangs in 2.0a too.
+///
+/// Ticks without a body do not count. The actors who time a scene stand beyond the bound as well, for
+/// up to 900 ticks, but they are hidden and leave when the scene is over.
+///
+/// The limit is measured with this very count in 2960 games of all editions. The moves that end by
+/// themselves show a body out there for 149 ticks at most, and whoever flew out of the stage and got
+/// back in did so within 377. Eleven beaten enemies who were about to vanish or to join took longer,
+/// up to 686 ticks. The limit only brings that same end sooner.
+pub const OUT_OF_REACH_TICKS: u16 = 450;
+
 /// Ticks in a row that a character may spend in hit pauses before [`PAUSE_BREAK_TICKS`] set in.
 ///
 /// Whoever hits and whoever is hit stand still for a few ticks. Nobody can act in that time, not
@@ -94,10 +110,13 @@ impl Default for PauseTimers {
     }
 }
 
+/// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
+pub(crate) const MUSIC_STOPS_AT: i32 = 80;
+
 /// Seats of a match, for humans and computers together.
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
-const FIRST_COMPUTER_SLOT: usize = 10;
+pub(crate) const FIRST_COMPUTER_SLOT: usize = 10;
 
 /// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
 /// get new ones across and upwards only, and so drift a little towards the viewer.
@@ -263,6 +282,7 @@ pub struct WorldState {
     pub army_fallen: [bool; MAX_OBJECTS],
     pub corpse_timers: CorpseTimers,
     pub pause_timers: PauseTimers,
+    pub computer_team: ComputerTeam,
     pub tournament_mgr: TournamentManager,
     /// The championship match that is being played.
     pub tournament_active_match: Option<TournamentMatch>,
@@ -276,6 +296,22 @@ impl Default for WorldState {
     fn default() -> Self {
         Self::new(Edition::Vanilla)
     }
+}
+
+/// Whether the frame has a body that can be hit where the object is drawn. Kate hides somebody by
+/// leaving the body out or by moving it above or to the left of the picture.
+fn shows_body(file: &FileDef, frame: u32) -> bool {
+    file.frames.get(frame as usize).is_some_and(|frame| {
+        let mut bodies = frame.bdys(&file.frames).iter();
+        bodies.any(|body| body.x + body.w > 0 && body.y + body.h > 0)
+    })
+}
+
+/// Stops the object and puts it on the ground.
+fn lay_down(object: &mut Object) {
+    (object.y, object.y_position) = (0, 0.0);
+    (object.x_velocity, object.y_velocity, object.z_velocity) = (0.0, 0.0, 0.0);
+    (object.pic_x_gain, object.y_accl, object.z_accl) = (0.0, 0.0, 0.0);
 }
 
 impl WorldState {
@@ -342,6 +378,7 @@ impl WorldState {
             army_fallen: [false; MAX_OBJECTS],
             corpse_timers: CorpseTimers::default(),
             pause_timers: PauseTimers::default(),
+            computer_team: ComputerTeam::default(),
             tournament_mgr: TournamentManager::new(),
             tournament_active_match: None,
             audio_events: Vec::with_capacity(32),
@@ -423,6 +460,7 @@ impl WorldState {
             army_fallen,
             corpse_timers,
             pause_timers,
+            computer_team,
             tournament_mgr,
             tournament_active_match,
             audio_events,
@@ -480,6 +518,7 @@ impl WorldState {
         self.army_fallen = [false; MAX_OBJECTS];
         self.corpse_timers = CorpseTimers::default();
         self.pause_timers = PauseTimers::default();
+        self.computer_team = ComputerTeam::default();
         self.audio_events.clear();
         self.world_events.clear();
     }
@@ -1008,6 +1047,8 @@ impl WorldState {
             }
         }
 
+        let injuries = self.injuries_without_players(db);
+
         // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
         self.step_loop_1(db, unlock_chars, observer);
 
@@ -1053,6 +1094,7 @@ impl WorldState {
 
         // 12. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
         self.step_loop_4(db);
+        self.watch_computers_without_players(db, injuries);
 
         local_rec
     }
@@ -1078,9 +1120,11 @@ impl WorldState {
                 }
             }
 
-            if !any_player_alive || self.stage_runtime.cleared {
+            // F7 brings a player back in this tick.
+            let given_up = self.computer_team.idle >= IDLE_COMPUTER_TICKS && self.recover_cmd != 1;
+            if !any_player_alive || given_up || self.stage_runtime.cleared {
                 self.round_counter += 1;
-                if !self.stage_runtime.cleared && self.round_counter == 80 {
+                if !self.stage_runtime.cleared && self.round_counter == MUSIC_STOPS_AT {
                     self.fast_forward = false;
                     self.world_events.push(WorldEvent::BgmPause(true));
                     self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
@@ -1120,7 +1164,7 @@ impl WorldState {
                     self.winning_team = -1;
                 }
                 self.round_counter += 1;
-                if self.round_counter == 80 {
+                if self.round_counter == MUSIC_STOPS_AT {
                     if !matches!(
                         self.mode,
                         GameMode::Vs
@@ -1398,7 +1442,10 @@ impl WorldState {
                 && (self.pool.slots[i].clone >= 0 || self.pool.slots[i].team == 5 || i >= 20)
                 && self.pool.slots[i].blink_time > 0
                 && self.pool.slots[i].blink_time < 5;
-            if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state, held) {
+            if lying_dead
+                || self.settle_stuck_corpse(i, file.obj_type, state, held)
+                || self.settle_out_of_reach(i, file)
+            {
                 if self.pool.slots[i].join_hp > 0 {
                     let (ox, oy, oz, oteam) = {
                         let obj = &mut self.pool.slots[i];
@@ -1528,9 +1575,37 @@ impl WorldState {
             return false;
         }
         *timer = 0;
-        (obj.y, obj.y_position) = (0, 0.0);
-        (obj.x_velocity, obj.y_velocity, obj.z_velocity) = (0.0, 0.0, 0.0);
-        (obj.pic_x_gain, obj.y_accl, obj.z_accl) = (0.0, 0.0, 0.0);
+        lay_down(obj);
+        true
+    }
+
+    /// Counts for [`OUT_OF_REACH_TICKS`]. Puts the enemy in `slot` on the ground and returns `true`
+    /// once the limit is reached.
+    fn settle_out_of_reach(&mut self, slot: usize, file: &FileDef) -> bool {
+        let reach = if self.stage_player_x_bound > 0 {
+            self.stage_player_x_bound.min(self.bg_width)
+        } else {
+            self.bg_width
+        };
+        let obj = &mut self.pool.slots[slot];
+        let unreachable = self.mode == GameMode::Stage
+            && slot >= FIRST_DYNAMIC_SLOT
+            && file.obj_type == TYPE_CHARACTER
+            && obj.team == 5
+            && obj.hp <= 0
+            && !(0..=reach).contains(&obj.x);
+        if !unreachable {
+            obj.out_of_reach.0 = 0;
+            return false;
+        }
+        if shows_body(file, obj.frame_id1) {
+            obj.out_of_reach.0 += 1;
+        }
+        if obj.out_of_reach.0 < OUT_OF_REACH_TICKS {
+            return false;
+        }
+        obj.out_of_reach.0 = 0;
+        lay_down(obj);
         true
     }
 
@@ -2685,7 +2760,7 @@ impl WorldState {
         let bg_zmax = self.bg_zmax;
         let d_bg_w = f64::from(bg_width);
 
-        // Pass 1: Z/X bounds, runaway velocity clamp (|v| > 120), stage player_x_bound & despawns
+        // Pass 1: Z/X bounds, stage player_x_bound & despawns. Speeds stay as they are, however high.
         for idx in 0..MAX_OBJECTS {
             if !self.pool.exists[idx] {
                 continue;
@@ -2709,16 +2784,6 @@ impl WorldState {
                     self.pool.exists[idx] = false;
                 }
             } else if file.obj_type == TYPE_CHARACTER {
-                // A protection of the port, the original has none.
-                if obj.x_velocity < -120.0 || obj.x_velocity > 120.0 {
-                    obj.x_velocity = 0.0;
-                }
-                if obj.y_velocity < -120.0 || obj.y_velocity > 120.0 {
-                    obj.y_velocity = 0.0;
-                }
-                if obj.z_velocity < -120.0 || obj.z_velocity > 120.0 {
-                    obj.z_velocity = 0.0;
-                }
                 let (min_x, max_x) = match idx {
                     20.. => (-100.0, d_bg_w + 100.0),
                     _ if obj.team == 5 => (-300.0, d_bg_w),

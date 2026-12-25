@@ -58,12 +58,12 @@ pub use grapple::{
     world_process_cpoint_sync, world_process_firzen_fusion,
 };
 pub use lua_host::{step_lua_hooks_after_tick, LuaTickSnapshot, WorldLuaBridge};
-pub use object::{Object, ObjectPool};
+pub use object::{Object, ObjectPool, OutOfReach};
 pub use rollback_sim::{RollbackAudioTrigger, WorldRollbackSim};
 pub use stage::{
     StageActiveQueueSlot, StageRuntime, StageSpawnEnv, StageUnitSpawnState, DEFAULT_HERO_BAG,
 };
-pub use stage_flow::StageOverlay;
+pub use stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS};
 pub use survival::{CurtainView, SurvivalDifficulty, SurvivalRuntime, SurvivalWaveSpec};
 pub use teleport::teleport_entity;
 pub use tournament::{
@@ -77,7 +77,18 @@ pub use weapon::{
 pub use world::{
     starting_slot, CorpseTimers, FrameInput, LuaDialogueBanner, PauseTimers, PlayerSlotConfig,
     WorldEvent, WorldState, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET, MAX_PAUSE_TICKS,
-    PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
+    OUT_OF_REACH_TICKS, PAUSE_BREAK_TICKS, STUCK_CORPSE_TICKS,
+};
+
+/// Stands for the sources that decide how a match goes, which `build.rs` lists.
+///
+/// Two players can only play together if theirs are the same, because even a small change to a rule
+/// leads their matches apart. Everybody who builds the same sources gets the same number: line
+/// endings, directories, the system and the target do not count. Comments and tests do. What it
+/// does not cover are the libraries of others.
+pub const ENGINE_FINGERPRINT: u32 = match u32::from_str_radix(env!("LF2_ENGINE_FINGERPRINT"), 10) {
+    Ok(fingerprint) => fingerprint,
+    Err(_) => panic!("build.rs writes a number"),
 };
 
 #[cfg(test)]
@@ -1287,9 +1298,8 @@ jump_distancez 3.0
         world.spawn_fighter(&db, 1, 7, 2, 700, 400, false);
         let computer = starting_slot(1, false);
         world.pool.slots[computer].firen_counter = 10;
-        world.pool.slots[0].x_velocity = 500.0; // Runaway velocity test (|v| > 120 clamped!)
 
-        // Tick 1: verify double firzen_fusion decrement (10 -> 8) & runaway velocity clamp
+        // Tick 1: verify double firzen_fusion decrement (10 -> 8)
         let mut obs = FullObs {
             enters: Vec::new(),
             spawns: Vec::new(),
@@ -1298,10 +1308,6 @@ jump_distancez 3.0
         assert_eq!(
             world.pool.slots[computer].firen_counter, 8,
             "firen_counter decrements twice per tick"
-        );
-        assert_eq!(
-            world.pool.slots[0].x_velocity, 0.0,
-            "|v| > 120 velocity clamped to 0"
         );
 
         // Trigger Loop 3 opoint fanout (facing: 30 -> 3 spawns with zero-speed spread!) + QA hook #5

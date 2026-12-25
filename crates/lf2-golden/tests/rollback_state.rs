@@ -192,6 +192,7 @@ fn scramble_unhashed_state(
         } else if was_occupied[slot] || slot % 16 == frame as usize % 16 {
             scramble_vacant_slot(object, noise);
         }
+        object.births = noise.next_range(1000);
     }
     for (partner, owner) in hidden {
         world.pool.slots[partner].owner = owner;

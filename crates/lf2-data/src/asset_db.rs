@@ -418,6 +418,15 @@ impl AssetDb {
         self.backgrounds.iter().find(|b| b.id == id)
     }
 
+    /// Whether an arena is one of the unfinished ones in `bg\template`, which explain how to make
+    /// your own.
+    pub fn is_template_arena(&self, id: i32) -> bool {
+        self.manifest.find_background(id).is_some_and(|entry| {
+            let path = entry.file.replace('\\', "/").to_ascii_lowercase();
+            path.starts_with("bg/template/")
+        })
+    }
+
     #[inline]
     pub fn sound_path(&self, sound_id: i32) -> Option<&str> {
         if sound_id < 0 {

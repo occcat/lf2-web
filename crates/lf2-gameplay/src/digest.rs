@@ -10,7 +10,7 @@ use crate::{
     ObjectPool, PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState,
     SurvivalDifficulty, SurvivalRuntime, TournamentContestant, TournamentController,
     TournamentDifficulty, TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound,
-    TournamentState, WorldEvent, WorldState, STUCK_CORPSE_TICKS,
+    TournamentSeat, TournamentState, WorldEvent, WorldState, STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -212,7 +212,7 @@ macro_rules! digest_arrays {
     )+};
 }
 
-digest_arrays!(i32, u32, HitSpark, PlayerSlotConfig);
+digest_arrays!(i32, u32, HitSpark, PlayerSlotConfig, Option<TournamentSeat>);
 
 impl<T: Digest> Digest for Vec<T> {
     fn digest(&self, sink: &mut impl Sink) {
@@ -326,14 +326,7 @@ impl Digest for WorldEvent {
                 field(sink, "bg_index", bg_index);
             }
             Self::ReturnToMenu => sink.word(6),
-            Self::TournamentMatchFinished {
-                winner_team,
-                survivor_hps,
-            } => {
-                sink.word(7);
-                field(sink, "winner_team", winner_team);
-                field(sink, "survivor_hps", survivor_hps);
-            }
+            Self::TournamentMatchFinished => sink.word(7),
         }
     }
 }
@@ -379,9 +372,9 @@ digest_structs! {
         team2_formation_x,
     }
     TournamentContestant { slot_id, char_id, controller, hp, max_hp, progress, is_boss, name }
+    TournamentSeat { contestant, transformed_to_id }
     TournamentMatch {
-        match_id, round, team1_slots, team2_slots, is_cpu_vs_cpu, completed, winner_team,
-        replay_filename,
+        match_id, round, team1_slots, team2_slots, seats, is_cpu_vs_cpu, completed, winner_team,
     }
     TournamentManager {
         state, match_type, difficulty, current_round, contestants, seed_order, match_history,

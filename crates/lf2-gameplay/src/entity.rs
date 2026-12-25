@@ -1383,7 +1383,9 @@ pub fn object_frame_advance(
                 let fmp = new_fr.mp;
                 if fmp < 0 && moves_cost_mp {
                     let drain = -fmp;
-                    if obj.mp < drain {
+                    // Against the cost as written, a negative number: whoever has nothing left still
+                    // pays once more, and only a debt that large ends the move.
+                    if obj.mp < fmp {
                         obj.frame_id1 = new_fr.hit_d;
                     } else {
                         obj.mp -= drain;

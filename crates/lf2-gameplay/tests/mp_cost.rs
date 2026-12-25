@@ -40,15 +40,20 @@ fn synthetic_db() -> AssetDb {
     AssetDb::load_from_vfs(Edition::Vanilla, &vfs, "data/data.txt", None).expect("synthetic db")
 }
 
-/// MP spent in four ticks of the run and the frame it leads to.
-fn run(unlimited_mp: bool, round_counter: i32, turn_back: bool) -> (u32, u32) {
-    let db = synthetic_db();
+fn runner(db: &AssetDb) -> WorldState {
     let mut world = WorldState::new(Edition::Vanilla);
     world.mode = GameMode::Vs;
     world.set_background(&db.backgrounds[0], 0);
-    assert!(world.spawn_fighter(&db, 0, 1, 1, 600, 400, true));
-    world.unlimited_mp = unlimited_mp;
+    assert!(world.spawn_fighter(db, 0, 1, 1, 600, 400, true));
     world.pool.slots[0].frame_id1 = START;
+    world
+}
+
+/// MP spent in four ticks of the run and the frame it leads to.
+fn run(unlimited_mp: bool, round_counter: i32, turn_back: bool) -> (u32, u32) {
+    let db = synthetic_db();
+    let mut world = runner(&db);
+    world.unlimited_mp = unlimited_mp;
     let mut input = FrameInput::default();
     input.slot_inputs[0] = Some(InputState {
         left: turn_back,
@@ -75,4 +80,21 @@ fn the_key_backwards_ends_a_run_that_costs_mp() {
     assert_eq!(run(false, 0, true).1, STOP);
     assert_eq!(run(false, 20, true).1, STOP, "after the round");
     assert_eq!(run(true, 0, true).1, RUN, "unlimited MP");
+}
+
+/// The original compares with the cost as the data write it, -5, and so lets the MP go below zero.
+#[test]
+fn a_run_goes_on_until_it_owes_more_than_a_step_costs() {
+    let db = synthetic_db();
+    let mut world = runner(&db);
+    // MP does not come back while someone is hidden, which keeps the sums plain.
+    world.pool.slots[0].mp = 8;
+    world.pool.slots[0].blink_time = -1000;
+    let steps: Vec<_> = std::iter::repeat_with(|| {
+        world.step_frame(&db, &FrameInput::default());
+        (world.pool.slots[0].mp, world.pool.slots[0].frame_id1)
+    })
+    .take(4)
+    .collect();
+    assert_eq!(steps, [(3, RUN), (-2, RUN), (-7, RUN), (-7, STOP)]);
 }

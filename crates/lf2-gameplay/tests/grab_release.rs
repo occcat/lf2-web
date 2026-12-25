@@ -1,9 +1,10 @@
 //! A catcher whose pair is gone returns to frame 0, whatever its type (`0x00418C30`). Projectile
 //! grabs are written around that rule: their frame 0 is where the grab winds down.
 
-use lf2_core::{Edition, GameMode, MemoryVfs, FACING_RIGHT, MAX_OBJECTS};
+use lf2_core::{Edition, GameMode, MemoryVfs, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS};
 use lf2_data::{encrypt_dat, AssetDb};
 use lf2_gameplay::{FrameInput, WorldState};
+use lf2_testkit::dist::DistDir;
 
 const FIGHTER: u32 = 1;
 /// Shaped like NTSD's Tsukuyomi crow 220: the grab frame loops until the pair breaks.
@@ -172,4 +173,115 @@ fn a_grab_without_a_victim_stops_spawning() {
     assert_eq!(world.pool.slots[bat].frame_id1, 0);
     let bats = (50..MAX_OBJECTS).filter(|&i| world.pool.exists[i]).count();
     assert!(bats <= 2, "{bats} bats alive");
+}
+
+/// What happens to a victim over a scene.
+#[derive(Debug, PartialEq)]
+struct Grab {
+    /// Tick it is caught on, and the first tick it is free again.
+    caught: usize,
+    released: Option<usize>,
+    /// Where it hangs from the start.
+    at: (f64, f64),
+    /// The most hp it is ever short of, out of 500.
+    damage: i32,
+}
+
+/// Plays `ticks` of object `id` starting on `frame` at height `y`, facing `victim` at `distance`.
+fn play_grab(
+    db: &AssetDb,
+    (id, frame, y): (u32, u32, i32),
+    (victim, distance): (u32, i32),
+    ticks: usize,
+) -> Option<Grab> {
+    let mut world = WorldState::new(db.edition);
+    world.mode = GameMode::Vs;
+    let mut arena = db.backgrounds[0].clone();
+    (arena.width, arena.zboundary_min, arena.zboundary_max) = (2400, 300, 500);
+    world.set_background(&arena, 0);
+    assert!(world.spawn_fighter(db, 0, id, 1, 1200, 400, true));
+    assert!(world.spawn_fighter(db, 1, victim, 2, 1200 + distance, 400, true));
+    let catcher = &mut world.pool.slots[0];
+    (catcher.y, catcher.y_position) = (y, f64::from(y));
+    (catcher.frame_id1, catcher.facing) = (frame, FACING_RIGHT);
+    world.pool.slots[1].facing = FACING_LEFT;
+
+    let (mut grab, mut lowest): (Option<Grab>, i32) = (None, 500);
+    for tick in 1..=ticks {
+        world.step_frame(db, &FrameInput::default());
+        let victim = &world.pool.slots[1];
+        let held = matches!(victim.frame_id1, 130 | 132);
+        lowest = lowest.min(victim.hp);
+        match &mut grab {
+            None if held => {
+                grab = Some(Grab {
+                    caught: tick,
+                    released: None,
+                    at: (victim.x_position, victim.y_position),
+                    damage: 0,
+                });
+            }
+            Some(grab) if !held => _ = grab.released.get_or_insert(tick),
+            _ => {}
+        }
+    }
+    grab.map(|grab| Grab {
+        damage: 500 - lowest,
+        ..grab
+    })
+}
+
+/// The expected values come from the original's battle loop, which plays these scenes the same way
+/// in all three editions. Holding the victim outside state 9 would move it and cost it more hp: 260 from frame 90 did 95 damage that way.
+///
+/// Run via: `cargo test -p lf2-gameplay --release --test grab_release -- --ignored`
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn kates_projectiles_treat_their_victims_as_in_the_original() {
+    let dist = DistDir::locate();
+    let scenes = [
+        (260, 90, Some(2), (1197.5, 25.0), 70),
+        (260, 109, None, (1218.0, -9.0), 0),
+        (260, 300, None, (1191.5, 25.0), 0),
+        (230, 41, Some(26), (1204.5, 26.0), 15),
+        (230, 96, Some(24), (1195.5, 26.0), 79),
+        (230, 98, Some(24), (1216.0, 26.0), 79),
+    ];
+    for edition in [Edition::Kate1, Edition::Kate2, Edition::Kate3] {
+        let db = dist.load_edition_db(edition);
+        for (id, frame, released, at, damage) in scenes {
+            let (y, distance) = if id == 260 { (-30, 8) } else { (-13, 2) };
+            let grab = play_grab(&db, (id, frame, y), (0, distance), 60);
+            let expected = Grab {
+                caught: 1,
+                released,
+                at,
+                damage,
+            };
+            assert_eq!(grab, Some(expected), "{edition:?}: {id} from frame {frame}");
+        }
+    }
+}
+
+/// Karasu (230) lets go on a frame outside state 9, so it takes the original's rule to keep the
+/// timing. The move is no weaker for it: 145 damage either way.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn kankuros_karasu_grabs_as_long_and_hurts_as_much_as_in_the_original() {
+    const KANKURO: u32 = 14;
+    /// Where defend, down, jump starts.
+    const SUMMON: u32 = 240;
+    let db = DistDir::locate().load_edition_db(Edition::Ntsd);
+    for victim in [1, 3, 6] {
+        for (distance, caught, x) in [(120, 10, 1311.0), (240, 13, 1431.0)] {
+            let grab = play_grab(&db, (KANKURO, SUMMON, 0), (victim, distance), 330);
+            let expected = Grab {
+                caught,
+                released: Some(caught + 70),
+                at: (x, 1.0),
+                damage: 145,
+            };
+            assert_eq!(grab, Some(expected), "victim {victim} at {distance}");
+        }
+    }
 }

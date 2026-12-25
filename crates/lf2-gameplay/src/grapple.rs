@@ -61,6 +61,7 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
     };
     let cp = &catcher_frame.cpoint;
 
+    // Projectiles are no exception: nothing leads to the frame NTSD's rasenshuriken (229) catches on.
     if cp.kind != 1 || catcher_frame.state != STATE_CATCHING {
         return;
     }

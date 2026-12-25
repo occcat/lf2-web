@@ -2401,10 +2401,10 @@ impl WorldState {
                             let Some(s) = self.pool.find_free_slot(50) else {
                                 break;
                             };
-                            let xp = f64::from(self.rng.next(200, 39) - 19) + oxp;
-                            let yp = oyp - f64::from(self.rng.next(199, 29));
-                            let vy = -f64::from(self.rng.next(201, 20) / 2) - 8.0;
-                            let vx = opxg * 0.5 + (f64::from(self.rng.next(202, 11)) - 5.0);
+                            let yp = oyp - f64::from(self.rng.next(0xc7, 29));
+                            let xp = f64::from(self.rng.next(0xc8, 39) - 19) + oxp;
+                            let vy = -f64::from(self.rng.next(0xc9, 20) / 2) - 8.0;
+                            let vx = opxg * 0.5 + (f64::from(self.rng.next(0xca, 11)) - 5.0);
                             let fid = if k < 2 {
                                 120
                             } else if k < 5 {
@@ -2438,7 +2438,7 @@ impl WorldState {
                 let on_fire = |state| state == STATE_BURNING || state == STATE_FIRE_RUN;
                 if on_fire(pstate) {
                     let puffs = if on_fire(cstate) {
-                        if self.rng.next(0, 4) == 0 {
+                        if self.rng.next(0xcb, 4) == 0 {
                             1
                         } else {
                             0
@@ -2452,18 +2452,14 @@ impl WorldState {
                                 let Some(s) = self.pool.find_free_slot(50) else {
                                     break;
                                 };
-                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let yp = oyp - f64::from(self.rng.next(0xcc, 29));
+                                let xp = f64::from(self.rng.next(0xcd, 59) - 29) + oxp;
                                 let vx = (f64::from(self.rng.next(0xce, 11)) - 5.0) + ovx;
-                                // NTSD only defines 140, the one frame the original ever picks
-                                // (0x0041bc90 rolls over a range of 1).
-                                let roll = self.rng.next(0xcf, 2) + 140;
-                                let Some(fid) = [roll, 140]
-                                    .into_iter()
-                                    .find(|&f| bw_def.frames.is_present(f))
-                                else {
+                                // Always 140, but the roll moves the random numbers on.
+                                let fid = self.rng.next(0xcf, 1) + 140;
+                                if !bw_def.frames.is_present(fid) {
                                     continue;
-                                };
+                                }
                                 let sm = &mut self.pool.slots[s.as_usize()];
                                 sm.reset();
                                 sm.file_idx = bw_idx;

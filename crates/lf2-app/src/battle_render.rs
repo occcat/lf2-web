@@ -393,8 +393,10 @@ pub fn render_battle_world(
         renderer.draw_hud_panels(vfs, &panels, world.counter_12);
     }
 
-    // 5. Pause, Demo & Function-Key banners (0x0041bc90). A pause hides the others.
-    if world.battle_paused {
+    // 5. Pause, Demo & Function-Key banners (0x0041bc90). A pause hides everything else that lies
+    // over the fight, except the replay HUD and the mode.
+    let paused = world.battle_paused;
+    if paused {
         if let Some(pause_tex) = renderer.load_texture(vfs, "PAUSE.bmp", true) {
             renderer.draw_sprite(pause_tex, None, 0x168, 0x120, false, 255);
         } else {
@@ -434,7 +436,7 @@ pub fn render_battle_world(
     }
 
     // 6b. Live Battle Mode army counts & formation overlays (0x0043a860)
-    if world.mode == GameMode::Battle {
+    if world.mode == GameMode::Battle && !paused {
         // Every character of this font is 8 wide, more than those of the original, where the
         // second line starts at 0x1c2. Narrower gaps make room for both.
         let [army1, army2] = [
@@ -468,7 +470,7 @@ pub fn render_battle_world(
     }
 
     // 7. Post-round scoreboard (SCORE_BOARD1..4.bmp, WIN_ALIVE, WIN_DEAD, LOSE_DEAD)
-    if (101..350).contains(&world.round_counter) {
+    if (101..350).contains(&world.round_counter) && !paused {
         let mut row_count = 0i32;
         for s in 0..8usize {
             if world.pool.exists[s] || world.pool.exists[s + 10] {
@@ -601,7 +603,7 @@ pub fn render_battle_world(
     }
 
     // 8. Stage & Survival: titles, arrow, the way to the next stage and the status line
-    if world.mode == GameMode::Stage {
+    if world.mode == GameMode::Stage && !paused {
         draw_stage_hud(renderer, vfs, db, world);
     }
 

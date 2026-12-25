@@ -965,37 +965,37 @@ impl WorldState {
             self.step_mid_frame_combat(db, unlock_chars, observer);
         }
 
-        // 9. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
+        // 9. Bounds and camera (0x0041b5d0), then the stage (0x00437860) or the troops of a battle
+        // (0x0043a860). All of it comes before the frames advance, so whoever comes on in this tick
+        // takes part in the rest of it.
+        self.apply_camera_and_stage_bounds(db);
+        match self.mode {
+            GameMode::Stage => self.step_stage(db),
+            GameMode::Battle => {
+                self.battle_hud_ctx.bg_width = self.bg_width;
+                self.battle_hud_ctx.bg_zmin = self.bg_zmin;
+                self.battle_hud_ctx.bg_zmax = self.bg_zmax;
+                self.last_battle_hud = step_battle_mode_spawner_and_hud(
+                    &mut self.pool,
+                    db,
+                    &mut self.rng,
+                    &mut self.battle_hud_ctx,
+                );
+            }
+            _ => {}
+        }
+        world_average_velocities(&mut self.pool);
+
+        // 10. Per-object Loop 3: transforms, regen, frame advance, opoint fanout, weapon break, team orders, ice/fire FX
         self.step_loop_3(db, input, observer);
 
-        // 10. F8 sky weapon rain
+        // 11. F8 sky weapon rain
         if self.sky_weapon_cmd == 1 {
             self.spawn_f8_sky_weapons(db);
         }
 
-        // 11. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
+        // 12. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
         self.step_loop_4(db);
-
-        // 11b. Live Battle Mode Army HUD + Reserve Troop Spawner (0x0043a860)
-        if self.mode == GameMode::Battle {
-            self.battle_hud_ctx.bg_width = self.bg_width;
-            self.battle_hud_ctx.bg_zmin = self.bg_zmin;
-            self.battle_hud_ctx.bg_zmax = self.bg_zmax;
-            self.last_battle_hud = step_battle_mode_spawner_and_hud(
-                &mut self.pool,
-                db,
-                &mut self.rng,
-                &mut self.battle_hud_ctx,
-            );
-        }
-
-        // 12. Camera & stage bounds enforcement (0x0041b5d0)
-        self.apply_camera_and_stage_bounds(db);
-
-        // 13. Stage phases, banners and the way to the next stage (0x00437860)
-        if self.mode == GameMode::Stage {
-            self.step_stage(db);
-        }
 
         local_rec
     }
@@ -1582,18 +1582,23 @@ impl WorldState {
             }
             if !cands.is_empty() {
                 if let Some(fs) = self.pool.find_free_slot(50) {
-                    let wf_idx = cands[self.rng.next(0, cands.len() as i32) as usize];
-                    let wf = db.file(wf_idx).unwrap();
-                    let sx = self.rng.next(0, 30)
-                        + 30
-                        + self.rng.next(0, 30) * ((self.bg_width - 60) / 30);
-                    let zw = if self.bg_zmax > self.bg_zmin + 60 {
+                    // Within the bound of a stage, so that the players can get it. The place is drawn
+                    // before the weapon.
+                    let width = match self.stage_player_x_bound {
+                        0 => self.bg_width,
+                        bound => bound,
+                    };
+                    let depth = if self.bg_zmax > self.bg_zmin + 60 {
                         self.bg_zmax - self.bg_zmin - 60
                     } else {
                         60
                     };
-                    let sz =
-                        self.rng.next(0, 30) + self.bg_zmin + 30 + self.rng.next(0, 30) * (zw / 30);
+                    let steps = self.rng.next(0, 30);
+                    let sx = self.rng.next(0, 30) + 30 + steps * ((width - 60) / 30);
+                    let steps = self.rng.next(0, 30);
+                    let sz = self.rng.next(0, 30) + self.bg_zmin + 30 + steps * (depth / 30);
+                    let wf_idx = cands[self.rng.next(0, cands.len() as i32) as usize];
+                    let wf = db.file(wf_idx).unwrap();
                     let w = &mut self.pool.slots[fs.as_usize()];
                     w.reset();
                     w.file_idx = wf_idx;
@@ -1642,51 +1647,6 @@ impl WorldState {
         if self.mode == GameMode::Battle {
             self.battle_runtime.step_simulation();
         }
-
-        // Pre-Loop-3 bounds enforcement
-        let d_z_min = f64::from(self.bg_zmin);
-        let d_z_max = f64::from(self.bg_zmax);
-        let d_stage_w = f64::from(self.bg_width);
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
-            let Some(file) = db.file(self.pool.slots[i].file_idx) else {
-                continue;
-            };
-            let obj = &mut self.pool.slots[i];
-            if file.obj_type == TYPE_CHARACTER {
-                obj.z_position = obj.z_position.clamp(d_z_min, d_z_max);
-            } else {
-                obj.z_position = obj.z_position.clamp(d_z_min - 1.0, d_z_max + 1.0);
-            }
-            obj.z = obj.z_position as i32;
-
-            if file.obj_type == TYPE_ATTACK {
-                if obj.x_position < -300.0 || obj.x_position > d_stage_w + 300.0 {
-                    self.pool.exists[i] = false;
-                }
-            } else if file.obj_type == TYPE_CHARACTER {
-                let x_min = if i < 20 {
-                    if obj.team == 5 {
-                        -300.0
-                    } else {
-                        0.0
-                    }
-                } else {
-                    -100.0
-                };
-                let x_max = if i < 20 { d_stage_w } else { d_stage_w + 100.0 };
-                obj.x_position = obj.x_position.clamp(x_min, x_max);
-            } else if (file.id == MILK_DAT || file.id == BEER_DAT) && obj.player_index > 0 {
-                obj.x_position = obj.x_position.clamp(10.0, d_stage_w - 10.0);
-            } else if (obj.x_position < 0.0 || obj.x_position > d_stage_w) && obj.y == 0 {
-                self.pool.exists[i] = false;
-            }
-            obj.x = obj.x_position as i32;
-        }
-
-        world_average_velocities(&mut self.pool);
     }
 
     fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
@@ -2661,7 +2621,7 @@ impl WorldState {
                     self.pool.exists[idx] = false;
                 }
             } else if file.obj_type == TYPE_CHARACTER {
-                // clamp_runaway_edge_velocity
+                // A protection of the port, the original has none.
                 if obj.x_velocity < -120.0 || obj.x_velocity > 120.0 {
                     obj.x_velocity = 0.0;
                 }
@@ -2671,34 +2631,12 @@ impl WorldState {
                 if obj.z_velocity < -120.0 || obj.z_velocity > 120.0 {
                     obj.z_velocity = 0.0;
                 }
-                if idx < 20 {
-                    let min_x = if obj.team == 5 { -300.0 } else { 0.0 };
-                    if obj.x_position < min_x {
-                        obj.x_position = min_x;
-                        if obj.x_velocity < 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                    if d_bg_w < obj.x_position {
-                        obj.x_position = d_bg_w;
-                        if obj.x_velocity > 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                } else {
-                    if obj.x_position < -100.0 {
-                        obj.x_position = -100.0;
-                        if obj.x_velocity < 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                    if d_bg_w + 100.0 < obj.x_position {
-                        obj.x_position = d_bg_w + 100.0;
-                        if obj.x_velocity > 0.0 {
-                            obj.x_velocity = 0.0;
-                        }
-                    }
-                }
+                let (min_x, max_x) = match idx {
+                    20.. => (-100.0, d_bg_w + 100.0),
+                    _ if obj.team == 5 => (-300.0, d_bg_w),
+                    _ => (0.0, d_bg_w),
+                };
+                obj.x_position = obj.x_position.clamp(min_x, max_x);
 
                 if self.stage_player_x_bound > 0
                     && f64::from(self.stage_player_x_bound) < obj.x_position

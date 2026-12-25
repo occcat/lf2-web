@@ -54,8 +54,8 @@ const fn bar_height(ticks: i32) -> i32 {
 }
 
 impl WorldState {
-    /// Starts a Stage (or Survival, stages `50..60`). Its first units come on at the end of the first
-    /// tick, and so does its music, see [`Self::stage_has_own_music`].
+    /// Starts a Stage (or Survival, stages `50..60`). Its first units come on in the first tick,
+    /// and so does its music, see [`Self::stage_has_own_music`].
     pub fn start_stage(&mut self, stage_id: u32) {
         self.mode = GameMode::Stage;
         self.is_survival_stage = stage_id / 10 == 5;
@@ -94,7 +94,8 @@ impl WorldState {
         self.camera_vx = 0;
     }
 
-    /// The part of `0x00437860` that is not drawing. Runs at the end of a tick.
+    /// The part of `0x00437860` that is not drawing. Runs after the fighting and before
+    /// the frames advance.
     ///
     /// The `original_parity` example runs both through every chapter and compares each tick.
     pub fn step_stage(&mut self, db: &AssetDb) {

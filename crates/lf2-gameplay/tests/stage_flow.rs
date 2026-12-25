@@ -193,6 +193,54 @@ fn the_first_units_come_on_with_the_first_tick() {
     assert_eq!(titled, 70);
 }
 
+/// The stage is directed before the frames advance (`0x0041BC90`), so newcomers do not lose a tick.
+#[test]
+fn whoever_comes_on_takes_part_in_the_same_tick() {
+    let mut game = Match::start(0);
+    game.tick();
+    assert_eq!(game.world.pool.slots[ENEMY].wait_counter, 1);
+}
+
+/// The edge of the arena holds a flying fighter back, but does not take the speed.
+#[test]
+fn the_edge_of_the_arena_leaves_a_fighter_the_speed() {
+    let mut game = Match::start(0);
+    for (edge, speed) in [(0, -12.0), (WIDTH, 12.0)] {
+        game.world.stage_player_x_bound = 0;
+        game.world.mode = GameMode::Vs;
+        game.move_to(0, edge - speed as i32 / 4);
+        let fighter = &mut game.world.pool.slots[0];
+        (fighter.y, fighter.y_position) = (-200, -200.0);
+        fighter.x_velocity = speed;
+        game.tick();
+        let fighter = &game.world.pool.slots[0];
+        assert_eq!((fighter.x, fighter.x_velocity), (edge, speed));
+    }
+}
+
+/// `0x00417F80` measures the drop by the bound while there is one.
+#[test]
+fn weapons_from_the_sky_fall_where_the_players_can_get_them() {
+    let mut game = Match::start(0);
+    let mut places = Vec::new();
+    for _ in 0..20_000 {
+        game.tick();
+        let pool = &mut game.world.pool;
+        for slot in 0..400 {
+            if pool.exists[slot]
+                && pool.slots[slot].file_idx == game.db.file_idx_by_id(STICK).unwrap()
+            {
+                places.push(pool.slots[slot].x);
+                pool.exists[slot] = false;
+            }
+        }
+    }
+    assert!(places.len() > 50, "{}", places.len());
+    let (nearest, farthest) = (*places.iter().min().unwrap(), *places.iter().max().unwrap());
+    assert!(nearest >= 30 && nearest < 200, "{nearest}");
+    assert!(farthest > 700 && farthest < 900, "{farthest}");
+}
+
 #[test]
 fn a_phase_lasts_until_no_enemy_exists_whatever_their_hp() {
     let mut game = Match::start(0);
@@ -385,7 +433,7 @@ fn a_chapter_ends_with_a_key_and_the_next_one_begins_afresh() {
     assert!(events.contains(&WorldEvent::BackgroundChanged { bg_index: 2 }));
     assert!(events.contains(&WorldEvent::BgmStageDefault(2)));
     let player = &game.world.pool.slots[0];
-    assert_eq!((player.hp, player.mp, player.blink_time), (500, 500, 75));
+    assert_eq!((player.hp, player.mp, player.blink_time), (500, 500, 74));
     game.tick();
     assert_eq!(game.place(), (10, 0));
     assert!(game.world.stage_overlay.title);

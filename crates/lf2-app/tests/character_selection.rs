@@ -476,6 +476,21 @@ fn a_match_returns_to_its_options() {
     }
 }
 
+/// Whoever got further than the stage they began with can go on from there.
+#[test]
+fn the_options_name_the_stage_that_was_reached() {
+    let mut app = choose_mode(GameMode::Stage);
+    press(&mut app, 0, &[Attack, Attack]);
+    wait_for_computers(&mut app);
+    press(&mut app, 0, &[Attack]);
+    fight(&mut app);
+    app.world.stage_runtime.current_stage_id = 21;
+    press_vk(&mut app, VirtualKey::F4);
+    app.step_one_tick();
+    assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
+    assert_eq!(app.router.char_select.arena_name(&[]), "3");
+}
+
 /// The two lines in the upper right corner of the options, without the hint for the keys.
 fn music_on_screen(app: &mut Lf2App) -> String {
     app.render();

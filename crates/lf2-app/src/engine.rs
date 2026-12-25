@@ -1330,9 +1330,11 @@ impl Lf2App {
         world.battle_hud_ctx = armies;
     }
 
+    /// Leaves the match for the choice of the mode, which is the main menu of the original.
     pub fn return_to_menu(&mut self) {
         self.close_match();
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.router
+            .change_scene(SceneId::ModeSelect, Some(&self.vfs));
         self.audio.bgm.play(MENU_MUSIC);
         self.flush_bgm_commands();
     }
@@ -1350,6 +1352,13 @@ impl Lf2App {
     /// with the same fighters and the music of the match. The ending of the game and the other modes
     /// lead to the menu.
     fn leave_finished_match(&mut self) {
+        // The key that closed the score board must not choose anything on the next page.
+        self.reset_input();
+        if self.world.mode == GameMode::Stage {
+            // The options name the stage that the players got to.
+            let chapter = self.world.stage_runtime.current_stage_id / 10;
+            self.router.char_select.selected_stage_choice = chapter as i32;
+        }
         let ended = self.world.survival_runtime.is_curtain_finished();
         let next = match self.world.mode {
             GameMode::Battle => SceneId::BattleSetup,
@@ -1357,8 +1366,6 @@ impl Lf2App {
             _ => return self.return_to_menu(),
         };
         self.close_match();
-        // The key that closed the score board must not start the next match.
-        self.reset_input();
         self.router.scene = next;
         let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
         if next == SceneId::BattleSetup {

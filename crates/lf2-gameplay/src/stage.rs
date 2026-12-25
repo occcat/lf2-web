@@ -690,7 +690,7 @@ impl StageRuntime {
         }
     }
 
-    fn is_enemy(pool: &ObjectPool, db: &AssetDb, slot: usize) -> bool {
+    pub(crate) fn is_enemy(pool: &ObjectPool, db: &AssetDb, slot: usize) -> bool {
         let object = &pool.slots[slot];
         pool.exists[slot]
             && object.team == 5

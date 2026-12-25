@@ -113,7 +113,7 @@ cargo build --release -p lf2-app --example stage_player --locked
 两边给同样的按键，报告第一处不同的帧，以及从哪一帧起两边取的随机数个数不同、原版那时为哪些判断取数。后者往往更早，多半就是起因：
 
 ```bash
-node tools/original_parity/play.cjs compare <目录> ver3 0 1,51 1-4 --bot idle
+node tools/original_parity/play.cjs compare <目录> vanilla 0 1,11 1-4
 ```
 
 让一个会走近、出拳、摔人的程序控制主角打很多局，统计能走到哪里、被什么拖住：
@@ -135,6 +135,7 @@ node tools/original_parity/play.cjs survey <目录> ver3 0 1,2,51 1-8 --side ori
 | 注意 | 原因 |
 | --- | --- |
 | 只从 `compare` 的第一处不同下结论 | 电脑的每个决定都取随机数，之后两边打的是两局不同的比赛 |
+| 电脑出招只以 vanilla 为准 | 凯特三版与 NTSD 的编号对应别的人物，移植版给它们各配了打法，2.0a 的代码只认自己的编号，出招必然不同 |
 | 站立和走路的动作帧不比较，显示为 `on foot` | 移植版松开方向键后晚几帧回到站立，是[有意保留的例外](#走路循环换帧时不计入等待)。位置照常比较 |
 | 比较卡住的频率要两边各跑几十局 | 同一个角色换一个种子，结局就不同 |
 | 碎片和火花（999 号）不比较 | 移植版的碎片用另一串随机数。它们占用的槽位也会因此不同，50 号之后的槽位只显示为 `-` |

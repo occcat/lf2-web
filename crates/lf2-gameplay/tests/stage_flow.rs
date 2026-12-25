@@ -96,7 +96,11 @@ fn synthetic_db() -> AssetDb {
         )
     })
     .concat();
-    let object = format!("<bmp_begin>\nname: X\n<bmp_end>\n{frames}");
+    // A file without these speeds gets 3000, which takes a fighter across the arena in one step.
+    let object = format!(
+        "<bmp_begin>\nname: X\nwalking_speed 4\nwalking_speedz 2\nrunning_speed 8\n\
+         running_speedz 1\n<bmp_end>\n{frames}"
+    );
     for file in ["data/f.dat", "data/stick.dat"] {
         vfs.write_file(file, encrypt_dat(object.as_bytes()));
     }
@@ -612,13 +616,13 @@ fn a_computer_who_waits_for_an_enemy_to_get_up_loses_the_match() {
 fn computers_go_on_as_long_as_somebody_gets_hurt_or_a_player_stands() {
     let limit = usize::from(IDLE_COMPUTER_TICKS);
     let mut game = computer_alone(50, WITH_BODY);
+    game.world.pool.slots[COMPUTER].frame_id1 = WITHOUT_BODY;
+    game.ticks(limit - 1);
+    assert_eq!(usize::from(game.world.computer_team.idle), limit - 1);
     game.move_to(COMPUTER, 500);
     game.move_to(ENEMY, 520);
     game.world.pool.slots[ENEMY].z = game.world.pool.slots[COMPUTER].z;
     game.world.pool.slots[ENEMY].z_position = game.world.pool.slots[COMPUTER].z_position;
-    game.world.pool.slots[COMPUTER].frame_id1 = WITHOUT_BODY;
-    game.ticks(limit - 1);
-    assert_eq!(usize::from(game.world.computer_team.idle), limit - 1);
     game.world.pool.slots[COMPUTER].frame_id1 = HITTING;
     game.tick();
     assert_eq!(game.world.pool.slots[ENEMY].hp_lost, 1);

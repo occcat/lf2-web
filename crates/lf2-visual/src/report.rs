@@ -4,6 +4,7 @@ use crate::check::{merge, Findings, Site};
 use crate::expect::cell_of;
 use crate::explore::{FrameKey, MoveKey, Outcome, Seen, Tried};
 use crate::moves::{arrived, is_skipped, IDLE};
+use crate::trail::{self, Stance, Trail};
 use lf2_core::{MemoryVfs, MAX_FRAMES, TYPE_CHARACTER};
 use lf2_data::{AssetDb, FileDef, FrameDef};
 use lf2_render::TextureCache;
@@ -15,6 +16,7 @@ use std::path::Path;
 pub struct Totals {
     pub seen: BTreeMap<FrameKey, Seen>,
     pub moves: BTreeMap<MoveKey, Tried>,
+    pub trail: Trail,
     pub findings: Findings,
     pub jobs: usize,
     pub probes: usize,
@@ -40,12 +42,13 @@ impl Totals {
             known.facing[1] += seen.facing[1];
         }
         for (key, tried) in outcome.moves {
-            let known = self.moves.entry(key).or_insert(Tried {
-                target: tried.target,
-                site: None,
-            });
-            known.site = known.site.take().or(tried.site);
+            let known = self.moves.entry(key).or_insert(Tried::to(tried.target));
+            if let Some(site) = tried.site {
+                known.note(site, tried.damage);
+            }
         }
+        trail::merge(&mut self.trail.stances, outcome.trail.stances);
+        trail::merge(&mut self.trail.steps, outcome.trail.steps);
         merge(&mut self.findings, outcome.findings);
         self.jobs += 1;
         self.probes += outcome.probes;
@@ -222,6 +225,35 @@ pub fn failed_moves(db: &AssetDb, totals: &Totals) -> Value {
         })
     };
     failed.map(row).collect()
+}
+
+/// What `tools/qa_reach.py` compares the poses of the move sweep with: the poses fighters got into,
+/// the frames each of them was followed by and the commands that worked.
+pub fn reached(totals: &Totals) -> Value {
+    let pose = |at: &Stance| json!([at.file, at.frame, at.hold as u8, u8::from(at.airborne)]);
+    let stances = totals.trail.stances.iter();
+    let stances: Vec<_> = stances
+        .map(|(at, first)| json!({"pose": pose(at), "site": site(first)}))
+        .collect();
+    let steps = totals.trail.steps.iter();
+    let steps: Vec<_> = steps
+        .map(|((at, to), first)| json!({"pose": pose(at), "to": [to.0, to.1], "site": site(first)}))
+        .collect();
+    let moves = totals.moves.iter();
+    let moves: Vec<_> = moves
+        .filter_map(|((file, frame, name), tried)| {
+            let first = tried.site.as_ref()?;
+            Some(json!({
+                "file": file,
+                "frame": frame,
+                "command": name,
+                "target": tried.target,
+                "damage": tried.damage,
+                "site": site(first),
+            }))
+        })
+        .collect();
+    json!({"poses": stances, "steps": steps, "moves": moves})
 }
 
 /// What each frame looks like in short: its object, the pixels of its cell and where they go.

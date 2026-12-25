@@ -5,7 +5,7 @@ use crate::expect::{self, Absent, Body, Common, Departure, Expected, Part};
 use lf2_app::{render_battle_world, BattleRenderConfig, Lf2App};
 use lf2_core::{
     to_lower_posix_path, BEER_DAT, FACING_LEFT, FACING_RIGHT, MAX_OBJECTS, MILK_DAT,
-    STATE_CATCHING, STATE_LYING, TYPE_ATTACK, TYPE_CHARACTER,
+    STATE_CATCHING, STATE_LYING, TYPE_CHARACTER,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef, FrameDef};
 use lf2_gameplay::{Object, WorldState};
@@ -747,10 +747,9 @@ impl Checker {
             let paired = catcher.cpoint_catcher == slot as i32
                 && holds.cpoint.kind == 1
                 && held.cpoint.kind == 2;
-            // Only this state carries the victim along; projectiles always do.
-            let carries = holds.state == STATE_CATCHING || file.obj_type == TYPE_ATTACK;
-            // A height below -500 leaves the victim where it is.
-            if !paired || !carries || holds.cpoint.y <= -500 {
+            // Only this state carries the victim along.
+            let carries = holds.state == STATE_CATCHING;
+            if !paired || !carries {
                 return None;
             }
             if !self.settled(world, catcher_slot) || !self.settled(world, slot) {

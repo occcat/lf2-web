@@ -18,6 +18,7 @@ import time
 from console import use_utf8_output
 from move_guide import parse_frames, read_asset, repair_move_frames
 from qa_moves import EDITIONS, OBJECT, build_edition
+from qa_reach import KINDS, REASONS, annotate, is_posed, read_reached
 from qa_report import write_report
 
 
@@ -388,7 +389,7 @@ def merge_finding(table, kind, item, source):
     entry = table.setdefault(key, {
         "kind": kind, "id": item["id"], "frame": item.get("frame"), "field": item.get("field"),
         "type": item.get("type"), "detail": item.get("pic", item.get("state", item.get("extreme"))),
-        "objects": 0, "ticks": 0, "shadowTicks": 0, "longest": 0, "runs": 0,
+        "objects": 0, "ticks": 0, "shadowTicks": 0, "longest": 0, "runs": 0, "posed": 0,
         "origins": Counter(), "sources": [], "characters": set(),
     })
     for name in ("objects", "ticks", "shadowTicks"):
@@ -397,10 +398,11 @@ def merge_finding(table, kind, item, source):
     if kind == "values" and abs(item["extreme"]) > abs(entry["detail"]):
         entry["detail"] = item["extreme"]
     entry["runs"] += 1
+    entry["posed"] += source.get("posed", False)
     entry["origins"].update(item.get("origins", {}))
     entry["characters"].add(source["character"])
-    if len(entry["sources"]) < 5:
-        entry["sources"].append(source)
+    # A start that a match gets to is the better example.
+    entry["sources"] = sorted([*entry["sources"], source], key=lambda s: s.get("posed", False))[:5]
 
 
 def collect_report(table, report, source):
@@ -521,10 +523,20 @@ def describe_enemies(run):
     return "，".join(living + fallen) or "无"
 
 
+def posed_cases(output, edition):
+    """Map the cases of the move matrix to whether they start from a pose no key led to."""
+    path = output / f"{edition}.matrix.json"
+    if not path.is_file():
+        return {}
+    plan = json.loads(path.read_text(encoding="utf-8"))[edition]
+    return {case["case_id"]: is_posed(case) for case in (*plan["cases"], *plan["basic_cases"])}
+
+
 def summarize_edition(output, edition, characters, big, tasks):
     findings, coverage = {}, {cid: {"sandbox": False, "anomaly": 0, "stages": []} for cid in characters}
     stages, teams, traps, diverged, peak = [], [], [], [], {"sandbox": 0, "stage": 0}
     sandbox_runs = verified = compared = 0
+    posed = posed_cases(output, edition)
 
     for path in sorted(output.glob(f"{edition}.anomaly-*.jsonl")):
         for row in read_rows(path):
@@ -536,6 +548,7 @@ def summarize_edition(output, edition, characters, big, tasks):
                     peak["sandbox"] = max(peak["sandbox"], total["peak"])
                 continue
             source = {name: row[name] for name in ("character", "case_id", "seed", "held")}
+            source["posed"] = posed.get(row["case_id"], True)
             if "trap" in row:
                 traps.append({**source, "error": row["trap"]})
             elif "diverged" in row:
@@ -636,6 +649,25 @@ def render_teams(runs, name):
     return lines
 
 
+def render_skills(skills):
+    """What the move matrix showed, apart for poses a match gets to and poses it may never see."""
+    starts = skills["starts"]
+    lines = [f"- 招式矩阵 {skills['skills']} 例、基础动作 {skills['basic']} 例，按起手分开统计："
+             f"“{KINDS['posed']}”的用例把角色直接摆在某一帧，没有证据表明对局里会出现，结果只作参考。", ""]
+    lines += [table(
+        ("起手", "用例", "首轮局数", "执行异常", "首轮有伤害", "补测站位候选", "五次都命中",
+         "其中只在有人被摆到空中时", "配套对象验证通过", "待核对的伤害候选", "无效输入"),
+        [(KINDS[kind], row["cases"], row["runs"], sum(row["errors"].values()), row["damaged"], row["candidates"],
+          row["five_hits"], len(row["lifted"]), row["partner_hits"], len(row["unconfirmed"]), row["invalid"])
+         for kind, row in starts.items()]), ""]
+    if skills["reasons"]:
+        lines.append("- 未确认的原因：" + "，".join(
+            f"{REASONS[reason]} {count} 例" for reason, count in sorted(skills["reasons"].items())) + "。")
+    lines.append(f"- 摆位时有伤害、按键打出来却没伤到人的 {len(skills['only_placed_damage'])} 例，"
+                 "编号见 skills.json 的 `only_placed_damage`。")
+    return lines
+
+
 def render_markdown(summary, names):
     """Write the readable report. `names` maps edition and id to a display name."""
     failed = [task for task in summary["tasks"] if task["code"]]
@@ -649,21 +681,22 @@ def render_markdown(summary, names):
         determinism = result["determinism"]
         lines += [f"## {edition}", ""]
         if skills := summary.get("skills", {}).get(edition):
-            lines.append(f"- 招式矩阵 {skills['skills']} 例、基础动作 {skills['basic']} 例，首轮 {skills['runs']} 局，"
-                         f"执行异常 {sum(skills['errors'].values())} 次，待核对的伤害候选 {len(skills['unconfirmed'])} 例。")
+            lines += render_skills(skills)
         lines += [
             f"- 角色 {result['characters']} 个，沙包审计 {result['sandbox_runs']} 局，闯关 {result['stage_runs']} 局。",
             f"- 闯关结果：{'，'.join(f'{k} {v}' for k, v in sorted(result['stage_status'].items())) or '无'}。",
             f"- 对象池峰值：沙包 {result['peak']['sandbox']}，闯关 {result['peak']['stage']}（上限 400）。",
             f"- 重复运行核对：沙包 {determinism['sandbox']} 局，闯关 {determinism['stage']} 局，"
             f"不一致 {len(determinism['diverged'])} 局。",
-            f"- 执行中断 {len(result['traps'])} 局，预算内没有任何阶段迁移 {len(result['motionless'])} 局。", "",
+            f"- 执行中断 {len(result['traps'])} 局，其中摆位 {sum(t.get('posed', False) for t in result['traps'])} 局，"
+            f"预算内没有任何阶段迁移 {len(result['motionless'])} 局。", "",
         ]
         if result["findings"]:
             lines += [table(
-                ("类型", "对象", "帧或字段", "细节", "对象数", "累计帧", "带影子帧", "最长", "局数", "来源", "首个用例"),
+                ("类型", "对象", "帧或字段", "细节", "对象数", "累计帧", "带影子帧", "最长", "局数", "其中摆位", "来源",
+                 "首个用例"),
                 [(f["kind"], f["id"], f["frame"] if f["frame"] is not None else f["field"], f["detail"],
-                  f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"],
+                  f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"], f["posed"],
                   " ".join(f"{k}×{v}" for k, v in Counter(f["origins"]).most_common(4)),
                   json.dumps(f["sources"][0], ensure_ascii=False)) for f in result["findings"]]), ""]
         if stuck := [run for run in result["stages"] if run["status"] in STUCK]:
@@ -724,6 +757,8 @@ def read_options(argv=None):
     parser.add_argument("--editions", type=choices(EDITIONS), default=list(EDITIONS))
     parser.add_argument("--steps", type=choices(STEPS), default=list(STEPS))
     parser.add_argument("--characters", type=integers, help="only these ids, where the edition has them")
+    parser.add_argument("--reached", type=Path, help="the --out directory of `lf2-visual run`, which tells the "
+                        "poses a match gets to from the rest; without it every case counts as unconfirmed")
     parser.add_argument("--jobs", type=positive, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--shards", type=positive, default=4, help="anomaly processes per edition")
     parser.add_argument("--seeds", type=integers, default=[1, 2], help="stage seeds")
@@ -752,11 +787,17 @@ def select_characters(manifest, wanted):
 def write_matrix(options, edition, manifest):
     """Resolve the moves of one edition. Separate files keep every worker from parsing all editions."""
     path = options.output / f"{edition}.matrix.json"
-    if not path.is_file():
-        partial = path.with_suffix(".tmp")
-        partial.write_text(json.dumps({edition: build_edition(options.dist, edition, manifest)}, ensure_ascii=False),
-                           encoding="utf-8")
-        partial.replace(path)
+    if path.is_file():
+        # Finished tasks ran with this matrix, and a comparison may move a case to another frame.
+        if options.reached and '"start"' not in path.read_text(encoding="utf-8"):
+            raise SystemExit(f"{path} 没有核对过按键能否走到，请换一个输出目录再加 --reached")
+        return
+    plan = build_edition(options.dist, edition, manifest)
+    if options.reached:
+        annotate(plan, read_reached(options.reached, edition))
+    partial = path.with_suffix(".tmp")
+    partial.write_text(json.dumps({edition: plan}, ensure_ascii=False), encoding="utf-8")
+    partial.replace(path)
 
 
 def write_json(path, value):

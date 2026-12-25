@@ -2061,10 +2061,9 @@ impl WorldState {
                     // QA hook #5
                     observer.on_opoint_spawn(no.owner, of.id);
 
+                    // Only the current frame: the object was not burning a tick ago, and starting on
+                    // frame 0 is no change of frame, so that frame's sound stays silent.
                     no.frame_id1 = op.action;
-                    no.frame_id2 = 0xFFFF;
-                    no.frame_id3 = op.action;
-                    no.frame_id4 = op.action;
                     no.y_velocity = f64::from(op.dvy);
                     no.z_velocity = 0.0;
 
@@ -2137,8 +2136,7 @@ impl WorldState {
                     if count > 1 {
                         let spread = (k as f64 * 10.0) / ((count as f64) - 1.0) - 5.0;
                         no.z_velocity += spread;
-                        // mirror_zero_speed_spread (a2b142b)
-                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread, no.facing);
+                        no.x_velocity = compute_opoint_spread_vx(base_vx, spread);
                     }
 
                     if file.obj_type == TYPE_ATTACK && cf_state == 3003 {

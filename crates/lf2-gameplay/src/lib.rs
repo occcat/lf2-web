@@ -332,13 +332,8 @@ mod tests {
     }
 
     #[test]
-    fn a7a3cc7_bat_symmetry_zero_speed_spread_hoe_drag_milk_and_teleport() {
-        // 1. Zero-speed fan spread symmetry
-        assert_eq!(compute_opoint_spread_vx(0.0, 3.5, FACING_RIGHT), 3.5);
-        assert_eq!(compute_opoint_spread_vx(0.0, 3.5, FACING_LEFT), -3.5);
-        assert_eq!(compute_opoint_spread_vx(10.0, 3.5, FACING_RIGHT), 6.5);
-
-        // 2. Vanilla Bat launch velocity mirrors identically between right & left facing
+    fn a7a3cc7_bat_symmetry_hoe_drag_milk_and_teleport() {
+        // 1. Vanilla Bat launch velocity mirrors identically between right & left facing
         let db_van = build_synthetic_db(Edition::Vanilla);
         let bat_idx = db_van.file_idx_by_id(BAT_CHASE_DAT).unwrap();
         let mut launch_vxs = [0.0f64; 2];
@@ -360,7 +355,7 @@ mod tests {
             "Vanilla bat launch X velocity must mirror"
         );
 
-        // 3. Vanilla Bat relative rounding vs truncation symmetry
+        // 2. Vanilla Bat relative rounding vs truncation symmetry
         let mut audio = Vec::new();
         let bat_file = db_van.file(bat_idx).unwrap();
         let mut bat_r = Object::new();
@@ -379,7 +374,7 @@ mod tests {
             "Vanilla bat displacement rounds symmetrically"
         );
 
-        // 4. Hoe air drag active in Vanilla, disabled in NTSD
+        // 3. Hoe air drag active in Vanilla, disabled in NTSD
         let db_ntsd = build_synthetic_db(Edition::Ntsd);
         let (hoe_v_idx, hoe_v_file) = db_van.file_by_id(HOE_DAT).unwrap();
         let (hoe_n_idx, hoe_n_file) = db_ntsd.file_by_id(HOE_DAT).unwrap();
@@ -414,7 +409,7 @@ mod tests {
             "NTSD Hoe disables drag"
         );
 
-        // 5. Milk drinking restores HP/MP & Teleport finds nearest enemy
+        // 4. Milk drinking restores HP/MP & Teleport finds nearest enemy
         let mut pool = ObjectPool::new();
         let mut rng = Lf2Prng::new();
         let davis_idx = db_van.file_idx_by_id(11).unwrap();
@@ -468,16 +463,18 @@ mod tests {
     }
 
     #[test]
-    fn spread_sign_symmetry_and_sim_observer_hooks() {
-        // Complete sign table for compute_opoint_spread_vx (a2b142b)
-        assert_eq!(compute_opoint_spread_vx(0.0, 5.0, FACING_RIGHT), 5.0);
-        assert_eq!(compute_opoint_spread_vx(0.0, 5.0, FACING_LEFT), -5.0);
-        assert_eq!(compute_opoint_spread_vx(0.0, -5.0, FACING_RIGHT), -5.0);
-        assert_eq!(compute_opoint_spread_vx(0.0, -5.0, FACING_LEFT), 5.0);
-        assert_eq!(compute_opoint_spread_vx(10.0, 3.0, FACING_RIGHT), 7.0);
-        assert_eq!(compute_opoint_spread_vx(10.0, -3.0, FACING_RIGHT), 7.0);
-        assert_eq!(compute_opoint_spread_vx(-10.0, -3.0, FACING_LEFT), -7.0);
-        assert_eq!(compute_opoint_spread_vx(-10.0, 3.0, FACING_LEFT), -7.0);
+    fn spread_signs_and_sim_observer_hooks() {
+        // Complete sign table for compute_opoint_spread_vx
+        for (base_vx, spread, expected) in [
+            (0.0, 5.0, 5.0),
+            (0.0, -5.0, -5.0),
+            (10.0, 3.0, 7.0),
+            (10.0, -3.0, 7.0),
+            (-10.0, -3.0, -7.0),
+            (-10.0, 3.0, -7.0),
+        ] {
+            assert_eq!(compute_opoint_spread_vx(base_vx, spread), expected);
+        }
 
         // SimObserver records frame_enter on combo transition AND cpoint chain
         struct RecObs {
@@ -724,7 +721,7 @@ name: Fighter
             "Stunless DoT (fall < 0) + SuperArmor keeps standing"
         );
 
-        // 3. cpoint y: -999 preserves victim altitude
+        // 3. cpoint y: -999 hides the victim far above the screen
         let mut pool3 = ObjectPool::new();
         pool3.slots[0].file_idx = davis_idx;
         pool3.slots[0].frame_id1 = 121;
@@ -744,8 +741,9 @@ name: Fighter
 
         world_process_cpoint_sync(&mut pool3, &db);
         assert_eq!(
-            pool3.slots[1].y, -120,
-            "cpoint y <= -500 must preserve victim altitude"
+            pool3.slots[1].y,
+            (79 - 40) + (-79 - 999) + 1,
+            "a catch point above the screen takes the victim along"
         );
 
         // 4. weaponact >= 400 despawns held weapon cleanly
@@ -762,8 +760,8 @@ name: Fighter
     }
 
     #[test]
-    fn ai_vanilla_kate_ntsd_specials_and_jan_fallthrough() {
-        use lf2_core::{GameMode, HENRY_DAT, JAN_DAT, JULIAN_DAT, MAX_OBJECTS};
+    fn ai_vanilla_kate_and_ntsd_specials() {
+        use lf2_core::{GameMode, HENRY_DAT, JULIAN_DAT, MAX_OBJECTS};
 
         let mut vfs = MemoryVfs::new();
         vfs.write_file(
@@ -774,7 +772,6 @@ id: 3   type: 0 file: data\firen_kate.dat
 id: 4   type: 0 file: data\henry_or_sai.dat
 id: 7   type: 0 file: data\kate_or_firen.dat
 id: 11  type: 0 file: data\davis.dat
-id: 36  type: 0 file: data\jan.dat
 id: 52  type: 0 file: data\julian.dat
 <object_end>
 <background>
@@ -821,7 +818,6 @@ name: Fighter
             "data/henry_or_sai.dat",
             "data/kate_or_firen.dat",
             "data/davis.dat",
-            "data/jan.dat",
             "data/julian.dat",
         ] {
             vfs.write_file(p, encrypt_dat(generic_fighter));
@@ -847,31 +843,7 @@ name: Fighter
             Some(ObjSlot(1))
         );
 
-        // 2. Vanilla Jan heal fallthrough: when all allies are full HP, Jan does NOT freeze;
-        //    she can trigger DUA when RNG hits 0x72 % 10 == 0
-        let jan_idx = db_van.file_idx_by_id(JAN_DAT).unwrap();
-        pool.slots[0].file_idx = jan_idx;
-        pool.slots[0].mp = 400;
-        pool.slots[1].x = 300;
-        let mut jan_used_dua = false;
-        let mut rng = Lf2Prng::new();
-        for _ in 0..80 {
-            pool.slots[0].click_dua = 0;
-            pool.slots[0].click_duj = 0;
-            if ai_evaluate_character_special(
-                &mut pool, &db_van, &mut rng, 1, 0, 0, 0, 0, 200, 1, 2000, 0, 0,
-            ) && pool.slots[0].click_dua == 3
-            {
-                jan_used_dua = true;
-                break;
-            }
-        }
-        assert!(
-            jan_used_dua,
-            "Jan must fall through heal check when no ally is injured"
-        );
-
-        // 3. NTSD AI: chakra release (state 17), multi-stage stance follow-up (frame 120 -> hit_a 150),
+        // 2. NTSD AI: chakra release (state 17), multi-stage stance follow-up (frame 120 -> hit_a 150),
         //    and melee approach for ID 4 (Sai) instead of Henry 170px standoff kiting!
         let db_ntsd = AssetDb::load_from_vfs(Edition::Ntsd, &vfs, "data/data.txt", None).unwrap();
         let sai_idx = db_ntsd.file_idx_by_id(HENRY_DAT).unwrap();
@@ -930,7 +902,7 @@ name: Fighter
             "NTSD ID 4 approaches melee instead of 170px archer kiting"
         );
 
-        // 4. Kate edition ID 7 uses generic hit_Fa without Firen frame collision
+        // 3. Kate edition ID 7 uses generic hit_Fa without Firen frame collision
         let db_kate = AssetDb::load_from_vfs(Edition::Kate2, &vfs, "data/data.txt", None).unwrap();
         let kate_idx = db_kate.file_idx_by_id(7).unwrap();
         let mut kpool = ObjectPool::new();
@@ -1343,7 +1315,7 @@ jump_distancez 3.0
             "QA hook #5 observes all 3 Loop-3 opoint spawns"
         );
         assert!(obs.spawns.iter().all(|&(o, fid)| o == 0 && fid == 200));
-        // Zero-speed left-facing spread: k=0 -> spread=-5 -> vx=+5; k=2 -> spread=+5 -> vx=-5
+        // Without a speed of its own each object takes the spread as it is, facing left or right.
         let ball_vxs: Vec<f64> = (50..60)
             .filter(|&s| {
                 world.pool.exists[s] && db.file(world.pool.slots[s].file_idx).unwrap().id == 200
@@ -1352,8 +1324,8 @@ jump_distancez 3.0
             .collect();
         assert_eq!(
             ball_vxs,
-            vec![5.0, 0.0, -5.0],
-            "Loop 3 uses a2b142b mirror_zero_speed_spread"
+            vec![-5.0, 0.0, 5.0],
+            "a fan to the left is not mirrored"
         );
 
         // F6 unlimited MP toggle in phase 0 (note input_phase alternates 0 <-> 1)

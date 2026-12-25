@@ -19,7 +19,7 @@ use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey, TYPE_CHARACTER};
 use lf2_data::encrypt_dat;
 use lf2_gameplay::WorldLuaBridge;
 use lf2_lua::SimWorldBridge;
-use lf2_render::RenderCommand;
+use lf2_render::{encode_bmp_24bpp_dims, RenderCommand};
 use lf2_testkit::synthetic::synthetic_vfs;
 
 const DAVIS: u32 = 11;
@@ -730,6 +730,56 @@ fn any_player_can_leave_a_demo() {
         press(&mut app, VirtualKey::F4.as_u8());
         app.step_one_tick();
         assert_left_for(&mut app, SceneId::ModeSelect);
+    }
+}
+
+/// While the main loop (`0x0041bc90`) is paused, it draws the fight and "PAUSE" but no other banner.
+#[test]
+fn a_pause_hides_the_other_banners() {
+    /// The large signs in the middle and the lines below the panels.
+    fn banners(app: &mut Lf2App) -> Vec<String> {
+        app.render();
+        let signs =
+            ["PAUSE.bmp", "DEMO.bmp"].map(|name| (name, app.renderer.get_texture(&app.vfs, name)));
+        let commands = app.renderer.commands().iter();
+        let shown = commands.filter_map(|c| match c {
+            RenderCommand::BlitSprite {
+                texture,
+                dst_x: 0x168,
+                dst_y: 0x120,
+                ..
+            } => signs
+                .iter()
+                .find(|(_, sign)| *sign == Some(*texture))
+                .map(|(name, _)| name.to_string()),
+            RenderCommand::DrawTextOpaque { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        shown.collect()
+    }
+    let mut locked = versus(&[0], 1);
+    press(&mut locked, VirtualKey::F3.as_u8());
+    locked.step_one_tick();
+    let demo = [
+        "Press F4 or 'Attack' to exit",
+        "http://www.LittleFighter.com",
+        "DEMO.bmp",
+    ];
+    for (mut app, usual) in [
+        (choose_mode(GameMode::Demo), &demo[..]),
+        (locked, &["Function Keys Locked"]),
+    ] {
+        for name in ["PAUSE.bmp", "DEMO.bmp"] {
+            let dot = encode_bmp_24bpp_dims(1, 1, &[255; 4]).unwrap();
+            app.vfs.write_file(name, dot);
+        }
+        for shown in [usual, &["PAUSE.bmp"], usual] {
+            assert_eq!(banners(&mut app), shown);
+            press(&mut app, VirtualKey::F1.as_u8());
+            for _ in 0..3 {
+                app.step_one_tick();
+            }
+        }
     }
 }
 

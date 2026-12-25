@@ -1399,7 +1399,7 @@ impl WorldState {
                 && self.pool.slots[i].blink_time < 5;
             if lying_dead || self.settle_stuck_corpse(i, file.obj_type, state, held) {
                 if self.pool.slots[i].join_hp > 0 {
-                    let (ox, oy, oz, oteam) = {
+                    let (ox, oy, oz, place, oteam) = {
                         let obj = &mut self.pool.slots[i];
                         obj.team = 1;
                         obj.reserve = obj.join_reserve;
@@ -1413,7 +1413,7 @@ impl WorldState {
                         }
                         obj.frame_id1 = 219;
                         obj.shaking = 10;
-                        (obj.x, obj.y, obj.z, obj.team)
+                        (obj.x, obj.y, obj.z, obj.exact_place(), obj.team)
                     };
                     let marker_entry = etc_entry.filter(|(_, f)| f.frames.is_present(6));
                     if let (Some(ms), Some((ef_idx, ef_def))) =
@@ -1427,9 +1427,7 @@ impl WorldState {
                         m.y = oy;
                         m.z = oz + 1;
                         m.team = oteam;
-                        m.x_position = f64::from(m.x);
-                        m.y_position = f64::from(m.y);
-                        m.z_position = f64::from(m.z);
+                        m.set_exact_place(place);
                         m.frame_id1 = 6;
                         m.facing = FACING_RIGHT;
                         self.pool.exists[ms.as_usize()] = true;

@@ -253,15 +253,20 @@ impl Lf2Prng {
     }
 
     /// Deterministically reseeds the 3,000-byte table using the VC6 MSVCRT `rand()` LCG.
+    pub fn reseed(&mut self, mut seed: u32) -> i32 {
+        self.refill(&mut seed)
+    }
+
+    /// Fills the table from the `rand()` sequence that `state` stands in, and moves `state` on.
+    /// The cursors stay where they are.
     ///
     /// Parity: `0x00422ac0` (`lf2_random_reseed`). Fills every byte with `(r % 0xFF) + 1`,
     /// clears `reseed_flag = 0`, and returns `last_rand / 0xFF`.
-    pub fn reseed(&mut self, seed: u32) -> i32 {
-        let mut state = seed;
+    pub fn refill(&mut self, state: &mut u32) -> i32 {
         let mut last_rand: u32 = 0;
         for byte in &mut self.table {
-            state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
-            last_rand = (state >> 16) & 0x7FFF;
+            *state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
+            last_rand = (*state >> 16) & 0x7FFF;
             *byte = ((last_rand % 0xFF) + 1) as u8;
         }
         self.reseed_flag = 0;
@@ -416,6 +421,21 @@ mod tests {
         assert_eq!(ra, rb);
         assert_eq!(a, b);
         assert!(a.table().iter().all(|&byte| byte >= 1));
+    }
+
+    #[test]
+    fn refilling_goes_on_with_the_same_sequence() {
+        let mut rng = Lf2Prng::new();
+        rng.next(0, 10);
+        let mut state = 1;
+        rng.refill(&mut state);
+        // `srand(1)` is followed by 41, 18467 and 6334.
+        assert_eq!(rng.table()[..3], [42, 108, 215]);
+        assert_eq!((rng.index_i(), rng.index_j()), (1, 1));
+
+        let first = rng.clone();
+        rng.refill(&mut state);
+        assert_ne!(rng, first);
     }
 
     #[test]

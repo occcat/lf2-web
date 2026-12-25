@@ -197,8 +197,8 @@ fn failure_text(failure: &LobbyFailure, edition: Edition) -> String {
     }
 }
 
-/// A different match every time. The guest gets it from the host.
-fn clock_seed() -> u32 {
+/// A different match every time.
+pub fn clock_seed() -> u32 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(1, |now| now.as_secs() as u32 ^ now.subsec_nanos())
 }

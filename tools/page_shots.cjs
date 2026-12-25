@@ -118,6 +118,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
     out: {type: 'string'}, editions: {type: 'string', default: EDITIONS.join()}, dist: {type: 'string', default: 'dist'},
     assets: {type: 'string'}, jobs: {type: 'string', default: '5'}, qa: {type: 'string'}, only: {type: 'string'},
+    seed: {type: 'string', default: '1'},
   }});
   const suites = require('./page_scenes.cjs');
   const names = (positionals[0] || '').split(',').filter(Boolean);
@@ -145,7 +146,7 @@ async function main() {
         try {
           await page.size(1280, 800);
           await suites[suite]({page, album, edition, browser, server, data: new GameData(assets, edition), qa: !!values.qa,
-            only: values.only, url: server.url + '?ed=' + edition});
+            only: values.only, url: `${server.url}?ed=${edition}&seed=${values.seed}`});
         } catch (error) {
           album.fail('(stopped)', String(error.stack || error));
         }

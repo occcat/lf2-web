@@ -73,11 +73,11 @@ ver2/survival 400 trace=6196559e50a8e6c7 hash64=fba4d5eb8f9d5dab world=3506858a5
 ver2/survival 500 trace=24d805a1b2779b55 hash64=06c675372383f6f2 world=388102047deb14b3 live=f60fc191a33a1c60 residue=1abe5833ee9a8f15
 ver2/survival 600 trace=2dcb3cfde0e0d96c hash64=ebc45d8d93fc05c8 world=b0fed3cfe5d24291 live=05580c90f9c94686 residue=2771627352308ee3
 ver2/survival 700 trace=fed739079b2562dd hash64=0052e3e35317f74d world=82f4c1a5df241d8e live=68f430dfdce7df5e residue=7518d39d0c1895db
-ver2/survival 800 trace=8e30a524c59354f1 hash64=1746df42b7721bd7 world=4096884bcf0c623b live=c4c25d960cc400ee residue=79fc20d7ff246a55
-ver2/survival 900 trace=ed530a194904d987 hash64=d34014be8b378ce0 world=ea2d008aa3817c8c live=e6f6ea5f766d6812 residue=56ccb262d126c3f8
-ver2/survival 1000 trace=02f1c4f216be27c0 hash64=91e02308feca75fb world=f80e8c741556a7b2 live=a60ee5c8156823f2 residue=9fa1c4d2afde85f8
-ver2/survival 1100 trace=60a4b195bef78f1c hash64=d06365ac77bb4d55 world=bce94c79331760c9 live=88be7ab23335080a residue=b7d135dd96716ca6
-ver2/survival 1200 trace=94d44585d0f99a1b hash64=77059bade471e098 world=dff7d38da7b24100 live=6d665dd689e04ffc residue=2af8fed9859b6083
+ver2/survival 800 trace=9e7a987cf5650c9d hash64=a0fd466c82f46fd2 world=c82eec4ade126d45 live=aa2129a0f6d4605f residue=79fc20d7ff246a55
+ver2/survival 900 trace=990e6563c9bcfd29 hash64=64fa96374756562d world=88dc433426f2d781 live=e58a278d27094267 residue=62e0bf31a239fd8c
+ver2/survival 1000 trace=c5617504c3dae31d hash64=caa17e5ec0a8c02a world=7efbc2fe70bac3cc live=adfcd3acef9be944 residue=72fefda0d1ebd3a9
+ver2/survival 1100 trace=aee7b39b1f2f272f hash64=24e670d87130ed9c world=4b8f8457a61cbec4 live=caf75c99efe7e886 residue=e3821d2a86f56235
+ver2/survival 1200 trace=0923178b508f2b9d hash64=208907671bc6ee7b world=311fa4d2d56a5c7d live=dc0a32496bb7639c residue=4c3dd5119bc4a40d
 ver2/battle 60 trace=a0374a977fa44308 hash64=26ae65ce6982defe world=3045e567a6236bd4 live=43d7b7deddfc9f48 residue=6d1feb5eb9741646
 ver2/battle 120 trace=f8b9102120947b12 hash64=2db83a2dd4290dc7 world=9ec9c6d0bb685264 live=c8064adbbde64193 residue=5e076df822cac7e7
 ver2/battle 180 trace=172bb49be6181971 hash64=75fe31bc9162fd05 world=5afadf65b3c48d20 live=ef7cb4d88d216643 residue=b87bf7e6a559ca32

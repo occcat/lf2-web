@@ -1259,23 +1259,27 @@ impl Lf2App {
                 continue;
             };
 
-            let x = if selected_mode == GameMode::Stage {
-                50 + self.world.rng.next(0xdf + i as u32, 30)
-            } else if num_fighters == 0 {
-                250
-            } else {
-                450 + ((num_fighters as i32) - 1) * 130
-            };
-            let z = z_mid
-                + if num_fighters.is_multiple_of(2) {
-                    -20
+            let (x, z, facing) = if matches!(selected_mode, GameMode::Vs | GameMode::Stage) {
+                let (draw_x, draw_z) = if ui_slot.is_human {
+                    (0xdd, 0xde)
                 } else {
-                    20
+                    (0xdb, 0xdc)
                 };
-            let facing = if selected_mode == GameMode::Stage || num_fighters == 0 {
-                FACING_RIGHT
+                let world = &mut self.world;
+                let x = world.bg_width / 4 + world.rng.next(draw_x, world.bg_width / 2);
+                let depth = world.bg_zmax - world.bg_zmin;
+                let z = world.bg_zmin + world.rng.next(draw_z, depth);
+                (x, z, FACING_RIGHT)
+            } else if num_fighters == 0 {
+                (250, z_mid - 20, FACING_RIGHT)
             } else {
-                FACING_LEFT
+                let z = z_mid
+                    + if num_fighters.is_multiple_of(2) {
+                        -20
+                    } else {
+                        20
+                    };
+                (320 + num_fighters as i32 * 130, z, FACING_LEFT)
             };
 
             // Everyone comes to a championship match as the last one left them.
@@ -1295,7 +1299,11 @@ impl Lf2App {
             obj.dark_hp = hp;
             obj.max_hp = hp;
             obj.transformed_to_id = contestant.map_or(-1, |seat| seat.transformed_to_id);
-            obj.mp = 500;
+            obj.mp = if selected_mode == GameMode::Vs {
+                200
+            } else {
+                500
+            };
             obj.blink_time = 75;
             obj.x = x;
             obj.y = 0;
@@ -1318,6 +1326,14 @@ impl Lf2App {
 
         if selected_mode == GameMode::Battle {
             self.deploy_armies(&db);
+        }
+
+        // On a stage they all enter from the left.
+        if selected_mode == GameMode::Stage {
+            for fighter in &mut self.world.pool.slots[..num_fighters] {
+                fighter.x = 50 + self.world.rng.next(0xdf, 30);
+                fighter.x_position = f64::from(fighter.x);
+            }
         }
 
         self.world.camera_x = 0;

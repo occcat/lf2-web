@@ -271,6 +271,45 @@ fn versus_mode() {
     );
 }
 
+/// The fighters start at random places in the middle of the arena, facing right, with little mana.
+/// On a stage they come from the left with all of it (`0x00429730`).
+#[test]
+fn places_and_mana_at_the_start() {
+    for mode in [GameMode::Vs, GameMode::Stage] {
+        let mut app = choose_mode(mode);
+        join(&mut app, &[1, 2]);
+        add_computers(&mut app, 2);
+        app.router.char_select.selected_bg_id = app.db.as_ref().unwrap().backgrounds[0].id;
+        let mut rng = app.world.rng.clone();
+        fight(&mut app);
+
+        let world = &app.world;
+        let (width, depth) = (world.bg_width, world.bg_zmax - world.bg_zmin);
+        // Seat by seat, humans and computers alike: first `x`, then `z`.
+        let mut places = [0; 4].map(|_| {
+            let x = width / 4 + rng.next(0, width / 2);
+            (x, world.bg_zmin + rng.next(0, depth))
+        });
+        if mode == GameMode::Stage {
+            for (x, _) in &mut places {
+                *x = 50 + rng.next(0, 30);
+            }
+        }
+        let fighters = &world.pool.slots[..4];
+        assert_eq!(
+            [0, 1, 2, 3].map(|slot| (fighters[slot].x, fighters[slot].z)),
+            places
+        );
+        for fighter in fighters {
+            assert_eq!(fighter.x_position, f64::from(fighter.x));
+            assert_eq!(fighter.z_position, f64::from(fighter.z));
+            assert_eq!((fighter.y, fighter.facing), (0, 0));
+            let mana = if mode == GameMode::Vs { 200 } else { 500 };
+            assert_eq!((fighter.hp, fighter.mp), (500, mana));
+        }
+    }
+}
+
 #[test]
 fn stage_and_survival_mode() {
     let mut stage = choose_mode(GameMode::Stage);
@@ -390,7 +429,9 @@ fn firen_and_computer_freeze() -> (Lf2App, usize, usize) {
     assert_eq!(pool.slots[firen].team, pool.slots[freeze].team);
     // The enemy is ahead of both, so that the computer has no reason to turn around.
     let enemy = slot_of_seat(&app, 1);
-    app.world.pool.slots[enemy].x_position = 1500.0;
+    let enemy = &mut app.world.pool.slots[enemy];
+    (enemy.x, enemy.x_position) = (1500, 1500.0);
+    (enemy.z, enemy.z_position) = (400, 400.0);
     (app, firen, freeze)
 }
 

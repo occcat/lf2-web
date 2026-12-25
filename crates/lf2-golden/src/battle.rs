@@ -235,7 +235,7 @@ impl<'a> Match<'a> {
             );
         }
         if let Some(stage) = scenario.stage {
-            self.world.start_stage(db, stage);
+            self.world.start_stage(stage);
         }
         (scenario.prepare)(self);
     }

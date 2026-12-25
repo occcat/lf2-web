@@ -432,22 +432,16 @@ pub fn render_battle_world(
 
     // 6b. Live Battle Mode army counts & formation overlays (0x0043a860)
     if world.mode == GameMode::Battle {
-        renderer.draw_text_opaque(
+        // Every character of this font is 8 wide, more than those of the original, where the
+        // second line starts at 0x1c2. Narrower gaps make room for both.
+        let [army1, army2] = [
             &world.last_battle_hud.team1_line,
-            10,
-            0x6e,
-            0,
-            0x00ff_b294,
-            1,
-        );
-        renderer.draw_text_opaque(
             &world.last_battle_hud.team2_line,
-            0x1c2,
-            0x6e,
-            0,
-            0x00ad_a6ff,
-            1,
-        );
+        ]
+        .map(|line| line.replace("     ", "   "));
+        let x2 = WINDOW_WIDTH - 10 - 8 * army2.len() as i32;
+        renderer.draw_text_opaque(&army1, 10, 0x6e, 0, 0x00ff_b294, 1);
+        renderer.draw_text_opaque(&army2, x2, 0x6e, 0, 0x00ad_a6ff, 1);
         renderer.draw_text(
             &world.last_battle_hud.team1_formation_line,
             10,
@@ -566,6 +560,17 @@ pub fn render_battle_world(
             if let Some(t) = sb4 {
                 renderer.draw_sprite(t, None, 0x96, footer_y, false, 255);
             }
+            // Men lost and damage taken, for both armies.
+            let armies = &world.battle_hud_ctx;
+            let [damage1, damage2] = armies.damage_taken.0;
+            for (count, x, color) in [
+                (armies.team1_kills_or_deaths, 0xf3, 0xff_afaf),
+                (damage1, 0x143, 0xff_afaf),
+                (armies.team2_kills_or_deaths, 0x1e3, 0xaf_afff),
+                (damage2, 0x233, 0xaf_afff),
+            ] {
+                renderer.draw_text_opaque(&count.to_string(), x, footer_y + 0x17, 0, color, 1);
+            }
             if let Some(t) = sb3 {
                 renderer.draw_sprite(t, None, 0x96, footer_y + 0x2d, false, 255);
             }
@@ -634,14 +639,21 @@ pub fn render_battle_world(
         let enemy_x = WINDOW_WIDTH - 10 - (ebuf.len() as i32) * 8;
         renderer.draw_text_opaque(&ebuf, enemy_x, 0x6e, 0, 0xff_00ff, 1);
 
-        if world.stage_go_indicator && world.stage_go_blink < 10 {
+        let overlay = world.stage_overlay;
+        if overlay.go {
             renderer.draw_text_opaque("Go ->", 0x294, 299, 0, 0x00_ffff, 2);
         }
-        if world.stage_banner_timer > 0 {
+        if overlay.title {
             renderer.draw_text_opaque(&sbuf, 310, 250, 0, 0x00FF_FFFF, 2);
         }
-        if world.stage_clear_timer > 0 {
+        if overlay.stage_clear {
             renderer.draw_text_opaque("CLEAR!", 335, 290, 0, 0x00_ffff, 2);
+        }
+        if overlay.blackout {
+            renderer.fill_color_rect(0, 0x6d, WINDOW_WIDTH, 0x1b8, 0);
+        }
+        for row in 0..10 {
+            renderer.fill_color_rect(0, 0x87 + row * 0x2b, WINDOW_WIDTH, overlay.shutter, 0);
         }
     }
 

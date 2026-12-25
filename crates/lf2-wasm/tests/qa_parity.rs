@@ -235,3 +235,40 @@ fn real_five_edition_qa_stage_and_state_json_parity() {
         );
     }
 }
+
+/// The frame that Sasuke (11) changes in also grabs, and a battle puts the fighters anywhere. He has
+/// to change all the same, wherever the dummy came in.
+#[test]
+#[ignore = "requires local dist/manifests/ real game assets"]
+fn real_ntsd_transform_does_not_grab_the_dummy() {
+    let mut host = QaHost::new();
+    DistDir::locate().load_into(Edition::Ntsd, &["dat", "txt"], &mut host.vfs);
+    assert!(host.qa_init(Edition::Ntsd as i32) > 40);
+    for repeat in 0..20 {
+        let out = host.qa_skill(&QaSkillArgs {
+            id: 38,
+            kind: 1,
+            from: 11,
+            trigger: 345,
+            partner: -1,
+            source: 0,
+            facing: 0,
+            y: 0,
+            grip: 0,
+            target_y: 0,
+            target_z: 0,
+            can_hit: 0,
+            moving: 0,
+            friendly: 0,
+            sequence: "J",
+            held: 1,
+            distance: 62,
+            seed: 23 * repeat,
+            limit: 90,
+            edge_x: 0,
+            target_id: 1,
+            target_frame: 0,
+        });
+        assert!(!out.contains("\"error\":"), "repeat {repeat}: {out}");
+    }
+}

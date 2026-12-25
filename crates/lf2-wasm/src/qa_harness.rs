@@ -555,6 +555,11 @@ impl QaHost {
                 if !present {
                     return false;
                 }
+                // A battle puts the two anywhere, and a frame to change in may grab whoever is near.
+                let (player, width) = (self.world.pool.slots[0], self.world.bg_width);
+                let away = if player.x < width / 2 { width - 50 } else { 50 };
+                let facing = 1 - player.facing;
+                Self::place_obj(&mut self.world.pool.slots[1], away, 0, player.z, facing);
                 Self::pose_obj(&mut self.world.pool.slots[0], trigger as u32);
                 self.step_one_tick_noop();
             }

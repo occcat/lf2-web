@@ -370,6 +370,31 @@ class WebTests(unittest.TestCase):
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
+    def test_the_engine_loads_the_edition_that_the_page_shows(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rules = [
+            re.search(r"^  const EDITION_INDEX = .*?^  };$", html, re.S | re.M)[0],
+            re.search(r"^  function loadInEngine\(.*?^  }$", html, re.S | re.M)[0],
+        ]
+        checks = """
+        const assert = require('node:assert/strict');
+        // Like the real engine: it starts with the original game, and only loading applies the choice.
+        let engineStarted, chosen, loaded, loads;
+        const load = () => { loaded = chosen; loads++; };
+        const Module = {_lf2_web_set_edition_index: index => { chosen = index; }, callMain: load, _lf2_web_reload_edition: load};
+        assert.deepEqual(Object.keys(EDITION_INDEX), ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']);
+        for (const [first, index] of Object.entries(EDITION_INDEX)) {
+          for (const [second, other] of Object.entries(EDITION_INDEX)) {
+            [engineStarted, chosen, loaded, loads] = [false, 0, null, 0];
+            loadInEngine(first);
+            assert.deepEqual([engineStarted, loaded, loads], [true, index, 1], `${first} opened directly`);
+            loadInEngine(second);
+            assert.deepEqual([loaded, loads], [other, 2], `${first}, then ${second}`);
+          }
+        }
+        """
+        subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
+
     def test_key_texts_follow_the_engine(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         names = "keyName|keyGroup|movementKeys|renderKeys|syncKeys|getPlayerKeySummary|commandKeys|escapeText"

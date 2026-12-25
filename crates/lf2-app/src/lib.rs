@@ -70,7 +70,7 @@ use lf2_gameplay::{TournamentMatchType, WorldState};
 #[derive(Clone, Debug)]
 pub struct MenuRouter {
     pub scene: SceneId,
-    pub edition: Edition,
+    pub(crate) edition: Edition,
     pub is_web: bool,
     pub p1_preset: i32,
     pub control_cfg: ControlConfig,
@@ -115,6 +115,11 @@ impl MenuRouter {
             net_lobby: NetLobbyScene::new(),
             replay_browser: ReplayBrowserScene::new(),
         }
+    }
+
+    #[inline]
+    pub fn edition(&self) -> Edition {
+        self.edition
     }
 
     /// Applies one of the 3 non-overlapping 4P web presets and syncs Options UI.

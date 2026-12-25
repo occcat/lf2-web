@@ -353,7 +353,7 @@ impl Lf2App {
         }
         if world.is_survival_stage {
             for wave in 1..=LAST_DISTINCT_SURVIVAL_WAVE {
-                let wave = world.survival_runtime.generate_wave(self.edition, wave);
+                let wave = world.survival_runtime.generate_wave(self.edition(), wave);
                 spawns.extend(wave.spawns.iter().map(|spawn| (spawn.id, 0)));
             }
         }

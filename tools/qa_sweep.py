@@ -242,11 +242,11 @@ def plan_tasks(options, edition, characters, sections):
         [*node, TOOLS / "qa_geometry.cjs", matrix, edition, first_pass, extra],
     ]
     outputs = [first_pass, confirm, extra]
-    if edition == "ntsd":
-        partners = out / "ntsd.partners.jsonl"
-        sandbox.append([*node, TOOLS / "qa_partners.cjs", matrix, partners])
-        outputs.append(partners)
     add("sandbox", "sandbox", sandbox, outputs, characters)
+    if edition == "ntsd":
+        # On its own, because a move that hurts more than expected fails it and must not hide the rest.
+        partners = out / "ntsd.partners.jsonl"
+        add("sandbox", "partners", [[*node, TOOLS / "qa_partners.cjs", matrix, partners]], [partners])
 
     for number, group in enumerate(chunks(characters, options.shards)):
         target = out / f"{edition}.anomaly-{number}.jsonl"
@@ -399,6 +399,10 @@ def stage_outcome(row, goal):
         # Enemies without hp keep the phase open while they can still be recruited or refilled.
         "fallen": [f for f in row.get("audit", {}).get("cast", []) if stuck and f["team"] == ENEMY_TEAM
                    and f["hp"] <= 0 and (f["join"] > 0 or f["reserve"] >= 2)],
+        # The way out is open, but the player has not walked past the right bound.
+        "waiting": row.get("player") if stuck and row.get("go") else None,
+        # Some bounds of Kate's third edition lie beyond the background, where nobody can get.
+        "bound": min(row["playerBound"], row["arenaWidth"]) if "playerBound" in row else None,
     }
 
 
@@ -414,11 +418,21 @@ def comparable(row):
 
 
 def describe_enemies(run):
-    """Name what keeps a stuck phase open: enemies that stand, then fallen ones waiting to be recruited.
+    """Name what keeps a stuck phase open: a player who has not left yet, or enemies that stand, then
+    fallen ones waiting to be recruited.
 
     Kate's editions time their scenes with characters that come on with 0 hp.
     """
-    living = [f"{e['id']}@{e['frame']} hp{e['hp']}" for e in run["enemies"] if e["hp"] > 0 or e.get("maxHp") == 0]
+    if player := run.get("waiting"):
+        return f"已清完，玩家没走出右边（x {player['x']}，边界 {run['bound']}，帧 {player['frame']}）"
+    bound = run.get("bound")
+
+    def place(enemy):
+        away = bound is not None and "x" in enemy and not 0 <= enemy["x"] <= bound
+        return f" 在场外 x {enemy['x']}" if away else ""
+
+    living = [f"{e['id']}@{e['frame']} hp{e['hp']}{place(e)}" for e in run["enemies"]
+              if e["hp"] > 0 or e.get("maxHp") == 0]
     fallen = [f"{e['id']}@{e['frame']} 倒地待加入" for e in run["fallen"]]
     return "，".join(living + fallen) or "无"
 
@@ -648,7 +662,9 @@ def main(argv=None):
 
         results = run_all(tasks, options.jobs, lambda task: run_task(task, options.output, options.timeout), progress)
 
-    finished = {result["edition"] for result in results if result["step"] == "sandbox" and result["code"] == 0}
+    finished = {result["edition"] for result in results if result["name"].endswith(".sandbox") and result["code"] == 0}
+    if not (options.output / "ntsd.partners.jsonl").is_file():
+        finished.discard("ntsd")
     plans = ((edition, json.loads((options.output / f"{edition}.matrix.json").read_text(encoding="utf-8"))[edition])
              for edition in options.editions if edition in finished)
     summary = {

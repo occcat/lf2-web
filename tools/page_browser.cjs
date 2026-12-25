@@ -6,6 +6,8 @@ const zlib = require('node:zlib');
 const {spawn} = require('node:child_process');
 const {WIDTH, HEIGHT, picture} = require('./page_checks.cjs');
 
+// In the order in which the engine numbers them.
+const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.json': 'application/json',
   '.wasm': 'application/wasm', '.bmp': 'image/bmp', '.png': 'image/png', '.jpg': 'image/jpeg', '.wav': 'audio/wav',
@@ -226,7 +228,15 @@ class Page {
   async start(url) {
     await this.go(url);
     await this.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
+    const wrong = await this.wrongEdition();
+    if (wrong) throw new Error(wrong);
     await this.frames(3);
+  }
+
+  // The engine plays by the rules of the edition whose data it has loaded, whatever the page shows.
+  async wrongEdition() {
+    const [shown, loaded] = await this.run('[window.__lf2KateWeb.getEdition(), window.__lf2KateWeb.getState().editionIdx]');
+    return shown !== EDITIONS[loaded] && `the page shows ${shown}, but the engine has loaded ${EDITIONS[loaded]}`;
   }
 
   state() { return this.run('window.__lf2KateWeb.getState()'); }
@@ -319,4 +329,4 @@ class Page {
   }
 }
 
-module.exports = {Browser, serve, sleep, keyEvent, keyOf};
+module.exports = {Browser, EDITIONS, serve, sleep, keyEvent, keyOf};

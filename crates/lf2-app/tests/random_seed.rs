@@ -89,6 +89,14 @@ fn every_game_start_and_every_new_world_draws_other_numbers() {
     assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
     note(&app);
 
+    // Without game files it is up to the mods, which fight in a new world too.
+    let files = std::mem::take(&mut app.vfs);
+    assert_eq!(app.load_edition_internal(Edition::Vanilla, false), 0);
+    note(&app);
+    app.vfs = files;
+    assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
+    note(&app);
+
     assert!(app.online_begin(0, 99, 1, 5, 0, FIGHTERS));
     app.online_end();
     note(&app);

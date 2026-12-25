@@ -1039,26 +1039,21 @@ fn apply_plain_hit(
         injured.attacks += 1;
     }
 
-    // Negative itr.fall < 0: stunless DoT while target remains alive
-    let stunless_negative_fall = eff.fall < 0 && injured.hp >= 1;
-    if eff.fall < 0 {
-        injured.fall = (injured.fall + eff.fall).max(0);
-    } else {
-        injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
-    }
+    // Poison and the like take from `fall`, below zero too. Whoever has none left is hurt without a
+    // stagger, and takes that much more to be knocked down later.
+    injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
 
-    if !stunless_negative_fall
-        && (inj_f3.state == STATE_ICE
-            || inj_f4.state == STATE_FALLING
-            || matches!(
-                injured_type,
-                TYPE_LIGHT_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK | TYPE_HEAVY_WEAPON
-            ))
+    if inj_f3.state == STATE_ICE
+        || inj_f4.state == STATE_FALLING
+        || matches!(
+            injured_type,
+            TYPE_LIGHT_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK | TYPE_HEAVY_WEAPON
+        )
     {
         injured.fall = 80;
     }
 
-    if injured_type != TYPE_ATTACK && !stunless_negative_fall {
+    if injured_type != TYPE_ATTACK {
         if injured.fall > 60 {
             injured.fall = 80;
         } else if injured.fall > 40 {

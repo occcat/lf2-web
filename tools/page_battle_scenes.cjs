@@ -531,18 +531,34 @@ async function stages({page, album, data, edition, url, qa, only}) {
   }
 }
 
-// What comes after the last stage of a chapter, until the menu is back.
+// What comes after the last stage of a chapter: every page of the ending, turned with the attack key, until the menu is back.
 async function ending(page, album, label) {
+  const ticks = (count, attack = false) => page.run((count, attack) => {
+    const key = window.__lf2KateWeb.getState().playerKeys[0][4];
+    if (attack) { Module._lf2_web_send_vk(key, 1); Module._qa_ticks(3); }
+    Module._lf2_web_send_vk(key, 0);
+    Module._qa_ticks(count);
+    Module._qa_render();
+  }, count, attack);
   let last = null;
-  for (let i = 0; i < 40; i++) {
+  const look = async name => {
     const {scene} = await page.state();
     const {image, wrong} = await page.picture();
-    // Only pictures that are really different.
-    if (!last || checks.compare(image, last).count > 20000) album.add(`${label} ending ${i}`, image, [wrong !== 0 && `GPU and CPU differ: ${wrong}`], {scene});
+    const lit = image.data.subarray(2 * PANEL.height * WIDTH + WIDTH, (HEIGHT - 30) * WIDTH).reduce((sum, color) => sum + Number((color & 0xffffff) !== 0), 0);
+    // The arrow that blinks is no new picture.
+    if (!last || checks.compare(image, last).count > 1000) {
+      album.add(`${label} ending ${name}`, image, [wrong !== 0 && `GPU and CPU differ: ${wrong}`, lit < 500 && 'the screen is black'], {scene});
+    }
     last = image;
-    if (scene !== SCENE.battle) break;
-    await page.run(() => { Module._qa_ticks(20); Module._qa_render(); });
+    return scene === SCENE.battle;
+  };
+  for (let i = 0; i < 16; i++) {
+    await ticks(40); // A page takes 13 ticks to open.
+    if (!await look(i)) return;
+    await ticks(4, true);
+    if (!await look(`${i}, attack`)) return;
   }
+  album.fail(`${label} ending`, 'does not lead back to the menu');
 }
 
 // Survival, a lost stage, and the modes that only computers or special rules make different.

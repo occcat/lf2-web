@@ -92,10 +92,10 @@ mod tests {
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
         (Edition::Vanilla, 1470),
-        (Edition::Kate1, 2674),
-        (Edition::Kate2, 2884),
-        (Edition::Kate3, 2884),
-        (Edition::Ntsd, 3061),
+        (Edition::Kate1, 2742),
+        (Edition::Kate2, 2956),
+        (Edition::Kate3, 2956),
+        (Edition::Ntsd, 3142),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below

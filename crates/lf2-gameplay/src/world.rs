@@ -2073,10 +2073,9 @@ impl WorldState {
                     // QA hook #5
                     observer.on_opoint_spawn(no.owner, of.id);
 
+                    // Only the current frame: the object was not burning a tick ago, and starting on
+                    // frame 0 is no change of frame, so that frame's sound stays silent.
                     no.frame_id1 = op.action;
-                    no.frame_id2 = 0xFFFF;
-                    no.frame_id3 = op.action;
-                    no.frame_id4 = op.action;
                     no.y_velocity = f64::from(op.dvy);
                     no.z_velocity = 0.0;
 

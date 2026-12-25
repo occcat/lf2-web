@@ -1179,6 +1179,17 @@ fn trigger_frame_sound(audio: &mut Vec<AudioEvent>, obj: &Object, file: &FileDef
     }
 }
 
+/// Whether `frame` costs MP, and the way out for those who have none leads straight back to it.
+///
+/// In the original they never get out. Only Kiba's run as a dog in NTSD (320) is like that, and
+/// hardly anything hits him there. See `docs/original-parity.md`.
+fn runs_in_circles_without_mp(file: &FileDef, frame: u32) -> bool {
+    let get = |id: u32| file.frames.get(id as usize);
+    get(frame).is_some_and(|costly| {
+        costly.mp < 0 && get(costly.hit_d).is_some_and(|out| out.next.unsigned_abs() == frame)
+    })
+}
+
 fn deduct_frame_mp(obj: &mut Object, file: &FileDef, fid: usize, match_running: bool) {
     if !match_running {
         return;
@@ -2089,6 +2100,13 @@ pub fn object_input_tick_observed<O: SimObserver>(
     );
 
     if let Some(cur) = file.frames.get(obj.frame_id1 as usize) {
+        // Whoever owes MP cannot even go to a frame that costs nothing. Here that would be for good.
+        let debt = if runs_in_circles_without_mp(file, obj.frame_id1) {
+            obj.mp.min(0)
+        } else {
+            0
+        };
+        obj.mp -= debt;
         if cur.hit_a == 0
             || obj.attack_press <= obj.defend_press
             || obj.attack_press <= obj.jump_press
@@ -2133,6 +2151,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
             );
             obj.attack_press = 0;
         }
+        obj.mp += debt;
     }
 
     if obj.frame_id1 == 110 {

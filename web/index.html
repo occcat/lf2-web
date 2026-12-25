@@ -2340,7 +2340,7 @@ function updateDrawerScopeButtons() {
         renderCharacterMoves(activeManifest.characters || [], document.getElementById('charSearch').value);
       }
     }
-    const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
+    const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '淘汰赛', '混战布阵', '联机大厅', '录像回放'];
     const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
     const fighters = st.fighters || [];
     const primary = fighters.find(f => f.slot === (st.online ? st.localSlot : st.humanPlayers?.[0]?.slot)) || fighters[0];

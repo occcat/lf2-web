@@ -317,6 +317,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 - 新旧版本不能互相回滚联机。模拟规则或 `state_hash64` 的算法变了，引擎指纹随之改变，双方开局时就会得到[版本不同的提示](online.md#版本不同时)，不需要递增协议版本。验证时各端使用同一次构建。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
+- 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
 
 ```bash
 for ed in vanilla ver1 ver2 ver3 ntsd; do

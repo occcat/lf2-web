@@ -183,6 +183,7 @@ fn lineup(app: &mut Lf2App) -> Vec<String> {
         let fighter = &mut pool.slots[slot];
         // Far enough apart to tell whose name tag it is, and a number to recognize the row.
         fighter.x = 50 + 90 * place as i32;
+        fighter.x_position = f64::from(fighter.x);
         fighter.kills = 100 + slot as u32;
     }
     app.world.round_counter = 150;

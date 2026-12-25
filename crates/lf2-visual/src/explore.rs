@@ -35,6 +35,8 @@ const MAX_LEAD: usize = 3;
 const GPU_INTERVAL: usize = 40;
 /// Time to daze the other fighter and grab it.
 const GRAB_TICKS: u32 = 500;
+/// How close to stay to somebody who is about to be dazed.
+const NEAR: i32 = 60;
 /// Time for the energy bar to fill up.
 const REST_TICKS: u32 = 900;
 /// Time to wear down a guard.
@@ -484,15 +486,20 @@ impl<'a> Explorer<'a> {
 
     /// Walks up to the other fighter and punches it, or walks into it when `into` is set.
     fn approach(&mut self, [player, other]: [u8; 2], tick: u32, into: bool) {
+        let apart = self.follow([player, other], if into { -1 } else { 45 });
+        let punch = !into && apart <= 70 && tick.is_multiple_of(3);
+        self.hold(player, Key::Attack, punch);
+    }
+
+    /// Walks towards the other fighter while it is farther away than `gap`. Returns how far it is.
+    fn follow(&mut self, [player, other]: [u8; 2], gap: i32) -> i32 {
         let slots = [player, other].map(usize::from);
         let [me, other] = slots.map(|slot| self.session.app.world.pool.slots[slot].x);
         let apart = other - me;
-        let toward = if apart > 0 { Key::Right } else { Key::Left };
-        let walk = into || apart.abs() > 45;
-        self.hold(player, Key::Left, walk && toward == Key::Left);
-        self.hold(player, Key::Right, walk && toward == Key::Right);
-        let punch = !into && apart.abs() <= 70 && tick.is_multiple_of(3);
-        self.hold(player, Key::Attack, punch);
+        let walk = apart.abs() > gap;
+        self.hold(player, Key::Left, walk && apart <= 0);
+        self.hold(player, Key::Right, walk && apart > 0);
+        apart.abs()
     }
 
     /// Has `puncher` punch the victim until it is dazed, then the catcher walks into it.
@@ -508,9 +515,14 @@ impl<'a> Explorer<'a> {
             let file = self.session.db.file(other.file_idx);
             let frame = file.and_then(|file| file.frames.get(other.frame_id1 as usize));
             let dazed = frame.is_some_and(|frame| frame.state == STATE_DIZZY);
-            if dazed && puncher != catcher {
-                for key in Key::ALL {
-                    self.hold(puncher, key, false);
+            if puncher != catcher {
+                if dazed {
+                    for key in Key::ALL {
+                        self.hold(puncher, key, false);
+                    }
+                } else {
+                    // Nobody stays dazed for long enough to walk there first.
+                    self.follow([catcher, victim], NEAR);
                 }
             }
             let walker = if dazed { catcher } else { puncher };

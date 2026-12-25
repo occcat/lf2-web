@@ -1703,6 +1703,17 @@ function icon(name) {
   }
   setLoading(true);
 
+  // 先告诉引擎是哪个版本，再让它载入数据。引擎不会自己认出版本，默认是原版。
+  function loadInEngine(editionKey) {
+    Module._lf2_web_set_edition_index(EDITION_INDEX[editionKey]);
+    if (engineStarted) {
+      Module._lf2_web_reload_edition();
+    } else {
+      Module.callMain([]);
+      engineStarted = true;
+    }
+  }
+
   async function mountEdition(editionKey) {
     if (!Object.hasOwn(EDITION_FAMILY, editionKey)) editionKey = 'ver1';
     while (mountingPromise) await mountingPromise;
@@ -1793,19 +1804,8 @@ function icon(name) {
         bootBar.style.width = '100%';
       }
 
-      const edIdx = (EDITION_INDEX[editionKey] !== undefined) ? EDITION_INDEX[editionKey] : 1;
-      if (!engineStarted) {
-        bootTitle.textContent = '正在启动游戏…';
-        Module.callMain([]);
-        engineStarted = true;
-        if (Module._lf2_web_set_edition_index) Module._lf2_web_set_edition_index(edIdx);
-        if (edIdx !== 1 && Module._lf2_web_reload_edition) {
-          Module._lf2_web_reload_edition();
-        }
-      } else {
-        if (Module._lf2_web_set_edition_index) Module._lf2_web_set_edition_index(edIdx);
-        Module._lf2_web_reload_edition();
-      }
+      if (!engineStarted) bootTitle.textContent = '正在启动游戏…';
+      loadInEngine(editionKey);
       restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
@@ -2342,7 +2342,7 @@ function updateDrawerScopeButtons() {
         renderCharacterMoves(activeManifest.characters || [], document.getElementById('charSearch').value);
       }
     }
-    const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '锦标赛', '战争编队', '联机大厅', '录像回放'];
+    const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '淘汰赛', '混战布阵', '联机大厅', '录像回放'];
     const map = st.inBattle && st.activeBgName ? ' · ' + st.activeBgName : '';
     const fighters = st.fighters || [];
     const primary = fighters.find(f => f.slot === (st.online ? st.localSlot : st.humanPlayers?.[0]?.slot)) || fighters[0];

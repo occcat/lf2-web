@@ -5,6 +5,7 @@ const {
   KATE, SCENE, MODES, PHASE, OPTIONS, inScene, titleRow, modeRow, option, countBox, toModes, toPlayers, phase, reachPhase,
   lockIn, addComputers, player, lockstep, step,
 } = require('./page_steps.cjs');
+const {championships, matches} = require('./page_match_scenes.cjs');
 
 const {WIDTH, HEIGHT} = checks;
 // Bits of a packed input.
@@ -265,10 +266,12 @@ async function modes({page, album, edition, url}) {
 }
 
 // Rectangles that show something other than the background: the panels, objects and the label at the bottom.
+// The name of a fighter who is out of view stays at the edge.
 function coveredAreas({fighters, spawnedSample, cameraX}) {
+  const near = x => Math.min(Math.max(x - cameraX, 0), WIDTH);
   return [
     [0, 0, WIDTH, 128], [430, 526, WIDTH, HEIGHT],
-    ...fighters.map(({x, y, z}) => [x - cameraX - 75, z + y - 130, x - cameraX + 75, z + 24]),
+    ...fighters.map(({x, y, z}) => [near(x) - 75, z + y - 130, near(x) + 75, z + 24]),
     ...(spawnedSample || []).map(({x}) => [x - cameraX - 60, 0, x - cameraX + 60, HEIGHT]),
   ];
 }
@@ -337,4 +340,5 @@ async function backgrounds({page, album, data, url, only}) {
 module.exports = {
   menus, options, players, modes, backgrounds,
   ...require('./page_web_scenes.cjs'), ...require('./page_battle_scenes.cjs'), seats: require('./page_seat_scenes.cjs').seats,
+  championships, matches,
 };

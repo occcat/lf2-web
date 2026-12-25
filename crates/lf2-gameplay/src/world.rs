@@ -825,7 +825,7 @@ impl WorldState {
     ) -> ReplayFrame10 {
         self.audio_events.clear();
         self.world_events.clear();
-        self.edition = db.edition;
+        debug_assert_eq!(self.edition, db.edition, "the match and the data");
 
         // 1. Two-frame input phase alternation (0 <-> 1) & phase-0 pause latch
         self.input_phase = (self.input_phase + 1) & 1;

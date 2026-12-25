@@ -59,7 +59,7 @@ fn press(app: &mut Lf2App, vk: u8) {
 /// Clicks a row of the title screen.
 fn open(app: &mut Lf2App, row: i32) {
     assert_eq!(app.router.scene, SceneId::Title);
-    let layout = TitleScene::layout(app.edition);
+    let layout = TitleScene::layout(app.edition());
     click_at(app, 400, layout.hit_base_y + row * layout.hit_step_y + 5);
     assert_eq!(app.router.scene, SceneId::Options);
 }

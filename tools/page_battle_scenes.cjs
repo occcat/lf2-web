@@ -27,16 +27,15 @@ const MUSIC_BOX = {ver3: 31};
 const PANEL = {width: 198, height: 54, face: [9, 7], bar: 57, health: 16};
 
 // Until the match is decided or left. Returns what is wrong if it never is.
-// Computers can stand around a fighter who never moves without hitting, so `walk` takes a few steps now and then:
-// with the keys of both the first players, because in a tournament the only person can have the second seat.
+// Computers can stand around a fighter who never moves without hitting, so `walk` takes a few steps now and then.
 const playToEnd = (page, {walk = false} = {}) => page.run(async (scene, walk) => {
   for (let i = 0; i < 6000; i++) {
     const state = window.__lf2KateWeb.getState();
     if (state.roundEnding || state.scene !== scene) return '';
-    const keys = walk ? state.playerKeys.slice(0, 2).map(([, , left, right]) => i % 200 < 100 ? right : left) : [];
-    if (i % 100 === 90) for (const key of keys) Module._lf2_web_send_vk(key, 1);
+    const [[, , left, right]] = state.playerKeys, key = i % 200 < 100 ? right : left;
+    if (walk && i % 100 === 90) Module._lf2_web_send_vk(key, 1);
     window.__play(10);
-    if (i % 100 === 92) for (const key of keys) Module._lf2_web_send_vk(key, 0);
+    if (walk && i % 100 === 92) Module._lf2_web_send_vk(key, 0);
     if (i % 100 === 99) await new Promise(done => setTimeout(done));
   }
   return 'the match does not end';
@@ -119,7 +118,14 @@ function missingObjects(image, state, data) {
 // Takes a picture of the match as it stands. Who blinks is hidden for two ticks, and for some more while a hit stops it,
 // so whatever is missing is looked for again.
 async function watch(page, data, advance) {
-  const first = {...await page.picture(), state: await page.state()};
+  const look = async () => ({...await page.picture(), state: await page.state()});
+  const black = ({image}) => checks.flatness(image, [0, 130, WIDTH, 520]) > 0.97;
+  let first = await look();
+  // One stage gives way to the next behind a black screen, which is only wrong if it stays.
+  for (let i = 0; i < 30 && black(first); i++) {
+    await advance(3);
+    first = await look();
+  }
   // The board with the results hides everything.
   let {looked, hidden, missing} = first.state.roundEnding || first.state.scene !== SCENE.battle ? {looked: 0, hidden: 0, missing: new Map()} : missingObjects(first.image, first.state, data);
   for (let i = 0; missing.size && i < 4; i++) {
@@ -132,7 +138,7 @@ async function watch(page, data, advance) {
   }
   const findings = [
     first.wrong !== 0 && `GPU and CPU differ: ${first.wrong}`,
-    checks.flatness(first.image, [0, 130, WIDTH, 520]) > 0.97 && 'nothing is to be seen',
+    black(first) && 'nothing is to be seen',
     ...missing.values(),
   ].filter(Boolean);
   const {cameraX, activeBgId, fighters, spawnedSample} = first.state;
@@ -480,13 +486,15 @@ async function stages({page, album, data, edition, url, qa, only}) {
           break;
         }
         const phase = now.phase;
+        // The clock runs on while pictures are taken, so the next phase can begin without an event being seen.
+        const inPhase = () => now.phase === phase && now.stage === stage && now.status === 'running';
         if (!seen.has(phase)) {
           seen.add(phase);
           let best = null;
           const findings = new Set();
           for (const wait of [6, 60, 90, 180]) {
             now = await playStage(page, wait);
-            if (now.events.length || now.status !== 'running') break;
+            if (now.events.length || !inPhase()) break;
             const shot = await watch(page, data, ticks => playStage(page, ticks));
             // Neither enemies nor allies have a panel.
             shot.findings.push(...panelProblems(shot.image, data, shot.state.fighters.filter(({slot}) => slot === 0)));
@@ -496,7 +504,7 @@ async function stages({page, album, data, edition, url, qa, only}) {
           }
           if (best) album.add(`${label} phase ${phase}`, best.image, [], {looked: best.looked, hidden: best.notes.hidden, doubts: findings.size});
           else album.note(`${label} phase ${phase}`, 'over before a picture could be taken');
-          if (now.events.length || now.status !== 'running') continue;
+          if (now.events.length || !inPhase()) continue;
         }
         now = await playStage(page, 30000, !went);
         if (now.go && !went && now.stage === stage && now.status === 'running' && !now.events.length) {
@@ -505,8 +513,9 @@ async function stages({page, album, data, edition, url, qa, only}) {
           for (let i = 0; i < 2; i++) {
             const shot = await watch(page, data, ticks => playStage(page, ticks));
             album.add(`${label} go on ${i}`, shot.image, shot.findings, shot.notes);
-            await playStage(page, 9);
+            now = await playStage(page, 9);
           }
+          if (!inPhase()) continue;
           now = await playStage(page, 30000);
         }
         if (now.status === 'running' && !now.events.length && now.stage === stage) {

@@ -792,6 +792,7 @@ fn the_camera_follows_every_human_and_no_computer() {
 fn a_rollback_match_starts_the_same_after_a_local_game() {
     let mut fresh = build_app_with_fighters();
     let mut used = build_app_with_fighters();
+    used.set_random_seed(7);
     used.unlock_lf2net();
     used.quick_vs(11, 10, 99);
     used.send_vk_down(b'D');

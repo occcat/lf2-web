@@ -2379,6 +2379,11 @@ function updateDrawerScopeButtons() {
     bootSub.textContent = reason + '。请检查网络，然后刷新页面重试。';
   }
 
+  // ?seed=7 brings the same random players and maps on every visit, for tests.
+  function randomSeed(params) {
+    return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
+  }
+
   const BUILD_VER = '20261223p';
   window.Module = {
     canvas,
@@ -2396,6 +2401,7 @@ function updateDrawerScopeButtons() {
       if (urlMode && ['ver1','ver2','ver3','ntsd','vanilla'].includes(urlMode)) {
         initialEd = urlMode;
       }
+      Module._lf2_web_set_random_seed(randomSeed(params));
       mountEdition(initialEd).then(network.ready).catch(console.error);
     }
   };

@@ -221,3 +221,34 @@ test('a missing input pauses immediately and expires cleanly', () => {
   assert.equal(room.phase,'lobby');
   assert.match(team[0].last('ended').reason,/超时/);
 });
+
+test('messages of a finished match do not hide why it ended', () => {
+  const late = ['input', 'check', 'finish', 'replay', 'abort'];
+  for (const [end, reason] of [
+    [({team}) => team[1].post({type:'leave'}), /已离开/],
+    [({team}, g) => team[1].post({...g, type:'abort'}), /已取消/],
+    [({tick}) => tick(20001), /超时/],
+    [({team}, g) => team.forEach((p, hash) => p.post({...g, type:'check', frame:60, hash})), /不一致/],
+  ]) {
+    const match = players(2), {team:[a, b], room, start, tick} = match;
+    const g = start();
+    for (let frame = 1; frame <= 60; frame++) {
+      for (const p of [a, b]) p.post({...g, type:'input', frame, keys:0});
+      tick(33);
+    }
+    end(match, g);
+    assert.equal(room.phase, 'lobby');
+    assert.match(a.last('ended').reason, reason);
+    const seen = a.events.length;
+    for (const type of late) a.post({...g, type, frame:61, from:1, keys:0, hash:1, result:0});
+    assert.deepEqual(a.events.slice(seen), []);
+    // What was never possible here is still refused.
+    a.post({type:'dance'});
+    assert.equal(a.last('error').error, '当前操作不可用');
+    if (room.members.length > 1) {
+      b.post({type:'start'});
+      assert.equal(b.last('error').error, '当前操作不可用');
+      assert.notEqual(start().game, g.game);
+    }
+  }
+});

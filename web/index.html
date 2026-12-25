@@ -1716,11 +1716,32 @@ function icon(name) {
     }
   }
 
+  // Fetches and reads `url`. `what` names the file in the message for the player, if it never arrives.
+  async function download(what, url, signal, read) {
+    for (let tries = 1; ; tries++) {
+      let status = 200;
+      try {
+        const res = await fetch(url, {signal});
+        if (!res.ok) throw new Error('HTTP ' + (status = res.status));
+        return await read(res);
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        if (tries === 4) {
+          const reason = status === 200 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
+          throw Object.assign(new Error(reason + '。请检查网络，然后刷新页面重试。', {cause}), {explained: true});
+        }
+        await new Promise(r => setTimeout(r, 120 * tries));
+        if (signal.aborted) throw cause;
+      }
+    }
+  }
+
   async function mountEdition(editionKey) {
     if (!Object.hasOwn(EDITION_FAMILY, editionKey)) editionKey = 'ver1';
     while (mountingPromise) await mountingPromise;
     let resolveMount;
     mountingPromise = new Promise(r => { resolveMount = r; });
+    const downloads = new AbortController();
     try {
       activeEdition = editionKey;
       if (EDITION_FAMILY[editionKey] === 'kate') {
@@ -1740,23 +1761,8 @@ function icon(name) {
       bootBar.style.width = '5%';
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
-      async function fetchWithRetry(url, tries = 4) {
-        let lastErr;
-        for (let a = 0; a < tries; a++) {
-          try {
-            const res = await fetch(url);
-            if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + url);
-            return res;
-          } catch (err) {
-            lastErr = err;
-            await new Promise(r => setTimeout(r, 120 * (a + 1)));
-          }
-        }
-        throw lastErr;
-      }
-
-      const manRes = await fetchWithRetry('manifests/' + editionKey + '.json?v=' + BUILD_VER);
-      const manifest = await manRes.json();
+      const manifestPath = 'manifests/' + editionKey + '.json';
+      const manifest = await download('资源清单 ' + manifestPath, manifestPath + '?v=' + BUILD_VER, downloads.signal, res => res.json());
       activeManifest = manifest;
       renderCombos(manifest.family);
       currentBgmMap = manifest.bgm || {};
@@ -1787,8 +1793,8 @@ function icon(name) {
           while (cursor < total) {
             const idx = cursor++;
             const [vpath, info] = deltaEntries[idx];
-            const r = await fetchWithRetry(info.url);
-            const bytes = new Uint8Array(await r.arrayBuffer());
+            const bytes = new Uint8Array(await download('游戏文件 ' + vpath, info.url, downloads.signal, res => res.arrayBuffer()));
+            if (downloads.signal.aborted) return;
             const fsPath = '/' + vpath;
             ensureFsDir(Module.FS, fsPath);
             Module.FS.writeFile(fsPath, bytes);
@@ -1818,9 +1824,11 @@ function icon(name) {
       unlockAudio();
       canvas.focus();
     } catch (err) {
+      // The other downloads would go on writing files, and their progress over the reason.
+      downloads.abort();
       document.getElementById('scene').textContent = '加载失败';
       bootTitle.textContent = '资源挂载出错';
-      bootSub.textContent = String(err);
+      bootSub.textContent = err?.explained ? err.message : `游戏启动失败（${err?.message ?? err}）。请刷新页面重试。`;
       throw err;
     } finally {
       setLoading(false);

@@ -1296,9 +1296,6 @@ impl WorldState {
     }
 
     fn step_loop_1<O: SimObserver>(&mut self, db: &AssetDb, unlock_chars: i32, observer: &mut O) {
-        let stage_w = self.bg_width;
-        let z_min = self.bg_zmin;
-        let z_max = self.bg_zmax;
         let moves_cost_mp = !self.unlimited_mp;
 
         for i in 0..MAX_OBJECTS {
@@ -1325,21 +1322,15 @@ impl WorldState {
             let fid1 = self.pool.slots[i].frame_id1 as usize;
             if let Some(fr) = file.frames.get(fid1) {
                 let state = fr.state;
-                // teleport_stage_wall_clamp_p5
                 if (state == 400 || state == 401) && self.shake == 0 {
                     let mode = if state == 400 {
                         TELEPORT_TO_ENEMY
                     } else {
                         TELEPORT_TO_TEAM
                     };
+                    // Next to someone at the edge of the scene this ends outside of it. The end of
+                    // the tick puts everybody back in, at the very edge.
                     teleport_entity(&mut self.pool, db, ObjSlot(i as u16), mode);
-                    let min_tx = 20;
-                    let max_tx = (stage_w - 20).max(20);
-                    let obj = &mut self.pool.slots[i];
-                    obj.x = obj.x.clamp(min_tx, max_tx);
-                    obj.z = obj.z.clamp(z_min, z_max);
-                    obj.x_position = f64::from(obj.x);
-                    obj.z_position = f64::from(obj.z);
                 }
                 if state == 500
                     && (self.pool.slots[i].transformed_to_id == -1 || self.pool.slots[i].uid > -1)

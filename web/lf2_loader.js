@@ -17,6 +17,7 @@
     'lf2_web_reload_edition',
     'lf2_web_set_p1_preset',
     'lf2_web_set_master_volume',
+    'lf2_web_set_random_seed',
     'lf2_web_test_sound',
     'lf2_web_refill_mp',
     'lf2_web_trigger_p1_frame',

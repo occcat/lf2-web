@@ -58,15 +58,24 @@ pub struct StageOverlay {
 /// needs 750 for the widest stage. Computers who had not come after 900 never did.
 pub const LATE_COMPUTER_TICKS: u16 = 900;
 
+/// How long computers who are on their own may go on without anybody getting hurt (100 s). After that
+/// the match is lost, as if they had fallen too.
+///
+/// In the same matches such a truce ended by itself after 1462 ticks at most, and once after 3544, in
+/// a match that came to a stop for good soon after. The others lasted as long as the matches did.
+pub const IDLE_COMPUTER_TICKS: u16 = 3000;
+
 /// Counts how long the computers on the side of the players hold up a stage.
 ///
-/// The limit is a safeguard of the port, not a rule of the original, see `docs/original-parity.md`.
-/// A stage goes on only when everybody has reached the exit. Players whose computers never do can
-/// only leave.
+/// Both limits are safeguards of the port, not rules of the original, see
+/// `docs/original-parity.md`. A stage goes on only when everybody has reached the exit, and it is
+/// lost only when everybody has fallen. Players whose computers do neither can only leave.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ComputerTeam {
     /// Ticks towards [`LATE_COMPUTER_TICKS`].
     pub late: u16,
+    /// Ticks towards [`IDLE_COMPUTER_TICKS`]. Stays there for as long as the computers are alone.
+    pub idle: u16,
 }
 
 const fn bar_height(ticks: i32) -> i32 {
@@ -275,6 +284,49 @@ impl WorldState {
             let fighter = &self.pool.slots[slot];
             !self.is_character(db, slot) || fighter.hp <= 0 || fighter.x >= exit
         })
+    }
+
+    /// Whether every player has fallen, but not everybody on their side. False in a match without
+    /// players.
+    fn computers_are_alone(&self, db: &AssetDb) -> bool {
+        let stands = |slot: usize| self.pool.slots[slot].hp > 0;
+        let is_player = |&slot: &usize| self.is_character(db, slot);
+        let mut players = PLAYER_SLOTS.filter(is_player).peekable();
+        players.peek().is_some()
+            && !players.any(stands)
+            && (0..MAX_OBJECTS).any(|slot| {
+                let team = self.pool.slots[slot].team;
+                (1..40).contains(&team) && team != 5 && stands(slot) && self.is_character(db, slot)
+            })
+    }
+
+    /// What all characters have lost so far, if computers fight on their own in this stage.
+    pub(crate) fn injuries_without_players(&self, db: &AssetDb) -> Option<u32> {
+        (self.mode == GameMode::Stage && self.computers_are_alone(db)).then(|| {
+            (0..MAX_OBJECTS)
+                .filter(|&slot| self.is_character(db, slot))
+                .fold(0, |sum, slot| {
+                    self.pool.slots[slot].hp_lost.wrapping_add(sum)
+                })
+        })
+    }
+
+    /// Counts for [`IDLE_COMPUTER_TICKS`]. `before` are the injuries at the start of the tick. Those
+    /// who come and go with injuries count as a fight as well.
+    pub(crate) fn watch_computers_without_players(&mut self, db: &AssetDb, before: Option<u32>) {
+        let now = self.injuries_without_players(db);
+        // The way to the exit has a limit of its own, and the scores wait for a key.
+        let waiting = self.stage_exit_open || self.stage_runtime.cleared;
+        let idle = &mut self.computer_team.idle;
+        if now.is_none() {
+            *idle = 0;
+        } else if *idle < IDLE_COMPUTER_TICKS {
+            *idle = if now == before && !waiting {
+                *idle + 1
+            } else {
+                0
+            };
+        }
     }
 
     fn is_character(&self, db: &AssetDb, slot: usize) -> bool {

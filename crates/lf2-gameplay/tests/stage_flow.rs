@@ -3,7 +3,9 @@
 
 use lf2_core::{Edition, GameMode, MemoryVfs, VirtualKey};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, InputState, WorldEvent, WorldState, LATE_COMPUTER_TICKS};
+use lf2_gameplay::{
+    FrameInput, InputState, WorldEvent, WorldState, IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS,
+};
 
 const FIGHTER: u32 = 1;
 const ENEMY: usize = 20;
@@ -551,4 +553,47 @@ fn nobody_goes_on_without_a_player_who_is_still_on_the_way() {
     game.ticks(2 * usize::from(LATE_COMPUTER_TICKS));
     assert_eq!(game.world.stage_shutter, 0);
     assert_eq!(game.place(), (0, 2));
+}
+
+/// The player has fallen, and the computer faces an enemy with `hp` in `frame`.
+fn computer_alone(hp: i32, frame: u32) -> Match {
+    let mut game = Match::start_with_computer(0);
+    game.ticks(100);
+    game.world.pool.slots[0].hp = 0;
+    let enemy = &mut game.world.pool.slots[ENEMY];
+    (enemy.hp, enemy.dark_hp, enemy.frame_id1) = (hp, hp, frame);
+    game
+}
+
+/// Nobody does anything until the limit is reached. Then the match ends like any other that is lost.
+fn is_lost_in_the_end(mut game: Match) {
+    let limit = usize::from(IDLE_COMPUTER_TICKS);
+    game.ticks(limit);
+    assert_eq!(game.world.round_counter, 0, "too early");
+    game.ticks(79);
+    game.world.world_events.clear();
+    game.tick();
+    assert_eq!(game.world.round_counter, 80);
+    let music_stops = WorldEvent::BgmPause(true);
+    assert!(game.world.world_events.contains(&music_stops));
+    // A late hit changes nothing any more.
+    game.world.pool.slots[ENEMY].hp_lost += 10;
+    game.ticks(200);
+    assert_eq!(game.world.round_counter, 144, "it waits for a key");
+    assert!(game.world.pool.slots[COMPUTER].hp > 0);
+
+    let mut input = FrameInput::default();
+    input.slot_inputs[0] = Some(InputState {
+        attack: true,
+        ..Default::default()
+    });
+    game.world.step_frame(&game.db, &input);
+    game.tick();
+    let events = &game.world.world_events;
+    assert!(events.contains(&WorldEvent::ReturnToMenu), "{events:?}");
+}
+
+#[test]
+fn a_computer_who_leaves_an_enemy_without_hp_alone_loses_the_match() {
+    is_lost_in_the_end(computer_alone(0, WITHOUT_BODY));
 }

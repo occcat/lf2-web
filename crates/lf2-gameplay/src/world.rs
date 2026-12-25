@@ -20,7 +20,7 @@ use crate::grapple::{
 };
 use crate::object::ObjectPool;
 use crate::stage::StageRuntime;
-use crate::stage_flow::{ComputerTeam, StageOverlay};
+use crate::stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS};
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
 use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch};
@@ -1012,6 +1012,8 @@ impl WorldState {
             }
         }
 
+        let injuries = self.injuries_without_players(db);
+
         // 6. Per-object Loop 1: control input tick + teleport + Rudolf transform
         self.step_loop_1(db, unlock_chars, observer);
 
@@ -1057,6 +1059,7 @@ impl WorldState {
 
         // 12. Per-object Loop 4: F9 destroy, F7 recover, state 1700 self-heal, Jan heal & distance reset
         self.step_loop_4(db);
+        self.watch_computers_without_players(db, injuries);
 
         local_rec
     }
@@ -1082,7 +1085,9 @@ impl WorldState {
                 }
             }
 
-            if !any_player_alive || self.stage_runtime.cleared {
+            // F7 brings a player back in this tick.
+            let given_up = self.computer_team.idle >= IDLE_COMPUTER_TICKS && self.recover_cmd != 1;
+            if !any_player_alive || given_up || self.stage_runtime.cleared {
                 self.round_counter += 1;
                 if !self.stage_runtime.cleared && self.round_counter == 80 {
                     self.fast_forward = false;

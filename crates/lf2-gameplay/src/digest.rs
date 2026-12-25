@@ -11,7 +11,7 @@ use crate::{
     StageUnitSpawnState, SurvivalDifficulty, SurvivalRuntime, TournamentContestant,
     TournamentController, TournamentDifficulty, TournamentManager, TournamentMatch,
     TournamentMatchType, TournamentRound, TournamentSeat, TournamentState, WorldEvent, WorldState,
-    LATE_COMPUTER_TICKS, MAX_PAUSE_TICKS, STUCK_CORPSE_TICKS,
+    IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS, MAX_PAUSE_TICKS, STUCK_CORPSE_TICKS,
 };
 use lf2_core::{Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, VisualRng};
 
@@ -277,12 +277,15 @@ impl Digest for PauseTimers {
     }
 }
 
-/// The same again: only computers who are about to be left behind show up in the hash.
+/// The same again: only computers who are about to be left behind or given up show up in the hash.
 impl Digest for ComputerTeam {
     fn digest(&self, sink: &mut impl Sink) {
-        let Self { late } = self;
+        let Self { late, idle } = self;
         if *late >= LATE_COMPUTER_TICKS / 2 {
             field(sink, "late", late);
+        }
+        if *idle >= IDLE_COMPUTER_TICKS / 2 {
+            field(sink, "idle", idle);
         }
     }
 }
@@ -594,6 +597,7 @@ mod tests {
         assert!(notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2));
         assert!(notices(|w| w.pause_timers.0[3] = -1));
         assert!(notices(|w| w.computer_team.late = LATE_COMPUTER_TICKS / 2));
+        assert!(notices(|w| w.computer_team.idle = IDLE_COMPUTER_TICKS / 2));
         // Slots without an object still count where the engine looks at them.
         assert!(notices(|w| w.pool.slots[5].x = 1));
         assert!(notices(|w| w.pool.slots[5].click_jump = true));
@@ -622,6 +626,9 @@ mod tests {
         assert!(!notices(|w| w.pause_timers.0[3] = MAX_PAUSE_TICKS / 2 - 1));
         assert!(!notices(
             |w| w.computer_team.late = LATE_COMPUTER_TICKS / 2 - 1
+        ));
+        assert!(!notices(
+            |w| w.computer_team.idle = IDLE_COMPUTER_TICKS / 2 - 1
         ));
     }
 }

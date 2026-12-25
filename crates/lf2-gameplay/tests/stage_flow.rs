@@ -96,7 +96,6 @@ fn synthetic_db() -> AssetDb {
         )
     })
     .concat();
-    // A file without these speeds gets 3000, which takes a fighter across the arena in one step.
     let object = format!(
         "<bmp_begin>\nname: X\nwalking_speed 4\nwalking_speedz 2\nrunning_speed 8\n\
          running_speedz 1\n<bmp_end>\n{frames}"

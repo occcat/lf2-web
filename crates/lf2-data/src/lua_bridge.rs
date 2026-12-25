@@ -60,51 +60,27 @@ pub fn entity_script_to_file_def(
     } else {
         3
     };
-    file.walking_speed = if def.head.walking_speed != 0.0 {
-        def.head.walking_speed
-    } else {
-        4.0
-    };
-    file.walking_speedz = if def.head.walking_speedz != 0.0 {
-        def.head.walking_speedz
-    } else {
-        2.0
-    };
     file.running_frame_rate = if def.head.running_frame_rate > 0 {
         def.head.running_frame_rate as u32
     } else {
         3
     };
-    file.running_speed = if def.head.running_speed != 0.0 {
-        def.head.running_speed
-    } else {
-        8.0
-    };
-    file.running_speedz = if def.head.running_speedz != 0.0 {
-        def.head.running_speedz
-    } else {
-        2.0
-    };
-    file.heavy_walking_speed = if def.head.heavy_walking_speed != 0.0 {
-        def.head.heavy_walking_speed
-    } else {
-        3.0
-    };
-    file.heavy_walking_speedz = if def.head.heavy_walking_speedz != 0.0 {
-        def.head.heavy_walking_speedz
-    } else {
-        1.5
-    };
-    file.heavy_running_speed = if def.head.heavy_running_speed != 0.0 {
-        def.head.heavy_running_speed
-    } else {
-        5.0
-    };
-    file.heavy_running_speedz = if def.head.heavy_running_speedz != 0.0 {
-        def.head.heavy_running_speedz
-    } else {
-        1.5
-    };
+    file.set_usual_speeds();
+    let head = &def.head;
+    for (speed, given) in [
+        (&mut file.walking_speed, head.walking_speed),
+        (&mut file.walking_speedz, head.walking_speedz),
+        (&mut file.running_speed, head.running_speed),
+        (&mut file.running_speedz, head.running_speedz),
+        (&mut file.heavy_walking_speed, head.heavy_walking_speed),
+        (&mut file.heavy_walking_speedz, head.heavy_walking_speedz),
+        (&mut file.heavy_running_speed, head.heavy_running_speed),
+        (&mut file.heavy_running_speedz, head.heavy_running_speedz),
+    ] {
+        if given != 0.0 {
+            *speed = given;
+        }
+    }
     file.jump_height = if def.head.jump_height != 0.0 {
         def.head.jump_height
     } else {
@@ -600,6 +576,7 @@ mod tests {
         assert_eq!(file.obj_type, TYPE_CHARACTER);
         assert_eq!(file.name, "Shadow Blade");
         assert!((file.walking_speed - 5.5).abs() < 1e-9);
+        assert_eq!((file.walking_speedz, file.running_speed), (2.0, 8.0));
         assert_eq!(file.sheets.len(), 1);
         assert_eq!(file.sheets[0].start_idx, 0);
         assert_eq!(file.sheets[0].end_idx, 19);

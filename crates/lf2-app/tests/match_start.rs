@@ -229,6 +229,20 @@ fn slot_of_seat(app: &Lf2App, seat: usize) -> usize {
         .unwrap()
 }
 
+/// Things released during a match bring a speed of 0.1 along. Those who start it do not.
+#[test]
+fn fighters_start_at_rest() {
+    let app = versus(&[0, 1], 2);
+    for slot in [0, 1, 12, 13] {
+        assert!(app.world.pool.exists[slot], "{slot}");
+        let fighter = &app.world.pool.slots[slot];
+        let speed = (fighter.x_velocity, fighter.y_velocity, fighter.z_velocity);
+        assert_eq!(speed, (0.0, 0.0, 0.0), "{slot}");
+        let place = (fighter.x_position, fighter.z_position);
+        assert_eq!(place, (fighter.x.into(), fighter.z.into()), "{slot}");
+    }
+}
+
 #[test]
 fn versus_mode() {
     assert_eq!(

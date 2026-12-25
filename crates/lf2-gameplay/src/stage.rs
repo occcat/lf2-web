@@ -16,9 +16,6 @@ use lf2_lua::StageVars;
 /// Default LF2 Hero-Bag (`id: 1000` random hero rotation inside `StageRuntime`).
 pub const DEFAULT_HERO_BAG: [u32; 10] = lf2_core::STAGE_HERO_IDS;
 
-/// Speed in every direction of an object that `0x004061D0` has just built.
-const NEWBORN_VELOCITY: f64 = 0.1;
-
 /// Mutable spawn state tracked per `stage.dat` enemy entry (`0x00437400`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageUnitSpawnState {
@@ -286,17 +283,13 @@ impl StageRuntime {
         pool.exists[slot] = true;
 
         let obj = &mut pool.slots[slot];
-        obj.reset();
+        obj.reset_newborn();
         obj.file_idx = file_idx;
         obj.weapon_hp = matched_file.weapon_hp;
 
         obj.x_position = 350.0;
         obj.y_position = 0.0;
         obj.z_position = 300.0;
-        // What the original's constructor leaves behind. The first tick adds it to the position.
-        obj.x_velocity = NEWBORN_VELOCITY;
-        obj.y_velocity = NEWBORN_VELOCITY;
-        obj.z_velocity = NEWBORN_VELOCITY;
 
         let z_span = env.bg_zmax - env.bg_zmin;
         obj.z = (if z_span > 0 {

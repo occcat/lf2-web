@@ -7,7 +7,7 @@ use crate::attack::does_attack_success;
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::world_process_firzen_fusion;
-use crate::object::{Object, ObjectPool};
+use crate::object::{Object, ObjectPool, NEWBORN_SPEED};
 use lf2_core::{
     Edition, Lf2Prng, ObjSlot, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, FACING_LEFT, FACING_RIGHT,
     FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT, JAN_CHASE_DAT,
@@ -47,7 +47,7 @@ pub fn object_spawn_opoint(
     }
 
     let obj = &mut pool.slots[slot.as_usize()];
-    obj.reset();
+    obj.reset_newborn();
     obj.file_idx = fidx;
     obj.weapon_hp = file.weapon_hp;
     obj.owner = owner;
@@ -403,7 +403,7 @@ pub fn object_process_hit_fa(
             oy,
             oz,
             ovx,
-            0.0,
+            NEWBORN_SPEED, // The only one of these that the original does not set.
             0.0,
             facing,
         ) {

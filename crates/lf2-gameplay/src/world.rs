@@ -102,10 +102,6 @@ const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
 pub(crate) const FIRST_COMPUTER_SLOT: usize = 10;
 
-/// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
-/// get new ones across and upwards only, and so drift a little towards the viewer.
-const NEW_OBJECT_SPEED: f64 = 0.1;
-
 /// The object slot of the fighter who starts the match from `seat`.
 ///
 /// This is the rule of the original (`0x00429730`), and `Object::owner` of these fighters is the same
@@ -1207,7 +1203,7 @@ impl WorldState {
                             };
                             let partner = &mut self.pool.slots[pid];
                             let owner = partner.owner;
-                            partner.reset();
+                            partner.reset_newborn();
                             partner.owner = owner;
                             if let Some((pf_idx, pf_def)) = pf {
                                 partner.file_idx = pf_idx;
@@ -1854,7 +1850,7 @@ impl WorldState {
                         }
 
                         let sh = &mut self.pool.slots[s.as_usize()];
-                        sh.reset();
+                        sh.reset_newborn();
                         sh.file_idx = pf_idx;
                         sh.weapon_hp = pf_def.weapon_hp;
                         sh.x = sx;
@@ -2050,7 +2046,7 @@ impl WorldState {
                     spawned_count += 1;
 
                     let no = &mut self.pool.slots[ns];
-                    no.reset();
+                    no.reset_newborn();
                     no.file_idx = of_idx;
                     no.weapon_hp = of.weapon_hp;
                     no.owner = obj_owner;
@@ -2342,7 +2338,8 @@ impl WorldState {
                             continue;
                         }
                         let sh = &mut self.pool.slots[s.as_usize()];
-                        sh.reset();
+                        // It is given no speed in depth, and so drifts a little towards the viewer.
+                        sh.reset_newborn();
                         sh.file_idx = bw_idx;
                         sh.weapon_hp = bw_def.weapon_hp;
                         sh.x = sx;
@@ -2353,7 +2350,6 @@ impl WorldState {
                         sh.z_position = f64::from(oz);
                         sh.x_velocity = vx;
                         sh.y_velocity = vy;
-                        sh.z_velocity = NEW_OBJECT_SPEED;
                         sh.frame_id1 = fid;
                         self.pool.exists[s.as_usize()] = true;
                     }
@@ -2393,7 +2389,8 @@ impl WorldState {
                         let marker = cmd - 100;
                         if ef_def.frames.is_present(marker) {
                             let m = &mut self.pool.slots[ms.as_usize()];
-                            m.reset();
+                            m.reset_newborn();
+                            (m.x_velocity, m.y_velocity) = (0.0, 0.0);
                             m.file_idx = ef_idx;
                             m.weapon_hp = ef_def.weapon_hp;
                             m.x = ox;
@@ -2480,7 +2477,7 @@ impl WorldState {
                                 continue;
                             }
                             let sh = &mut self.pool.slots[s.as_usize()];
-                            sh.reset();
+                            sh.reset_newborn();
                             sh.file_idx = bw_idx;
                             sh.weapon_hp = bw_def.weapon_hp;
                             sh.x = ox;
@@ -2491,7 +2488,6 @@ impl WorldState {
                             sh.z_position = ozp;
                             sh.y_velocity = vy;
                             sh.x_velocity = vx;
-                            sh.z_velocity = NEW_OBJECT_SPEED;
                             sh.frame_id1 = fid;
                             self.pool.exists[s.as_usize()] = true;
                         }
@@ -2524,7 +2520,7 @@ impl WorldState {
                                     continue;
                                 }
                                 let sm = &mut self.pool.slots[s.as_usize()];
-                                sm.reset();
+                                sm.reset_newborn();
                                 sm.file_idx = bw_idx;
                                 sm.weapon_hp = bw_def.weapon_hp;
                                 sm.x = ox;
@@ -2535,7 +2531,6 @@ impl WorldState {
                                 sm.z_position = ozp;
                                 sm.y_velocity = -1.0;
                                 sm.x_velocity = vx;
-                                sm.z_velocity = NEW_OBJECT_SPEED;
                                 sm.frame_id1 = fid as u32;
                                 self.pool.exists[s.as_usize()] = true;
                             }

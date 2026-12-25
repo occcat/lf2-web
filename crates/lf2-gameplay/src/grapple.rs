@@ -593,7 +593,7 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                     if let Some((p_fidx, p_file)) = db.file_by_id(partner_id) {
                         // `owner` tells where its score counts, which stays the same.
                         let owner = pool.slots[p_idx].owner;
-                        pool.slots[p_idx].reset();
+                        pool.slots[p_idx].reset_newborn();
                         pool.slots[p_idx].owner = owner;
                         pool.slots[p_idx].file_idx = p_fidx;
                         pool.slots[p_idx].weapon_hp = p_file.weapon_hp;

@@ -5,6 +5,10 @@ use crate::events::HitSpark;
 use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
 use lf2_lua::EntityVars;
 
+/// Every speed of an object that the original has just built (`0x004061D0`), and all that the hits of
+/// its first tick add to.
+pub(crate) const NEWBORN_SPEED: f64 = 0.1;
+
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 ///
 /// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
@@ -352,9 +356,23 @@ impl Object {
         std::str::from_utf8(&self.tag[..len]).ok()
     }
 
-    /// Resets this slot in-place with exact `0x004061d0` defaults.
+    /// Resets this slot in-place with the `0x004061d0` defaults, at rest.
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+
+    /// Resets this slot for something that comes into being during the fight, with the speed that
+    /// the original leaves it. Whoever releases it sets another, as a rule not in every direction.
+    pub fn reset_newborn(&mut self) {
+        *self = Self {
+            x_velocity: NEWBORN_SPEED,
+            y_velocity: NEWBORN_SPEED,
+            z_velocity: NEWBORN_SPEED,
+            pic_x_gain: NEWBORN_SPEED,
+            y_accl: NEWBORN_SPEED,
+            z_accl: NEWBORN_SPEED,
+            ..Self::new()
+        };
     }
 
     /// Unified `U02 (@0x008)` invincibility check (`blink_time != 0`).

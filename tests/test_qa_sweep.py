@@ -169,6 +169,10 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(sorted(cid for t in by_step["anomaly"] for cid in t.characters), cast)
         self.assertEqual({(t.characters[0], t.commands[0][7]) for t in by_step["stage"]},
                          {(cid, start) for cid in cast for start in ("0", "10")})
+        # Nobody helps here, so everyone plays every big stage once, and the seeds take turns.
+        self.assertEqual([(t.characters, t.commands[0][7], t.commands[0][9]) for t in by_step["alone"]],
+                         [((1,), "0,10", "1"), ((2,), "0,10", "2"), ((52,), "0,10", "1")])
+        self.assertFalse(any("--assisted" in t.commands[0] for t in by_step["alone"]))
         self.assertEqual([t.characters for t in by_step["survival"]], [(52,)])
         self.assertEqual([t.name for t in by_step["repeat"]], ["vanilla.repeat-1", "vanilla.repeat-team"])
         self.assertEqual(len({t.name for t in tasks}), len(tasks))
@@ -378,6 +382,28 @@ class SummaryTests(unittest.TestCase):
             result = self.summarize(out)
         self.assertEqual(result["determinism"]["stage"], 2)
         self.assertEqual(result["determinism"]["diverged"], [{"character": 1, "start": 0, "seed": 2}])
+
+    def test_runs_without_help_are_summarized_apart(self):
+        turning = {"id": 12, "frame": 311, "type": 0, "state": 15, "objects": 1, "ticks": 4200, "shadowTicks": 4200,
+                   "longest": 6199, "firstTick": 5000, "origins": {"frame:320": 1}}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            self.write(out / "vanilla.stage-1-0.stage.jsonl", [stage_row(1, 0, 1, assisted=True)])
+            self.write(out / "vanilla.alone-1.stage.jsonl", [
+                stage_row(1, 0, 1, status="defeat", assisted=False),
+                stage_row(1, 10, 1, status="stalled", assisted=False, audit=audit(looping=[turning]),
+                          enemySample=[{"id": 12, "hp": 5, "frame": 320}])])
+            self.write(out / "vanilla.repeat-1.stage.jsonl", [stage_row(1, 0, 1, assisted=True)])
+            result = self.summarize(out)
+            markdown = qa_sweep.render_markdown({"tasks": [], "editions": {"vanilla": result}}, {})
+        self.assertEqual((result["stage_runs"], len(result["alone"])), (1, 2))
+        self.assertEqual(len(result["coverage"][1]["stages"]), 1)
+        self.assertEqual((result["determinism"]["stage"], result["determinism"]["diverged"]), (1, []))
+        finding, = result["findings"]
+        self.assertEqual((finding["kind"], finding["detail"], finding["longest"]), ("looping", 15, 6199))
+        self.assertEqual(finding["sources"], [{"character": 1, "start": 10, "seed": 1, "assisted": False}])
+        for text in ("不回血闯关 2 局，共通过 2 小关：defeat 1，stalled 1。", "| 不回血也停住的角色 |", "12@320 hp5"):
+            self.assertIn(text, markdown)
 
     def test_teams_are_summarized_apart_from_the_characters(self):
         carried = section_end(4, 10, down=400)

@@ -1,8 +1,12 @@
 //! QA-only world auditor: follows every pool slot across ticks and reports objects parked on
-//! undefined frames, sprites without a sheet cell, motionless leftovers, frozen fighters,
-//! out-of-range values and pool pressure. Read-only, compiled out of the shipping build.
+//! undefined frames, sprites without a sheet cell, motionless leftovers, frozen fighters, fighters
+//! who go round in circles, out-of-range values and pool pressure. Read-only, compiled out of the
+//! shipping build.
 
-use lf2_core::{FileIdx, ObjSlot, MAX_FRAMES, MAX_OBJECTS, TYPE_ATTACK, TYPE_CHARACTER};
+use lf2_core::{
+    FileIdx, ObjSlot, MAX_FRAMES, MAX_OBJECTS, STATE_RUNNING, STATE_STANDING, STATE_WALKING,
+    TYPE_ATTACK, TYPE_CHARACTER,
+};
 use lf2_data::{AssetDb, FileDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::get_sprite_rect;
@@ -11,6 +15,10 @@ use std::fmt::Write as _;
 
 /// An effect resting on one spot, or a fighter showing one frame, for this long is reported.
 const PARKED_TICKS: u32 = 300;
+/// A fighter who shows no more than [`LOOP_FRAMES`] different frames for this long without standing,
+/// walking or running in the meantime is reported as looping. Moves and holds end long before.
+const LOOP_TICKS: u32 = 2000;
+const LOOP_FRAMES: usize = 4;
 /// Effects this far outside the arena should already have been recycled.
 const STRAY_MARGIN: i32 = 1000;
 /// Origins kept per finding, enough to name the culprits without flooding the report.
@@ -51,6 +59,50 @@ impl Origin {
     }
 }
 
+/// The longest time up to now in which a fighter showed no more than [`LOOP_FRAMES`] frames.
+#[derive(Copy, Clone, Debug, Default)]
+struct Loop {
+    /// The frames, and the tick in which each was last seen.
+    seen: [(u32, u32); LOOP_FRAMES],
+    len: usize,
+    since: u32,
+}
+
+impl Loop {
+    fn starting(tick: u32) -> Self {
+        Self {
+            since: tick,
+            ..Self::default()
+        }
+    }
+
+    fn show(&mut self, frame: u32, tick: u32) {
+        if let Some(entry) = self.seen[..self.len].iter_mut().find(|(f, _)| *f == frame) {
+            entry.1 = tick;
+            return;
+        }
+        if self.len < LOOP_FRAMES {
+            self.seen[self.len] = (frame, tick);
+            self.len += 1;
+            return;
+        }
+        // One too many: the time starts after the frame that has been away the longest.
+        let oldest = self.seen.iter_mut().min_by_key(|(_, last)| *last);
+        let oldest = oldest.expect("there are frames");
+        self.since = oldest.1 + 1;
+        *oldest = (frame, tick);
+    }
+
+    fn ticks(&self, tick: u32) -> u32 {
+        (tick + 1).saturating_sub(self.since)
+    }
+
+    fn lowest(&self) -> u32 {
+        let frames = self.seen[..self.len].iter().map(|&(frame, _)| frame);
+        frames.min().unwrap_or_default()
+    }
+}
+
 #[derive(Copy, Clone, Debug, Default)]
 struct Track {
     live: bool,
@@ -61,6 +113,8 @@ struct Track {
     pos: (i32, i32, i32),
     still_since: u32,
     origin: Origin,
+    hp: i32,
+    round: Loop,
 }
 
 /// One kind of finding, summed over all objects that showed it.
@@ -115,6 +169,7 @@ pub struct QaAudit {
     unmapped: BTreeMap<FrameKey, Tally>,
     parked: BTreeMap<FrameKey, Tally>,
     frozen: BTreeMap<FrameKey, Tally>,
+    looping: BTreeMap<FrameKey, Tally>,
     values: BTreeMap<(u32, &'static str), Extreme>,
 }
 
@@ -271,6 +326,8 @@ impl QaAudit {
                 pos: position(obj),
                 still_since: tick,
                 origin,
+                hp: obj.hp,
+                round: Loop::starting(tick),
             };
         }
 
@@ -329,6 +386,41 @@ impl QaAudit {
                 tally.detail = i64::from(frame.state);
                 tally.add(file.obj_type, tick, dwell, dwell == PARKED_TICKS, origin);
             }
+            if file.obj_type == TYPE_CHARACTER {
+                let stays = dwell >= PARKED_TICKS;
+                self.watch_loop(slot, file.id, frame.state, stays, obj, origin);
+            }
+        }
+    }
+
+    /// Reports a fighter who goes round a few frames, under the lowest of them. Whoever `stays` on
+    /// one frame is `frozen` instead. Whoever keeps being hit is not to blame, and starts over with
+    /// every hit.
+    fn watch_loop(
+        &mut self,
+        slot: usize,
+        id: u32,
+        state: u32,
+        stays: bool,
+        obj: &Object,
+        origin: Origin,
+    ) {
+        let tick = self.ticks;
+        let track = &mut self.tracks[slot];
+        let is_hit = obj.hp < track.hp || obj.shaking < 0;
+        track.hp = obj.hp;
+        let can_act = matches!(state, STATE_STANDING | STATE_WALKING | STATE_RUNNING);
+        if obj.hp <= 0 || is_hit || can_act || stays {
+            track.round = Loop::starting(tick + 1);
+            return;
+        }
+        track.round.show(obj.frame_id1, tick);
+        let round = track.round;
+        let ticks = round.ticks(tick);
+        if ticks >= LOOP_TICKS {
+            let tally = self.looping.entry((id, round.lowest())).or_default();
+            tally.detail = i64::from(state);
+            tally.add(TYPE_CHARACTER, tick, ticks, ticks == LOOP_TICKS, origin);
         }
     }
 
@@ -383,6 +475,7 @@ impl QaAudit {
             ("unmapped", Some("pic"), &self.unmapped),
             ("parked", None, &self.parked),
             ("frozen", Some("state"), &self.frozen),
+            ("looping", Some("state"), &self.looping),
         ] {
             write_tallies(&mut out, name, detail, tallies);
         }
@@ -490,4 +583,30 @@ fn write_tallies(
         out.push_str("}}");
     }
     out.push(']');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_starts_after_the_frame_that_has_been_away_the_longest() {
+        let mut round = Loop::starting(1);
+        let mut tick = 0;
+        let mut show = |round: &mut Loop, frames: &[u32]| {
+            for &frame in frames {
+                tick += 1;
+                round.show(frame, tick);
+            }
+            round.ticks(tick)
+        };
+        assert_eq!(show(&mut round, &[5, 6, 5, 7, 8]), 5);
+        // A fifth frame: 6 was last seen in tick 2, so four frames fill the time from tick 3 on.
+        assert_eq!(show(&mut round, &[9]), 4);
+        assert_eq!(round.lowest(), 5);
+        assert_eq!(show(&mut round, &[8, 9, 8, 9, 7]), 9);
+        // And 5 in tick 3.
+        assert_eq!(show(&mut round, &[1]), 9);
+        assert_eq!(round.lowest(), 1);
+    }
 }

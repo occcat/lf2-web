@@ -23,7 +23,7 @@ from qa_report import write_report
 
 
 TOOLS = Path(__file__).resolve().parent
-STEPS = ("data", "sandbox", "anomaly", "stage", "team", "campaign", "survival", "repeat", "extras")
+STEPS = ("data", "sandbox", "anomaly", "stage", "alone", "team", "campaign", "survival", "repeat", "extras")
 SURVIVAL_START = 50
 ENEMY_TEAM = 5
 # Stage results that ended without reaching a goal or losing the fighter.
@@ -48,7 +48,7 @@ STAGE_ID = re.compile(r"<stage>\s*id:\s*(\d+)")
 STAGE_SPAWN = re.compile(r"\bid:\s*(\d+)[^\n]*?\bact:\s*(\d+)")
 FIGHTER, LIGHT, HEAVY, ATTACK, THROWN, CRIMINAL, DRINK = range(7)
 ITEM_TYPES = (LIGHT, HEAVY, THROWN, DRINK)
-FINDING_KINDS = ("missing", "unmapped", "parked", "frozen", "values")
+FINDING_KINDS = ("missing", "unmapped", "parked", "frozen", "looping", "values")
 
 
 # --- Static data check -------------------------------------------------------------------------
@@ -278,6 +278,11 @@ def plan_tasks(options, edition, characters, sections):
     for cid, start, seeds in stage_starts(characters, first, others, options.seeds):
         stage_task("stage", f"stage-{cid}-{start}", cid, start, seeds, options.budget,
                    "--stop-after", big[start], *stall)
+    # The closest to a real match. Healing keeps fights going that nobody would win, and what stands
+    # still among those is hard to tell from what is broken.
+    for i, cid in enumerate(characters):
+        stage_task("alone", f"alone-{cid}", cid, numbers(big), [options.seeds[i % len(options.seeds)]],
+                   options.budget, *stall, assisted=False)
     # Without help, so that the player can fall and leave the rest to the computers.
     teams = [team for team in TEAMS.get(edition, ()) if team[0] in characters]
     for place, (cid, *allies) in enumerate(teams):
@@ -534,7 +539,7 @@ def posed_cases(output, edition):
 
 def summarize_edition(output, edition, characters, big, tasks):
     findings, coverage = {}, {cid: {"sandbox": False, "anomaly": 0, "stages": []} for cid in characters}
-    stages, teams, traps, diverged, peak = [], [], [], [], {"sandbox": 0, "stage": 0}
+    stages, alone, teams, traps, diverged, peak = [], [], [], [], [], {"sandbox": 0, "stage": 0}
     sandbox_runs = verified = compared = 0
     posed = posed_cases(output, edition)
 
@@ -574,13 +579,17 @@ def summarize_edition(output, edition, characters, big, tasks):
                 continue
             if ".stage-" in path.name or (allies and not row["assisted"]):
                 first_runs[key] = comparable(row)
-            source = {"character": key[0], "start": key[1], "seed": key[2], **({"allies": allies} if allies else {})}
+            by_itself = not allies and not row.get("assisted", True)
+            source = {"character": key[0], "start": key[1], "seed": key[2], **({"allies": allies} if allies else {}),
+                      **({"assisted": False} if by_itself else {})}
             if row["status"] == "trap":
                 traps.append({**source, "error": row["error"]})
             goal = 1 if row["start"] == SURVIVAL_START else big.get(row["start"], 0)
             outcome = {**stage_outcome(row, goal), "run": path.name.split(".")[1].partition("-")[0]}
             if allies:
                 teams.append({**outcome, "allies": allies, "assisted": row["assisted"], **team_outcome(row)})
+            elif by_itself:
+                alone.append(outcome)
             else:
                 stages.append(outcome)
                 coverage[key[0]]["stages"].append(outcome)
@@ -597,7 +606,7 @@ def summarize_edition(output, edition, characters, big, tasks):
         "stage_status": Counter(run["status"] for run in stages), "peak": peak,
         "determinism": {"sandbox": verified, "stage": compared, "diverged": diverged},
         "motionless": [run for run in stages if run["motionless"]], "traps": traps, "stages": stages,
-        "teams": teams,
+        "alone": alone, "teams": teams,
         "findings": [{**f, "characters": sorted(f["characters"])} for f in ordered],
         "coverage": coverage,
     }
@@ -611,6 +620,10 @@ def table(header, rows):
     lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
     lines += ["| " + " | ".join(map(cell, row)) + " |" for row in rows]
     return "\n".join(lines)
+
+
+def statuses(runs):
+    return "，".join(f"{k} {v}" for k, v in sorted(Counter(run["status"] for run in runs).items())) or "无"
 
 
 def render_teams(runs, name):
@@ -684,7 +697,9 @@ def render_markdown(summary, names):
             lines += render_skills(skills)
         lines += [
             f"- 角色 {result['characters']} 个，沙包审计 {result['sandbox_runs']} 局，闯关 {result['stage_runs']} 局。",
-            f"- 闯关结果：{'，'.join(f'{k} {v}' for k, v in sorted(result['stage_status'].items())) or '无'}。",
+            f"- 闯关结果：{statuses(result['stages'])}。",
+            f"- 不回血闯关 {len(result['alone'])} 局，共通过 {sum(run['sections'] for run in result['alone'])} 小关："
+            f"{statuses(result['alone'])}。",
             f"- 对象池峰值：沙包 {result['peak']['sandbox']}，闯关 {result['peak']['stage']}（上限 400）。",
             f"- 重复运行核对：沙包 {determinism['sandbox']} 局，闯关 {determinism['stage']} 局，"
             f"不一致 {len(determinism['diverged'])} 局。",
@@ -699,10 +714,11 @@ def render_markdown(summary, names):
                   f["objects"], f["ticks"], f["shadowTicks"], f["longest"], f["runs"], f["posed"],
                   " ".join(f"{k}×{v}" for k, v in Counter(f["origins"]).most_common(4)),
                   json.dumps(f["sources"][0], ensure_ascii=False)) for f in result["findings"]]), ""]
-        if stuck := [run for run in result["stages"] if run["status"] in STUCK]:
-            lines += [table(("停住的角色", "起点", "种子", "位置", "该阶段帧数", "剩余敌人"),
-                            [(name(run["character"]), run["start"], run["seed"], f"{run['stage']}:{run['phase']}",
-                              run["longest_phase"], describe_enemies(run)) for run in stuck]), ""]
+        for title, runs in (("停住的角色", result["stages"]), ("不回血也停住的角色", result["alone"])):
+            if stuck := [run for run in runs if run["status"] in STUCK]:
+                lines += [table((title, "起点", "种子", "位置", "该阶段帧数", "剩余敌人"),
+                                [(name(run["character"]), run["start"], run["seed"], f"{run['stage']}:{run['phase']}",
+                                  run["longest_phase"], describe_enemies(run)) for run in stuck]), ""]
         if result["teams"]:
             lines += render_teams(result["teams"], name)
         rows = []

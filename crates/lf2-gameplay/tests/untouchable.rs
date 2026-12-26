@@ -380,7 +380,7 @@ fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
 fn nobody_else_stays_where_no_hit_gets() {
     const LONG: u16 = 900;
     /// The HP, the most it can have, and the MP: before F9, after it, of those who come on without
-    /// HP, and of those who owe MP because Neji (4) hit them.
+    /// HP, and of those who owe MP because Neji (18) hit them.
     const WITH: [(i32, i32, i32); 4] = [
         (10_000, 10_000, 500),
         (0, 10_000, 500),

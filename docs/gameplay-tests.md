@@ -259,6 +259,18 @@ node tools/qa_stage_music.cjs
 
 `stalled` 只说明停留得久。看 `enemySample` 里的体力有没有变化，区分「还在打」和「打不到」。仅看到敌人数量归零也不足以证明过关，需保留阶段迁移与终局记录。
 
+原版有些情形会让一关永远打不完，移植版给它们加了上限。一局停满下面的帧数才继续，说明碰到了其中一条：
+
+| 情形 | 帧数 | 常量 | 用例 |
+| --- | --- | --- | --- |
+| 尸体落不了地，或一直被抓着 | 1500 | `STUCK_CORPSE_TICKS` | `stuck_corpse` |
+| 没有体力的敌人停在界外 | 450 | `OUT_OF_REACH_TICKS` | `out_of_reach` |
+| 剩下的敌人谁都打不到 | 1500 | `UNTOUCHABLE_TICKS` | `untouchable` |
+| 出口开着，只差电脑队友 | 900 | `LATE_COMPUTER_TICKS` | `stage_flow` |
+| 真人都倒下后没有任何人受伤 | 3000 | `IDLE_COMPUTER_TICKS` | `stage_flow` |
+
+理由和数字的来历见[关卡推进](original-parity.md#关卡推进)与[电脑队友拖住关卡](original-parity.md#电脑队友拖住关卡)。
+
 普查的单人闯关一直给玩家回血，打不过的仗会一直打下去，停住的局因此大多不是卡关。先去掉 `--assisted`、把 `--stall` 和 `--budget` 放宽，再重放一次：`3c19ad5` 上单人 639 局停住 148 局，不回血、放宽到 60000 帧重放，138 局都分出胜负，只剩 10 局需要看。
 
 带 `--allies` 时结果多出两个字段，都是整局最长的一次：`late` 是出口开着、只差电脑队友的帧数，`idle` 是真人倒下后没有任何人受伤的帧数。它们到了[上限](original-parity.md#电脑队友拖住关卡)就会过关或判负，数值等于上限的局值得看一眼。

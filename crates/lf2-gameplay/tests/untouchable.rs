@@ -371,11 +371,12 @@ fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
 /// still in such frames after 900 ticks, so the limit takes no other enemy away from the players.
 ///
 /// The one in NTSD is an illusion of Itachi, who cannot be seen. It vanishes when a signal comes, as
-/// with `LOST_SIGNAL_TICKS`, and otherwise hangs the stage just like Articuno. Yamato hides in a tree
-/// and comes out when he jumps, which nobody without HP does. No move leads there.
+/// with `LOST_SIGNAL_TICKS`, and otherwise hangs the stage just like Articuno. Yamato stands on the
+/// post he put up, which holds him (417, `vaction: 17`), and gets down with a key, which nobody
+/// without HP presses. As an enemy he only comes on without HP, and so puts up none.
 #[test]
 #[ignore = "needs the real game data in dist/"]
-fn only_articuno_an_illusion_and_a_hidden_man_stay_untouchable() {
+fn only_articuno_an_illusion_and_a_man_on_his_post_stay_untouchable() {
     const LONG: u16 = 900;
     /// The HP and the most it can have: before F9, after it, and of those who come on without.
     const WITH_HP: [(i32, i32); 3] = [(10_000, 10_000), (0, 10_000), (0, 0)];

@@ -40,7 +40,6 @@ fn synthetic_db() -> AssetDb {
         (BACK_ROLL, 6, 6, 0, ""),
         (108, 6, 3, ROLL, ""),
         (ROLL, 6, 6, 0, ""),
-        (FALLING, 12, 3, 0, ""),
         (ON_FIRE, 18, 1, 204, "hit_j: 100"),
         (204, 18, 1, ON_FIRE, "hit_j: 100"),
         (205, 18, 1, 206, ""),
@@ -56,6 +55,12 @@ fn synthetic_db() -> AssetDb {
         text += &format!(
             "<frame> {id} f pic: 0 state: {state} wait: {wait} next: {next} \
              centerx: 40 centery: 79 {extra} <frame_end>\n"
+        );
+    }
+    for id in 180..=191 {
+        text += &format!(
+            "<frame> {id} falling pic: 0 state: 12 wait: 3 next: 0 centerx: 40 centery: 79 \
+             <frame_end>\n"
         );
     }
     vfs.write_file("data/fighter.dat", encrypt_dat(text.as_bytes()));
@@ -149,10 +154,63 @@ fn a_roll_below_the_ground_ends_on_it() {
     }
 }
 
+/// Presses every key in turn and gives the frames that the player goes through, until they stand.
+fn frames_until_up(world: &mut WorldState, db: &AssetDb, limit: u32) -> Vec<u32> {
+    let mut frames = vec![];
+    for tick in 0..limit {
+        let mut input = FrameInput::default();
+        input.slot_inputs[0] = Some(InputState {
+            attack: tick % 20 < 2,
+            jump: (5..7).contains(&(tick % 20)),
+            defend: (10..12).contains(&(tick % 20)),
+            right: tick % 20 >= 15,
+            ..Default::default()
+        });
+        world.step_frame(db, &input);
+        let object = &world.pool.slots[PLAYER];
+        if frames.last() != Some(&object.frame_id1) {
+            frames.push(object.frame_id1);
+        }
+        if object.frame_id1 < 20 && object.y == 0 {
+            break;
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_fall_that_was_left_below_the_ground_ends_on_it() {
+    let db = synthetic_db();
+    for frame in 180..=191 {
+        let mut world = posed(&db, FIGHTER, frame, 48);
+        for _ in 1..LIMIT {
+            step(&mut world, &db);
+            let object = &world.pool.slots[PLAYER];
+            let at = (object.frame_id1, object.y);
+            assert!((180..=191).contains(&at.0) && at.1 == 48, "{frame}: {at:?}");
+        }
+        step(&mut world, &db);
+        assert_eq!(world.pool.slots[PLAYER].y, 0, "{frame}");
+        let frames = frames_until_up(&mut world, &db, 200);
+        assert!(frames.iter().any(|f| matches!(f, 230 | 231)), "{frames:?}");
+        assert!(frames.last().is_some_and(|&f| f < 20), "{frames:?}");
+        assert_eq!(world.pool.slots[PLAYER].hp, 500);
+    }
+    // Right on the ground the original has a rule of its own: it throws them up a little.
+    for frame in 180..=191 {
+        let mut world = posed(&db, FIGHTER, frame, 0);
+        let frames = frames_until_up(&mut world, &db, LIMIT + 200);
+        assert!(
+            frames.last().is_some_and(|&f| f < 20),
+            "{frame}: {frames:?}"
+        );
+    }
+}
+
 #[test]
 fn those_who_still_fall_land_by_themselves() {
     let db = synthetic_db();
-    for frame in [ON_FIRE, 108] {
+    for frame in [ON_FIRE, 108, 180, 186] {
         let mut world = posed(&db, FIGHTER, frame, -9000);
         let lands = (1..).find(|_| {
             step(&mut world, &db);
@@ -233,6 +291,13 @@ fn nobody_in_any_edition_waits_for_good() {
         let db = dist.load_edition_db(edition);
         let mut waited = 0;
         for file in db.files.iter().filter(|file| file.obj_type == 0) {
+            // Those who lie in the ground can fall in frames with another state, if only in NTSD.
+            for frame in 180..=191 {
+                let mut world = posed(&db, file.id, frame, 48);
+                let frames = frames_until_up(&mut world, &db, 10 * LIMIT);
+                let up = frames.last().is_some_and(|&f| f < 20);
+                assert!(up, "{edition:?} {} from {frame}: {frames:?}", file.id);
+            }
             for frame in [100, 101, 108, 109, 203, 204, 205, 206] {
                 let state = file.frames.get(frame).map_or(0, |f| f.state);
                 if !matches!(state, 6 | 18) {
@@ -249,6 +314,58 @@ fn nobody_in_any_edition_waits_for_good() {
             }
         }
         assert!(waited > 100, "{edition:?}: only {waited} needed the limit");
+    }
+}
+
+/// Every throw of every edition, struck down in the tick in which it should let go. The victim is below
+/// the ground at that moment, and gets up again.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn a_throw_that_is_struck_down_does_not_leave_anybody_in_the_ground() {
+    const CAUGHT: usize = 130;
+    let dist = DistDir::locate();
+    for edition in Edition::ALL {
+        let db = dist.load_edition_db(edition);
+        let (mut throws, mut below) = (0, 0);
+        for file in db.files.iter().filter(|file| file.obj_type == 0) {
+            let throwing = (0..400).filter(|&id| {
+                file.frames.get(id).is_some_and(|frame| {
+                    let hold = &frame.cpoint;
+                    let speed = hold.throwvx;
+                    let throws = !matches!(speed, 0 | -842_150_451) && speed.abs() < 1000;
+                    frame.state == 9 && hold.kind == 1 && throws
+                })
+            });
+            for id in throwing {
+                throws += 1;
+                let mut world = posed(&db, 1, CAUGHT as u32, 0);
+                assert!(world.spawn_fighter(&db, PLAYER, 1, 1, 500, 420, true));
+                place(&mut world, &db, 20, file.id, id as u32, (460, 0));
+                world.pool.slots[20].cpoint_catcher = PLAYER as i32;
+                // The first blow meets armour or a guard: nobody lets go, but there is a pause.
+                world.pool.slots[20].shaking = -5;
+                let victim = &mut world.pool.slots[PLAYER];
+                (victim.frame_id1, victim.frame_id2) = (CAUGHT as u32, CAUGHT as u32);
+                (victim.cpoint_caught, victim.blink_time) = (20, 0);
+                step(&mut world, &db);
+                // The second one does not.
+                world.pool.slots[20].frame_id1 = 220;
+                step(&mut world, &db);
+                let victim = &world.pool.slots[PLAYER];
+                let sunk = victim.y > 0 && (180..=191).contains(&victim.frame_id1);
+                below += u32::from(sunk);
+                world.pool.exists[20] = false;
+                let frames = frames_until_up(&mut world, &db, LIMIT + 200);
+                let who = format!("{edition:?} {} at {id}", file.id);
+                assert!(frames.last().is_some_and(|&f| f < 20), "{who}: {frames:?}");
+                assert!(
+                    !sunk || frames.iter().any(|f| matches!(f, 230 | 231)),
+                    "{who}"
+                );
+            }
+        }
+        println!("{edition:?}: {below} of {throws} throws leave the victim below the ground");
+        assert!(below > 20, "{edition:?}: {below} of {throws}");
     }
 }
 

@@ -31,10 +31,10 @@ use lf2_core::{
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
     KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
-    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_ROWING,
-    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
-    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
-    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
+    STATE_ROWING, STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY,
+    TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON,
+    TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef};
 
@@ -161,10 +161,13 @@ impl Default for PauseTimers {
 /// Ticks that a character may stand on the ground in a move that only a landing ends. After that the
 /// character lands.
 ///
-/// Fire and the roll in the air go on until the character comes down. Somebody who is already down
-/// stays like that for good, loses nothing and cannot act. Weak fire sets people alight without
+/// Fire, the roll in the air and a fall go on until the character comes down. Somebody who is already
+/// down stays like that for good, loses nothing and cannot act. Weak fire sets people alight without
 /// throwing them, some of Kate's fighters can turn from burning into the roll, and her Woody gets
-/// into it when a jump is cut short. The original has no limit, see `docs/original-parity.md`.
+/// into it when a jump is cut short. In all editions a throw begins with the victim below the ground,
+/// and leaves them there when the thrower is struck down in that very tick. The flash of Kate's
+/// Firce777 holds people a little below it too, where a flute can turn them into a fall. The
+/// original has no limit, see `docs/original-parity.md`.
 pub const OVERDUE_LANDING_TICKS: u16 = 60;
 
 /// Whether only a landing ends this frame. The engine puts everybody into the same frames for that.
@@ -172,7 +175,9 @@ pub const OVERDUE_LANDING_TICKS: u16 = 60;
 const fn waits_for_landing(frame: u32, state: u32) -> bool {
     matches!(
         (state, frame),
-        (STATE_ROWING, 100 | 101 | 108 | 109) | (STATE_BURNING, 203..=206)
+        (STATE_ROWING, 100 | 101 | 108 | 109)
+            | (STATE_BURNING, 203..=206)
+            | (STATE_FALLING, 180..=191)
     )
 }
 

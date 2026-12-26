@@ -885,6 +885,8 @@ impl Lf2Renderer {
 
     /// Parity: `0x0040de30` (`draw_character` with OOB fallback,
     /// `pic == 999`, `state == 9997` clamp, and `< 1/3 HP` blood drop).
+    ///
+    /// Returns the part of the screen that the picture takes up, if there is one.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_character(
         &mut self,
@@ -896,16 +898,15 @@ impl Lf2Renderer {
         pic_offset: i32,
         shake_dir: i32,
         bars_texture: Option<TextureId>,
-    ) {
+    ) -> Option<Rect> {
         let layout =
             compute_entity_draw_pos(file, entity, camera_x, camera_y, pic_offset, shake_dir);
         if !layout.valid {
-            return;
+            return None;
         }
-        let Some(frame) = file.frames.get(entity.frame_id as usize) else {
-            return;
-        };
+        let frame = file.frames.get(entity.frame_id as usize)?;
 
+        let mut drawn = None;
         if frame.pic != 999 {
             let mut loaded_sheet: Option<(usize, TextureId)> = None;
             let resolved = resolve_sprite_pic(file, frame.pic, layout.pic_offset, |sheet_idx| {
@@ -927,6 +928,12 @@ impl Lf2Renderer {
                         entity.facing == FACING_LEFT,
                         255,
                     );
+                    drawn = Some(Rect::new(
+                        layout.screen_x,
+                        layout.screen_y,
+                        src_rect.w,
+                        src_rect.h,
+                    ));
                 }
             }
         }
@@ -939,6 +946,7 @@ impl Lf2Renderer {
                 self.draw_rect(layout.blood_x, layout.blood_y, 1, 3, 255, 0, 0, 255, true);
             }
         }
+        drawn
     }
 
     /// Ground shadow blitting (`alpha = 180`).

@@ -759,11 +759,12 @@ pub fn attack_process(
                         &eff,
                     );
 
-                if is_healed_by_chest(att_file, injured, inj_file, inj_f1.state, defended, &eff) {
+                if goes_on_at_chest(att_file, injured, inj_file, inj_f1.state, defended, &eff) {
                     // A blow that is warded off does a tenth, which leaves nothing of so little.
                     if !defended {
                         let dmg = injury_to(injured, &eff);
                         hurt(injured, inj_file.obj_type, dmg, credit_slot, &mut effects);
+                        injured.fall += fall_of(&eff);
                     }
                     // The chest itself goes on as after a blow, so it comes round as often.
                     attacker.shaking = 3;
@@ -984,11 +985,24 @@ fn hurt(
     }
 }
 
-/// Whether an open chest of Kate's editions heals somebody without a blow. It touches whoever is next
-/// to it every 15 ticks. In the original each touch starts over what they are doing, and whatever takes
-/// longer never ends: a daze, a stagger between two chests, a long move of somebody in armour. They can
-/// do nothing about it. Whoever is free to act still staggers.
-fn is_healed_by_chest(
+/// What an attack brings somebody closer to being knocked down.
+fn fall_of(eff: &Itr) -> i32 {
+    if eff.fall == 0 {
+        20
+    } else {
+        eff.fall
+    }
+}
+
+/// Whether somebody goes on with what they are doing when an open chest of Kate's editions touches them.
+/// Some chests heal, some are traps and hurt. Either kind touches whoever is next to it every 15 ticks.
+/// In the original each touch starts over what they are doing, and whatever takes longer never ends: a
+/// daze, a stagger between two chests, a long move of somebody in armour. They can do nothing about it.
+///
+/// Whoever is free to act still staggers, and the touch that takes the last HP still knocks down. So does
+/// a blow that is no mere touch: Tobi of NTSD is an object of the same type. Somebody in armour who is
+/// held has nothing of their own to go on with, and a touch may free them.
+fn goes_on_at_chest(
     att_file: &lf2_data::FileDef,
     injured: &Object,
     inj_file: &lf2_data::FileDef,
@@ -996,13 +1010,20 @@ fn is_healed_by_chest(
     defended: bool,
     eff: &Itr,
 ) -> bool {
+    let (dmg, fall) = if defended {
+        (0, 0)
+    } else {
+        (injury_to(injured, eff), injured.fall)
+    };
     att_file.obj_type == TYPE_CRIMINAL
-        && eff.injury < 0
         && inj_file.obj_type == TYPE_CHARACTER
-        && injured.hp > 0
-        && (defended
-            || (matches!(inj_state, STATE_INJURED_1 | STATE_DIZZY)
-                && injured.fall + eff.fall <= 60))
+        && injured.hp > dmg.max(0)
+        && fall + fall_of(eff) <= 60
+        && match inj_state {
+            STATE_INJURED_1 | STATE_DIZZY => true,
+            STATE_PICKED_CAUGHT => false,
+            _ => defended,
+        }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1076,7 +1097,7 @@ fn apply_plain_hit(
 
     // Poison and the like take from `fall`, below zero too. Whoever has none left is hurt without a
     // stagger, and takes that much more to be knocked down later.
-    injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
+    injured.fall += fall_of(eff);
 
     if inj_f3.state == STATE_ICE
         || inj_f4.state == STATE_FALLING

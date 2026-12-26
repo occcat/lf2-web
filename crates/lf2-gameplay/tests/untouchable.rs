@@ -372,20 +372,27 @@ fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
 ///
 /// The one in NTSD is an illusion of Itachi, who cannot be seen. It vanishes when a signal comes, as
 /// with `LOST_SIGNAL_TICKS`, and otherwise hangs the stage just like Articuno. Yamato stands on the
-/// post he put up, which holds him (417, `vaction: 17`), and gets down with a key, which nobody
-/// without HP presses. As an enemy he only comes on without HP, and so puts up none.
+/// post he put up, which holds him (417, `vaction: 17`), and gets down with a key. Nobody without HP
+/// presses one, and to whoever owes MP it does nothing. Owing MP keeps Kiba running as a dog as well.
+/// As enemies both only come on without HP, and so do neither.
 #[test]
 #[ignore = "needs the real game data in dist/"]
-fn only_articuno_an_illusion_and_a_man_on_his_post_stay_untouchable() {
+fn nobody_else_stays_where_no_hit_gets() {
     const LONG: u16 = 900;
-    /// The HP and the most it can have: before F9, after it, and of those who come on without.
-    const WITH_HP: [(i32, i32); 3] = [(10_000, 10_000), (0, 10_000), (0, 0)];
+    /// The HP, the most it can have, and the MP: before F9, after it, of those who come on without
+    /// HP, and of those who owe MP because Neji (4) hit them.
+    const WITH: [(i32, i32, i32); 4] = [
+        (10_000, 10_000, 500),
+        (0, 10_000, 500),
+        (0, 0, 500),
+        (10_000, 10_000, -1000),
+    ];
     let mut stay = Vec::new();
     for edition in Edition::ALL {
         let db = DistDir::locate().load_edition_db(edition);
         for (index, file) in (0..).zip(&db.files).filter(|(_, file)| file.obj_type == 0) {
             let frames = (0..400).filter(|&frame| file.frames.is_present(frame));
-            for (frame, (hp, max_hp)) in frames.flat_map(|frame| WITH_HP.map(|hp| (frame, hp))) {
+            for (frame, with) in frames.flat_map(|frame| WITH.map(|with| (frame, with))) {
                 let mut world = WorldState::new(edition);
                 world.mode = GameMode::Stage;
                 world.set_background(&db.backgrounds[1], 1);
@@ -395,7 +402,8 @@ fn only_articuno_an_illusion_and_a_man_on_his_post_stay_untouchable() {
                 put_enemy(&mut world, &db, ENEMY, frame as u32);
                 let enemy = &mut world.pool.slots[ENEMY];
                 enemy.file_idx = FileIdx(index);
-                (enemy.hp, enemy.dark_hp, enemy.max_hp) = (hp, max_hp, max_hp);
+                (enemy.hp, enemy.max_hp, enemy.mp) = with;
+                enemy.dark_hp = enemy.max_hp;
                 if (file.frames.get(frame as usize)).is_some_and(|frame| frame.state == 12) {
                     // Nobody falls on the ground.
                     (enemy.y, enemy.y_position) = (-60, -60.0);
@@ -409,7 +417,7 @@ fn only_articuno_an_illusion_and_a_man_on_his_post_stay_untouchable() {
                     }
                 }
                 if count(&world) > 0 {
-                    stay.push((edition, file.id, frame, (hp, max_hp)));
+                    stay.push((edition, file.id, frame, with));
                 }
             }
         }
@@ -417,13 +425,29 @@ fn only_articuno_an_illusion_and_a_man_on_his_post_stay_untouchable() {
     let articuno = |edition| {
         let flying = [320..=335, 340..=355, 360..=367, 370..=385];
         (flying.into_iter().flatten())
-            .flat_map(move |frame| WITH_HP.map(|hp| (edition, 99, frame, hp)))
+            .flat_map(move |frame| WITH.map(|with| (edition, 99, frame, with)))
     };
     let mut expected: Vec<_> = articuno(Edition::Kate2).collect();
     expected.extend(articuno(Edition::Kate3));
-    let [full, after_f9, never] = WITH_HP;
+    let [full, after_f9, never, in_debt] = WITH;
     expected.push((Edition::Ntsd, 13, 17, after_f9));
     expected.push((Edition::Ntsd, 13, 17, never));
+    expected.push((Edition::Ntsd, 13, 17, in_debt));
+    expected.extend([319, 320, 324].map(|frame| (Edition::Ntsd, 12, frame, in_debt)));
     expected.push((Edition::Ntsd, 9, 389, full));
+    expected.push((Edition::Ntsd, 9, 389, in_debt));
     assert_eq!(stay, expected);
+
+    let db = DistDir::locate().load_edition_db(Edition::Ntsd);
+    let phases = db.stages.stages.values().flat_map(|stage| &stage.phases);
+    let enemies = phases.flat_map(|phase| &phase.enemies);
+    let mut both: Vec<_> = (enemies.filter(|enemy| [12, 13].contains(&enemy.id)))
+        .map(|enemy| (enemy.id, enemy.hp))
+        .collect();
+    both.sort_unstable();
+    assert_eq!(
+        both,
+        [(12, 0), (13, 0)],
+        "Kiba and Yamato come on without HP"
+    );
 }

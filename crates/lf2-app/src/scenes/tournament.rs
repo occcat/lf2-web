@@ -123,7 +123,6 @@ impl TournamentScene {
 
         if mgr.state == TournamentState::Victory {
             if k_attack || k_defend || input.is_mouse_lbutton_just_pressed() {
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
             }
             return actions;
@@ -135,10 +134,8 @@ impl TournamentScene {
         if mgr.state == TournamentState::Select {
             if k_up {
                 self.cursor = (self.cursor + c_count) % (c_count + 1);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             } else if k_down {
                 self.cursor = (self.cursor + 1) % (c_count + 1);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             }
 
             let mx = input.mouse_x as i32;
@@ -172,7 +169,6 @@ impl TournamentScene {
                     } else {
                         TournamentController::Human
                     };
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 }
                 if k_left || k_right || click_cycle_char {
                     let dir = if k_left && !k_right && !click_cycle_char {
@@ -193,7 +189,6 @@ impl TournamentScene {
                     } else if let Some(entry) = roster.get(next_ridx) {
                         c.set_character(entry.id as i32, &entry.name);
                     }
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 }
             }
 
@@ -203,7 +198,7 @@ impl TournamentScene {
                 mgr.autofill_randoms(&candidates, &mut world.rng);
                 mgr.shuffle_bracket(&mut world.rng);
                 mgr.state = TournamentState::Ladder;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
+                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 return actions;
             }
 
@@ -222,8 +217,14 @@ impl TournamentScene {
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
         if k_attack || input.is_mouse_lbutton_just_pressed() {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
-            actions.extend(Self::step_next_match(roster, slots, world));
+            let next = Self::step_next_match(roster, slots, world);
+            // `0x00432AB0`, `0x00434AB0`: the fanfare belongs to the champions.
+            let sound = match world.tournament_mgr.state {
+                TournamentState::Victory => UiSoundId::Pass,
+                _ => UiSoundId::Ok,
+            };
+            actions.push(HostAction::PlayUiSound(sound));
+            actions.extend(next);
             return actions;
         }
         if k_defend {

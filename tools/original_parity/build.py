@@ -66,11 +66,17 @@ RANDOM = {
         81 81  29 39 4 29 59  2 30 30
     """.split()],
 }
+# Which of its own sounds the game plays. The callee takes it in ECX, so the decompiled calls do not
+# say. Read from the machine code of 2.0a, where every call follows `mov ecx, <sound>`: the arrow at
+# 0x004383a5 and "STAGE CLEAR!" at 0x004385ed, the end of a match at 0x0041ddef. The numbers are those
+# of `UiSoundId`, in the order in which 0x0043cf40 loads them.
+JOIN, OK, CANCEL, PASS, END = range(700, 705)
+SOUNDS = {"00437860": [OK, PASS], "0041bc90": [END]}
 # Calls that say what a stage shows and plays. They only leave a note, see `note` below.
 NOTED = {
     "0043f010": "(x, y, picture, ...) note(1, x, y, picture)",
     "00415160": "(x, y, w, h, color) note(2, x, y, h)",
-    "00401a30": "(...) note(3, 0, 0, 0)",  # a short sound
+    "00401a30": "(sound) note(3, sound, 0, 0)",  # one of the game's own sounds
     "00402020": "(path) note(4, 0, 0, 0)",  # music
     "00402100": "(...) note(5, 0, 0, 0)",  # silence
 }
@@ -150,6 +156,9 @@ def prepare(root, address):
     text = in_order(text, r"FUN_004450d0\(\)", FTOL.get(address, []), f"{address} _ftol")
     text = in_order(
         text, r"FUN_00417170\(\)", [f"FUN_00417170(0,{r})" for r in RANDOM.get(address, [])], f"{address} random"
+    )
+    text = in_order(
+        text, r"FUN_00401a30\(0\)", [f"FUN_00401a30({s})" for s in SOUNDS.get(address, [])], f"{address} sounds"
     )
     # Some draws carry stack slots of an earlier call behind their two arguments.
     text = re.sub(r"(FUN_00417170\(\w+,\w+),[^()]*\)", r"\1)", text)

@@ -490,7 +490,13 @@ impl BattleSetupScene {
         let mx = input.mouse_x as i32;
         let my = input.mouse_y as i32;
         let lclick = input.is_mouse_lbutton_just_pressed();
+        let panel = layout::panel(self.editing_team.min(1));
+        let in_panel = self.panel_open() && contains(panel, mx, my);
         let clicked = lclick.then(|| self.click(mx, my, edition)).flatten();
+        let mut changed = match clicked {
+            Some(ROW_FORMATION) => in_panel,
+            row => matches!(row, Some(ROW_RATIO | ROW_DEFENSE)),
+        };
         if mouse_moved && !lclick && !self.panel_open() {
             if let Some((row, team)) = Self::row_at(mx, my) {
                 // Its panel would cover what the mouse is moving to.
@@ -503,10 +509,8 @@ impl BattleSetupScene {
 
         if k_up {
             self.cursor = (self.cursor + ROWS - 1) % ROWS;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         } else if k_down {
             self.cursor = (self.cursor + 1) % ROWS;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
         let team_idx = self.editing_team.min(1);
@@ -535,12 +539,13 @@ impl BattleSetupScene {
                 }
                 _ => {}
             }
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+            changed |= !matches!(self.cursor, ROW_TEAM | ROW_FIGHT);
         }
 
         let fight = (k_attack && self.cursor == ROW_FIGHT) || clicked == Some(ROW_FIGHT);
-        if fight || clicked.is_some() {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+        // Like joining. Going to a row or opening the panel makes no sound (`0x00438B40`).
+        if fight || changed {
+            actions.push(HostAction::PlayUiSound(UiSoundId::Join));
         }
         if k_defend && !fight {
             actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));

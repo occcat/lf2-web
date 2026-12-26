@@ -148,7 +148,10 @@ impl NetLobbyScene {
         self.state = NetLobbyState::HostWaiting;
         self.hint.clear();
         self.status_msg = format!("Waiting for opponent on {}:{}", self.local_ip, port);
-        vec![HostAction::NetStartHost { port }]
+        vec![
+            HostAction::PlayUiSound(UiSoundId::Ok),
+            HostAction::NetStartHost { port },
+        ]
     }
 
     pub fn connect_client(&mut self, is_web: bool, ip: &str, port: u16) -> Vec<HostAction> {
@@ -161,10 +164,13 @@ impl NetLobbyScene {
         self.state = NetLobbyState::ClientConnecting;
         self.hint.clear();
         self.status_msg = format!("Connecting to {ip}:{port}...");
-        vec![HostAction::NetConnectClient {
-            ip: ip.to_string(),
-            port,
-        }]
+        vec![
+            HostAction::PlayUiSound(UiSoundId::Ok),
+            HostAction::NetConnectClient {
+                ip: ip.to_string(),
+                port,
+            },
+        ]
     }
 
     pub fn mark_connected(&mut self) -> Vec<HostAction> {
@@ -181,6 +187,7 @@ impl NetLobbyScene {
     pub fn cancel_and_exit(&mut self) -> Vec<HostAction> {
         self.state = NetLobbyState::Menu;
         vec![
+            HostAction::PlayUiSound(UiSoundId::Cancel),
             HostAction::NetCancelAndExit,
             HostAction::ChangeScene(SceneId::Title),
         ]
@@ -248,10 +255,8 @@ impl NetLobbyScene {
 
         if k_up {
             self.cursor = (self.cursor + 2) % 3;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         } else if k_down {
             self.cursor = (self.cursor + 1) % 3;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
         if k_attack || (hovered.is_some() && input.is_mouse_lbutton_just_pressed()) {
@@ -264,6 +269,7 @@ impl NetLobbyScene {
                         self.status_msg.clear();
                         self.ip_input.clear_and_activate();
                         self.state = NetLobbyState::ClientIpInput;
+                        actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                     }
                 }
                 _ => actions.extend(self.cancel_and_exit()),
@@ -302,7 +308,8 @@ mod tests {
         let mut lobby = NetLobbyScene::new();
         let mut input = InputState::new();
         lobby.cursor = 1;
-        tap(&mut lobby, &mut input, ENTER);
+        let ok = HostAction::PlayUiSound(UiSoundId::Ok);
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), vec![ok]);
         assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
         assert_eq!(tap(&mut lobby, &mut input, ENTER), vec![], "still empty");
         assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
@@ -316,10 +323,13 @@ mod tests {
         }
         assert_eq!(
             tap(&mut lobby, &mut input, ENTER),
-            vec![HostAction::NetConnectClient {
-                ip: "10.7.3.2".into(),
-                port: DEFAULT_NET_PORT
-            }]
+            vec![
+                HostAction::PlayUiSound(UiSoundId::Ok),
+                HostAction::NetConnectClient {
+                    ip: "10.7.3.2".into(),
+                    port: DEFAULT_NET_PORT
+                }
+            ]
         );
         assert_eq!(lobby.state, NetLobbyState::ClientConnecting);
     }
@@ -338,6 +348,7 @@ mod tests {
             assert_eq!(
                 tap(&mut lobby, &mut input, VirtualKey::Escape.as_u8()),
                 vec![
+                    HostAction::PlayUiSound(UiSoundId::Cancel),
                     HostAction::NetCancelAndExit,
                     HostAction::ChangeScene(SceneId::Title)
                 ]
@@ -383,9 +394,12 @@ mod tests {
         assert_eq!(lobby.state, NetLobbyState::HostWaiting);
         assert_eq!(
             desk_acts,
-            vec![HostAction::NetStartHost {
-                port: DEFAULT_NET_PORT
-            }]
+            vec![
+                HostAction::PlayUiSound(UiSoundId::Ok),
+                HostAction::NetStartHost {
+                    port: DEFAULT_NET_PORT
+                }
+            ]
         );
     }
 }

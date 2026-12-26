@@ -201,13 +201,11 @@ impl OptionsUi {
             if vk == VirtualKey::Escape.as_u8() {
                 self.cancel_rebind();
                 self.held_key = Some(vk);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
                 return (true, actions);
             }
             if vk != 0 {
                 self.apply_rebind(vk as i32);
                 self.held_key = Some(vk);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 return (true, actions);
             }
             return (false, actions);
@@ -222,7 +220,6 @@ impl OptionsUi {
             if vk == VirtualKey::Return.as_u8() || vk == VirtualKey::Escape.as_u8() {
                 self.finish_editing_name();
                 self.held_key = Some(vk);
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 return (true, actions);
             }
             if vk == VirtualKey::Backspace.as_u8() {
@@ -255,7 +252,8 @@ impl OptionsUi {
         }
     }
 
-    /// Handles a left mouse click at `(mx, my)`.
+    /// Handles a left mouse click at `(mx, my)`. Names and keys are changed without a sound
+    /// (`0x004246B0`).
     pub fn handle_mouse_click(
         &mut self,
         mx: i32,
@@ -276,16 +274,16 @@ impl OptionsUi {
                 for p in 0..self.cfg.players.len() {
                     if hit(name_box(p)) {
                         self.start_editing_name(p);
-                        return vec![ok];
+                        return Vec::new();
                     }
                     if let Some(row) = (0..KEY_ROWS.len()).find(|&row| hit(key_box(p, row))) {
                         self.start_rebind(p, KEY_ROWS[row]);
-                        return vec![ok];
+                        return Vec::new();
                     }
                 }
                 if hit(DEFAULTS_BUTTON) {
                     self.reset_to_defaults();
-                    return vec![HostAction::PlayUiSound(UiSoundId::Join)];
+                    return Vec::new();
                 }
                 if hit(FULLSCREEN_BUTTON) {
                     return vec![HostAction::ToggleFullscreen, ok];
@@ -369,14 +367,14 @@ mod tests {
         ui.start_rebind(0, CtrlAction::Attack);
         let (c1, a1) = ui.handle_key_down(VirtualKey::Escape.as_u8(), false, false, &live);
         assert!(c1 && !ui.is_rebinding());
-        assert_eq!(a1, vec![HostAction::PlayUiSound(UiSoundId::Cancel)]);
+        assert_eq!(a1, []);
 
         // Rebind P1 Attack to 'U'
         ui.start_rebind(0, CtrlAction::Attack);
         let (c2, a2) = ui.handle_key_down(b'U', false, false, &live);
         assert!(c2 && !ui.is_rebinding());
         assert_eq!(ui.cfg.action_key(0, CtrlAction::Attack), b'U' as i32);
-        assert_eq!(a2, vec![HostAction::PlayUiSound(UiSoundId::Ok)]);
+        assert_eq!(a2, []);
 
         // Click Save button -> emits SaveControlConfig + ChangeScene(Title)
         let acts_save = ui.handle_mouse_click(580, 455, &live);

@@ -722,12 +722,12 @@ impl WorldState {
             FKEY_SECRET_LF2NET => {
                 rec_out.unlock_flags |= ReplayUnlockBits::LF2NET;
                 self.cheat_lf2net = !self.cheat_lf2net;
-                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
+                self.world_events.push(WorldEvent::UiSound(UiSoundId::Pass));
             }
             FKEY_SECRET_HEROFIGHTER => {
                 rec_out.unlock_flags |= ReplayUnlockBits::HEROFIGHTER;
                 self.cheat_herofighter = !self.cheat_herofighter;
-                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
+                self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
             }
             v if v == VirtualKey::F1 as u8 && can_pause => {
                 self.pause_req = 1 - self.pause_state;
@@ -735,7 +735,6 @@ impl WorldState {
                 self.battle_paused = self.pause_req == 1;
                 self.world_events
                     .push(WorldEvent::BgmPause(self.battle_paused));
-                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
             v if v == VirtualKey::F2 as u8 && can_pause => {
                 self.pause_next = 1;

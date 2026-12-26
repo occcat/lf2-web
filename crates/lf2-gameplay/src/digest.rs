@@ -9,7 +9,7 @@ use crate::{
     BattleSkirmishRuntime, BattleUnitSlot, ComputerTeam, CorpseTimers, HitSpark, LostSignal,
     LuaDialogueBanner, Object, ObjectPool, OutOfReach, OverdueLanding, PauseTimers,
     PlayerSlotConfig, StageActiveQueueSlot, StageRuntime, StageUnitSpawnState, SurvivalDifficulty,
-    SurvivalRuntime, TournamentContestant, TournamentController, TournamentDifficulty,
+    SurvivalRuntime, Swept, TournamentContestant, TournamentController, TournamentDifficulty,
     TournamentManager, TournamentMatch, TournamentMatchType, TournamentRound, TournamentSeat,
     TournamentState, Untouchable, WorldEvent, WorldState, IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS,
     LOST_SIGNAL_TICKS, MAX_PAUSE_TICKS, OUT_OF_REACH_TICKS, OVERDUE_LANDING_TICKS,
@@ -307,6 +307,16 @@ impl Digest for LostSignal {
     }
 }
 
+/// Adds nothing without F9. Afterwards every tick counts, because the first one already decides what
+/// becomes of an enemy who drinks.
+impl Digest for Swept {
+    fn digest(&self, sink: &mut impl Sink) {
+        if *self != Self::default() {
+            self.0.digest(sink);
+        }
+    }
+}
+
 /// Written from half of the limit onwards and during a break, for the reasons given above.
 impl Digest for PauseTimers {
     fn digest(&self, sink: &mut impl Sink) {
@@ -468,7 +478,7 @@ digest_structs! {
         armor_multiplier, player_index, total_attack, hp_lost, mp_used, owner, kills,
         get_weapon_counter, enemy, team, #[output] spark_count, #[output] sparks, blocked_up, blocked_down,
         blocked_left, blocked_right, chase_target, ai_target_x, ai_target_z, follow_order,
-        input_history, out_of_reach, untouchable, overdue_landing, lost_signal, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
+        input_history, out_of_reach, untouchable, overdue_landing, lost_signal, swept, vars, tag, tag_len, lua_spawn_notified, lua_last_frame_notified,
         #[within_tick] walk_frame,
     }
 }
@@ -652,6 +662,7 @@ mod tests {
         assert!(notices(
             |w| w.pool.slots[3].lost_signal.0 = LOST_SIGNAL_TICKS / 2
         ));
+        assert!(notices(|w| w.pool.slots[3].swept.0 = 1));
         assert!(notices(|w| w.computer_team.late = LATE_COMPUTER_TICKS / 2));
         assert!(notices(|w| w.computer_team.idle = IDLE_COMPUTER_TICKS / 2));
         // Slots without an object still count where the engine looks at them.

@@ -87,6 +87,24 @@ impl Default for CorpseTimers {
 /// up to 686 ticks. The limit only brings that same end sooner.
 pub const OUT_OF_REACH_TICKS: u16 = 450;
 
+/// Stage mode: for how many ticks the only enemies left may be such that nobody can hit them, see
+/// [`body_is_far`]. After that they are defeated.
+///
+/// This is a safeguard of the port too. In the last phase of Kate's second edition 5-7, Articuno has
+/// its body 20000 pixels above its picture. A chest lets Dragonite out after 900 ticks, whose blow
+/// reaches that far and ends the stage. But it flies past only once, and it lands too early when there
+/// is nobody to hit in the four ticks before, for instance because the player is lying down. After
+/// that nothing can hit Articuno any more, and the stage hangs in 2.0a too.
+///
+/// The count stands still while there are others to fight, and starts over when the enemy can be hit.
+/// When Dragonite does strike, it is at 920 at most. In 8026 games of all editions nobody else got
+/// beyond 247, and whoever got beyond 900 never went away without the limit.
+pub const UNTOUCHABLE_TICKS: u16 = 1500;
+
+/// How far away from a character its body is out of everybody's reach, in pixels. The whole picture
+/// is 794 wide. Of those who stay like that for good, nobody has it nearer than 20000.
+const FAR_BODY: i64 = 1000;
+
 /// Ticks that a character may wait for a signal, see [`waits_for_signal`]. After that it stands.
 ///
 /// NTSD's Itachi waits like this in frame 152 of his Tsukuyomi for the crow he sent out. If the
@@ -349,6 +367,24 @@ fn shows_body(file: &FileDef, frame: u32) -> bool {
     file.frames.get(frame as usize).is_some_and(|frame| {
         let mut bodies = frame.bdys(&file.frames).iter();
         bodies.any(|body| body.x + body.w > 0 && body.y + body.h > 0)
+    })
+}
+
+/// Whether the frame has a body, but so far away from the character that only an attack made for it
+/// gets there. A frame without a body does not count. Scenes are full of those, and they end.
+fn body_is_far(file: &FileDef, frame: u32) -> bool {
+    /// The way from the character to a span that begins at `start`, along one axis.
+    fn way(start: i32, center: i32, size: i32) -> i64 {
+        let near = i64::from(start) - i64::from(center);
+        near.max(-(near + i64::from(size)))
+    }
+    file.frames.get(frame as usize).is_some_and(|frame| {
+        let bodies = frame.bdys(&file.frames);
+        !bodies.is_empty()
+            && bodies.iter().all(|body| {
+                let across = way(body.x, frame.centerx, body.w);
+                across.max(way(body.y, frame.centery, body.h)) >= FAR_BODY
+            })
     })
 }
 
@@ -1494,6 +1530,7 @@ impl WorldState {
             if lying_dead
                 || self.settle_stuck_corpse(i, file.obj_type, state, held)
                 || self.settle_out_of_reach(i, file)
+                || self.settle_untouchable(db, i, file)
             {
                 if self.pool.slots[i].join_hp > 0 {
                     let (ox, oy, oz, oteam) = {
@@ -1659,6 +1696,41 @@ impl WorldState {
             return false;
         }
         obj.out_of_reach.0 = 0;
+        lay_down(obj);
+        true
+    }
+
+    /// Counts for [`UNTOUCHABLE_TICKS`]. Defeats the enemy in `slot`, puts it on the ground and
+    /// returns `true` once the limit is reached.
+    ///
+    /// Everybody else on the side of the enemies has to be gone or just as untouchable. Dragonite is
+    /// one of them while it flies past, so the count only waits for it and goes on afterwards.
+    fn settle_untouchable(&mut self, db: &AssetDb, slot: usize, file: &FileDef) -> bool {
+        let is_untouchable =
+            |object: &Object, file: &FileDef| object.hp > 0 && body_is_far(file, object.frame_id1);
+        if self.mode != GameMode::Stage
+            || slot < FIRST_DYNAMIC_SLOT
+            || !StageRuntime::is_enemy(&self.pool, db, slot)
+            || !is_untouchable(&self.pool.slots[slot], file)
+        {
+            self.pool.slots[slot].untouchable.0 = 0;
+            return false;
+        }
+        let somebody_else = (FIRST_DYNAMIC_SLOT..MAX_OBJECTS).any(|other| {
+            let object = &self.pool.slots[other];
+            StageRuntime::is_enemy(&self.pool, db, other)
+                && !(db.file(object.file_idx)).is_some_and(|file| is_untouchable(object, file))
+        });
+        if somebody_else {
+            return false;
+        }
+        let obj = &mut self.pool.slots[slot];
+        obj.untouchable.0 += 1;
+        if obj.untouchable.0 < UNTOUCHABLE_TICKS {
+            return false;
+        }
+        obj.untouchable.0 = 0;
+        obj.hp = 0;
         lay_down(obj);
         true
     }

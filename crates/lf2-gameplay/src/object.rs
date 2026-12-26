@@ -10,6 +10,11 @@ use lf2_lua::EntityVars;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OutOfReach(pub u16);
 
+/// For how many ticks this has been one of the only enemies left, and nobody could hit any of them, see
+/// [`UNTOUCHABLE_TICKS`](crate::UNTOUCHABLE_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Untouchable(pub u16);
+
 /// For how many ticks a character on the ground has been in a move that only a landing ends, see
 /// [`OVERDUE_LANDING_TICKS`](crate::OVERDUE_LANDING_TICKS).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -183,6 +188,7 @@ pub struct Object {
     pub follow_order: i32,
     pub input_history: [i32; 5],
     pub out_of_reach: OutOfReach,
+    pub untouchable: Untouchable,
     pub overdue_landing: OverdueLanding,
     pub lost_signal: LostSignal,
 
@@ -327,6 +333,7 @@ impl Object {
             follow_order: 0,
             input_history: [0; 5],
             out_of_reach: OutOfReach(0),
+            untouchable: Untouchable(0),
             overdue_landing: OverdueLanding(0),
             lost_signal: LostSignal(0),
             vars: EntityVars::new(),

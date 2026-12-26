@@ -524,7 +524,7 @@ mod tests {
                 .first()
                 .map(|bar| (bar.hp, bar.max_hp, bar.width))
         };
-        // Placed with 0 HP by the stage and brought back by an explosion with a negative injury.
+        // Placed with 0 HP by the stage and brought back by a healing chest (negative injury).
         assert_eq!(bar(7, 0), Some((7, 7, 46)));
         assert_eq!(bar(0, 0), None);
         assert_eq!(bar(-20, 0), None);

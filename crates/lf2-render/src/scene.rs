@@ -310,8 +310,8 @@ pub fn compute_opponent_hp<'a>(
                 y = (prev.y - 18).max(111);
             }
         }
-        // Kate's second edition has enemies that begin with no HP and no maximum, and an explosion
-        // that gives HP back to them. They get up with more than their maximum.
+        // Kate's second edition has enemies that begin with no HP and no maximum, and a healing
+        // chest that gives HP back to them. They get up with more than their maximum.
         let full = i64::from(o.max_hp.max(o.hp));
         let fill = ((46 * i64::from(o.hp) + full - 1) / full) as i32;
         enemies.push(VisibleOpponent {

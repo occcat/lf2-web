@@ -97,6 +97,8 @@ pub const OUT_OF_REACH_TICKS: u16 = 450;
 /// is nobody to hit in the four ticks before, for instance because the player is lying down. After
 /// that nothing can hit Articuno any more, and the stage hangs in 2.0a too.
 ///
+/// F9 does not help. It takes the HP of Articuno, which flies on all the same.
+///
 /// The count stands still while there are others to fight, and starts over when the enemy can be hit.
 /// When Dragonite does strike, it is at 920 at most. In 8026 games of all editions nobody else got
 /// beyond 247, and whoever got beyond 900 never went away without the limit.
@@ -1690,9 +1692,15 @@ impl WorldState {
     ///
     /// Everybody else on the side of the enemies has to be gone or just as untouchable. Dragonite is
     /// one of them while it flies past, so the count only waits for it and goes on afterwards.
+    ///
+    /// The HP do not matter, because F9 takes them and Articuno flies on. Only the dead who lie are
+    /// left out. They vanish by themselves, and NTSD puts the body of whoever lies far away.
     fn settle_untouchable(&mut self, db: &AssetDb, slot: usize, file: &FileDef) -> bool {
-        let is_untouchable =
-            |object: &Object, file: &FileDef| object.hp > 0 && body_is_far(file, object.frame_id1);
+        let is_untouchable = |object: &Object, file: &FileDef| {
+            let state = (file.frames.get(object.frame_id1 as usize)).map_or(0, |frame| frame.state);
+            let is_about_to_go = object.hp <= 0 && state == STATE_LYING;
+            !is_about_to_go && body_is_far(file, object.frame_id1)
+        };
         if self.mode != GameMode::Stage
             || slot < FIRST_DYNAMIC_SLOT
             || !StageRuntime::is_enemy(&self.pool, db, slot)

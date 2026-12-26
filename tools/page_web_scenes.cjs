@@ -27,7 +27,7 @@ function layoutProblems() {
     if (document.fullscreenElement && !document.fullscreenElement.contains(element)) continue;
     const box = element.getBoundingClientRect();
     if (!box.width || !box.height || box.bottom < 0 || box.top > innerHeight) continue;
-    const scroller = element.closest('.nav-scroll, #charList, #drawerSheet, #drawerParsed, dialog, #sidebar, #functionPanel');
+    const scroller = element.closest('.nav-scroll, #charList, #drawerSheet, #drawerParsed, dialog, #devPanel, #sidebar, #functionPanel');
     if (scroller) {
       const inside = scroller.getBoundingClientRect();
       if (box.top + box.height / 2 < inside.top || box.top + box.height / 2 > inside.bottom) continue; // Scrolled away.
@@ -38,7 +38,7 @@ function layoutProblems() {
       continue;
     }
     const at = document.elementFromPoint(box.left + box.width / 2, Math.min(innerHeight - 1, box.top + box.height / 2));
-    const over = at?.closest('#scrim, #moveDrawer, #sidebar, #functionPanel, #audioSinkPopover');
+    const over = at?.closest('#scrim, #moveDrawer, #devPanel, #sidebar, #functionPanel, #audioSinkPopover');
     if (over && !over.contains(element)) continue; // Something the player has opened on top.
     if (at && at !== element && !element.contains(at) && !at.contains(element) && !at.closest('label')?.contains(element)) {
       found.push(`${name(element)} is covered by ${name(at)}`);
@@ -198,10 +198,13 @@ async function panels({page, album, edition, url}) {
     await sleep(3000); // The fighters blink for 75 ticks at first.
     await pageShot(page, album, `shortcut ${id}`, [!started && 'no match has started'], {shown: await page.run('window.__lf2KateWeb.getEdition()')});
   }
+  await page.clickOn('#devToggle');
+  await sleep(250); // The panel grows out of its button.
   await page.clickOn('#btnHitbox');
   await page.frames(10);
   await pageShot(page, album, 'hit boxes on');
   await page.clickOn('#btnHitbox');
+  await page.clickOn('#closeDev');
   await page.clickOn('#fullscreen');
   await sleep(500);
   const full = await page.run('!!document.fullscreenElement || document.body.className');

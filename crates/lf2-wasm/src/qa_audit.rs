@@ -15,8 +15,8 @@ use std::fmt::Write as _;
 
 /// An effect resting on one spot, or a fighter showing one frame, for this long is reported.
 const PARKED_TICKS: u32 = 300;
-/// A fighter who shows no more than [`LOOP_FRAMES`] different frames for this long, and can neither
-/// stand, walk nor run in the meantime, is reported as looping. Whoever is held is let go before.
+/// A fighter who shows no more than [`LOOP_FRAMES`] different frames for this long without standing,
+/// walking or running in the meantime is reported as looping. Moves and holds end long before.
 const LOOP_TICKS: u32 = 2000;
 const LOOP_FRAMES: usize = 4;
 /// Effects this far outside the arena should already have been recycled.
@@ -387,28 +387,38 @@ impl QaAudit {
                 tally.add(file.obj_type, tick, dwell, dwell == PARKED_TICKS, origin);
             }
             if file.obj_type == TYPE_CHARACTER {
-                self.watch_loop(slot, (file.id, obj.frame_id1), frame.state, obj, origin);
+                let stays = dwell >= PARKED_TICKS;
+                self.watch_loop(slot, file.id, frame.state, stays, obj, origin);
             }
         }
     }
 
-    /// Reports a fighter who goes round a few frames, under the lowest of them. One frame alone is
-    /// `frozen`. Whoever keeps being hit is not to blame, and starts over with every hit.
-    fn watch_loop(&mut self, slot: usize, key: FrameKey, state: u32, obj: &Object, origin: Origin) {
+    /// Reports a fighter who goes round a few frames, under the lowest of them. Whoever `stays` on
+    /// one frame is `frozen` instead. Whoever keeps being hit is not to blame, and starts over with
+    /// every hit.
+    fn watch_loop(
+        &mut self,
+        slot: usize,
+        id: u32,
+        state: u32,
+        stays: bool,
+        obj: &Object,
+        origin: Origin,
+    ) {
         let tick = self.ticks;
         let track = &mut self.tracks[slot];
         let is_hit = obj.hp < track.hp || obj.shaking < 0;
         track.hp = obj.hp;
-        if obj.hp <= 0 || is_hit || matches!(state, STATE_STANDING | STATE_WALKING | STATE_RUNNING)
-        {
+        let can_act = matches!(state, STATE_STANDING | STATE_WALKING | STATE_RUNNING);
+        if obj.hp <= 0 || is_hit || can_act || stays {
             track.round = Loop::starting(tick + 1);
             return;
         }
-        track.round.show(key.1, tick);
+        track.round.show(obj.frame_id1, tick);
         let round = track.round;
         let ticks = round.ticks(tick);
-        if round.len > 1 && ticks >= LOOP_TICKS {
-            let tally = self.looping.entry((key.0, round.lowest())).or_default();
+        if ticks >= LOOP_TICKS {
+            let tally = self.looping.entry((id, round.lowest())).or_default();
             tally.detail = i64::from(state);
             tally.add(TYPE_CHARACTER, tick, ticks, ticks == LOOP_TICKS, origin);
         }

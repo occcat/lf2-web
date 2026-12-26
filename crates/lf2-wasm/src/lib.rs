@@ -1409,6 +1409,12 @@ jump_distancez 3.0
             }
         });
         assert!(quiet(&hit), "somebody got at the fighter: {hit}");
+        let resting = audited_spin(15, 2300, |tick, world| {
+            if tick == 300 {
+                world.pool.slots[0].wait_counter = -1900;
+            }
+        });
+        assert!(quiet(&resting), "one frame alone is frozen: {resting}");
         let fallen = audited_spin(15, 2300, |_, world| world.pool.slots[0].hp = 0);
         assert!(quiet(&fallen), "nobody waits for the fallen: {fallen}");
     }

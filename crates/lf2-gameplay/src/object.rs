@@ -31,8 +31,11 @@ pub struct LostSignal(pub u16);
 /// borrow a slot rather than copy it: changes to a copy do not reach the pool.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Object {
-    /// How many objects this slot has held so far, this one included. Only for drawing, to tell a
-    /// new object from the one that was there before it. The simulation never reads it.
+    /// How many objects this slot has held so far, this one included. Tells a new object from the one
+    /// that was there before it.
+    ///
+    /// The simulation compares it with [`Self::master_births`] and does nothing else with it: two
+    /// computers in a match may have counted from different numbers.
     pub births: u32,
     pub file_idx: FileIdx,
 
@@ -137,7 +140,11 @@ pub struct Object {
     pub attackable_distance: i32,
     pub vulnerable_distance: i32,
 
+    /// Slot of the master of a clone, or -1.
     pub clone: i32,
+    /// [`Self::births`] of that slot when the clone came into being. The slot of a master who has
+    /// left goes to the next object, which is not the master.
+    pub master_births: u32,
     /// Unified shared field `U12 (@0x2F8)`: weapon thrower / deflected-team reference.
     /// Defaults to `None` (equivalent to C++ sentinel `1000`, NEVER `Some(ObjSlot(0))`!).
     pub thrower_slot: Option<ObjSlot>,
@@ -291,6 +298,7 @@ impl Object {
             attackable_distance: 1000,
             vulnerable_distance: 1000,
             clone: -1,
+            master_births: 0,
             thrower_slot: None,
             hp: 500,
             dark_hp: 500,

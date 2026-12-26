@@ -1770,7 +1770,8 @@ impl WorldState {
     /// after whoever started it has fallen. See `docs/original-parity.md`.
     ///
     /// The master may be an object that brought the character on, such as the wind (204) that brings
-    /// some of Naruto's clones. Leaving those out would let the arena fill all the same.
+    /// some of Naruto's clones. Leaving those out would let the arena fill all the same. Such an
+    /// object is gone within a few ticks, and its slot soon belongs to something else.
     fn falls_with_master(&self, edition: Edition, slot: usize) -> bool {
         let clone = &self.pool.slots[slot];
         let Ok(master) = usize::try_from(clone.clone) else {
@@ -1778,7 +1779,9 @@ impl WorldState {
         };
         edition == Edition::Ntsd
             && clone.hp > 0
-            && !(self.pool.exists[master] && self.pool.slots[master].hp > 0)
+            && !(self.pool.exists[master]
+                && self.pool.slots[master].births == clone.master_births
+                && self.pool.slots[master].hp > 0)
     }
 
     fn step_mid_frame_combat<O: SimObserver>(
@@ -2180,7 +2183,7 @@ impl WorldState {
                         o.team,
                         o.click_up,
                         o.click_down,
-                        o.clone,
+                        (o.clone, o.master_births),
                         o.blink_time,
                     )
                 };
@@ -2242,8 +2245,11 @@ impl WorldState {
                         }
                     }
 
-                    let mut resolved_clone_master =
-                        if obj_clone < 0 { i as i32 } else { obj_clone };
+                    let mut master = if obj_clone.0 < 0 {
+                        (i as i32, self.pool.slots[i].births)
+                    } else {
+                        obj_clone
+                    };
                     // ntsd_shadow_clone_master: wind relays (id=204) only survive a few ticks;
                     // owner is a player seat, not necessarily the packed world slot index.
                     if of.obj_type == TYPE_CHARACTER
@@ -2264,7 +2270,7 @@ impl WorldState {
                                     .file(caster.file_idx)
                                     .is_some_and(|cf| cf.obj_type == TYPE_CHARACTER)
                             {
-                                resolved_clone_master = k_slot as i32;
+                                master = (k_slot as i32, caster.births);
                                 break;
                             }
                         }
@@ -2272,7 +2278,7 @@ impl WorldState {
 
                     let no = &mut self.pool.slots[ns];
                     if of.obj_type == TYPE_CHARACTER {
-                        no.clone = resolved_clone_master;
+                        (no.clone, no.master_births) = master;
                         no.blink_time = obj_blink;
                     }
 

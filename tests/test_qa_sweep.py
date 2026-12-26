@@ -215,7 +215,9 @@ class PlanTests(unittest.TestCase):
 
 class RunTests(unittest.TestCase):
     def task(self, name, code, **changes):
-        return qa_sweep.Task(name, "vanilla", "stage", [[sys.executable, "-c", code]], **changes)
+        # `sys.executable` of a virtual environment on Windows only starts the interpreter. A timeout ends
+        # that launcher, and the interpreter keeps the log open for a moment longer.
+        return qa_sweep.Task(name, "vanilla", "stage", [[sys._base_executable, "-c", code]], **changes)
 
     def test_failures_do_not_stop_the_rest_and_workers_are_limited(self):
         lock = threading.Lock()

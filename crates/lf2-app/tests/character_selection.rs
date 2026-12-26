@@ -533,7 +533,7 @@ fn no_fanfare_on_the_way_into_a_stage() {
     let mut app = choose_mode(GameMode::Stage);
     listen(&mut app);
     press(&mut app, 0, &[Attack, Attack]);
-    assert_eq!(heard(&mut app), [Join, Ok]);
+    assert_eq!(heard(&mut app), [Join, Join]);
     wait_for_computers(&mut app);
     assert_eq!(heard(&mut app), []);
     press(&mut app, 0, &[Attack]);
@@ -544,6 +544,28 @@ fn no_fanfare_on_the_way_into_a_stage() {
         app.step_one_tick();
     }
     assert_eq!(heard(&mut app), [], "nobody is beaten yet");
+}
+
+/// Only how many computers there are is answered with the sound of the options.
+#[test]
+fn choosing_a_fighter_and_a_side_sounds_like_joining() {
+    use UiSoundId::{Cancel, Join, Ok};
+    let mut app = choose_mode(GameMode::Vs);
+    listen(&mut app);
+    let person = [(Attack, Join), (Attack, Join), (Right, Ok), (Jump, Cancel)];
+    let person = person.into_iter().chain([(Attack, Join), (Attack, Join)]);
+    let computer = [(Attack, Ok), (Attack, Join), (Right, Ok), (Jump, Cancel)];
+    let computer = computer.into_iter().chain([(Attack, Join), (Attack, Join)]);
+    for (key, sound) in person.chain(computer) {
+        if phase(&app) == CharSelectPhase::Players && seats(&app) == "r-------" {
+            wait_for_computers(&mut app);
+        }
+        press(&mut app, 0, &[key]);
+        // Going from one to the next is silent.
+        let expected = if key == Right { vec![] } else { vec![sound] };
+        assert_eq!(heard(&mut app), expected, "{} {key:?}", seats(&app));
+    }
+    assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
 }
 
 #[test]

@@ -407,7 +407,7 @@ impl CharSelectScene {
                 SeatStep::Empty => leave |= nobody && keys.jump,
                 SeatStep::Fighter if keys.attack => {
                     self.confirm_fighter(seat);
-                    sound(UiSoundId::Ok);
+                    sound(UiSoundId::Join);
                 }
                 SeatStep::Fighter if keys.jump => {
                     self.slots[seat].joined = false;
@@ -416,7 +416,7 @@ impl CharSelectScene {
                 SeatStep::Fighter => self.step_fighter(seat, keys, choices),
                 SeatStep::Team if keys.attack => {
                     self.slots[seat].is_ready = true;
-                    sound(UiSoundId::Ok);
+                    sound(UiSoundId::Join);
                 }
                 SeatStep::Team if keys.jump => {
                     self.choosing_team[seat] = false;
@@ -514,7 +514,7 @@ impl CharSelectScene {
         let confirm = keys.attack || pointer.clicks(Rect::new(x, y, 120, 185));
         if self.choosing_team[seat] {
             if confirm {
-                sound(UiSoundId::Ok);
+                sound(UiSoundId::Join);
                 self.slots[seat].is_ready = true;
             } else if keys.jump {
                 sound(UiSoundId::Cancel);
@@ -523,7 +523,7 @@ impl CharSelectScene {
                 self.step_team(seat, keys);
             }
         } else if confirm {
-            sound(UiSoundId::Ok);
+            sound(UiSoundId::Join);
             self.confirm_fighter(seat);
         } else if keys.jump {
             sound(UiSoundId::Cancel);

@@ -1,6 +1,6 @@
 //! An enemy that nobody can hit must not hang the stage (`UNTOUCHABLE_TICKS`).
 
-use lf2_core::{Edition, FileIdx, GameMode, MemoryVfs};
+use lf2_core::{Edition, FileIdx, GameMode, MemoryVfs, VirtualKey};
 use lf2_data::{encrypt_dat, AssetDb};
 use lf2_gameplay::{FrameInput, Object, WorldState, UNTOUCHABLE_TICKS};
 use lf2_testkit::dist::DistDir;
@@ -16,6 +16,8 @@ const HIDDEN: u32 = 328;
 const NOBODY: u32 = 329;
 /// Has two bodies, and one of them is where the enemy is.
 const TWO: u32 = 302;
+/// Lies, and its body is far above.
+const LYING: u32 = 230;
 
 fn synthetic_db() -> AssetDb {
     let mut vfs = MemoryVfs::new();
@@ -36,6 +38,7 @@ fn synthetic_db() -> AssetDb {
         (STAND, 0, near.to_owned()),
         (219, 15, near.to_owned()),
         (FAR_ABOVE, 3, above.to_owned()),
+        (LYING, 14, above.to_owned()),
         (
             FAR_ASIDE,
             3,
@@ -85,6 +88,19 @@ fn run(world: &mut WorldState, db: &AssetDb, ticks: u16) {
     }
 }
 
+/// Function keys are read in every other tick.
+fn press_f9(world: &mut WorldState, db: &AssetDb) {
+    world.cheat_herofighter = true;
+    let input = FrameInput {
+        fkeys: vec![VirtualKey::F9 as u8],
+        ..Default::default()
+    };
+    let uses = world.f9_uses;
+    while world.f9_uses == uses {
+        world.step_frame(db, &input);
+    }
+}
+
 fn count(world: &WorldState) -> u16 {
     world.pool.slots[ENEMY].untouchable.0
 }
@@ -105,6 +121,22 @@ fn the_last_enemy_is_defeated_when_nobody_can_hit_it() {
     put_enemy(&mut world, &db, OTHER, FAR_ASIDE);
     run(&mut world, &db, UNTOUCHABLE_TICKS);
     assert!(!world.pool.exists[ENEMY] && !world.pool.exists[OTHER]);
+}
+
+/// It takes the HP, but whoever nobody can hit does not fall. The ticks before it count as well.
+#[test]
+fn an_enemy_without_hp_after_f9_goes_too() {
+    let db = synthetic_db();
+    let mut world = stage_with(&db, FAR_ABOVE);
+    run(&mut world, &db, 100);
+    press_f9(&mut world, &db);
+    assert_eq!(world.pool.slots[ENEMY].hp, 0);
+    let left = UNTOUCHABLE_TICKS - count(&world);
+    assert!(left < UNTOUCHABLE_TICKS - 100);
+    run(&mut world, &db, left - 1);
+    assert!(world.pool.exists[ENEMY]);
+    run(&mut world, &db, 1);
+    assert!(!world.pool.exists[ENEMY]);
 }
 
 /// Like an enemy that lies.
@@ -134,7 +166,7 @@ fn only_an_enemy_whose_body_is_far_away_is_counted() {
         ("one of its bodies can be hit", TWO, |_| ()),
         ("hidden next to its picture", HIDDEN, |_| ()),
         ("without a body", NOBODY, |_| ()),
-        ("defeated", FAR_ABOVE, |o| o.hp = 0),
+        ("lies defeated", LYING, |o| o.hp = 0),
         ("an ally", FAR_ABOVE, |o| o.team = 1),
         ("on nobody's side", FAR_ABOVE, |o| o.team = 0),
     ];
@@ -236,8 +268,14 @@ struct Articuno {
 }
 
 /// Plays a phase with it from the start. A player stands aside, never dies, and is `blinking` all the
-/// time or not at all. Everybody else is gone, but not who comes on later.
-fn articuno(edition: Edition, (stage, phase): (u32, u32), blinking: bool) -> Articuno {
+/// time or not at all. Everybody else is gone, but not who comes on later. The player presses F9
+/// after `f9` ticks.
+fn articuno(
+    edition: Edition,
+    (stage, phase): (u32, u32),
+    blinking: bool,
+    f9: Option<u32>,
+) -> Articuno {
     let db = DistDir::locate().load_edition_db(edition);
     let mut world = WorldState::new(edition);
     world.reset_match();
@@ -263,7 +301,7 @@ fn articuno(edition: Edition, (stage, phase): (u32, u32), blinking: bool) -> Art
             world.pool.exists[slot] = false;
         }
     }
-    let full = world.pool.slots[boss].hp;
+    let mut full = world.pool.slots[boss].hp;
     let mut seen = Articuno {
         stays: 0,
         count: 0,
@@ -271,9 +309,13 @@ fn articuno(edition: Edition, (stage, phase): (u32, u32), blinking: bool) -> Art
     };
     while seen.stays < 2 * u32::from(UNTOUCHABLE_TICKS) && world.pool.exists[boss] {
         assert_eq!(world.stage_runtime.current_phase, phase);
+        if f9 == Some(seen.stays) {
+            press_f9(&mut world, &db);
+            full = 0;
+        }
         let enemy = &world.pool.slots[boss];
         seen.count = seen.count.max(enemy.untouchable.0);
-        seen.was_hit |= enemy.hp != full;
+        seen.was_hit |= enemy.hp != full || !(320..386).contains(&enemy.frame_id1);
         let player = &mut world.pool.slots[0];
         (player.hp, player.dark_hp) = (500, 500);
         player.blink_time = if blinking {
@@ -292,22 +334,36 @@ fn articuno(edition: Edition, (stage, phase): (u32, u32), blinking: bool) -> Art
 #[test]
 #[ignore = "needs the real game data in dist/"]
 fn articuno_goes_when_dragonite_has_missed_it() {
-    let missed = articuno(Edition::Kate2, (46, 2), true);
-    assert!(!missed.was_hit, "{missed:?}");
-    let limit = u32::from(UNTOUCHABLE_TICKS);
-    // Dragonite was there for a while, and the count waited for it.
-    assert!((limit..limit + 150).contains(&missed.stays), "{missed:?}");
+    // F9 takes the HP of Articuno, but does not bring it down.
+    for f9 in [None, Some(1200)] {
+        let missed = articuno(Edition::Kate2, (46, 2), true, f9);
+        println!("F9 at {f9:?}: {missed:?}");
+        assert!(!missed.was_hit, "{f9:?} {missed:?}");
+        let limit = u32::from(UNTOUCHABLE_TICKS);
+        // Dragonite was there for a while, and the count waited for it.
+        assert!(
+            (limit..limit + 150).contains(&missed.stays),
+            "{f9:?} {missed:?}"
+        );
+    }
 }
 
 /// The limit does not take the blow away from Dragonite.
 #[test]
 #[ignore = "needs the real game data in dist/"]
 fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
-    for (edition, phase) in [(Edition::Kate2, (46, 2)), (Edition::Kate3, (20, 50))] {
-        let hit = articuno(edition, phase, false);
-        assert!(hit.was_hit, "{edition:?} {hit:?}");
-        assert!(hit.count < UNTOUCHABLE_TICKS / 3 * 2, "{edition:?} {hit:?}");
-        println!("{edition:?} {hit:?}");
+    for (edition, phase, f9) in [
+        (Edition::Kate2, (46, 2), None),
+        (Edition::Kate2, (46, 2), Some(300)),
+        (Edition::Kate3, (20, 50), None),
+    ] {
+        let hit = articuno(edition, phase, false, f9);
+        println!("{edition:?} F9 at {f9:?}: {hit:?}");
+        assert!(hit.was_hit, "{edition:?} {f9:?} {hit:?}");
+        assert!(
+            hit.count < UNTOUCHABLE_TICKS / 3 * 2,
+            "{edition:?} {f9:?} {hit:?}"
+        );
     }
 }
 
@@ -315,16 +371,20 @@ fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
 /// still in such frames after 900 ticks, so the limit takes no other enemy away from the players.
 ///
 /// The one in NTSD is an illusion of Itachi, who cannot be seen. It vanishes when a signal comes, as
-/// with `LOST_SIGNAL_TICKS`, and otherwise hangs the stage just like Articuno.
+/// with `LOST_SIGNAL_TICKS`, and otherwise hangs the stage just like Articuno. Yamato hides in a tree
+/// and comes out when he jumps, which nobody without HP does. No move leads there.
 #[test]
 #[ignore = "needs the real game data in dist/"]
-fn only_articuno_and_an_illusion_stay_untouchable() {
+fn only_articuno_an_illusion_and_a_hidden_man_stay_untouchable() {
     const LONG: u16 = 900;
+    /// The HP and the most it can have: before F9, after it, and of those who come on without.
+    const WITH_HP: [(i32, i32); 3] = [(10_000, 10_000), (0, 10_000), (0, 0)];
     let mut stay = Vec::new();
     for edition in Edition::ALL {
         let db = DistDir::locate().load_edition_db(edition);
         for (index, file) in (0..).zip(&db.files).filter(|(_, file)| file.obj_type == 0) {
-            for frame in (0..400).filter(|&frame| file.frames.is_present(frame)) {
+            let frames = (0..400).filter(|&frame| file.frames.is_present(frame));
+            for (frame, (hp, max_hp)) in frames.flat_map(|frame| WITH_HP.map(|hp| (frame, hp))) {
                 let mut world = WorldState::new(edition);
                 world.mode = GameMode::Stage;
                 world.set_background(&db.backgrounds[1], 1);
@@ -334,6 +394,7 @@ fn only_articuno_and_an_illusion_stay_untouchable() {
                 put_enemy(&mut world, &db, ENEMY, frame as u32);
                 let enemy = &mut world.pool.slots[ENEMY];
                 enemy.file_idx = FileIdx(index);
+                (enemy.hp, enemy.dark_hp, enemy.max_hp) = (hp, max_hp, max_hp);
                 if (file.frames.get(frame as usize)).is_some_and(|frame| frame.state == 12) {
                     // Nobody falls on the ground.
                     (enemy.y, enemy.y_position) = (-60, -60.0);
@@ -347,17 +408,21 @@ fn only_articuno_and_an_illusion_stay_untouchable() {
                     }
                 }
                 if count(&world) > 0 {
-                    stay.push((edition, file.id, frame));
+                    stay.push((edition, file.id, frame, (hp, max_hp)));
                 }
             }
         }
     }
     let articuno = |edition| {
         let flying = [320..=335, 340..=355, 360..=367, 370..=385];
-        (flying.into_iter().flatten()).map(move |frame| (edition, 99, frame))
+        (flying.into_iter().flatten())
+            .flat_map(move |frame| WITH_HP.map(|hp| (edition, 99, frame, hp)))
     };
     let mut expected: Vec<_> = articuno(Edition::Kate2).collect();
     expected.extend(articuno(Edition::Kate3));
-    expected.push((Edition::Ntsd, 9, 389));
+    let [full, after_f9, never] = WITH_HP;
+    expected.push((Edition::Ntsd, 13, 17, after_f9));
+    expected.push((Edition::Ntsd, 13, 17, never));
+    expected.push((Edition::Ntsd, 9, 389, full));
     assert_eq!(stay, expected);
 }

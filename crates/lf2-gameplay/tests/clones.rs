@@ -9,8 +9,6 @@ use lf2_data::{encrypt_dat, AssetDb};
 use lf2_gameplay::{FrameInput, WorldState};
 
 const FIGHTER: u32 = 1;
-/// The same fighter under the number of Naruto.
-const NARUTO: u32 = 2;
 /// An object that brings a fighter on as soon as it is there itself.
 const WIND: u32 = 200;
 const MASTER: usize = 0;
@@ -22,7 +20,6 @@ fn db(edition: Edition) -> AssetDb {
     vfs.write_file(
         "data/data.txt",
         b"<object>\nid: 1 type: 0 file: data\\fighter.dat\n\
-          id: 2 type: 0 file: data\\fighter.dat\n\
           id: 200 type: 3 file: data\\wind.dat\n<object_end>\n\
           <background>\nid: 0 file: bg\\arena.dat\n<background_end>\n"
             .to_vec(),
@@ -38,10 +35,6 @@ fn db(edition: Edition) -> AssetDb {
               <frame> 0 standing pic: 0 state: 0 wait: 3 next: 999 centerx: 40 centery: 79 \
               <frame_end>\n\
               <frame> 230 lying pic: 0 state: 14 wait: 30 next: 230 centerx: 40 centery: 79 \
-              <frame_end>\n\
-              <frame> 300 move pic: 0 state: 15 wait: 9 next: 301 centerx: 40 centery: 79 \
-              <frame_end>\n\
-              <frame> 301 move pic: 0 state: 3 wait: 9 next: 999 centerx: 40 centery: 79 \
               <frame_end>\n",
         ),
     );
@@ -153,24 +146,6 @@ fn whoever_takes_the_slot_of_a_master_is_not_the_master() {
         (slot.x_position, slot.z_position) = (before.x_position, before.z_position);
     };
     assert_eq!(hp_after(another_wind), 0);
-}
-
-/// The wind that brings Naruto on is gone long before the end of the move he comes on with.
-#[test]
-fn naruto_ends_his_move_when_what_brought_him_has_left() {
-    let db = db(Edition::Ntsd);
-    let hp_after = |id: u32, master_left: bool, ticks: u32| {
-        let mut world = after_the_master_fell(&db, GameMode::Vs);
-        world.pool.exists[MASTER] = !master_left;
-        let clone = &mut world.pool.slots[CLONE];
-        (clone.file_idx, clone.frame_id1) = (db.file_by_id(id).unwrap().0, 300);
-        run(&mut world, &db, ticks);
-        world.pool.slots[CLONE].hp
-    };
-    assert_eq!(hp_after(NARUTO, true, 18), 10);
-    assert_eq!(hp_after(NARUTO, true, 25), 0);
-    assert_eq!(hp_after(NARUTO, false, 2), 0, "a master who has fallen");
-    assert_eq!(hp_after(FIGHTER, true, 2), 0);
 }
 
 #[test]

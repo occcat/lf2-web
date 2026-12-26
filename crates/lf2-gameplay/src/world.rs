@@ -32,9 +32,9 @@ use lf2_core::{
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
     KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
     MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING, STATE_ROWING,
-    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STATE_STANDING, STATE_WALKING, STICK_DAT, STONE_DAT,
-    TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK,
-    TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM,
+    TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
+    TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef};
 
@@ -1844,28 +1844,16 @@ impl WorldState {
     /// The master may be an object that brought the character on, such as the wind (204) that brings
     /// some of Naruto's clones. Leaving those out would let the arena fill all the same. Such an
     /// object is gone within a few ticks, and its slot soon belongs to something else.
-    ///
-    /// Naruto himself (2) comes on with a long move, and the wind is gone before he gets anywhere
-    /// with it. He falls once he stands or walks after it. Nobody else is given that time: another
-    /// one of the sand creature (39) comes on in frames that never end and that nobody can hit.
-    fn falls_with_master(&self, db: &AssetDb, slot: usize) -> bool {
-        const NARUTO: u32 = 2;
+    fn falls_with_master(&self, edition: Edition, slot: usize) -> bool {
         let clone = &self.pool.slots[slot];
         let Ok(master) = usize::try_from(clone.clone) else {
             return false;
         };
-        if db.edition != Edition::Ntsd || clone.hp <= 0 {
-            return false;
-        }
-        if self.pool.exists[master] && self.pool.slots[master].births == clone.master_births {
-            return self.pool.slots[master].hp <= 0;
-        }
-        let busy = db.file(clone.file_idx).is_some_and(|file| {
-            let frame = file.frames.get(clone.frame_id1 as usize);
-            file.id == NARUTO
-                && frame.is_some_and(|f| f.state != STATE_STANDING && f.state != STATE_WALKING)
-        });
-        !busy
+        edition == Edition::Ntsd
+            && clone.hp > 0
+            && !(self.pool.exists[master]
+                && self.pool.slots[master].births == clone.master_births
+                && self.pool.slots[master].hp > 0)
     }
 
     fn step_mid_frame_combat<O: SimObserver>(
@@ -2012,7 +2000,7 @@ impl WorldState {
                 continue;
             };
 
-            if pre_file.obj_type == TYPE_CHARACTER && self.falls_with_master(db, i) {
+            if pre_file.obj_type == TYPE_CHARACTER && self.falls_with_master(db.edition, i) {
                 let clone = &mut self.pool.slots[i];
                 (clone.hp, clone.dark_hp) = (0, 0);
             }

@@ -106,6 +106,7 @@ pub struct VisibleOpponent {
     pub x: i32,
     pub y: i32,
     pub hp: i32,
+    /// What a full bar stands for, never less than `hp`.
     pub max_hp: i32,
     /// Filled red bar width in pixels (`1..=46` inside the `48×6` bar frame).
     pub width: i32,
@@ -278,7 +279,6 @@ pub fn compute_opponent_hp<'a>(
             || o.team == ally_team
             || file.id == CRIMINAL_DAT
             || o.hp <= 0
-            || o.max_hp <= 0
             || o.blink_time <= -25
             || (o.frame_id as usize) >= MAX_FRAMES
         {
@@ -310,14 +310,16 @@ pub fn compute_opponent_hp<'a>(
                 y = (prev.y - 18).max(111);
             }
         }
-        let fill = ((46i64 * i64::from(o.hp) + i64::from(o.max_hp) - 1) / i64::from(o.max_hp))
-            .clamp(1, 46) as i32;
+        // Kate's second edition has enemies that begin with no HP and no maximum, and an explosion
+        // that gives HP back to them. They get up with more than their maximum.
+        let full = i64::from(o.max_hp.max(o.hp));
+        let fill = ((46 * i64::from(o.hp) + full - 1) / full) as i32;
         enemies.push(VisibleOpponent {
             slot: usize::from(o.slot),
             x: left,
             y: y.max(111),
             hp: o.hp,
-            max_hp: o.max_hp,
+            max_hp: full as i32,
             width: fill,
         });
     }

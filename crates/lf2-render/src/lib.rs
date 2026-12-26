@@ -507,6 +507,36 @@ mod tests {
     }
 
     #[test]
+    fn whoever_is_alive_has_an_hp_bar() {
+        let mut file = FileDef::new(53, TYPE_CHARACTER);
+        file.frames.upsert_frame(0, FrameDef::default(), &[], &[]);
+        let bar = |hp, max_hp| {
+            let enemy = EntityRenderView {
+                slot: 20,
+                team: 5,
+                x: 300,
+                z: 350,
+                hp,
+                max_hp,
+                ..Default::default()
+            };
+            compute_opponent_hp([(&enemy, &file)], 1, 0, 0, 794, 550)
+                .first()
+                .map(|bar| (bar.hp, bar.max_hp, bar.width))
+        };
+        // Placed with 0 HP by the stage and brought back by an explosion with a negative injury.
+        assert_eq!(bar(7, 0), Some((7, 7, 46)));
+        assert_eq!(bar(0, 0), None);
+        assert_eq!(bar(-20, 0), None);
+        // More than the maximum is a full bar, less is a part of it.
+        assert_eq!(bar(207, 200), Some((207, 207, 46)));
+        assert_eq!(bar(200, 200), Some((200, 200, 46)));
+        assert_eq!(bar(100, 200), Some((100, 200, 23)));
+        assert_eq!(bar(1, 200), Some((1, 200, 1)));
+        assert_eq!(bar(0, 200), None);
+    }
+
+    #[test]
     fn opponent_hp_stacks_vertically_without_overlap() {
         let mut file = FileDef::new(30, TYPE_CHARACTER);
         file.frames.upsert_frame(

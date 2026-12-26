@@ -6,8 +6,9 @@
 //! 2. Active entity collection & ascending-`z` stable painter's sort
 //! 3. Per-entity: shadow (`alpha = 180`), sprite + `< 1/3 HP` `bpoint` 1×3 blood drop
 //!    (hiding held weapons when holder frame has `wpoint.kind == 0`), `"xN"` reserve label,
-//!    `"1P..8P"` / `"Com"` tag, and `SPARK.bmp` hit flashes
-//! 4. Floating enemy HP bars (`48×6` `#fa5458`, `18px` stacking) + 8-panel top HUD
+//!    `"1P..8P"` / `"Com"` tag, `SPARK.bmp` hit flashes, and the floating enemy HP bar
+//!    (`48×6` `#fa5458`, `18px` stacking)
+//! 4. 8-panel top HUD
 //! 5. Pause / Demo / F6–F9 banner / Replay HUD / Battle Mode army HUD
 //! 6. Post-round `SCORE_BOARD1..4.bmp` & Stage & Survival overlays (`stage_hud.rs`)
 //! 7. Ending pages behind a 13-strip curtain & bottom-right mode/difficulty status label
@@ -274,7 +275,8 @@ pub fn render_battle_world(
         9
     };
 
-    // 3. Per-entity shadow, sprite/blood point, reserve count, player tag & SPARK.bmp pass
+    // 3. Per-entity shadow, sprite/blood point, reserve count, player tag, SPARK.bmp & HP bar pass
+    let opponents = collect_visible_opponents(world, db, cfg);
     for &idx in &active_indices {
         let fidx = world.pool.slots[idx].file_idx;
         let Some(file) = db.file(fidx) else {
@@ -365,13 +367,18 @@ pub fn render_battle_world(
                 }
             }
         }
+
+        // The bar goes with its fighter: whatever covers him covers it as well. NTSD blacks the
+        // screen out to hide where the others are, and a bar on top of that would tell.
+        if world.hud_visible {
+            if let Ok(i) = opponents.binary_search_by_key(&idx, |bar| bar.slot) {
+                renderer.draw_opponent_hp(&opponents[i..=i]);
+            }
+        }
     }
 
-    // 4. Floating opponent HP bars + 8-panel top HUD bar (0x0041ae60)
-    let opponents = collect_visible_opponents(world, db, cfg);
+    // 4. 8-panel top HUD bar (0x0041ae60)
     if world.hud_visible {
-        renderer.draw_opponent_hp(&opponents);
-
         let mut primary_views = [EntityRenderView::default(); 8];
         let mut primary_valid = [false; 8];
         let mut primary_small = [""; 8];
@@ -656,8 +663,8 @@ pub fn render_battle_world(
 mod tests {
     use super::*;
     use lf2_core::FileIdx;
-    use lf2_data::FileDef;
-    use lf2_render::RenderCommand;
+    use lf2_data::{encrypt_dat, FileDef};
+    use lf2_render::{encode_bmp_24bpp_dims, RenderCommand, Software794x550Renderer};
 
     /// The smoke of a burning fighter spreads at once, though the simulation rounds its place later.
     /// The exact height of a fighter whom somebody holds lags behind.
@@ -680,6 +687,69 @@ mod tests {
             (view.x, view.y, view.z)
         };
         assert_eq!([place(0), place(1)], [(626, -40, 401), (626, -52, 401)]);
+    }
+
+    /// Itachi of NTSD hides everybody behind a black picture as large as the screen.
+    #[test]
+    fn a_curtain_hides_the_hp_bars_of_those_behind_it() {
+        let mut vfs = MemoryVfs::new();
+        let list = r"
+<object>
+id: 9   type: 0 file: data\fighter.dat
+id: 214 type: 3 file: data\curtain.dat
+<object_end>
+";
+        let fighter = b"<bmp_begin>\nname: Fighter\n<bmp_end>\n\
+            <frame> 0 standing pic: 0 state: 0 wait: 5 next: 0 centerx: 40 centery: 79 <frame_end>";
+        let curtain = br"<bmp_begin>
+file(0): curtain.bmp w: 1000 h: 800 row: 1 col: 1
+<bmp_end>
+<frame> 0 black pic: 0 state: 9997 wait: 5 next: 0 centerx: 500 centery: 600 <frame_end>";
+        vfs.write_file("data/data.txt", list.as_bytes().to_vec());
+        vfs.write_file("data/fighter.dat", encrypt_dat(fighter));
+        vfs.write_file("data/curtain.dat", encrypt_dat(curtain));
+        let dark = [16, 16, 16, 255].repeat(1001 * 801);
+        let dark = encode_bmp_24bpp_dims(1001, 801, &dark).unwrap();
+        vfs.write_file("curtain.bmp", dark);
+        let db = AssetDb::load_from_vfs(Edition::Ntsd, &vfs, "data/data.txt", None).unwrap();
+        let (fighter, _) = db.file_by_id(9).unwrap();
+        let (curtain, _) = db.file_by_id(214).unwrap();
+
+        let mut world = WorldState::new(Edition::Ntsd);
+        let mut place = |slot: usize, file_idx, team, x, z| {
+            world.pool.exists[slot] = true;
+            let object = &mut world.pool.slots[slot];
+            (object.file_idx, object.team) = (file_idx, team);
+            (object.x_position, object.z_position) = (f64::from(x), f64::from(z));
+            (object.hp, object.max_hp) = (500, 500);
+        };
+        place(0, fighter, 1, 100, 400);
+        place(10, fighter, 2, 300, 380);
+        place(11, fighter, 2, 500, 420);
+        place(60, curtain, 0, 397, 400);
+
+        let bar_shows = |world: &WorldState, x: i32, z: i32| {
+            let mut renderer = Lf2Renderer::new();
+            let config = BattleRenderConfig::default();
+            let bars = render_battle_world(world, &db, &vfs, None, &mut renderer, &config);
+            assert_eq!(bars.len(), 2);
+            let bar = bars.iter().find(|bar| bar.x == x - 24).unwrap();
+            assert_eq!(bar.y, z - 99);
+            let mut screen = Software794x550Renderer::new();
+            renderer.render_to_software(&mut screen);
+            match screen.sample_rgb24(x, bar.y + 13) {
+                0xFA_5458 => true,
+                0x10_1010 => false,
+                other => panic!("neither the bar nor the curtain: {other:06x}"),
+            }
+        };
+        // One stands behind the curtain, the other in front of it.
+        assert!(!bar_shows(&world, 300, 380));
+        assert!(bar_shows(&world, 500, 420));
+        world.pool.slots[60].z_position = 430.0;
+        assert!(!bar_shows(&world, 500, 420));
+        world.pool.slots[60].z_position = 370.0;
+        assert!(bar_shows(&world, 300, 380));
     }
 
     #[test]

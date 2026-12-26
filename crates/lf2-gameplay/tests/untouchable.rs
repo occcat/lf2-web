@@ -373,8 +373,11 @@ fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
 /// The one in NTSD is an illusion of Itachi, who cannot be seen. It vanishes when a signal comes, as
 /// with `LOST_SIGNAL_TICKS`, and otherwise hangs the stage just like Articuno. Yamato stands on the
 /// post he put up, which holds him (417, `vaction: 17`), and gets down with a key. Nobody without HP
-/// presses one, and to whoever owes MP it does nothing. Owing MP keeps Kiba running as a dog as well.
-/// As enemies both only come on without HP, and so do neither.
+/// presses one, but as an enemy he only comes on without any, and so puts up no post.
+///
+/// To whoever owes MP a key does nothing either. That kept Yamato up there and Kiba running as a dog
+/// for as long as a strike of Neji cost what they had not got (`mp_cost`). What is still owed to others
+/// is paid back in time.
 #[test]
 #[ignore = "needs the real game data in dist/"]
 fn nobody_else_stays_where_no_hit_gets() {
@@ -433,8 +436,6 @@ fn nobody_else_stays_where_no_hit_gets() {
     let [full, after_f9, never, in_debt] = WITH;
     expected.push((Edition::Ntsd, 13, 17, after_f9));
     expected.push((Edition::Ntsd, 13, 17, never));
-    expected.push((Edition::Ntsd, 13, 17, in_debt));
-    expected.extend([319, 320, 324].map(|frame| (Edition::Ntsd, 12, frame, in_debt)));
     expected.push((Edition::Ntsd, 9, 389, full));
     expected.push((Edition::Ntsd, 9, 389, in_debt));
     assert_eq!(stay, expected);
@@ -442,13 +443,8 @@ fn nobody_else_stays_where_no_hit_gets() {
     let db = DistDir::locate().load_edition_db(Edition::Ntsd);
     let phases = db.stages.stages.values().flat_map(|stage| &stage.phases);
     let enemies = phases.flat_map(|phase| &phase.enemies);
-    let mut both: Vec<_> = (enemies.filter(|enemy| [12, 13].contains(&enemy.id)))
-        .map(|enemy| (enemy.id, enemy.hp))
+    let yamato: Vec<_> = (enemies.filter(|enemy| enemy.id == 13))
+        .map(|enemy| enemy.hp)
         .collect();
-    both.sort_unstable();
-    assert_eq!(
-        both,
-        [(12, 0), (13, 0)],
-        "Kiba and Yamato come on without HP"
-    );
+    assert_eq!(yamato, [0], "Yamato comes on without HP");
 }

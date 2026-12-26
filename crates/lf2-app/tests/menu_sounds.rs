@@ -158,9 +158,13 @@ fn a_championship_begins_and_ends_with_a_sound_only() {
         assert_eq!(press_vk(&mut app, vk), [], "{vk:?}");
     }
     assert_eq!(press_vk(&mut app, Return), [Ok]);
+    (0..9).for_each(|_| app.step_one_tick());
+    assert_eq!(heard(&mut app), [Ok, Ok]);
     assert_eq!(app.world.tournament_mgr.state, TournamentState::Ladder);
 
     app.world.tournament_mgr.state = TournamentState::Victory;
+    (0..50).for_each(|_| app.step_one_tick());
+    assert_eq!(heard(&mut app), [Pass]);
     assert_eq!(press_vk(&mut app, Return), []);
     assert_eq!(app.router.scene, SceneId::ModeSelect);
 }

@@ -405,9 +405,10 @@ fn modes_that_choose_the_fighters_themselves() {
 
     let mut championship = choose_mode(GameMode::OneOnOne);
     assert_eq!(championship.router.scene, SceneId::Tournament);
-    // The row below the contestants starts the championship. Each further press runs one match.
+    // The row below the contestants starts the championship. Once the places are drawn, each further
+    // press runs one match.
     press(&mut championship, VirtualKey::Up.as_u8());
-    for _ in 0..8 {
+    for _ in 0..16 {
         press_action(&mut championship, 0, CtrlAction::Attack);
         if championship.router.scene == SceneId::Battle {
             break;

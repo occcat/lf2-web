@@ -2445,6 +2445,10 @@ impl Lf2App {
                     }
                     self.flush_bgm_commands();
                 }
+                HostAction::StopMusic => {
+                    self.audio.bgm.stop();
+                    self.flush_bgm_commands();
+                }
                 // The setup page may still have the music of the last match.
                 HostAction::ChangeScene(SceneId::ModeSelect)
                     if self.audio.bgm.wma_path() != MENU_MUSIC =>

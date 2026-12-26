@@ -3,6 +3,7 @@
 //! Parity: `0x00429730`.
 
 use lf2_app::{CharSelectPhase, Lf2App, MatchOption, SceneId, SeatStep, VISIBLE_MODES};
+use lf2_audio::PcmSample;
 use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_render::RenderCommand;
@@ -472,6 +473,34 @@ fn a_match_returns_to_its_options() {
         assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
         assert_eq!(app.router.char_select.option, MatchOption::Fight);
         assert_eq!(app.router.char_select.slots, chosen);
+        assert_eq!(app.audio.bgm.wma_path(), music);
+    }
+}
+
+/// Some stages play their music as a sound, which turns off the usual music and ends with the match.
+#[test]
+fn a_stage_with_its_own_music_leaves_no_silence_behind() {
+    const THEME: u32 = 40;
+    for enabled in [true, false] {
+        let mut app = choose_mode(GameMode::Stage);
+        press(&mut app, 0, &[Attack, Attack]);
+        wait_for_computers(&mut app);
+        press(&mut app, 0, &[Attack]);
+        app.audio.bgm.set_enabled(enabled);
+        fight(&mut app);
+        app.audio.register_sound_path(THEME, "data/m_theme.wav");
+        let sample = PcmSample::new(44_100, 2, vec![1; 88_200]);
+        app.audio.insert_sample(THEME, sample);
+        app.audio.play_sound(THEME, false, 100, 100, 100);
+        assert_eq!(app.audio.bgm.wma_path(), "");
+        assert!(app.audio.active_kate_bgm_path().is_some());
+
+        press_vk(&mut app, VirtualKey::F4);
+        app.step_one_tick();
+        assert_eq!(phase(&app), CharSelectPhase::MatchOptions);
+        assert_eq!(app.audio.active_kate_bgm_path(), None);
+        assert_eq!(app.audio.bgm.is_playing(), enabled);
+        let music = if enabled { "bgm/main.wma" } else { "" };
         assert_eq!(app.audio.bgm.wma_path(), music);
     }
 }

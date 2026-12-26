@@ -1437,7 +1437,9 @@ impl Lf2App {
     }
 
     /// Where the players go once their match is over (`0x0041bc90`). Where they set it up, everybody
-    /// is still in their seats, and the music of the match goes on.
+    /// is still in their seats, and the music of the match goes on. A stage may have played its own
+    /// as a sound, which ends with the match and leaves nothing to go on. The music of the menu
+    /// follows then, as on every other page.
     fn leave_finished_match(&mut self, next: SceneId) {
         if !matches!(next, SceneId::BattleSetup | SceneId::CharSelect) {
             return self.return_to(next);
@@ -1448,6 +1450,9 @@ impl Lf2App {
             self.router.char_select.selected_stage_choice = chapter as i32;
         }
         self.close_match();
+        if self.audio.bgm.wma_path().is_empty() {
+            self.audio.bgm.play(MENU_MUSIC);
+        }
         self.router.input.clear_fkey_latches();
         self.router.scene = next;
         let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);

@@ -398,6 +398,7 @@ impl AudioMixer {
         if self.muted || frames == 0 {
             return;
         }
+        self.clock += frames as i64;
         for i in 0..MAX_CHANNELS {
             let sound_id = self.channels[i].sound_id;
             if !self.channels[i].active

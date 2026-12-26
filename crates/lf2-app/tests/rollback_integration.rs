@@ -480,34 +480,44 @@ fn the_arena_on_screen_is_the_one_the_fight_is_in() {
     }
 }
 
+const TRACK: u32 = 40;
+const PUNCH: u32 = 41;
+
+/// Lets the next tick of the first peer ask for these sounds, each under its own voice.
+fn emit_sounds(duel: &mut Duel, sounds: &[(u32, u32)]) {
+    let app = &mut duel.apps[0];
+    for (id, path) in [(TRACK, "data/m_theme.wav"), (PUNCH, "data/001.wav")] {
+        if !app.audio.has_sample(id) {
+            app.audio.register_sound_path(id, path);
+            app.audio
+                .insert_sample(id, PcmSample::new(44_100, 2, vec![1; 88_200 * 4]));
+        }
+    }
+    assert!(app.audio.is_kate_music_track_id(TRACK) && !app.audio.is_kate_music_track_id(PUNCH));
+    let tick = app.world.tick_count as u32 + 1;
+    let sounds = sounds
+        .iter()
+        .map(|&(sound, voice_id)| RollbackAudioTrigger {
+            tick,
+            voice_id,
+            catchup_ticks: 0,
+            event: AudioEvent::ItemSound {
+                world_x: 300,
+                sound_id: sound as i32,
+            },
+        });
+    let sim = &mut app.rollback.as_mut().unwrap().session.sim;
+    sim.emitted_audio.extend(sounds);
+}
+
 #[test]
 fn sounds_that_serve_as_music_wait_until_their_tick_is_confirmed() {
-    const TRACK: u32 = 40;
-    const PUNCH: u32 = 41;
     let mut duel = Duel::new();
     duel.rounds(10);
     duel.connected = false;
     duel.rounds(2);
-    let app = &mut duel.apps[0];
-    for (id, path) in [(TRACK, "data/m_theme.wav"), (PUNCH, "data/001.wav")] {
-        app.audio.register_sound_path(id, path);
-        app.audio
-            .insert_sample(id, PcmSample::new(44_100, 2, vec![1; 88_200 * 4]));
-    }
-    assert!(app.audio.is_kate_music_track_id(TRACK) && !app.audio.is_kate_music_track_id(PUNCH));
-    app.host_events.clear();
-    let tick = app.world.tick_count as u32 + 1;
-    let sounds = [(TRACK, 900), (PUNCH, 901)].map(|(sound, voice_id)| RollbackAudioTrigger {
-        tick,
-        voice_id,
-        catchup_ticks: 0,
-        event: AudioEvent::ItemSound {
-            world_x: 300,
-            sound_id: sound as i32,
-        },
-    });
-    let sim = &mut app.rollback.as_mut().unwrap().session.sim;
-    sim.emitted_audio.extend(sounds);
+    duel.apps[0].host_events.clear();
+    emit_sounds(&mut duel, &[(TRACK, 900), (PUNCH, 901)]);
 
     let music_stops = |duel: &Duel| {
         let events = duel.apps[0].host_events.iter();
@@ -522,6 +532,23 @@ fn sounds_that_serve_as_music_wait_until_their_tick_is_confirmed() {
     duel.rounds(4);
     assert_eq!(duel.apps[0].audio.active_channel_count(), 2);
     assert_eq!(music_stops(&duel), 1);
+}
+
+/// The original has a single buffer for each sound (`0x00401a30`), and so does a rollback match.
+#[test]
+fn a_sound_never_plays_over_itself() {
+    let mut duel = Duel::new();
+    duel.rounds(10);
+    // Two of them in the same tick, then another one while the first still lasts. A stage brings
+    // several objects that play its music.
+    emit_sounds(
+        &mut duel,
+        &[(PUNCH, 900), (PUNCH, 901), (TRACK, 902), (TRACK, 903)],
+    );
+    duel.rounds(3);
+    emit_sounds(&mut duel, &[(PUNCH, 904)]);
+    duel.rounds(4);
+    assert_eq!(duel.apps[0].audio.active_channel_count(), 2);
 }
 
 /// Processes incoming datagrams until the remote inputs up to `tick` have arrived.

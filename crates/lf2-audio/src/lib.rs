@@ -9,6 +9,7 @@ pub mod mixer;
 pub mod rollback;
 pub mod sample;
 pub mod stream;
+pub mod tracked;
 pub mod wav;
 
 pub use bgm::{
@@ -32,6 +33,7 @@ pub use stream::{
     AudioCommand, RealtimeMixer, SampleFormat, VoiceStart, COMMAND_WORDS, LATE_LIMIT_MS,
     STREAM_ABI_VERSION, UI_LATE_LIMIT_MS,
 };
+pub use tracked::TrackedSound;
 pub use wav::{
     build_pcm_wav, decode_wav, decode_wav_delta_pcm, encode_dp1_wav, encode_wav_delta_pcm,
     unwrap_wav_blob, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
@@ -90,10 +92,12 @@ mod tests {
         let mut mixer = AudioMixer::new();
         mixer.register_sound_path(10, "data/m_kate_stage.wav");
         mixer.register_sound_path(11, "data/mg_kate_boss.wav");
-        mixer.register_sound_path(12, "data/001.wav");
+        mixer.register_sound_path(20, "data/001.wav");
         mixer.insert_sample(10, constant_stereo_sample(4096, 16384));
         mixer.insert_sample(11, constant_stereo_sample(4096, 8192));
-        mixer.insert_sample(12, constant_stereo_sample(4096, 4096));
+        for sfx in 20..90 {
+            mixer.insert_sample(sfx, constant_stereo_sample(4096, 4096));
+        }
         mixer.insert_sample(FIXED_SOUND_BASE, constant_stereo_sample(4096, 4096));
         mixer.insert_sample(UiSoundId::Pass as u32, constant_stereo_sample(4096, 4096));
 
@@ -119,14 +123,16 @@ mod tests {
         assert_eq!(mixer.active_channel_count(), 1);
 
         // Fill remaining 63 channels with SFX + trigger 1 more SFX -> Kate BGM MUST survive preemption!
-        for _ in 0..70 {
-            mixer.play_sound(12, true, MIX_MAX_VOLUME, 100, 100);
+        for sfx in 20..90 {
+            mixer.play_sound(sfx, true, MIX_MAX_VOLUME, 100, 100);
         }
         assert_eq!(mixer.active_kate_bgm_path(), Some("data/mg_kate_boss.wav"));
         assert_eq!(mixer.active_channel_count(), MAX_CHANNELS as u32);
 
         // Stop SFX, test F1 pause freezes Kate BGM without advancing
-        mixer.stop_sound(12);
+        for sfx in 20..90 {
+            mixer.stop_sound(sfx);
+        }
         assert_eq!(mixer.active_channel_count(), 1);
         mixer.set_kate_bgm_paused(true);
         mixer.mix_f32(&mut buf);

@@ -8,6 +8,7 @@ use crate::rollback::{
 };
 use crate::sample::PcmSample;
 use crate::stream::{AudioCommand, StreamRecorder, VoiceStart};
+use crate::tracked::Start;
 use crate::wav::{decode_wav, WavError, TARGET_SAMPLE_RATE};
 use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
 use std::collections::{BTreeSet, HashMap};
@@ -153,6 +154,10 @@ pub struct AudioMixer {
     /// Item sound IDs whose path is a Kate WAV-as-BGM track, so the audio thread never compares paths.
     pub(crate) kate_tracks: BTreeSet<u32>,
     pub(crate) channels: [ActiveChannel; MAX_CHANNELS],
+    /// How many frames the voices have moved forward since the mixer was made.
+    pub(crate) clock: i64,
+    /// What the ticks of a rollback match asked for, see [`crate::tracked`].
+    pub(crate) starts: Vec<Start>,
     /// Present while a [`crate::stream::RealtimeMixer`] on the audio thread produces the output.
     pub(crate) stream: Option<Box<StreamRecorder>>,
 
@@ -192,6 +197,8 @@ impl AudioMixer {
             sound_paths: Vec::new(),
             kate_tracks: BTreeSet::new(),
             channels: [ActiveChannel::default(); MAX_CHANNELS],
+            clock: 0,
+            starts: Vec::new(),
             stream: None,
             item_queued: [false; MAX_ITEM_SOUNDS],
             item_left: [0; MAX_ITEM_SOUNDS],
@@ -415,11 +422,36 @@ impl AudioMixer {
         &mut self,
         sound_id: u32,
         looping: bool,
+        volume: i32,
+        left_gain: i32,
+        right_gain: i32,
+        voice_id: u32,
+        catchup_ticks: u32,
+    ) -> Option<usize> {
+        let frames_per_tick = (TARGET_SAMPLE_RATE as usize) / 30;
+        let start_cursor = (catchup_ticks as usize).saturating_mul(frames_per_tick);
+        self.play_from(
+            sound_id,
+            looping,
+            volume,
+            left_gain,
+            right_gain,
+            voice_id,
+            start_cursor,
+        )
+    }
+
+    /// Plays `sound_id` from the frame `start_cursor`. Nothing happens if it is over by then.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn play_from(
+        &mut self,
+        sound_id: u32,
+        looping: bool,
         mut volume: i32,
         mut left_gain: i32,
         mut right_gain: i32,
         voice_id: u32,
-        catchup_ticks: u32,
+        start_cursor: usize,
     ) -> Option<usize> {
         let frame_count = self.sample_frames(sound_id)?;
         if frame_count == 0 {
@@ -438,8 +470,6 @@ impl AudioMixer {
             self.stop_kate_voices();
         }
 
-        let frames_per_tick = (TARGET_SAMPLE_RATE as usize) / 30;
-        let start_cursor = (catchup_ticks as usize).saturating_mul(frames_per_tick);
         if !looping && start_cursor >= frame_count {
             return None;
         }
@@ -464,10 +494,20 @@ impl AudioMixer {
 
     /// Assigns a validated voice to a free channel, or preempts one when all 64 are busy.
     ///
+    /// The original keeps a single buffer for each sound and stops it before it starts again
+    /// (`0x00401a30`), so a sound never plays over itself. A voice in its 8 ms fade is on its way
+    /// out and may finish.
+    ///
     /// The game-thread mixer and the audio-thread mixer both go through this function, so
     /// channel allocation cannot differ between the two paths.
     pub(crate) fn start_voice(&mut self, start: VoiceStart) -> usize {
         self.record(AudioCommand::Play(start));
+        // A voice handed over while playing is no new request.
+        if start.channel.is_none() {
+            for ch in &mut self.channels {
+                ch.active &= ch.sound_id != start.sound_id || ch.fade_total > 0;
+            }
+        }
         let mut chosen = start
             .channel
             .map(usize::from)
@@ -512,6 +552,7 @@ impl AudioMixer {
 
     pub fn stop_all(&mut self) {
         self.record(AudioCommand::StopAll);
+        self.starts.clear();
         for ch in &mut self.channels {
             ch.active = false;
         }
@@ -535,6 +576,7 @@ impl AudioMixer {
     /// while preserving fixed battle sounds (`600..617`) and UI sounds (`700..704`).
     pub fn clear_item_sounds(&mut self) {
         self.record(AudioCommand::ClearItemSounds);
+        self.starts.clear();
         if let Some(stream) = &mut self.stream {
             stream.forget_item_sounds();
         }
@@ -789,6 +831,7 @@ impl AudioMixer {
         if out_frames == 0 {
             return;
         }
+        self.clock += out_frames as i64;
 
         let master_scale = (self.master_volume as f32) / (MIX_MAX_VOLUME as f32);
         const INV_I16: f32 = 1.0 / 32768.0;

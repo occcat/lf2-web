@@ -1,14 +1,16 @@
 //! The command stream must sound exactly like calling the mixer directly.
 
 use lf2_audio::{
-    AudioCommand, AudioMixer, PcmSample, RealtimeMixer, SampleFormat, UiSoundId, VoiceStart,
-    COMMAND_WORDS, FIXED_SOUND_BASE, LATE_LIMIT_MS, MAX_CHANNELS, MIX_MAX_VOLUME,
+    AudioCommand, AudioMixer, PcmSample, RealtimeMixer, SampleFormat, TrackedSound, UiSoundId,
+    VoiceStart, COMMAND_WORDS, FIXED_SOUND_BASE, LATE_LIMIT_MS, MAX_CHANNELS, MIX_MAX_VOLUME,
     STREAM_ABI_VERSION, UI_LATE_LIMIT_MS,
 };
 
 const BLOCK: usize = 128;
 const KATE_A: u32 = 10;
 const KATE_B: u32 = 11;
+/// More sounds than channels, because each of them plays only once at a time.
+const CROWD: std::ops::Range<u32> = 100..100 + MAX_CHANNELS as u32 + 6;
 
 struct Rng(u32);
 
@@ -38,6 +40,9 @@ fn load_items(m: &mut AudioMixer) {
     }
     m.insert_sample(KATE_A, sample(KATE_A, 40_000));
     m.insert_sample(KATE_B, sample(KATE_B, 30_000));
+    for id in CROWD {
+        m.insert_sample(id, sample(id, 300 + id as usize % 9 * 700));
+    }
 }
 
 fn new_mixer() -> AudioMixer {
@@ -89,9 +94,20 @@ fn act(m: &mut AudioMixer, op: u32, a: u32, b: u32) {
         19 => m.set_clean_kate_bgm_mode(a.is_multiple_of(2)),
         20 => {
             // More voices than channels: exercises preemption and Kate immunity.
-            for i in 0..MAX_CHANNELS as u32 + 6 {
-                m.play_sound(1 + (a + i) % 9, i.is_multiple_of(11), 40, 60, 90);
+            for id in CROWD {
+                m.play_sound(id, (a + id).is_multiple_of(11), 40, 60, 90);
             }
+        }
+        21 => {
+            let sound = TrackedSound {
+                sound_id: 1 + b % 9,
+                tick: a % 20,
+                voice_id: 1 + a % 20,
+                catchup_ticks: a % 3,
+                left: 100,
+                right: 40,
+            };
+            m.play_tracked(20, &[1 + b % 20], &[sound]);
         }
         _ => {}
     }
@@ -148,7 +164,7 @@ fn streamed_mixer_matches_direct_mixer_sample_for_sample() {
                     };
                     game.insert_sample(id, pcm);
                 }
-                for id in 1..=KATE_B {
+                for id in (1..=KATE_B).chain(CROWD) {
                     if !game.has_sample(id) {
                         game.insert_sample(id, sample(id, direct.sample_frames(id).unwrap()));
                     }
@@ -277,8 +293,8 @@ fn voices_keep_channel_and_fade_when_the_audio_thread_takes_over() {
     assert_eq!(mix(&mut game), mix(&mut direct));
     game.begin_stream();
     for m in [&mut direct, &mut game] {
-        for i in 0..MAX_CHANNELS as u32 {
-            m.play_sound(1 + i % 6, true, 10, 50, 50);
+        for id in CROWD.take(MAX_CHANNELS) {
+            m.play_sound(id, true, 10, 50, 50);
         }
     }
     for _ in 0..4 {

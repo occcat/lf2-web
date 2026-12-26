@@ -1358,6 +1358,61 @@ jump_distancez 3.0
         );
     }
 
+    /// Leaves a fighter who turns between two frames alone for `ticks`. In every one of them,
+    /// `disturb` may change something. Returns the report.
+    fn audited_spin(state: u32, ticks: i32, disturb: impl Fn(i32, &mut WorldState)) -> String {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        let spin = format!(
+            "<bmp_begin>\nname: Dog\n<bmp_end>\n\
+             <frame> 0 standing state: 0 wait: 5 next: 0 <frame_end>\n\
+             <frame> 319 turn state: {state} wait: 0 next: -320 <frame_end>\n\
+             <frame> 320 dash state: {state} wait: 1 next: 319 <frame_end>\n"
+        );
+        host.vfs
+            .write_file("data/davis.dat", encrypt_dat(spin.as_bytes()));
+        assert_eq!(host.qa_init(0), 5);
+        host.qa_duel(11, 1, 1, 80);
+        host.world.pool.slots[0].frame_id1 = 320;
+        host.qa_audit_begin();
+        for tick in 0..ticks {
+            disturb(tick, &mut host.world);
+            host.qa_ticks(1);
+        }
+        host.qa_audit_report()
+    }
+
+    #[test]
+    fn audit_reports_a_fighter_who_goes_round_a_few_frames() {
+        let report = audited_spin(15, 2300, |_, _| ());
+        assert!(
+            report.contains(
+                "\"looping\":[{\"id\":11,\"frame\":319,\"type\":0,\"state\":15,\"objects\":1,"
+            ),
+            "the loop is listed under its lowest frame: {report}"
+        );
+        let frozen =
+            &report[report.find("\"frozen\"").unwrap()..report.find("\"looping\"").unwrap()];
+        assert!(
+            !frozen.contains("\"id\":11,"),
+            "no frame lasts long: {frozen}"
+        );
+
+        let quiet = |report: &str| report.contains("\"looping\":[]");
+        let short = audited_spin(15, 1900, |_, _| ());
+        assert!(quiet(&short), "it may still end by itself: {short}");
+        let walking = audited_spin(1, 2300, |_, _| ());
+        assert!(quiet(&walking), "whoever walks can do something: {walking}");
+        let hit = audited_spin(15, 2300, |tick, world| {
+            if tick == 1200 {
+                world.pool.slots[0].hp -= 1;
+            }
+        });
+        assert!(quiet(&hit), "somebody got at the fighter: {hit}");
+        let fallen = audited_spin(15, 2300, |_, world| world.pool.slots[0].hp = 0);
+        assert!(quiet(&fallen), "nobody waits for the fallen: {fallen}");
+    }
+
     #[test]
     fn audit_names_the_former_occupant_of_a_slot() {
         let mut host = QaHost::new();

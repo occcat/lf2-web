@@ -8,7 +8,7 @@ const {finished} = require('node:stream/promises');
 const {simulate} = require('./qa_skills.cjs');
 
 const DISTANCE = 62;
-const FINDINGS = ['missing', 'unmapped', 'parked', 'frozen', 'values', 'residue'];
+const FINDINGS = ['missing', 'unmapped', 'parked', 'frozen', 'looping', 'values', 'residue'];
 
 function readOptions(args) {
   const [matrix, edition, output, ...rest] = args;

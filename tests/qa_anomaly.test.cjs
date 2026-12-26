@@ -35,7 +35,7 @@ test('reads options and rejects malformed values', () => {
 });
 
 test('only reports with findings or a full pool are written', () => {
-  const clean = {missing: [], unmapped: [], parked: [], frozen: [], values: [], residue: [], saturatedTicks: 0};
+  const clean = {missing: [], unmapped: [], parked: [], frozen: [], looping: [], values: [], residue: [], saturatedTicks: 0};
   assert.equal(interesting(clean), false);
   assert.equal(interesting({...clean, missing: [{id: 1}]}), true);
   assert.equal(interesting({...clean, residue: [{id: 1}]}), true);

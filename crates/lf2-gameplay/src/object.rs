@@ -5,6 +5,10 @@ use crate::events::HitSpark;
 use lf2_core::{FileIdx, ObjSlot, MAX_OBJECTS};
 use lf2_lua::EntityVars;
 
+/// Every speed of an object that the original has just built (`0x004061D0`), and all that the hits of
+/// its first tick add to.
+pub(crate) const NEWBORN_SPEED: f64 = 0.1;
+
 /// How many ticks in a row an enemy without HP has been beyond the reach of the players, see
 /// [`OUT_OF_REACH_TICKS`](crate::OUT_OF_REACH_TICKS).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,8 +36,11 @@ pub struct LostSignal(pub u16);
 /// borrow a slot rather than copy it: changes to a copy do not reach the pool.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Object {
-    /// How many objects this slot has held so far, this one included. Only for drawing, to tell a
-    /// new object from the one that was there before it. The simulation never reads it.
+    /// How many objects this slot has held so far, this one included. Tells a new object from the one
+    /// that was there before it.
+    ///
+    /// The simulation compares it with [`Self::master_births`] and does nothing else with it: two
+    /// computers in a match may have counted from different numbers.
     pub births: u32,
     pub file_idx: FileIdx,
 
@@ -138,7 +145,11 @@ pub struct Object {
     pub attackable_distance: i32,
     pub vulnerable_distance: i32,
 
+    /// Slot of the master of a clone, or -1.
     pub clone: i32,
+    /// [`Self::births`] of that slot when the clone came into being. The slot of a master who has
+    /// left goes to the next object, which is not the master.
+    pub master_births: u32,
     /// Unified shared field `U12 (@0x2F8)`: weapon thrower / deflected-team reference.
     /// Defaults to `None` (equivalent to C++ sentinel `1000`, NEVER `Some(ObjSlot(0))`!).
     pub thrower_slot: Option<ObjSlot>,
@@ -293,6 +304,7 @@ impl Object {
             attackable_distance: 1000,
             vulnerable_distance: 1000,
             clone: -1,
+            master_births: 0,
             thrower_slot: None,
             hp: 500,
             dark_hp: 500,
@@ -384,13 +396,31 @@ impl Object {
         std::str::from_utf8(&self.tag[..len]).ok()
     }
 
-    /// Resets this slot in-place with exact `0x004061d0` defaults.
+    /// Resets this slot in-place with the `0x004061d0` defaults, at rest.
     pub fn reset(&mut self) {
         let births = self.births.wrapping_add(1);
         *self = Self {
             births,
             ..Self::new()
         };
+    }
+
+    /// Resets this slot for something that comes into being during the fight, with the speed that
+    /// the original leaves it. Whoever releases it sets another, as a rule not in every direction.
+    pub fn reset_newborn(&mut self) {
+        self.reset();
+        (self.x_velocity, self.y_velocity, self.z_velocity) =
+            (NEWBORN_SPEED, NEWBORN_SPEED, NEWBORN_SPEED);
+        (self.pic_x_gain, self.y_accl, self.z_accl) = (NEWBORN_SPEED, NEWBORN_SPEED, NEWBORN_SPEED);
+    }
+
+    /// The exact place, of which `x`, `y` and `z` are the whole pixels.
+    pub(crate) fn exact_place(&self) -> [f64; 3] {
+        [self.x_position, self.y_position, self.z_position]
+    }
+
+    pub(crate) fn set_exact_place(&mut self, place: [f64; 3]) {
+        [self.x_position, self.y_position, self.z_position] = place;
     }
 
     /// Unified `U02 (@0x008)` invincibility check (`blink_time != 0`).

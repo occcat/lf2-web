@@ -22,5 +22,5 @@ frames/curtain 2 pixels=9cdc20c3395dfce1
 frames/curtain 3 pixels=ec4a9c9c1aaf8d1d
 frames/curtain 4 pixels=9f8b65edb67fc505
 frames/battle 0 pixels=720abee1c503340f
-frames/battle 1 pixels=e08944f40e30c015
-frames/battle 2 pixels=6424a27ef387b97b
+frames/battle 1 pixels=e332b50ba345b903
+frames/battle 2 pixels=afd08384caf5dda6

@@ -91,11 +91,11 @@ mod tests {
     /// Scenes on which the port agrees with the original in every tick. A rule that moves away from
     /// the original lowers them; raise them when it moves closer.
     const IDENTICAL: [(Edition, usize); 5] = [
-        (Edition::Vanilla, 1470),
-        (Edition::Kate1, 2812),
-        (Edition::Kate2, 3033),
-        (Edition::Kate3, 3033),
-        (Edition::Ntsd, 3183),
+        (Edition::Vanilla, 1502),
+        (Edition::Kate1, 2961),
+        (Edition::Kate2, 3200),
+        (Edition::Kate3, 3200),
+        (Edition::Ntsd, 3411),
     ];
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
@@ -192,7 +192,7 @@ mod tests {
     }
 
     /// Needs the recordings described in `docs/original-parity.md`, in `original-parity/` below
-    /// `LF2_ORACLE_DIR`. The other editions still differ somewhere in most walks.
+    /// `LF2_ORACLE_DIR`. The other two editions differ in a few walks nobody has explained yet.
     #[test]
     #[ignore = "requires dist/ and recordings of the original"]
     fn whole_ticks_of_a_stage_go_like_in_the_original() {
@@ -200,12 +200,26 @@ mod tests {
         else {
             return;
         };
-        let name = Edition::Vanilla.as_str();
-        oracle.file(&format!("original-parity/{name}.flow"));
-        let trace = oracle.file(&format!("original-parity/{name}.whole-trace"));
-        let db = DistDir::locate().load_edition_db(Edition::Vanilla);
-        let outcome = whole::compare(trace.parent().unwrap(), name, Edition::Vanilla, &db);
-        assert_eq!(outcome.different, Vec::<String>::new());
-        assert_eq!((outcome.walks, outcome.agreed), (30, 21_000));
+        let dist = DistDir::locate();
+        // In NTSD the clones of the sand creatures in 1-1 fall with their master.
+        let sand = ["0/-1/1", "0/0/2", "0/1/1", "0/2/4"];
+        for (edition, departures, agreed) in [
+            (Edition::Vanilla, &[][..], (30, 21_000)),
+            (Edition::Kate1, &[], (25, 17_500)),
+            (Edition::Ntsd, &sand, (25, 17_176)),
+        ] {
+            let name = edition.as_str();
+            oracle.file(&format!("original-parity/{name}.flow"));
+            let trace = oracle.file(&format!("original-parity/{name}.whole-trace"));
+            let db = dist.load_edition_db(edition);
+            let outcome = whole::compare(trace.parent().unwrap(), name, edition, &db);
+            let mut different: Vec<&str> = (outcome.different.iter())
+                .filter_map(|line| line.split_whitespace().next())
+                .collect();
+            different.sort_unstable();
+            let details = outcome.different.join("\n");
+            assert_eq!(different, departures, "{name}:\n{details}");
+            assert_eq!((outcome.walks, outcome.agreed), agreed, "{name}");
+        }
     }
 }

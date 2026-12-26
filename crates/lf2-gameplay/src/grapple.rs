@@ -178,9 +178,7 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
                 victim.facing = 1 - catcher.facing;
             }
 
-            victim.x_velocity = 0.0;
-            victim.y_velocity = 0.0;
-            victim.z_velocity = 0.0;
+            // Their speed is left alone, and is theirs again when they are let go.
             victim.z_position = f64::from(victim.z);
             victim.x_position = f64::from(victim.x);
             victim.y_position = f64::from(victim.y);
@@ -462,9 +460,9 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                 obj.frame_id1 = 212;
                 obj.wait_counter = 0;
                 obj.y_velocity = -3.0;
+                // `y` follows with the next movement, which a hit pause puts off.
                 if obj.y_position > -2.0 {
                     obj.y_position = -2.0;
-                    obj.y = -2;
                 }
             }
         }
@@ -595,7 +593,7 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                     if let Some((p_fidx, p_file)) = db.file_by_id(partner_id) {
                         // `owner` tells where its score counts, which stays the same.
                         let owner = pool.slots[p_idx].owner;
-                        pool.slots[p_idx].reset();
+                        pool.slots[p_idx].reset_newborn();
                         pool.slots[p_idx].owner = owner;
                         pool.slots[p_idx].file_idx = p_fidx;
                         pool.slots[p_idx].weapon_hp = p_file.weapon_hp;

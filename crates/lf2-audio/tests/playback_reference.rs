@@ -118,6 +118,8 @@ fn single_sounds_differ_only_by_rounding() {
 
 #[test]
 fn a_busy_mixer_makes_the_same_decisions_and_sound() {
+    // More than the mixer has channels, because each of them plays only once at a time.
+    const SOUNDS: u32 = 80;
     let formats = [
         (8_000, 1),
         (22_050, 1),
@@ -128,13 +130,17 @@ fn a_busy_mixer_makes_the_same_decisions_and_sound() {
     let (mut new, mut old) = (AudioMixer::new(), AudioMixer::new());
     new.register_sound_path(1, "data/m_stage.wav");
     old.register_sound_path(1, "data/m_stage.wav");
-    for id in 1..=20u32 {
+    for id in 1..=SOUNDS + 5 {
         let (rate, channels) = formats[id as usize % formats.len()];
         // Quiet enough that 64 voices never clip, which would hide differences.
-        let loud = noise(rate, channels, 1_000 + id as usize * 300, id * 77);
+        let loud = noise(rate, channels, 1_000 + id as usize % 15 * 300, id * 77);
         let pcm = loud.pcm().iter().map(|s| s / 64).collect();
         let sample = PcmSample::new(rate, channels, pcm);
-        let id = if id > 15 { FIXED_SOUND_BASE + id } else { id };
+        let id = if id > SOUNDS {
+            FIXED_SOUND_BASE + id
+        } else {
+            id
+        };
         old.insert_sample(id, convert_in_advance(&sample));
         new.insert_sample(id, sample);
     }
@@ -144,7 +150,7 @@ fn a_busy_mixer_makes_the_same_decisions_and_sound() {
     for step in 0..3_000 {
         let (op, a, b) = (rng.next() % 16, rng.next(), rng.next());
         for m in [&mut new, &mut old] {
-            let id = 1 + a % 15;
+            let id = 1 + a % SOUNDS;
             match op {
                 0..=8 => {
                     let volume = (b % 128) as i32;

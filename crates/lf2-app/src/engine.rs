@@ -27,7 +27,7 @@ use crate::state_json::{
 };
 use crate::stream_mount::PackStagingSession;
 use crate::MenuRouter;
-use lf2_audio::{bgm_track_filepath, AudioMixer, BgmCommand};
+use lf2_audio::{bgm_track_filepath, AudioMixer, BgmCommand, TrackedSound};
 use lf2_core::{
     ControlConfig, CtrlAction, Edition, GameMode, MemoryVfs, ReplayFrame10, UiSoundId, VirtualKey,
     VisualRng, FACING_LEFT, FACING_RIGHT, MAX_ACCUMULATOR_LAG_MS, MAX_FRAMES, MAX_OBJECTS,
@@ -1437,7 +1437,9 @@ impl Lf2App {
     }
 
     /// Where the players go once their match is over (`0x0041bc90`). Where they set it up, everybody
-    /// is still in their seats, and the music of the match goes on.
+    /// is still in their seats, and the music of the match goes on. A stage may have played its own
+    /// as a sound, which ends with the match and leaves nothing to go on. The music of the menu
+    /// follows then, as on every other page.
     fn leave_finished_match(&mut self, next: SceneId) {
         if !matches!(next, SceneId::BattleSetup | SceneId::CharSelect) {
             return self.return_to(next);
@@ -1448,6 +1450,9 @@ impl Lf2App {
             self.router.char_select.selected_stage_choice = chapter as i32;
         }
         self.close_match();
+        if self.audio.bgm.wma_path().is_empty() {
+            self.audio.bgm.play(MENU_MUSIC);
+        }
         self.router.input.clear_fkey_latches();
         self.router.scene = next;
         let mouse = (self.router.input.mouse_x, self.router.input.mouse_y);
@@ -2024,13 +2029,9 @@ impl Lf2App {
                 .on_rollback_correction(&before_active, &before_pos, &self.world);
         }
 
-        // Apply 8 ms cosine micro-fade on any mispredicted voices cancelled during rollback!
-        for cancel in &report.audio_cancellations {
-            let _ = self.audio.cancel_voice_with_fade(cancel.voice_id);
-        }
-
-        // Play deduplicated rollback-tracked SFX using their assigned `voice_id` & `catchup_ticks`!
+        // Sounds that no longer happen fade out, new ones start where they would be by now.
         self.audio.set_camera_x(self.world.camera_x);
+        let mut sounds = Vec::new();
         for trig in self.with_confirmed_tracks(&report, emitted_audio) {
             let (world_x, sid) = match trig.event {
                 AudioEvent::ItemSound { world_x, sound_id } => match u32::try_from(sound_id) {
@@ -2052,16 +2053,18 @@ impl Lf2App {
             if matches!(trig.event, AudioEvent::ItemSound { .. }) {
                 self.audio.ensure_item_sound(&self.vfs, sid);
             }
-            let _ = self.audio.play_sound_with_voice(
-                sid,
-                false,
-                lf2_audio::MIX_MAX_VOLUME,
-                l,
-                r,
-                trig.voice_id,
-                trig.catchup_ticks,
-            );
+            sounds.push(TrackedSound {
+                sound_id: sid,
+                tick: trig.tick,
+                voice_id: trig.voice_id,
+                catchup_ticks: trig.catchup_ticks,
+                left: l,
+                right: r,
+            });
         }
+        let cancelled = report.audio_cancellations.iter().map(|c| c.voice_id);
+        let cancelled: Vec<u32> = cancelled.collect();
+        self.audio.play_tracked(report.tick, &cancelled, &sounds);
 
         if self.apply_world_events(world_events, false).is_some() {
             if let Some(rb) = self.rollback.as_mut() {

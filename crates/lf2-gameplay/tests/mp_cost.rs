@@ -1,10 +1,11 @@
 //! What a move costs while it lasts. The original asks for one thing only, whether MP is unlimited
 //! (F6, `0x0044D034` in `0x0040D960`), so the end of a round changes nothing.
 
-use lf2_core::{Edition, GameMode, MemoryVfs, TYPE_CHARACTER};
-use lf2_data::{encrypt_dat, AssetDb};
+use lf2_core::{Edition, GameMode, MemoryVfs, FACING_RIGHT};
+use lf2_data::{encrypt_dat, AssetDb, FileDef};
 use lf2_gameplay::{FrameInput, InputState, WorldState};
 use lf2_testkit::dist::DistDir;
+use std::collections::BTreeSet;
 
 const START: u32 = 254;
 /// Costs 5 MP each time it is entered. The key against the direction of the run ends it.
@@ -166,6 +167,27 @@ fn a_run_that_leads_back_into_itself_can_be_left_while_mp_is_owed() {
     assert!(frames_seen(CIRCLE, -10, true).contains(&OUT));
 }
 
+/// Whether a way leads back to `start` for somebody who cannot pay for it, before the move is over.
+/// Where another frame on the way costs MP, paying for it and not paying both count.
+fn comes_back_without_mp(file: &FileDef, start: u32) -> bool {
+    let get = |id: u32| file.frames.get(id as usize);
+    let cannot_pay = |id: u32| get(id).filter(|f| f.mp < 0).map(|f| f.hit_d);
+    let mut seen = BTreeSet::new();
+    let mut ahead: Vec<u32> = cannot_pay(start).into_iter().collect();
+    while let Some(id) = ahead.pop() {
+        if id == start {
+            return true;
+        }
+        // Whoever stands or walks is free again.
+        if let Some(frame) = get(id).filter(|f| f.state > 1 && seen.insert(id)) {
+            let next = frame.next.unsigned_abs();
+            ahead.push(next);
+            ahead.extend(cannot_pay(next));
+        }
+    }
+    false
+}
+
 /// Run via: `cargo test -p lf2-gameplay --release --test mp_cost -- --ignored`
 #[test]
 #[ignore = "needs the real game data in dist/"]
@@ -174,19 +196,84 @@ fn only_kiba_runs_in_circles_without_mp() {
     let mut found = Vec::new();
     for edition in Edition::ALL {
         let db = dist.load_edition_db(edition);
-        for file in db.files.iter().filter(|f| f.obj_type == TYPE_CHARACTER) {
-            for number in 0..400u32 {
-                let get = |id: u32| file.frames.get(id as usize);
-                let way_out = get(number).filter(|f| f.mp < 0).and_then(|f| get(f.hit_d));
-                if way_out.is_some_and(|out| out.next.unsigned_abs() == number) {
-                    found.push((edition, file.id, number));
-                }
-            }
+        for file in &db.files {
+            let back = (0..400).filter(|&frame| comes_back_without_mp(file, frame));
+            found.extend(back.map(|frame| (edition, file.id, frame)));
         }
     }
-    assert_eq!(found, [(Edition::Ntsd, 12, 320)]);
+    let run = (320..=325).chain(344..=346);
+    assert_eq!(
+        found,
+        run.map(|frame| (Edition::Ntsd, 12, frame))
+            .collect::<Vec<_>>()
+    );
+    // Each of these leads whoever cannot pay to one of two frames. From 334 on the way back costs MP
+    // in every frame, so they stand up right away. From 319 they never do.
     let db = dist.load_edition_db(Edition::Ntsd);
-    // The attack key leads to a bite (310), and jumping (315) from there out of the run.
-    assert!(!frames_seen_of(&db, 12, 320, 0, false).contains(&310));
-    assert!(frames_seen_of(&db, 12, 320, 0, true).contains(&310));
+    let kiba = db.file_by_id(12).unwrap().1;
+    for (_, id, frame) in found {
+        let out = kiba.frames.get(frame as usize).unwrap().hit_d;
+        assert_eq!(out, if frame <= 325 { 319 } else { 334 }, "{frame}");
+        let stays = !frames_seen_of(&db, id, out, -50, false).contains(&0);
+        assert_eq!(stays, out == 319, "{frame}");
+        // The attack key leads to a bite, and jumping from there out of the run.
+        assert!(!stays || frames_seen_of(&db, id, out, -50, true).contains(&310));
+    }
+}
+
+/// By keys alone: defend, down and attack make Kiba (12) run as a dog, a bite just before the MP is
+/// spent leads into the circle. Run like the one above.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn a_player_can_stop_kiba_while_he_owes_mp() {
+    let db = DistDir::locate().load_edition_db(Edition::Ntsd);
+    let circling = |frame: &u32| [319, 320].contains(frame);
+    let step = |world: &mut WorldState, kiba: InputState, opponent: InputState| {
+        let mut input = FrameInput::default();
+        (input.slot_inputs[0], input.slot_inputs[1]) = (Some(kiba), Some(opponent));
+        world.step_frame(&db, &input);
+    };
+    let idle = InputState::default;
+    let run = |jumps: bool| {
+        let mut world = fighter(&db, 12, 0);
+        assert!(world.spawn_fighter(&db, 1, 1, 2, 60, 400, true));
+        // As at the start of a match. He waits until it is enough for the run and a bite.
+        world.pool.slots[0].mp = 200;
+        while world.pool.slots[0].mp < 222 {
+            step(&mut world, idle(), idle());
+        }
+        let frames: Vec<u32> = (0..500)
+            .map(|tick| {
+                let keys = InputState {
+                    defend: (0..2).contains(&tick),
+                    down: (1..3).contains(&tick),
+                    attack: (2..4).contains(&tick) || (156..158).contains(&tick),
+                    jump: jumps && (231..260).contains(&tick) && (tick - 231) % 12 < 2,
+                    ..Default::default()
+                };
+                step(&mut world, keys, idle());
+                world.pool.slots[0].frame_id1
+            })
+            .collect();
+        (world, frames)
+    };
+
+    let (world, frames) = run(false);
+    assert!(world.pool.slots[0].mp < 0, "{:?}", &frames[150..]);
+    assert!(frames[200..].iter().all(circling), "{:?}", &frames[150..]);
+
+    let (mut world, frames) = run(true);
+    assert!(circling(&frames[230]));
+    assert!(frames[499] < 4, "he stands: {:?}", &frames[230..]);
+    // And whoever stands can be hit.
+    let kiba = &world.pool.slots[0];
+    let (hp, x, z) = (kiba.hp, kiba.x - 40, kiba.z);
+    let opponent = &mut world.pool.slots[1];
+    (opponent.x, opponent.z, opponent.facing) = (x, z, FACING_RIGHT);
+    (opponent.x_position, opponent.z_position) = (f64::from(x), f64::from(z));
+    for tick in 0..60 {
+        let attack = tick % 6 < 2;
+        step(&mut world, idle(), InputState { attack, ..idle() });
+    }
+    assert!(world.pool.slots[0].hp < hp);
 }

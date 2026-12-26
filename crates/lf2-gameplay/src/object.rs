@@ -29,6 +29,11 @@ pub struct OverdueLanding(pub u16);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LostSignal(pub u16);
 
+/// 0 for everybody whose HP F9 has not taken. For the others, one more than the ticks they have gone on
+/// since then, see [`SWEPT_TICKS`](crate::SWEPT_TICKS).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Swept(pub u16);
+
 /// Single entity in the 400-slot LF2 world (`object_t`, 100% safe value semantics).
 ///
 /// `Copy` lets the compiler move the whole pool with one `memcpy`. Field by field it takes three
@@ -202,6 +207,8 @@ pub struct Object {
     pub untouchable: Untouchable,
     pub overdue_landing: OverdueLanding,
     pub lost_signal: LostSignal,
+    /// Set by F9, and counts until the enemy falls.
+    pub swept: Swept,
 
     /// Rollback-safe POD blackboard (`72 B`, `Copy`) for `lf2-lua` scripts (`self.vars`).
     pub vars: EntityVars,
@@ -348,6 +355,7 @@ impl Object {
             untouchable: Untouchable(0),
             overdue_landing: OverdueLanding(0),
             lost_signal: LostSignal(0),
+            swept: Swept(0),
             vars: EntityVars::new(),
             tag: [0; 24],
             tag_len: 0,

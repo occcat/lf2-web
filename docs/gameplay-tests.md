@@ -267,6 +267,7 @@ node tools/qa_stage_music.cjs
 | 尸体落不了地，或一直被抓着 | 1500 | 当作已经倒地，小节照常推进 | `STUCK_CORPSE_TICKS` | `stuck_corpse` |
 | 没有体力的敌人停在界外 | 450 | 同上 | `OUT_OF_REACH_TICKS` | `out_of_reach` |
 | 剩下的敌人谁都打不到 | 1500 | 当作被击倒，小节照常推进 | `UNTOUCHABLE_TICKS` | `untouchable` |
+| 被 F9 清零体力的敌人一直不倒 | 900 | 站定后倒下，小节照常推进 | `SWEPT_TICKS` | `after_f9` |
 | 出口开着，只差电脑队友 | 900 | 不再等电脑队友，进入下一关 | `LATE_COMPUTER_TICKS` | `stage_flow` |
 | 真人都倒下后没有任何人受伤 | 3000 | 判负，这一局结束 | `IDLE_COMPUTER_TICKS` | `stage_flow` |
 

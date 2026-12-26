@@ -31,10 +31,10 @@ use lf2_core::{
     BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
     FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
     KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
-    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE, STATE_LYING,
-    STATE_ROWING, STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT, TELEPORT_TO_ENEMY,
-    TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON,
-    TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
+    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_DRINKING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE,
+    STATE_LYING, STATE_ROWING, STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT,
+    TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK,
+    TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef};
 
@@ -116,6 +116,23 @@ const FAR_BODY: i64 = 1000;
 /// hit him. When he is an enemy the stage hangs. 2.0a does the same with this data. The signal
 /// takes 6 or 7 ticks when it comes, see `docs/original-parity.md`.
 pub const LOST_SIGNAL_TICKS: u16 = 60;
+
+/// Ticks that an enemy may go on after F9 took all its HP. Then it stops and falls.
+///
+/// Whoever has no HP left falls as soon as he stands or walks. Everybody gets there after his move,
+/// unless the move leads back to itself. A key would end it, but nobody without HP presses one. So the
+/// Ninetales and the Dragonair of Kate's editions breathe fire and ice for good, the bandits who hide
+/// in the air stay there, and each of them holds up the stage until somebody hits it. 2.0a does the
+/// same with this data. A blow that takes the last HP makes its victim fall, so without F9 nobody gets
+/// into this.
+///
+/// In 2358 games of all editions, F9 took the HP of 97250 enemies. Those whose move ends by itself fell
+/// after 506 ticks at most, and after 676 when put into every frame there is. See
+/// `docs/original-parity.md`.
+///
+/// Whoever drinks does not wait that long. F9 also breaks the bottle, and without one the drink never
+/// ends. He lets go of it at once, as when it is empty.
+pub const SWEPT_TICKS: u16 = 900;
 
 /// Whether only a signal ends this frame. It leads back to itself, has no body that somebody could
 /// strike, and carries an attack that takes the attacker to another frame on contact (`kind: 8`).
@@ -1495,6 +1512,7 @@ impl WorldState {
             if file.obj_type == TYPE_CHARACTER {
                 self.make_up_for_landing(i, file);
                 self.stop_waiting_for_signal(i, file);
+                self.stop_after_f9(i, file);
             }
             object_physics_tick(
                 &mut self.pool.slots[i],
@@ -1763,6 +1781,41 @@ impl WorldState {
         if obj.lost_signal.0 >= LOST_SIGNAL_TICKS {
             obj.lost_signal.0 = 0;
             obj.frame_id1 = 0;
+        }
+    }
+
+    /// Counts for [`SWEPT_TICKS`], and lets the enemy in `slot` stand still at the limit, or as soon as
+    /// the bottle it drinks from is gone. In the same tick it falls, like everybody who stands without
+    /// HP.
+    ///
+    /// The count starts over with every fall, because some of Kate's bosses play a scene before they
+    /// lie down. Hit pauses and the hands of somebody else hold it up, and so does a body that is far
+    /// away. [`UNTOUCHABLE_TICKS`] are for that one.
+    fn stop_after_f9(&mut self, slot: usize, file: &FileDef) {
+        let obj = &mut self.pool.slots[slot];
+        if obj.swept.0 == 0 {
+            return;
+        }
+        if obj.hp > 0 || obj.team != 5 {
+            obj.swept.0 = 0;
+            return;
+        }
+        let Some(frame) = file.frames.get(obj.frame_id1 as usize) else {
+            return;
+        };
+        if matches!(frame.state, STATE_FALLING | STATE_LYING) {
+            obj.swept.0 = 1;
+            return;
+        }
+        let held = frame.cpoint.kind == 2;
+        if obj.shaking == 0 && !held && !body_is_far(file, obj.frame_id1) {
+            obj.swept.0 += 1;
+        }
+        let bottle_is_gone = frame.state == STATE_DRINKING && obj.weapon_type == 0;
+        if bottle_is_gone || obj.swept.0 > SWEPT_TICKS {
+            obj.swept.0 = 1;
+            obj.frame_id1 = 0;
+            obj.wait_counter = 0;
         }
     }
 
@@ -2851,6 +2904,9 @@ impl WorldState {
                     && t == TYPE_CHARACTER
                     && file.id != CRIMINAL_DAT
                 {
+                    if obj.hp > 0 {
+                        obj.swept.0 = 1;
+                    }
                     obj.hp = 0;
                     obj.mp = 0;
                     // Nothing brings down somebody without a body whose frame never ends. In the

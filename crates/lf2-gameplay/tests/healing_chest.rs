@@ -164,8 +164,8 @@ fn every_fighter_of_kate_gets_away_from_the_chest() {
         for file in db.files.iter().filter(|file| file.obj_type == 0) {
             // Some only play a part in a story, and cannot walk.
             let dazed = file.frames.get(DAZED as usize);
-            let walks = file.walking_speed > 0.0;
-            if !dazed.is_some_and(|frame| frame.state == STATE_DIZZY) || !walks {
+            let can_be_dazed = dazed.is_some_and(|frame| frame.state == STATE_DIZZY);
+            if !can_be_dazed || file.walking_speed <= 0.0 {
                 continue;
             }
             for (at, right) in (570..=630)

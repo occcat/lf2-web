@@ -278,7 +278,8 @@ def plan_tasks(options, edition, characters, sections):
     for cid, start, seeds in stage_starts(characters, first, others, options.seeds):
         stage_task("stage", f"stage-{cid}-{start}", cid, start, seeds, options.budget,
                    "--stop-after", big[start], *stall)
-    # A player who is healed all the time never gets into some of the states that a real one does.
+    # The closest to a real match. Healing keeps fights going that nobody would win, and what stands
+    # still among those is hard to tell from what is broken.
     for i, cid in enumerate(characters):
         stage_task("alone", f"alone-{cid}", cid, numbers(big), [options.seeds[i % len(options.seeds)]],
                    options.budget, *stall, assisted=False)

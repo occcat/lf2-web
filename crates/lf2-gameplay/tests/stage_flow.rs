@@ -1,7 +1,7 @@
 //! How a match in stage mode goes on, by the rules of `0x00437860` and `0x00436FC0`. The
 //! `original_parity` example compares the same rules with the original tick by tick.
 
-use lf2_core::{Edition, GameMode, MemoryVfs, VirtualKey};
+use lf2_core::{Edition, GameMode, MemoryVfs, UiSoundId, VirtualKey};
 use lf2_data::{encrypt_dat, AssetDb};
 use lf2_gameplay::{
     FrameInput, InputState, WorldEvent, WorldState, IDLE_COMPUTER_TICKS, LATE_COMPUTER_TICKS,
@@ -185,6 +185,21 @@ impl Match {
         }
     }
 
+    /// The sounds of the next `count` ticks, each with the tick it is played in.
+    fn sounds(&mut self, count: usize) -> Vec<(usize, UiSoundId)> {
+        let mut sounds = Vec::new();
+        for tick in 0..count {
+            self.world.world_events.clear();
+            self.tick();
+            let events = self.world.world_events.iter();
+            sounds.extend(events.filter_map(|event| match event {
+                WorldEvent::UiSound(id) => Some((tick, *id)),
+                _ => None,
+            }));
+        }
+        sounds
+    }
+
     fn move_to(&mut self, slot: usize, x: i32) {
         let object = &mut self.world.pool.slots[slot];
         (object.x, object.x_position) = (x, f64::from(x));
@@ -316,6 +331,29 @@ fn the_arrow_blinks_when_the_bound_moves() {
     let more: Vec<i32> = blinks.into_iter().chain(69..79).chain(89..99).collect();
     assert_eq!(lit[2], more);
     assert!(game.world.stage_exit_open);
+}
+
+/// The arrow ticks with the sound of the menus, and the fanfare is kept for "STAGE CLEAR!". The
+/// decompiled code does not say which sound it is, the original has that in ECX.
+#[test]
+fn the_fanfare_waits_for_the_end_of_the_chapter() {
+    let mut game = Match::start(0);
+    assert_eq!(game.sounds(200), [], "nothing is won yet");
+    let arrow = [19, 39, 59].map(|tick| (tick, UiSoundId::Ok));
+    game.win();
+    assert_eq!(game.sounds(200), [], "0 -> 1 keeps the bound");
+    game.win();
+    assert_eq!(game.sounds(200), arrow);
+    game.win();
+    assert_eq!(game.sounds(400), arrow, "the exit of 1-1");
+
+    let bound = game.world.stage_runtime.bound;
+    game.move_to(0, bound);
+    assert_eq!(game.sounds(200), [], "the way to 1-2");
+    assert_eq!(game.place(), (1, 0));
+    game.win();
+    let ids = game.sounds(400).into_iter().map(|(_, id)| id);
+    assert_eq!(ids.collect::<Vec<_>>(), [UiSoundId::Pass]);
 }
 
 #[test]

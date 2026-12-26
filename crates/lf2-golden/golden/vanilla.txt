@@ -64,8 +64,8 @@ vanilla/stage 700 trace=051cbca5b4b5aba8 hash64=efc5e9ec12bc3c40 world=889d91735
 vanilla/stage 800 trace=ea6a5749734979f1 hash64=b4266fc0f6cdb3f1 world=da6471975ffa7bbf live=4a3198c19527b25e residue=642d9efc9f6875e0
 vanilla/stage 900 trace=a6b2c6456599cdcb hash64=5a3abe3e39e71c57 world=a2d42eae0cbc6ccb live=2609ef2d15d46319 residue=830647254c689ff8
 vanilla/stage 1000 trace=c0d1c83c28908c96 hash64=0964b088da04a488 world=cfcb61b7f280e7f5 live=465115cdf4798454 residue=f09c67c5e7214d0c
-vanilla/stage 1100 trace=2acaee0018a8b1f5 hash64=c0d445e0975656b5 world=5ece166e36e935e0 live=5137a12358fd05c7 residue=dd2ab28e05616ae7
-vanilla/stage 1200 trace=9e44519516746bda hash64=a2ba3ed38bcc5f2e world=1fce3c8df3973a3b live=52d6cba2bc4b425e residue=6a76740cdfe8f855
+vanilla/stage 1100 trace=d4f9b53ca5a50c70 hash64=c0d445e0975656b5 world=5ece166e36e935e0 live=5137a12358fd05c7 residue=dd2ab28e05616ae7
+vanilla/stage 1200 trace=b4b6248eac16318a hash64=a2ba3ed38bcc5f2e world=1fce3c8df3973a3b live=52d6cba2bc4b425e residue=6a76740cdfe8f855
 vanilla/survival 100 trace=2a5ea9dd99a22834 hash64=28339059503c677e world=f3fd520c2c794391 live=6e99e7715b2ad1f3 residue=20f027d2c8d860f6
 vanilla/survival 200 trace=200dc2816e10f313 hash64=1fc25e9c3599399d world=3c2a9bc80c81b2e0 live=bfcd362cfa5a059a residue=f49857bb43e549b4
 vanilla/survival 300 trace=f7304ff6f894d59d hash64=efe8c99422776f08 world=a2205f206a4be09c live=984ed2eeb989ec64 residue=6cba73db0cb23d55

@@ -168,7 +168,7 @@ impl ReplayBrowserScene {
 
             if trig.attack || input.is_mouse_lbutton_just_pressed() {
                 if let Some(path) = self.selected_path() {
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
+                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                     actions.push(HostAction::StartReplay(path));
                     return actions;
                 }

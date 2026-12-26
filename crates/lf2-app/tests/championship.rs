@@ -1,7 +1,8 @@
 //! The championships, played from the title screen with the keys of the players.
 
 use lf2_app::{difficulty_name, Lf2App, SceneId, VISIBLE_MODES};
-use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey};
+use lf2_audio::{AudioCommand, PcmSample};
+use lf2_core::{CtrlAction, Edition, GameMode, UiSoundId, VirtualKey};
 use lf2_gameplay::{TournamentController, TournamentRound, TournamentState};
 use lf2_render::RenderCommand;
 use lf2_testkit::synthetic::synthetic_vfs;
@@ -248,6 +249,28 @@ fn the_only_human_has_the_keys_of_player_1_up_to_the_final() {
         }
         let expected = if mode == GameMode::TwoOnTwo { 4 } else { 2 };
         assert_eq!(places, (0..expected).collect(), "{mode:?}");
+    }
+}
+
+/// Nobody plays, so that attack leads from match to match and to the champions.
+#[test]
+fn the_fanfare_is_for_the_champions() {
+    for mode in MODES {
+        let mut app = championship(mode, &[], 0);
+        for id in [UiSoundId::Ok, UiSoundId::Pass] {
+            let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
+            app.audio.insert_sample(id as u32, sample);
+        }
+        app.audio.begin_stream();
+        assert!(!next_match(&mut app));
+        let commands = app.audio.take_stream_commands(false).into_iter();
+        let mut sounds = commands.filter_map(|command| match command {
+            AudioCommand::Play(start) => Some(start.sound_id),
+            _ => None,
+        });
+        assert_eq!(sounds.next_back(), Some(UiSoundId::Pass as u32));
+        assert!(sounds.all(|id| id == UiSoundId::Ok as u32), "{mode:?}");
+        leave_the_champions(&mut app);
     }
 }
 

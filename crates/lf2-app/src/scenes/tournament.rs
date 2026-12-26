@@ -203,7 +203,7 @@ impl TournamentScene {
                 mgr.autofill_randoms(&candidates, &mut world.rng);
                 mgr.shuffle_bracket(&mut world.rng);
                 mgr.state = TournamentState::Ladder;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
+                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 return actions;
             }
 
@@ -222,8 +222,14 @@ impl TournamentScene {
             actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
         if k_attack || input.is_mouse_lbutton_just_pressed() {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
-            actions.extend(Self::step_next_match(roster, slots, world));
+            let next = Self::step_next_match(roster, slots, world);
+            // `0x00432AB0`, `0x00434AB0`: the fanfare belongs to the champions.
+            let sound = match world.tournament_mgr.state {
+                TournamentState::Victory => UiSoundId::Pass,
+                _ => UiSoundId::Ok,
+            };
+            actions.push(HostAction::PlayUiSound(sound));
+            actions.extend(next);
             return actions;
         }
         if k_defend {

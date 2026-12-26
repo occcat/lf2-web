@@ -444,7 +444,6 @@ impl CharSelectScene {
         }
         self.countdown -= 1 + if hurry { HURRY } else { 0 };
         if self.countdown <= 0 {
-            sound(UiSoundId::Pass);
             self.ask_for_computers();
         }
     }
@@ -701,7 +700,7 @@ impl CharSelectScene {
                 sound(UiSoundId::Ok);
             }
             MatchOption::Fight => {
-                sound(UiSoundId::Pass);
+                sound(UiSoundId::Ok);
                 actions.push(HostAction::ChangeScene(SceneId::Loading));
             }
             MatchOption::ResetAll => {

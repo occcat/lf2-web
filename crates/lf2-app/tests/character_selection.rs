@@ -3,8 +3,8 @@
 //! Parity: `0x00429730`.
 
 use lf2_app::{CharSelectPhase, Lf2App, MatchOption, SceneId, SeatStep, VISIBLE_MODES};
-use lf2_audio::PcmSample;
-use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey};
+use lf2_audio::{AudioCommand, PcmSample, UI_SOUND_PATHS};
+use lf2_core::{CtrlAction, Edition, GameMode, UiSoundId, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_render::RenderCommand;
 use lf2_testkit::synthetic::synthetic_vfs;
@@ -106,6 +106,26 @@ fn fight(app: &mut Lf2App) {
     choose_option(app, MatchOption::Fight);
     press_vk(app, VirtualKey::Return);
     assert_eq!(app.router.scene, SceneId::Battle);
+}
+
+/// Has the sounds of the menus recorded from now on.
+fn listen(app: &mut Lf2App) {
+    for (id, _) in UI_SOUND_PATHS {
+        let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
+        app.audio.insert_sample(id as u32, sample);
+    }
+    app.audio.begin_stream();
+}
+
+/// The sounds of the menus since the last call.
+fn heard(app: &mut Lf2App) -> Vec<UiSoundId> {
+    let commands = app.audio.take_stream_commands(false).into_iter();
+    let sounds = commands.filter_map(|command| match command {
+        AudioCommand::Play(start) => Some(start.sound_id),
+        _ => None,
+    });
+    let of = |sound| UI_SOUND_PATHS.iter().find(|(id, _)| *id as u32 == sound);
+    sounds.filter_map(of).map(|(id, _)| *id).collect()
 }
 
 /// Teams of the fighters in the match.
@@ -503,6 +523,27 @@ fn a_stage_with_its_own_music_leaves_no_silence_behind() {
         let music = if enabled { "bgm/main.wma" } else { "" };
         assert_eq!(app.audio.bgm.wma_path(), music);
     }
+}
+
+/// The original keeps the fanfare for whoever wins something. No sound tells that the countdown is
+/// over.
+#[test]
+fn no_fanfare_on_the_way_into_a_stage() {
+    use UiSoundId::{Join, Ok};
+    let mut app = choose_mode(GameMode::Stage);
+    listen(&mut app);
+    press(&mut app, 0, &[Attack, Attack]);
+    assert_eq!(heard(&mut app), [Join, Ok]);
+    wait_for_computers(&mut app);
+    assert_eq!(heard(&mut app), []);
+    press(&mut app, 0, &[Attack]);
+    assert_eq!(heard(&mut app), [Ok]);
+    fight(&mut app);
+    assert_eq!(heard(&mut app), [Ok]);
+    for _ in 0..300 {
+        app.step_one_tick();
+    }
+    assert_eq!(heard(&mut app), [], "nobody is beaten yet");
 }
 
 /// Whoever got further than the stage they began with can go on from there.

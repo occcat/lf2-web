@@ -259,15 +259,15 @@ node tools/qa_stage_music.cjs
 
 `stalled` 只说明停留得久。看 `enemySample` 里的体力有没有变化，区分「还在打」和「打不到」。仅看到敌人数量归零也不足以证明过关，需保留阶段迁移与终局记录。
 
-原版有些情形会让一关永远打不完，移植版给它们加了上限。一局停满下面的帧数才继续，说明碰到了其中一条：
+原版有些情形会让一关永远打不完，移植版给它们加了上限。一局停满下面的帧数才过关或判负，说明碰到了其中一条：
 
-| 情形 | 帧数 | 常量 | 用例 |
-| --- | --- | --- | --- |
-| 尸体落不了地，或一直被抓着 | 1500 | `STUCK_CORPSE_TICKS` | `stuck_corpse` |
-| 没有体力的敌人停在界外 | 450 | `OUT_OF_REACH_TICKS` | `out_of_reach` |
-| 剩下的敌人谁都打不到 | 1500 | `UNTOUCHABLE_TICKS` | `untouchable` |
-| 出口开着，只差电脑队友 | 900 | `LATE_COMPUTER_TICKS` | `stage_flow` |
-| 真人都倒下后没有任何人受伤 | 3000 | `IDLE_COMPUTER_TICKS` | `stage_flow` |
+| 情形 | 帧数 | 到点后 | 常量 | 用例 |
+| --- | --- | --- | --- | --- |
+| 尸体落不了地，或一直被抓着 | 1500 | 当作已经倒地，小节照常推进 | `STUCK_CORPSE_TICKS` | `stuck_corpse` |
+| 没有体力的敌人停在界外 | 450 | 同上 | `OUT_OF_REACH_TICKS` | `out_of_reach` |
+| 剩下的敌人谁都打不到 | 1500 | 当作被击倒，小节照常推进 | `UNTOUCHABLE_TICKS` | `untouchable` |
+| 出口开着，只差电脑队友 | 900 | 不再等电脑队友，进入下一关 | `LATE_COMPUTER_TICKS` | `stage_flow` |
+| 真人都倒下后没有任何人受伤 | 3000 | 判负，这一局结束 | `IDLE_COMPUTER_TICKS` | `stage_flow` |
 
 理由和数字的来历见[关卡推进](original-parity.md#关卡推进)与[电脑队友拖住关卡](original-parity.md#电脑队友拖住关卡)。
 

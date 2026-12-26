@@ -14,8 +14,8 @@ use lf2_core::{
     ITR_NORMAL_ATTACK, ITR_PICK_UP_WEAPON, ITR_ROWING_PICK, ITR_SUPER_PUNCH, ITR_THROWN,
     ITR_WEAPON_STRENGTH, ITR_WHIRLWIND_ICE, ITR_WHIRLWIND_WIND, MAX_FRAMES, MAX_OBJECTS,
     STATE_BURNING, STATE_DEFEND, STATE_DIZZY, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE,
-    STATE_PICKED_CAUGHT, TYPE_ATTACK, TYPE_CHARACTER, TYPE_CRIMINAL, TYPE_DRINK, TYPE_HEAVY_WEAPON,
-    TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
+    STATE_INJURED_1, STATE_PICKED_CAUGHT, TYPE_ATTACK, TYPE_CHARACTER, TYPE_CRIMINAL, TYPE_DRINK,
+    TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
 };
 use lf2_data::{AssetDb, Itr, WeaponPickupMode};
 
@@ -759,7 +759,17 @@ pub fn attack_process(
                         &eff,
                     );
 
-                if defended {
+                if is_healed_by_chest(att_file, injured, inj_file, inj_f1.state, defended, &eff) {
+                    // A blow that is warded off does a tenth, which leaves nothing of so little.
+                    if !defended {
+                        let dmg = injury_to(injured, &eff);
+                        hurt(injured, inj_file.obj_type, dmg, credit_slot, &mut effects);
+                    }
+                    // The chest itself goes on as after a blow, so it comes round as often.
+                    attacker.shaking = 3;
+                    attacker.arest = eff.arest as i32;
+                    injured.vrest_of_objects[aid] = eff.vrest as u8;
+                } else if defended {
                     apply_defended_hit(
                         attacker,
                         aid,
@@ -943,6 +953,58 @@ fn is_defended_hit(
         && injured.hp > 0
 }
 
+/// The injury of an attack to somebody with this much armour. Below zero it heals.
+fn injury_to(injured: &Object, eff: &Itr) -> i32 {
+    if injured.armor_multiplier > 0 {
+        (eff.injury * 100) / (injured.armor_multiplier as i32)
+    } else {
+        eff.injury
+    }
+}
+
+fn hurt(
+    injured: &mut Object,
+    injured_type: u32,
+    dmg: i32,
+    credit_slot: usize,
+    effects: &mut CombatEffectBuf,
+) {
+    let counts = injured_type == TYPE_CHARACTER && injured.clone == -1;
+    if injured.hp > 0 && injured.hp <= dmg && counts {
+        effects.push(CombatEffect::CreditKill { slot: credit_slot });
+    }
+    injured.hp -= dmg;
+    injured.dark_hp -= dmg / 3;
+    injured.hp_lost = injured.hp_lost.wrapping_add(dmg as u32);
+    if counts {
+        effects.push(CombatEffect::CreditAttack {
+            slot: credit_slot,
+            dmg: dmg as u32,
+        });
+    }
+}
+
+/// Whether an open chest of Kate's editions heals somebody without a blow. It touches whoever is next
+/// to it every 15 ticks. In the original each touch starts over what they are doing, and whatever takes
+/// longer never ends: a daze, a stagger between two chests, a long move of somebody in armour. They can
+/// do nothing about it. Whoever is free to act still staggers.
+fn is_healed_by_chest(
+    att_file: &lf2_data::FileDef,
+    injured: &Object,
+    inj_file: &lf2_data::FileDef,
+    inj_state: u32,
+    defended: bool,
+    eff: &Itr,
+) -> bool {
+    att_file.obj_type == TYPE_CRIMINAL
+        && eff.injury < 0
+        && inj_file.obj_type == TYPE_CHARACTER
+        && injured.hp > 0
+        && (defended
+            || (matches!(inj_state, STATE_INJURED_1 | STATE_DIZZY)
+                && injured.fall + eff.fall <= 60))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_plain_hit(
     attacker: &mut Object,
@@ -990,26 +1052,8 @@ fn apply_plain_hit(
 
     let injured_type = inj_file.obj_type;
     if injured_type != TYPE_DRINK {
-        let mut dmg = eff.injury;
-        if injured.armor_multiplier > 0 {
-            dmg = (dmg * 100) / (injured.armor_multiplier as i32);
-        }
-        if injured.hp > 0
-            && injured.hp <= dmg
-            && injured_type == TYPE_CHARACTER
-            && injured.clone == -1
-        {
-            effects.push(CombatEffect::CreditKill { slot: credit_slot });
-        }
-        injured.hp -= dmg;
-        injured.dark_hp -= dmg / 3;
-        injured.hp_lost = injured.hp_lost.wrapping_add(dmg as u32);
-        if injured_type == TYPE_CHARACTER && injured.clone == -1 {
-            effects.push(CombatEffect::CreditAttack {
-                slot: credit_slot,
-                dmg: dmg as u32,
-            });
-        }
+        let dmg = injury_to(injured, eff);
+        hurt(injured, injured_type, dmg, credit_slot, effects);
     }
 
     if injured.hp < 1 || eff.effect == EFFECT_SHINING {
@@ -1032,17 +1076,7 @@ fn apply_plain_hit(
 
     // Poison and the like take from `fall`, below zero too. Whoever has none left is hurt without a
     // stagger, and takes that much more to be knocked down later.
-    let fall = injured.fall + if eff.fall == 0 { 20 } else { eff.fall };
-
-    // The open chest of Kate's editions heals whoever is next to it every 15 ticks, each time with a
-    // light blow. In the original that starts a daze over before it can end, for good.
-    let healed_in_daze = att_file.obj_type == TYPE_CRIMINAL
-        && eff.injury < 0
-        && inj_f1.state == STATE_DIZZY
-        && (41..=60).contains(&fall);
-    if !healed_in_daze {
-        injured.fall = fall;
-    }
+    injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
 
     if inj_f3.state == STATE_ICE
         || inj_f4.state == STATE_FALLING
@@ -1054,7 +1088,7 @@ fn apply_plain_hit(
         injured.fall = 80;
     }
 
-    if injured_type != TYPE_ATTACK && !healed_in_daze {
+    if injured_type != TYPE_ATTACK {
         if injured.fall > 60 {
             injured.fall = 80;
         } else if injured.fall > 40 {
@@ -1534,27 +1568,8 @@ fn apply_defended_hit(
     }
 
     if injured_type != TYPE_DRINK {
-        let mut scaled = eff.injury;
-        if injured.armor_multiplier > 0 {
-            scaled = (scaled * 100) / (injured.armor_multiplier as i32);
-        }
-        let dmg10 = scaled / 10;
-        if injured.hp > 0
-            && injured.hp <= dmg10
-            && injured_type == TYPE_CHARACTER
-            && injured.clone == -1
-        {
-            effects.push(CombatEffect::CreditKill { slot: credit_slot });
-        }
-        injured.hp -= dmg10;
-        injured.dark_hp -= dmg10 / 3;
-        injured.hp_lost = injured.hp_lost.wrapping_add(dmg10 as u32);
-        if injured_type == TYPE_CHARACTER && injured.clone == -1 {
-            effects.push(CombatEffect::CreditAttack {
-                slot: credit_slot,
-                dmg: dmg10 as u32,
-            });
-        }
+        let dmg = injury_to(injured, eff) / 10;
+        hurt(injured, injured_type, dmg, credit_slot, effects);
     }
 
     if matches!(

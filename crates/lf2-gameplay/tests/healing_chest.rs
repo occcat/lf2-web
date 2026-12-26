@@ -1,9 +1,9 @@
 //! The open chest of Kate's editions (300) heals whoever is next to it with light blows. They must not
-//! keep somebody dazed for good, see `docs/original-parity.md`.
+//! keep anybody from acting for good, see `docs/original-parity.md`.
 
 use lf2_core::{Edition, GameMode, MemoryVfs, STATE_DIZZY};
 use lf2_data::{encrypt_dat, AssetDb};
-use lf2_gameplay::{FrameInput, InputState, WorldState};
+use lf2_gameplay::{FrameInput, InputState, Object, WorldState};
 use lf2_testkit::dist::DistDir;
 
 const PLAYER: usize = 0;
@@ -15,6 +15,8 @@ const HEALING_BALL: u32 = 200;
 /// A chest that hurts.
 const CURSED_CHEST: u32 = 301;
 const STANDING: u32 = 0;
+const STAGGERED: u32 = 220;
+const ON_GUARD: u32 = 110;
 const DAZED: u32 = 226;
 
 fn synthetic_db() -> AssetDb {
@@ -35,6 +37,8 @@ fn synthetic_db() -> AssetDb {
     let mut text = "<bmp_begin>\nname: fighter\n<bmp_end>\n".to_string();
     for (id, state, wait, next) in [
         (STANDING, 0, 3, STANDING),
+        (ON_GUARD, 7, 12, 999),
+        (111, 7, 1, ON_GUARD),
         (180, 12, 3, 0),
         (186, 12, 3, 0),
         (220, 11, 2, 221),
@@ -78,18 +82,25 @@ fn beside(db: &AssetDb, fighter: u32, frame: u32, id: u32, at: i32) -> WorldStat
         // Right after the blow it is 60, and one more of any kind would knock them down.
         player.fall = 59;
     }
-    let chest = &mut world.pool.slots[BOX];
+    show(player, frame);
+    open(&mut world, db, BOX, id, at);
+    world
+}
+
+fn show(object: &mut Object, frame: u32) {
+    (object.frame_id1, object.frame_id2) = (frame, frame);
+    (object.frame_id3, object.frame_id4) = (frame, frame);
+}
+
+/// Puts an open chest or the like into `slot`. It touches the player in the next tick.
+fn open(world: &mut WorldState, db: &AssetDb, slot: usize, id: u32, at: i32) {
+    let chest = &mut world.pool.slots[slot];
     chest.reset();
     chest.file_idx = db.file_idx_by_id(id).expect("known id");
-    (chest.team, chest.owner, chest.hp) = (1, BOX as i32, 500);
+    (chest.team, chest.owner, chest.hp) = (1, slot as i32, 500);
     (chest.x, chest.x_position, chest.z, chest.z_position) = (at, f64::from(at), 420, 420.0);
-    world.pool.exists[BOX] = true;
-    for (slot, frame) in [(PLAYER, frame), (BOX, 106)] {
-        let object = &mut world.pool.slots[slot];
-        (object.frame_id1, object.frame_id2) = (frame, frame);
-        (object.frame_id3, object.frame_id4) = (frame, frame);
-    }
-    world
+    show(chest, 106);
+    world.pool.exists[slot] = true;
 }
 
 fn state(world: &WorldState, db: &AssetDb) -> u32 {
@@ -131,6 +142,47 @@ fn every_other_blow_starts_a_daze_over_as_before() {
     }
 }
 
+/// In which tick a stagger ends between two things that touch the player every 15 ticks, the second one
+/// six ticks after the first.
+fn end_of_stagger(id: u32) -> Option<u32> {
+    let db = synthetic_db();
+    let mut world = beside(&db, FIGHTER, STAGGERED, id, 600);
+    world.pool.slots[PLAYER].fall = 20;
+    (1..600).find(|&tick| {
+        if tick == 7 {
+            open(&mut world, &db, BOX + 1, id, 600);
+        }
+        world.pool.slots[PLAYER].hp = 100;
+        world.step_frame(&db, &FrameInput::default());
+        state(&world, &db) == 0
+    })
+}
+
+#[test]
+fn a_stagger_between_two_chests_ends() {
+    let end = end_of_stagger(CHEST);
+    assert!(end.is_some_and(|tick| tick < 15), "{end:?}");
+    for id in [HEALING_BALL, CURSED_CHEST] {
+        assert_eq!(end_of_stagger(id), None, "{id}");
+    }
+}
+
+/// A guard lasts 13 ticks. A blow that it wards off starts it over after a pause of five.
+#[test]
+fn a_guard_at_the_chest_ends() {
+    let db = synthetic_db();
+    let end = |id| {
+        let mut world = beside(&db, FIGHTER, ON_GUARD, id, 600);
+        world.pool.slots[PLAYER].facing = 1;
+        (1..600).find(|_| {
+            world.step_frame(&db, &FrameInput::default());
+            state(&world, &db) != 7
+        })
+    };
+    assert!(end(CHEST).is_some_and(|tick| tick < 20), "{:?}", end(CHEST));
+    assert_eq!(end(HEALING_BALL), None);
+}
+
 #[test]
 fn the_chest_still_staggers_and_dazes_somebody_who_is_not_dazed() {
     let db = synthetic_db();
@@ -153,51 +205,65 @@ fn the_chest_knocks_down_who_is_dazed_without_hp() {
     assert!(matches!(world.pool.slots[PLAYER].frame_id1, 180 | 186));
 }
 
-/// Whoever is dazed at the chest and wants to leave gets away, on either side and from everywhere in it.
+/// After how many ticks somebody who holds right is gone, with a chest from each of these ticks on.
+fn way_out(db: &AssetDb, id: u32, frame: u32, facing: u8, chests: &[u32]) -> Option<u32> {
+    let mut world = beside(db, id, frame, CHEST, 600);
+    world.pool.exists[BOX] = false;
+    let player = &mut world.pool.slots[PLAYER];
+    (player.facing, player.hp) = (facing, 500);
+    (1..1500).find(|&tick| {
+        for (n, _) in chests.iter().enumerate().filter(|(_, &at)| at == tick) {
+            open(&mut world, db, BOX + n, CHEST, 600);
+        }
+        let mut input = FrameInput::default();
+        input.slot_inputs[0] = Some(InputState {
+            right: true,
+            ..Default::default()
+        });
+        world.step_frame(db, &input);
+        !world.pool.exists[PLAYER] || (world.pool.slots[PLAYER].x - 600).abs() > 120
+    })
+}
+
+/// Whoever gets away in some way without a chest also does so at one, and between two, which one stage
+/// has: from every frame, and for the usual ones with the chests at every distance in time.
 #[test]
 #[ignore = "needs the real game data in dist/"]
-fn every_fighter_of_kate_gets_away_from_the_chest() {
+fn every_fighter_of_kate_gets_away_from_the_chests() {
     let dist = DistDir::locate();
-    for edition in [Edition::Kate1, Edition::Kate2, Edition::Kate3] {
+    let one_edition = |edition: Edition| {
         let db = dist.load_edition_db(edition);
-        let (mut slowest, mut struck) = ((0, 0), 0);
-        for file in db.files.iter().filter(|file| file.obj_type == 0) {
-            // Some only play a part in a story, and cannot walk.
-            let dazed = file.frames.get(DAZED as usize);
-            let can_be_dazed = dazed.is_some_and(|frame| frame.state == STATE_DIZZY);
-            if !can_be_dazed || file.walking_speed <= 0.0 {
-                continue;
-            }
-            for (at, right) in (570..=630)
-                .step_by(5)
-                .flat_map(|at| [(at, false), (at, true)])
-            {
-                let mut world = beside(&db, file.id, DAZED, CHEST, at);
-                let mut last = 0;
-                let away = (1..1500).find(|&tick| {
-                    let hp = world.pool.slots[PLAYER].hp;
-                    let mut input = FrameInput::default();
-                    input.slot_inputs[0] = Some(InputState {
-                        left: !right,
-                        right,
-                        ..Default::default()
-                    });
-                    world.step_frame(&db, &input);
-                    let player = &world.pool.slots[PLAYER];
-                    if player.hp > hp + 1 {
-                        (last, struck) = (tick, struck + 1);
+        let (mut tried, mut slowest) = (0, (0, 0, 0));
+        // Some only play a part in a story, and cannot walk.
+        let fighters = db.files.iter().filter(|file| file.obj_type == 0);
+        for file in fighters.filter(|file| file.walking_speed > 0.0) {
+            for frame in (0..400).filter(|&id| !file.frames.is_blank(id as usize)) {
+                let usual = matches!(frame, STANDING | ON_GUARD | 112 | STAGGERED | 222 | DAZED);
+                let mut sets = vec![vec![1], vec![1, 7]];
+                if usual {
+                    sets.extend((1..=15).map(|second| vec![1, second]));
+                }
+                for facing in [0, 1] {
+                    // Some hover until they have no mana left, or somebody presses a key.
+                    if way_out(&db, file.id, frame, facing, &[]).is_none_or(|tick| tick > 500) {
+                        continue;
                     }
-                    (player.x - at).abs() > 120 && tick > last + 15
-                });
-                let who = format!("{edition:?} {} from {at}, right {right}", file.id);
-                let away = away.unwrap_or_else(|| panic!("{who} is still there"));
-                slowest = slowest.max((away, file.id));
+                    for set in &sets {
+                        tried += 1;
+                        let who = format!("{edition:?} {} from {frame}, {set:?}", file.id);
+                        let away = way_out(&db, file.id, frame, facing, set);
+                        let away = away.unwrap_or_else(|| panic!("{who} is still there"));
+                        slowest = slowest.max((away, file.id, frame));
+                    }
+                }
             }
         }
-        println!("{edition:?}: slowest {slowest:?}, {struck} blows");
-        assert!(
-            struck > 500,
-            "{edition:?}: the chest struck only {struck} times"
-        );
-    }
+        println!("{edition:?}: {tried} ways out, slowest {slowest:?}");
+        assert!(tried > 20_000, "{edition:?}: {tried}");
+    };
+    std::thread::scope(|scope| {
+        for edition in [Edition::Kate1, Edition::Kate2, Edition::Kate3] {
+            scope.spawn(move || one_edition(edition));
+        }
+    });
 }

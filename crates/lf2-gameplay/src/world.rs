@@ -96,8 +96,9 @@ pub const OUT_OF_REACH_TICKS: u16 = 450;
 /// is nobody to hit in the four ticks before, for instance because the player is lying down. After
 /// that nothing can hit Articuno any more, and the stage hangs in 2.0a too.
 ///
-/// Dragonite strikes within 988 ticks from the start of the phase. The count cannot be ahead of that:
-/// it stands still while there are others to fight, and starts over when the enemy can be hit.
+/// The count stands still while there are others to fight, and starts over when the enemy can be hit.
+/// When Dragonite does strike, it is at 920 at most. In 8026 games of all editions nobody else got
+/// beyond 247, and whoever got beyond 900 never went away without the limit.
 pub const UNTOUCHABLE_TICKS: u16 = 1500;
 
 /// How far away from a character its body is out of everybody's reach, in pixels. The whole picture

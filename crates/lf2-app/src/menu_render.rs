@@ -1046,7 +1046,7 @@ pub fn render_tournament(
     renderer.draw_text(round_tag, 540, 26, 180, 220, 255, 1, true);
 
     let st = mgr.state;
-    if st == TournamentState::Victory {
+    if tournament.shows_champions(mgr) {
         renderer.draw_rect(210, 140, 374, 240, 20, 42, 105, 240, true);
         renderer.draw_rect(210, 140, 374, 240, 255, 215, 0, 255, false);
         let champions: Vec<_> = mgr.champions().collect();
@@ -1201,6 +1201,10 @@ pub fn render_tournament(
         x += 26;
     }
 
+    // Nothing can be chosen while the places are drawn, or once the final is over.
+    if matches!(st, TournamentState::Shuffle | TournamentState::Victory) {
+        return;
+    }
     let btn_sel = st != TournamentState::Select || tournament.cursor == 8;
     renderer.draw_rect(
         260,
@@ -2036,6 +2040,9 @@ mod tests {
                 contestant.progress = 7;
             }
             mgr.state = TournamentState::Victory;
+            let table = drawn(|r, vfs| render_tournament(r, vfs, &scene, mgr, &roster));
+            assert_eq!(places(&table, "small").len(), 8);
+            scene.ticks = 21;
             let victory = drawn(|r, vfs| render_tournament(r, vfs, &scene, mgr, &roster));
             assert_eq!(places(&victory, "head").len(), winners);
         }
@@ -2224,6 +2231,7 @@ mod tests {
         let mgr = &mut world.tournament_mgr;
         mgr.state = TournamentState::Victory;
         mgr.contestants[0].progress = 7;
+        router.tournament.ticks = 21;
         renderer.begin_frame();
         render_tournament(&mut renderer, &vfs, &router.tournament, mgr, &roster);
         assert!(!renderer.commands().is_empty());

@@ -91,6 +91,8 @@ pub enum HostAction {
     PlayUiSound(UiSoundId),
     /// Chooses the next (`1`) or the previous (`-1`) music for the matches.
     ChangeMusic(i32),
+    /// Silence until something else plays music.
+    StopMusic,
     ChangeScene(SceneId),
     /// "Game Start" was chosen. See `Lf2App::set_random_seed`.
     RefillRandomTable,

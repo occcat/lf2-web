@@ -67,7 +67,30 @@ fn start(app: &mut Lf2App, mode: GameMode, humans: &[usize], draw: u32) {
     app.world.rng.reseed(draw);
     // The row below the contestants starts the championship.
     attack(app);
+    assert_eq!(app.world.tournament_mgr.state, TournamentState::Shuffle);
+    // Two ticks of the draw have passed with the key.
+    (2..11).for_each(|_| app.step_one_tick());
     assert_eq!(app.world.tournament_mgr.state, TournamentState::Ladder);
+}
+
+/// The sounds that begin in this tick, and whether there is music after it.
+fn step(app: &mut Lf2App) -> (Vec<u32>, bool) {
+    app.step_one_tick();
+    let commands = app.audio.take_stream_commands(false).into_iter();
+    let sounds = commands.filter_map(|command| match command {
+        AudioCommand::Play(start) => Some(start.sound_id),
+        _ => None,
+    });
+    (sounds.collect(), app.audio.bgm.is_playing())
+}
+
+/// Has the sounds of the menus recorded from now on.
+fn record(app: &mut Lf2App) {
+    for id in [UiSoundId::Ok, UiSoundId::Pass] {
+        let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
+        app.audio.insert_sample(id as u32, sample);
+    }
+    app.audio.begin_stream();
 }
 
 /// All the text in the picture.
@@ -87,6 +110,7 @@ fn leave_the_champions(app: &mut Lf2App) -> Vec<i32> {
     assert_eq!(mgr.state, TournamentState::Victory);
     let (rows, names): (Vec<_>, Vec<_>) =
         mgr.champions().map(|c| (c.slot_id, c.name.clone())).unzip();
+    (0..50).for_each(|_| app.step_one_tick());
     let shown = texts(app);
     assert!(shown.iter().any(|text| text.starts_with("CHAMPION")));
     assert!(names.iter().all(|name| shown.contains(name)));
@@ -252,25 +276,81 @@ fn the_only_human_has_the_keys_of_player_1_up_to_the_final() {
     }
 }
 
-/// Nobody plays, so that attack leads from match to match and to the champions.
+/// `0x00432ab0` in state `0x1d`, `0x00434ab0` in state `0x81`: the music stops for the fanfare, and
+/// only then the champions are shown. It is the same whether a player or a computer has won.
 #[test]
 fn the_fanfare_is_for_the_champions() {
+    let shows = |app: &mut Lf2App| texts(app).iter().any(|text| text.starts_with("CHAMPION"));
+    for mode in MODES {
+        for humans in [&[][..], &[0]] {
+            let mut app = championship(mode, humans, 0);
+            app.audio.bgm.play("bgm/main.wma");
+            record(&mut app);
+            while next_match(&mut app) {
+                let [first, second] = teams(&app);
+                let own_team = if first.contains(&0) { first } else { second };
+                let wins = |c| own_team.contains(&c);
+                finish(&mut app, |c| if wins(c) { (300, 300) } else { (0, 0) });
+            }
+            // Nobody hears it before.
+            let pass = UiSoundId::Pass as u32;
+            let (mut ticks, mut heard) = (0, Vec::new());
+            while !shows(&mut app) {
+                let (sounds, music) = step(&mut app);
+                assert_eq!(music, !sounds.contains(&pass));
+                heard.extend(sounds);
+                ticks += 1;
+                assert!(ticks <= 21, "{mode:?} {humans:?}");
+            }
+            assert_eq!(heard.last(), Some(&pass), "{mode:?} {humans:?}");
+            assert_eq!(heard.iter().filter(|&&sound| sound == pass).count(), 1);
+            // Not even a key that is pressed too early leaves them, and nothing sounds again.
+            for _ in 0..3 {
+                attack(&mut app);
+                assert_eq!(app.router.scene, SceneId::Tournament);
+            }
+            assert_eq!(step(&mut app), (vec![], false));
+            leave_the_champions(&mut app);
+            assert!(app.audio.bgm.is_playing());
+        }
+    }
+}
+
+/// `0x0043351c`, `0x004356a6`: everybody changes places for 11 ticks, with a sound in every fifth.
+#[test]
+fn the_draw_can_be_seen_and_heard() {
     for mode in MODES {
         let mut app = championship(mode, &[], 0);
-        for id in [UiSoundId::Ok, UiSoundId::Pass] {
-            let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
-            app.audio.insert_sample(id as u32, sample);
+        app.router.change_scene(SceneId::ModeSelect, None);
+        attack(&mut app);
+        press(&mut app, VirtualKey::Up.as_u8());
+        record(&mut app);
+        let attack = key(&app, 0, CtrlAction::Attack);
+        app.send_vk_down(attack);
+        let mut places = Vec::new();
+        for tick in 1..=11 {
+            // Whoever presses the key again does not start a match with it.
+            if tick % 3 == 0 {
+                app.send_vk_down(attack);
+            } else if tick % 3 == 2 {
+                app.send_vk_up(attack);
+            }
+            let ok = matches!(tick, 1 | 5 | 10);
+            let expected = if ok {
+                vec![UiSoundId::Ok as u32]
+            } else {
+                vec![]
+            };
+            assert_eq!(step(&mut app).0, expected, "{mode:?} tick {tick}");
+            assert!(app.needs_render());
+            app.render();
+            let mgr = &app.world.tournament_mgr;
+            assert_eq!(mgr.state == TournamentState::Ladder, tick == 11);
+            places.push(mgr.seed_order.clone());
         }
-        app.audio.begin_stream();
-        assert!(!next_match(&mut app));
-        let commands = app.audio.take_stream_commands(false).into_iter();
-        let mut sounds = commands.filter_map(|command| match command {
-            AudioCommand::Play(start) => Some(start.sound_id),
-            _ => None,
-        });
-        assert_eq!(sounds.next_back(), Some(UiSoundId::Pass as u32));
-        assert!(sounds.all(|id| id == UiSoundId::Ok as u32), "{mode:?}");
-        leave_the_champions(&mut app);
+        places.dedup();
+        assert_eq!(places.len(), 11);
+        assert_eq!(app.router.scene, SceneId::Tournament);
     }
 }
 

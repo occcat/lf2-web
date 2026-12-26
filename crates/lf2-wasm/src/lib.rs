@@ -1391,12 +1391,11 @@ jump_distancez 3.0
             ),
             "the loop is listed under its lowest frame: {report}"
         );
-        let frozen =
-            &report[report.find("\"frozen\"").unwrap()..report.find("\"looping\"").unwrap()];
-        assert!(
-            !frozen.contains("\"id\":11,"),
-            "no frame lasts long: {frozen}"
-        );
+        let frozen = |report: &str| {
+            let (from, to) = (report.find("\"frozen\""), report.find("\"looping\""));
+            report[from.unwrap()..to.unwrap()].contains("\"id\":11,")
+        };
+        assert!(!frozen(&report), "no frame lasts long: {report}");
 
         let quiet = |report: &str| report.contains("\"looping\":[]");
         let short = audited_spin(15, 1900, |_, _| ());
@@ -1415,6 +1414,7 @@ jump_distancez 3.0
             }
         });
         assert!(quiet(&resting), "one frame alone is frozen: {resting}");
+        assert!(frozen(&resting), "{resting}");
         let fallen = audited_spin(15, 2300, |_, world| world.pool.slots[0].hp = 0);
         assert!(quiet(&fallen), "nobody waits for the fallen: {fallen}");
     }

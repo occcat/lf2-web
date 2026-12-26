@@ -7,7 +7,7 @@ use crate::attack::does_attack_success;
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::world_process_firzen_fusion;
-use crate::object::{Object, ObjectPool};
+use crate::object::{Object, ObjectPool, NEWBORN_SPEED};
 use lf2_core::{
     Edition, Lf2Prng, ObjSlot, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, FACING_LEFT, FACING_RIGHT,
     FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT, JAN_CHASE_DAT,
@@ -47,7 +47,7 @@ pub fn object_spawn_opoint(
     }
 
     let obj = &mut pool.slots[slot.as_usize()];
-    obj.reset();
+    obj.reset_newborn();
     obj.file_idx = fidx;
     obj.weapon_hp = file.weapon_hp;
     obj.owner = owner;
@@ -89,7 +89,7 @@ pub fn object_process_hit_fa(
     };
     let hit_fa = cur_frame.hit_fa as i32;
     let file_id = file.id;
-    let (owner, team, ox, oy, oz, ovx, ovy, ovz, oxp, oyp, ozp, facing) = {
+    let (owner, team, ox, oy, oz, ovx, ovy, ovz, place, facing) = {
         let o = &pool.slots[oid];
         (
             o.owner,
@@ -100,9 +100,7 @@ pub fn object_process_hit_fa(
             o.x_velocity,
             o.y_velocity,
             o.z_velocity,
-            o.x_position,
-            o.y_position,
-            o.z_position,
+            o.exact_place(),
             o.facing,
         )
     };
@@ -358,6 +356,7 @@ pub fn object_process_hit_fa(
                 facing,
             ) {
                 let bat = &mut pool.slots[s.as_usize()];
+                bat.set_exact_place(place);
                 // mirror_vanilla_bat_launch (a7a3cc7): mirror initial X velocity on left-facing Vanilla bat launch
                 let mut vx = f64::from(rng.next(4, 21) - 11);
                 if db.edition == Edition::Vanilla && facing == FACING_LEFT {
@@ -403,15 +402,13 @@ pub fn object_process_hit_fa(
             oy,
             oz,
             ovx,
-            0.0,
+            NEWBORN_SPEED, // The only one of these that the original does not set.
             0.0,
             facing,
         ) {
             let jb = &mut pool.slots[s.as_usize()];
             jb.y = rng.next(8, 7) - 3 + oy;
-            jb.x_position = oxp;
-            jb.y_position = oyp;
-            jb.z_position = ozp;
+            jb.set_exact_place(place);
             jb.z_velocity = (3.0 - f64::from(rng.next(11, 24)) * 0.25) + ovz;
             jb.chase_target = if cand_count == 0 {
                 oid as i32
@@ -453,6 +450,7 @@ pub fn object_process_hit_fa(
                         FACING_RIGHT,
                     ) {
                         let angel = &mut pool.slots[s.as_usize()];
+                        angel.set_exact_place(place);
                         angel.x_velocity = f64::from((ally_x - angel.x) / 50);
                         angel.y_velocity = 0.0;
                         angel.z_velocity = 0.0;
@@ -490,6 +488,11 @@ pub fn object_process_hit_fa(
                 };
                 if is_enemy {
                     spawned += 1;
+                    // Which ball comes out is drawn only once there is room for it.
+                    if pool.find_free_slot(50).is_none() {
+                        last_ok = false;
+                        break;
+                    }
                     let spawn_fid = if hit_fa == 6 {
                         JAN_CHASE_DAT
                     } else {
@@ -514,6 +517,7 @@ pub fn object_process_hit_fa(
                         break;
                     };
                     let sp = &mut pool.slots[s.as_usize()];
+                    sp.set_exact_place(place);
                     if hit_fa == 6 {
                         sp.x_velocity = f64::from((enemy_x - sp.x) / 50);
                         sp.y_velocity = f64::from(-4 - rng.next(14, 4));
@@ -539,7 +543,7 @@ pub fn object_process_hit_fa(
     }
 
     if hit_fa == 7 {
-        object_spawn_opoint(
+        if let Some(s) = object_spawn_opoint(
             pool,
             db,
             file_id,
@@ -553,7 +557,9 @@ pub fn object_process_hit_fa(
             0.0,
             0.0,
             FACING_RIGHT,
-        );
+        ) {
+            pool.slots[s.as_usize()].set_exact_place(place);
+        }
     } else if hit_fa == 10 {
         let obj = &mut pool.slots[oid];
         obj.x_velocity += if obj.x_velocity >= 0.0 { 1.1 } else { -1.1 };
@@ -1173,6 +1179,17 @@ fn trigger_frame_sound(audio: &mut Vec<AudioEvent>, obj: &Object, file: &FileDef
     }
 }
 
+/// Whether `frame` costs MP, and the way out for those who have none leads straight back to it.
+///
+/// In the original they never get out. Only Kiba's run as a dog in NTSD (320) is like that, and
+/// hardly anything hits him there. See `docs/original-parity.md`.
+fn runs_in_circles_without_mp(file: &FileDef, frame: u32) -> bool {
+    let get = |id: u32| file.frames.get(id as usize);
+    get(frame).is_some_and(|costly| {
+        costly.mp < 0 && get(costly.hit_d).is_some_and(|out| out.next.unsigned_abs() == frame)
+    })
+}
+
 fn deduct_frame_mp(obj: &mut Object, file: &FileDef, fid: usize, match_running: bool) {
     if !match_running {
         return;
@@ -1383,7 +1400,9 @@ pub fn object_frame_advance(
                 let fmp = new_fr.mp;
                 if fmp < 0 && moves_cost_mp {
                     let drain = -fmp;
-                    if obj.mp < drain {
+                    // Against the cost as written, a negative number: whoever has nothing left still
+                    // pays once more, and only a debt that large ends the move.
+                    if obj.mp < fmp {
                         obj.frame_id1 = new_fr.hit_d;
                     } else {
                         obj.mp -= drain;
@@ -2081,6 +2100,13 @@ pub fn object_input_tick_observed<O: SimObserver>(
     );
 
     if let Some(cur) = file.frames.get(obj.frame_id1 as usize) {
+        // Whoever owes MP cannot even go to a frame that costs nothing. Here that would be for good.
+        let debt = if runs_in_circles_without_mp(file, obj.frame_id1) {
+            obj.mp.min(0)
+        } else {
+            0
+        };
+        obj.mp -= debt;
         if cur.hit_a == 0
             || obj.attack_press <= obj.defend_press
             || obj.attack_press <= obj.jump_press
@@ -2125,6 +2151,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
             );
             obj.attack_press = 0;
         }
+        obj.mp += debt;
     }
 
     if obj.frame_id1 == 110 {
@@ -2780,10 +2807,12 @@ pub fn world_average_velocities(pool: &mut ObjectPool) {
         let obj = &mut pool.slots[i];
         if obj.shaking == 0 {
             if obj.attacks != 0 {
-                let factor = 2.0 / f64::from(obj.attacks + 1);
-                obj.x_velocity = obj.pic_x_gain * factor;
-                obj.y_velocity = obj.y_accl * factor;
-                obj.z_velocity = obj.z_accl * factor;
+                // Multiplies first, as the original does. The other way round, speeds that decide on
+                // the next frame end up a hair below the whole number they should be.
+                let average = |sum: f64| sum * 2.0 / f64::from(obj.attacks + 1);
+                obj.x_velocity = average(obj.pic_x_gain);
+                obj.y_velocity = average(obj.y_accl);
+                obj.z_velocity = average(obj.z_accl);
                 obj.attacks = 0;
             }
             obj.pic_x_gain = 0.0;

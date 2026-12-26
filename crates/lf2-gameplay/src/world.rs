@@ -83,8 +83,9 @@ impl Default for CorpseTimers {
 ///
 /// The limit is measured with this very count in 2960 games of all editions. The moves that end by
 /// themselves show a body out there for 149 ticks at most, and whoever flew out of the stage and got
-/// back in did so within 377. Eleven beaten enemies who were about to vanish or to join took longer,
-/// up to 686 ticks. The limit only brings that same end sooner.
+/// back in did so within 377. Beaten enemies who are about to vanish or to join can take longer, up to
+/// 1560 ticks in 3820 later games without the limit. Most of them lie in stage 24 of Kate's first
+/// edition, whose bound of 1 leaves everybody outside. The limit only brings that same end sooner.
 pub const OUT_OF_REACH_TICKS: u16 = 450;
 
 /// Stage mode: for how many ticks the only enemies left may be such that nobody can hit them, see
@@ -182,10 +183,6 @@ pub(crate) const MUSIC_STOPS_AT: i32 = 80;
 const SEATS: usize = 8;
 /// The computer of seat 0 fights in this object slot, the others follow.
 pub(crate) const FIRST_COMPUTER_SLOT: usize = 10;
-
-/// Every speed of a new object in the original (`0x004061D0`). Smoke and the pieces of whatever breaks
-/// get new ones across and upwards only, and so drift a little towards the viewer.
-const NEW_OBJECT_SPEED: f64 = 0.1;
 
 /// The object slot of the fighter who starts the match from `seat`.
 ///
@@ -1220,9 +1217,8 @@ impl WorldState {
                     continue;
                 }
                 let o = &self.pool.slots[i];
-                // vs_team_counts_exclude_clones_p4
-                if o.clone < 0
-                    && o.hp > 0
+                // Clones count as well, they may still win for a master who has fallen.
+                if o.hp > 0
                     && db
                         .file(o.file_idx)
                         .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
@@ -1322,7 +1318,7 @@ impl WorldState {
                             };
                             let partner = &mut self.pool.slots[pid];
                             let owner = partner.owner;
-                            partner.reset();
+                            partner.reset_newborn();
                             partner.owner = owner;
                             if let Some((pf_idx, pf_def)) = pf {
                                 partner.file_idx = pf_idx;
@@ -1415,9 +1411,6 @@ impl WorldState {
     }
 
     fn step_loop_1<O: SimObserver>(&mut self, db: &AssetDb, unlock_chars: i32, observer: &mut O) {
-        let stage_w = self.bg_width;
-        let z_min = self.bg_zmin;
-        let z_max = self.bg_zmax;
         let moves_cost_mp = !self.unlimited_mp;
 
         for i in 0..MAX_OBJECTS {
@@ -1444,21 +1437,15 @@ impl WorldState {
             let fid1 = self.pool.slots[i].frame_id1 as usize;
             if let Some(fr) = file.frames.get(fid1) {
                 let state = fr.state;
-                // teleport_stage_wall_clamp_p5
                 if (state == 400 || state == 401) && self.shake == 0 {
                     let mode = if state == 400 {
                         TELEPORT_TO_ENEMY
                     } else {
                         TELEPORT_TO_TEAM
                     };
+                    // Next to someone at the edge of the scene this ends outside of it. The end of
+                    // the tick puts everybody back in, at the very edge.
                     teleport_entity(&mut self.pool, db, ObjSlot(i as u16), mode);
-                    let min_tx = 20;
-                    let max_tx = (stage_w - 20).max(20);
-                    let obj = &mut self.pool.slots[i];
-                    obj.x = obj.x.clamp(min_tx, max_tx);
-                    obj.z = obj.z.clamp(z_min, z_max);
-                    obj.x_position = f64::from(obj.x);
-                    obj.z_position = f64::from(obj.z);
                 }
                 if state == 500
                     && (self.pool.slots[i].transformed_to_id == -1 || self.pool.slots[i].uid > -1)
@@ -1535,7 +1522,7 @@ impl WorldState {
                 || self.settle_untouchable(db, i, file)
             {
                 if self.pool.slots[i].join_hp > 0 {
-                    let (ox, oy, oz, oteam) = {
+                    let (ox, oy, oz, place, oteam) = {
                         let obj = &mut self.pool.slots[i];
                         obj.team = 1;
                         obj.reserve = obj.join_reserve;
@@ -1549,7 +1536,7 @@ impl WorldState {
                         }
                         obj.frame_id1 = 219;
                         obj.shaking = 10;
-                        (obj.x, obj.y, obj.z, obj.team)
+                        (obj.x, obj.y, obj.z, obj.exact_place(), obj.team)
                     };
                     let marker_entry = etc_entry.filter(|(_, f)| f.frames.is_present(6));
                     if let (Some(ms), Some((ef_idx, ef_def))) =
@@ -1563,9 +1550,7 @@ impl WorldState {
                         m.y = oy;
                         m.z = oz + 1;
                         m.team = oteam;
-                        m.x_position = f64::from(m.x);
-                        m.y_position = f64::from(m.y);
-                        m.z_position = f64::from(m.z);
+                        m.set_exact_place(place);
                         m.frame_id1 = 6;
                         m.facing = FACING_RIGHT;
                         self.pool.exists[ms.as_usize()] = true;
@@ -1858,6 +1843,27 @@ impl WorldState {
         (x, self.bg_zmin + place(self.bg_zmax - self.bg_zmin))
     }
 
+    /// Whether the character in `slot` is a clone that falls because its master has fallen or left.
+    ///
+    /// The original has no such rule, and neither have the other editions here. In NTSD some clones
+    /// call on more clones, Naruto's above all. With full MP each, they would fill the arena long
+    /// after whoever started it has fallen. See `docs/original-parity.md`.
+    ///
+    /// The master may be an object that brought the character on, such as the wind (204) that brings
+    /// some of Naruto's clones. Leaving those out would let the arena fill all the same. Such an
+    /// object is gone within a few ticks, and its slot soon belongs to something else.
+    fn falls_with_master(&self, edition: Edition, slot: usize) -> bool {
+        let clone = &self.pool.slots[slot];
+        let Ok(master) = usize::try_from(clone.clone) else {
+            return false;
+        };
+        edition == Edition::Ntsd
+            && clone.hp > 0
+            && !(self.pool.exists[master]
+                && self.pool.slots[master].births == clone.master_births
+                && self.pool.slots[master].hp > 0)
+    }
+
     fn step_mid_frame_combat<O: SimObserver>(
         &mut self,
         db: &AssetDb,
@@ -2002,17 +2008,9 @@ impl WorldState {
                 continue;
             };
 
-            // state_4xxx_and_clone_master_ko_p4
-            if pre_file.obj_type == TYPE_CHARACTER {
-                let co = self.pool.slots[i].clone;
-                if co >= 0 && (co as usize) < MAX_OBJECTS && self.pool.slots[i].hp > 0 {
-                    let master_dead =
-                        !self.pool.exists[co as usize] || self.pool.slots[co as usize].hp <= 0;
-                    if master_dead {
-                        self.pool.slots[i].hp = 0;
-                        self.pool.slots[i].dark_hp = 0;
-                    }
-                }
+            if pre_file.obj_type == TYPE_CHARACTER && self.falls_with_master(db.edition, i) {
+                let clone = &mut self.pool.slots[i];
+                (clone.hp, clone.dark_hp) = (0, 0);
             }
 
             if let Some(pre_fr) = pre_file.frames.get(self.pool.slots[i].frame_id1 as usize) {
@@ -2085,7 +2083,7 @@ impl WorldState {
                         }
 
                         let sh = &mut self.pool.slots[s.as_usize()];
-                        sh.reset();
+                        sh.reset_newborn();
                         sh.file_idx = pf_idx;
                         sh.weapon_hp = pf_def.weapon_hp;
                         sh.x = sx;
@@ -2154,7 +2152,7 @@ impl WorldState {
                 &mut self.audio_events,
                 self.mode as i32,
                 i,
-                i32::from(!self.unlimited_mp),
+                self.difficulty,
                 !self.unlimited_mp,
             );
 
@@ -2265,7 +2263,7 @@ impl WorldState {
                         o.team,
                         o.click_up,
                         o.click_down,
-                        o.clone,
+                        (o.clone, o.master_births),
                         o.blink_time,
                     )
                 };
@@ -2281,7 +2279,7 @@ impl WorldState {
                     spawned_count += 1;
 
                     let no = &mut self.pool.slots[ns];
-                    no.reset();
+                    no.reset_newborn();
                     no.file_idx = of_idx;
                     no.weapon_hp = of.weapon_hp;
                     no.owner = obj_owner;
@@ -2327,8 +2325,11 @@ impl WorldState {
                         }
                     }
 
-                    let mut resolved_clone_master =
-                        if obj_clone < 0 { i as i32 } else { obj_clone };
+                    let mut master = if obj_clone.0 < 0 {
+                        (i as i32, self.pool.slots[i].births)
+                    } else {
+                        obj_clone
+                    };
                     // ntsd_shadow_clone_master: wind relays (id=204) only survive a few ticks;
                     // owner is a player seat, not necessarily the packed world slot index.
                     if of.obj_type == TYPE_CHARACTER
@@ -2349,7 +2350,7 @@ impl WorldState {
                                     .file(caster.file_idx)
                                     .is_some_and(|cf| cf.obj_type == TYPE_CHARACTER)
                             {
-                                resolved_clone_master = k_slot as i32;
+                                master = (k_slot as i32, caster.births);
                                 break;
                             }
                         }
@@ -2357,7 +2358,7 @@ impl WorldState {
 
                     let no = &mut self.pool.slots[ns];
                     if of.obj_type == TYPE_CHARACTER {
-                        no.clone = resolved_clone_master;
+                        (no.clone, no.master_births) = master;
                         no.blink_time = obj_blink;
                     }
 
@@ -2396,8 +2397,6 @@ impl WorldState {
                             no.max_hp = 10;
                             no.dark_hp = 10;
                             no.mp = 5;
-                        } else {
-                            no.mp = 150;
                         }
                     }
 
@@ -2575,7 +2574,8 @@ impl WorldState {
                             continue;
                         }
                         let sh = &mut self.pool.slots[s.as_usize()];
-                        sh.reset();
+                        // It is given no speed in depth, and so drifts a little towards the viewer.
+                        sh.reset_newborn();
                         sh.file_idx = bw_idx;
                         sh.weapon_hp = bw_def.weapon_hp;
                         sh.x = sx;
@@ -2586,7 +2586,6 @@ impl WorldState {
                         sh.z_position = f64::from(oz);
                         sh.x_velocity = vx;
                         sh.y_velocity = vy;
-                        sh.z_velocity = NEW_OBJECT_SPEED;
                         sh.frame_id1 = fid;
                         self.pool.exists[s.as_usize()] = true;
                     }
@@ -2626,7 +2625,8 @@ impl WorldState {
                         let marker = cmd - 100;
                         if ef_def.frames.is_present(marker) {
                             let m = &mut self.pool.slots[ms.as_usize()];
-                            m.reset();
+                            m.reset_newborn();
+                            (m.x_velocity, m.y_velocity) = (0.0, 0.0);
                             m.file_idx = ef_idx;
                             m.weapon_hp = ef_def.weapon_hp;
                             m.x = ox;
@@ -2713,7 +2713,7 @@ impl WorldState {
                                 continue;
                             }
                             let sh = &mut self.pool.slots[s.as_usize()];
-                            sh.reset();
+                            sh.reset_newborn();
                             sh.file_idx = bw_idx;
                             sh.weapon_hp = bw_def.weapon_hp;
                             sh.x = ox;
@@ -2724,7 +2724,6 @@ impl WorldState {
                             sh.z_position = ozp;
                             sh.y_velocity = vy;
                             sh.x_velocity = vx;
-                            sh.z_velocity = NEW_OBJECT_SPEED;
                             sh.frame_id1 = fid;
                             self.pool.exists[s.as_usize()] = true;
                         }
@@ -2757,7 +2756,7 @@ impl WorldState {
                                     continue;
                                 }
                                 let sm = &mut self.pool.slots[s.as_usize()];
-                                sm.reset();
+                                sm.reset_newborn();
                                 sm.file_idx = bw_idx;
                                 sm.weapon_hp = bw_def.weapon_hp;
                                 sm.x = ox;
@@ -2768,7 +2767,6 @@ impl WorldState {
                                 sm.z_position = ozp;
                                 sm.y_velocity = -1.0;
                                 sm.x_velocity = vx;
-                                sm.z_velocity = NEW_OBJECT_SPEED;
                                 sm.frame_id1 = fid as u32;
                                 self.pool.exists[s.as_usize()] = true;
                             }

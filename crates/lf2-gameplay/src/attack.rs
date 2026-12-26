@@ -232,19 +232,8 @@ pub fn does_attack_success(
         let h_id = pool.slots[aid].holder_id;
         if h_id >= 0 && (h_id as usize) < MAX_OBJECTS && pool.exists[h_id as usize] {
             let h = &pool.slots[h_id as usize];
-            db.file(h.file_idx).map(|hf| {
-                let h_fid = if (h.frame_id4 as usize) < MAX_FRAMES {
-                    h.frame_id4 as usize
-                } else {
-                    h.frame_id1 as usize
-                };
-                let attacking = hf
-                    .frames
-                    .get(h_fid)
-                    .map(|f| f.wpoint.attacking)
-                    .unwrap_or(0);
-                (h_id, h.team, h.x, hf.obj_type, h.frame_id1, attacking)
-            })
+            db.file(h.file_idx)
+                .map(|hf| (h_id, h.team, h.x, hf.obj_type, h.frame_id1))
         } else {
             None
         }
@@ -338,10 +327,12 @@ pub fn does_attack_success(
                 if attacker.weapon_type >= 0 {
                     break;
                 }
-                let Some((h_id, h_team, _h_x, _h_type, h_fid1, h_attacking)) = holder_info else {
+                let Some((h_id, h_team, _h_x, _h_type, h_fid1)) = holder_info else {
                     break;
                 };
-                if h_id == iid as i32 || h_attacking == 0 || h_attacking > 4 {
+                // A weapon that is not swung goes on to the test of the hit. It hits nobody, and may
+                // take the random number that settles which of two objects at the same depth strikes.
+                if h_id == iid as i32 {
                     break;
                 }
                 if h_team == injured.team
@@ -410,7 +401,7 @@ pub fn does_attack_success(
                 let mut can_rescue = (att_file.obj_type == TYPE_CHARACTER || att_can_rescue_weapon)
                     && attacker.team != 5;
                 if attacker.weapon_type != 0 {
-                    if let Some((_hid, h_team, _hx, h_type, _, _)) = holder_info {
+                    if let Some((_hid, h_team, _hx, h_type, _)) = holder_info {
                         if h_type == TYPE_CHARACTER && h_team != 5 {
                             can_rescue = true;
                         }
@@ -510,7 +501,7 @@ pub fn does_attack_success(
             } else {
                 let mut dist_x = attacker.x - injured.x;
                 if attacker.weapon_type < 0 {
-                    if let Some((h_id, _, h_x, _, _, _)) = holder_info {
+                    if let Some((h_id, _, h_x, _, _)) = holder_info {
                         if iid as i32 != h_id {
                             dist_x = h_x - injured.x;
                         } else {
@@ -1039,26 +1030,21 @@ fn apply_plain_hit(
         injured.attacks += 1;
     }
 
-    // Negative itr.fall < 0: stunless DoT while target remains alive
-    let stunless_negative_fall = eff.fall < 0 && injured.hp >= 1;
-    if eff.fall < 0 {
-        injured.fall = (injured.fall + eff.fall).max(0);
-    } else {
-        injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
-    }
+    // Poison and the like take from `fall`, below zero too. Whoever has none left is hurt without a
+    // stagger, and takes that much more to be knocked down later.
+    injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
 
-    if !stunless_negative_fall
-        && (inj_f3.state == STATE_ICE
-            || inj_f4.state == STATE_FALLING
-            || matches!(
-                injured_type,
-                TYPE_LIGHT_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK | TYPE_HEAVY_WEAPON
-            ))
+    if inj_f3.state == STATE_ICE
+        || inj_f4.state == STATE_FALLING
+        || matches!(
+            injured_type,
+            TYPE_LIGHT_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK | TYPE_HEAVY_WEAPON
+        )
     {
         injured.fall = 80;
     }
 
-    if injured_type != TYPE_ATTACK && !stunless_negative_fall {
+    if injured_type != TYPE_ATTACK {
         if injured.fall > 60 {
             injured.fall = 80;
         } else if injured.fall > 40 {
@@ -1667,10 +1653,10 @@ fn apply_defended_hit(
         attacker.y_velocity = -4.0;
         attacker.z_velocity /= -1.5;
     }
+    // A heavy weapon loses speed only while it flies at the one it hit. On its way out it does not.
     if att_f1.state == 2000
-        && ((injured.x < attacker.x && attacker.x_velocity >= 0.0)
-            || (attacker.x <= injured.x && attacker.x_velocity <= 0.0))
-        && attacker.x_velocity > 0.0
+        && ((injured.x < attacker.x && attacker.x_velocity < 0.0)
+            || (attacker.x < injured.x && attacker.x_velocity > 0.0))
     {
         attacker.x_velocity /= 2.5;
         attacker.z_velocity /= 2.5;

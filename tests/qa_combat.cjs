@@ -106,7 +106,8 @@ async function main() {
   }
   console.log('NTSD 75 chord timings and 6 conflicting input sequences passed');
   const clones = () => state().spawnedSample.filter(o => o.id === 33 && o.hp > 0);
-  for (const [keys, total, caster] of [['LSK', 6, 0], ['LWJ', 1, 0], [null, 6, 1]]) {
+  // The single clone of LWJ is no case for this: it leaves by itself, as in the original.
+  for (const [keys, total, caster] of [['LSK', 6, 0], [null, 6, 1]]) {
     if (caster === 0) {
       duel(2);
       tap(keys);
@@ -140,7 +141,8 @@ async function main() {
       for (const o of state().spawnedSample) if (o.id === 435) frames.add(o.frame);
       ticks(1);
     }
-    assert.ok(frames.has(116) && frames.has(110));
+    // They are born on 116 and leave it in the same tick.
+    assert.ok(frames.has(117) && frames.has(110));
     for (const f of [111, 112, 129, 132, 135]) assert.equal(frames.has(f), depth === 0);
     assert.equal(state().fighters[1].hp < 500, depth === 0);
   }

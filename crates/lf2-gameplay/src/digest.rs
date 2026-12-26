@@ -126,7 +126,8 @@ macro_rules! digest_fields {
     (@one $sink:ident, $name:ident, within_tick) => {
         let _ = $name;
     };
-    // Tells the objects apart for drawing. Golden hashes leave it out as well.
+    // Tells the objects apart. The numbers may differ between two computers in a match, so only
+    // whether they agree counts. Golden hashes leave them out as well.
     (@one $sink:ident, $name:ident, identity) => {
         let _ = $name;
     };
@@ -450,7 +451,7 @@ digest_structs! {
         state, match_type, difficulty, current_round, contestants, seed_order, match_history,
     }
     Object {
-        #[identity] births,
+        #[identity] births, #[identity] master_births,
         file_idx, move_counter, dash_counter, blink_time, x, y, z, attacks, pic_x_gain, y_accl,
         z_accl, x_velocity, y_velocity, z_velocity, x_position, y_position, z_position, frame_id1,
         frame_id2, frame_id3, frame_id4, facing, cpoint_hurt, wait_counter, cpoint_catcher,
@@ -675,6 +676,7 @@ mod tests {
         assert!(!notices(|w| w.world_events.push(WorldEvent::ReturnToMenu)));
         assert!(!notices(|w| w.pool.slots[3].spark_count = 1));
         assert!(!notices(|w| w.pool.slots[3].births = 1));
+        assert!(!notices(|w| w.pool.slots[3].master_births = 1));
         assert!(!notices(|w| w.pool.slots[5].kills = 1));
         assert!(!notices(
             |w| w.corpse_timers.0[20] = STUCK_CORPSE_TICKS / 2 - 1

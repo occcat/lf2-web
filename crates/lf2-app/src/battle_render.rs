@@ -6,9 +6,9 @@
 //! 2. Active entity collection & ascending-`z` stable painter's sort
 //! 3. Per-entity: shadow (`alpha = 180`), sprite + `< 1/3 HP` `bpoint` 1×3 blood drop
 //!    (hiding held weapons when holder frame has `wpoint.kind == 0`), `"xN"` reserve label,
-//!    `"1P..8P"` / `"Com"` tag, `SPARK.bmp` hit flashes, and the floating enemy HP bar
-//!    (`48×6` `#fa5458`, `18px` stacking)
-//! 4. 8-panel top HUD
+//!    `"1P..8P"` / `"Com"` tag, and `SPARK.bmp` hit flashes
+//! 4. Floating enemy HP bars (`48×6` `#fa5458`, `18px` stacking), but for those behind a picture
+//!    as large as the screen, + 8-panel top HUD
 //! 5. Pause / Demo / F6–F9 banner / Replay HUD / Battle Mode army HUD
 //! 6. Post-round `SCORE_BOARD1..4.bmp` & Stage & Survival overlays (`stage_hud.rs`)
 //! 7. Ending pages behind a 13-strip curtain & bottom-right mode/difficulty status label
@@ -21,11 +21,22 @@ use lf2_core::{
 use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{
-    compute_opponent_hp, get_spark_subrect, EntityRenderView, HudPanelSlot, Lf2Renderer,
+    compute_opponent_hp, get_spark_subrect, EntityRenderView, HudPanelSlot, Lf2Renderer, Rect,
     VisibleOpponent,
 };
 
 use crate::stage_hud::draw_stage_hud;
+
+/// Whether a `picture` drawn over a fighter hides his HP bar as well.
+///
+/// NTSD blacks the screen out with a picture larger than the screen, to hide where the others are,
+/// and a bar on top of that would tell. Anything smaller goes below the bars.
+fn is_behind_curtain(bar: &VisibleOpponent, picture: Rect) -> bool {
+    picture.w >= WINDOW_WIDTH
+        && picture.h >= WINDOW_HEIGHT
+        && picture.contains(bar.x, bar.y)
+        && picture.contains(bar.x + 47, bar.y + 15)
+}
 
 /// Optional host/overlay configuration passed to `render_battle_world`.
 #[derive(Clone, Debug, Default)]
@@ -275,8 +286,10 @@ pub fn render_battle_world(
         9
     };
 
-    // 3. Per-entity shadow, sprite/blood point, reserve count, player tag, SPARK.bmp & HP bar pass
+    // 3. Per-entity shadow, sprite/blood point, reserve count, player tag & SPARK.bmp pass
     let opponents = collect_visible_opponents(world, db, cfg);
+    // The bars of those who have been drawn and are not behind a curtain.
+    let mut bars = Vec::with_capacity(opponents.len());
     for &idx in &active_indices {
         let fidx = world.pool.slots[idx].file_idx;
         let Some(file) = db.file(fidx) else {
@@ -322,7 +335,14 @@ pub fn render_battle_world(
             view.z = vz;
         }
         if !hide_held_no_wpoint && WorldState::is_entity_visible(blink_time) {
-            renderer.draw_character(vfs, file, &view, view_x, 0, 0, world.shake, bars_tex);
+            let picture =
+                renderer.draw_character(vfs, file, &view, view_x, 0, 0, world.shake, bars_tex);
+            if let Some(picture) = picture {
+                bars.retain(|bar| !is_behind_curtain(bar, picture));
+            }
+        }
+        if let Ok(i) = opponents.binary_search_by_key(&idx, |bar| bar.slot) {
+            bars.push(opponents[i]);
         }
 
         // "xN" reserve label
@@ -367,18 +387,13 @@ pub fn render_battle_world(
                 }
             }
         }
-
-        // The bar goes with its fighter: whatever covers him covers it as well. NTSD blacks the
-        // screen out to hide where the others are, and a bar on top of that would tell.
-        if world.hud_visible {
-            if let Ok(i) = opponents.binary_search_by_key(&idx, |bar| bar.slot) {
-                renderer.draw_opponent_hp(&opponents[i..=i]);
-            }
-        }
     }
 
-    // 4. 8-panel top HUD bar (0x0041ae60)
+    // 4. Floating opponent HP bars + 8-panel top HUD bar (0x0041ae60)
     if world.hud_visible {
+        bars.sort_unstable_by_key(|bar| bar.slot);
+        renderer.draw_opponent_hp(&bars);
+
         let mut primary_views = [EntityRenderView::default(); 8];
         let mut primary_valid = [false; 8];
         let mut primary_small = [""; 8];
@@ -689,9 +704,10 @@ mod tests {
         assert_eq!([place(0), place(1)], [(626, -40, 401), (626, -52, 401)]);
     }
 
-    /// Itachi of NTSD hides everybody behind a black picture as large as the screen.
+    /// Itachi of NTSD hides everybody behind a black picture larger than the screen. The bars are
+    /// above everything else, however large it is.
     #[test]
-    fn a_curtain_hides_the_hp_bars_of_those_behind_it() {
+    fn only_a_curtain_hides_the_hp_bars_of_those_behind_it() {
         let mut vfs = MemoryVfs::new();
         let list = r"
 <object>
@@ -703,8 +719,12 @@ id: 214 type: 3 file: data\curtain.dat
             <frame> 0 standing pic: 0 state: 0 wait: 5 next: 0 centerx: 40 centery: 79 <frame_end>";
         let curtain = br"<bmp_begin>
 file(0): curtain.bmp w: 1000 h: 800 row: 1 col: 1
+file(1): curtain.bmp w: 793 h: 800 row: 1 col: 1
+file(2): curtain.bmp w: 1000 h: 549 row: 1 col: 1
 <bmp_end>
-<frame> 0 black pic: 0 state: 9997 wait: 5 next: 0 centerx: 500 centery: 600 <frame_end>";
+<frame> 0 black pic: 0 state: 9997 wait: 5 next: 0 centerx: 500 centery: 600 <frame_end>
+<frame> 1 narrow pic: 1 state: 9997 wait: 5 next: 1 centerx: 500 centery: 600 <frame_end>
+<frame> 2 low pic: 2 state: 9997 wait: 5 next: 2 centerx: 500 centery: 400 <frame_end>";
         vfs.write_file("data/data.txt", list.as_bytes().to_vec());
         vfs.write_file("data/fighter.dat", encrypt_dat(fighter));
         vfs.write_file("data/curtain.dat", encrypt_dat(curtain));
@@ -743,13 +763,25 @@ file(0): curtain.bmp w: 1000 h: 800 row: 1 col: 1
                 other => panic!("neither the bar nor the curtain: {other:06x}"),
             }
         };
+        let hides_everything = |world: &WorldState| {
+            assert_eq!(bar_shows(world, 300, 380), bar_shows(world, 500, 420));
+            !bar_shows(world, 300, 380)
+        };
         // One stands behind the curtain, the other in front of it.
         assert!(!bar_shows(&world, 300, 380));
         assert!(bar_shows(&world, 500, 420));
         world.pool.slots[60].z_position = 430.0;
-        assert!(!bar_shows(&world, 500, 420));
+        assert!(hides_everything(&world));
+        for frame in [1, 2] {
+            world.pool.slots[60].frame_id1 = frame;
+            assert!(
+                !hides_everything(&world),
+                "a picture smaller than the screen"
+            );
+        }
+        world.pool.slots[60].frame_id1 = 0;
         world.pool.slots[60].z_position = 370.0;
-        assert!(bar_shows(&world, 300, 380));
+        assert!(!hides_everything(&world));
     }
 
     #[test]

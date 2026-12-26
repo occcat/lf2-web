@@ -6,7 +6,7 @@
 //! mixer play what would be heard if every tick had been right from the start: the newest start of
 //! each sound, from where it would be by now.
 
-use crate::mixer::{AudioMixer, MIX_MAX_VOLUME};
+use crate::mixer::AudioMixer;
 use crate::rollback::ROLLBACK_WINDOW_TICKS;
 use crate::wav::TARGET_SAMPLE_RATE;
 
@@ -19,6 +19,7 @@ pub struct TrackedSound {
     pub voice_id: u32,
     /// How many ticks ago the sound should have started.
     pub catchup_ticks: u32,
+    /// How loud it reaches the two ears, see [`crate::compute_ear_volumes`].
     pub left: i32,
     pub right: i32,
 }
@@ -106,17 +107,9 @@ impl AudioMixer {
         }
         let start = &mut self.starts[index];
         start.current = true;
-        let (left, right) = (start.left.min(100), start.right.min(100));
-        let (voice_id, cursor) = (start.voice_id, (self.clock - start.began).max(0) as usize);
-        self.play_from(
-            sound_id,
-            false,
-            MIX_MAX_VOLUME,
-            left,
-            right,
-            voice_id,
-            cursor,
-        );
+        let (ears, voice_id) = ((start.left, start.right), start.voice_id);
+        let cursor = (self.clock - start.began).max(0) as usize;
+        self.play_at_ears(sound_id, ears, voice_id, cursor);
     }
 
     /// Ticks before `settled` cannot change any more, so only their newest start of each sound can

@@ -1444,6 +1444,26 @@ jump_distancez 3.0
         );
     }
 
+    #[test]
+    fn a_match_that_goes_on_does_not_end_as_stalled() {
+        let mut host = QaHost::new();
+        populate_synthetic_vfs(&mut host);
+        assert_eq!(host.qa_init(0), 5);
+        assert_eq!(host.qa_stage_start(11, 0, 1, 1, 1, 1, 0), 1);
+        host.qa_stage_advance(30, 0);
+        // The player fell for a tick, and F7 came in the next one.
+        host.world.round_counter = 1;
+        let report = host.qa_stage_advance(300, 0);
+        assert!(report.contains("\"round\":1,"), "the count stays: {report}");
+        assert!(report.starts_with("{\"status\":\"running\""), "{report}");
+        host.world.round_counter = 144;
+        let report = host.qa_stage_advance(300, 0);
+        assert!(
+            report.starts_with("{\"status\":\"ending-stalled\""),
+            "nothing goes on behind the score board: {report}"
+        );
+    }
+
     /// Plays the same stage match and returns its audit report. `earlier` plays another one first,
     /// and `change` edits the final state.
     fn audited_stage(earlier: bool, change: impl FnOnce(&mut WorldState)) -> String {

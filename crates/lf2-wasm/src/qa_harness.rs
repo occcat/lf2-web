@@ -1671,7 +1671,8 @@ impl QaHost {
                 self.stage_run.status = if finale { "finale" } else { "defeat" }.to_string();
             } else if self.stage_run.dead_ticks >= 1800 && crossing && !team {
                 self.stage_run.status = "defeat-at-go".to_string();
-            } else if self.stage_run.round_ticks >= 180 && (!team || round >= SCORE_BOARD_WAITS) {
+            } else if self.stage_run.round_ticks >= 180 && round >= SCORE_BOARD_WAITS {
+                // Earlier the count only stands still because somebody is on their feet again.
                 self.stage_run.status = "ending-stalled".to_string();
             } else if !self.in_battle() {
                 self.stage_run.status = "left-battle".to_string();

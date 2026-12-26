@@ -160,6 +160,40 @@ impl UnstickKeys {
     }
 }
 
+/// Ticks in which no key goes down after a special move. In the ninja edition a move starts up to 14
+/// ticks after its first key, when the guard is over, and any key pressed until then cancels it.
+const MOVE_REST_TICKS: i32 = 16;
+/// First ticks of the special moves in a round of a standoff. Each takes three keys, one a tick.
+const STANDOFF_MOVES: [i32; 3] = [0, 64, 104];
+
+/// Keys for a round of a standoff in which the player makes special moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct StandoffKeys {
+    toward: bool,
+    up: bool,
+    down: bool,
+    attack: bool,
+    defend: bool,
+}
+
+impl StandoffKeys {
+    /// Returns `None` while the player walks and punches as usual. The pause before a move lets the
+    /// last one end, and after the third there is a short run-up to the jump.
+    fn at(step: i32, close: bool) -> Option<Self> {
+        let [first, second, third] = STANDOFF_MOVES;
+        if (first + 3 + MOVE_REST_TICKS..second - 16).contains(&step) {
+            return None;
+        }
+        Some(Self {
+            toward: step == first + 1 || !close && (124..=143).contains(&step),
+            up: step == second + 1,
+            down: step == third + 1,
+            attack: STANDOFF_MOVES.contains(&(step - 2)),
+            defend: STANDOFF_MOVES.contains(&step),
+        })
+    }
+}
+
 /// The score board is drawn from this tick of `round_counter` on.
 const SCORE_BOARD: i32 = 101;
 /// Where `round_counter` stops until a player presses a key.
@@ -1342,34 +1376,17 @@ impl QaHost {
                     defend = step == 200;
                 } else if standoff && close_z && step < 170 {
                     // Punches do not reach everybody. Take turns with a running attack, three
-                    // special moves and an attack at the end of a jump. The pauses let the last
-                    // move end.
-                    let hold = if runs_in {
-                        !matches!(step, 0..=3 | 8..=60)
-                    } else {
-                        matches!(step, 0..=3 | 64..=83 | 104..=169)
-                    };
-                    if hold || runs_in {
-                        (left, right, up, down) = (false, false, false, false);
-                        attack = false;
-                    }
+                    // special moves and an attack at the end of a jump.
                     if runs_in {
-                        if !hold && dx.abs() > 8 {
-                            left = dx < 0;
-                            right = !left;
-                        }
+                        let runs = matches!(step, 0..=3 | 8..=60) && dx.abs() > 8;
+                        (left, right) = (runs && dx < 0, runs && dx >= 0);
+                        (up, down) = (false, false);
                         attack =
                             matches!(step, 8..=60) && dx.abs() <= 60 + 40 * early && step % 4 < 2;
-                    } else {
-                        match step {
-                            0 | 80 | 120 => defend = true,
-                            1 => (left, right) = (dx < 0, dx >= 0),
-                            81 => up = true,
-                            121 => down = true,
-                            2 | 82 | 122 => attack = true,
-                            124..=143 if !close_x => (left, right) = (dx < 0, dx >= 0),
-                            _ => {}
-                        }
+                    } else if let Some(keys) = StandoffKeys::at(step, close_x) {
+                        (left, right) = (keys.toward && dx < 0, keys.toward && dx >= 0);
+                        (up, down) = (keys.up, keys.down);
+                        (attack, defend) = (keys.attack, keys.defend);
                     }
                     jump = step == 140;
                     if p.y < 0 && p.y_velocity > 0.0 {
@@ -1797,6 +1814,23 @@ mod tests {
                     "attack, {listening} of {length}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn no_key_goes_down_while_a_special_move_waits_to_start() {
+        for close in [false, true] {
+            let at = |step| StandoffKeys::at(step, close).expect("not left to the usual keys");
+            for first in STANDOFF_MOVES {
+                assert!(at(first).defend && at(first + 2).attack);
+                let middle = at(first + 1);
+                assert!(middle.toward || middle.up || middle.down);
+                for step in first + 3..first + 3 + MOVE_REST_TICKS {
+                    assert_eq!(at(step), StandoffKeys::default(), "tick {step}");
+                }
+            }
+            assert_eq!(at(130).toward, !close, "the run-up to the jump");
+            assert_eq!(StandoffKeys::at(30, close), None, "walking and punching");
         }
     }
 

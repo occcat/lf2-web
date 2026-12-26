@@ -167,30 +167,44 @@ fn every_other_blow_starts_a_daze_over_as_before() {
     }
 }
 
-/// In which tick a stagger ends between two things that touch the player every 15 ticks, the second one
-/// six ticks after the first.
-fn end_of_stagger(sources: [Source; 2]) -> Option<u32> {
+/// In which tick a daze or a stagger ends between two things at one spot that touch the player every 15
+/// ticks, the second one `gap` ticks after the first.
+fn end_between(frame: u32, sources: [Source; 2], gap: u32) -> Option<u32> {
     let db = synthetic_db();
-    let mut world = beside(&db, FIGHTER, STAGGERED, sources[0]);
-    world.pool.slots[PLAYER].fall = 20;
+    let mut world = beside(&db, FIGHTER, frame, sources[0]);
+    if frame == STAGGERED {
+        world.pool.slots[PLAYER].fall = 20;
+    }
+    let before = state(&world, &db);
     (1..600).find(|&tick| {
-        if tick == 7 {
+        if tick == gap + 1 {
             open(&mut world, &db, BOX + 1, sources[1]);
         }
         world.pool.slots[PLAYER].hp = 100;
         world.step_frame(&db, &FrameInput::default());
-        state(&world, &db) == 0
+        state(&world, &db) != before
     })
 }
 
+/// Some stages put two at one spot. One that heals and a trap would keep people for good: what one gives
+/// the other takes.
 #[test]
-fn a_stagger_between_two_chests_ends() {
+fn a_daze_and_a_stagger_between_two_chests_end() {
     for pair in [[CHEST, CHEST], [CHEST, TRAP], [TRAP, CHEST], [TRAP, TRAP]] {
-        let end = end_of_stagger(pair);
-        assert!(end.is_some_and(|tick| tick < 15), "{pair:?}: {end:?}");
+        for gap in 0..15 {
+            for (frame, most) in [(DAZED, 50), (STAGGERED, 15)] {
+                let end = end_between(frame, pair, gap);
+                let what = format!("{pair:?}, {gap} ticks apart, from {frame}: {end:?}");
+                assert!(end.is_some_and(|tick| tick < most), "{what}");
+            }
+        }
     }
     for source in [HEALING_BALL, HURTING_BALL] {
-        assert_eq!(end_of_stagger([source, source]), None, "{source:?}");
+        assert_eq!(
+            end_between(STAGGERED, [source, source], 6),
+            None,
+            "{source:?}"
+        );
     }
 }
 

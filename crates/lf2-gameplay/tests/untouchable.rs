@@ -380,12 +380,13 @@ fn articuno_is_defeated_by_dragonite_long_before_the_limit() {
 fn nobody_else_stays_where_no_hit_gets() {
     const LONG: u16 = 900;
     /// The HP, the most it can have, and the MP: before F9, after it, of those who come on without
-    /// HP, and of those who owe MP because Neji (18) hit them.
+    /// HP, and of those who owe as much MP as an enemy can make them. In NTSD some hits take 45 (201),
+    /// and whoever owes no more than that pays once more.
     const WITH: [(i32, i32, i32); 4] = [
         (10_000, 10_000, 500),
         (0, 10_000, 500),
         (0, 0, 500),
-        (10_000, 10_000, -1000),
+        (10_000, 10_000, -90),
     ];
     let mut stay = Vec::new();
     for edition in Edition::ALL {

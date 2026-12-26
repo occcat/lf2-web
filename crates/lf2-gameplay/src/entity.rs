@@ -1190,6 +1190,15 @@ fn runs_in_circles_without_mp(file: &FileDef, frame: u32) -> bool {
     })
 }
 
+/// Whether `frame` takes a whole bar of MP and leads nowhere: there is nothing for whoever cannot pay
+/// (`hit_d`), and the move is over at once. So it is no move that somebody pays for, but a blow.
+///
+/// Only the frame that Neji's strike sends its victims to in NTSD (391) is like that. In the original
+/// they owe up to 1000 MP after it. See `docs/original-parity.md`.
+fn takes_all_mp(frame: &FrameDef) -> bool {
+    frame.mp <= -500 && frame.hit_d == 0 && frame.next == 999
+}
+
 fn deduct_frame_mp(obj: &mut Object, file: &FileDef, fid: usize, match_running: bool) {
     if !match_running {
         return;
@@ -1399,7 +1408,10 @@ pub fn object_frame_advance(
             if let Some(new_fr) = file.frames.get(obj.frame_id1 as usize) {
                 let fmp = new_fr.mp;
                 if fmp < 0 && moves_cost_mp {
-                    let drain = -fmp;
+                    let mut drain = -fmp;
+                    if takes_all_mp(new_fr) {
+                        drain = obj.mp.clamp(0, drain);
+                    }
                     // Against the cost as written, a negative number: whoever has nothing left still
                     // pays once more, and only a debt that large ends the move.
                     if obj.mp < fmp {

@@ -16,6 +16,11 @@ const CIRCLE: u32 = 320;
 const TURN: u32 = 319;
 /// The attack key leads here from both runs, for free.
 const OUT: u32 = 310;
+/// Where a strike sends its victim. The next frame takes 500 MP, and that is all.
+const STRUCK: u32 = 390;
+/// Moves whose second frame costs 500, though more follows, and 45 with nothing to follow.
+const BURST: u32 = 295;
+const SHIVER: u32 = 200;
 
 fn synthetic_db() -> AssetDb {
     let mut vfs = MemoryVfs::new();
@@ -55,6 +60,13 @@ fn synthetic_db() -> AssetDb {
         ),
         frame(TURN, 3, 0, -(CIRCLE as i32), ""),
         frame(OUT, 3, 90, 999, ""),
+        frame(STRUCK, 15, 0, STRUCK as i32 + 1, ""),
+        frame(STRUCK + 1, 15, 2, 999, "mp: -500"),
+        frame(BURST, 15, 0, BURST as i32 + 1, ""),
+        frame(BURST + 1, 15, 2, BURST as i32 + 2, "mp: -500"),
+        frame(BURST + 2, 15, 90, 999, ""),
+        frame(SHIVER, 15, 0, SHIVER as i32 + 1, ""),
+        frame(SHIVER + 1, 15, 2, 999, "mp: -45"),
     ]
     .concat();
     let dat = format!("<bmp_begin>\nname: Fighter\n<bmp_end>\n{frames}");
@@ -123,6 +135,46 @@ fn a_run_goes_on_until_it_owes_more_than_a_step_costs() {
     .take(4)
     .collect();
     assert_eq!(steps, [(3, RUN), (-2, RUN), (-7, RUN), (-7, STOP)]);
+}
+
+/// The MP somebody has left, and has spent, who starts with `mp` and is put into `frame` again and
+/// again.
+fn left_after(frame: u32, mp: i32, times: usize) -> Vec<(i32, u32)> {
+    let db = synthetic_db();
+    let mut world = fighter(&db, 1, frame);
+    world.pool.slots[0].mp = mp;
+    // Again no MP comes back.
+    world.pool.slots[0].blink_time = -1000;
+    let mut one = || {
+        world.pool.slots[0].frame_id1 = frame;
+        world.pool.slots[0].wait_counter = 0;
+        for _ in 0..3 {
+            world.step_frame(&db, &FrameInput::default());
+        }
+        let struck = &world.pool.slots[0];
+        assert_eq!(struck.frame_id1, frame + 1, "it holds them all the same");
+        (struck.mp, struck.mp_used)
+    };
+    (0..times).map(|_| one()).collect()
+}
+
+/// NTSD's Neji (18) takes 500 MP with one strike. In the original his victims owe up to 1000 and can
+/// do no special move for a minute or more. Here they lose what they have.
+#[test]
+fn a_strike_takes_the_mp_somebody_has_and_no_more() {
+    assert_eq!(left_after(STRUCK, 500, 1), [(0, 500)]);
+    assert_eq!(left_after(STRUCK, 200, 3), [(0, 200); 3], "no debt adds up");
+    assert_eq!(left_after(STRUCK, 0, 1), [(0, 0)]);
+    let owed = left_after(STRUCK, -40, 2);
+    assert_eq!(owed, [(-40, 0); 2], "nor does one from before grow");
+}
+
+#[test]
+fn every_other_frame_still_costs_what_somebody_has_not_got() {
+    let burst = [(-300, 500), (-800, 1000)];
+    assert_eq!(left_after(BURST, 200, 2), burst);
+    let shiver = [(-15, 45), (-60, 90)];
+    assert_eq!(left_after(SHIVER, 30, 2), shiver);
 }
 
 /// Somebody in `frame` with `mp`, who presses attack over and over, or nothing. The frames seen in
@@ -219,6 +271,96 @@ fn only_kiba_runs_in_circles_without_mp() {
         // The attack key leads to a bite, and jumping from there out of the run.
         assert!(!stays || frames_seen_of(&db, id, out, -50, true).contains(&310));
     }
+}
+
+/// Everybody led into each of their frames that cost MP, once with a full bar and once with nothing.
+/// Only in NTSD, and only where Neji's strike sends them (391), do they pay what they have and owe
+/// nothing. Run like the one above.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn only_a_strike_in_ntsd_leaves_no_debt() {
+    let dist = DistDir::locate();
+    let (mut spared, mut owing, mut expected) = (Vec::new(), 0, Vec::new());
+    for edition in Edition::ALL {
+        let db = dist.load_edition_db(edition);
+        for file in db.files.iter().filter(|file| file.obj_type == 0) {
+            let get = |id: u32| file.frames.get(id as usize);
+            let costs = |id: &u32| get(*id).is_some_and(|frame| frame.mp < 0);
+            for costly in (0..400).filter(costs) {
+                let leads = |id: &u32| get(*id).is_some_and(|f| f.next.unsigned_abs() == costly);
+                let left_of = |mp: i32| {
+                    (0..400).filter(leads).find_map(|before| {
+                        let mut world = fighter(&db, file.id, before);
+                        world.pool.slots[0].mp = mp;
+                        world.pool.slots[0].blink_time = -1000;
+                        (0..60).find_map(|_| {
+                            world.step_frame(&db, &FrameInput::default());
+                            let one = &world.pool.slots[0];
+                            (one.frame_id1 == costly).then_some(one.mp)
+                        })
+                    })
+                };
+                // Some frames are also entered in ways that cost nothing.
+                if left_of(500).is_some_and(|left| left < 500) {
+                    match left_of(0) {
+                        Some(0) => spared.push((edition, file.id, costly)),
+                        _ => owing += 1,
+                    }
+                }
+            }
+            // Neji himself is taken for held while he is struck, and drops out of it.
+            if edition == Edition::Ntsd && get(391).is_some_and(|f| f.mp == -500) && file.id != 18 {
+                expected.push((edition, file.id, 391));
+            }
+        }
+    }
+    assert_eq!(spared, expected);
+    assert!(expected.len() > 30 && owing > 500, "{owing}");
+}
+
+/// By keys alone: Neji (18) walks up to somebody who stands there and strikes three times, with
+/// defend, forward and jump. Run like the one above.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn a_player_who_strikes_again_and_again_leaves_no_debt() {
+    let db = DistDir::locate().load_edition_db(Edition::Ntsd);
+    let mut world = fighter(&db, 18, 0);
+    assert!(world.spawn_fighter(&db, 1, 1, 2, 660, 400, true));
+    let (mut strikes, mut lowest, mut since, mut was) = (0, 500, 99, 0);
+    for _ in 0..1200 {
+        let (neji, victim) = (world.pool.slots[0], world.pool.slots[1]);
+        let to_the_right = victim.x > neji.x;
+        let faces = (neji.facing == FACING_RIGHT) == to_the_right;
+        let close = victim.x.abs_diff(neji.x) <= 60;
+        let mut keys = InputState::default();
+        if since > 12 && (9..=11).contains(&neji.frame_id1) {
+            // The key against the direction ends a run.
+            keys.left = neji.facing == FACING_RIGHT;
+            keys.right = !keys.left;
+        } else if since > 12 && neji.frame_id1 < 9 && victim.frame_id1 < 4 {
+            if close && faces && neji.frame_id1 < 4 {
+                since = 0;
+            } else if !close || !faces {
+                (keys.right, keys.left) = (to_the_right, !to_the_right);
+            }
+        }
+        if since <= 12 {
+            keys.defend = since < 2;
+            let forward = (2..4).contains(&since);
+            keys.right = forward && neji.facing == FACING_RIGHT;
+            keys.left = forward && neji.facing != FACING_RIGHT;
+            keys.jump = (4..6).contains(&since);
+        }
+        since += 1;
+        let mut input = FrameInput::default();
+        (input.slot_inputs[0], input.slot_inputs[1]) = (Some(keys), Some(InputState::default()));
+        world.step_frame(&db, &input);
+        let victim = &world.pool.slots[1];
+        strikes += u32::from(victim.frame_id1 == 391 && was != 391);
+        (was, lowest) = (victim.frame_id1, lowest.min(victim.mp));
+    }
+    assert!(strikes >= 3, "{strikes}");
+    assert_eq!(lowest, 0);
 }
 
 /// By keys alone: defend, down and attack make Kiba (12) run as a dog, a bite just before the MP is

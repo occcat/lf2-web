@@ -167,7 +167,7 @@ node tools/original_parity/play.cjs survey <目录> ver3 0 1,2,51 1-8 --side ori
 LF2_ORACLE_DIR=/绝对路径/对照目录 cargo test -p lf2-gameplay --release --locked --example original_parity -- --ignored
 ```
 
-没有设置 `LF2_ORACLE_DIR` 时跳过前四个，设置了但缺文件时失败。让移植版更接近原版的改动会使一致的场景变多，请同时调高 [main.rs](../crates/lf2-gameplay/examples/original_parity/main.rs) 里的数字。数据解析有改动时要从 `export` 起重新生成记录。
+没有设置 `LF2_ORACLE_DIR` 时跳过前四个，设置了但缺文件时失败。改了玩法或游戏数据的 PR [合并前必须跑](testing.md#合并前跑原版对拍)。让移植版更接近原版的改动会使一致的场景变多，请同时调高 [main.rs](../crates/lf2-gameplay/examples/original_parity/main.rs) 里的数字。数据解析有改动时要从 `export` 起重新生成记录。
 
 ## 三条时序规则
 

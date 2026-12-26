@@ -526,7 +526,7 @@ fn a_stage_with_its_own_music_leaves_no_silence_behind() {
 }
 
 /// The original keeps the fanfare for whoever wins something. No sound tells that the countdown is
-/// over.
+/// over, and every row of the options answers with the same one.
 #[test]
 fn no_fanfare_on_the_way_into_a_stage() {
     use UiSoundId::{Join, Ok};
@@ -544,6 +544,19 @@ fn no_fanfare_on_the_way_into_a_stage() {
         app.step_one_tick();
     }
     assert_eq!(heard(&mut app), [], "nobody is beaten yet");
+}
+
+#[test]
+fn every_option_answers_with_the_same_sound() {
+    use MatchOption::{Arena, Difficulty, Exit, ResetAll, ResetRandom};
+    for option in [ResetRandom, Arena, Difficulty, ResetAll, Exit] {
+        let mut app = versus(&[(0, 1)]);
+        press(&mut app, 0, &[Attack, Attack, Right, Attack]);
+        choose_option(&mut app, option);
+        listen(&mut app);
+        press(&mut app, 0, &[Attack]);
+        assert_eq!(heard(&mut app), [UiSoundId::Ok], "{option:?}");
+    }
 }
 
 /// Whoever got further than the stage they began with can go on from there.

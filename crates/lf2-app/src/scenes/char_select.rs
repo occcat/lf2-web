@@ -704,7 +704,7 @@ impl CharSelectScene {
                 actions.push(HostAction::ChangeScene(SceneId::Loading));
             }
             MatchOption::ResetAll => {
-                sound(UiSoundId::Cancel);
+                sound(UiSoundId::Ok);
                 self.clear_seats();
                 if battle {
                     (self.selected_bg_id, self.arena_choice_idx) = (-1, 0);
@@ -716,7 +716,7 @@ impl CharSelectScene {
                 self.draw_fighters(draw, choices.roster, prng);
             }
             MatchOption::Exit => {
-                sound(UiSoundId::Cancel);
+                sound(UiSoundId::Ok);
                 actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
             }
         }

@@ -238,8 +238,10 @@ async function modes({page, album, edition, url}) {
     await album.game(page, `${mode}: controller of slot 1 changed`);
     // Without a human the matches are decided one by one, up to the champion.
     await page.click(397, 477);
+    await sleep(600); // The places are drawn first.
     await album.game(page, `${mode}: ladder`);
-    for (let i = 0; i < 9 && (await page.state()).scene === SCENE.tournament; i++) {
+    // The champions stay for a moment, whatever is pressed.
+    for (let i = 0; i < 16 && (await page.state()).scene === SCENE.tournament; i++) {
       await page.key('KeyJ', {after: 160});
       if ((await page.state()).scene === SCENE.tournament) await album.game(page, `${mode}: ladder after ${i + 1}`);
     }

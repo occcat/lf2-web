@@ -828,8 +828,7 @@ impl Lf2App {
             self.set_master_volume_pct(85);
         }
         self.audio.set_mute(false);
-        self.audio.play_ui_sound(UiSoundId::Pass);
-        self.audio.play_ui_sound(UiSoundId::Join);
+        self.audio.play_ui_sound(UiSoundId::Ok);
         self.audio.active_channel_count() as i32
     }
 
@@ -2444,6 +2443,10 @@ impl Lf2App {
                     } else {
                         self.audio.bgm.choose(*step);
                     }
+                    self.flush_bgm_commands();
+                }
+                HostAction::StopMusic => {
+                    self.audio.bgm.stop();
                     self.flush_bgm_commands();
                 }
                 // The setup page may still have the music of the last match.

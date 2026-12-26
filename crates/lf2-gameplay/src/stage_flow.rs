@@ -237,7 +237,7 @@ impl WorldState {
         if (ARROW_END..300).contains(&self.stage_banner_counter) {
             let lit = self.stage_banner_counter / 10 % 2 == 1;
             if lit && self.stage_banner_counter % 10 == 0 && self.stage_banner_counter < 200 {
-                self.world_events.push(WorldEvent::UiSound(UiSoundId::Pass));
+                self.world_events.push(WorldEvent::UiSound(UiSoundId::Ok));
             }
             self.stage_overlay.go = lit;
             self.stage_banner_counter -= 1;
@@ -402,7 +402,7 @@ impl WorldState {
         }
         if self.round_counter == 1 {
             self.world_events.push(WorldEvent::BgmPause(true));
-            self.world_events.push(WorldEvent::UiSound(UiSoundId::End));
+            self.world_events.push(WorldEvent::UiSound(UiSoundId::Pass));
         }
         self.stage_overlay.stage_clear = self.round_counter < STAGE_CLEAR_TICKS;
         self.stage_exit_open = false;

@@ -183,10 +183,8 @@ impl TitleScene {
 
         if trig.up || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Up) {
             self.cursor = (self.cursor + TITLE_ITEM_COUNT - 1) % TITLE_ITEM_COUNT;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         } else if trig.down || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Down) {
             self.cursor = (self.cursor + 1) % TITLE_ITEM_COUNT;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
         let clicked = hovered.is_some() && input.is_mouse_lbutton_just_pressed();

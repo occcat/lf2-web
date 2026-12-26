@@ -21,8 +21,9 @@ pub use bgm::{
 pub use lf2_core::UiSoundId;
 pub use mixer::{
     compute_ear_volumes, get_fixed_sound_path, get_ui_sound_path, is_kate_music_track_path,
-    AudioMixer, FIXED_BATTLE_SOUND_PATHS, FIXED_SOUND_BASE, MAX_CHANNELS, MAX_FIXED_SOUNDS,
-    MAX_ITEM_SOUNDS, MIX_MAX_VOLUME, NUM_FIXED_SOUNDS, UI_SOUND_BASE, UI_SOUND_PATHS,
+    side_gains, AudioMixer, FIXED_BATTLE_SOUND_PATHS, FIXED_SOUND_BASE, MAX_CHANNELS,
+    MAX_FIXED_SOUNDS, MAX_ITEM_SOUNDS, MIX_MAX_VOLUME, NUM_FIXED_SOUNDS, UI_SOUND_BASE,
+    UI_SOUND_PATHS,
 };
 pub use rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES, MICRO_FADE_MS,
@@ -71,9 +72,9 @@ mod tests {
 
         let mut buf = [0.0f32; 256]; // 128 stereo frames (AudioWorklet quantum!)
         mixer.mix_f32(&mut buf);
-        // Left channel audible (~0.5), right channel silent (0.0)
+        // The right side is 30 dB quieter.
         assert!((buf[0] - 0.5).abs() < 1e-3);
-        assert_eq!(buf[1], 0.0);
+        assert!((buf[1] - 0.5 * 0.0316).abs() < 1e-3);
     }
 
     #[test]

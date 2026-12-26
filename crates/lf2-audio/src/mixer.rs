@@ -83,6 +83,28 @@ pub fn compute_ear_volumes(world_x: i32, camera_x: i32) -> (i32, i32) {
     (left, right)
 }
 
+/// How a sound plays that reaches the two ears with these volumes, added up over everything that
+/// asked for it in the same tick. The loudness and the shift to one side are in hundredths of a
+/// decibel, a negative shift goes to the left. Nothing plays if no ear hears it.
+///
+/// Parity: `0x00419e60`.
+#[inline]
+pub fn loudness_and_pan(left: i32, right: i32) -> Option<(i32, i32)> {
+    let strength = (left + right).min(100);
+    (strength >= 1).then(|| ((strength - 100) * 2000 / 100, (right - left) * 1500 / 100))
+}
+
+/// How loud each side plays a sound that reaches the ears with these volumes, out of 100.
+///
+/// The original hands [`loudness_and_pan`] to DirectSound. There a shift makes the far side quieter
+/// and leaves the near side alone. A sound at the edge of the screen is 15 dB quieter on the far
+/// side, so it can still be heard there.
+pub fn side_gains(left: i32, right: i32) -> Option<(i32, i32)> {
+    let (loudness, pan) = loudness_and_pan(left, right)?;
+    let gain = |hundredths: i32| (100.0 * 10f32.powf(hundredths as f32 / 2000.0)).round() as i32;
+    Some((gain(loudness - pan.max(0)), gain(loudness + pan.min(0))))
+}
+
 /// Returns true if `path` identifies a Kate WAV-as-BGM track (`data/m_`, `data/mn`, `data/mg`),
 /// excluding `data/m_none.wav` and the 5 UI sound WAVs (`m_join`, `m_ok`, `m_cancel`, `m_pass`, `m_end`).
 pub fn is_kate_music_track_path(path: &str) -> bool {
@@ -441,6 +463,19 @@ impl AudioMixer {
         )
     }
 
+    /// Plays a sound that reaches the ears with these volumes, see [`side_gains`].
+    pub(crate) fn play_at_ears(
+        &mut self,
+        sound_id: u32,
+        ears: (i32, i32),
+        voice_id: u32,
+        start_cursor: usize,
+    ) -> Option<usize> {
+        let (left, right) = side_gains(ears.0, ears.1)?;
+        let volume = MIX_MAX_VOLUME;
+        self.play_from(sound_id, false, volume, left, right, voice_id, start_cursor)
+    }
+
     /// Plays `sound_id` from the frame `start_cursor`. Nothing happens if it is over by then.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn play_from(
@@ -713,17 +748,13 @@ impl AudioMixer {
             if !self.item_queued[i] {
                 continue;
             }
-            let left = self.item_left[i];
-            let right = self.item_right[i];
+            let ears = (self.item_left[i], self.item_right[i]);
             self.item_queued[i] = false;
-            let strength = (left + right).min(100);
-            if strength < 1 {
+            let Some((loudness, pan)) = loudness_and_pan(ears.0, ears.1) else {
                 continue;
-            }
-
-            self.last_item_pan[i] = ((right - left) * 1500) / 100;
-            self.last_item_vol[i] =
-                ((master_pct - 100) * 3800) / 100 + ((strength - 100) * 2000) / 100;
+            };
+            self.last_item_pan[i] = pan;
+            self.last_item_vol[i] = ((master_pct - 100) * 3800) / 100 + loudness;
 
             if master_pct > 0 {
                 let sid = i as u32;
@@ -731,8 +762,7 @@ impl AudioMixer {
                     self.ensure_item_sound(vfs_ref, sid);
                 }
                 self.item_play_count[i] += 1;
-                let ch_vol = (strength * MIX_MAX_VOLUME) / 100;
-                self.play_sound(sid, false, ch_vol, left.min(100), right.min(100));
+                self.play_at_ears(sid, ears, 0, 0);
             }
         }
 
@@ -740,17 +770,13 @@ impl AudioMixer {
             if !self.fixed_queued[i] {
                 continue;
             }
-            let left = self.fixed_left[i];
-            let right = self.fixed_right[i];
+            let ears = (self.fixed_left[i], self.fixed_right[i]);
             self.fixed_queued[i] = false;
-            let strength = (left + right).min(100);
-            if strength < 1 {
+            let Some((loudness, pan)) = loudness_and_pan(ears.0, ears.1) else {
                 continue;
-            }
-
-            self.last_fixed_pan[i] = ((right - left) * 1500) / 100;
-            self.last_fixed_vol[i] =
-                ((master_pct - 100) * 3800) / 100 + ((strength - 100) * 2000) / 100;
+            };
+            self.last_fixed_pan[i] = pan;
+            self.last_fixed_vol[i] = ((master_pct - 100) * 3800) / 100 + loudness;
 
             if master_pct > 0 {
                 let sid = FIXED_SOUND_BASE + i as u32;
@@ -762,8 +788,7 @@ impl AudioMixer {
                     }
                 }
                 self.fixed_play_count[i] += 1;
-                let ch_vol = (strength * MIX_MAX_VOLUME) / 100;
-                self.play_sound(sid, false, ch_vol, left.min(100), right.min(100));
+                self.play_at_ears(sid, ears, 0, 0);
             }
         }
     }

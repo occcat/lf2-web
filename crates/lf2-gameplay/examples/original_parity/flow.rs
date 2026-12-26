@@ -173,8 +173,10 @@ const HELD: usize = 6;
 struct View {
     state: [i32; STATE.len()],
     overlay: StageOverlay,
-    /// Short sounds, pieces of music and silences.
-    sounds: [usize; 3],
+    /// The game's own sounds, by `UiSoundId`.
+    sounds: Vec<i32>,
+    /// Pieces of music and silences.
+    music: [usize; 2],
 }
 
 /// The rest of the record that a tick begins with.
@@ -198,7 +200,8 @@ fn read_view(trace: &mut impl Read) -> View {
                 assert_eq!((y - 0x87) % 0x2b, 0);
                 overlay.shutter = height;
             }
-            [kind @ 3..=5, ..] => view.sounds[kind as usize - 3] += 1,
+            [3, sound, ..] => view.sounds.push(sound),
+            [kind @ 4..=5, ..] => view.music[kind as usize - 4] += 1,
             other => panic!("unexpected note {other:?}"),
         }
     }
@@ -348,8 +351,13 @@ fn view(world: &WorldState) -> View {
             world.camera_x,
         ],
         overlay: world.stage_overlay,
-        sounds: [
-            events(|e| matches!(e, WorldEvent::UiSound(_))),
+        sounds: (world.world_events.iter())
+            .filter_map(|event| match event {
+                WorldEvent::UiSound(id) => Some(*id as i32),
+                _ => None,
+            })
+            .collect(),
+        music: [
             events(|e| matches!(e, WorldEvent::BgmPlay(_))),
             events(|e| matches!(e, WorldEvent::BgmPause(true))),
         ],
@@ -438,6 +446,9 @@ pub fn compare(dir: &Path, name: &str, edition: Edition, db: &AssetDb) -> Outcom
             }
             if original.sounds != port.sounds {
                 note(format!("sounds {:?} vs {:?}", original.sounds, port.sounds));
+            }
+            if original.music != port.music {
+                note(format!("music {:?} vs {:?}", original.music, port.music));
             }
             let mine = Tick::of(&world, db);
             if let Some((kind, detail)) = difference(&objects.0, &mine) {

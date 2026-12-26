@@ -147,10 +147,8 @@ impl ReplayBrowserScene {
         if count > 0 {
             if trig.up || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Up) {
                 self.cursor = (self.cursor + count - 1) % count;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             } else if trig.down || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Down) {
                 self.cursor = (self.cursor + 1) % count;
-                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             }
 
             let mx = input.mouse_x as i32;
@@ -168,7 +166,7 @@ impl ReplayBrowserScene {
 
             if trig.attack || input.is_mouse_lbutton_just_pressed() {
                 if let Some(path) = self.selected_path() {
-                    actions.push(HostAction::PlayUiSound(UiSoundId::Pass));
+                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                     actions.push(HostAction::StartReplay(path));
                     return actions;
                 }

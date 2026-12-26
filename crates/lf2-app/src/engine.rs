@@ -828,8 +828,7 @@ impl Lf2App {
             self.set_master_volume_pct(85);
         }
         self.audio.set_mute(false);
-        self.audio.play_ui_sound(UiSoundId::Pass);
-        self.audio.play_ui_sound(UiSoundId::Join);
+        self.audio.play_ui_sound(UiSoundId::Ok);
         self.audio.active_channel_count() as i32
     }
 

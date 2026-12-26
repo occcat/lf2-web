@@ -407,7 +407,7 @@ impl CharSelectScene {
                 SeatStep::Empty => leave |= nobody && keys.jump,
                 SeatStep::Fighter if keys.attack => {
                     self.confirm_fighter(seat);
-                    sound(UiSoundId::Ok);
+                    sound(UiSoundId::Join);
                 }
                 SeatStep::Fighter if keys.jump => {
                     self.slots[seat].joined = false;
@@ -416,7 +416,7 @@ impl CharSelectScene {
                 SeatStep::Fighter => self.step_fighter(seat, keys, choices),
                 SeatStep::Team if keys.attack => {
                     self.slots[seat].is_ready = true;
-                    sound(UiSoundId::Ok);
+                    sound(UiSoundId::Join);
                 }
                 SeatStep::Team if keys.jump => {
                     self.choosing_team[seat] = false;
@@ -444,7 +444,6 @@ impl CharSelectScene {
         }
         self.countdown -= 1 + if hurry { HURRY } else { 0 };
         if self.countdown <= 0 {
-            sound(UiSoundId::Pass);
             self.ask_for_computers();
         }
     }
@@ -515,7 +514,7 @@ impl CharSelectScene {
         let confirm = keys.attack || pointer.clicks(Rect::new(x, y, 120, 185));
         if self.choosing_team[seat] {
             if confirm {
-                sound(UiSoundId::Ok);
+                sound(UiSoundId::Join);
                 self.slots[seat].is_ready = true;
             } else if keys.jump {
                 sound(UiSoundId::Cancel);
@@ -524,7 +523,7 @@ impl CharSelectScene {
                 self.step_team(seat, keys);
             }
         } else if confirm {
-            sound(UiSoundId::Ok);
+            sound(UiSoundId::Join);
             self.confirm_fighter(seat);
         } else if keys.jump {
             sound(UiSoundId::Cancel);
@@ -701,11 +700,11 @@ impl CharSelectScene {
                 sound(UiSoundId::Ok);
             }
             MatchOption::Fight => {
-                sound(UiSoundId::Pass);
+                sound(UiSoundId::Ok);
                 actions.push(HostAction::ChangeScene(SceneId::Loading));
             }
             MatchOption::ResetAll => {
-                sound(UiSoundId::Cancel);
+                sound(UiSoundId::Ok);
                 self.clear_seats();
                 if battle {
                     (self.selected_bg_id, self.arena_choice_idx) = (-1, 0);
@@ -717,7 +716,7 @@ impl CharSelectScene {
                 self.draw_fighters(draw, choices.roster, prng);
             }
             MatchOption::Exit => {
-                sound(UiSoundId::Cancel);
+                sound(UiSoundId::Ok);
                 actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
             }
         }

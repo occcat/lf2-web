@@ -61,7 +61,7 @@ pub use state_json::{
 };
 pub use stream_mount::PackStagingSession;
 
-use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, VisualRng};
+use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, UiSoundId, VisualRng};
 use lf2_data::{BackgroundDef, RosterEntry};
 use lf2_gameplay::{TournamentMatchType, WorldState};
 
@@ -179,11 +179,17 @@ impl MenuRouter {
             }
         }
         let in_battle = self.scene == SceneId::Battle;
-        let _outcome = self.input.on_key_down(vk, in_battle);
+        let outcome = self.input.on_key_down(vk, in_battle);
         if self.scene == SceneId::NetLobby {
             self.net_lobby.on_key_down(vk);
         }
-        Vec::new()
+        // `0x00416C70`, `0x00416CA0`
+        let sound = match outcome.cheat_unlocked {
+            Some(CheatUnlockEvent::Lf2Net) => UiSoundId::Pass,
+            Some(CheatUnlockEvent::Herofighter) => UiSoundId::End,
+            _ => return Vec::new(),
+        };
+        vec![HostAction::PlayUiSound(sound)]
     }
 
     #[inline]

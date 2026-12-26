@@ -82,13 +82,11 @@ impl ModeSelectScene {
             || input.is_player_key_just_pressed(ctrl, 1, CtrlAction::Up)
         {
             self.cursor = (self.cursor + count - 1) % count;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         } else if trig.down
             || input.is_player_key_just_pressed(ctrl, 0, CtrlAction::Down)
             || input.is_player_key_just_pressed(ctrl, 1, CtrlAction::Down)
         {
             self.cursor = (self.cursor + 1) % count;
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
         }
 
         let clicked = hovered.is_some() && input.is_mouse_lbutton_just_pressed();
@@ -97,8 +95,11 @@ impl ModeSelectScene {
             || input.is_player_key_just_pressed(ctrl, 0, CtrlAction::Attack)
             || input.is_player_key_just_pressed(ctrl, 1, CtrlAction::Attack)
         {
-            actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             let mode = self.selected_mode();
+            // "Quit" is the only one without a sound (`0x00431D10`).
+            if mode != GameMode::Quit {
+                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
+            }
             match mode {
                 GameMode::Quit => actions.push(HostAction::ChangeScene(SceneId::Title)),
                 GameMode::Demo => actions.push(HostAction::StartDemoBattle),
@@ -144,7 +145,7 @@ mod tests {
         let (_, acts) = ms.update(&mut inp, &ctrl, &slots);
         assert_eq!(ms.cursor, 6);
         assert_eq!(ms.selected_mode(), GameMode::Quit);
-        assert_eq!(acts, vec![HostAction::PlayUiSound(UiSoundId::Ok)]);
+        assert_eq!(acts, []);
 
         // Confirm Quit -> returns to Title
         inp.end_tick();
@@ -152,7 +153,7 @@ mod tests {
         inp.on_key_down(VirtualKey::Return.as_u8(), false);
         let (mode_out, acts2) = ms.update(&mut inp, &ctrl, &slots);
         assert_eq!(mode_out, None);
-        assert!(acts2.contains(&HostAction::ChangeScene(SceneId::Title)));
+        assert_eq!(acts2, [HostAction::ChangeScene(SceneId::Title)]);
     }
 
     #[test]

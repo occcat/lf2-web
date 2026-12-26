@@ -14,7 +14,7 @@ use lf2_core::{
     ITR_NORMAL_ATTACK, ITR_PICK_UP_WEAPON, ITR_ROWING_PICK, ITR_SUPER_PUNCH, ITR_THROWN,
     ITR_WEAPON_STRENGTH, ITR_WHIRLWIND_ICE, ITR_WHIRLWIND_WIND, MAX_FRAMES, MAX_OBJECTS,
     STATE_BURNING, STATE_DEFEND, STATE_DIZZY, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE,
-    STATE_PICKED_CAUGHT, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON,
+    STATE_PICKED_CAUGHT, TYPE_ATTACK, TYPE_CHARACTER, TYPE_CRIMINAL, TYPE_DRINK, TYPE_HEAVY_WEAPON,
     TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
 };
 use lf2_data::{AssetDb, Itr, WeaponPickupMode};
@@ -1032,7 +1032,17 @@ fn apply_plain_hit(
 
     // Poison and the like take from `fall`, below zero too. Whoever has none left is hurt without a
     // stagger, and takes that much more to be knocked down later.
-    injured.fall += if eff.fall == 0 { 20 } else { eff.fall };
+    let fall = injured.fall + if eff.fall == 0 { 20 } else { eff.fall };
+
+    // The open chest of Kate's editions heals whoever is next to it every 15 ticks, each time with a
+    // light blow. In the original that starts a daze over before it can end, for good.
+    let healed_in_daze = att_file.obj_type == TYPE_CRIMINAL
+        && eff.injury < 0
+        && inj_f1.state == STATE_DIZZY
+        && (41..=60).contains(&fall);
+    if !healed_in_daze {
+        injured.fall = fall;
+    }
 
     if inj_f3.state == STATE_ICE
         || inj_f4.state == STATE_FALLING
@@ -1044,7 +1054,7 @@ fn apply_plain_hit(
         injured.fall = 80;
     }
 
-    if injured_type != TYPE_ATTACK {
+    if injured_type != TYPE_ATTACK && !healed_in_daze {
         if injured.fall > 60 {
             injured.fall = 80;
         } else if injured.fall > 40 {

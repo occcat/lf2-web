@@ -32,19 +32,13 @@ resources/
     └── rsrc_ver3/
 ```
 
-凯特三个模式共用 Ver3 的音乐。各自的位图目录中请直接放置 `.bmp` 文件，保留原始文件名。打包时会自动跳过 `.db`（含 `Thumbs.db`）、`desktop.ini`、`.DS_Store` 和冗余 `*_mirror.bmp`，同时完整保留被 `.dat` 引用的精灵贴图（如 `jack_b.bmp`、`sharingan*_b.bmp`）。
+凯特三个模式共用 Ver3 的音乐。各自的位图目录中请直接放置 `.bmp` 文件，保留原始文件名。打包时会自动跳过 `.db`（含 `Thumbs.db`）、`desktop.ini`、`.DS_Store`、引擎不会播放的 `.mid` 和冗余 `*_mirror.bmp`，不分大小写，同时完整保留被 `.dat` 引用的精灵贴图（如 `jack_b.bmp`、`sharingan*_b.bmp`）。
 
 如果资源已有独立存放位置，指向包含 `vanilla/`、`ntsd/`、`kate/` 等目录的共同父目录即可。以下示例适用于 macOS 和 Linux。
 
 ```bash
 export LF2_RESOURCES="$HOME/Games/lf2-resources"
 python tools/build_assets.py
-```
-
-如需生成无损压缩 CAS（Zstd-19 贴图/去密数据 + 一阶差分 Delta-PCM 音频），可传入 `--compress zstd` 或设置 `LF2_ASSET_COMPRESS=zstd`（若环境未安装 `zstandard` 会自动给出警告并回退至未压缩模式）：
-
-```bash
-python tools/build_assets.py --compress zstd
 ```
 
 Windows 命令提示符中用 `set "LF2_RESOURCES=D:\Games\lf2-resources"` 设置路径。仅在专用目录中放置游戏文件，脚本会递归扫描并打包其中的多种文件。
@@ -54,11 +48,41 @@ Windows 命令提示符中用 `set "LF2_RESOURCES=D:\Games\lf2-resources"` 设�
 | 输出 | 用途 |
 | --- | --- |
 | `dist/manifests/*.json` | 每个版本一份清单，记录逻辑路径、资源地址、角色招式和音乐映射。 |
-| `dist/cas/` | 按内容摘要命名的共享文件。不同版本能引用同一份文件。 |
+| `dist/cas/` | 按内容摘要命名的共享文件，[大多已压缩](#压缩)。不同版本能引用同一份文件。 |
 | `dist/bgm/` | 按系列划分的 MP3。音频转换依赖 `imageio-ffmpeg`。 |
-| `dist/asset_report.json` | 汇总原版 UI 来源、压缩模式、转换类型、去重数量、音乐数量、垃圾清理、隔离项和各版容量。 |
+| `dist/asset_report.json` | 汇总原版 UI 来源、压缩模式、转换类型、去重数量、音乐数量、垃圾清理、隔离项和各版压缩前后的容量。 |
 
 打包前会检查五份 `data/data.txt` 和各组界面位图（原版 UI 允许通过 `vanilla-ui/` 或 `vanilla/lf2.exe` 任一路径满足）。检查通过仅说明输入路径存在。保留原始资源，避免手动修改 `cas/` 下的内容。重新打包会移除不再引用的缓存。打包时会重新转换修改时间晚于已有 MP3 的 WMA。如果替换同名文件时保留了旧时间戳，先移出对应的旧 MP3 再打包。
+
+## 压缩
+
+打包默认用 Zstandard 压缩，内容没有损失，五个版本合计从约 690 MB 减到约 60 MB。需要先安装 `requirements.txt` 里的 `zstandard`，没有它时脚本报错退出，不会悄悄改成不压缩。确实需要未压缩的文件时，运行 `python tools/build_assets.py --compress none`，或设置 `LF2_ASSET_COMPRESS=none`。
+
+| 文件 | 怎样存放 | 清单里的 `codec` |
+| --- | --- | --- |
+| 贴图 `.bmp` | 直接压缩 | `zstd-bmp` |
+| 音效 `.wav` | 采样换成与前一个的差值，开头加上 `DP1\0` 标记，再压缩。没有这个标记，引擎会把差值当成声音播放 | `dpcm-zstd-wav` |
+| 数据 `.dat` | 先解密成文本再压缩，密文几乎压不动 | `plain-zstd-dat` |
+| 角色头像 `sprite/kate/*_f.bmp`、`sprite/sys/*_f.bmp` | 不压缩，网页用 `<img>` 直接显示 | `raw` |
+| 文本 `.txt` | 不压缩，引擎直接读取 `control.txt` 的原始字节 | `raw` |
+| 录像 `.lfr` | 不压缩，本身已经压缩过 | `raw` |
+
+压缩过的文件由引擎读取时解压，网页和服务器原样传送，不要加 `Content-Encoding`。给引擎增加新的读取途径时，先确认它会解压，再在打包脚本里压缩对应的类型。
+
+### 清单里的文件
+
+`files` 以游戏内路径为键，每一项的字段固定，不压缩时也都有：
+
+| 字段 | 含义 |
+| --- | --- |
+| `url` | 相对 `dist/` 的地址。未压缩的是 `cas/<原内容>.<扩展名>`，压缩过的是 `cas/<原内容>-<线上字节>.<扩展名>.zst` |
+| `compressedSize` | **线上字节数**，也就是下载的文件大小。没有压缩时与 `size` 相同，显示下载进度时用它 |
+| `size` | **解压后的字节数**，也就是对下载内容做一次 Zstandard 解压得到的长度，估算内存时用它。`.dat` 比加密的原始文件少 123 字节，`.wav` 多 4 字节的标记 |
+| `codec` | 编码方式，见上表 |
+| `sha256` | 线上字节的 SHA-256，下载后不用解压就能核对 |
+
+- 地址里的“原内容”是打包前内容的 SHA-256 前 20 位，在压缩和不压缩的构建里都一样，测试靠它认出同一份文件。“线上字节”是压缩结果的 SHA-256 前 8 位，换了压缩器版本，地址也跟着变，浏览器不会沿用旧缓存。
+- 清单顶层的 `compression` 是 `zstd` 或 `none`，`compressedBytes` 和 `totalBytes` 是全部条目的 `compressedSize` 与 `size` 之和。多个路径可以指向同一个地址，这两个数按路径重复计算，按字节显示进度时要先按 `url` 去重。
 
 ## 刷新招式和配乐信息
 
@@ -69,7 +93,7 @@ python tools/refresh_guides.py
 cp web/index.html dist/index.html
 ```
 
-刷新从 `dist/cas/` 读取清单引用的角色数据，并检查本地音乐。脚本先检查各版角色列表，再更新 `dist/manifests/`，保留其他资源映射。修改原始游戏资源后请重新运行 `python tools/build_assets.py`。
+刷新从 `dist/cas/` 读取清单引用的角色数据，并检查本地音乐。资源压缩过时需要安装 `zstandard`。脚本先检查各版角色列表，再更新 `dist/manifests/`，保留其他资源映射。修改原始游戏资源后请重新运行 `python tools/build_assets.py`。
 
 - **招式**按版本读取各角色的组合键、单键接招和自动跳转。分支汇合后按一条代表性路径继续展开，循环不会无限重复。缺少目标帧的指令不显示。合体与爆甲条件根据引擎规则另行补充。具体时机、距离和命中要求需要在实战中确认。
 - **中文名**由 [move_names.py](../tools/move_names.py) 维护，适配当前五个版本。自定义改版复用同一角色编号或动作帧时，需核对名称和实际效果。

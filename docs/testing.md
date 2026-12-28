@@ -254,7 +254,7 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 
 ### 资源缓存
 
-改动 [web/assets.js](../web/assets.js)、加载流程、`tools/server.py` 或资源打包格式时检查，规则见[持久缓存](loading.md#持久缓存)。[逐场景截图](#逐场景截图)的 `boot` 组会自动做前两步。
+改动 [web/assets.js](../web/assets.js)、加载流程、`tools/server.py` 或资源打包格式时检查，规则见[资源加载](loading.md)。[逐场景截图](#逐场景截图)的 `boot` 组会自动做前两步。
 
 1. 用全新的浏览器配置打开页面，等调试面板“缓存”一行的已存大小不再增加。
 2. 刷新页面，进入标题画面后执行下面这行，应为 `0`。“缓存”一行应为“下载 0”。
@@ -266,7 +266,8 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 3. 依次切换五个版本再刷新，每个版本都不再下载。重新打包后打开一次，只下载内容变了的文件，已存大小不会越积越多。
 4. 点“清空资源缓存”，已存变成 0 MB，当前一局不中断。刷新后重新下载，键位和音量不变。
 5. 禁用 IndexedDB 再打开（在控制台之外注入 `Object.defineProperty(window, 'indexedDB', {value: undefined})`，或用浏览器的隐私设置阻止网站保存数据），游戏照常加载，“缓存”一行写明浏览器不允许保存。
-6. 用 `curl -I` 核对[响应头](loading.md#程序文件)，带上 `If-None-Match` 再请求一次应返回 304，重新构建后返回 200。
+6. 用[跨源模拟](loading.md#在本机模拟)各开一次：不带参数，加 `--redirect`，加 `--min-size 0 --expire 0.5`。三种都应能进入标题画面，头像和配乐正常，刷新后“缓存”一行为“下载 0”。跨源请求的 `transferSize` 总是 0，不能用第 2 步的命令判断。
+7. 用 `curl -I` 核对[响应头](loading.md#程序文件)，带上 `If-None-Match` 再请求一次应返回 304，重新构建后返回 200。
 
 ### 随机结果
 

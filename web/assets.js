@@ -1,7 +1,7 @@
 'use strict';
 
 // Keeps the game files in IndexedDB, so that opening the game again takes nothing from the network. A file is known by
-// its name in cas/, the digest of what the server sends, and is kept the way it came. The editions share their files.
+// its name in cas/, which changes with the content, and is kept the way it came. The editions share their files.
 //
 // Nothing in here may keep the game from loading: files that cannot be kept simply come from the network again.
 window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
@@ -83,11 +83,12 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
     return bytes;
   }
 
-  // A page of an error or of a login must not be taken for the file for good.
+  // A page of an error or of a login must not be taken for the file for good. The name starts with the digest of what
+  // the server sends. For a compressed file, that comes after the digest of the content and a dash.
   async function genuine([name, bytes]) {
     if (!subtle) return true;
     const digest = new Uint8Array(await subtle.digest('SHA-256', bytes));
-    return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('').startsWith(name.split('.')[0]);
+    return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('').startsWith(name.split('.')[0].split('-').pop());
   }
 
   // Deletes the files that no edition lists any more. If there are none and `room` is needed, gives up the editions

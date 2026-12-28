@@ -99,9 +99,10 @@ function open(disk, options = {}) {
 }
 
 // A file with content of its own, named the way tools/build_assets.py does it.
-function asset(seed, size = 100, extension = '.bmp') {
+function asset(seed, size = 100, packed = false) {
   const bytes = Buffer.alloc(size, seed + ' ');
-  const name = createHash('sha256').update(bytes).digest('hex').slice(0, 20) + extension;
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const name = packed ? `${'0123456789'.repeat(2)}-${digest.slice(0, 8)}.bmp.zst` : digest.slice(0, 20) + '.bmp';
   return {url: 'cas/' + name, name, bytes: new Uint8Array(bytes).buffer};
 }
 
@@ -265,15 +266,21 @@ test('a write that fails does not keep the game from loading', async () => {
   assert.equal(cache.stats().problem, 'failed');
 });
 
-test('content that does not match its name is used but not kept', async () => {
+for (const packed of [false, true]) test(`${packed ? 'compressed ' : ''}content that does not match its name is used but not kept`, async () => {
   const disk = fakeDisk();
-  const file = asset('file');
+  const file = asset('file', 100, packed);
   const wrong = {...file, bytes: new TextEncoder().encode('<title>Please log in</title>').buffer};
   const cache = open(disk);
   await cache.begin('ver1', [file.url]);
   assert.equal((await server([wrong]).load(cache))[0], wrong.bytes);
   await cache.settle();
   assert.deepEqual(disk.names('files'), []);
+
+  const next = open(disk);
+  await server([file]).load(next);
+  await next.settle();
+  assert.deepEqual(disk.names('files'), [file.name]);
+  await next.clear();
 
   // Pages that are not from this machine and not over HTTPS cannot check it.
   const insecure = open(disk, {subtle: undefined});

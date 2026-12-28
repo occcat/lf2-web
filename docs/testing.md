@@ -329,7 +329,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 
 ## 联机回归
 
-- L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
+- L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、桌面端与网页同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
 - 改动联机开局、回滚联机或模拟状态时，先跑下面三条。都不需要游戏资源，也不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
 
   ```bash
@@ -347,9 +347,18 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
   | `lf2-app` 的 `rollback_integration` | 八席。八个实例互联，每席只听自己的按键，标签与席位对应，另含等待和失步提示 |
   | `lf2-app` 的 `lockstep` | 锁步联机。两端先各自玩过不同内容，再打同一局对战、闯关和生存，每帧的完整状态哈希相同 |
 
+- 改动桌面端的房间联机、联机大厅的房间画面或兼容摘要时，跑 `cargo test -p lf2-desktop --locked --lib room` 和 `cargo test -p lf2-app --locked --lib net_lobby`，数秒完成，不需要游戏资源，也不需要中继。
+
+  | 用例 | 覆盖内容 |
+  | --- | --- |
+  | `lf2-desktop` 的 `room` | 房间客户端。用假的线路逐条喂中继的消息：入座、选角与连续改动、房主改规则、按帧推进与每 60 帧提交摘要、断线重连补帧、两次 Esc 退出、被拒绝时的提示 |
+  | `lf2-desktop` 的 `room_host` | 从菜单按键和从命令行进房间，经本机 TCP 连到一个假中继 |
+  | `lf2-desktop` 的 `room_link` | TCP 线路。逐行收发、默认端口、连不上和断开 |
+  | `lf2-app` 的 `net_lobby` | 大厅里填中继地址和房间号，房间画面的光标与按键 |
+
 - 新旧版本不能互相回滚联机。模拟规则或 `state_hash64` 的算法变了，引擎指纹随之改变，双方开局时就会得到[版本不同的提示](online.md#版本不同时)，不需要递增协议版本。验证时各端使用同一次构建。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
-- L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
+- L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面，改动桌面端的房间联机时再让一个[桌面端窗口](online.md#桌面端加入房间)进同一个房间。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 - 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
 
 ```bash
@@ -358,9 +367,14 @@ for ed in vanilla ver1 ver2 ver3 ntsd; do
 done
 node relay/qa-wasm.mjs
 node relay/qa-wasm.mjs --long
+node relay/qa-desktop.mjs
 ```
 
 第一项对每版四种配置逐帧比较两端。第二项让真实 HTTP、WS、TCP 和 UDP 连接加入同一个房间，中途换新实例重放。第三项加速中继时钟，覆盖跨包重放与持续轮询。这些测试不测图像、声音或真实网络手感。
+
+第四项另外需要 `python tools/build_engine.py --release --qa --desktop` 构建的桌面端可执行文件。它让无窗口的桌面端和节点里的网页引擎经真实中继同房，五个版本各两局：网页开房、带两个电脑打到分出胜负；桌面端开房，打 240 帧后取消。每 60 帧由中继核对两端的状态摘要，结束时再比较桌面端报告的帧号、摘要和结果。最后检查版本或兼容摘要不同时桌面端被拒绝。中继的时钟调快到 4 倍，五个版本约一分钟。可以只跑指定的版本，例如 `node relay/qa-desktop.mjs vanilla ntsd`。
+
+在 worktree 里没有游戏资源，这四项都用 `LF2_DIST_DIR` 指向主工作区的 `dist/`。桌面端可执行文件不在 `target/desktop/` 时用 `LF2_DESKTOP_BIN` 指定。
 
 ## 全量检查
 

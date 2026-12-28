@@ -111,7 +111,7 @@ async function boot({page, album, edition, url, browser}) {
   await early.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
   await online(false);
   const begin = async () => {
-    await early.clickOn('#quickActionGroup button');
+    await early.clickOn('#quickActionGroup button:nth-child(2)'); // The first one of ver3 goes to another edition.
     await early.until('window.__lf2KateWeb.getState().waitingForFiles', 'the match to wait for its files', 5000);
   };
   await begin();

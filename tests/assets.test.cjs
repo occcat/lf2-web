@@ -160,7 +160,7 @@ test('a file that is listed twice or used by two editions is fetched once', asyn
 
 test('large downloads are written in batches and wait for the disk', async () => {
   const disk = fakeDisk();
-  const files = Array.from({length: 50}, (_, i) => asset('large ' + i, 4 * MB));
+  const files = Array.from({length: 200}, (_, i) => asset('large ' + i, MB));
   const cache = open(disk);
   await cache.begin('ntsd', files.map(file => file.url));
   const queue = [...files];
@@ -169,15 +169,15 @@ test('large downloads are written in batches and wait for the disk', async () =>
     for (let file; (file = queue.shift());) {
       await cache.load(file.url, async () => {
         arrived += file.bytes.byteLength;
-        most = Math.max(most, arrived - disk.stores.files.size * 4 * MB);
+        most = Math.max(most, arrived - disk.stores.files.size * MB);
         return file.bytes;
       });
     }
   }));
   await cache.settle();
-  assert.equal(disk.names('files').length, 50);
-  assert.ok(disk.batches() <= 13, disk.batches() + ' transactions for 200 MB');
-  assert.ok(most <= (64 + 12 * 4) * MB, most / MB + ' MB in memory');
+  assert.equal(disk.names('files').length, 200);
+  assert.ok(disk.batches() <= 52, disk.batches() + ' transactions for 200 MB');
+  assert.ok(most <= (64 + 12) * MB, most / MB + ' MB in memory');
 });
 
 test('the files an edition no longer lists are deleted once it has loaded', async () => {
@@ -369,4 +369,144 @@ test('a newer version of the page can take the database over', async () => {
   await load(cache);
   await cache.settle();
   assert.deepEqual(requests, [[file.name, 'default']]);
+});
+
+// A queue for `files`, by path with the name of the content, 10 bytes each. Requests wait until the test answers them.
+function queueOf(files, options = {}) {
+  const window = {};
+  const requests = [], timers = [], written = [], events = [];
+  vm.runInNewContext(SOURCE, {window, setTimeout: (run, ms) => timers.push([ms, run]), AbortController, DOMException});
+  const queue = window.createAssetQueue({
+    files: Object.entries(files).map(([path, name]) => [path, {url: 'cas/' + name, size: 10}]), lanes: 3, spare: 1, retry: 5,
+    bring: (path, info, hurry, signal) => new Promise((done, fail) => {
+      requests.push({path, hurry, told: false, done: () => done(path + '!'), fail: () => fail(new Error(path))});
+      signal.addEventListener('abort', () => fail(signal.reason));
+    }),
+    write: (path, bytes) => written.push(path + ' ' + bytes),
+    failed: error => events.push('no ' + error.message),
+    finished: () => events.push('finished'),
+    ...options,
+  });
+  return {
+    queue, timers, written, events,
+    // What has been asked for since the last call. Behind the game, nothing is urgent.
+    asked: () => requests.filter(request => !request.told && (request.told = true)).map(({path, hurry}) => path + (hurry ? '!' : '')).join(' '),
+    async answer(paths, how = 'done') {
+      for (const path of paths.split(' ')) requests.findLast(request => request.path === path)[how]();
+      await new Promise(setImmediate);
+    },
+  };
+}
+
+const named = paths => Object.fromEntries(paths.split(' ').map(path => [path, path]));
+
+test('only what is waited for is asked for, until the rest may come', async () => {
+  const {queue, asked, answer, events, written} = queueOf(named('a b c d e f g h'));
+  assert.equal(asked(), '');
+  const progress = [];
+  let over = false;
+  queue.need(['c', 'd', 'a', 'b', 'unknown'], (done, total) => progress.push(`${done.files}/${total.files} ${done.bytes}/${total.bytes}`)).then(() => { over = true; });
+  assert.equal(asked(), 'c! d! a!');
+  await answer('d');
+  assert.equal(asked(), 'b!');
+  await answer('c a');
+  assert.equal(over, false);
+  assert.deepEqual(plain(queue.stats()), {here: {files: 3, bytes: 30}, total: {files: 8, bytes: 80}, awaited: {files: 1, bytes: 10}});
+  await answer('b');
+  assert.equal(over, true);
+  assert.deepEqual(progress, ['0/4 0/40', '1/4 10/40', '2/4 20/40', '3/4 30/40', '4/4 40/40']);
+  assert.deepEqual(written, ['d d!', 'c c!', 'a a!', 'b b!']);
+
+  // One lane stays free for what may be needed.
+  assert.equal(asked(), '');
+  queue.open(['h', 'a', 'g']);
+  assert.equal(asked(), 'h g');
+  await answer('h');
+  assert.equal(asked(), 'e');
+  await answer('g e');
+  assert.equal(asked(), 'f');
+  assert.deepEqual(events, []);
+  await answer('f');
+  assert.deepEqual(events, ['finished']);
+  await queue.need(['a', 'h']);
+});
+
+test('what a match waits for goes before everything else', async () => {
+  const {queue, asked, answer} = queueOf(named('a b c d e f g h'));
+  queue.open([]);
+  assert.equal(asked(), 'a b');
+  queue.prefer(['f', 'b', 'g']);
+  await answer('a');
+  assert.equal(asked(), 'f');
+
+  // `b` is on its way already. Nothing else starts until all of it is there, not even in a free lane.
+  queue.need(['b', 'h', 'e']);
+  assert.equal(asked(), 'h!');
+  await answer('f');
+  assert.equal(asked(), 'e!');
+  await answer('h e');
+  assert.equal(asked(), '');
+  await answer('b');
+  assert.equal(asked(), 'g c');
+
+  // Another choice replaces the last one. What is needed last is needed most.
+  queue.prefer([]);
+  await answer('g');
+  assert.equal(asked(), 'd');
+  const later = queueOf(named('a b c d e f'));
+  later.queue.need(['a', 'b', 'c', 'd', 'e']);
+  assert.equal(later.asked(), 'a! b! c!');
+  later.queue.need(['f', 'e']);
+  await later.answer('a b c');
+  assert.equal(later.asked(), 'f! e! d!');
+});
+
+test('the same content comes once for all its paths', async () => {
+  const {queue, asked, answer, written, events} = queueOf({a: 'one', b: 'two', c: 'one'});
+  let over = false;
+  queue.need(['c']).then(() => { over = true; });
+  assert.equal(asked(), 'a!');
+  await answer('a');
+  assert.deepEqual([over, written], [true, ['a a!', 'c a!']]);
+  assert.deepEqual(plain(queue.stats().total), {files: 2, bytes: 20});
+  queue.open([]);
+  await answer('b');
+  assert.deepEqual(events, ['finished']);
+
+  const empty = queueOf({});
+  empty.queue.open([]);
+  await empty.queue.need(['a']);
+  assert.deepEqual(empty.events, ['finished']);
+});
+
+test('a file that does not arrive is told and tried again', async () => {
+  const {queue, asked, answer, events, timers} = queueOf(named('a b c'));
+  const told = assert.rejects(queue.need(['a', 'b']), /^Error: b$/);
+  await answer('b', 'fail');
+  await told;
+  assert.deepEqual([asked(), events.join(), timers.map(([ms]) => ms).join()], ['a! b!', 'no b', '5']);
+  await answer('a');
+  queue.open([]);
+  assert.equal(asked(), 'c');
+  await answer('c', 'fail');
+  assert.equal(asked(), '');
+  for (const wait of [10, 20, 40, 80, 80]) {
+    for (const [, run] of timers.splice(0)) run();
+    assert.equal(asked(), 'b! c');
+    await answer('b c', 'fail');
+    assert.deepEqual(timers.map(([ms]) => ms), [wait, wait]);
+  }
+  for (const [, run] of timers.splice(0)) run();
+  await answer('b c');
+  assert.equal(events.at(-1), 'finished');
+});
+
+test('nothing is written after another edition was chosen', async () => {
+  const {queue, asked, answer, written, events, timers} = queueOf(named('a b c d'));
+  queue.need(['a', 'b']);
+  await answer('a');
+  await queue.stop();
+  assert.deepEqual([asked(), written, events, timers], ['a! b!', ['a a!'], [], []]);
+  queue.open([]);
+  assert.equal(asked(), '');
 });

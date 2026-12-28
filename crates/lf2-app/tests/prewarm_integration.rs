@@ -4,6 +4,7 @@ use lf2_app::{scenes::SceneId, Lf2App};
 use lf2_core::{Edition, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_render::encode_bmp_24bpp_dims;
+use lf2_stream::security::compress_zstd_pure;
 
 const TICK_MS: f64 = 33.0;
 
@@ -386,4 +387,46 @@ fn a_rollback_match_loads_before_its_first_tick() {
     app.tick_with_dt_ms(TICK_MS);
     app.rollback_end();
     assert!(!app.in_battle());
+}
+
+/// Sounds count on their own, so without them only the pictures can make the battle wait.
+#[test]
+fn compressed_pictures_are_waited_for_like_plain_ones() {
+    let without_sounds = |compress: bool| {
+        let mut app = app();
+        let files: Vec<(String, Vec<u8>)> = app
+            .vfs
+            .iter()
+            .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
+            .collect();
+        for (path, bytes) in files {
+            if path.ends_with(".wav") {
+                assert!(app.vfs.unlink(&path));
+            } else if compress && path.ends_with(".bmp") {
+                app.vfs.write_file(&path, compress_zstd_pure(&bytes));
+            }
+        }
+        app
+    };
+    let (mut plain, mut packed) = (without_sounds(false), without_sounds(true));
+    for app in [&mut plain, &mut packed] {
+        app.quick_vs(11, 10, 0);
+        assert!(app.is_prewarming());
+        assert_eq!(app.router.scene, SceneId::Loading);
+    }
+    while plain.is_prewarming() {
+        let left = plain.renderer.cache.requested_pixels();
+        assert_eq!(packed.renderer.cache.requested_pixels(), left);
+        assert_eq!(packed.loading_state.filename, plain.loading_state.filename);
+        plain.tick_with_dt_ms(TICK_MS);
+        packed.tick_with_dt_ms(TICK_MS);
+        assert_eq!(packed.is_prewarming(), plain.is_prewarming());
+    }
+    let ready = decoded(&packed);
+    assert!(fight(&mut packed, 30) == fight(&mut plain, 30));
+    assert_eq!(
+        decoded(&packed),
+        ready,
+        "nothing is decoded during the battle"
+    );
 }

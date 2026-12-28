@@ -13,7 +13,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.request import ProxyHandler, build_opener
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITIONS = ("vanilla", "ntsd", "ver1", "ver2", "ver3")
@@ -812,10 +813,29 @@ class WebTests(unittest.TestCase):
                 self.assertTrue(url.startswith("http://127.0.0.1:"))
                 with local.open(url, timeout=5) as response:
                     self.assertEqual(response.read(), b"index")
-                    self.assertIn("no-store", response.headers["Cache-Control"])
+                    self.assertEqual(response.headers["Cache-Control"], "no-cache")
+                    first = {"If-None-Match": response.headers["ETag"]}
                 with local.open(url + "test.wasm", timeout=5) as response:
                     self.assertEqual(response.headers["Content-Type"], "application/wasm")
                 with local.open(url + "cas/test.bmp", timeout=5) as response:
                     self.assertIn("immutable", response.headers["Cache-Control"])
+
+                def answer(path, headers={}):
+                    try:
+                        with local.open(Request(url + path, headers=headers), timeout=5) as response:
+                            return response.status, response.read(), response.headers
+                    except HTTPError as error:
+                        with error:
+                            return error.code, error.read(), error.headers
+
+                # A program file is only sent again after it has changed, even to one that is older.
+                self.assertEqual(answer("", first)[:2], (304, b""))
+                (self.dist / "index.html").write_bytes(b"other")
+                os.utime(self.dist / "index.html", (1, 1))
+                self.assertEqual(answer("", first)[:2], (200, b"other"))
+                # A missing file may be there after the next build.
+                status, _, headers = answer("cas/missing.bmp")
+                self.assertEqual((status, headers["Cache-Control"], headers["ETag"]), (404, "no-store", None))
+                self.assertEqual(answer("", first)[0], 200)
             finally:
                 server.terminate()

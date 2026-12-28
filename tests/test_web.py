@@ -1,6 +1,7 @@
 """Run the real build and server in an isolated tree without private game files."""
 from contextlib import redirect_stdout
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -15,6 +16,8 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
+
+import zstandard
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITIONS = ("vanilla", "ntsd", "ver1", "ver2", "ver3")
@@ -107,13 +110,29 @@ def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> byt
     return headers + b"\x00" * (rsrc_file_off - len(headers)) + rsrc_padded
 
 
-def import_build_engine():
+def import_tool(name: str):
     sys.path.insert(0, str(ROOT / "tools"))
     try:
-        import build_engine
+        return importlib.import_module(name)
     finally:
         sys.path.pop(0)
-    return build_engine
+
+
+def import_build_engine():
+    return import_tool("build_engine")
+
+
+def wav_file(samples: bytes, channels: int, bits: int, extra: bytes = b"") -> bytes:
+    """A PCM WAV with `extra` chunks before its samples."""
+    width = channels * bits // 8
+    chunks = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, channels, 22050, 22050 * width, width, bits)
+    chunks += extra + struct.pack("<4sI", b"data", len(samples)) + samples
+    return struct.pack("<4sI4s", b"RIFF", 4 + len(chunks), b"WAVE") + chunks
+
+
+def encrypt_dat(text: bytes) -> bytes:
+    key = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
+    return bytes((byte + key[i % len(key)]) & 0xFF for i, byte in enumerate(bytes(123) + text))
 
 
 class WebTests(unittest.TestCase):
@@ -746,9 +765,25 @@ class WebTests(unittest.TestCase):
             )
             (data / "broken.wav").write_bytes(b"invalid")
             (data / "Thumbs.db").write_bytes(b"windows-thumb-cache")
+            (self.resources / name / "bg/sys").mkdir(parents=True, exist_ok=True)
+            (self.resources / name / "bg/sys/thumbs.db").write_bytes(b"windows-thumb-cache")
+            (data / "tune.MID").write_bytes(b"MThd")
             (self.resources / name / "sprite/sys").mkdir(parents=True, exist_ok=True)
             for sheet in ("jack_b", "Jack_0_mirror", "mirror", "mirror2"):
                 (self.resources / name / f"sprite/sys/{sheet}.bmp").write_bytes(bmp)
+
+    def manifest(self, edition: str) -> dict:
+        return json.loads((self.dist / f"manifests/{edition}.json").read_text(encoding="utf-8"))
+
+    def unpack(self, entry: dict) -> bytes:
+        """The bytes behind a manifest entry, checked against what the entry says about them."""
+        blob = (self.dist / entry["url"]).read_bytes()
+        self.assertEqual(len(blob), entry["compressedSize"])
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), entry["sha256"])
+        self.assertEqual(entry["url"].endswith(".zst"), entry["codec"] != "raw")
+        data = blob if entry["codec"] == "raw" else zstandard.ZstdDecompressor().decompress(blob)
+        self.assertEqual(len(data), entry["size"])
+        return data
 
     def test_missing_inputs_preserve_previous_build(self):
         old = self.dist / "cas/previous.bin"
@@ -770,7 +805,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["stockUiSource"], "vanilla-ui")
-        self.assertEqual(report["skippedGarbageCount"], 5)
+        self.assertEqual(report["skippedGarbageCount"], 10)
         self.assertEqual(report["skippedMirrorsCount"], 5)
         manifests = self.dist / "manifests"
         self.assertEqual({p.stem for p in manifests.glob("*.json")}, set(EDITIONS))
@@ -779,19 +814,19 @@ class WebTests(unittest.TestCase):
             manifest = json.loads((manifests / f"{key}.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["edition"], key)
             self.assertNotIn("data/broken.wav", manifest["files"])
-            self.assertNotIn("data/thumbs.db", manifest["files"])
+            self.assertFalse([p for p in manifest["files"] if p.endswith((".db", ".mid"))])
             # Only copies of a sheet facing left are left out, not every name with "mirror" in it.
             sheets = {p for p in manifest["files"] if p.startswith("sprite/sys/")}
             self.assertEqual(sheets, {f"sprite/sys/{n}.bmp" for n in ("jack_b", "mirror", "mirror2")})
-            url = manifest["files"]["data/ui/test.bmp"]["url"]
-            self.assertEqual((self.dist / url).read_bytes(), bmp)
+            entry = manifest["files"]["data/ui/test.bmp"]
+            self.assertEqual(self.unpack(entry), bmp)
             hero = manifest["characters"][0]
             self.assertEqual(hero["name"], "Example")
             self.assertEqual(hero["moves"][0]["input"], "防+前+攻")
             if key.startswith("ver"):
                 self.assertEqual(hero["nameZh"], "凯特")
                 self.assertEqual(hero["moves"][0]["skill"], "雷电球")
-            urls.add(url)
+            urls.add(entry["url"])
         self.assertEqual(len(urls), 1)
 
         # Re-derive from CAS alone. A missing input must not partially update other editions.
@@ -835,75 +870,196 @@ class WebTests(unittest.TestCase):
         vanilla = json.loads((self.dist / "manifests/vanilla.json").read_text(encoding="utf-8"))
         self.assertIn("data/ui/test.bmp", vanilla["files"])
         self.assertIn("data/ui/menu_clip.bmp", vanilla["files"])
-        extracted_24 = (self.dist / vanilla["files"]["data/ui/test.bmp"]["url"]).read_bytes()
+        extracted_24 = self.unpack(vanilla["files"]["data/ui/test.bmp"])
         self.assertEqual(extracted_24, expected_24)
-        extracted_8 = (self.dist / vanilla["files"]["data/ui/menu_clip.bmp"]["url"]).read_bytes()
+        extracted_8 = self.unpack(vanilla["files"]["data/ui/menu_clip.bmp"])
         self.assertTrue(extracted_8.startswith(b"BM"))
         self.assertEqual(struct.unpack_from("<H", extracted_8, 28)[0], 8)
         self.assertEqual(extracted_8[54 + 4:54 + 8], bytes((90, 140, 220, 0)))
 
-    def test_delta_pcm_and_compress_flag(self):
-        sys.path.insert(0, str(self.root / "tools"))
-        try:
-            import build_assets
-        finally:
-            sys.path.pop(0)
+    def test_sounds_are_packed_the_way_the_engine_unpacks_them(self):
+        encode = import_tool("build_assets").delta_pcm_encode
+        # The channels of a stereo sound are one sequence, and differences wrap around.
+        stereo = wav_file(struct.pack("<4h", 100, -100, 32767, -32768), 2, 16)
+        self.assertEqual(encode(stereo), b"DP1\0" + stereo[:44] + struct.pack("<4h", 100, -200, -32669, 1))
+        # A chunk before the samples, an odd byte after them and unsigned samples.
+        extra = struct.pack("<4sI", b"LIST", 3) + b"abc\0"
+        mono = wav_file(bytes((10, 0, 255)), 1, 8, extra) + b"\0"
+        self.assertEqual(encode(mono), b"DP1\0" + mono[:-4] + bytes((10, 246, 255)) + b"\0")
+        # What the engine leaves alone must stay as it is, without the mark.
+        for odd in (b"RIFF", wav_file(bytes(6), 1, 24), stereo[:36]):
+            self.assertEqual(encode(odd), odd)
 
-        # 16-bit stereo PCM WAV lossless roundtrip
-        pcm16 = struct.pack("<8h", 0, -32768, 32767, -12345, 22222, -22222, 100, -100)
-        wav16 = struct.pack(
-            "<4sI4s4sIHHIIHH4sI",
-            b"RIFF", 36 + len(pcm16), b"WAVE",
-            b"fmt ", 16, 1, 2, 44100, 44100 * 4, 4, 16,
-            b"data", len(pcm16),
-        ) + pcm16
-        enc16 = build_assets.delta_pcm_encode(wav16)
-        self.assertNotEqual(enc16, wav16)
-        self.assertEqual(build_assets.delta_pcm_decode(enc16), wav16)
+    def test_compression(self):
+        # An 8 by 8 picture, big enough to become smaller.
+        bmp = struct.pack("<2sIHHI", b"BM", 54 + 192, 0, 0, 54)
+        bmp += struct.pack("<IiiHHIIiiII", 40, 8, 8, 1, 24, 0, 192, 0, 0, 0, 0) + bytes((18, 52, 86)) * 64
+        self._populate_synthetic_editions(bmp)
+        game = self.resources / "vanilla"
+        wav = wav_file(struct.pack("<200h", *range(0, 20000, 100)), 1, 16)
+        text = b"name: Example\n" * 20
+        # The engine would decrypt this text once more, because it does not look like text.
+        strange = bytes(range(128, 256)) * 4
+        control = b"1 38 40 37 39 13 16 17\n" * 10
+        (game / "data/hit.wav").write_bytes(wav)
+        (game / "data/plain.dat").write_bytes(text)
+        (game / "data/secret.dat").write_bytes(encrypt_dat(text))
+        (game / "data/strange.dat").write_bytes(encrypt_dat(strange))
+        (game / "data/control.txt").write_bytes(control)
+        (game / "data/match.lfr").write_bytes(b"recording")
+        (game / "sprite/sys/davis_f.bmp").write_bytes(bmp)
 
-        # 8-bit mono PCM WAV lossless roundtrip
-        pcm8 = bytes((0, 255, 128, 64, 192, 1, 254, 127))
-        wav8 = struct.pack(
-            "<4sI4s4sIHHIIHH4sI",
-            b"RIFF", 36 + len(pcm8), b"WAVE",
-            b"fmt ", 16, 1, 1, 22050, 22050, 1, 8,
-            b"data", len(pcm8),
-        ) + pcm8
-        self.assertEqual(build_assets.delta_pcm_decode(build_assets.delta_pcm_encode(wav8)), wav8)
-
-        # CLI --compress zstd succeeds cleanly with or without optional zstandard package
-        bmp = struct.pack("<2sIHHI", b"BM", 58, 0, 0, 54)
-        bmp += struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
-        bmp += bytes((18, 52, 86, 0))
-        self._populate_synthetic_editions(bmp, include_vanilla_ui=True)
-        result = self.build_assets("--compress", "zstd")
+        result = self.build_assets()
         self.assertEqual(result.returncode, 0, result.stderr)
-        report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
-        if build_assets.zstandard is not None:
-            self.assertEqual(report["compressionMode"], "zstd")
-            vanilla = json.loads((self.dist / "manifests/vanilla.json").read_text(encoding="utf-8"))
-            bmp_entry = vanilla["files"]["data/ui/test.bmp"]
-            self.assertTrue(bmp_entry["url"].endswith(".bmp.zst"))
-            self.assertEqual(bmp_entry["codec"], "zstd-bmp")
-            raw_back = build_assets.zstandard.ZstdDecompressor().decompress((self.dist / bmp_entry["url"]).read_bytes())
-            self.assertEqual(raw_back, bmp)
-            self.assertEqual(vanilla["characters"][0]["name"], "Example")
-        else:
-            self.assertEqual(report["compressionMode"], "none")
-            self.assertEqual(report["compressionFallback"], "zstandard_not_installed")
+        manifest = self.manifest("vanilla")
+        files = manifest["files"]
+        delta = import_tool("build_assets").delta_pcm_encode
+        for path, codec, content in (
+            ("sprite/sys/mirror.bmp", "zstd-bmp", bmp),
+            ("data/hit.wav", "dpcm-zstd-wav", delta(wav)),
+            ("data/plain.dat", "plain-zstd-dat", text),
+            ("data/secret.dat", "plain-zstd-dat", text),
+            ("data/strange.dat", "plain-zstd-dat", encrypt_dat(strange)),
+            # The engine reads the first as it is, and the page shows the last one itself.
+            ("data/control.txt", "raw", control),
+            ("data/match.lfr", "raw", b"recording"),
+            ("sprite/sys/davis_f.bmp", "raw", bmp),
+        ):
+            with self.subTest(path):
+                self.assertEqual(files[path]["codec"], codec)
+                self.assertEqual(self.unpack(files[path]), content)
+        self.assertLess(files["sprite/sys/mirror.bmp"]["compressedSize"], len(bmp))
+        self.assertEqual(manifest["compression"], "zstd")
+        self.assertEqual(manifest["totalBytes"], sum(f["size"] for f in files.values()))
+        self.assertEqual(manifest["compressedBytes"], sum(f["compressedSize"] for f in files.values()))
+        # The page only accepts such an address for a portrait.
+        self.assertRegex(files["sprite/sys/davis_f.bmp"]["url"], r"^cas/[a-f0-9]+\.bmp$")
+        packed = {path: Path(f["url"]).name for path, f in files.items()}
 
-        # Also verify graceful fallback when zstandard cannot be imported
+        # The name starts with the hash of the content before packing, in every kind of build.
+        result = self.build_assets("--compress", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = self.manifest("vanilla")
+        self.assertEqual(manifest["compression"], "none")
+        for path, entry in manifest["files"].items():
+            self.assertEqual(entry["codec"], "raw")
+            self.assertEqual(Path(entry["url"]).stem, re.split("[-.]", packed[path])[0])
+            self.unpack(entry)
+        self.assertEqual(self.unpack(manifest["files"]["data/hit.wav"]), wav)
+        self.assertEqual({p.name for p in (self.dist / "cas").iterdir()}, {
+            Path(entry["url"]).name for edition in EDITIONS for entry in self.manifest(edition)["files"].values()
+        })
+
+    def packed_files(self) -> dict[str, bytes]:
+        """Everything a build writes, except for its report."""
+        return {
+            path.relative_to(self.dist).as_posix(): path.read_bytes()
+            for path in self.dist.rglob("*") if path.is_file() and path.name != "asset_report.json"
+        }
+
+    def test_packing_a_dist_again_equals_packing_the_original_files(self):
+        # A picture whose rows run downwards, which the first build has to turn around.
+        rows = b"".join(bytes((shade, 52, 86)) * 8 for shade in range(0, 240, 30))
+        bmp = struct.pack("<2sIHHI", b"BM", 54 + len(rows), 0, 0, 54)
+        bmp += struct.pack("<IiiHHIIiiII", 40, 8, -8, 1, 24, 0, len(rows), 0, 0, 0, 0) + rows
+        self._populate_synthetic_editions(bmp)
+        text = b"name: Example\n" * 20
+        for name in ("vanilla", "ntsd", "kate/LF2_Kate_Ver3"):
+            game = self.resources / name
+            (game / "data/hit.wav").write_bytes(wav_file(struct.pack("<200h", *range(0, 20000, 100)), 2, 16))
+            (game / "data/058.wav").write_bytes(b"MZ not a sound")
+            (game / "data/secret.dat").write_bytes(encrypt_dat(text))
+            (game / "data/strange.dat").write_bytes(encrypt_dat(bytes(range(128, 256)) * 4))
+            (game / "data/control.txt").write_bytes(b"1 38 40 37 39 13 16 17\n")
+            (game / "data/match.lfr").write_bytes(b"recording")
+            (game / "data/readme").write_bytes(b"no extension")
+            (game / "sprite/sys/davis_f.bmp").write_bytes(bmp)
+            (game / "bgm").mkdir()
+            (game / "bgm/Main.wma").write_bytes(b"not decoded, because the MP3 is newer")
+            track = self.dist / "bgm" / name.partition("/")[0] / "main.mp3"
+            track.parent.mkdir(parents=True)
+            track.write_bytes(name.encode())
+
+        def build(*args):
+            result = self.build_assets(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.packed_files()
+
+        packed = build()
+        self.assertTrue(any(name.endswith(".zst") for name in packed))
+        self.assertIn("bgm/kate/main.mp3", packed)
+        plain = build("--compress", "none")
+        source = self.root / "old"
+        self.dist.rename(source)
+        self.assertEqual(build("--from-dist", str(source)), packed)
+        shutil.rmtree(self.dist)
+        self.assertEqual(build("--from-dist", str(source), "--compress", "none"), plain)
+        shutil.rmtree(self.dist)
+
+        # Older builds only noted the address and size of a file, and packed some garbage.
+        for path in (source / "manifests").iterdir():
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            files = {name: {"url": f["url"], "size": f["size"]} for name, f in manifest["files"].items()}
+            name = hashlib.sha256(b"garbage").hexdigest()[:20]
+            for garbage in ("bg/sys/thumbs.db", "data/tune.mid"):
+                blob = source / f"cas/{name}{Path(garbage).suffix}"
+                blob.write_bytes(b"garbage")
+                files[garbage] = {"url": f"cas/{blob.name}", "size": 7}
+            for later in ("compression", "compressedBytes"):
+                del manifest[later]
+            path.write_text(json.dumps({**manifest, "files": files}), encoding="utf-8")
+        before = {path: path.read_bytes() for path in source.rglob("*") if path.is_file()}
+        self.assertEqual(build("--from-dist", str(source)), packed)
+        self.assertEqual({path: path.read_bytes() for path in source.rglob("*") if path.is_file()}, before)
+
+    def test_an_unsuitable_dist_is_not_packed_again(self):
+        bmp = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+        self._populate_synthetic_editions(bmp + bytes((18, 52, 86, 0)))
+        source = self.root / "old"
+
+        def refused(folder: Path) -> str:
+            before = self.packed_files()
+            result = self.build_assets("--from-dist", str(folder))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.packed_files(), before)
+            return result.stderr
+
+        self.assertIn("缺少清单", refused(source))
+        self.assertEqual(self.build_assets().returncode, 0)
+        self.assertIn("移到别处", refused(self.dist))
+        self.dist.rename(source)
+        self.assertIn("已经压缩过", refused(source))
+        self.assertEqual(self.build_assets("--compress", "none").returncode, 0)
+        shutil.rmtree(source)
+        self.dist.rename(source)
+        blob = source / json.loads((source / "manifests/ntsd.json").read_text(encoding="utf-8"))[
+            "files"]["data/test.dat"]["url"]
+        blob.write_bytes(b"damaged")
+        self.assertIn("已损坏", refused(source))
+        blob.unlink()
+        self.assertIn("缺少资源", refused(source))
+
+    def test_compression_is_never_left_out_silently(self):
+        self._populate_synthetic_editions(b"BM")
+        old = self.dist / "cas/previous.bin"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"keep")
         blocker = self.root / "no_zstd"
         blocker.mkdir()
         (blocker / "zstandard.py").write_text("raise ImportError('blocked for test')\n", encoding="utf-8")
-        fb = self.build_assets(
-            "--compress", "zstd",
-            env_override={"PYTHONPATH": str(blocker)},
-        )
-        self.assertEqual(fb.returncode, 0, fb.stderr)
-        fb_report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
-        self.assertEqual(fb_report["compressionMode"], "none")
-        self.assertEqual(fb_report["compressionFallback"], "zstandard_not_installed")
+        without = {"PYTHONPATH": str(blocker)}
+        result = self.build_assets(env_override=without)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requirements.txt", result.stderr)
+        self.assertIn("--compress none", result.stderr)
+        result = self.build_assets(env_override={"LF2_ASSET_COMPRESS": "zst"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("'zst'", result.stderr)
+        self.assertEqual(old.read_bytes(), b"keep")
+        self.assertFalse((self.dist / "manifests").exists())
+        result = self.build_assets("--compress", "none", env_override=without)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest("ver1")["compression"], "none")
 
     def test_server_binds_loopback_without_name_lookup(self):
         sys.path.insert(0, str(ROOT / "tools"))

@@ -13,6 +13,7 @@ use crate::menu_render::{
     render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
     RecordingNotifyState,
 };
+use crate::on_demand::OnDemand;
 use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
 use crate::present::{active_background, PresentState};
 use crate::prewarm::{first_stage_background, BattlePrewarm};
@@ -132,6 +133,7 @@ pub struct Lf2App {
     pub accumulator_ms: f64,
     pub quit_requested: bool,
     pub(crate) late_files: LateFiles,
+    pub(crate) on_demand: OnDemand,
 
     pub host_events: Vec<HostCallbackEvent>,
     pub audio_mix_buf: Vec<f32>,
@@ -197,6 +199,7 @@ impl Lf2App {
             accumulator_ms: 0.0,
             quit_requested: false,
             late_files: LateFiles::default(),
+            on_demand: OnDemand::default(),
             host_events: Vec::with_capacity(16),
             audio_mix_buf: vec![0.0f32; 4096],
             vfs_read_scratch: Vec::new(),
@@ -344,6 +347,8 @@ impl Lf2App {
         self.audio.bgm.stop();
         self.audio.clear_item_sounds();
         self.late_files = LateFiles::default();
+        self.on_demand = OnDemand::default();
+        self.renderer.cache.set_sliced(Default::default());
         self.renderer.clear_textures();
 
         // Nothing of the previous edition may stay, even if there are no files to load.
@@ -969,6 +974,9 @@ impl Lf2App {
             self.online.on_local_key(vk, true, &p1_keys);
             return;
         }
+        if self.leave_waiting_match(vk) {
+            return;
+        }
         let shift = self.router.input.is_key_down(VirtualKey::Shift.as_u8());
         let before = self.battle_key_overlays();
         let acts = self.router.on_key_down(vk, shift, false);
@@ -1386,7 +1394,7 @@ impl Lf2App {
     }
 
     /// Leaves the match for a page that has the music of the menu.
-    fn return_to(&mut self, page: SceneId) {
+    pub(crate) fn return_to(&mut self, page: SceneId) {
         self.close_match();
         self.router.change_scene(page, Some(&self.vfs));
         self.audio.bgm.play(MENU_MUSIC);
@@ -2514,6 +2522,7 @@ impl Lf2App {
             while self.accumulator_ms >= step && steps < 12 && !self.is_prewarming() {
                 self.accumulator_ms -= step;
                 self.step_one_tick();
+                self.hold_for_next_stage();
                 steps += 1;
                 if self.quit_requested {
                     return false;
@@ -2698,6 +2707,8 @@ impl Lf2App {
         } else {
             0
         };
+        snap.waiting_for_files = self.waits_for_files();
+        snap.missing_files = self.missing_files().count();
         snap.clean_bgm = self.audio.is_clean_kate_bgm_mode();
         snap.master_vol = self.master_volume_pct();
         snap.active_audio_ch = self.audio.active_channel_count() as usize;

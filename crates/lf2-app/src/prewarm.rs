@@ -5,12 +5,16 @@
 //! scene stays up and [`Lf2App::tick_loading`] works through it in slices, one per frame. The
 //! simulation does not move meanwhile, so the match itself is the same with or without it.
 //!
+//! With files that arrive on demand, the Loading scene also waits for those that are missing, but it
+//! only decodes what the match begins with. See [`crate::on_demand`].
+//!
 //! Hosts that step ticks themselves (tests, QA) leave this off and decode on first use.
 
 use crate::engine::Lf2App;
+use crate::on_demand::LateAsset;
 use crate::scenes::SceneId;
 use crate::stage_hud::{LETTERS, SURVIVAL_LETTERS};
-use lf2_core::{GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER};
+use lf2_core::{FileIdx, GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::{phase_spawns, stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use std::collections::VecDeque;
 
@@ -79,6 +83,9 @@ pub struct BattlePrewarm {
     waiting: bool,
     /// Item sounds still to decode, with their cost in pixels.
     sounds: VecDeque<(u32, u64)>,
+    /// How many of them, from the front, the waiting match cannot begin without.
+    urgent_sounds: usize,
+    /// All the work of the Loading scene, in pixels, or in files that arrive on demand.
     total: u64,
     budget: FrameBudget,
     pulse_ms: f64,
@@ -96,6 +103,7 @@ impl BattlePrewarm {
             enabled: false,
             waiting: false,
             sounds: VecDeque::new(),
+            urgent_sounds: 0,
             total: 0,
             budget: FrameBudget {
                 pixels: 1024 * 1024,
@@ -110,6 +118,14 @@ impl BattlePrewarm {
     #[inline]
     pub(crate) fn is_waiting(&self) -> bool {
         self.waiting
+    }
+
+    /// Moves the sounds the waiting match cannot begin without to the front.
+    pub(crate) fn put_sounds_first(&mut self, is_urgent: impl Fn(u32) -> bool) {
+        let sounds = std::mem::take(&mut self.sounds).into_iter();
+        let (urgent, others): (Vec<_>, Vec<_>) = sounds.partition(|&(id, _)| is_urgent(id));
+        self.urgent_sounds = urgent.len();
+        self.sounds.extend(urgent.into_iter().chain(others));
     }
 }
 
@@ -136,12 +152,22 @@ impl Lf2App {
             return;
         }
         self.request_battle_assets();
-        self.prewarm.total = self.prewarm_work_left();
-        if self.prewarm.total == 0 {
+        if self.on_demand.is_on() {
+            self.plan_match();
+            self.wait_for_required();
+            return;
+        }
+        let work = self.prewarm_work_left();
+        if work == 0 {
             // Only names without a file are left; settle them now.
             self.prewarm_slice(1);
             return;
         }
+        self.show_loading(work);
+    }
+
+    pub(crate) fn show_loading(&mut self, work: u64) {
+        self.prewarm.total = work;
         self.prewarm.waiting = true;
         self.router.scene = SceneId::Loading;
         self.update_loading_text();
@@ -153,6 +179,8 @@ impl Lf2App {
         self.prewarm.waiting = false;
         self.prewarm.chapter_changed = false;
         self.prewarm.sounds.clear();
+        self.prewarm.urgent_sounds = 0;
+        self.on_demand.forget_match();
         self.renderer.cache.cancel_requests();
     }
 
@@ -169,7 +197,12 @@ impl Lf2App {
     pub(crate) fn tick_loading(&mut self, dt_ms: f64) -> bool {
         let budget = self.prewarm.budget.next(dt_ms);
         self.prewarm_slice(budget);
-        if self.prewarm.sounds.is_empty() && !self.renderer.cache.has_requests() {
+        let ready = if self.on_demand.is_on() {
+            self.work_before_match() == 0
+        } else {
+            self.prewarm.sounds.is_empty() && !self.renderer.cache.has_requests()
+        };
+        if ready {
             self.finish_loading();
             return false;
         }
@@ -236,7 +269,53 @@ impl Lf2App {
             .collect()
     }
 
+    /// Has something decoded ahead of use, or as soon as its file is there.
+    pub(crate) fn want(&mut self, asset: LateAsset) {
+        match asset {
+            LateAsset::Texture { path, color_key } => self.want_texture(&path, color_key),
+            LateAsset::Sheet { file, sheet } => {
+                if let Some(db) = self.db.clone() {
+                    self.want_sheet(&db, file, sheet);
+                }
+            }
+            LateAsset::Sound { id } => self.queue_sound(id),
+        }
+    }
+
+    fn want_texture(&mut self, path: &str, color_key: bool) {
+        let late = || LateAsset::Texture {
+            path: path.to_string(),
+            color_key,
+        };
+        if !self.on_demand.defer(&self.vfs, path, late) {
+            let cache = &mut self.renderer.cache;
+            cache.request_texture(&self.vfs, path, color_key);
+        }
+    }
+
+    fn want_sheet(&mut self, db: &AssetDb, idx: FileIdx, sheet: usize) {
+        let Some(file) = db.file(idx) else {
+            return;
+        };
+        let path = file.sheets.get(sheet).map_or("", |desc| &desc.path);
+        let late = || LateAsset::Sheet { file: idx, sheet };
+        if !self.on_demand.defer(&self.vfs, path, late) {
+            self.renderer.cache.request_sheet(&self.vfs, file, sheet);
+        }
+    }
+
+    /// The sounds still to decode. One without a file of its own has no name.
+    pub(crate) fn queued_sounds(&self) -> impl Iterator<Item = &str> {
+        let sounds = self.prewarm.sounds.iter();
+        sounds.map(|&(id, _)| self.audio.sound_path(id).unwrap_or_default())
+    }
+
     fn queue_sound(&mut self, sound_id: u32) {
+        let path = self.audio.sound_path(sound_id).unwrap_or_default();
+        let late = || LateAsset::Sound { id: sound_id };
+        if self.on_demand.defer(&self.vfs, path, late) {
+            return;
+        }
         let queued = self.prewarm.sounds.iter().any(|&(id, _)| id == sound_id);
         if !queued && !self.audio.has_sample(sound_id) {
             let bytes = self.audio.item_sound_bytes(&self.vfs, sound_id);
@@ -245,15 +324,23 @@ impl Lf2App {
         }
     }
 
-    fn prewarm_slice(&mut self, mut budget: i64) {
+    pub(crate) fn prewarm_slice(&mut self, mut budget: i64) {
+        // The match waits for these, so they do not queue up behind the pictures of later waves.
+        while budget > 0 && self.prewarm.urgent_sounds > 0 {
+            self.prewarm.urgent_sounds -= 1;
+            self.prewarm_sound(&mut budget);
+        }
         self.renderer.cache.build_requested(&self.vfs, &mut budget);
-        while budget > 0 {
-            let Some((sound_id, cost)) = self.prewarm.sounds.pop_front() else {
-                break;
-            };
+        while budget > 0 && !self.prewarm.sounds.is_empty() {
+            self.prewarm_sound(&mut budget);
+        }
+    }
+
+    fn prewarm_sound(&mut self, budget: &mut i64) {
+        if let Some((sound_id, cost)) = self.prewarm.sounds.pop_front() {
             // Does nothing if the sound was played meanwhile or has no usable file.
             self.audio.ensure_item_sound(&self.vfs, sound_id);
-            budget -= cost as i64;
+            *budget -= cost as i64;
         }
     }
 
@@ -263,6 +350,11 @@ impl Lf2App {
     }
 
     fn update_loading_text(&mut self) {
+        if self.on_demand.is_on() {
+            let text = self.on_demand_loading_text(self.prewarm.total);
+            self.loading_state.set_filename(text);
+            return;
+        }
         let left = self.prewarm_work_left();
         // Switching edge smoothing while loading adds work.
         self.prewarm.total = self.prewarm.total.max(left).max(1);
@@ -280,8 +372,7 @@ impl Lf2App {
         };
         let stages = self.upcoming_stages(&db);
         let set = PrewarmSet::compute(&db, &self.battle_seeds(&stages));
-        let (vfs, cache) = (&self.vfs, &mut self.renderer.cache);
-        cache.unpin_all();
+        self.renderer.cache.unpin_all();
 
         // A texture first loaded with one colour key flag keeps it, so the order has to be the
         // one the battle screen would load them in.
@@ -293,35 +384,38 @@ impl Lf2App {
         for bg in std::iter::once(current).chain(later) {
             if bg.id != 99 && !bg.layers.is_empty() {
                 for layer in bg.layers.iter().filter(|l| !l.is_rect) {
-                    cache.request_texture(vfs, &layer.path, layer.transparency != 0);
+                    self.want_texture(&layer.path, layer.transparency != 0);
                 }
             } else {
                 for name in DEFAULT_ARENA_TEXTURES {
-                    cache.request_texture(vfs, name, true);
+                    self.want_texture(name, true);
                 }
             }
-            cache.request_texture(vfs, &bg.shadow_path, true);
+            self.want_texture(&bg.shadow_path, true);
         }
         for (name, color_key) in BATTLE_TEXTURES {
-            cache.request_texture(vfs, name, color_key);
+            self.want_texture(name, color_key);
         }
         if self.world.mode == GameMode::Stage {
-            cache.request_texture(vfs, LETTERS, true);
-            cache.request_texture(vfs, SURVIVAL_LETTERS, true);
-        }
-        for file in set.files.iter().filter_map(|&idx| db.file(idx)) {
-            if file.small != "none" {
-                cache.request_texture(vfs, &file.small, false);
-            }
-        }
-        for &(idx, sheet) in set.sheets.iter().filter(|s| s.1 < MAX_BMP_SHEETS) {
-            if let Some(file) = db.file(idx) {
-                cache.request_sheet(vfs, file, sheet);
-            }
+            self.want_texture(LETTERS, true);
+            self.want_texture(SURVIVAL_LETTERS, true);
         }
         self.prewarm.music_stage = self.world.stage_runtime.current_stage_id;
         let music = self.upcoming_music(&db, &stages);
-        for sound_id in set.sounds.into_iter().chain(music.iter().copied()) {
+        self.want_objects(&db, &set, &music);
+    }
+
+    /// Queues the pictures and sounds of `set`, and of the music in it only what is in `music`.
+    pub(crate) fn want_objects(&mut self, db: &AssetDb, set: &PrewarmSet, music: &[u32]) {
+        for file in set.files.iter().filter_map(|&idx| db.file(idx)) {
+            if file.small != "none" {
+                self.want_texture(&file.small, false);
+            }
+        }
+        for &(idx, sheet) in set.sheets.iter().filter(|s| s.1 < MAX_BMP_SHEETS) {
+            self.want_sheet(db, idx, sheet);
+        }
+        for sound_id in set.sounds.iter().chain(music).copied() {
             if music.contains(&sound_id) || !self.audio.is_kate_music_track_id(sound_id) {
                 self.queue_sound(sound_id);
             }

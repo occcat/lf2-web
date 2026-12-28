@@ -63,6 +63,7 @@ impl Lf2App {
         }
         self.ensure_ui_sounds_loaded();
         self.audio.start_waiting_track(&self.vfs);
+        self.take_up_late_assets();
         self.request_redraw();
     }
 }

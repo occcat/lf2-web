@@ -94,7 +94,8 @@ function fakeDisk({quota = Infinity} = {}) {
 
 function open(disk, options = {}) {
   const window = {};
-  vm.runInNewContext(SOURCE, {window, setTimeout, clearTimeout, Uint8Array});
+  // Without the Date of the test, which may stand for a clock of its own, the code would take the real one of its context.
+  vm.runInNewContext(SOURCE, {window, setTimeout, clearTimeout, Uint8Array, Date});
   return window.createAssetCache({indexedDB: disk?.indexedDB, subtle: webcrypto.subtle, ...options});
 }
 

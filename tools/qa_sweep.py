@@ -16,7 +16,7 @@ import sys
 import time
 
 from console import use_utf8_output
-from move_guide import parse_frames, read_asset, repair_move_frames
+from move_guide import parse_frames, read_asset, read_unpacked, repair_move_frames
 from qa_moves import EDITIONS, OBJECT, build_edition
 from qa_reach import KINDS, REASONS, annotate, is_posed, read_reached
 from qa_report import write_report
@@ -180,7 +180,7 @@ def check_data(root, edition, manifest):
             path = sheet["path"]
             if path not in sizes:
                 entry = files.get(path)
-                sizes[path] = bitmap_size((root / entry["url"]).read_bytes()) if entry else None
+                sizes[path] = bitmap_size(read_unpacked(root, entry["url"])) if entry else None
             issues.extend(check_sheet(oid, obj, sheet, sizes[path]))
     issues.extend(check_stages(read_asset(files, root, "data/stage.dat", family), objects))
     return issues

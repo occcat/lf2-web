@@ -24,7 +24,7 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 - **内容寻址流式角色包与四重安全防线**。通过 `tools/build_pack.py` 生成 `pack.json` 与 `blobs/<sha256>`，桌面端支持 `--mount-pack <URL|DIR>`，网页端支持 `Module.mountRemotePack(manifestUrl)` + IndexedDB `lf2-cas-v1`，挂载前强制执行 POSIX 路径净化、解压前 SHA-256 校验、`Read::take` 防压缩炸弹与非信任 Lua 沙箱预检。
 - **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。回滚对战最多 8 人，对方的输入晚到超过 8 帧时停下等待，恢复后接着打。各端必须使用同一版本的引擎。
 - **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
-- **按差异加载与可选无损压缩**。打包时按内容摘要去重，支持可选 `--compress zstd`（Zstd-19 与一阶差分 Delta-PCM）并自动跳过 `Thumbs.db` 等垃圾文件。切换版本时只卸载或挂载增量差异。
+- **按差异加载与无损压缩**。打包时按内容去重，跳过 `Thumbs.db` 等垃圾文件，再用 Zstandard 压缩，五个版本的下载量约为原始文件的一成，由引擎读取时解压。切换版本时只卸载或挂载有差异的文件。[压缩方式与清单字段](docs/resources.md#压缩)
 - **再次打开不用重新下载**。下载过的游戏文件存在浏览器里，五个版本共用一份，空间不足时先清理最久没玩的版本。占用多少和清空入口都在调试面板里，规则见[资源加载](docs/loading.md#持久缓存)。
 - **随选随查的招式表**。按中文角色名、技能名、英文原名或角色编号搜索。展开角色即可按起手、派生和特定状态查看招式，悬停可核对原始动作名和目标帧。
 - **敌方血量**。对战和闯关时，可见敌人头顶显示剩余 HP 与血条，全屏幕布盖住人物时血条一起隐藏。网页调试面板的“对局”一行显示横向最近的对手，闯关右上角保留敌方总血量。
@@ -51,7 +51,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Windows 用户在命令提示符中用 `py -3.12 -m venv .venv` 创建环境，用 `.venv\Scripts\activate.bat` 激活，再执行上面的安装命令。`imageio-ffmpeg` 用于将本地 WMA 音乐转成浏览器可播放的 MP3，`zstandard` 用于可选的无损资产压缩。
+Windows 用户在命令提示符中用 `py -3.12 -m venv .venv` 创建环境，用 `.venv\Scripts\activate.bat` 激活，再执行上面的安装命令。`imageio-ffmpeg` 用于将本地 WMA 音乐转成浏览器可播放的 MP3，`zstandard` 用于压缩资源，打包和读取压缩后的资源都需要它。
 
 ### 2. 编译纯 Rust 引擎
 

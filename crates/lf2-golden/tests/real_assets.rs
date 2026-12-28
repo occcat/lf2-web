@@ -10,14 +10,15 @@ use lf2_core::Edition;
 use lf2_golden::battle::{record, SCENARIOS};
 use lf2_golden::digest::hash_bytes;
 use lf2_golden::record::to_text;
-use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
+use lf2_testkit::dist::{unpacked_cas_name, DistDir, DATA_EXTENSIONS};
 use std::fmt::Write as _;
 
 const SUITE: &str = "real-assets";
 /// Together these cover versus play, items, partner fusion, `stage.dat` and the army spawner.
 const PLAYED: [&str; 4] = ["duel", "brawl", "stage", "battle"];
 
-/// Identifies the data files of an edition. `cas/` names contain a hash of the content.
+/// Identifies the data files of an edition. `cas/` names contain a hash of the content, which is
+/// the same whether or not the files are compressed.
 fn fingerprint(dist: &DistDir, edition: Edition) -> u64 {
     let mut files: Vec<String> = dist
         .manifest(edition)
@@ -31,7 +32,10 @@ fn fingerprint(dist: &DistDir, edition: Edition) -> u64 {
                     .ends_with(&format!(".{extension}"))
             })
         })
-        .map(|entry| format!("{} {}\n", entry.logical_path, entry.url))
+        .map(|entry| {
+            let name = unpacked_cas_name(&entry.url);
+            format!("{} cas/{name}\n", entry.logical_path)
+        })
         .collect();
     files.sort();
     hash_bytes(files.concat().as_bytes())

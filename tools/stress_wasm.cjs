@@ -6,9 +6,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {Worker, isMainThread, parentPort, workerData} = require('node:worker_threads');
+const {mount} = require('./qa_runtime.cjs');
 const {openPage, PagePlayer, PAGE_COLUMNS, summarize} = require('./stress_page.cjs');
 
 const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
+const DIST = process.env.LF2_DIST_DIR || path.resolve(__dirname, '../dist');
 const FRAMEBUFFER_BYTES = 794 * 550 * 4;
 const AUDIO_FRAMES_PER_TICK = 1470;
 // Order of `COLUMNS` in crates/lf2-stress/src/frames.rs. NaN marks what cannot be seen from outside Wasm.
@@ -120,17 +122,6 @@ class Player {
   }
 }
 
-function mount(edition, Module) {
-  const root = path.resolve(process.env.LF2_DIST_DIR || path.join(__dirname, '../dist'));
-  const {files} = JSON.parse(fs.readFileSync(path.join(root, 'manifests', edition + '.json')));
-  for (const [file, {url}] of Object.entries(files)) {
-    if (!/\.(dat|txt|bmp|wav)$/i.test(file)) continue;
-    if (!/^cas\/[\w.-]+$/.test(url) || file.split('/').includes('..')) throw new Error('Unexpected manifest entry ' + file);
-    Module.FS.mkdirTree('/' + path.posix.dirname(file));
-    Module.FS.writeFile('/' + file, fs.readFileSync(path.join(root, url)));
-  }
-}
-
 async function work() {
   const {worker, options, selected, counters} = workerData;
   globalThis.window ??= {}; // Optional music callbacks in the Web audio bridge.
@@ -144,7 +135,7 @@ async function work() {
       if (!player) {
         const page = options.hz && await openPage(options.loader, options.wasm);
         const Module = page ? page.Module : await require('../target/qa/qa.cjs')({wasmPath: options.wasm});
-        mount(edition, Module);
+        mount(Module, DIST, edition, /\.(dat|txt|bmp|wav)$/i);
         player = new Player(Module, edition);
         if (page) player = new PagePlayer(player, page, options.hz);
       }

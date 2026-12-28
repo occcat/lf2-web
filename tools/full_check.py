@@ -2,7 +2,7 @@
 """检查当前检出。手动 CI 的三个作业也调用本脚本，两边运行同一套步骤。
 
     python tools/full_check.py                    依次运行 CI 的三个作业
-    python tools/full_check.py all                再加上需要本机 dist/ 的真实资源测试
+    python tools/full_check.py all                再加上需要本机 dist/ 的测试
     python tools/full_check.py checks desktop     只运行部分作业
     python tools/full_check.py rust-test          只运行某个步骤
     python tools/full_check.py --no-lint          跳过 rustfmt 与 clippy
@@ -35,7 +35,7 @@ GROUPS = {
     "checks": "快速检查",
     "desktop": "桌面端检查",
     "wasm": "纯 Rust Wasm 与桌面端编译检查",
-    "assets": "真实资源测试，需要本机 dist/",
+    "assets": "需要本机 dist/ 的测试",
 }
 CI_GROUPS = ("checks", "desktop", "wasm")
 # 用例缺少这些资源时打印 SKIPPED[名称]，见 lf2-testkit 的 report_skipped。
@@ -155,6 +155,16 @@ def find_dist() -> Union[Path, None]:
     return next((path for path in candidates if (path / "cas").is_dir() and (path / "manifests").is_dir()), None)
 
 
+def test_online_rules(run: "Runner") -> None:
+    dist = find_dist()
+    if not dist:
+        run.say("SKIPPED[dist]: 联机规则（找不到含 cas/ 与 manifests/ 的 dist/）")
+        raise NothingToRun
+    # 只构建 QA 引擎。单独运行 assets 作业时，既不用旧的产物，也不改写 dist/。
+    run.command(sys.executable, "tools/build_engine.py", "--release", "--qa", "--no-web")
+    run.command("node", "tests/qa_online.cjs", env={"LF2_DIST_DIR": str(dist.resolve())})
+
+
 def test_real_assets(run: "Runner") -> None:
     dist = find_dist()
     if not dist:
@@ -197,6 +207,7 @@ STEPS = (
          ((sys.executable, "tools/build_engine.py", "--release", "--qa", "--desktop-check"),)),
     Step("artifacts", "验证网页、加载器、QA 垫片与 Wasm 模块", "wasm", (check_artifacts,), needs="build"),
     Step("golden", "对拍原生与 Wasm 的黄金哈希", "wasm", (("node", "tools/qa_golden.cjs"),), needs="build"),
+    Step("online-rules", "逐帧比较联机的两端", "assets", (test_online_rules,)),
     Step("real-assets", "运行需要游戏资源的 Rust 测试", "assets", (test_real_assets,)),
 )
 
@@ -260,12 +271,12 @@ class Runner:
         if self.log:
             print(text, file=self.log, flush=True)
 
-    def spawn(self, command: tuple[str, ...], **options) -> subprocess.Popen:
+    def spawn(self, command: tuple[str, ...], env: Union[dict[str, str], None] = None, **options) -> subprocess.Popen:
         program = shutil.which(command[0])
         if not program:
             raise StepFailed(f"找不到 {command[0]}，请先安装并加入 PATH")
         # 多份检出共用编译目录时，Cargo 会把另一份代码的测试程序当成最新的，得出假的通过。
-        env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target")}
+        env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target"), **(env or {})}
         return subprocess.Popen([program, *command[1:]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, start_new_session=os.name != "nt", **options)
 
@@ -276,10 +287,10 @@ class Runner:
             raise StepFailed(f"{' '.join(command)} 退出码为 {process.returncode}")
         return text
 
-    def command(self, *command: str) -> None:
+    def command(self, *command: str, env: Union[dict[str, str], None] = None) -> None:
         shown = " ".join(command) if len(" ".join(command)) < 200 else " ".join(command)[:200].split("\n")[0] + "…"
         self.say(f"$ {shown.strip()}")
-        process = self.spawn(command, stderr=subprocess.STDOUT)
+        process = self.spawn(command, env, stderr=subprocess.STDOUT)
         timed_out = threading.Event()
 
         def expire():

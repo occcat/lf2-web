@@ -1,4 +1,5 @@
-// Run after tools/build_engine.py --qa. Each client has its own WASM heap, FS and globals.
+// Usage: node tests/qa_online.cjs [edition] [ticks], after tools/build_engine.py --qa. All five editions by default.
+// Each client has its own WASM heap, FS and globals.
 const assert = require('node:assert/strict');
 const { open } = require('../tools/qa_runtime.cjs');
 
@@ -45,8 +46,7 @@ function checkControls(a, b) {
   assert.equal(initial, hash(b));
   assert.equal(state(a).onlineFrame, 0);
   assert.equal(state(a).battleElapsed, 0);
-  assert.deepEqual(state(a).opponents.map(o => o.slot), [1]);
-  assert.deepEqual(state(b).opponents.map(o => o.slot), [0]);
+  const start = state(a).fighters.map(f => f.x);
 
   // Local input is sampled once per outgoing frame. The network can stall
   // without losing taps, applying local commands or skipping a frame.
@@ -97,7 +97,8 @@ function checkControls(a, b) {
     assert.equal(hash(a), hash(b));
     assert.equal(a._lf2_web_online_step(i, 0, 0, 0, 0), 0);
   }
-  assert.ok(state(a).fighters[0].x > 250 && state(a).fighters[1].x < 450);
+  const [left, right] = state(a).fighters.map(f => f.x);
+  assert.ok(left > start[0] && right < start[1], 'the first walks right and the second one left');
   a._lf2_web_online_step(11, 16, 32, 0, 0);
   b._lf2_web_online_step(11, 32, 16, 0, 0);
   assert.notEqual(hash(a), hash(b), 'a changed input must be detected');
@@ -107,6 +108,23 @@ function checkControls(a, b) {
   for (let i = 1; i <= 11; i++) assert.equal(b._lf2_web_online_step(i, 16, 32, 0, 0), 1);
   b._lf2_web_online_catchup(0);
   assert.equal(hash(b), hash(a), 'replaying accepted frames must restore the same state');
+}
+
+// Each client puts health bars over the fighters of the other side that are on the screen. A match opens at the left
+// end of the map, and the fighters stand anywhere in the middle half of it, so the view has to get to them first.
+function checkSides(a, b) {
+  for (let seed = 1; seed <= 5; ++seed) {
+    assert.equal(begin(a, games[0], 0, seed), 1);
+    assert.equal(begin(b, games[0], 1, seed), 1);
+    const seen = [[], []];
+    for (let i = 1; i <= 60; ++i) {
+      for (const [slot, m] of [a, b].entries()) {
+        assert.equal(m._lf2_web_online_step(i, 0, 0, 0, 0), 1);
+        seen[slot].push(...state(m).opponents.map(o => o.slot));
+      }
+    }
+    assert.deepEqual(seen.map(slots => [...new Set(slots)]), [[1], [0]], 'seed ' + seed);
+  }
 }
 
 function checkSlots(a, b) {
@@ -146,7 +164,6 @@ function checkGame(a, b, game, ticks) {
       assert.equal(s.humanPlayers.length, game.slots.filter(slot => !(slot >> 24)).length);
       if (game.mode) {
         assert.equal(s.stageId, game.map);
-        assert.ok(s.activeObjects > s.fighters.length, 'stage must spawn units');
       } else {
         assert.equal(s.activeBgId, game.map);
       }
@@ -163,6 +180,7 @@ function checkGame(a, b, game, ticks) {
       const s = state(a);
       assert.equal(s.onlineFrame, frame);
       assert.equal(s.onlineResult !== 0, result === 2);
+      if (game.mode && frame === 1) assert.ok(s.activeObjects > s.fighters.length, 'a stage sends its units in at once');
       maxObjects = Math.max(maxObjects, s.activeObjects);
       wave = Math.max(wave, s.survivalWave);
       if (result === 2) {
@@ -176,10 +194,7 @@ function checkGame(a, b, game, ticks) {
   return { mode: game.name, ticks, rounds, ended, maxObjects, wave };
 }
 
-async function main() {
-  const edition = process.argv[2] || 'vanilla';
-  const ticks = Number(process.argv[3] || 10000);
-  assert.ok(Number.isSafeInteger(ticks) && ticks > 0);
+async function check(edition, ticks) {
   const { Module: a } = await open(edition);
   const { Module: b } = await open(edition);
   assert.notEqual(a, b);
@@ -194,6 +209,7 @@ async function main() {
   b._lf2_web_quick_stage(7, 120);
   b._qa_ticks(100);
   checkControls(a, b);
+  checkSides(a, b);
   checkSlots(a, b);
   for (const game of games) console.log(JSON.stringify({ edition, ...checkGame(a, b, game, ticks) }));
   for (const m of [a, b]) {
@@ -206,6 +222,15 @@ async function main() {
     m._qa_ticks(10);
     assert.ok(state(m).inBattle && state(m).battleElapsed > 0);
     assert.equal(state(m).humanPlayers.length, 1);
+  }
+}
+
+async function main() {
+  const editions = process.argv[2] ? [process.argv[2]] : ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
+  const ticks = Number(process.argv[3] || 10000);
+  assert.ok(Number.isSafeInteger(ticks) && ticks > 0);
+  for (const edition of editions) {
+    await check(edition, ticks).catch(cause => { throw new Error(edition + ' failed', { cause }); });
   }
 }
 

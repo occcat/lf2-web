@@ -91,6 +91,16 @@ async function boot({page, album, edition, url, browser}) {
   await page.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
   await pageShot(page, album, 'opened directly', [await page.wrongEdition()]);
 
+  // Opened again: the browser has kept everything.
+  await page.until('!window.__lf2KateWeb.getAssetCache().saving', 'the files to be kept');
+  await page.start(url);
+  const sent = await page.run(() => performance.getEntriesByType('resource').filter(entry => entry.name.includes('/cas/') && entry.transferSize).length);
+  const {problem} = await page.run('window.__lf2KateWeb.getAssetCache()');
+  await pageShot(page, album, 'opened again', [
+    problem && `the files are not kept: ${problem}`,
+    sent && `${sent} files were downloaded again`,
+  ]);
+
   // Another edition, over the title of this one.
   const other = edition === 'ntsd' ? 'vanilla' : 'ntsd';
   await page.intercept(name => heavy(name) ? {wait: 60} : undefined);

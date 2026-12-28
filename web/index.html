@@ -2115,9 +2115,7 @@ function icon(name) {
   let steered = '';
   let gathering = new Set();
   function steerLoading(st) {
-    if (!queue) return;
     expectFiles();
-    if (queue.stats().here.files === queue.stats().total.files) return;
     const playing = st.scene === 3 || st.scene === 4 || st.missingFiles > 0;
     const ids = [...new Set([
       ...(playing ? st.fighters.map(fighter => fighter.id) : st.humanPlayers.map(player => player.charId)),
@@ -2712,13 +2710,18 @@ function updateDrawerScopeButtons() {
     return `后台下载 ${megabytes(here)} / ${megabytes(total)} MB` + (awaited.files ? `，对局还缺 ${awaited.files} 个文件` : '');
   }
 
+  setInterval(() => {
+    if (!window.__lf2KateWeb.isReady()) return;
+    const {here, total} = queue.stats();
+    if (here.files < total.files) steerLoading(window.__lf2KateWeb.getState());
+  }, 100);
+
   let lastStatus = '';
   setInterval(() => {
     updateAudioBadge();
     const st = window.__lf2KateWeb.getState();
     if (!st || !window.__lf2KateWeb.isReady()) return;
 
-    steerLoading(st);
     syncFunctions(st);
     syncKeys(st);
     if (kateMusicActive !== !!st.kateBgm) {

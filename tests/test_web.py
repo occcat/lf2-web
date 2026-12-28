@@ -599,10 +599,9 @@ class WebTests(unittest.TestCase):
         opening = re.search(r"^window.openingFiles = .*?^};$", (ROOT / "web/assets.js").read_text(encoding="utf-8"), re.S | re.M)[0]
         checks = """
         const assert = require('node:assert/strict');
-        let left = 5, calls, lost = [], missing = [];
+        let calls, lost = [], missing = [];
         const activeManifest = {files: {f7: 0, bg: 0, w3: 0}};
         const queue = {
-          stats: () => ({here: {files: 0}, total: {files: left}}),
           lost: () => lost,
           gather: async (paths, progress) => { calls.push('gather ' + paths); return progress; },
           prefer: paths => calls.push('prefer ' + paths),
@@ -654,8 +653,7 @@ class WebTests(unittest.TestCase):
         assert.deepEqual(steer({...stage, stageId: 13}), ['expect f7,bg']);
         assert.deepEqual(steer({...stage, stageId: 13}), []);
         lost = [];
-        left = 0;
-        assert.deepEqual(steer({...stage, stageId: 14}), ['expect f7,bg,w3']);
+        assert.deepEqual(steer({...stage, stageId: 13}), ['expect f7,bg,w3']);
 
         // In a room, everybody gets what the match begins with. It will not wait.
         calls = [];

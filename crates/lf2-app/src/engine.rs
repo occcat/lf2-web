@@ -3,17 +3,19 @@
 //! `BgmController`, fixed-timestep simulation (`33ms` / `3ms` fast-forward),
 //! 7-step hot-reload (`reload_edition_assets`), and the deterministic Online Room Driver.
 
+use crate::asset_query::{battle_assets, groups_to_json, AssetLayers, BattleQuery};
 use crate::battle_render::{
     compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
 };
 use crate::gpu::GpuState;
+use crate::late_files::LateFiles;
 use crate::menu_render::{
     render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
     RecordingNotifyState,
 };
 use crate::online::{build_online_options_json, compute_online_hash, room_build, OnlineRoomState};
 use crate::present::{active_background, PresentState};
-use crate::prewarm::BattlePrewarm;
+use crate::prewarm::{first_stage_background, BattlePrewarm};
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
     battle_setup::format_battle_formation,
@@ -134,7 +136,7 @@ pub struct Lf2App {
     pub last_frame_time_ms: Option<f64>,
     pub accumulator_ms: f64,
     pub quit_requested: bool,
-    pub ui_sounds_loaded: bool,
+    pub(crate) late_files: LateFiles,
 
     pub host_events: Vec<HostCallbackEvent>,
     pub audio_mix_buf: Vec<f32>,
@@ -200,7 +202,7 @@ impl Lf2App {
             last_frame_time_ms: None,
             accumulator_ms: 0.0,
             quit_requested: false,
-            ui_sounds_loaded: false,
+            late_files: LateFiles::default(),
             host_events: Vec::with_capacity(16),
             audio_mix_buf: vec![0.0f32; 4096],
             vfs_read_scratch: Vec::new(),
@@ -321,17 +323,6 @@ impl Lf2App {
         }
     }
 
-    pub fn ensure_ui_sounds_loaded(&mut self) {
-        if self.ui_sounds_loaded {
-            return;
-        }
-        let ui_n = self.audio.preload_ui_sounds(&self.vfs);
-        let fixed_n = self.audio.preload_fixed_battle_sounds(&self.vfs);
-        if ui_n > 0 || fixed_n > 0 {
-            self.ui_sounds_loaded = true;
-        }
-    }
-
     pub fn play_ui_sound(&mut self, id: UiSoundId) {
         self.ensure_ui_sounds_loaded();
         self.audio.play_ui_sound(id);
@@ -358,7 +349,7 @@ impl Lf2App {
         self.audio.stop_all();
         self.audio.bgm.stop();
         self.audio.clear_item_sounds();
-        self.ui_sounds_loaded = false;
+        self.late_files = LateFiles::default();
         self.renderer.clear_textures();
 
         // Nothing of the previous edition may stay, even if there are no files to load.
@@ -1207,29 +1198,9 @@ impl Lf2App {
             if stage_id == 0 && db.stages.get(0).is_none() && db.stages.get(1).is_some() {
                 stage_id = 1;
             }
-            let is_survival = stage_id >= 50;
-            let mut stage_bg_idx = ((stage_id / 10).min(5) + 1) as usize;
-            if is_survival && db.stages.get(50).is_none() {
-                if let Some((bi, _)) = db
-                    .backgrounds
-                    .iter()
-                    .enumerate()
-                    .find(|(_, b)| (794..=1280).contains(&b.width))
-                {
-                    stage_bg_idx = bi;
-                }
-            }
-            if let Some(bg) = db.backgrounds.get(stage_bg_idx) {
+            if let Some((bg_idx, bg)) = first_stage_background(&db, stage_id) {
                 self.active_bg_id = bg.id;
-                self.world.set_background(bg, stage_bg_idx);
-            } else if let Some((bi, bg)) = db
-                .backgrounds
-                .iter()
-                .enumerate()
-                .find(|(_, b)| b.id == stage_bg_idx as i32)
-            {
-                self.active_bg_id = bg.id;
-                self.world.set_background(bg, bi);
+                self.world.set_background(bg, bg_idx);
             }
             stage_id_to_start = Some(stage_id);
         }
@@ -1493,6 +1464,36 @@ impl Lf2App {
     /// What a room compares before it lets this client in, see [`room_build`].
     pub fn online_build(&self) -> String {
         room_build(self.game_identity())
+    }
+
+    /// The files that may arrive after the title screen, see [`AssetLayers`].
+    pub fn asset_layers_json(&self) -> String {
+        let layers = self.db.as_ref().map(|db| AssetLayers::compute(db));
+        layers.unwrap_or_default().to_json()
+    }
+
+    /// The files of a match in the order it needs them, see [`battle_assets`]. `objects` are ids
+    /// with commas between them. A negative `arena` or `stage` stands for none.
+    pub fn battle_assets_json(
+        &self,
+        objects: &str,
+        arena: i32,
+        stage: i32,
+        first_wave: i32,
+    ) -> String {
+        let query = BattleQuery {
+            objects: (objects.split(','))
+                .filter_map(|id| id.trim().parse().ok())
+                .collect(),
+            arena: (arena >= 0).then_some(arena),
+            stage: u32::try_from(stage).ok(),
+            first_wave: first_wave.max(0) as u32,
+        };
+        let groups = self.db.as_ref().map(|db| {
+            let layers = AssetLayers::compute(db);
+            battle_assets(db, &layers, &query)
+        });
+        groups_to_json(&groups.unwrap_or_default())
     }
 
     /// Replaces the world before a match that runs on several machines.
@@ -2060,8 +2061,10 @@ impl Lf2App {
             if l <= 0 && r <= 0 {
                 continue;
             }
-            if matches!(trig.event, AudioEvent::ItemSound { .. }) {
-                self.audio.ensure_item_sound(&self.vfs, sid);
+            if matches!(trig.event, AudioEvent::ItemSound { .. })
+                && !self.audio.ensure_item_sound(&self.vfs, sid)
+            {
+                self.audio.wait_for_track(sid);
             }
             sounds.push(TrackedSound {
                 sound_id: sid,
@@ -2278,11 +2281,13 @@ impl Lf2App {
             match ev {
                 WorldEvent::BgmPlay(path) => {
                     if !suppress_audio {
+                        self.audio.forget_waiting_track();
                         self.audio.bgm.play(&path);
                     }
                 }
                 WorldEvent::BgmStageDefault(stage_num) => {
                     if !suppress_audio {
+                        self.audio.forget_waiting_track();
                         self.audio.bgm.on_stage_start(stage_num as i32);
                     }
                 }
@@ -2505,6 +2510,7 @@ impl Lf2App {
         if self.quit_requested {
             return false;
         }
+        self.notice_late_files();
         if self.prewarm.is_waiting() && self.tick_loading(dt_ms) {
             if self.needs_render() {
                 self.render();

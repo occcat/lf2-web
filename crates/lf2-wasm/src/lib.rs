@@ -81,7 +81,8 @@ fn dispatch_host_events(host: &mut QaHost) {
             // The menu only offers these outside the browser.
             HostCallbackEvent::NetHost { .. }
             | HostCallbackEvent::NetConnect { .. }
-            | HostCallbackEvent::NetCancel => {}
+            | HostCallbackEvent::NetCancel
+            | HostCallbackEvent::Room(_) => {}
             HostCallbackEvent::QuitRequested => {}
         }
     }
@@ -732,6 +733,15 @@ pub extern "C" fn lf2_web_online_options() -> *const c_char {
     with_host(|host| {
         let json = host.app.online_options_json();
         host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+/// What the relay compares between the players of a room, as 64 hex digits.
+#[no_mangle]
+pub extern "C" fn lf2_web_online_build() -> *const c_char {
+    with_host(|host| {
+        let build = host.app.online_build();
+        host.app.store_cstr(&build).as_ptr().cast::<c_char>()
     })
 }
 

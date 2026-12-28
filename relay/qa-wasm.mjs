@@ -1,9 +1,7 @@
 // Local game files required. Run after tools/build_engine.py --qa and npm ci --prefix relay.
 // node relay/qa-wasm.mjs [--long]
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
-import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {open} from '../tools/qa_runtime.cjs';
 import {openLink} from './link.mjs';
@@ -12,7 +10,6 @@ import {listen} from './server.mjs';
 
 const transports = ['ws', 'http', 'tcp', 'udp'];
 const fighters = [11, 7, 8, 5];
-const binary = readFileSync(new URL('../target/qa/qa.wasm', import.meta.url));
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
 const hash = m => m._lf2_web_online_hash() >>> 0;
 
@@ -70,8 +67,10 @@ async function match(edition, mode, lost, long = false) {
   const all = type => Promise.all(clients.map(c => c.get(type)));
   let build, game, batches = 0;
   const load = async slot => {
-    const {Module, manifest} = await open(edition);
-    const digest = createHash('sha256').update(binary).update(JSON.stringify(manifest.files)).digest('hex');
+    const {Module} = await open(edition);
+    // What the page sends: the engine sums itself and its game data up.
+    const digest = Module.UTF8ToString(Module._lf2_web_online_build());
+    assert.match(digest, /^[a-f0-9]{64}$/);
     build ??= digest;
     assert.equal(digest, build);
     assert.ok(!engines.includes(Module));

@@ -96,9 +96,13 @@ pub fn run_headless<H: DesktopEngineHost>(
     cfg: &CliConfig,
     host: H,
 ) -> Result<HeadlessSummary, String> {
-    let target_frames = cfg.max_frames.unwrap_or(30);
+    // A host that talks to others runs until it is done, unless `--frames` says otherwise.
+    let real_time = host.runs_in_real_time();
+    let unlimited = if real_time { u64::MAX } else { 30 };
+    let target_frames = cfg.max_frames.unwrap_or(unlimited);
     let bgm = BgmPlayer::new(cfg.assets_dir.clone(), cfg.edition, 44_100);
     let mut state = SharedAudioState::new(host, bgm);
+    let mut last_tick = Instant::now();
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
 
     let mut frames_run = 0u64;
@@ -110,7 +114,15 @@ pub fn run_headless<H: DesktopEngineHost>(
         if !changed.is_empty() {
             state.host.on_files_changed(&changed);
         }
-        let keep_going = state.host.tick(TICK_STEP_BATTLE_MS as f64);
+        let dt_ms = if real_time {
+            let wait_ms = state.host.ms_until_next_step().clamp(0.0, 100.0);
+            std::thread::sleep(Duration::from_secs_f64(wait_ms / 1000.0));
+            let before = std::mem::replace(&mut last_tick, Instant::now());
+            (last_tick - before).as_secs_f64() * 1000.0
+        } else {
+            TICK_STEP_BATTLE_MS as f64
+        };
+        let keep_going = state.host.tick(dt_ms);
         frames_run += 1;
         while let Some(cmd) = state.host.take_bgm_command() {
             state.apply_bgm_command(cmd);
@@ -122,6 +134,9 @@ pub fn run_headless<H: DesktopEngineHost>(
         }
     }
 
+    if let Some(failure) = state.host.failure() {
+        return Err(failure);
+    }
     let fb = state.host.rgba_framebuffer();
     if fb.len() < FB_BYTE_LEN {
         return Err(format!(

@@ -14,7 +14,8 @@ exports.open = async function open(edition, skills = false) {
   const factory = require(resolveQaModule(skills));
   const idx = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'].indexOf(edition);
   if (idx < 0) throw new Error('Unknown edition ' + edition);
-  const root = path.resolve(__dirname, '../dist');
+  // A worktree has no game files of its own. LF2_DIST_DIR names those of the main checkout.
+  const root = process.env.LF2_DIST_DIR || path.resolve(__dirname, '../dist');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifests', edition + '.json')));
   const Module = await factory();
   globalThis.window ??= {}; // Optional music callbacks in the Web audio bridge.

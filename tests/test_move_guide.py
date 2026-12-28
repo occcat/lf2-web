@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import zstandard
 
@@ -122,6 +123,8 @@ class MoveGuideTests(unittest.TestCase):
             self.assertEqual(read_asset(files, root, "data/missing.txt", "kate"), "")
             with self.assertRaises(ValueError):
                 read_unpacked(root, "../outside")
+            with patch("move_guide._zstandard", None), self.assertRaisesRegex(SystemExit, "zstandard.*requirements.txt"):
+                read_asset(files, root, "data/packed.txt", "kate")
 
     def test_state_only_cycle_and_single_key_alternatives(self):
         moves = guide("""

@@ -418,6 +418,41 @@ class WebTests(unittest.TestCase):
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
+    def test_music_is_found_by_either_name(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        rules = [re.search(rf"^  function {name}\(.*?^  }}$", html, re.S | re.M)[0]
+                 for name in ("canonicalBgmHref", "useMusicOf", "usingOriginal", "selectMusic")]
+        rules += [re.search(r"^  const trackName = .*$", html, re.M)[0],
+                  re.search(r"^  window\.__lf2BgmPlay = .*?^  };$", html, re.S | re.M)[0]]
+        page = """
+        const assert = require('node:assert/strict');
+        const nothing = () => {};
+        const window = {location: {href: 'http://here/'}}, bgmAudio = {src: ''};
+        const bootOverlay = {classList: {contains: () => true}}, originalMusic = {classList: {toggle: nothing}, setAttribute: nothing};
+        const [playMusic, syncBgmElementVolume] = [nothing, nothing];
+        let currentBgmMap, silentBgm, requestedTrack, requestedKey, musicRenewed, musicError, bgmExplicitlyPaused;
+        let desiredBgmUrl, desiredBgmLoop, engineBgmVol, preferOriginal = true;
+        """
+        checks = """
+        const played = track => { window.__lf2BgmPlay(track, 80, 1); return bgmAudio.src; };
+        useMusicOf({
+          bgm: {'bgm/stage5.wma': 'bgm/kate/stage5.mp3', 'data/boss1.wma': 'https://files.example/bgm/kate/boss1.mp3?until=1'},
+          silentBgm: {'bgm/kate/stage5.mp3': 'bgm/vanilla/stage5.mp3'},
+        });
+        // The files of the game say .wma. The script of a mod may say .mp3 too.
+        for (const name of ['bgm/stage5.wma', 'bgm/stage5.mp3', 'BGM/Stage5.MP3']) {
+          preferOriginal = true;
+          assert.equal(played(name), 'http://here/bgm/vanilla/stage5.mp3', name);
+          preferOriginal = false;
+          assert.equal(played(name), 'http://here/bgm/kate/stage5.mp3', name);
+        }
+        assert.equal(played('data/boss1.mp3'), 'https://files.example/bgm/kate/boss1.mp3?until=1');
+        // What the manifest does not list is asked for as it is.
+        for (const name of ['bgm/ntsd/stage5.mp3', 'bgm/ntsd/stage5.wma']) assert.equal(played(name), 'http://here/bgm/ntsd/stage5.mp3');
+        assert.equal(played('mods/song.ogg'), 'http://here/mods/song.ogg');
+        """
+        subprocess.run(["node"], input="\n".join([page, *rules, checks]), encoding="utf-8", check=True, timeout=10)
+
     def test_a_failed_download_is_explained(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]

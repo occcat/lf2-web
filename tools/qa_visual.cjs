@@ -1,6 +1,7 @@
 // Usage: node tools/qa_visual.cjs scratch-build matrix.json edition output [selection.json]
 const fs = require('node:fs');
 const path = require('node:path');
+const {mount} = require('./qa_runtime.cjs');
 const {simulate, examine} = require('./qa_skills.cjs');
 
 function resolveQaSkills(build) {
@@ -13,18 +14,9 @@ async function open(build, edition) {
   const index = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'].indexOf(edition);
   if (index < 0) throw new Error('Unknown edition: ' + edition);
   const factory = require(resolveQaSkills(build));
-  const dist = path.resolve(build, 'dist');
-  const manifest = JSON.parse(fs.readFileSync(path.join(dist, 'manifests', edition + '.json')));
   const Module = await factory();
   globalThis.window ??= {};
-  for (const [name, {url}] of Object.entries(manifest.files)) {
-    if (!/\.(dat|txt|bmp)$/i.test(name)) continue;
-    if (!/^cas\/[a-f0-9]+\.(dat|txt|bmp)$/i.test(url) || name.split('/').includes('..')) {
-      throw new Error('Unexpected manifest entry: ' + name);
-    }
-    Module.FS.mkdirTree('/' + path.posix.dirname(name));
-    Module.FS.writeFile('/' + name, fs.readFileSync(path.join(dist, url)));
-  }
+  mount(Module, path.resolve(build, 'dist'), edition, /\.(dat|txt|bmp)$/i);
   if (!Module._qa_init(index)) throw new Error('Failed to load game data: ' + edition);
   return Module;
 }

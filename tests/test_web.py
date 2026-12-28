@@ -190,7 +190,7 @@ class WebTests(unittest.TestCase):
         self.run_build_engine("--qa")
         record = self.root / "target/builds.json"
         builds = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "online.js", "qa.wasm"})
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "online.js", "qa.wasm"})
         self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
         self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
 
@@ -399,6 +399,7 @@ class WebTests(unittest.TestCase):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
                  for name in ("download", "mountEdition")]
+        cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
         const assert = require('node:assert/strict');
         const nothing = () => {};
@@ -407,12 +408,13 @@ class WebTests(unittest.TestCase):
         const document = {getElementById: element};
         const [bootOverlay, bootTitle, bootSub, bootBar, telemetryEl, canvas] =
           ['bootOverlay', 'bootTitle', 'bootSub', 'bootBar', 'telemetry', 'canvas'].map(element);
-        const window = {__lf2BgmStop: nothing, __lf2KateWeb: {getState: nothing}};
+        Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: nothing}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
         const [renderEditionChrome, setLoading, renderCombos, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(8).fill(nothing);
         let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, currentBgmMap, silentBgm, kateMusicActive;
         let masterVolPct, engineStarted = false, loads = 0;
+        const assets = window.createAssetCache({}), PORTRAIT = /^$/;
         let broken;
         const loadInEngine = () => { loads++; if (broken) throw broken; };
         const mountedUrlByPath = new Map();
@@ -473,7 +475,7 @@ class WebTests(unittest.TestCase):
           assert.equal(bootSub.textContent, '游戏启动失败（unreachable）。请刷新页面重试。');
         })().catch(error => { console.error(error); process.exit(1); });
         """
-        subprocess.run(["node"], input="\n".join([page, *rules, checks]), encoding="utf-8", check=True, timeout=20)
+        subprocess.run(["node"], input="\n".join([cache, page, *rules, checks]), encoding="utf-8", check=True, timeout=20)
 
     def test_quick_starts_do_what_they_say(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")

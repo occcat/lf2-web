@@ -615,6 +615,7 @@
     <g id="i-search"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></g>
     <g id="i-bug"><path d="M8 8a4 4 0 0 1 8 0"/><rect x="7" y="8" width="10" height="12" rx="5"/><path d="M12 12v8M3 13h4m10 0h4M4 7l3.5 2.5M20 7l-3.5 2.5M4 20l3.5-3m12.5 3-3.5-3"/></g>
     <g id="i-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></g>
+    <path id="i-trash" d="M4 6.5h16M9 6.5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2.5m3 0-.8 13a1.5 1.5 0 0 1-1.5 1.5H8.3a1.5 1.5 0 0 1-1.5-1.5L6 6.5m4 4V17m4-6.5V17"/>
     <path id="i-star" d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1z"/>
   </defs>
 </svg>
@@ -695,10 +696,12 @@
     <div class="row"><h2>调试</h2><button id="closeDev" class="icon-btn" aria-label="关闭调试面板"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <button id="btnHitbox" aria-pressed="false" title="显示帧号、攻击框与受击框"><svg class="icon i-scan" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scan"/></svg>碰撞框透视 <kbd>F10</kbd><i class="switch"></i></button>
     <button id="btnGpu" class="active" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-screen"/></svg>GPU 渲染<i class="switch"></i></button>
+    <button id="btnClearAssets" title="删除浏览器里保存的游戏资源，下次打开时重新下载"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-trash"/></svg>清空资源缓存</button>
     <dl id="devStats">
       <div><dt>场景</dt><dd id="devScene">尚未启动</dd></div>
       <div><dt>渲染</dt><dd id="devRender">尚未开始</dd></div>
       <div><dt>资源</dt><dd id="devAssets">—</dd></div>
+      <div><dt>缓存</dt><dd id="devCache">—</dd></div>
       <div><dt>对局</dt><dd id="engineTelemetry">—</dd></div>
       <div><dt>配乐</dt><dd id="devBgm">—</dd></div>
       <div><dt>音频</dt><dd id="devAudio">—</dd></div>
@@ -831,6 +834,7 @@
 </dialog>
 <div id="toast" role="status"></div>
 
+<script src="assets.js?v=20261228a"></script>
 <script src="online.js?v=20261227a"></script>
 <script>
 (() => {
@@ -1962,7 +1966,7 @@ function icon(name) {
 
   function setLoading(loading) {
     if (loading) showFunctions(false);
-    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnSubtick, #btnGpu, #btnRefillMp')
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnSubtick, #btnGpu, #btnClearAssets, #btnRefillMp')
       .forEach(button => { button.disabled = loading; });
   }
   setLoading(true);
@@ -1978,12 +1982,25 @@ function icon(name) {
     }
   }
 
+  // 游戏资源存在浏览器里，再次打开时不用重新下载，见 docs/loading.md。
+  const assets = window.createAssetCache({
+    // 有些浏览器禁用存储后，连读取这个属性都会报错。
+    indexedDB: (() => { try { return window.indexedDB; } catch (_) { return null; } })(),
+    storage: navigator.storage, subtle: window.crypto?.subtle,
+  });
+  // 出招表用 <img> 显示这些头像，只能从浏览器自己的缓存里取。
+  const PORTRAIT = /^sprite\/(kate|sys)\/\w+_f\.bmp$/;
+  document.getElementById('btnClearAssets').onclick = async () => {
+    toast(await assets.clear() ? '已清空，下次打开时重新下载' : '浏览器没有保存游戏资源');
+    canvas.focus();
+  };
+
   // Fetches and reads `url`. `what` names the file in the message for the player, if it never arrives.
-  async function download(what, url, signal, read) {
+  async function download(what, url, signal, read, cache = 'default') {
     for (let tries = 1; ; tries++) {
       let status = 200;
       try {
-        const res = await fetch(url, {signal});
+        const res = await fetch(url, {signal, cache});
         if (!res.ok) throw new Error('HTTP ' + (status = res.status));
         return await read(res);
       } catch (cause) {
@@ -2047,6 +2064,7 @@ function icon(name) {
       const deltaEntries = entries.filter(([vp, info]) => mountedUrlByPath.get('/' + vp) !== info.url);
       const total = deltaEntries.length;
       let done = 0;
+      await assets.begin(editionKey, entries.map(([, info]) => info.url));
 
       if (total > 0) {
         const CONCURRENCY = 12;
@@ -2055,7 +2073,8 @@ function icon(name) {
           while (cursor < total) {
             const idx = cursor++;
             const [vpath, info] = deltaEntries[idx];
-            const bytes = new Uint8Array(await download('游戏文件 ' + vpath, info.url, downloads.signal, res => res.arrayBuffer()));
+            const bytes = new Uint8Array(await assets.load(info.url, cache =>
+              download('游戏文件 ' + vpath, info.url, downloads.signal, res => res.arrayBuffer(), PORTRAIT.test(vpath) ? 'default' : cache)));
             if (downloads.signal.aborted) return;
             const fsPath = '/' + vpath;
             ensureFsDir(Module.FS, fsPath);
@@ -2076,6 +2095,7 @@ function icon(name) {
 
       if (!engineStarted) bootTitle.textContent = '正在启动游戏…';
       loadInEngine(editionKey);
+      assets.settle();
       restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
@@ -2481,6 +2501,7 @@ function updateDrawerScopeButtons() {
     isReady: () => engineStarted && bootOverlay.classList.contains('hidden'),
     getEdition: () => activeEdition,
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
+    getAssetCache: () => assets.stats(),
     getState() {
       if (!engineStarted || !Module._lf2_web_get_state_json) return null;
       const ptr = Module._lf2_web_get_state_json();
@@ -2527,6 +2548,14 @@ function updateDrawerScopeButtons() {
       if (engineStarted) Module._lf2_web_send_vk(vk, down ? 1 : 0);
     }
   };
+
+  function cacheSummary({problem, kept, network, cache}) {
+    const size = ({bytes}) => (bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0) + ' MB';
+    const state = {
+      unavailable: '浏览器不允许保存', failed: '保存出错，已停止', full: `空间不足，只存了 ${size(kept)}`,
+    }[problem] || '已存 ' + size(kept);
+    return `${state} · 本次下载 ${size(network)}，从缓存读取 ${size(cache)}`;
+  }
 
   let lastStatus = '';
   setInterval(() => {
@@ -2578,6 +2607,7 @@ function updateDrawerScopeButtons() {
         devScene: `${sceneNames[st.scene] || '运行中'}（${st.scene}）${st.paused ? ' · 暂停' : ''}${st.fastForward ? ' · 加速' : ''}${map}`,
         devRender: render ? (RENDER_PATHS[render.path] || '尚未开始') + (render.reason ? ' · ' + render.reason : '') : '加载器不支持',
         devAssets: `${Math.max(0, st.rosterCount - 1)} 名角色 · ${st.bgCount} 张地图`,
+        devCache: cacheSummary(assets.stats()),
         engineTelemetry: stats || '不在对局中',
         devBgm: st.kateBgm || (!bgmAudio.paused && decodeURIComponent(bgmAudio.src.split('/').pop())) || '无',
         devAudio: contexts.length ? `${contexts.map(c => c.state).join(' / ')} · 电平 ${sampleWebAudioRms().toFixed(3)}` : '尚未启动',

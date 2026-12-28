@@ -668,6 +668,43 @@ pub extern "C" fn lf2_web_get_state_json() -> *const c_char {
     })
 }
 
+// =============================================================================
+// Loading On Demand (`lf2_app::asset_query`, described in docs/loading.md)
+//
+// Both return JSON that stays valid until the next call that returns a string.
+// =============================================================================
+
+/// `{"late":[..],"early":[..]}`: files that the title screen does not need, and those of them that
+/// have to be there anyway.
+#[no_mangle]
+pub extern "C" fn lf2_web_asset_layers() -> *const c_char {
+    with_host(|host| {
+        let json = host.app.asset_layers_json();
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+/// `{"groups":[{"kind":..,"paths":[..]},..]}`: files of a match in the order it needs them.
+/// `ids_ptr` holds the ids of the fighters with commas between them. A negative `arena` or `stage`
+/// stands for none. `first_wave` counts from 0.
+///
+/// # Safety
+/// `ids_ptr` must point to `ids_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_battle_assets(
+    ids_ptr: *const u8,
+    ids_len: usize,
+    arena: i32,
+    stage: i32,
+    first_wave: i32,
+) -> *const c_char {
+    let ids = unsafe { str_from_raw(ids_ptr, ids_len) }.unwrap_or_default();
+    with_host(|host| {
+        let json = host.app.battle_assets_json(ids, arena, stage, first_wave);
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_web_online_options() -> *const c_char {
     with_host(|host| {
@@ -1312,6 +1349,37 @@ jump_distancez 3.0
         host.qa_audit_begin();
         host.qa_ticks(400);
         host.qa_audit_report()
+    }
+
+    #[test]
+    fn the_page_can_ask_which_files_a_match_needs() {
+        with_host(|host| {
+            populate_synthetic_vfs(host);
+            assert_eq!(host.qa_init(0), 5);
+        });
+        let text = |json: *const c_char| {
+            // SAFETY: the exports return NUL-terminated text that lives until the next call.
+            let text = unsafe { std::ffi::CStr::from_ptr(json) };
+            text.to_str().unwrap().to_string()
+        };
+        let layers = text(lf2_web_asset_layers());
+        assert!(layers.starts_with(r#"{"late":["#) && layers.contains("sprite/f.bmp"));
+        // The arena does not say what shadows look like, so they are the usual ones.
+        let ask = |ids: &str| {
+            // SAFETY: the pointer and the length belong to the same text.
+            text(unsafe { lf2_web_battle_assets(ids.as_ptr(), ids.len(), 2, -1, 0) })
+        };
+        assert_eq!(
+            ask("11,30"),
+            concat!(
+                r#"{"groups":[{"kind":"object","id":11,"paths":["sprite/f.bmp"]},"#,
+                r#"{"kind":"object","id":30,"paths":[]},{"kind":"arena","id":2,"paths":["bg/sys/hkc/s.bmp"]}]}"#
+            )
+        );
+        assert_eq!(
+            ask(""),
+            r#"{"groups":[{"kind":"arena","id":2,"paths":["bg/sys/hkc/s.bmp"]}]}"#
+        );
     }
 
     #[test]

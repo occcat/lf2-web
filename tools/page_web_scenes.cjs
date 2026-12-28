@@ -102,6 +102,35 @@ async function boot({page, album, edition, url, browser}) {
     sent && `${sent} files were downloaded again`,
   ]);
 
+  // A match whose files are still on their way. While the line is down it waits, and can be left.
+  const early = await browser.open();
+  await early.size(1280, 800);
+  let line = 'up';
+  await early.intercept(name => line === 'down' ? 'fail' : heavy(name) ? {wait: 150} : undefined);
+  await early.go(url);
+  await early.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
+  line = 'down';
+  const begin = async () => {
+    await early.clickOn('#quickActionGroup button');
+    await early.until('window.__lf2KateWeb.getState().waitingForFiles', 'the match to wait for its files', 5000);
+  };
+  await begin();
+  await early.key('F4');
+  const left = await early.state();
+  await begin();
+  await sleep(3000);
+  const held = await early.state();
+  await pageShot(early, album, 'a match without its files', [
+    left.waitingForFiles && 'F4 does not leave it',
+    !held.waitingForFiles && `it goes on without ${held.missingFiles} files`,
+  ], {text: await early.run('document.getElementById("toast").textContent')});
+  line = 'up';
+  await early.until('window.__lf2KateWeb.getState().scene === 4', 'the match', 30000);
+  const {missingFiles} = await early.state();
+  await sleep(3500); // Everybody flickers at first.
+  await pageShot(early, album, 'the same match with its files', [missingFiles && `${missingFiles} files are still missing`]);
+  await early.close();
+
   // Another edition, over the title of this one.
   const other = edition === 'ntsd' ? 'vanilla' : 'ntsd';
   await page.intercept(name => heavy(name) ? {wait: 60} : undefined);
@@ -532,10 +561,29 @@ async function online({page, album, edition, url, browser}) {
     const guest = await browser.open();
     others.push(guest);
     await guest.size(390, 844, {touch: true});
-    await guest.start(url);
+    let wait = 20;
+    await guest.intercept(name => name.startsWith('/cas/') ? {wait} : undefined);
+    await guest.go(url);
+    await guest.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
+    wait = 2500;
     await enter(guest, '手机上的客人', code);
     await inLobby(guest);
     await pageShot(guest, album, 'room of two on a phone');
+    // Not ready before the files of the match are there.
+    await guest.clickOn('#netReady');
+    await sleep(300);
+    const told = () => page.run('document.querySelectorAll(".seat")[1].innerText.includes("已准备")');
+    const progress = await textOf(guest, '#netReady');
+    await pageShot(guest, album, 'ready as soon as the files are here', [
+      !/^正在下载 \d+%$/.test(progress) && `the button says ${progress}`,
+      await told() && 'the host is told that the guest is ready',
+    ]);
+    wait = 0;
+    await guest.until('document.getElementById("netReady").textContent === "取消准备"', 'the guest to be ready', 30000);
+    await sleep(200);
+    await pageShot(page, album, 'the guest is ready by now', [!await told() && 'the host is not told']);
+    await guest.intercept(null);
+    await guest.allFiles();
     for (let i = 0; i < 6; i++) {
       await page.clickOn('#netBot');
       await page.until(`document.querySelectorAll('.seat').length === ${3 + i}`, 'the computer player', 5000);

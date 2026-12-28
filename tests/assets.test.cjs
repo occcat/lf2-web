@@ -379,7 +379,8 @@ function queueOf(files, options = {}) {
   const queue = window.createAssetQueue({
     files: Object.entries(files).map(([path, name]) => [path, {url: 'cas/' + name, size: 10}]), lanes: 3, spare: 1, retry: 5,
     bring: (path, info, hurry, signal) => new Promise((done, fail) => {
-      requests.push({path, hurry, told: false, done: () => done(path + '!'), fail: () => fail(new Error(path))});
+      const no = why => () => fail(Object.assign(new Error(path), why));
+      requests.push({path, hurry, told: false, done: () => done(path + '!'), fail: no({}), gone: no({gone: true}), offline: no({offline: true})});
       signal.addEventListener('abort', () => fail(signal.reason));
     }),
     write: (path, bytes) => written.push(path + ' ' + bytes),
@@ -492,7 +493,7 @@ test('a file that does not arrive is told and tried again', async () => {
   assert.equal(asked(), '');
   for (const wait of [10, 20, 40, 80, 80]) {
     for (const [, run] of timers.splice(0)) run();
-    assert.equal(asked(), 'b! c');
+    assert.equal(asked(), 'b c'); // Nobody waits for it any more.
     await answer('b c', 'fail');
     assert.deepEqual(timers.map(([ms]) => ms), [wait, wait]);
   }
@@ -517,6 +518,92 @@ test('a file that failed behind the game is tried at once when a match needs it'
   assert.deepEqual([over, asked()], [true, 'd']);
   await answer('d');
   assert.deepEqual(events, ['no a', 'finished']);
+});
+
+test('a match waits while the network is down, and does without a file that is not to be had', async () => {
+  const {queue, asked, answer, events, timers} = queueOf(named('a b c d e f g'));
+  const again = () => { for (const [, run] of timers.splice(0)) run(); };
+  queue.open(['e', 'f']);
+  assert.equal(asked(), 'e f');
+  const progress = [];
+  let over = false;
+  queue.gather(['a', 'b', 'c'], (done, total) => progress.push(`${done.files}/${total.files}`)).then(() => { over = true; });
+  assert.deepEqual([asked(), progress.join()], ['a!', '0/3']);
+  await answer('e a');
+  assert.equal(asked(), 'b! c!');
+
+  // Tried again at the same pace all the time. What else there is may come until then.
+  for (let i = 0; i < 6; i++) {
+    await answer('b c', 'offline');
+    assert.deepEqual([over, timers.splice(-2).map(([ms, run]) => (timers.push([ms, run]), ms))], [false, [5, 5]]);
+    if (!i) {
+      assert.equal(asked(), 'd');
+      await answer('f d');
+      assert.equal(asked(), 'g');
+    }
+    again();
+    assert.equal(asked(), 'b! c!');
+  }
+  assert.deepEqual(plain(queue.lost()), []);
+
+  // The server says no. The other one fails without a reason, and has failed often enough by now.
+  await answer('b', 'gone');
+  assert.deepEqual([over, plain(queue.lost()), progress.at(-1)], [false, ['b'], '2/3']);
+  await answer('c', 'fail');
+  assert.deepEqual([over, plain(queue.lost()), progress.at(-1)], [true, ['b', 'c'], '3/3']);
+  await queue.gather(['b', 'c', 'a']); // The next match does not wait for them either.
+  assert.equal(asked(), '');
+
+  // They still come when they can.
+  await answer('g');
+  again();
+  assert.equal(asked(), 'b c');
+  await answer('b c');
+  assert.deepEqual([plain(queue.lost()), events.at(-1)], [[], 'finished']);
+});
+
+test('when the network is back, everything that failed is tried again at once', async () => {
+  const {queue, asked, answer, timers} = queueOf(named('a b c'));
+  queue.open([]);
+  assert.equal(asked(), 'a b');
+  await answer('a b', 'offline');
+  assert.equal(asked(), 'c');
+  await answer('c', 'offline');
+  queue.gather(['b']);
+  assert.equal(asked(), 'b!');
+  await answer('b', 'offline');
+  queue.retry();
+  assert.equal(asked(), 'b!');
+  await answer('b');
+  assert.equal(asked(), 'a c');
+  for (const [, run] of timers.splice(0)) run(); // Their time comes all the same.
+  assert.equal(asked(), '');
+});
+
+test('a file that fails without a reason gets three tries before a match goes on without it', async () => {
+  const {queue, asked, answer, timers} = queueOf(named('a b'));
+  let over = false;
+  queue.gather(['a']).then(() => { over = true; });
+  for (const [tries, given] of [[1, false], [2, false], [3, true]]) {
+    assert.equal(asked(), 'a!');
+    await answer('a', 'fail');
+    assert.deepEqual([over, queue.lost().length], [given, given ? 1 : 0], `after ${tries}`);
+    timers.pop()[1]();
+  }
+});
+
+test('a match begins with its fighters, the arena and the first enemies', () => {
+  const kate = ['data/m_12.wav', 'data/mn03.wav', 'data/mg1.wav'];
+  const groups = [
+    {kind: 'object', id: 1, paths: ['f1', kate[0]]}, {kind: 'object', id: 7, paths: []}, {kind: 'object', id: 9, paths: ['f9']},
+    {kind: 'arena', id: 3, paths: ['bg3', 'data/010.wav']}, {kind: 'wave', stage: 0, wave: 0, paths: [kate[1]]},
+    {kind: 'wave', stage: 0, wave: 1, paths: ['w1', kate[2]]}, {kind: 'wave', stage: 0, wave: 2, paths: ['w2']},
+    {kind: 'arena', id: 4, paths: ['bg4']}, {kind: 'jukebox', paths: ['data/m_1.wav']},
+  ];
+  const window = {};
+  vm.runInNewContext(SOURCE, {window});
+  assert.deepEqual(plain(window.openingFiles(groups)), ['f1', 'f9', 'bg3', 'data/010.wav', 'w1']);
+  assert.deepEqual(plain(window.openingFiles([])), []);
 });
 
 test('nothing is written after another edition was chosen', async () => {

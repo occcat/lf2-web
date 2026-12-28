@@ -320,6 +320,9 @@ class WebTests(unittest.TestCase):
         assert.ok(functionWarning(3, battle) && functionWarning(4, battle));
         assert.ok(functionWarning(9, {...battle, stageMode:true}));
         assert.equal(functionWarning(9, battle), '');
+        // Nothing is lost yet while the match waits for its files.
+        const waiting = {inBattle: false, waitingForFiles: true, functionUnlocked: true};
+        assert.deepEqual([enabled(waiting), functionWarning(4, waiting)], [[4, 10, 11, 12], '']);
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
@@ -418,7 +421,7 @@ class WebTests(unittest.TestCase):
     def test_a_failed_download_is_explained(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
-                 for name in ("renewLinks", "download", "fetchFile", "laterFiles", "mountEdition")]
+                 for name in ("renewLinks", "download", "fetchFile", "laterFiles", "expectFiles", "mountEdition")]
         rules.append(re.search(r"^  const manifestOf = .*$", html, re.M)[0])
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
@@ -429,18 +432,18 @@ class WebTests(unittest.TestCase):
         const document = {getElementById: element};
         const [bootOverlay, bootTitle, bootSub, bootBar, telemetryEl, canvas] =
           ['bootOverlay', 'bootTitle', 'bootSub', 'bootBar', 'telemetry', 'canvas'].map(element);
-        let ready;
+        let ready, waiting = false;
         bootOverlay.classList = {add: () => { ready = true; }, remove: () => { ready = false; }};
-        Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: nothing, isReady: () => ready}});
+        Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: () => ({waitingForFiles: waiting}), isReady: () => ready}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
         const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(9).fill(nothing);
-        let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing, queue, steered;
+        let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing, queue, steered, givenUp;
         let masterVolPct, engineStarted = false, loads = 0;
-        const {assetName} = window, assets = window.createAssetCache({}), PORTRAIT = /^$/;
+        const {assetName} = window, assets = window.createAssetCache({}), PORTRAIT = /^$/, gathering = new Set();
         let broken;
         const loadInEngine = () => { loads++; atLoad = [...written]; if (broken) throw broken; };
-        let atLoad, atTitle, held;
+        let atLoad, atTitle, atStart, held, expected;
         const toasts = [], toast = text => toasts.push(text);
         const mountedNameByPath = new Map();
         const ensureFsDir = nothing;
@@ -448,7 +451,8 @@ class WebTests(unittest.TestCase):
         const unlinked = [];
         const Module = {
           FS: {writeFile: path => written.push(path), unlink: path => unlinked.push(path)},
-          holdFrames(on) { held = on; if (!on) atTitle = [...written]; },
+          expectFiles(paths) { expected = paths; },
+          holdFrames(on) { held = on; if (!on) [atTitle, atStart] = [[...written], expected]; },
           assetLayers: () => ({late: ['sprite/1.bmp', 'sprite/2.bmp', 'sprite/3.bmp', 'bg/1.bmp'], early: ['sprite/1.bmp']}),
           battleAssets: (ids, arena, stage) => ({groups: stage === 0
             ? [{kind: 'wave', paths: ['sprite/3.bmp']}, {kind: 'jukebox', paths: ['data/m_1.wav']}]
@@ -541,6 +545,7 @@ class WebTests(unittest.TestCase):
           assert.equal(atLoad.length, 201);
           assert.ok(atLoad.every(path => /\\.(dat|txt)$/.test(path)));
           assert.deepEqual([atTitle.slice(201).sort(), held], [title, false]);
+          assert.deepEqual(atStart, Object.keys(manifest().files)); // From now on, a match waits for its files.
           await all();
           assert.deepEqual(written.slice(204), ['/sprite/3.bmp', '/sprite/2.bmp', '/bg/1.bmp', '/replay.lfr']);
           assert.match(bootSub.textContent, /^正在下载标题画面 /);
@@ -555,6 +560,24 @@ class WebTests(unittest.TestCase):
           assert.equal(await mount(url => /sprite_3|other/.test(url) ? 404 : 200), true);
           for (let i = 0; i < 100; i++) await wait();
           assert.deepEqual([toasts, bootTitle.textContent, ready], [['部分游戏文件下载失败，稍后自动重试'], '正在启动游戏…', true]);
+
+          // A match does without files that the server does not have, or does not hand out. While no server answers at
+          // all, it waits.
+          const without = () => { expectFiles(); return Object.keys(manifest().files).filter(path => !expected.includes(path)); };
+          assert.deepEqual(without(), ['sprite/2.bmp', 'sprite/3.bmp']);
+          for (const [status, manifests, lost] of [['part', 200, 1], ['lost', 200, 1], [500, 'lost', 1], ['lost', 500, 1], ['lost', 'lost', 0]]) {
+            waiting = true;
+            toasts.length = 0;
+            assert.equal(await mount(url => /sprite_3/.test(url) ? status : ready && !url.startsWith('cas/') ? manifests : 200), true);
+            let over = false;
+            queue.gather(['sprite/3.bmp']).then(() => { over = true; });
+            for (let i = 0; i < 400; i++) await wait();
+            assert.deepEqual([without().length, over], [lost, !!lost], `${status} ${manifests}`);
+            assert.deepEqual(toasts, [status === 'part' ? '部分游戏文件下载失败，稍后自动重试' : '对局需要的文件下载失败，正在重试，按 Esc 可以返回']);
+          }
+          answer = () => 200;
+          await all();
+          assert.deepEqual([without(), written.at(-1)], [[], '/sprite/3.bmp']);
 
           // Another edition does not wait for what is still on its way.
           assert.equal(await mount(url => /sprite_3|other/.test(url) ? 'never' : 200), true);
@@ -571,32 +594,40 @@ class WebTests(unittest.TestCase):
 
     def test_files_of_the_fighters_and_the_match_come_first(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
-        steer = re.search(r"^  let steered = '';\n  function steerLoading\(.*?^  }$", html, re.S | re.M)[0]
+        steer = "\n".join(re.search(rf"^  {start}.*?^  }}$", html, re.S | re.M)[0]
+                          for start in ("let givenUp = ", "const withoutJukebox = ", r"function gatherBattle\("))
+        opening = re.search(r"^window.openingFiles = .*?^};$", (ROOT / "web/assets.js").read_text(encoding="utf-8"), re.S | re.M)[0]
         checks = """
         const assert = require('node:assert/strict');
-        let left = 5, calls;
+        let calls, lost = [], missing = [];
+        const activeManifest = {files: {f7: 0, bg: 0, w3: 0}};
         const queue = {
-          stats: () => ({here: {files: 0}, total: {files: left}}),
-          need: async paths => { calls.push('need ' + paths); throw new Error('offline'); },
+          lost: () => lost,
+          gather: async (paths, progress) => { calls.push('gather ' + paths); return progress; },
           prefer: paths => calls.push('prefer ' + paths),
         };
-        const Module = {battleAssets(ids, arena, stage, wave) {
-          calls.push([ids, arena, stage, wave].join('/'));
-          return {groups: [
-            ...ids.map(id => ({kind: 'object', paths: ['f' + id]})),
-            ...(arena < 0 ? [] : [{kind: 'arena', paths: ['bg']}]),
-            ...(stage < 0 ? [] : [{kind: 'arena', paths: ['bg1']}, {kind: 'wave', paths: ['w1', 'w2']}, {kind: 'arena', paths: ['bg2']}, {kind: 'wave', paths: ['w3']}]),
-            {kind: 'jukebox', paths: ['m']},
-          ]};
-        }};
+        const Module = {
+          battleAssets(ids, arena, stage, wave) {
+            calls.push([ids, arena, stage, wave].join('/'));
+            return {groups: [
+              ...ids.map(id => ({kind: 'object', paths: ['f' + id]})),
+              ...(arena < 0 ? [] : [{kind: 'arena', paths: ['bg']}]),
+              ...(stage < 0 ? [] : [{kind: 'arena', paths: ['bg1']}, {kind: 'wave', paths: ['w1', 'w2']}, {kind: 'arena', paths: ['bg2']}, {kind: 'wave', paths: ['w3']}]),
+              {kind: 'jukebox', paths: ['m']},
+            ]};
+          },
+          expectFiles: paths => calls.push('expect ' + paths),
+          wantedFiles: () => ({missing, next: [{kind: 'wave', paths: ['w3']}, {kind: 'arena', paths: ['bg2']}, {kind: 'jukebox', paths: ['m']}]}),
+        };
         const steer = state => {
           calls = [];
-          steerLoading({scene: 0, modeCursor: 0, activeBgId: 4, stageMode: false, stageId: 0, stagePhase: 0, survivalWave: 0, humanPlayers: [], fighters: [], armies: [], ...state});
+          const st = {scene: 0, modeCursor: 0, activeBgId: 4, stageMode: false, stageId: 0, humanPlayers: [], fighters: [], armies: [], missingFiles: 0, ...state};
+          steerLoading(st);
           return calls;
         };
         const player = charId => ({charId}), fighter = id => ({id});
 
-        assert.deepEqual(steer({}), ['/-1/-1/0', 'prefer ']);
+        assert.deepEqual(steer({}), ['expect f7,bg,w3', '/-1/-1/0', 'prefer ']);
         // Choosing: the fighter under the cursor, and nothing for one drawn by lot.
         assert.deepEqual(steer({scene: 2, humanPlayers: [player(-1)]}), []);
         assert.deepEqual(steer({scene: 2, humanPlayers: [player(7)]}), ['7/4/-1/0', 'prefer f7,bg']);
@@ -604,16 +635,33 @@ class WebTests(unittest.TestCase):
         assert.deepEqual(steer({scene: 2, humanPlayers: [player(7), player(9)]})[0], '7,9/4/-1/0');
         assert.deepEqual(steer({scene: 2, modeCursor: 1, humanPlayers: [player(7)]}), ['7/-1/0/0', 'prefer f7,bg1,w1,w2,bg2,w3']);
         assert.deepEqual(steer({scene: 7, armies: [{units: [{id: 30}, {id: 122}]}], humanPlayers: [player(7)]})[0], '7,30,122/4/-1/0');
-        // Playing: this part of the stage at once, the others in time.
-        const stage = {scene: 4, stageMode: true, stageId: 12, stagePhase: 2, fighters: [fighter(7), fighter(1), fighter(7)]};
-        assert.deepEqual(steer(stage), ['7,1/-1/12/2', 'need f7,f1,bg1,w1,w2', 'prefer f7,f1,bg1,w1,w2,bg2,w3']);
-        assert.deepEqual(steer({...stage, stagePhase: 3})[0], '7,1/-1/12/3');
-        assert.deepEqual(steer({...stage, stageId: 50, survivalWave: 8})[0], '7,1/-1/50/7');
-        assert.deepEqual(steer({scene: 4, fighters: [fighter(7)]}), ['7/4/-1/0', 'need f7,bg', 'prefer f7,bg']);
-        left = 0;
-        assert.deepEqual(steer(stage), []);
+
+        // Playing: the engine knows what holds the match up, and what comes next. Each file is asked for once.
+        const stage = {scene: 3, stageMode: true, stageId: 12, fighters: [fighter(7), fighter(1), fighter(7)]};
+        missing = ['f1', 'w1'];
+        assert.deepEqual(steer({...stage, missingFiles: 2}), ['gather f1,w1', 'prefer w3,bg2']);
+        missing = ['w1'];
+        assert.deepEqual(steer({...stage, missingFiles: 1}), ['prefer w3,bg2']);
+        missing = [];
+        assert.deepEqual(steer({...stage, scene: 4}), []);
+        assert.deepEqual(steer({...stage, scene: 4, stageId: 13}), ['prefer w3,bg2']);
+        missing = ['w3'];
+        assert.deepEqual(steer({...stage, stageId: 13, missingFiles: 1}), ['gather w3', 'prefer w3,bg2']);
+        // The match does not wait for what cannot be had.
+        lost = ['w3'];
+        missing = [];
+        assert.deepEqual(steer({...stage, stageId: 13}), ['expect f7,bg']);
+        assert.deepEqual(steer({...stage, stageId: 13}), []);
+        lost = [];
+        assert.deepEqual(steer({...stage, stageId: 13}), ['expect f7,bg,w3']);
+
+        // In a room, everybody gets what the match begins with. It will not wait.
+        calls = [];
+        gatherBattle([7, 1], -1, 12, 'progress').then(progress => {
+          assert.deepEqual([calls, progress], [['7,1/-1/12/0', 'prefer f7,f1,bg1,w1,w2,bg2,w3', 'gather f7,f1,bg1,w1,w2'], 'progress']);
+        }).catch(error => { console.error(error); process.exit(1); });
         """
-        subprocess.run(["node"], input=steer + checks, encoding="utf-8", check=True, timeout=10)
+        subprocess.run(["node"], input="\n".join(["const window = {};", opening, steer, checks]), encoding="utf-8", check=True, timeout=10)
 
     def test_quick_starts_do_what_they_say(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")

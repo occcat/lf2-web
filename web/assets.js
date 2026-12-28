@@ -239,21 +239,33 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
   };
 };
 
+// What has to be there before a match begins, of all that `lf2_web_battle_assets` lists for it: the fighters, the arena
+// and the first enemies. Music starts whenever it comes.
+window.openingFiles = groups => {
+  const music = /^data\/(m_|mn|mg)/;
+  const lists = groups.map(({kind, paths}) => ({kind, paths: paths.filter(path => !music.test(path))}));
+  const first = [lists.find(({kind}) => kind === 'arena'), lists.find(({kind, paths}) => kind === 'wave' && paths.length)];
+  return lists.filter(list => list.kind === 'object' || first.includes(list)).flatMap(({paths}) => paths);
+};
+
 // Brings the files of one edition, a few at a time, in the order in which the game needs them. Files with the same
 // content come once.
 //
 // `files` lists what the manifest says about each path that is not there yet. `bring(path, info, hurry, signal)` gets
-// the content of one, and `write(path, bytes, info)` hands it to the game. While somebody waits for files, only those
-// are asked for. The others come behind the game, once `open()` allows it, and leave `spare` of the `lanes` free for
-// what may be needed at any moment. Browsers open only six connections to a server that speaks HTTP/1.1 and sort the
-// requests by their priority. Over HTTP/2, more lanes make up for the delay of each request.
+// the content of one. If it fails, the error says `gone` when the server has not got the file, and `offline` when no
+// server answers at all. `write(path, bytes, info)` hands the content to the game.
+//
+// While somebody waits for files, only those are asked for. The others come behind the game, once `open()` allows it,
+// and leave `spare` of the `lanes` free for what may be needed at any moment. Browsers open only six connections to a
+// server that speaks HTTP/1.1 and sort the requests by their priority. Over HTTP/2, more lanes make up for the delay of
+// each request.
 window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed = () => {}, finished = () => {}, retry = 5000}) => {
   const {assetName} = window;
   const byPath = new Map();
   const all = new Map(); // By name.
   for (const [path, info] of files) {
     const name = assetName(info.url);
-    if (!all.has(name)) all.set(name, {info, paths: [], bytes: info.compressedSize ?? info.size, state: 'waiting', failures: 0});
+    if (!all.has(name)) all.set(name, {info, paths: [], bytes: info.compressedSize ?? info.size, state: 'waiting', failures: 0, lost: false});
     all.get(name).paths.push(path);
     byPath.set(path, all.get(name));
   }
@@ -268,6 +280,9 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
 
   // Paths that are here already, or that this edition does not have, are left out.
   const missing = paths => new Set(Array.from(paths, path => byPath.get(path)).filter(file => file && file.state !== 'here'));
+  const awaited = file => [...waits].some(({files}) => files.has(file));
+  // Whether files that somebody waits for are on their way. Those that have failed get their next try later.
+  const busy = () => [...waits].some(({files}) => [...files].some(file => file.state !== 'failed'));
   const sum = list => ({files: list.length, bytes: list.reduce((bytes, file) => bytes + file.bytes, 0)});
 
   function take(list) {
@@ -280,7 +295,7 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
   function fill() {
     while (!signal.aborted && running.size < lanes) {
       const hurried = take(urgent);
-      const file = hurried ?? (open && !waits.size && running.size < lanes - spare ? take(next) ?? take(rest) : null);
+      const file = hurried ?? (open && running.size < lanes - spare && !busy() ? take(next) ?? take(rest) : null);
       if (!file) return;
       const run = get(file, !!hurried).finally(() => {
         running.delete(run);
@@ -299,58 +314,73 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
       file.state = 'here';
       here.files++;
       here.bytes += file.bytes;
-      for (const wait of waits) {
-        if (!wait.files.delete(file)) continue;
-        wait.progress();
-        if (!wait.files.size) wait.end();
-      }
+      for (const wait of waits) wait.without(file);
       if (open && here.files === all.size) finished();
     } catch (error) {
       if (signal.aborted) return;
       file.state = 'failed';
+      file.failures++;
+      file.lost ||= !!error.gone || !error.offline && file.failures >= 3;
       for (const wait of waits) {
-        if (!wait.files.has(file)) continue;
-        hurry = true;
-        wait.end(error);
+        if (!wait.patient && wait.files.has(file)) wait.end(error);
+        else if (file.lost) wait.without(file);
       }
       failed(error);
       // The connection may be back later. The game goes on without the file until then.
-      setTimeout(() => {
-        if (file.state !== 'failed') return; // Someone needed it before.
-        file.state = 'waiting';
-        (hurry ? urgent : rest).push(file);
-        fill();
-      }, retry * 2 ** Math.min(file.failures++, 4));
+      setTimeout(() => again([file]), awaited(file) ? retry : retry * 2 ** Math.min(file.failures - 1, 4));
     }
+  }
+
+  // Those that somebody needed in the meantime are on their way already.
+  function again(files) {
+    for (const file of files) {
+      if (file.state !== 'failed') continue;
+      file.state = 'waiting';
+      (awaited(file) ? urgent : rest).push(file);
+    }
+    fill();
+  }
+
+  function ask(files, patient, progress) {
+    const total = sum([...files]);
+    for (const file of files) if (file.state === 'failed') file.state = 'waiting';
+    urgent = [...files, ...urgent.filter(file => !files.has(file))];
+    return new Promise((done, fail) => {
+      if (!files.size) return done();
+      const wait = {
+        files, patient,
+        progress() {
+          const left = sum([...files]);
+          progress({files: total.files - left.files, bytes: total.bytes - left.bytes}, total);
+        },
+        without(file) {
+          if (!files.delete(file)) return;
+          wait.progress();
+          if (!files.size) wait.end();
+        },
+        end(error) {
+          waits.delete(wait);
+          if (error) fail(error);
+          else done();
+        },
+      };
+      waits.add(wait);
+      wait.progress();
+      fill();
+    });
   }
 
   return {
     // Done when all of `paths` are here, fails as soon as one cannot be had. `progress({files, bytes}, total)` tells
-    // how far it is. What was waited for before comes after these.
-    need(paths, progress = () => {}) {
-      const files = missing(paths);
-      const total = sum([...files]);
-      for (const file of files) if (file.state === 'failed') file.state = 'waiting';
-      urgent = [...files, ...urgent.filter(file => !files.has(file))];
-      return new Promise((done, fail) => {
-        if (!files.size) return done();
-        const wait = {
-          files,
-          progress() {
-            const left = sum([...files]);
-            progress({files: total.files - left.files, bytes: total.bytes - left.bytes}, total);
-          },
-          end(error) {
-            waits.delete(wait);
-            if (error) fail(error);
-            else done();
-          },
-        };
-        waits.add(wait);
-        wait.progress();
-        fill();
-      });
-    },
+    // how far it is, for the first time at once. What was waited for before comes after these.
+    need: (paths, progress = () => {}) => ask(missing(paths), false, progress),
+
+    // The same for a match, which can do without a picture. What cannot be had is tried again, for as long as the
+    // network is down. Files that are `lost` are not waited for. This never fails.
+    gather: (paths, progress = () => {}) => ask(new Set([...missing(paths)].filter(file => !file.lost)), true, progress),
+
+    // The paths that the server does not have, or that failed again and again. They may still come later.
+    lost: () => [...all.values()].filter(file => file.lost && file.state !== 'here').flatMap(file => file.paths),
 
     // These come before the rest when nobody waits.
     prefer(paths) {
@@ -367,6 +397,9 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
       fill();
     },
 
+    // The network is back: what has failed is tried again at once.
+    retry: () => again(all.values()),
+
     // Nothing is written any more after this. Done when nothing is on its way.
     async stop() {
       stopping.abort(new DOMException('another edition', 'AbortError'));
@@ -374,8 +407,8 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
     },
 
     stats() {
-      const awaited = new Set([...waits].flatMap(wait => [...wait.files]));
-      return {here: {...here}, total: sum([...all.values()]), awaited: sum([...awaited])};
+      const lacking = new Set([...waits].flatMap(wait => [...wait.files]));
+      return {here: {...here}, total: sum([...all.values()]), awaited: sum([...lacking])};
     },
   };
 };

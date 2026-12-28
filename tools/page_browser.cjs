@@ -180,6 +180,7 @@ class Page {
   }
 
   // `rule(path)` returns undefined to let a request pass, 'fail', a status code, or a delay like {wait: 500}.
+  // `wait` can also be a promise.
   async intercept(rule) {
     this.rule = rule;
     await this.send(rule ? 'Fetch.enable' : 'Fetch.disable', rule ? {patterns: [{urlPattern: '*'}]} : {});
@@ -187,7 +188,7 @@ class Page {
 
   async answer({requestId, request}) {
     const what = this.rule?.(new URL(request.url).pathname);
-    if (what?.wait) await sleep(what.wait);
+    if (what?.wait) await (typeof what.wait === 'number' ? sleep(what.wait) : what.wait);
     const reply = what === 'fail' ? this.send('Fetch.failRequest', {requestId, errorReason: 'ConnectionFailed'})
       : typeof what === 'number' ? this.send('Fetch.fulfillRequest', {requestId, responseCode: what})
       : this.send('Fetch.continueRequest', {requestId});

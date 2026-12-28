@@ -27,6 +27,8 @@
     'lf2_web_get_state_json',
     'lf2_web_asset_layers',
     'lf2_web_battle_assets',
+    'lf2_web_expect_files',
+    'lf2_web_wanted_files',
     'lf2_web_online_options',
     'lf2_web_online_build',
     'lf2_web_online_begin',
@@ -302,6 +304,17 @@
     return withTempBytes(enc.encode(ids.join(',')), function (ptr, len) {
       return JSON.parse(utf8ToString(wasmExports.lf2_web_battle_assets(ptr, len, arena, stage, firstWave)));
     });
+  };
+
+  // Names the files that will come, so that a match waits for those it needs. Returns how many the engine waits for.
+  Module.expectFiles = function expectFiles(paths) {
+    return withTempBytes(enc.encode(paths.join('\n')), function (ptr, len) {
+      return wasmExports.lf2_web_expect_files(ptr, len);
+    });
+  };
+
+  Module.wantedFiles = function wantedFiles() {
+    return JSON.parse(utf8ToString(wasmExports.lf2_web_wanted_files()));
   };
 
   // --- Stage-2 Lua Mod Evaluation & VFS Hot-Reload Bridge ---

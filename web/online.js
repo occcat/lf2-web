@@ -1,6 +1,6 @@
 'use strict';
 
-window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) => {
+window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather}) => {
   const byId = id => document.getElementById(id);
   const toggle = byId('onlineToggle');
   const modal = byId('onlineModal');
@@ -24,6 +24,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
   let match = null, frame = 0, finished = false;
   let draft = {}, pings = 0, pongs = 0;
+  let lineup = '', percent = null, eager = false; // See collect().
   const now = () => Math.floor(performance.now()) >>> 0;
   function notice(text = '', error = false) {
     message.dataset.error = String(error);
@@ -81,6 +82,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     send({type, ...(type === 'config' ? {config: value} : value)});
     beat();
     draft.until = pings;
+    eager = false;
+    collect();
+    showReady();
   }
   function beat() {
     pings++;
@@ -88,6 +92,35 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   }
   const view = () => ({...room, config: draft.config ?? structuredClone(room.config),
     players: room.players.map((player, i) => i === room.slot ? {...player, ...draft.select} : player)});
+  // A match online never waits for files, so everybody gets them in the room: those of all fighters, and of the arena or
+  // of the first enemies. `percent` tells how far that is, or is null when all are here. Until then this player cannot be
+  // ready. One who is `eager` has asked to be, and will be as soon as the files are here.
+  function collect() {
+    const {players, config: {mode, map, bots}} = view();
+    const ids = [...new Set([...players, ...bots].map(seat => seat.fighter))];
+    const wanted = [mode ? 'stage' : 'map', map, ...ids].join();
+    if (wanted === lineup) return;
+    lineup = wanted;
+    percent = null;
+    gather(ids, mode ? -1 : map, mode ? map : -1, (done, total) => {
+      if (lineup !== wanted) return;
+      percent = Math.floor(100 * done.bytes / total.bytes);
+      showReady();
+    }).then(() => {
+      if (lineup !== wanted) return;
+      percent = null;
+      if (eager) send({type: 'ready', ready: true});
+      eager = false;
+      showReady();
+    });
+  }
+  function showReady() {
+    const button = byId('netReady');
+    if (!button) return;
+    const {ready} = view().players[room.slot];
+    button.textContent = ready ? '取消准备' : percent === null ? '准备' : eager ? `正在下载 ${percent}%` : `准备（已下载 ${percent}%）`;
+    button.className = ready || eager ? '' : 'primary';
+  }
   const maps = mode => mode === 2 ? {50: '无限波次'} : mode === 1
     ? Object.fromEntries(catalog.stages.map(id => [id, '第 ' + (Math.floor(id / 10) + 1) + '–' + (id % 10 + 1) + ' 关']))
     : Object.fromEntries(catalog.maps.map(m => [m.id, m.name || '场地 ' + m.id]));
@@ -120,7 +153,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
         ${state}</div>`;
     });
     const ready = players.length >= 2 && players.every(p => p.ready && p.connected);
-    const status = lobby ? (players.length < 2 ? '点击房间号复制，邀请朋友加入' :
+    const status = lobby ? (eager ? '对局文件到齐后自动准备' : players.length < 2 ? '点击房间号复制，邀请朋友加入' :
       ready ? (host ? '全员已准备' : '等待房主开始') : '选好角色后请准备，修改规则需重新准备') :
       phase === 'waiting' ? '对局已暂停，掉线席位保留 45 秒' : '每位玩家使用自己的 1P 键位。打开面板时停止本机输入。';
     main.innerHTML = `<div class="row">
@@ -135,7 +168,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     <div class="row"><small>${status}</small><div class="spacer"></div>
       ${host && lobby && seats.length < 8 && c.bots.length < 6 ? '<button id="netBot">＋ 添加电脑</button>' : ''}</div>
     <footer><button id="netLeave">退出房间</button><div class="spacer"></div>
-      ${lobby ? `<button id="netReady" class="${mine.ready ? '' : 'primary'}">${mine.ready ? '取消准备' : '准备'}</button>
+      ${lobby ? `<button id="netReady"></button>
       ${host ? `<button id="netStart" class="primary" ${ready ? '' : 'disabled'}>开始游戏</button>` : ''}` :
       '<button class="primary" id="netBack">返回游戏</button>'}
     </footer>`;
@@ -148,10 +181,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
       byId('netBack').onclick = hide;
       return;
     }
+    showReady();
     byId('netReady').onclick = () => {
       game.unlockAudio();
       notice();
-      send({type: 'ready', ready: !mine.ready});
+      if (mine.ready || percent === null) return send({type: 'ready', ready: !mine.ready});
+      eager = !eager;
+      render();
     };
     if (host) byId('netStart').onclick = () => { game.unlockAudio(); send({type: 'start'}); };
     // What is on the screen can be some changes behind. A computer that is gone by now is left alone.
@@ -235,9 +271,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     const current = match, start = now();
     const poll = () => {
       if (match !== current) return;
-      const loading = game.getState().scene === 3;
-      if (!loading || document.hidden || now() - start > 30000) return done();
-      notice('正在加载战斗资源');
+      const {scene, missingFiles} = game.getState();
+      if (scene !== 3 && !missingFiles || document.hidden || now() - start > 30000) return done();
+      notice(missingFiles ? `正在下载对局文件，还差 ${missingFiles} 个` : '正在加载战斗资源');
       setTimeout(poll, 50);
     };
     poll();
@@ -293,9 +329,21 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     } else if (m.type === 'room') {
       const entering = busy;
       if (room && m.players.length > room.players.length) notice();
+      // Everybody has to look at new rules or players before being ready. The host has seen the rules already.
+      if (room?.players.length !== m.players.length ||
+          m.slot && JSON.stringify(room.config) !== JSON.stringify(m.config)) eager = false;
       room = m;
       busy = false;
       lock(true);
+      if (m.phase === 'lobby') {
+        collect();
+        // Another player has changed fighter after this one was ready. A change of one's own is on the way until the relay
+        // has answered.
+        if (percent !== null && m.players[m.slot].ready && !eager && !draft.until) {
+          eager = true;
+          send({type: 'ready', ready: false});
+        }
+      }
       // A match may have ended on another client while we were offline.
       if (m.phase === 'lobby') stopMatch();
       if (m.phase === 'waiting') {
@@ -348,6 +396,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
     disconnect();
     stopMatch();
     resume = room = null;
+    lineup = '';
+    eager = false;
     store('resume', '');
     deadline = 0;
     busy = false;

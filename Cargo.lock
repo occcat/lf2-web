@@ -1340,6 +1340,7 @@ dependencies = [
  "lf2-testkit",
  "notify",
  "pollster",
+ "serde_json",
  "symphonia",
  "wgpu",
  "winit",

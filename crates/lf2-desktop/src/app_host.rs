@@ -18,6 +18,8 @@ use lf2_net::MatchLobby;
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::room::RoomClient;
+use crate::room_host::ROOM_POLL_MS;
 use crate::saved_controls;
 use crate::sfx::SfxSender;
 
@@ -28,6 +30,18 @@ pub struct AppDesktopHost {
     pub(crate) lobby: Option<MatchLobby>,
     /// Where "Host Game" waits: on all networks this computer is in.
     pub(crate) host_ip: IpAddr,
+    /// The seat in an online room, or the attempt to get one.
+    pub(crate) room: Option<RoomClient>,
+    /// What the others in a room call this player. Made up when it is first needed.
+    pub(crate) room_name: String,
+    /// Get ready in a room without being asked.
+    pub(crate) room_unattended: bool,
+    /// The run is about one match in a room and ends with it.
+    pub(crate) room_run: bool,
+    pub(crate) room_over: bool,
+    pub(crate) room_seated: bool,
+    /// Why such a run got no seat, or lost it.
+    pub(crate) room_failure: Option<String>,
     assets_dir: PathBuf,
     title: String,
     mounted_files: usize,
@@ -61,6 +75,13 @@ impl AppDesktopHost {
             app,
             lobby: None,
             host_ip: Ipv4Addr::UNSPECIFIED.into(),
+            room: None,
+            room_name: String::new(),
+            room_unattended: false,
+            room_run: false,
+            room_over: false,
+            room_seated: false,
+            room_failure: None,
             assets_dir,
             title,
             mounted_files,
@@ -177,7 +198,7 @@ impl AppDesktopHost {
                 HostCallbackEvent::NetHost { port } => self.host_from_menu(port),
                 HostCallbackEvent::NetConnect { ip, port } => self.join_from_menu(&ip, port),
                 HostCallbackEvent::NetCancel => self.lobby = None,
-                HostCallbackEvent::Room(_) => {}
+                HostCallbackEvent::Room(command) => self.room_command(command),
                 // Only in the browser: outside it the game shows its own screens for these.
                 HostCallbackEvent::ShowKateModal | HostCallbackEvent::OpenOnline => {}
                 HostCallbackEvent::QuitRequested => {}
@@ -188,6 +209,7 @@ impl AppDesktopHost {
 
 impl DesktopEngineHost for AppDesktopHost {
     fn on_key(&mut self, vk: u8, down: bool) {
+        self.room_key(vk, down);
         if down {
             self.app.send_vk_down(vk);
         } else {
@@ -202,9 +224,10 @@ impl DesktopEngineHost for AppDesktopHost {
 
     fn tick(&mut self, dt_ms: f64) -> bool {
         self.poll_lobby(dt_ms);
+        self.poll_room(dt_ms);
         let keep = self.app.tick_with_dt_ms(dt_ms);
         self.drain_app_events();
-        keep
+        keep && !self.room_over
     }
 
     fn take_fullscreen_toggle(&mut self) -> bool {
@@ -212,7 +235,20 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 
     fn ms_until_next_step(&self) -> f64 {
-        self.app.ms_until_next_step()
+        let step = self.app.ms_until_next_step();
+        // The frames of a room match come from the relay, not from the clock.
+        match self.room {
+            Some(_) => step.min(ROOM_POLL_MS),
+            None => step,
+        }
+    }
+
+    fn runs_in_real_time(&self) -> bool {
+        self.room_run
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.room_failure.clone()
     }
 
     fn frame_serial(&self) -> u32 {

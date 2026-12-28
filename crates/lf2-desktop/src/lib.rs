@@ -18,6 +18,12 @@ pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod netplay;
 pub mod notice;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod room;
+#[cfg(not(target_arch = "wasm32"))]
+mod room_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod room_link;
 pub mod saved_controls;
 pub mod sfx;
 

@@ -55,9 +55,12 @@ id: 207 type: 3 file: data\ball.dat
 id: 30 type: 0 file: data\unused.dat
 id: 301 type: 5 file: data\music.dat
 id: 36 type: 0 file: data\host.dat
+id: 100 type: 1 file: data\stick.dat
 <object_end>
 <background>
 id: 0 file: bg\arena.dat
+id: 4 file: BG\hall.dat
+id: 2 file: bg\roof.dat
 <background_end>
 "
         .to_vec(),
@@ -67,6 +70,8 @@ id: 0 file: bg\arena.dat
             r"
 <bmp_begin>
 name: {name}
+head: Sprite\{name}_f.bmp
+small: Sprite\{name}_s.bmp
 file(0-69): sprite\{name}.bmp w: 79 h: 79 row: 10 col: 7
 file(70-139): sprite\{name}_1.bmp w: 79 h: 79 row: 10 col: 7
 walking_speed 4.0
@@ -87,8 +92,25 @@ walking_speed 4.0
         write(&format!("data/{name}.dat"), encrypt_dat(dat.as_bytes()));
         write(&format!("sprite/{name}.bmp"), bmp(800, 560, 1));
         write(&format!("sprite/{name}_1.bmp"), bmp(800, 560, 2));
+        write(&format!("sprite/{name}_f.bmp"), bmp(120, 120, 3));
+        write(&format!("sprite/{name}_s.bmp"), bmp(40, 45, 4));
         write(&format!("data/{name}.wav"), wav());
     }
+    // Falls from the sky in any battle, and sounds like one of the fixed battle sounds.
+    let stick = br"
+<bmp_begin>
+name: stick
+weapon_hp: 200
+weapon_drop_sound: data\001.wav
+file(0-9): sprite\stick.bmp w: 48 h: 48 row: 10 col: 1
+<bmp_end>
+<frame> 0 in_the_sky
+  pic: 0 state: 1000 wait: 1 next: 0 centerx: 24 centery: 24
+<frame_end>
+";
+    write("data/stick.dat", encrypt_dat(stick));
+    write("sprite/stick.bmp", bmp(490, 49, 1));
+    write("data/001.wav", wav());
     let ball = br"
 <bmp_begin>
 name: ball
@@ -139,6 +161,15 @@ transparency: 0 width: 1600 x: 0 y: 128 height: 200
 layer_end
 ";
     write("bg/arena.dat", encrypt_dat(arena));
+    // The first two chapters are played in these, the third one stays in the second.
+    for name in ["hall", "roof"] {
+        let dat = format!(
+            "name: {name}\nwidth: 1000\nzboundary: 350 500\nshadow: bg\\shadow.bmp\nshadowsize: 37 9\n\
+             layer: BG\\{name}.bmp\ntransparency: 0 width: 1000 x: 0 y: 128 height: 200\nlayer_end\n"
+        );
+        write(&format!("bg/{name}.dat"), encrypt_dat(dat.as_bytes()));
+        write(&format!("bg/{name}.bmp"), bmp(800, 200, 2));
+    }
     write("bg/shadow.bmp", bmp(37, 9, 4));
     write("bg/wall.bmp", bmp(800, 200, 5));
     files

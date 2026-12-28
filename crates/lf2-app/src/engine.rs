@@ -3,6 +3,7 @@
 //! `BgmController`, fixed-timestep simulation (`33ms` / `3ms` fast-forward),
 //! 7-step hot-reload (`reload_edition_assets`), and the deterministic Online Room Driver.
 
+use crate::asset_query::{battle_assets, groups_to_json, AssetLayers, BattleQuery};
 use crate::battle_render::{
     compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
 };
@@ -14,7 +15,7 @@ use crate::menu_render::{
 };
 use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
 use crate::present::{active_background, PresentState};
-use crate::prewarm::BattlePrewarm;
+use crate::prewarm::{first_stage_background, BattlePrewarm};
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
     battle_setup::format_battle_formation,
@@ -1191,29 +1192,9 @@ impl Lf2App {
             if stage_id == 0 && db.stages.get(0).is_none() && db.stages.get(1).is_some() {
                 stage_id = 1;
             }
-            let is_survival = stage_id >= 50;
-            let mut stage_bg_idx = ((stage_id / 10).min(5) + 1) as usize;
-            if is_survival && db.stages.get(50).is_none() {
-                if let Some((bi, _)) = db
-                    .backgrounds
-                    .iter()
-                    .enumerate()
-                    .find(|(_, b)| (794..=1280).contains(&b.width))
-                {
-                    stage_bg_idx = bi;
-                }
-            }
-            if let Some(bg) = db.backgrounds.get(stage_bg_idx) {
+            if let Some((bg_idx, bg)) = first_stage_background(&db, stage_id) {
                 self.active_bg_id = bg.id;
-                self.world.set_background(bg, stage_bg_idx);
-            } else if let Some((bi, bg)) = db
-                .backgrounds
-                .iter()
-                .enumerate()
-                .find(|(_, b)| b.id == stage_bg_idx as i32)
-            {
-                self.active_bg_id = bg.id;
-                self.world.set_background(bg, bi);
+                self.world.set_background(bg, bg_idx);
             }
             stage_id_to_start = Some(stage_id);
         }
@@ -1472,6 +1453,36 @@ impl Lf2App {
             return "{}".to_string();
         };
         build_online_options_json(db)
+    }
+
+    /// The files that may arrive after the title screen, see [`AssetLayers`].
+    pub fn asset_layers_json(&self) -> String {
+        let layers = self.db.as_ref().map(|db| AssetLayers::compute(db));
+        layers.unwrap_or_default().to_json()
+    }
+
+    /// The files of a match in the order it needs them, see [`battle_assets`]. `objects` are ids
+    /// with commas between them. A negative `arena` or `stage` stands for none.
+    pub fn battle_assets_json(
+        &self,
+        objects: &str,
+        arena: i32,
+        stage: i32,
+        first_wave: i32,
+    ) -> String {
+        let query = BattleQuery {
+            objects: (objects.split(','))
+                .filter_map(|id| id.trim().parse().ok())
+                .collect(),
+            arena: (arena >= 0).then_some(arena),
+            stage: u32::try_from(stage).ok(),
+            first_wave: first_wave.max(0) as u32,
+        };
+        let groups = self.db.as_ref().map(|db| {
+            let layers = AssetLayers::compute(db);
+            battle_assets(db, &layers, &query)
+        });
+        groups_to_json(&groups.unwrap_or_default())
     }
 
     /// Replaces the world before a match that runs on several machines.

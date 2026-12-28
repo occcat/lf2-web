@@ -1,5 +1,7 @@
 """Cover the matrix's input, grapple and spawn semantics with synthetic frames."""
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -7,8 +9,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from move_guide import moves_for, parse_frames, repair_move_frames
 from qa_moves import (
+    EDITIONS,
     basic_cases_for,
     build_edition,
+    build_matrix,
     command_edges,
     copy_routes,
     describe_path,
@@ -275,6 +279,24 @@ class MoveMatrixTests(unittest.TestCase):
         })
         original, = edition["invalid_edges"]
         self.assertEqual((original["raw_target"], original["effective_target"]), (29, 294))
+
+    def test_an_edition_without_moves_is_an_error(self):
+        data = {
+            "data/data.txt": "<object> id: 1 type: 0 file: one.dat <object_end>",
+            "one.dat": "<frame> 0 standing\n state: 0 hit_Fa: 251\n<frame_end>\n<frame> 251 ball\n state: 3 next: 999\n<frame_end>",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "manifests").mkdir()
+            for edition in EDITIONS:
+                family = edition if edition in ("ntsd", "vanilla") else "kate"
+                (root / "manifests" / f"{edition}.json").write_text(json.dumps({"files": {}, "family": family}), encoding="utf-8")
+            with patch("qa_moves.read_asset", side_effect=lambda files, root, path, family: data.get(path, "")):
+                self.assertTrue(all(plan["cases"] for plan in build_matrix(root).values()))
+            # Bytes that nobody can read, like those of a compressed file to a tool from before there were any.
+            with patch("qa_moves.read_asset", side_effect=lambda files, root, path, family:
+                       "" if family == "ntsd" else data.get(path, "")), self.assertRaisesRegex(SystemExit, "^ntsd 没有读出任何招式"):
+                build_matrix(root)
 
     def test_basic_cases_use_native_actions_without_overridden_inputs(self):
         frames = parse_frames("""

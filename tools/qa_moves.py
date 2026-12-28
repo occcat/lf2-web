@@ -478,11 +478,15 @@ def build_edition(root, edition, manifest):
 
 
 def build_matrix(root):
-    return {
+    matrix = {
         edition: build_edition(root, edition, json.loads(
             (root / "manifests" / (edition + ".json")).read_text(encoding="utf-8")))
         for edition in EDITIONS
     }
+    # The scenes and audits made from an empty matrix would look as if all had passed.
+    if empty := [edition for edition, plan in matrix.items() if not plan["cases"]]:
+        raise SystemExit(f"{'、'.join(empty)} 没有读出任何招式，没有写出结果。请确认 {root} 是完整的资源目录，并且与当前代码是同一时期的格式。")
+    return matrix
 
 
 def main():

@@ -327,13 +327,18 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
       }
       failed(error);
       // The connection may be back later. The game goes on without the file until then.
-      setTimeout(() => {
-        if (file.state !== 'failed') return; // Someone needed it before.
-        file.state = 'waiting';
-        (awaited(file) ? urgent : rest).push(file);
-        fill();
-      }, awaited(file) ? retry : retry * 2 ** Math.min(file.failures - 1, 4));
+      setTimeout(() => again([file]), awaited(file) ? retry : retry * 2 ** Math.min(file.failures - 1, 4));
     }
+  }
+
+  // Those that somebody needed in the meantime are on their way already.
+  function again(files) {
+    for (const file of files) {
+      if (file.state !== 'failed') continue;
+      file.state = 'waiting';
+      (awaited(file) ? urgent : rest).push(file);
+    }
+    fill();
   }
 
   function ask(files, patient, progress) {
@@ -391,6 +396,9 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
       if (here.files === all.size) finished();
       fill();
     },
+
+    // The network is back: what has failed is tried again at once.
+    retry: () => again(all.values()),
 
     // Nothing is written any more after this. Done when nothing is on its way.
     async stop() {

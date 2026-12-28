@@ -562,6 +562,24 @@ test('a match waits while the network is down, and does without a file that is n
   assert.deepEqual([plain(queue.lost()), events.at(-1)], [[], 'finished']);
 });
 
+test('when the network is back, everything that failed is tried again at once', async () => {
+  const {queue, asked, answer, timers} = queueOf(named('a b c'));
+  queue.open([]);
+  assert.equal(asked(), 'a b');
+  await answer('a b', 'offline');
+  assert.equal(asked(), 'c');
+  await answer('c', 'offline');
+  queue.gather(['b']);
+  assert.equal(asked(), 'b!');
+  await answer('b', 'offline');
+  queue.retry();
+  assert.equal(asked(), 'b!');
+  await answer('b');
+  assert.equal(asked(), 'a c');
+  for (const [, run] of timers.splice(0)) run(); // Their time comes all the same.
+  assert.equal(asked(), '');
+});
+
 test('a file that fails without a reason gets three tries before a match goes on without it', async () => {
   const {queue, asked, answer, timers} = queueOf(named('a b'));
   let over = false;

@@ -2192,7 +2192,7 @@ function icon(name) {
       steered = '';
       gathering.clear();
       givenUp = null;
-      let warned = -Infinity;
+      const warned = new Map();
       queue = window.createAssetQueue({
         // The engine never reads .db and .mid.
         files: entries.filter(([path]) => !mountedNameByPath.has('/' + path) && !/\.(db|mid)$/.test(path)),
@@ -2203,10 +2203,12 @@ function icon(name) {
           mountedNameByPath.set('/' + path, assetName(info.url));
         },
         failed({gone}) {
-          if (!window.__lf2KateWeb.isReady() || performance.now() - warned < 60000) return;
-          warned = performance.now();
-          toast(!gone && window.__lf2KateWeb.getState().waitingForFiles
-            ? '对局需要的文件下载失败，正在重试，按 Esc 可以返回' : '部分游戏文件下载失败，稍后自动重试');
+          if (!window.__lf2KateWeb.isReady()) return;
+          const text = !gone && window.__lf2KateWeb.getState().waitingForFiles
+            ? '对局需要的文件下载失败，正在重试，按 Esc 可以返回' : '部分游戏文件下载失败，稍后自动重试';
+          if (performance.now() - warned.get(text) < 60000) return;
+          warned.set(text, performance.now());
+          toast(text);
         },
         finished: () => assets.settle(),
       });
@@ -2715,6 +2717,7 @@ function updateDrawerScopeButtons() {
     const {here, total} = queue.stats();
     if (here.files < total.files) steerLoading(window.__lf2KateWeb.getState());
   }, 100);
+  window.addEventListener('online', () => queue?.retry());
 
   let lastStatus = '';
   setInterval(() => {

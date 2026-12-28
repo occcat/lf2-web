@@ -105,11 +105,11 @@ async function boot({page, album, edition, url, browser}) {
   // A match whose files are still on their way. While the line is down it waits, and can be left.
   const early = await browser.open();
   await early.size(1280, 800);
-  let line = 'up';
-  await early.intercept(name => line === 'down' ? 'fail' : heavy(name) ? {wait: 150} : undefined);
+  const online = on => early.send('Network.emulateNetworkConditions', {offline: !on, latency: 0, downloadThroughput: -1, uploadThroughput: -1});
+  await early.intercept(name => heavy(name) ? {wait: 150} : undefined);
   await early.go(url);
   await early.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
-  line = 'down';
+  await online(false);
   const begin = async () => {
     await early.clickOn('#quickActionGroup button');
     await early.until('window.__lf2KateWeb.getState().waitingForFiles', 'the match to wait for its files', 5000);
@@ -124,7 +124,7 @@ async function boot({page, album, edition, url, browser}) {
     left.waitingForFiles && 'F4 does not leave it',
     !held.waitingForFiles && `it goes on without ${held.missingFiles} files`,
   ], {text: await early.run('document.getElementById("toast").textContent')});
-  line = 'up';
+  await online(true);
   await early.until('window.__lf2KateWeb.getState().scene === 4', 'the match', 30000);
   const {missingFiles} = await early.state();
   await sleep(3500); // Everybody flickers at first.
@@ -561,11 +561,11 @@ async function online({page, album, edition, url, browser}) {
     const guest = await browser.open();
     others.push(guest);
     await guest.size(390, 844, {touch: true});
-    let wait = 20;
+    let release, wait = 100;
     await guest.intercept(name => name.startsWith('/cas/') ? {wait} : undefined);
     await guest.go(url);
     await guest.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
-    wait = 2500;
+    wait = new Promise(done => { release = done; });
     await enter(guest, '手机上的客人', code);
     await inLobby(guest);
     await pageShot(guest, album, 'room of two on a phone');
@@ -579,6 +579,7 @@ async function online({page, album, edition, url, browser}) {
       await told() && 'the host is told that the guest is ready',
     ]);
     wait = 0;
+    release();
     await guest.until('document.getElementById("netReady").textContent === "取消准备"', 'the guest to be ready', 30000);
     await sleep(200);
     await pageShot(page, album, 'the guest is ready by now', [!await told() && 'the host is not told']);

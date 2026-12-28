@@ -19,7 +19,7 @@ except ImportError:
     zstandard = None
 
 from console import use_utf8_output
-from move_guide import build_characters, decrypt_dat, looks_like_plain_dat
+from move_guide import build_characters, dat_to_pack
 from music import silent_tracks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,15 +226,6 @@ def load_stock_ui_bitmaps(stock_ui_root: Path, vanilla_root: Path) -> tuple[dict
         if bmps:
             return bmps, f"pe:{exe.name}"
     return {}, "missing"
-
-
-def dat_to_pack(raw: bytes) -> bytes:
-    """The text of an encrypted `.dat`, which compresses far better than the ciphertext.
-
-    Returns `raw` when the engine would not recognize the text and decrypt it a second time.
-    """
-    plain = decrypt_dat(raw)
-    return plain if looks_like_plain_dat(plain) else raw
 
 
 # Tells the engine that the samples of a WAV are differences. Without it they would be played as is.

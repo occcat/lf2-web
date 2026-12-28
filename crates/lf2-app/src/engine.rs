@@ -11,7 +11,7 @@ use crate::menu_render::{
     render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
     RecordingNotifyState,
 };
-use crate::online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+use crate::online::{build_online_options_json, compute_online_hash, room_build, OnlineRoomState};
 use crate::present::{active_background, PresentState};
 use crate::prewarm::BattlePrewarm;
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
@@ -1490,6 +1490,11 @@ impl Lf2App {
     /// match keeps leftovers in the object slots and the stage, and the engine reads some of them.
     fn create_shared_world(&mut self, seed: u32) {
         self.world = WorldState::new(self.edition());
+    /// What a room compares before it lets this client in, see [`room_build`].
+    pub fn online_build(&self) -> String {
+        room_build(self.game_identity())
+    }
+
         let tbl = *self.world.rng.table();
         self.world
             .rng

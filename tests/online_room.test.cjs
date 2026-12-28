@@ -10,6 +10,8 @@ const root = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'web/online.js'), 'utf8');
 const FIGHTERS = [1, 2, 6, 7];
 const DATA = {characters: [], files: {}};
+// What the engine says stands for itself and its game data.
+const BUILD = '0100aa63e35d0000beef'.padEnd(64, '0');
 const tick = () => new Promise(done => setImmediate(done));
 
 // As much of a page as the window needs. Its contents come from what the script writes into `netMain`.
@@ -61,11 +63,11 @@ function pageOf(rooms) {
   const window = {addEventListener() {}};
   const context = vm.createContext({
     window, WebSocket, URL, structuredClone, performance, TextEncoder, Date, JSON, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
-    location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {}, crypto: globalThis.crypto,
-    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(4)}),
+    location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {},
     document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [], addEventListener() {}},
     Module: {
-      _lf2_web_online_options: () => 0, UTF8ToString: () => JSON.stringify({fighters: FIGHTERS, maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10]}), locateFile: name => name,
+      _lf2_web_online_options: () => 0, _lf2_web_online_build: () => 1,
+      UTF8ToString: text => text ? BUILD : JSON.stringify({fighters: FIGHTERS, maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10]}),
     },
   });
   vm.runInContext(source, context);

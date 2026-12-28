@@ -20,7 +20,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   let server = read('server', address);
   let name = read('name', '玩家' + Math.floor(100 + Math.random() * 900));
   let code = '';
-  let room, catalog, fighters, socket, resume, retry, heartbeat, engineDigest;
+  let room, catalog, fighters, socket, resume, retry, heartbeat;
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
   let match = null, frame = 0, finished = false;
   let draft = {}, pings = 0, pongs = 0;
@@ -181,31 +181,19 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   }
   const defaultMap = mode => mode === 0 && catalog.maps.some(m => m.id === 2) ? 2 : Number(Object.keys(maps(mode))[0]);
 
-  // A room is compatible only when its engine and gameplay data match. The
-  // manifest contains content-addressed URLs, so no asset bytes go to the relay.
-  async function digest(data) {
-    const hash = await crypto.subtle.digest('SHA-256', data);
-    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
-  }
+  // A room is compatible only when its engine and gameplay data match. The engine says what stands for both, the
+  // same way in a browser and on a desktop, so that the two can share a room. The relay only compares it.
   async function load(edition) {
     if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
-    if (!crypto.subtle) throw new Error('联机需通过 localhost 或 HTTPS 打开游戏');
     if (game.getEdition() !== edition || !game.isReady()) await game.switchEdition(edition);
-    if (!Module._lf2_web_online_options) throw new Error('引擎未更新，请重新构建游戏');
+    if (!Module._lf2_web_online_build) throw new Error('引擎未更新，请重新构建游戏');
     catalog = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
     const data = manifest();
     fighters = Object.fromEntries(catalog.fighters.map(id => {
       const entry = data.characters.find(c => c.id === id);
       return [id, entry?.nameZh || entry?.name || '角色 ' + id];
     }));
-    const files = Object.keys(data.files).filter(k => /\.(dat|txt)$/i.test(k)).sort()
-      .map(k => [k, data.files[k].url, data.files[k].size]);
-    if (!engineDigest) {
-      const response = await fetch(Module.locateFile('lf2_kate.wasm',''));
-      if (!response.ok) throw new Error('读取本地引擎失败');
-      engineDigest = await digest(await response.arrayBuffer());
-    }
-    const build = await digest(new TextEncoder().encode(JSON.stringify([engineDigest, edition, files])));
+    const build = Module.UTF8ToString(Module._lf2_web_online_build());
     return {v: 1, edition, build, name, fighter: catalog.fighters[0]};
   }
 

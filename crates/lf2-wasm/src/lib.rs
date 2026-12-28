@@ -677,6 +677,15 @@ pub extern "C" fn lf2_web_online_options() -> *const c_char {
 }
 
 #[no_mangle]
+/// What the relay compares between the players of a room, as 64 hex digits.
+#[no_mangle]
+pub extern "C" fn lf2_web_online_build() -> *const c_char {
+    with_host(|host| {
+        let build = host.app.online_build();
+        host.app.store_cstr(&build).as_ptr().cast::<c_char>()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn lf2_web_online_begin(
     mode: i32,

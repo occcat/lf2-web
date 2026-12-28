@@ -2,7 +2,7 @@
 //!
 //! Run via: `cargo test --workspace --release -- --ignored`
 
-use lf2_audio::{decode_wav, encode_dp1_wav, TARGET_SAMPLE_RATE};
+use lf2_audio::{decode_wav, encode_dp1_wav, unwrap_wav_blob, TARGET_SAMPLE_RATE};
 use lf2_testkit::dist::DistDir;
 use std::fs;
 
@@ -22,7 +22,7 @@ fn parity_all_545_cas_wavs_decode_and_dp1_roundtrip() {
         total_frames += native.frame_count() as u64;
 
         // Verify lossless DP1\0 1st-order Delta-PCM round-trip on every single real WAV!
-        let dp1 = encode_dp1_wav(&raw);
+        let dp1 = encode_dp1_wav(&unwrap_wav_blob(&raw).expect("unwrap .wav"));
         let roundtrip = decode_wav(&dp1)
             .unwrap_or_else(|e| panic!("DP1 decode failed for {}: {e}", path.display()));
         assert_eq!(

@@ -4,7 +4,8 @@ mod small_edition;
 
 use lf2_app::{scenes::SceneId, Lf2App};
 use lf2_core::VirtualKey;
-use small_edition::{app, bmp, TRACKS};
+use lf2_stream::security::compress_zstd_pure;
+use small_edition::{app, bmp, files, start_with, TRACKS};
 
 const TICK_MS: f64 = 33.0;
 
@@ -250,4 +251,36 @@ fn a_rollback_match_loads_before_its_first_tick() {
     app.tick_with_dt_ms(TICK_MS);
     app.rollback_end();
     assert!(!app.in_battle());
+}
+
+/// Sounds count on their own, so without them only the pictures can make the battle wait.
+#[test]
+fn compressed_pictures_are_waited_for_like_plain_ones() {
+    let without_sounds = |path: &str| !path.ends_with(".wav");
+    let (mut plain, mut packed) = (start_with(without_sounds), start_with(without_sounds));
+    for (path, bytes) in files() {
+        if path.ends_with(".bmp") {
+            packed.vfs.write_file(&path, compress_zstd_pure(&bytes));
+        }
+    }
+    for app in [&mut plain, &mut packed] {
+        app.quick_vs(11, 10, 0);
+        assert!(app.is_prewarming());
+        assert_eq!(app.router.scene, SceneId::Loading);
+    }
+    while plain.is_prewarming() {
+        let left = plain.renderer.cache.requested_pixels();
+        assert_eq!(packed.renderer.cache.requested_pixels(), left);
+        assert_eq!(packed.loading_state.filename, plain.loading_state.filename);
+        plain.tick_with_dt_ms(TICK_MS);
+        packed.tick_with_dt_ms(TICK_MS);
+        assert_eq!(packed.is_prewarming(), plain.is_prewarming());
+    }
+    let ready = decoded(&packed);
+    assert!(fight(&mut packed, 30) == fight(&mut plain, 30));
+    assert_eq!(
+        decoded(&packed),
+        ready,
+        "nothing is decoded during the battle"
+    );
 }

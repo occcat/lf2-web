@@ -10,10 +10,10 @@ use lf2_core::{
     AUTHENTIC_LFR_BLOCK_SIZE, TYPE_LIGHT_WEAPON,
 };
 use lf2_data::{
-    decode_dat_blob, decrypt_dat, parse_dat_content, parse_dat_content_with_sounds,
-    parse_stage_dat_bytes, repair_missing_skill_links, Itr, SoundPathCache,
+    decode_dat_blob, parse_dat_content, parse_dat_content_with_sounds, parse_stage_dat_bytes,
+    repair_missing_skill_links, Itr, SoundPathCache,
 };
-use lf2_testkit::dist::DistDir;
+use lf2_testkit::dist::{unpacked_cas_name, DistDir};
 use lf2_testkit::oracle::{self, CppDat, CppLfr, ExternalOracle};
 use serde_json::Value;
 use std::fs;
@@ -49,9 +49,9 @@ fn parity_all_380_dat_files_against_cpp_oracle() {
     let mut with_strengths = 0;
 
     for path in &dats {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = unpacked_cas_name(&path.to_string_lossy());
         let raw = fs::read(path).expect("read .dat");
-        let dec = decrypt_dat(&raw);
+        let dec = decode_dat_blob(&raw, true).expect("decode .dat");
         // Not as a character: those get other speeds than in the C++ port when they leave them out.
         let mut parsed = parse_dat_content(&dec, 0, TYPE_LIGHT_WEAPON);
         let present = parsed.frames.present_count();
@@ -150,7 +150,7 @@ fn parity_five_edition_stage_dat_zero_field_diffs() {
     for ed in editions {
         let ed_name = ed.as_str();
         let raw = dist.read_logical(ed, "data/stage.dat");
-        let dec = decrypt_dat(&raw);
+        let dec = decode_dat_blob(&raw, true).expect("decode stage.dat");
         let catalog = parse_stage_dat_bytes(&dec);
 
         assert!(

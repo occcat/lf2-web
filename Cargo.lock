@@ -1392,6 +1392,7 @@ dependencies = [
  "lf2-core",
  "lf2-data",
  "lf2-testkit",
+ "ruzstd",
  "serde_json",
 ]
 

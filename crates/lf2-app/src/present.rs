@@ -110,6 +110,7 @@ impl Lf2App {
     pub(crate) fn finish_logic_tick(&mut self) {
         self.request_redraw();
         self.prewarm.ticked = true;
+        self.plan_surprises();
         self.present.bg_anim_due = self.in_battle()
             && self.db.as_ref().is_some_and(|db| {
                 has_layered_background(active_background(

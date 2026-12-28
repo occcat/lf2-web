@@ -7,6 +7,10 @@
 //! avoid that during play, callers queue what they expect to need ([`TextureCache::request_sheet`],
 //! [`TextureCache::request_texture`]) and decode it in slices with
 //! [`TextureCache::build_requested`].
+//!
+//! Files that arrive during play cannot be queued in time. Those named with
+//! [`TextureCache::set_sliced`] are not decoded on the spot either: drawing moves them to the front
+//! of the queue and leaves them out until they are ready.
 
 use crate::bmp::RgbaImage;
 use crate::command::TextureId;
@@ -16,7 +20,7 @@ use lf2_core::{to_lower_posix_path, MemoryVfs};
 use lf2_data::{BackgroundDef, FileDef, SpriteSheetDesc};
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Default for [`TextureCache::set_memory_cap`].
 ///
@@ -119,7 +123,7 @@ impl SheetHandle {
 /// `(FileDef::id, sheet index)`.
 type SheetKey = (u32, usize);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RequestKind {
     Sheet { key: SheetKey, size: (i32, i32) },
     Texture { color_key: bool },
@@ -166,7 +170,10 @@ pub struct TextureCache {
     ordinary_revision: u64,
 
     requests: VecDeque<Request>,
+    /// Belongs to the first request.
     active: Option<ActiveBuild>,
+    /// Files that are only decoded through `requests`.
+    sliced: HashSet<String>,
 
     /// Counts frames for "least recently used".
     clock: u64,
@@ -197,6 +204,7 @@ impl TextureCache {
             ordinary_revision: 0,
             requests: VecDeque::new(),
             active: None,
+            sliced: HashSet::new(),
             clock: 0,
             last_serial: 0,
             bytes: 0,
@@ -315,6 +323,10 @@ impl TextureCache {
         let norm = resolve_in_vfs(vfs, path);
         let id = match self.ordinary.get(&norm) {
             Some(&id) => Some(id),
+            None if self.is_sliced(vfs, &norm) => {
+                self.request_next(vfs, path, RequestKind::Texture { color_key });
+                return None;
+            }
             None => {
                 let pixels = decode_now(vfs, &norm, color_key, None);
                 pixels.map(|p| self.insert_ordinary(norm, color_key, p))
@@ -341,14 +353,20 @@ impl TextureCache {
             return handle.id.inspect(|&id| self.touch(id));
         }
         let norm = self.resolve_path(vfs, &desc.path);
-        let cell = self.cell_for((desc.w, desc.h));
-        let id = self.sprite_variant(&norm, cell).or_else(|| {
+        let size = (desc.w, desc.h);
+        let cell = self.cell_for(size);
+        let ready = self.sprite_variant(&norm, cell);
+        if ready.is_none() && self.is_sliced(vfs, &norm) {
+            self.request_next(vfs, &desc.path, RequestKind::Sheet { key, size });
+            return None;
+        }
+        let id = ready.or_else(|| {
             let pixels = decode_now(vfs, &norm, true, cell)?;
             Some(self.insert_variant(norm, cell, pixels))
         });
         let handle = SheetHandle {
             path: desc.path.clone(),
-            size: (desc.w, desc.h),
+            size,
             id,
         };
         self.sheets.insert(key, handle);
@@ -470,6 +488,47 @@ impl TextureCache {
         }
     }
 
+    /// Names files that may arrive while they are on screen. Drawing one that is there but not
+    /// decoded yet shows nothing and puts it next in line for [`Self::build_requested`].
+    pub fn set_sliced(&mut self, files: HashSet<String>) {
+        self.sliced = files;
+    }
+
+    fn is_sliced(&self, vfs: &MemoryVfs, norm: &str) -> bool {
+        self.sliced.contains(norm) && vfs.exists(norm)
+    }
+
+    /// Queues something that is on screen right now. What has been started is finished first, so
+    /// that several of them do not keep each other from getting done.
+    fn request_next(&mut self, vfs: &MemoryVfs, path: &str, kind: RequestKind) {
+        let next = usize::from(self.active.is_some());
+        let queued = |r: &Request| r.path == path && r.kind == kind;
+        let at = self.requests.iter().position(queued).unwrap_or_else(|| {
+            self.request(vfs, path, kind);
+            self.requests.len() - 1
+        });
+        if at > next {
+            let request = self.requests.remove(at);
+            request
+                .into_iter()
+                .for_each(|r| self.requests.insert(next, r));
+        }
+    }
+
+    /// Moves the requests for the files that `is_urgent` picks to the front. They keep their order.
+    pub fn request_first(&mut self, is_urgent: impl Fn(&str) -> bool) {
+        let started = usize::from(self.active.is_some()).min(self.requests.len());
+        let waiting = self.requests.split_off(started);
+        let (urgent, others): (Vec<_>, Vec<_>) =
+            waiting.into_iter().partition(|r| is_urgent(&r.path));
+        self.requests.extend(urgent.into_iter().chain(others));
+    }
+
+    /// The files still to be decoded, as the data spells them.
+    pub fn requested_paths(&self) -> impl Iterator<Item = &str> {
+        self.requests.iter().map(|r| r.path.as_str())
+    }
+
     fn request(&mut self, vfs: &MemoryVfs, path: &str, kind: RequestKind) {
         let raw = vfs.read_file(&resolve_in_vfs(vfs, path));
         let (w, h) = raw.and_then(bmp_dimensions).unwrap_or((0, 0));
@@ -522,7 +581,7 @@ impl TextureCache {
 
     /// The file being decoded, for display.
     pub fn requested_path(&self) -> Option<&str> {
-        self.requests.front().map(|r| r.path.as_str())
+        self.requested_paths().next()
     }
 
     /// Returns `true` once `request` needs no more work.
@@ -979,6 +1038,67 @@ mod tests {
         let mut other = TextureCache::new();
         let want = other.load_sprite_texture(&vfs, &file, 0).unwrap();
         assert!(pixels(&cache, id) == pixels(&other, want));
+    }
+
+    #[test]
+    fn a_picture_that_arrives_on_screen_is_decoded_in_slices() {
+        let mut vfs = vfs();
+        let mut cache = TextureCache::new();
+        let sheets = ["sprite/late_a.bmp", "sprite/late_b.bmp"];
+        cache.set_sliced(sheets.map(String::from).into());
+        let file = fighter(1, &sheets);
+        // Not there yet: nothing to do and nothing queued.
+        assert_eq!(cache.load_sprite_texture(&vfs, &file, 0), None);
+        assert!(!cache.has_requests());
+
+        cache.request_texture(&vfs, "sprite/a.bmp", true);
+        for sheet in sheets {
+            vfs.write_file(sheet, bmp(64, 16384, [9, 80, 7]));
+        }
+        let draw =
+            |cache: &mut TextureCache| [0, 1].map(|n| cache.load_sprite_texture(&vfs, &file, n));
+        let mut slices = 0;
+        while draw(&mut cache).contains(&None) {
+            // Asking for both in every frame must not make them take turns starting over.
+            cache.build_requested(&vfs, &mut { 256 * 1024 });
+            slices += 1;
+            assert!(slices < 100, "never ready");
+        }
+        assert!(slices > 4, "all at once");
+        build_all(&mut cache, &vfs);
+        let late = cache.load_sprite_texture(&vfs, &file, 0).unwrap();
+        let mut plain = TextureCache::new();
+        let at_once = plain.load_sprite_texture(&vfs, &file, 0).unwrap();
+        assert!(pixels(&cache, late) == pixels(&plain, at_once));
+
+        // The same for pictures that are not sheets.
+        cache.set_sliced(["bg/late.bmp".to_string()].into());
+        vfs.write_file("bg/late.bmp", bmp(64, 64, [1, 2, 3]));
+        assert_eq!(cache.load_texture(&vfs, "BG\\late.bmp", false), None);
+        assert_eq!(
+            cache.requested_paths().collect::<Vec<_>>(),
+            ["BG\\late.bmp"]
+        );
+        build_all(&mut cache, &vfs);
+        assert!(cache.load_texture(&vfs, "BG\\late.bmp", false).is_some());
+    }
+
+    #[test]
+    fn urgent_requests_go_first_but_do_not_interrupt_the_running_one() {
+        let mut vfs = MemoryVfs::new();
+        for name in ["a", "b", "c", "d"] {
+            vfs.write_file(&format!("{name}.bmp"), bmp(64, 4096, [5, 5, 5]));
+        }
+        let mut cache = TextureCache::new();
+        for name in ["a", "b", "c", "d"] {
+            cache.request_texture(&vfs, &format!("{name}.bmp"), true);
+        }
+        cache.request_first(|path| path == "c.bmp");
+        let order = |cache: &TextureCache| cache.requested_paths().collect::<String>();
+        assert_eq!(order(&cache), "c.bmpa.bmpb.bmpd.bmp");
+        cache.build_requested(&vfs, &mut 1);
+        cache.request_first(|path| path == "d.bmp" || path == "b.bmp");
+        assert_eq!(order(&cache), "c.bmpb.bmpd.bmpa.bmp");
     }
 
     #[test]

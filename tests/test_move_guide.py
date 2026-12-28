@@ -1,10 +1,13 @@
 """Synthetic headers exercise command traversal without any game files."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
+import zstandard
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from move_guide import moves_for, parse_frames, repair_move_frames
+from move_guide import moves_for, parse_frames, read_asset, read_unpacked, repair_move_frames
 from move_names import character_name
 
 
@@ -103,6 +106,22 @@ class MoveGuideTests(unittest.TestCase):
         self.assertEqual(guide("", "kate", 7), [])
         moves = guide("<frame> 0 standing\n hit_ja: 300\n<frame_end>\n<frame> 300 transform\n<frame_end>", "vanilla", 6)
         self.assertIn("低于 178", moves[0]["condition"])
+
+    def test_only_dat_files_are_decrypted(self):
+        # Neither looks like text to `looks_like_plain_dat`, but only one of them is encrypted.
+        text = "凱特大改版" * 40
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "note").write_bytes(text.encode("cp950"))
+            (root / "note.zst").write_bytes(zstandard.ZstdCompressor().compress(text.encode("cp950")))
+            files = {name: {"url": url} for name, url in (
+                ("data/note.txt", "note"), ("data/packed.txt", "note.zst"), ("data/note.dat", "note"))}
+            for name in ("DATA\\note.txt", "data/packed.txt"):
+                self.assertEqual(read_asset(files, root, name, "kate"), text)
+            self.assertNotEqual(read_asset(files, root, "data/note.dat", "kate"), text)
+            self.assertEqual(read_asset(files, root, "data/missing.txt", "kate"), "")
+            with self.assertRaises(ValueError):
+                read_unpacked(root, "../outside")
 
     def test_state_only_cycle_and_single_key_alternatives(self):
         moves = guide("""

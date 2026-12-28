@@ -29,6 +29,22 @@ pub fn edition_db_from_vfs(edition: Edition, vfs: &MemoryVfs) -> AssetDb {
         .unwrap_or_else(|e| panic!("[{}] AssetDb::load_from_vfs failed: {e}", edition.as_str()))
 }
 
+/// The name that a file of `cas/` has in an uncompressed build, given its path or URL.
+///
+/// Names start with a hash of the content before packing. A packed file also has a hash of its
+/// own bytes and another extension: `<content>-<bytes>.dat.zst` instead of `<content>.dat`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn unpacked_cas_name(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match name.strip_suffix(".zst").and_then(|n| n.split_once('.')) {
+        Some((stem, extension)) => {
+            let content = stem.split_once('-').map_or(stem, |(content, _)| content);
+            format!("{content}.{extension}")
+        }
+        None => name.to_owned(),
+    }
+}
+
 /// A `dist/` directory that contains both `cas/` and `manifests/`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
@@ -81,6 +97,8 @@ impl DistDir {
     }
 
     /// Every blob in `cas/` with `extension` (no leading dot, ASCII case ignored), sorted by path.
+    ///
+    /// Compressed blobs count as well, and are returned as they are.
     pub fn cas_files(&self, extension: &str) -> Vec<PathBuf> {
         let cas = self.root.join("cas");
         let mut files: Vec<PathBuf> = fs::read_dir(&cas)
@@ -90,9 +108,12 @@ impl DistDir {
                     .path()
             })
             .filter(|path| {
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                let name = path.file_name().and_then(|name| name.to_str());
+                name.is_some_and(|name| {
+                    Path::new(&unpacked_cas_name(name))
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                })
             })
             .collect();
         files.sort();
@@ -202,6 +223,30 @@ mod tests {
         tree.write("dist/manifests/vanilla.json", b"{}");
         // A valid dist/ is reachable from the start directory but must not be used instead.
         DistDir::search(Some(tree.0.join("missing")), &tree.0);
+    }
+
+    #[test]
+    fn compressed_files_count_under_their_original_name() {
+        let packed = "cas/0123456789abcdef0123-89abcdef.dat.zst";
+        assert_eq!(unpacked_cas_name(packed), "0123456789abcdef0123.dat");
+        for plain in ["0123456789abcdef0123.dat", "0123456789abcdef0123"] {
+            assert_eq!(unpacked_cas_name(plain), plain);
+            assert_eq!(unpacked_cas_name(&format!("dist\\cas\\{plain}")), plain);
+        }
+
+        let tree = TempTree::new("packed");
+        tree.write("cas/1-2.dat.zst", b"");
+        tree.write("cas/3.dat", b"");
+        tree.write("cas/4-5.bmp.zst", b"");
+        tree.write("manifests/vanilla.json", b"{}");
+        let dist = DistDir::search(Some(tree.0.clone()), Path::new("/")).unwrap();
+        let cas = tree.0.join("cas");
+        assert_eq!(
+            dist.cas_files("dat"),
+            [cas.join("1-2.dat.zst"), cas.join("3.dat")]
+        );
+        assert_eq!(dist.cas_files("bmp"), [cas.join("4-5.bmp.zst")]);
+        assert!(dist.cas_files("zst").is_empty());
     }
 
     #[test]

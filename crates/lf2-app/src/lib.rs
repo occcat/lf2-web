@@ -11,6 +11,7 @@ pub mod gpu;
 pub mod input;
 mod late_files;
 pub mod menu_render;
+pub mod on_demand;
 pub mod online;
 pub mod present;
 pub mod prewarm;
@@ -459,7 +460,7 @@ mod tests {
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 53);
+        assert_eq!(obj.len(), 55);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

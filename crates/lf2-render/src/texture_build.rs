@@ -5,12 +5,21 @@
 //! goes through the ordinary decode, smoothing and span code and only the strip has to exist as a
 //! full picture. Smoothing looks at the row above and below, so strips are decoded with one extra
 //! row on either side.
+//!
+//! Packed assets are compressed with Zstandard. Their size is read from the first block alone,
+//! and for cutting them up they are unpacked once, as a whole.
 
 use crate::bmp::{decode_bmp, BmpError, RgbaImage};
 use crate::sprite::{smooth_sheet_rows, RowSpan, RowSpanSprite};
+use lf2_data::{decompress_zstd, is_zstd};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+use std::io::Read;
 
 /// Pixels per strip, unless a single row is larger.
 const STRIP_PIXELS: usize = 64 * 1024;
+
+/// Bytes at the start of a BMP that hold its size and format.
+const HEADER_BYTES: usize = 54;
 
 /// Decoded pixels in the only form the rasterizer needs for that kind of texture.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,11 +51,16 @@ pub(crate) struct TextureBuild {
     next_row: usize,
     pixels: TexturePixels,
     strip: Vec<u8>,
+    /// The BMP itself if the file is compressed, kept for all the strips.
+    unpacked: Option<Vec<u8>>,
 }
 
 impl TextureBuild {
     /// Prepares decoding `raw`. Broken files are reported by [`Self::step`].
     pub(crate) fn new(raw: &[u8], color_key: bool, cell: Option<(u32, u32)>) -> Self {
+        // A file that cannot be unpacked has no layout and fails in the plain decoder.
+        let unpacked = is_zstd(raw).then(|| decompress_zstd(raw).ok()).flatten();
+        let raw = unpacked.as_deref().unwrap_or(raw);
         let (width, height) = bmp_dimensions(raw).unwrap_or((0, 0));
         let pixels = if color_key {
             TexturePixels::Spans(RowSpanSprite {
@@ -72,12 +86,20 @@ impl TextureBuild {
             next_row: 0,
             pixels,
             strip: Vec::new(),
+            unpacked,
         }
     }
 
     /// Decodes strips of `raw` until `budget` pixels are used up, always at least one.
     /// Returns `true` once the texture is complete.
     pub(crate) fn step(&mut self, raw: &[u8], budget: &mut i64) -> Result<bool, BmpError> {
+        let unpacked = self.unpacked.take();
+        let done = self.decode_strips(unpacked.as_deref().unwrap_or(raw), budget);
+        self.unpacked = unpacked;
+        done
+    }
+
+    fn decode_strips(&mut self, raw: &[u8], budget: &mut i64) -> Result<bool, BmpError> {
         let Some(layout) = self.layout else {
             let image = decode_bmp(raw, self.color_key)?;
             *budget -= image.pixels.len() as i64;
@@ -233,9 +255,31 @@ impl RowSpanSprite {
     }
 }
 
-/// Reads width and height from a plain BMP header without decoding anything.
+/// Reads width and height from the header of a BMP, compressed or not, without decoding pixels.
 pub(crate) fn bmp_dimensions(raw: &[u8]) -> Option<(usize, usize)> {
-    if raw.len() < 54 || !raw.starts_with(b"BM") || read_u32(raw, 14)? < 40 {
+    if is_zstd(raw) {
+        return plain_dimensions(&first_block(raw)?);
+    }
+    plain_dimensions(raw)
+}
+
+/// Unpacks only the first block of a Zstandard file, at most 128 KB. Decoders hand out nothing until
+/// they have a full window, which for our files is all of it, so the block is passed off as the last.
+fn first_block(packed: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = FrameDecoder::new();
+    let mut blocks = packed;
+    decoder.init(&mut blocks).ok()?;
+    let (flags, rest) = blocks.split_first()?;
+    let last = [flags | 1];
+    let block = last.chain(rest);
+    decoder
+        .decode_blocks(block, BlockDecodingStrategy::All)
+        .ok()?;
+    decoder.collect()
+}
+
+fn plain_dimensions(raw: &[u8]) -> Option<(usize, usize)> {
+    if raw.len() < HEADER_BYTES || !raw.starts_with(b"BM") || read_u32(raw, 14)? < 40 {
         return None;
     }
     let width = read_u32(raw, 18)? as i32;
@@ -245,7 +289,7 @@ pub(crate) fn bmp_dimensions(raw: &[u8]) -> Option<(usize, usize)> {
 }
 
 fn row_layout(raw: &[u8]) -> Option<RowLayout> {
-    let (width, _) = bmp_dimensions(raw)?;
+    let (width, _) = plain_dimensions(raw)?;
     let bpp = usize::from(u16::from_le_bytes([raw[28], raw[29]]));
     let uncompressed = read_u32(raw, 30)? == 0;
     if !uncompressed || !matches!(bpp, 1 | 4 | 8 | 16 | 24 | 32) {
@@ -280,6 +324,7 @@ mod tests {
     use super::*;
     use crate::bmp::{encode_bmp_24bpp_dims, encode_bmp_8bpp};
     use crate::sprite::smooth_sprite_edges;
+    use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 
     /// Deterministic blobs on black, so that smoothing has plenty of diagonal corners to work on.
     fn picture(w: usize, h: usize) -> Vec<u32> {
@@ -359,6 +404,54 @@ mod tests {
         assert!(build(&raw, true, None, 1) == reference(&raw, true, None));
         raw[22..26].copy_from_slice(&(-700i32).to_le_bytes());
         assert!(build(&raw, true, None, 1) == reference(&raw, true, None));
+    }
+
+    /// What every step of decoding left of its budget, and the finished pixels.
+    fn steps(raw: &[u8], cell: Option<(u32, u32)>, slice: i64) -> (Vec<i64>, TexturePixels) {
+        let mut build = TextureBuild::new(raw, true, cell);
+        let mut left = Vec::new();
+        loop {
+            let mut budget = slice;
+            let done = build.step(raw, &mut budget).unwrap();
+            left.push(budget);
+            if done {
+                return (left, build.finish());
+            }
+        }
+    }
+
+    #[test]
+    fn compressed_files_are_cut_up_like_plain_ones() {
+        let palette: Vec<(u8, u8, u8)> = (0..=255u8).map(|i| (i, i / 3, i & 1)).collect();
+        let indices: Vec<u8> = (0..300 * 700).map(|i| (i * 7 / 5) as u8).collect();
+        let mut top_down = encode_bmp_8bpp(300, 700, &palette, &indices).unwrap();
+        top_down[22..26].copy_from_slice(&(-700i32).to_le_bytes());
+        for plain in [bmp24(800, 560), bmp24(16, 16), top_down] {
+            let packed = compress_to_vec(&plain[..], CompressionLevel::Fastest);
+            assert!(is_zstd(&packed));
+            assert!(bmp_dimensions(&plain).is_some());
+            assert_eq!(bmp_dimensions(&packed), bmp_dimensions(&plain));
+            for slice in [1, 200_000, i64::MAX] {
+                let cell = Some((79, 79));
+                assert!(steps(&packed, cell, slice) == steps(&plain, cell, slice));
+            }
+        }
+    }
+
+    #[test]
+    fn the_size_of_a_compressed_file_is_in_its_first_block() {
+        let plain = bmp24(800, 560);
+        let packed = compress_to_vec(&plain[..], CompressionLevel::Fastest);
+        let half = &packed[..packed.len() / 2];
+        assert!(decompress_zstd(half).is_err(), "the rest is missing");
+        assert_eq!(bmp_dimensions(half), Some((800, 560)));
+        // Without all of it there is no picture, and that is an error like in the plain decoder.
+        assert!(decode_bmp(half, true).is_err());
+        let mut build = TextureBuild::new(half, true, None);
+        assert!(build.step(half, &mut 1).is_err());
+        for broken in [&packed[..5], &packed[..20]] {
+            assert_eq!(bmp_dimensions(broken), None);
+        }
     }
 
     #[test]

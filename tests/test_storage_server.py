@@ -1,4 +1,5 @@
 """Run the server with files on another origin on made-up files."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import shutil
@@ -84,6 +85,31 @@ class StorageServerTests(unittest.TestCase):
         self.assertEqual(self.get(link)[0], 200)
         time.sleep(0.4)
         self.assertEqual(self.get(link)[0], 403)
+
+    def test_a_slow_line_is_shared_by_both_origins(self):
+        # 20 KB at 50 KB a second, after 100 ms from the site and 300 ms from the storage.
+        (self.root / "dist/cas/large.bmp").write_bytes(b"x" * 20_000)
+        (self.root / "dist/cas/small.dat").write_bytes(b"x" * 20_000)
+        site, storage = self.start("--rate", "0.05", "--delay", "100", "--storage-delay", "300")
+
+        def seconds(*urls):
+            start = time.monotonic()
+            with ThreadPoolExecutor() as pool:
+                self.assertEqual([len(answer[1]) for answer in pool.map(self.get, urls)], [20_000] * len(urls))
+            return time.monotonic() - start
+
+        self.assertGreater(seconds(site + "cas/small.dat"), 0.1 + 0.4)
+        self.assertGreater(seconds(storage + "cas/large.bmp"), 0.3 + 0.4)
+        self.assertGreater(seconds(site + "cas/small.dat", storage + "cas/large.bmp"), 0.1 + 0.8)
+
+    def test_everything_from_one_origin_and_another_folder(self):
+        for name in ("cas", "manifests", "bgm"):
+            (self.root / "dist" / name).rename(self.root / name)
+        site, _ = self.start("--min-size", "inf", "--assets", str(self.root))
+        manifest = json.loads(self.get(site + "manifests/ver1.json")[1])
+        self.assertEqual(manifest["files"]["sprite/a.bmp"]["url"], "cas/large.bmp")
+        self.assertEqual([self.get(site + path)[1] for path in ("cas/large.bmp", "")], [b"large" * 100, b"index"])
+        self.assertEqual(self.get(site + "cas/../../tools/server.py")[0], 404)
 
 
 if __name__ == "__main__":

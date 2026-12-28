@@ -44,9 +44,10 @@ class SlowHandler(Handler):
     delay = 0.0  # Seconds.
 
     def translate_path(self, path):
-        inside = super().translate_path(path)
-        assets = self.assets and urlsplit(path).path.startswith(("/cas/", "/manifests/", "/bgm/"))
-        return str(self.assets / Path(inside).relative_to(self.directory)) if assets else inside
+        file = super().translate_path(path)
+        name = Path(file).relative_to(self.directory)
+        moved = self.assets and name.parts[:1] in (("cas",), ("manifests",), ("bgm",))
+        return str(self.assets / name) if moved else file
 
     def send_head(self):
         time.sleep(self.delay)

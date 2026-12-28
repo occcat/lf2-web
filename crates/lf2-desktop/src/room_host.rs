@@ -28,6 +28,9 @@ impl AppDesktopHost {
             self.room_name = name.clone();
         }
         self.room_unattended = cfg.room_ready;
+        if cfg.room_fighter.is_some() || cfg.room_team.is_some() {
+            self.room_choice = Some((cfg.room_fighter, cfg.room_team));
+        }
         self.room_run = cfg.headless;
         self.show_lobby();
         let lobby = &mut self.app.router.net_lobby;
@@ -53,6 +56,9 @@ impl AppDesktopHost {
                 match RoomClient::enter(&self.app, &server, &code, &self.room_name) {
                     Ok(mut room) => {
                         room.set_unattended(self.room_unattended);
+                        if let Some((fighter, team)) = self.room_choice.take() {
+                            room.set_choice(fighter, team);
+                        }
                         self.room = Some(room);
                     }
                     Err(text) => self.fail_lobby(text, &"no room"),

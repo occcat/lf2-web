@@ -385,6 +385,8 @@ pub struct RoomClient {
     notice_is_error: bool,
     /// Gets ready without being asked, and starts the match as the host.
     unattended: bool,
+    /// The fighter and the team to take once there is a seat, where they are not the usual ones.
+    choice: Option<(Option<i64>, Option<i64>)>,
     last_match: Option<MatchEnd>,
     end: Option<RoomEnd>,
 }
@@ -404,11 +406,14 @@ impl RoomClient {
         connect: Connect,
     ) -> Result<Self, String> {
         let catalog = Catalog::read(app).ok_or("There are no game data for a room.")?;
+        let build = app.online_build();
+        // Players who are refused can compare this with what the others have.
+        eprintln!("[lf2-desktop] room build {build}");
         let mut client = Self {
             server: server.to_string(),
             name: name.to_string(),
             edition: app.edition().as_str(),
-            build: app.online_build(),
+            build,
             catalog,
             connect,
             line: None,
@@ -441,6 +446,7 @@ impl RoomClient {
             notice: String::new(),
             notice_is_error: false,
             unattended: false,
+            choice: None,
             last_match: None,
             end: None,
         };
@@ -451,6 +457,12 @@ impl RoomClient {
     /// Gets ready as soon as there is a seat and, as the host, starts once everybody is ready.
     pub fn set_unattended(&mut self, unattended: bool) {
         self.unattended = unattended;
+    }
+
+    /// Takes this fighter and this team as soon as there is a seat. `None` leaves what the relay
+    /// gave: the first fighter of the edition, and a team of one's own.
+    pub fn set_choice(&mut self, fighter: Option<u32>, team: Option<u32>) {
+        self.choice = Some((fighter.map(i64::from), team.map(i64::from)));
     }
 
     /// Why there is nothing more to do, once that is so. The client can be dropped then.
@@ -820,6 +832,10 @@ impl RoomClient {
             ) {
                 return Err("This version cannot play that map, stage or fighter.".into());
             }
+            eprintln!(
+                "[lf2-desktop] room match started as player {} (seed {seed:#x})",
+                local + 1
+            );
         }
         if self.frame < target {
             app.online_catchup(true);
@@ -869,6 +885,7 @@ impl RoomClient {
                 }
             }
             "seat" => {
+                eprintln!("[lf2-desktop] seated in room {}", drawable(text("code")));
                 self.ticket = Some(text("ticket").to_string());
                 self.resume_until = None;
                 self.say("", false);
@@ -915,6 +932,10 @@ impl RoomClient {
                         reason: reason.clone(),
                     });
                 }
+                eprintln!(
+                    "[lf2-desktop] room match over at frame {}: {reason}",
+                    self.frame
+                );
                 self.stop_match(app);
                 self.say(reason, result.is_none());
                 // Whoever watches now decides about the next match.
@@ -965,8 +986,24 @@ impl RoomClient {
         Ok(())
     }
 
-    /// Without a player at the keys: gets ready, and starts the match as the host.
+    /// What the command line asked for: takes the fighter and the team that it named. Without a
+    /// player at the keys it also gets ready, and starts the match as the host.
     fn attend_unasked(&mut self) {
+        let Some(seat) = self.room.as_ref().map(|room| room.seats[room.slot].clone()) else {
+            return;
+        };
+        if let Some((fighter, team)) = self.choice.take() {
+            let known = |id: &i64| self.catalog.fighters.iter().any(|fighter| fighter.0 == *id);
+            if fighter.is_some_and(|id| !known(&id)) {
+                eprintln!("[lf2-desktop] this edition has no fighter {fighter:?}");
+            }
+            let fighter = fighter.filter(known).unwrap_or(seat.fighter);
+            let team = team.unwrap_or(seat.team);
+            if (fighter, team) != (seat.fighter, seat.team) {
+                // The relay takes the readiness back with it, and hears of the new one after it.
+                self.change_seat(fighter, team);
+            }
+        }
         let Some(room) = self.room.as_ref().filter(|_| self.unattended) else {
             return;
         };
@@ -1828,6 +1865,32 @@ mod tests {
         seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 1}));
         state["players"][0]["ready"] = false.into();
         seated.relay(state);
+        assert_eq!(seated.sent(), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn the_fighter_and_the_team_of_the_command_line_are_taken_before_getting_ready() {
+        let mut seated = Seated::asking(CODE);
+        seated.client.set_unattended(true);
+        seated.client.set_choice(Some(8), Some(4));
+        seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        seated.sent();
+        seated.relay(room("lobby", 1, false));
+        let select = json!({"type": "select", "fighter": 8, "team": 4});
+        let ready = json!({"type": "ready", "ready": true});
+        assert_eq!(seated.sent(), [select, ready.clone()]);
+        assert_eq!(seated.row(RoomItem::Fighter).value, "Freeze");
+        // Once: what the player chooses later is not undone.
+        seated.relay(room("lobby", 2, false));
+        assert_eq!(seated.sent(), [ready]);
+
+        // A fighter that this edition does not have would stop the match for everybody.
+        let mut seated = Seated::asking(CODE);
+        seated.client.set_choice(Some(999), None);
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        seated.sent();
+        seated.relay(room("lobby", 1, false));
         assert_eq!(seated.sent(), [] as [Value; 0]);
     }
 

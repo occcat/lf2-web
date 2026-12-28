@@ -57,6 +57,10 @@ pub struct CliConfig {
     pub room_name: Option<String>,
     /// Get ready in the room right away and, as its host, start once everybody is ready.
     pub room_ready: bool,
+    /// The id of the fighter to take in the room (default: the first one of the edition).
+    pub room_fighter: Option<u32>,
+    /// The team to join in a versus match, `1` to `4` (default: one of your own).
+    pub room_team: Option<u32>,
 }
 
 impl Default for CliConfig {
@@ -91,6 +95,8 @@ impl Default for CliConfig {
             room_create: false,
             room_name: None,
             room_ready: false,
+            room_fighter: None,
+            room_team: None,
         }
     }
 }
@@ -240,6 +246,19 @@ impl CliConfig {
                     cfg.room_name = Some(name.to_string());
                 }
                 "--room-ready" => cfg.room_ready = true,
+                "--room-fighter" | "--room-team" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| format!("missing value after {arg}"))?;
+                    let most = if arg == "--room-team" { 4 } else { 65535 };
+                    let parsed = val.parse::<u32>().ok().filter(|n| (1..=most).contains(n));
+                    let parsed = parsed.ok_or_else(|| format!("invalid {arg} value: {val}"))?;
+                    if arg == "--room-team" {
+                        cfg.room_team = Some(parsed);
+                    } else {
+                        cfg.room_fighter = Some(parsed);
+                    }
+                }
                 "-h" | "--help" => return Err(Self::usage().to_string()),
                 other => return Err(format!("unknown argument: {other}\n\n{}", Self::usage())),
             }
@@ -280,7 +299,9 @@ impl CliConfig {
            --room-create          Open a new online room\n\
            --room-relay <HOST>    Where the relay of the rooms is (default: 127.0.0.1, port 18767)\n\
            --room-name <NAME>     Your name in the room (default: Player and three digits)\n\
-           --room-ready           Get ready at once; as the host, start when everybody is ready"
+           --room-ready           Get ready at once; as the host, start when everybody is ready\n\
+           --room-fighter <ID>    The fighter to take in the room (default: the first one)\n\
+           --room-team <1..4>     The team to join in a versus match (default: one of your own)"
     }
 }
 
@@ -370,12 +391,23 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+        let cfg = parse(&["--room-fighter", "11", "--room-team", "4"]).expect("valid cli");
+        assert_eq!((cfg.room_fighter, cfg.room_team), (Some(11), Some(4)));
+        for bad in [
+            ["--room-team", "5"],
+            ["--room-team", "0"],
+            ["--room-fighter", "0"],
+        ] {
+            assert!(parse(&bad).is_err(), "{bad:?}");
+        }
         for flag in [
             "--room-join",
             "--room-create",
             "--room-relay",
             "--room-name",
             "--room-ready",
+            "--room-fighter",
+            "--room-team",
         ] {
             assert!(CliConfig::usage().contains(flag), "{flag}");
         }

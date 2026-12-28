@@ -36,6 +36,8 @@ pub struct AppDesktopHost {
     pub(crate) room_name: String,
     /// Get ready in a room without being asked.
     pub(crate) room_unattended: bool,
+    /// The fighter and the team that the command line named for the room it enters.
+    pub(crate) room_choice: Option<(Option<u32>, Option<u32>)>,
     /// The run is about one match in a room and ends with it.
     pub(crate) room_run: bool,
     pub(crate) room_over: bool,
@@ -78,6 +80,7 @@ impl AppDesktopHost {
             room: None,
             room_name: String::new(),
             room_unattended: false,
+            room_choice: None,
             room_run: false,
             room_over: false,
             room_seated: false,

@@ -164,10 +164,11 @@ async function pageHosts(edition) {
     web.send({v: PROTOCOL, type: 'create', edition, build, name: '网页', fighter: fighters[0], config});
     const {code} = await web.get('seat');
 
-    native = desktop(server, edition, '--room-join', code);
+    // It takes the fighter and the team that its command line names, then gets ready.
+    native = desktop(server, edition, '--room-join', code, '--room-fighter', String(fighters[3]), '--room-team', '4');
     assert.deepEqual(await native.said(), {room: code, seated: true});
     const room = await web.until(r => r.players.length === 2 && r.players[1].ready);
-    assert.deepEqual(room.players[1], {name: 'Desktop', team: 2, fighter: fighters[0], ready: true, connected: true});
+    assert.deepEqual(room.players[1], {name: 'Desktop', team: 4, fighter: fighters[3], ready: true, connected: true});
     web.send({type: 'ready', ready: true});
     await web.until(r => r.players.every(p => p.ready));
     web.send({type: 'start'});

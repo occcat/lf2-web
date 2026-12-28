@@ -829,6 +829,95 @@ class WebTests(unittest.TestCase):
             Path(entry["url"]).name for edition in EDITIONS for entry in self.manifest(edition)["files"].values()
         })
 
+    def packed_files(self) -> dict[str, bytes]:
+        """Everything a build writes, except for its report."""
+        return {
+            path.relative_to(self.dist).as_posix(): path.read_bytes()
+            for path in self.dist.rglob("*") if path.is_file() and path.name != "asset_report.json"
+        }
+
+    def test_packing_a_dist_again_equals_packing_the_original_files(self):
+        # A picture whose rows run downwards, which the first build has to turn around.
+        rows = b"".join(bytes((shade, 52, 86)) * 8 for shade in range(0, 240, 30))
+        bmp = struct.pack("<2sIHHI", b"BM", 54 + len(rows), 0, 0, 54)
+        bmp += struct.pack("<IiiHHIIiiII", 40, 8, -8, 1, 24, 0, len(rows), 0, 0, 0, 0) + rows
+        self._populate_synthetic_editions(bmp)
+        text = b"name: Example\n" * 20
+        for name in ("vanilla", "ntsd", "kate/LF2_Kate_Ver3"):
+            game = self.resources / name
+            (game / "data/hit.wav").write_bytes(wav_file(struct.pack("<200h", *range(0, 20000, 100)), 2, 16))
+            (game / "data/058.wav").write_bytes(b"MZ not a sound")
+            (game / "data/secret.dat").write_bytes(encrypt_dat(text))
+            (game / "data/strange.dat").write_bytes(encrypt_dat(bytes(range(128, 256)) * 4))
+            (game / "data/control.txt").write_bytes(b"1 38 40 37 39 13 16 17\n")
+            (game / "data/match.lfr").write_bytes(b"recording")
+            (game / "data/readme").write_bytes(b"no extension")
+            (game / "sprite/sys/davis_f.bmp").write_bytes(bmp)
+            (game / "bgm").mkdir()
+            (game / "bgm/Main.wma").write_bytes(b"not decoded, because the MP3 is newer")
+            track = self.dist / "bgm" / name.partition("/")[0] / "main.mp3"
+            track.parent.mkdir(parents=True)
+            track.write_bytes(name.encode())
+
+        def build(*args):
+            result = self.build_assets(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.packed_files()
+
+        packed = build()
+        self.assertTrue(any(name.endswith(".zst") for name in packed))
+        self.assertIn("bgm/kate/main.mp3", packed)
+        plain = build("--compress", "none")
+        source = self.root / "old"
+        self.dist.rename(source)
+        self.assertEqual(build("--from-dist", str(source)), packed)
+        shutil.rmtree(self.dist)
+        self.assertEqual(build("--from-dist", str(source), "--compress", "none"), plain)
+        shutil.rmtree(self.dist)
+
+        # Older builds only noted the address and size of a file, and packed some garbage.
+        for path in (source / "manifests").iterdir():
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            files = {name: {"url": f["url"], "size": f["size"]} for name, f in manifest["files"].items()}
+            name = hashlib.sha256(b"garbage").hexdigest()[:20]
+            for garbage in ("bg/sys/thumbs.db", "data/tune.mid"):
+                blob = source / f"cas/{name}{Path(garbage).suffix}"
+                blob.write_bytes(b"garbage")
+                files[garbage] = {"url": f"cas/{blob.name}", "size": 7}
+            for later in ("compression", "compressedBytes"):
+                del manifest[later]
+            path.write_text(json.dumps({**manifest, "files": files}), encoding="utf-8")
+        before = {path: path.read_bytes() for path in source.rglob("*") if path.is_file()}
+        self.assertEqual(build("--from-dist", str(source)), packed)
+        self.assertEqual({path: path.read_bytes() for path in source.rglob("*") if path.is_file()}, before)
+
+    def test_an_unsuitable_dist_is_not_packed_again(self):
+        bmp = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+        self._populate_synthetic_editions(bmp + bytes((18, 52, 86, 0)))
+        source = self.root / "old"
+
+        def refused(folder: Path) -> str:
+            before = self.packed_files()
+            result = self.build_assets("--from-dist", str(folder))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.packed_files(), before)
+            return result.stderr
+
+        self.assertIn("缺少清单", refused(source))
+        self.assertEqual(self.build_assets().returncode, 0)
+        self.assertIn("移到别处", refused(self.dist))
+        self.dist.rename(source)
+        self.assertIn("已经压缩过", refused(source))
+        self.assertEqual(self.build_assets("--compress", "none").returncode, 0)
+        shutil.rmtree(source)
+        self.dist.rename(source)
+        blob = source / json.loads((source / "manifests/ntsd.json").read_text(encoding="utf-8"))[
+            "files"]["data/test.dat"]["url"]
+        blob.write_bytes(b"damaged")
+        self.assertIn("已损坏", refused(source))
+        blob.unlink()
+        self.assertIn("缺少资源", refused(source))
+
     def test_compression_is_never_left_out_silently(self):
         self._populate_synthetic_editions(b"BM")
         old = self.dist / "cas/previous.bin"

@@ -53,6 +53,8 @@ SKIP_EXTENSIONS = frozenset((
 ))
 SKIP_BASENAMES = frozenset(("thumbs.db", "desktop.ini", ".ds_store"))
 
+EDITION_FAMILIES = {"ver1": "kate", "ver2": "kate", "ver3": "kate", "ntsd": "ntsd", "vanilla": "vanilla"}
+
 
 def is_flipped_copy(name: str) -> bool:
     """Whether a lowercase file name is `<sheet>_mirror.bmp`, the sheet facing left.
@@ -66,6 +68,20 @@ def is_flipped_copy(name: str) -> bool:
 def is_portrait(vpath: str) -> bool:
     """Whether the page shows this picture itself, for which a browser needs it uncompressed."""
     return vpath.startswith(("sprite/kate/", "sprite/sys/")) and vpath.endswith("_f.bmp")
+
+
+def is_garbage(vpath: str) -> bool:
+    """Whether the file at this lowercase path is one that Windows or macOS left behind."""
+    return os.path.basename(vpath) in SKIP_BASENAMES or vpath.endswith(".db")
+
+
+def packing_of(vpath: str) -> str:
+    """How `Cas.put` has to pack the file at this lowercase path."""
+    extension = os.path.splitext(vpath)[1]
+    if extension == ".bmp":
+        return "raw" if is_portrait(vpath) else "bmp"
+    # The engine reads text such as control.txt as it is. Recordings are compressed already.
+    return {".wav": "wav", ".dat": "dat"}.get(extension, "raw")
 
 
 def dib_to_bmp(dib: bytes) -> bytes:
@@ -566,6 +582,166 @@ def strip_ntsd_grid_green(raw: bytes, max_y: int = 410, bmp_stats: dict | None =
     return bytes(norm)
 
 
+class Cas:
+    """The files in `dist/cas/`, named after their content and written by several threads."""
+
+    def __init__(self, folder: Path, compress_mode: str):
+        self.folder = folder
+        self.compress_mode = compress_mode
+        self.entries = {}
+        self.names = set()
+        self.pool = ThreadPoolExecutor(os.cpu_count())
+        self.unfinished = []
+
+    def put(self, raw: bytes, ext: str, kind: str = "raw") -> dict:
+        """Returns the manifest entry of `raw`, which is empty until `finish` has run."""
+        key = (kind, ext, hashlib.sha256(raw).digest())
+        if key not in self.entries:
+            self.entries[key] = {}
+            self.unfinished.append(self.pool.submit(self._write, self.entries[key], raw, ext, kind))
+        return self.entries[key]
+
+    def finish(self):
+        while self.unfinished:
+            self.unfinished.pop().result()
+
+    def _write(self, entry: dict, raw: bytes, ext: str, kind: str):
+        # Named after the content before packing, so that a file is recognized in every build.
+        name = hashlib.sha256(raw).hexdigest()[:20]
+        if kind == "raw" or self.compress_mode == "none":
+            codec, unpacked, blob = "raw", raw, raw
+            name += ext
+        else:
+            codec, unpacked = {
+                "dat": lambda: ("plain-zstd-dat", dat_to_pack(raw)),
+                "wav": lambda: ("dpcm-zstd-wav", delta_pcm_encode(raw)),
+                "bmp": lambda: ("zstd-bmp", raw),
+            }[kind]()
+            # A compressor must not be shared between threads.
+            blob = zstandard.ZstdCompressor(level=19).compress(unpacked)
+            # Browsers keep a blob forever, so another compressor has to give it another name.
+            name += f"-{hashlib.sha256(blob).hexdigest()[:8]}{ext}.zst"
+        self.names.add(name)
+        target = self.folder / name
+        # A size that differs is what an interrupted build leaves behind.
+        if not target.is_file() or target.stat().st_size != len(blob):
+            target.write_bytes(blob)
+        entry.update({
+            "url": f"cas/{name}",
+            "size": len(unpacked),
+            "compressedSize": len(blob),
+            "codec": codec,
+            "sha256": hashlib.sha256(blob).hexdigest(),
+        })
+
+    def remove_stale(self) -> int:
+        """Removes the files that this build did not write, and returns how many."""
+        removed = 0
+        for path in self.folder.iterdir():
+            if path.name not in self.names:
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
+
+
+def write_manifest(dist_root: Path, cas: Cas, edition: str, family: str, files: dict, bgm: dict, silent: dict) -> dict:
+    """Writes the manifest of one edition and returns its part of the report."""
+    cas.finish()
+    characters = build_characters(files, family, dist_root)
+    manifest = {
+        "edition": edition,
+        "family": family,
+        "fileCount": len(files),
+        "compression": cas.compress_mode,
+        "totalBytes": sum(x["size"] for x in files.values()),
+        "compressedBytes": sum(x["compressedSize"] for x in files.values()),
+        "bgm": bgm,
+        "silentBgm": silent,
+        "characters": characters,
+        "files": files,
+    }
+    with open(dist_root / "manifests" / f"{edition}.json", "w", encoding="utf-8") as mf:
+        json.dump(manifest, mf, ensure_ascii=False)
+    return {
+        "family": family,
+        "fileCount": len(files),
+        "totalMB": round(manifest["totalBytes"] / (1024 * 1024), 2),
+        "compressedMB": round(manifest["compressedBytes"] / (1024 * 1024), 2),
+        "characterCount": len([c for c in characters if c["id"] != 0 and c["id"] != 99]),
+    }
+
+
+def write_report(dist_root: Path, cas: Cas, started: float, details: dict, editions: dict):
+    """Drops what no manifest names any more, then writes and prints the summary."""
+    removed = cas.remove_stale()
+    sizes = [path.stat().st_size for path in cas.folder.iterdir()]
+    report = {
+        "compressionMode": cas.compress_mode,
+        "casUniqueFiles": len(sizes),
+        "casTotalMB": round(sum(sizes) / (1024 * 1024), 2),
+        "removedStaleCas": removed,
+        **details,
+        "editions": editions,
+        "elapsedSec": round(time.time() - started, 2),
+    }
+    with open(dist_root / "asset_report.json", "w", encoding="utf-8") as rf:
+        json.dump(report, rf, ensure_ascii=False, indent=2)
+    print(json.dumps(report, ensure_ascii=True))
+
+
+def pack_from_dist(source: Path, dist_root: Path, compress_mode: str, started: float):
+    """Packs an uncompressed `dist/` again, for those who no longer have the original files.
+
+    The result is the same as from the original files, because an uncompressed `cas/` holds
+    exactly what `Cas.put` is given when it is built. `.dat` files do not survive compression as
+    they were, so that a compressed `dist/` is no source, and the source is never written to.
+    """
+    if source == dist_root.resolve():
+        sys.exit("--from-dist 不能指向正在写入的 dist/，请先把它移到别处。")
+    manifests = {}
+    for edition in EDITION_FAMILIES:
+        path = source / "manifests" / f"{edition}.json"
+        if not path.is_file():
+            sys.exit(f"缺少清单 {path}")
+        manifests[edition] = json.loads(path.read_text(encoding="utf-8"))
+        if any(entry.get("codec", "raw") != "raw" for entry in manifests[edition]["files"].values()):
+            sys.exit(f"{path} 已经压缩过，只能从未压缩的 dist/ 重新打包。")
+    # Before anything is written, so that a damaged source does not leave half a build.
+    for url in sorted({entry["url"] for m in manifests.values() for entry in m["files"].values()}):
+        path = source / url
+        if not path.is_file():
+            sys.exit(f"缺少资源 {path}")
+        if hashlib.sha256(path.read_bytes()).hexdigest()[:20] != path.stem:
+            sys.exit(f"{path} 的内容与文件名里的摘要不符，资源已损坏。")
+
+    cas = Cas(dist_root / "cas", compress_mode)
+    for folder in ("cas", "manifests"):
+        (dist_root / folder).mkdir(parents=True, exist_ok=True)
+    garbage = 0
+    editions = {}
+    for edition, manifest in manifests.items():
+        files = {}
+        for vpath, entry in manifest["files"].items():
+            extension = os.path.splitext(vpath)[1]
+            if is_garbage(vpath) or extension in SKIP_EXTENSIONS:
+                garbage += is_garbage(vpath)
+                continue
+            files[vpath] = cas.put((source / entry["url"]).read_bytes(), extension or ".bin", packing_of(vpath))
+        music = {*manifest["bgm"].values(), *manifest["silentBgm"], *filter(None, manifest["silentBgm"].values())}
+        for track in sorted(music):
+            target = dist_root / track
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / track, target)
+        editions[edition] = write_manifest(
+            dist_root, cas, edition, manifest["family"], files, manifest["bgm"], manifest["silentBgm"])
+    if (source / "movesheet.png").is_file():
+        shutil.copy2(source / "movesheet.png", dist_root)
+    write_report(dist_root, cas, started, {"source": "dist", "skippedGarbageCount": garbage}, editions)
+
+
 def main(argv=None):
     use_utf8_output()
     t0 = time.time()
@@ -576,12 +752,19 @@ def main(argv=None):
         default=os.environ.get("LF2_ASSET_COMPRESS", "").strip().lower() or "zstd",
         help="zstd or none, for lossless compression (default: LF2_ASSET_COMPRESS, or zstd)",
     )
-    compress_mode = parser.parse_args(argv).compress
+    parser.add_argument(
+        "--from-dist", type=Path, metavar="DIR",
+        help="pack the files of an uncompressed dist/ elsewhere again, instead of the original resources",
+    )
+    options = parser.parse_args(argv)
+    compress_mode = options.compress
     if compress_mode not in ("none", "zstd"):
         parser.error(f"unknown compression {compress_mode!r}, use zstd or none")
     if compress_mode == "zstd" and zstandard is None:
         sys.exit("压缩资源需要 Python 包 zstandard，请运行 python -m pip install -r requirements.txt。\n"
                  "确实不想压缩时，显式传入 --compress none。")
+    if options.from_dist:
+        return pack_from_dist(options.from_dist.expanduser().resolve(), ROOT / "dist", compress_mode, t0)
 
     resources = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
     kate_v100_root = resources / "kate"
@@ -614,62 +797,17 @@ def main(argv=None):
     os.makedirs(bgm_dir, exist_ok=True)
 
     bmp_stats = {"already_24bpp": 0, "converted_rle8": 0, "converted_8bpp": 0, "converted_1bpp": 0, "converted_other": 0}
-    referenced_cas = set()
     bmp_memo = {}
-    entry_memo = {}
-    pool = ThreadPoolExecutor(os.cpu_count())
-    unfinished = []
-
-    def fill_entry(entry: dict, raw: bytes, ext: str, kind: str):
-        """Writes the blob of `raw` and describes it in `entry`."""
-        # Named after the content before packing, so that a file is recognized in every build.
-        name = hashlib.sha256(raw).hexdigest()[:20]
-        if kind == "raw" or compress_mode == "none":
-            codec, unpacked, blob = "raw", raw, raw
-            name += ext
-        else:
-            codec, unpacked = {
-                "dat": lambda: ("plain-zstd-dat", dat_to_pack(raw)),
-                "wav": lambda: ("dpcm-zstd-wav", delta_pcm_encode(raw)),
-                "bmp": lambda: ("zstd-bmp", raw),
-            }[kind]()
-            # A compressor must not be shared between threads.
-            blob = zstandard.ZstdCompressor(level=19).compress(unpacked)
-            # Browsers keep a blob forever, so another compressor has to give it another name.
-            name += f"-{hashlib.sha256(blob).hexdigest()[:8]}{ext}.zst"
-        referenced_cas.add(name)
-        target = Path(cas_dir, name)
-        # A size that differs is what an interrupted build leaves behind.
-        if not target.is_file() or target.stat().st_size != len(blob):
-            target.write_bytes(blob)
-        entry.update({
-            "url": f"cas/{name}",
-            "size": len(unpacked),
-            "compressedSize": len(blob),
-            "codec": codec,
-            "sha256": hashlib.sha256(blob).hexdigest(),
-        })
-
-    def put_cas_entry(raw: bytes, ext: str, kind: str = "raw") -> dict:
-        """Returns the manifest entry of `raw`, which is empty until `finish_entries` has run."""
-        key = (kind, ext, hashlib.sha256(raw).digest())
-        if key not in entry_memo:
-            entry_memo[key] = {}
-            unfinished.append(pool.submit(fill_entry, entry_memo[key], raw, ext, kind))
-        return entry_memo[key]
-
-    def finish_entries():
-        while unfinished:
-            unfinished.pop().result()
+    cas = Cas(Path(cas_dir), compress_mode)
 
     def put_bmp_cas(raw: bytes, kind: str = "bmp"):
         key = (kind, hashlib.sha256(raw).digest())
         if key not in bmp_memo:
-            bmp_memo[key] = put_cas_entry(normalize_bmp_to_24bpp(raw, bmp_stats), ".bmp", kind=kind)
+            bmp_memo[key] = cas.put(normalize_bmp_to_24bpp(raw, bmp_stats), ".bmp", kind)
         return bmp_memo[key]
 
     def put_polished_bmp_cas(polished_bytes: bytes):
-        return put_cas_entry(polished_bytes, ".bmp", kind="bmp")
+        return cas.put(polished_bytes, ".bmp", "bmp")
 
     # 1. Build base stock LF2 v2.0a UI entries (from resources/vanilla-ui or vanilla/lf2.exe PE fallback)
     stock_ui_entries = {}
@@ -769,9 +907,8 @@ def main(argv=None):
                 vpath = rel.lower()
                 base = os.path.basename(vpath)
                 ext = os.path.splitext(vpath)[1]
-                if base in SKIP_BASENAMES or ext in SKIP_EXTENSIONS:
-                    if base in SKIP_BASENAMES or ext == ".db":
-                        skipped_garbage += 1
+                if is_garbage(vpath) or ext in SKIP_EXTENSIONS:
+                    skipped_garbage += is_garbage(vpath)
                     continue
                 if is_flipped_copy(base):
                     skipped_mirrors += 1
@@ -780,78 +917,32 @@ def main(argv=None):
                 if raw[:2] == b"MZ" or raw[:4] == b"\x7fELF":
                     quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
                     if vpath == "data/058.wav":
-                        files_map[vpath] = put_cas_entry(make_clean_058_wav(), ".wav", kind="wav")
+                        files_map[vpath] = cas.put(make_clean_058_wav(), ".wav", "wav")
                     continue
                 if ext == ".bmp":
                     if raw[:2] != b"BM":
                         quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
                         continue
-                    files_map[vpath] = put_bmp_cas(raw, "raw" if is_portrait(vpath) else "bmp")
+                    files_map[vpath] = put_bmp_cas(raw, packing_of(vpath))
                     continue
                 if ext == ".wav":
                     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
                         quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
                         continue
-                    files_map[vpath] = put_cas_entry(raw, ".wav", kind="wav")
-                    continue
-                if ext == ".dat":
-                    files_map[vpath] = put_cas_entry(raw, ext, kind="dat")
-                    continue
-                # The engine reads text such as control.txt as it is. Recordings are compressed already.
-                files_map[vpath] = put_cas_entry(raw, ext if ext else ".bin")
+                files_map[vpath] = cas.put(raw, ext or ".bin", packing_of(vpath))
 
-        finish_entries()
-        chars_info = build_characters(files_map, family, dist_root)
-        manifest_obj = {
-            "edition": ver_key,
-            "family": family,
-            "fileCount": len(files_map),
-            "compression": compress_mode,
-            "totalBytes": sum(x["size"] for x in files_map.values()),
-            "compressedBytes": sum(x["compressedSize"] for x in files_map.values()),
-            "bgm": bgm_by_family[family],
-            "silentBgm": kate_silence if family == "kate" else {},
-            "characters": chars_info,
-            "files": files_map,
-        }
-        with open(os.path.join(man_dir, f"{ver_key}.json"), "w", encoding="utf-8") as mf:
-            json.dump(manifest_obj, mf, ensure_ascii=False)
-        editions_meta[ver_key] = {
-            "family": family,
-            "fileCount": len(files_map),
-            "totalMB": round(manifest_obj["totalBytes"] / (1024 * 1024), 2),
-            "compressedMB": round(manifest_obj["compressedBytes"] / (1024 * 1024), 2),
-            "characterCount": len([c for c in chars_info if c["id"] != 0 and c["id"] != 99]),
-        }
+        editions_meta[ver_key] = write_manifest(
+            ROOT / "dist", cas, ver_key, family, files_map,
+            bgm_by_family[family], kate_silence if family == "kate" else {})
 
-    removed_cas = 0
-    for f in os.listdir(cas_dir):
-        if f not in referenced_cas:
-            try:
-                os.remove(os.path.join(cas_dir, f))
-                removed_cas += 1
-            except OSError:
-                pass
-
-    cas_files = os.listdir(cas_dir)
-    cas_bytes = sum(os.path.getsize(os.path.join(cas_dir, x)) for x in cas_files)
-    report = {
+    write_report(dist_root, cas, t0, {
         "stockUiSource": stock_ui_source,
-        "compressionMode": compress_mode,
-        "casUniqueFiles": len(cas_files),
-        "casTotalMB": round(cas_bytes / (1024 * 1024), 2),
         "bmpNormalization": bmp_stats,
-        "removedStaleCas": removed_cas,
         "bgmFamilies": {k: len(v) // 2 for k, v in bgm_by_family.items()},
         "quarantinedCount": len(quarantined),
         "skippedMirrorsCount": skipped_mirrors,
         "skippedGarbageCount": skipped_garbage,
-        "editions": editions_meta,
-        "elapsedSec": round(time.time() - t0, 2),
-    }
-    with open(os.path.join(dist_root, "asset_report.json"), "w", encoding="utf-8") as rf:
-        json.dump(report, rf, ensure_ascii=False, indent=2)
-    print(json.dumps(report, ensure_ascii=True))
+    }, editions_meta)
 
 
 if __name__ == "__main__":

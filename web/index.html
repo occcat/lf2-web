@@ -702,6 +702,7 @@
       <div><dt>场景</dt><dd id="devScene">尚未启动</dd></div>
       <div><dt>渲染</dt><dd id="devRender">尚未开始</dd></div>
       <div><dt>资源</dt><dd id="devAssets">—</dd></div>
+      <div><dt>加载</dt><dd id="devLoading">—</dd></div>
       <div><dt>缓存</dt><dd id="devCache">—</dd></div>
       <div><dt>对局</dt><dd id="engineTelemetry">—</dd></div>
       <div><dt>配乐</dt><dd id="devBgm">—</dd></div>
@@ -835,7 +836,7 @@
 </dialog>
 <div id="toast" role="status"></div>
 
-<script src="assets.js?v=20261228a"></script>
+<script src="assets.js?v=20261228b"></script>
 <script src="online.js?v=20261228a"></script>
 <script>
 (() => {
@@ -1006,7 +1007,8 @@
     originalMusic.classList.toggle('active', preferOriginal);
     originalMusic.setAttribute('aria-pressed', String(preferOriginal));
     originalMusic.hidden = !Object.values(silentBgm).some(Boolean);
-    if (!requestedTrack) return;
+    // The files of the title come first. The music starts with it.
+    if (!requestedTrack || !bootOverlay.classList.contains('hidden')) return;
     const src = usingOriginal() ? silentBgm[trackName(requestedTrack)] : requestedTrack;
     desiredBgmUrl = canonicalBgmHref(src);
     musicError = '';
@@ -1448,6 +1450,7 @@
       }
       if (evtName === 'keydown') {
         unlockAudio();
+        if (!window.__lf2KateWeb.isReady()) e.stopImmediatePropagation(); // Or it would count once the title is there.
         if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) {
           e.preventDefault();
         }
@@ -1543,6 +1546,7 @@
   // 3. Multi-Edition Incremental Content-Addressed VFS Hot-Swap (Kate Ver1..3 <-> Naruto NTSD 2.4 <-> Official Vanilla LF2 v2.0a)
   const {assetName} = window;
   const mountedNameByPath = new Map();
+  let queue = null; // What is still to come of the edition, see createAssetQueue in assets.js.
   let activeEdition = 'ver1';
   let lastKateEdition = 'ver1';
   let activeManifest = null;
@@ -2037,13 +2041,13 @@ function icon(name) {
 
   // Fetches and reads `file.url`. `what` names the file in the message for the player, if it never arrives. `renew` may
   // give the file another link when the server turns this one down. Another origin can do that without letting on.
-  async function download(what, file, signal, read, {cache, renew}) {
+  async function download(what, file, signal, read, {cache, renew, priority}) {
     for (let tries = 1; ; tries++) {
       const {url} = file;
       let status = 0;
       try {
         // What the browser has kept may be what is wrong.
-        const res = await fetch(url, {signal, cache: tries > 1 && cache === 'default' ? 'reload' : cache});
+        const res = await fetch(url, {signal, priority, cache: tries > 1 && cache === 'default' ? 'reload' : cache});
         status = res.status;
         if (!res.ok) throw new Error('HTTP ' + status);
         return await read(res);
@@ -2064,14 +2068,50 @@ function icon(name) {
     }
   }
 
-  async function fetchFile(path, info, signal) {
+  async function fetchFile(path, info, hurry, signal) {
     const read = async res => {
       const bytes = await res.arrayBuffer();
       if (!await assets.genuine(info, bytes)) throw Object.assign(new Error('not the file in the manifest'), {wrong: true});
       return bytes;
     };
     return new Uint8Array(await assets.load(info.url, cache =>
-      download('游戏文件 ' + path, info, signal, read, {cache: PORTRAIT.test(path) ? 'default' : cache, renew: renewLinks})));
+      download('游戏文件 ' + path, info, signal, read, {
+        cache: PORTRAIT.test(path) ? 'default' : cache, renew: renewLinks, priority: hurry ? 'high' : 'low',
+      })));
+  }
+
+  // 剩下的文件按大概会用到的先后排好：各关的敌人和场地、其余角色、其余场地、其他，录像最后。
+  function laterFiles(manifest) {
+    const paths = Object.keys(manifest.files);
+    const groups = [
+      ...Module.battleAssets([], -1, 0, 0).groups,
+      ...Module.battleAssets((manifest.characters || []).map(character => character.id), -1, -1, 0).groups,
+    ].filter(group => group.kind !== 'jukebox').flatMap(group => group.paths);
+    const replays = path => path.endsWith('.lfr');
+    return [...groups, ...paths.filter(path => path.startsWith('bg/')), ...paths.filter(path => !replays(path)), ...paths.filter(replays)];
+  }
+
+  // 选人时先取光标所在和已选的角色，进入对局后先取这一局马上要用的，见 docs/loading.md。
+  let steered = '';
+  function steerLoading(st) {
+    if (!queue || queue.stats().here.files === queue.stats().total.files) return;
+    const playing = st.scene === 3 || st.scene === 4;
+    const ids = [...new Set([
+      ...(playing ? st.fighters.map(fighter => fighter.id) : st.humanPlayers.map(player => player.charId)),
+      ...st.armies.flatMap(army => army.units.map(unit => unit.id)),
+    ])].filter(id => id >= 0);
+    const stage = playing ? (st.stageMode ? st.stageId : -1) : st.scene === 2 && st.modeCursor === 1 ? 0 : -1;
+    const wave = playing ? (st.survivalWave ? st.survivalWave - 1 : st.stagePhase) : 0;
+    const arena = stage < 0 && (playing || ids.length) ? st.activeBgId : -1;
+    const plan = [playing, ids, arena, stage, stage < 0 ? 0 : wave].join();
+    if (plan === steered) return;
+    steered = plan;
+    const {groups} = Module.battleAssets(ids, arena, stage, wave);
+    const first = [groups.find(group => group.kind === 'arena'), groups.find(group => group.kind === 'wave')];
+    const now = groups.filter(group => group.kind === 'object' || first.includes(group));
+    // A failure has been told already, and the file is tried again later.
+    if (playing) queue.need(now.flatMap(group => group.paths)).catch(() => {});
+    queue.prefer(groups.filter(group => group.kind !== 'jukebox').flatMap(group => group.paths));
   }
 
   async function mountEdition(editionKey) {
@@ -2087,6 +2127,7 @@ function icon(name) {
       }
       renderEditionChrome(editionKey);
       setLoading(true);
+      Module.holdFrames(true);
       document.getElementById('scene').textContent = '正在加载';
       document.getElementById('statusDot').classList.remove('live');
       lastStatus = '';
@@ -2099,6 +2140,7 @@ function icon(name) {
       bootBar.style.width = '5%';
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
+      await queue?.stop();
       const manifestPath = 'manifests/' + editionKey + '.json';
       const manifest = await download('资源清单 ' + manifestPath, manifestOf(editionKey), downloads.signal, res => res.json(), {cache: 'no-cache'});
       activeManifest = manifest;
@@ -2109,55 +2151,58 @@ function icon(name) {
       document.getElementById('charSearch').value = '';
       renderCharacterMoves(manifest.characters || [], '');
 
+      // The engine takes files of the last edition for those of this one if they have the same path.
       const entries = Object.entries(manifest.files);
-      const nextPaths = new Set(entries.map(([vp]) => '/' + vp));
-
-      for (const oldPath of Array.from(mountedNameByPath.keys())) {
-        if (!nextPaths.has(oldPath)) {
-          try { Module.FS.unlink(oldPath); } catch (_) {}
-          mountedNameByPath.delete(oldPath);
-        }
+      for (const [fsPath, name] of [...mountedNameByPath]) {
+        const info = manifest.files[fsPath.slice(1)];
+        if (info && assetName(info.url) === name) continue;
+        try { Module.FS.unlink(fsPath); } catch (_) {}
+        mountedNameByPath.delete(fsPath);
       }
 
-      const deltaEntries = entries.filter(([vp, info]) => mountedNameByPath.get('/' + vp) !== assetName(info.url));
-      const total = deltaEntries.length;
-      let done = 0;
       await assets.begin(editionKey, entries.map(([, info]) => info.url));
+      steered = '';
+      let warned = -Infinity;
+      queue = window.createAssetQueue({
+        // The engine never reads .db and .mid.
+        files: entries.filter(([path]) => !mountedNameByPath.has('/' + path) && !/\.(db|mid)$/.test(path)),
+        bring: fetchFile,
+        write(path, bytes, info) {
+          ensureFsDir(Module.FS, '/' + path);
+          Module.FS.writeFile('/' + path, new Uint8Array(bytes));
+          mountedNameByPath.set('/' + path, assetName(info.url));
+        },
+        failed() {
+          if (!window.__lf2KateWeb.isReady() || performance.now() - warned < 60000) return;
+          warned = performance.now();
+          toast('部分游戏文件下载失败，稍后自动重试');
+        },
+        finished: () => assets.settle(),
+      });
+      const bring = (what, paths, from, to) => queue.need(paths, (done, total) => {
+        const megabytes = ({bytes}) => (bytes / 1e6).toFixed(1);
+        bootBar.style.width = Math.round(from + (to - from) * done.bytes / total.bytes) + '%';
+        bootSub.textContent = `正在下载${what} ${megabytes(done)} / ${megabytes(total)} MB`;
+      });
 
-      if (total > 0) {
-        const CONCURRENCY = 12;
-        let cursor = 0;
-        async function worker() {
-          while (cursor < total) {
-            const idx = cursor++;
-            const [vpath, info] = deltaEntries[idx];
-            const bytes = await fetchFile(vpath, info, downloads.signal);
-            if (downloads.signal.aborted) return;
-            const fsPath = '/' + vpath;
-            ensureFsDir(Module.FS, fsPath);
-            Module.FS.writeFile(fsPath, bytes);
-            mountedNameByPath.set(fsPath, assetName(info.url));
-            done++;
-            if (done % 16 === 0 || done === total) {
-              const pct = Math.round((done / total) * 100);
-              bootBar.style.width = pct + '%';
-              bootSub.textContent = '正在加载资源 [' + done + '/' + total + '] ' + vpath;
-            }
-          }
-        }
-        await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
-      } else {
-        bootBar.style.width = '100%';
-      }
-
+      // The engine starts with the data alone, and then knows what the title needs. The rest comes behind it.
+      const paths = entries.map(([path]) => path);
+      await bring('游戏数据', paths.filter(path => /\.(dat|txt|lua)$/.test(path)), 5, 20);
       if (!engineStarted) bootTitle.textContent = '正在启动游戏…';
       loadInEngine(editionKey);
-      assets.settle();
+      const {late, early} = Module.assetLayers();
+      const later = new Set(late);
+      for (const path of early) later.delete(path);
+      await bring('标题画面', paths.filter(path => !later.has(path) && !path.endsWith('.lfr')), 20, 100);
+
       restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
 
+      Module.holdFrames(false);
       bootOverlay.classList.add('hidden');
+      selectMusic();
+      queue.open(laterFiles(manifest));
       document.getElementById('statusDot').classList.add('live');
       document.title = familyNames[EDITION_FAMILY[editionKey]] + ' · LF2 Web';
       unlockAudio();
@@ -2165,6 +2210,7 @@ function icon(name) {
     } catch (err) {
       // The other downloads would go on writing files, and their progress over the reason.
       downloads.abort();
+      queue?.stop();
       document.getElementById('scene').textContent = '加载失败';
       bootTitle.textContent = '资源挂载出错';
       bootSub.textContent = err?.explained ? err.message : `游戏启动失败（${err?.message ?? err}）。请刷新页面重试。`;
@@ -2569,6 +2615,8 @@ function updateDrawerScopeButtons() {
     getEdition: () => activeEdition,
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
     getAssetCache: () => assets.stats(),
+    // How much of the edition is here. The title is there long before the rest. `awaited` is what the match lacks.
+    getLoading: () => queue?.stats() ?? null,
     getState() {
       if (!engineStarted || !Module._lf2_web_get_state_json) return null;
       const ptr = Module._lf2_web_get_state_json();
@@ -2624,12 +2672,19 @@ function updateDrawerScopeButtons() {
     return `${state}\n下载 ${size(network)} · 读取 ${size(cache)} MB`;
   }
 
+  function loadingSummary({here, total, awaited}) {
+    if (here.files === total.files) return '已到齐';
+    const megabytes = ({bytes}) => (bytes / 1e6).toFixed(1);
+    return `后台下载 ${megabytes(here)} / ${megabytes(total)} MB` + (awaited.files ? `，对局还缺 ${awaited.files} 个文件` : '');
+  }
+
   let lastStatus = '';
   setInterval(() => {
     updateAudioBadge();
     const st = window.__lf2KateWeb.getState();
     if (!st || !window.__lf2KateWeb.isReady()) return;
 
+    steerLoading(st);
     syncFunctions(st);
     syncKeys(st);
     if (kateMusicActive !== !!st.kateBgm) {
@@ -2674,6 +2729,7 @@ function updateDrawerScopeButtons() {
         devScene: `${sceneNames[st.scene] || '运行中'}（${st.scene}）${st.paused ? ' · 暂停' : ''}${st.fastForward ? ' · 加速' : ''}${map}`,
         devRender: render ? (RENDER_PATHS[render.path] || '尚未开始') + (render.reason ? ' · ' + render.reason : '') : '加载器不支持',
         devAssets: `${Math.max(0, st.rosterCount - 1)} 名角色 · ${st.bgCount} 张地图`,
+        devLoading: loadingSummary(queue.stats()),
         devCache: cacheSummary(assets.stats()),
         engineTelemetry: stats || '不在对局中',
         devBgm: st.kateBgm || (!bgmAudio.paused && decodeURIComponent(assetName(bgmAudio.src))) || '无',
@@ -2703,7 +2759,7 @@ function updateDrawerScopeButtons() {
     return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
   }
 
-  const BUILD_VER = '20261223p';
+  const BUILD_VER = '20261228a';
   window.Module = {
     canvas,
     noInitialRun: true,
@@ -2730,6 +2786,6 @@ function updateDrawerScopeButtons() {
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261223p" onerror="Module.onAbort()"></script>
+<script src="lf2_kate.js?v=20261228a" onerror="Module.onAbort()"></script>
 </body>
 </html>

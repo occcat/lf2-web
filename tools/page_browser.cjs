@@ -228,9 +228,15 @@ class Page {
   async start(url) {
     await this.go(url);
     await this.until('window.__lf2KateWeb?.isReady()', 'the game to load', 180000);
+    await this.allFiles();
     const wrong = await this.wrongEdition();
     if (wrong) throw new Error(wrong);
     await this.frames(3);
+  }
+
+  // The title is there long before the pictures and sounds of the fighters. A match lacks what has not come yet.
+  allFiles() {
+    return this.until('(({here, total}) => here.files === total.files)(window.__lf2KateWeb.getLoading())', 'the rest of the files', 180000);
   }
 
   // The engine plays by the rules of the edition whose data it has loaded, whatever the page shows.

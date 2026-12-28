@@ -92,6 +92,7 @@ async function boot({page, album, edition, url, browser}) {
   await pageShot(page, album, 'opened directly', [await page.wrongEdition()]);
 
   // Opened again: the browser has kept everything.
+  await page.allFiles();
   await page.until('!window.__lf2KateWeb.getAssetCache().saving', 'the files to be kept');
   await page.start(url);
   const sent = await page.run(() => performance.getEntriesByType('resource').filter(entry => entry.name.includes('/cas/') && entry.transferSize).length);
@@ -519,7 +520,11 @@ async function online({page, album, edition, url, browser}) {
     const outdated = await browser.open();
     others.push(outdated);
     await outdated.start(url);
-    await outdated.run(`const real = window.fetch; window.fetch = (what, ...rest) => String(what).includes('lf2_kate.wasm') ? Promise.resolve(new Response('older')) : real(what, ...rest)`);
+    await outdated.run(() => {
+      const read = Module.UTF8ToString;
+      Module._lf2_web_online_build = () => 'older';
+      Module.UTF8ToString = text => text === 'older' ? '0'.repeat(64) : read(text);
+    });
     await enter(outdated, '旧版本', code);
     await outdated.until('document.getElementById("netNotice").dataset.error === "true"', 'an answer', 30000);
     await pageShot(outdated, album, 'another version', [await textOf(outdated, '#netReady') && 'let in all the same'], {text: await textOf(outdated, '#netNotice')});

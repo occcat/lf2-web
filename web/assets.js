@@ -1,15 +1,16 @@
 'use strict';
 
-// Keeps the game files in IndexedDB, so that opening the game again takes nothing from the network. A file is known by
-// its name in cas/, which changes with the content, and is kept the way it came. The editions share their files.
-//
-// Nothing in here may keep the game from loading: files that cannot be kept simply come from the network again.
+// Gets the game files into the browser: what is kept of them, and in which order they come. See docs/loading.md.
 
 // What a file is called, wherever it comes from. The rest of its link may change: another host, or a signature.
 window.assetName = url => url.split(/[?#]/)[0].split('/').pop();
 
+// Keeps the game files in IndexedDB, so that opening the game again takes nothing from the network. A file is known by
+// its name in cas/, which changes with the content, and is kept the way it came. The editions share their files.
+//
+// Nothing in here may keep the game from loading: files that cannot be kept simply come from the network again.
 window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
-  const BATCH = 16 << 20; // How many bytes go into one transaction.
+  const BATCH = 4 << 20; // How many bytes go into one transaction. More at once would hold up the match being played.
   const BACKLOG = 64 << 20; // From here on, downloads wait for the disk.
   const STORES = ['files', 'sizes', 'editions'];
   const {assetName} = window;
@@ -235,5 +236,146 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
       problem, saving: waiting.size > 0, network: {...network}, cache: {...cache},
       kept: {files: sizes.size, bytes: [...sizes.values()].reduce((sum, size) => sum + size, 0)},
     }),
+  };
+};
+
+// Brings the files of one edition, a few at a time, in the order in which the game needs them. Files with the same
+// content come once.
+//
+// `files` lists what the manifest says about each path that is not there yet. `bring(path, info, hurry, signal)` gets
+// the content of one, and `write(path, bytes, info)` hands it to the game. While somebody waits for files, only those
+// are asked for. The others come behind the game, once `open()` allows it, and leave `spare` of the `lanes` free for
+// what may be needed at any moment. Browsers open only six connections to a server that speaks HTTP/1.1 and sort the
+// requests by their priority. Over HTTP/2, more lanes make up for the delay of each request.
+window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed = () => {}, finished = () => {}, retry = 5000}) => {
+  const {assetName} = window;
+  const byPath = new Map();
+  const all = new Map(); // By name.
+  for (const [path, info] of files) {
+    const name = assetName(info.url);
+    if (!all.has(name)) all.set(name, {info, paths: [], bytes: info.compressedSize ?? info.size, state: 'waiting', failures: 0});
+    all.get(name).paths.push(path);
+    byPath.set(path, all.get(name));
+  }
+
+  const stopping = new AbortController();
+  const {signal} = stopping;
+  const running = new Set();
+  const waits = new Set(); // Each with the files that it is still missing.
+  let urgent = [], next = [], rest = [...all.values()];
+  let open = false;
+  const here = {files: 0, bytes: 0};
+
+  // Paths that are here already, or that this edition does not have, are left out.
+  const missing = paths => new Set(Array.from(paths, path => byPath.get(path)).filter(file => file && file.state !== 'here'));
+  const sum = list => ({files: list.length, bytes: list.reduce((bytes, file) => bytes + file.bytes, 0)});
+
+  function take(list) {
+    while (list.length) {
+      const file = list.shift();
+      if (file.state === 'waiting') return file;
+    }
+  }
+
+  function fill() {
+    while (!signal.aborted && running.size < lanes) {
+      const hurried = take(urgent);
+      const file = hurried ?? (open && !waits.size && running.size < lanes - spare ? take(next) ?? take(rest) : null);
+      if (!file) return;
+      const run = get(file, !!hurried).finally(() => {
+        running.delete(run);
+        fill();
+      });
+      running.add(run);
+    }
+  }
+
+  async function get(file, hurry) {
+    file.state = 'coming';
+    try {
+      const bytes = await bring(file.paths[0], file.info, hurry, signal);
+      if (signal.aborted) return;
+      for (const path of file.paths) write(path, bytes, file.info);
+      file.state = 'here';
+      here.files++;
+      here.bytes += file.bytes;
+      for (const wait of waits) {
+        if (!wait.files.delete(file)) continue;
+        wait.progress();
+        if (!wait.files.size) wait.end();
+      }
+      if (open && here.files === all.size) finished();
+    } catch (error) {
+      if (signal.aborted) return;
+      file.state = 'failed';
+      for (const wait of waits) {
+        if (!wait.files.has(file)) continue;
+        hurry = true;
+        wait.end(error);
+      }
+      failed(error);
+      // The connection may be back later. The game goes on without the file until then.
+      setTimeout(() => {
+        if (file.state !== 'failed') return; // Someone needed it before.
+        file.state = 'waiting';
+        (hurry ? urgent : rest).push(file);
+        fill();
+      }, retry * 2 ** Math.min(file.failures++, 4));
+    }
+  }
+
+  return {
+    // Done when all of `paths` are here, fails as soon as one cannot be had. `progress({files, bytes}, total)` tells
+    // how far it is. What was waited for before comes after these.
+    need(paths, progress = () => {}) {
+      const files = missing(paths);
+      const total = sum([...files]);
+      for (const file of files) if (file.state === 'failed') file.state = 'waiting';
+      urgent = [...files, ...urgent.filter(file => !files.has(file))];
+      return new Promise((done, fail) => {
+        if (!files.size) return done();
+        const wait = {
+          files,
+          progress() {
+            const left = sum([...files]);
+            progress({files: total.files - left.files, bytes: total.bytes - left.bytes}, total);
+          },
+          end(error) {
+            waits.delete(wait);
+            if (error) fail(error);
+            else done();
+          },
+        };
+        waits.add(wait);
+        wait.progress();
+        fill();
+      });
+    },
+
+    // These come before the rest when nobody waits.
+    prefer(paths) {
+      next = [...missing(paths)];
+      fill();
+    },
+
+    // Lets the rest come, in this order. What `paths` leaves out comes last.
+    open(paths) {
+      const first = missing(paths);
+      rest = [...first, ...[...all.values()].filter(file => file.state !== 'here' && !first.has(file))];
+      open = true;
+      if (here.files === all.size) finished();
+      fill();
+    },
+
+    // Nothing is written any more after this. Done when nothing is on its way.
+    async stop() {
+      stopping.abort(new DOMException('another edition', 'AbortError'));
+      await Promise.all(running);
+    },
+
+    stats() {
+      const awaited = new Set([...waits].flatMap(wait => [...wait.files]));
+      return {here: {...here}, total: sum([...all.values()]), awaited: sum([...awaited])};
+    },
   };
 };

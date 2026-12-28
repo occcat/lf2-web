@@ -25,6 +25,8 @@
     'lf2_web_quick_vs',
     'lf2_web_quick_stage',
     'lf2_web_get_state_json',
+    'lf2_web_asset_layers',
+    'lf2_web_battle_assets',
     'lf2_web_online_options',
     'lf2_web_online_build',
     'lf2_web_online_begin',
@@ -288,6 +290,17 @@
   Module.restoreControls = function restoreControls(text) {
     return withTempBytes(enc.encode(text), function (ptr, len) {
       return Boolean(wasmExports.lf2_web_restore_controls(ptr, len));
+    });
+  };
+
+  // What the game needs when, see docs/loading.md. Paths are those of the manifests.
+  Module.assetLayers = function assetLayers() {
+    return JSON.parse(utf8ToString(wasmExports.lf2_web_asset_layers()));
+  };
+
+  Module.battleAssets = function battleAssets(ids, arena, stage, firstWave) {
+    return withTempBytes(enc.encode(ids.join(',')), function (ptr, len) {
+      return JSON.parse(utf8ToString(wasmExports.lf2_web_battle_assets(ptr, len, arena, stage, firstWave)));
     });
   };
 
@@ -1755,10 +1768,14 @@
     presentedSerial = serial;
   }
 
+  // Stands still while the page brings the files of an edition.
+  var framesHeld = false;
+  Module.holdFrames = function holdFrames(held) { framesHeld = held; };
+
   function frameStep(nowMs) {
     if (!rafRunning) return;
     rafId = global.requestAnimationFrame(frameStep);
-    if (!wasmExports) return;
+    if (!wasmExports || framesHeld) return;
     if (typeof wasmExports.lf2_frame_tick === 'function') {
       wasmExports.lf2_frame_tick(typeof nowMs === 'number' ? nowMs : global.performance.now());
     }

@@ -231,6 +231,17 @@ function buildTestWasm({ frameSerial = false } = {}) {
   // lf2_web_get_state_json() -> ptr to "{\"ok\":true}\0" at offset 256
   addFn('lf2_web_get_state_json', 8, [], [...i32Const(256)]);
   addFn('lf2_web_online_options', 8, [], [...i32Const(256)]);
+  addFn('lf2_web_asset_layers', 8, [], [...i32Const(256)]);
+  // lf2_web_battle_assets(ids, len, arena, stage, wave): an answer only for "11,7", 2, -1, 3
+  addFn('lf2_web_battle_assets', 12, [], [
+    ...i32Const(256), ...i32Const(0),
+    ...localGet(1), ...i32Const(4), 0x46,
+    ...localGet(0), 0x28, 0x00, 0x00, ...i32Const(0x372c3131), 0x46, 0x71, // i32.load; "11,7"
+    ...localGet(2), ...i32Const(2), 0x46, 0x71,
+    ...localGet(3), ...i32Const(-1), 0x46, 0x71,
+    ...localGet(4), ...i32Const(3), 0x46, 0x71,
+    0x1b, // select
+  ]);
   addFn('lf2_web_online_build', 8, [], [...i32Const(256)]);
   // lf2_web_online_begin(13 args) -> stores s0+s1+s7 in global11 and returns 1
   addFn('lf2_web_online_begin', 11, [], [
@@ -315,7 +326,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
   ]);
 }
 
-test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, input, audio, canvas2d, and env imports', async () => {
+test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 27 exports, input, audio, canvas2d, and env imports', async () => {
   const wasmBytes = buildTestWasm();
   const listeners = new Map();
   const canvasListeners = new Map();
@@ -443,7 +454,7 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
   // Staged file was flushed to Wasm VFS
   assert.equal(Buffer.from(Module.FS.readFile('/data/staged.txt')).toString('utf8'), 'staged-ok');
 
-  // Verify all 25 _lf2_web_* + _main + _lf2_web_set_mouse are bound
+  // Verify all 27 _lf2_web_* + _main + _lf2_web_set_mouse are bound
   const expectedExports = [
     '_main', '_lf2_web_set_mouse',
     '_lf2_web_unlock_lf2net', '_lf2_web_toggle_hitbox_debug', '_lf2_web_set_sprite_smoothing',
@@ -452,7 +463,7 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
     '_lf2_web_set_p1_preset', '_lf2_web_set_master_volume', '_lf2_web_set_random_seed', '_lf2_web_test_sound',
     '_lf2_web_refill_mp', '_lf2_web_trigger_p1_frame', '_lf2_web_send_vk',
     '_lf2_web_quick_vs', '_lf2_web_quick_stage', '_lf2_web_get_state_json',
-    '_lf2_web_online_options', '_lf2_web_online_build', '_lf2_web_online_begin', '_lf2_web_online_step',
+    '_lf2_web_asset_layers', '_lf2_web_battle_assets', '_lf2_web_online_options', '_lf2_web_online_build', '_lf2_web_online_begin', '_lf2_web_online_step',
     '_lf2_web_online_input', '_lf2_web_online_clear_input', '_lf2_web_online_catchup',
     '_lf2_web_online_hash', '_lf2_web_online_end',
   ];
@@ -468,6 +479,9 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 24 exports, i
   const firstByte = Module.ccall('test_cstr_first_byte', 'number', ['string'], ['Zeta']);
   assert.equal(firstByte, 'Z'.charCodeAt(0));
   assert.equal(Module._test_get_allocs() - beforeAllocs, Module._test_get_frees() - beforeFrees);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(Module.assetLayers())), { ok: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(Module.battleAssets([11, 7], 2, -1, 3))), { ok: true });
 
   // Test _lf2_web_online_begin with 7 args (omitted slots default to 0)
   assert.equal(Module._lf2_web_online_begin(0, 2, 1, 99, 0, 7, 11), 1);
@@ -650,6 +664,8 @@ async function startFrameLoop(wasmOptions) {
       listeners.get('visibilitychange')();
     },
     restoreContext: () => canvasListeners.get('contextrestored')(),
+    hold: Module.holdFrames,
+    ticks: Module._test_get_ticks,
   };
 }
 
@@ -665,6 +681,15 @@ test('presents only new pictures, and repaints after the canvas may have been lo
   assert.equal(page.frame(), 1);
   page.restoreContext();
   assert.equal(page.frame(), 1);
+});
+
+test('the game stands still while the page holds it', async () => {
+  const page = await startFrameLoop({ frameSerial: false });
+  page.frame();
+  page.hold(true);
+  assert.deepEqual([page.frame(), page.frame(), page.ticks()], [0, 0, 1]);
+  page.hold(false);
+  assert.deepEqual([page.frame(), page.ticks()], [1, 2]);
 });
 
 test('wasm without lf2_frame_serial is presented every frame', async () => {

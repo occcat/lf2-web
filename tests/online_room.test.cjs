@@ -7,7 +7,7 @@ const {pathToFileURL} = require('node:url');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'web/online.js'), 'utf8');
+const source = ['assets.js', 'online.js'].map(name => fs.readFileSync(path.join(root, 'web', name), 'utf8')).join('\n');
 const FIGHTERS = [1, 2, 6, 7];
 const DATA = {characters: [], files: {}};
 // What the engine says stands for itself and its game data.
@@ -15,7 +15,7 @@ const BUILD = '0100aa63e35d0000beef'.padEnd(64, '0');
 const tick = () => new Promise(done => setImmediate(done));
 
 // As much of a page as the window needs. Its contents come from what the script writes into `netMain`.
-function pageOf(rooms) {
+function pageOf(rooms, data = DATA, build = BUILD) {
   const elements = new Map();
   const element = (extra = {}) => Object.defineProperties({
     dataset: {}, textContent: '', value: '', classList: {toggle() {}, add() {}, remove() {}},
@@ -67,13 +67,13 @@ function pageOf(rooms) {
     document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [], addEventListener() {}},
     Module: {
       _lf2_web_online_options: () => 0, _lf2_web_online_build: () => 1,
-      UTF8ToString: text => text ? BUILD : JSON.stringify({fighters: FIGHTERS, maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10]}),
+      UTF8ToString: text => text ? build : JSON.stringify({fighters: FIGHTERS, maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10]}),
     },
   });
   vm.runInContext(source, context);
   window.installOnline({
     game: {getEdition: () => 'vanilla', isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0})},
-    manifest: () => DATA, canvas: element(), escapeText: String, beforeOpen() {},
+    manifest: () => data, canvas: element(), escapeText: String, beforeOpen() {},
   });
   const get = id => elements.get(id) ?? assert.fail(`there is no ${id}`);
   return {
@@ -84,6 +84,7 @@ function pageOf(rooms) {
     choose(id, value) { const select = get(id); select.value = String(value); select.onchange(); },
     shown: () => Object.fromEntries(main.selects.map(({id, value}) => [id.slice(4), Number(value)])),
     removes: () => main.removes,
+    answered: () => elements.has('netCopy') || elements.get('netNotice').dataset.error === 'true',
     inside: () => elements.has('netCopy') || assert.equal(elements.get('netNotice').dataset.error, 'false', elements.get('netNotice').textContent),
     async settle() {
       for (let i = 0; i < 20; i++) { await tick(); this.up(); this.down(); }
@@ -186,4 +187,27 @@ test('what others do is shown while a change is on the way, and what the relay t
   host.choose('net-delay', 4);
   await host.settle();
   assert.deepEqual([state.config.map, state.config.delay], [5, 4]);
+});
+
+test('the same game data match wherever they come from and however they are packed', async () => {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const [davis, other] = ['0123456789abcdef0123', 'fedcba9876543210fedc'];
+  const dataOf = (url, size) => ({characters: [], files: {'data/davis.dat': {url, size}, 'sprite/sys/davis_0.bmp': {url: 'cas/' + size, size}}});
+  // The engine reads the game data and says what stands for them. The page passes that on, and nothing of the links.
+  const joins = async (mine, theirs, engine = BUILD) => {
+    const rooms = new Rooms(), host = pageOf(rooms, mine), guest = pageOf(rooms, theirs, engine);
+    for (const [page, button] of [[host, 'netCreate'], [guest, 'netJoin']]) {
+      page.get('onlineToggle').onclick();
+      if (page === guest) page.get('netCode').value = [...rooms.rooms.keys()][0];
+      page.get(button).onclick();
+      for (let i = 0; i < 200 && !page.answered(); i++) await page.settle();
+    }
+    assert.equal([...rooms.rooms.values()][0].build, BUILD);
+    return guest.get('netNotice').dataset.error !== 'true';
+  };
+  const plain = dataOf(`cas/${davis}.dat`, 900);
+  assert.equal(await joins(plain, dataOf(`https://files.example/cas/${davis}-01234567.dat.zst?signature=a/b`, 777)), true);
+  // Other data, or another engine: the last eight digits stand for the data, the eight before for the engine.
+  assert.equal(await joins(plain, dataOf(`cas/${other}.dat`, 900), BUILD.replace('0000beef', '0000feed')), false);
+  assert.equal(await joins(plain, plain, BUILD.replace('aa63e35d', 'aa63e35e')), false);
 });

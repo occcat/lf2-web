@@ -1,5 +1,6 @@
 from functools import partial
 import http.server
+import os
 from pathlib import Path
 import socketserver
 import sys
@@ -24,11 +25,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     }
     def log_message(self, format, *args):
         pass
+
+    # Names the exact file being sent. A date would not do: the file from another build may be older.
+    etag = None
+
+    def send_head(self):
+        path = self.translate_path(self.path)
+        try:
+            found = os.stat(os.path.join(path, "index.html") if os.path.isdir(path) else path)
+        except OSError:
+            return super().send_head()
+        self.etag = f'"{found.st_mtime_ns:x}-{found.st_size:x}"'
+        if self.etag in self.headers.get("If-None-Match", ""):
+            self.send_response(304)
+            self.end_headers()
+            return None
+        return super().send_head()
+
     def end_headers(self):
-        if self.path.startswith("/cas/"):
-            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        if self.etag is None:
+            self.send_header("Cache-Control", "no-store")
         else:
-            self.send_header("Cache-Control", "no-store, must-revalidate")
+            # The name of a file in cas/ changes with its content. Everything else has to be asked for every time.
+            immutable = self.path.startswith("/cas/")
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-cache")
+            self.send_header("ETag", self.etag)
+        self.etag = None
         super().end_headers()
 
 

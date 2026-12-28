@@ -244,6 +244,7 @@
     margin: 0 0 0 auto; min-width: 0; text-align: right; color: var(--fg-2); overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
   }
+  #devCache { white-space: pre-line; }
   dialog {
     color: var(--fg); background: var(--pop); border: 0; border-radius: 14px; box-shadow: var(--shadow);
     overflow: auto; padding: 24px; width: min(460px, 92vw); max-height: 90dvh;
@@ -615,6 +616,7 @@
     <g id="i-search"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></g>
     <g id="i-bug"><path d="M8 8a4 4 0 0 1 8 0"/><rect x="7" y="8" width="10" height="12" rx="5"/><path d="M12 12v8M3 13h4m10 0h4M4 7l3.5 2.5M20 7l-3.5 2.5M4 20l3.5-3m12.5 3-3.5-3"/></g>
     <g id="i-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></g>
+    <path id="i-trash" d="M4 6.5h16M9 6.5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2.5m3 0-.8 13a1.5 1.5 0 0 1-1.5 1.5H8.3a1.5 1.5 0 0 1-1.5-1.5L6 6.5m4 4V17m4-6.5V17"/>
     <path id="i-star" d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1z"/>
   </defs>
 </svg>
@@ -695,10 +697,12 @@
     <div class="row"><h2>调试</h2><button id="closeDev" class="icon-btn" aria-label="关闭调试面板"><svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <button id="btnHitbox" aria-pressed="false" title="显示帧号、攻击框与受击框"><svg class="icon i-scan" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scan"/></svg>碰撞框透视 <kbd>F10</kbd><i class="switch"></i></button>
     <button id="btnGpu" class="active" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-screen"/></svg>GPU 渲染<i class="switch"></i></button>
+    <button id="btnClearAssets" title="删除浏览器里保存的游戏资源，下次打开时重新下载"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-trash"/></svg>清空资源缓存</button>
     <dl id="devStats">
       <div><dt>场景</dt><dd id="devScene">尚未启动</dd></div>
       <div><dt>渲染</dt><dd id="devRender">尚未开始</dd></div>
       <div><dt>资源</dt><dd id="devAssets">—</dd></div>
+      <div><dt>缓存</dt><dd id="devCache">—</dd></div>
       <div><dt>对局</dt><dd id="engineTelemetry">—</dd></div>
       <div><dt>配乐</dt><dd id="devBgm">—</dd></div>
       <div><dt>音频</dt><dd id="devAudio">—</dd></div>
@@ -831,7 +835,8 @@
 </dialog>
 <div id="toast" role="status"></div>
 
-<script src="online.js?v=20261227a"></script>
+<script src="assets.js?v=20261228a"></script>
+<script src="online.js?v=20261228a"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -944,6 +949,8 @@
   try { preferOriginal = localStorage.getItem('lf2_original_music') !== 'off'; } catch (_) {}
   let silentBgm = {};
   let requestedTrack = '';
+  let requestedKey = '';
+  let musicRenewed = false;
   let musicError = '';
   let kateMusicActive = false;
   let desiredBgmUrl = null;
@@ -964,8 +971,15 @@
     bgmAudio.muted = eff <= 0 || (kateMusicActive && usingOriginal());
   }
 
+  // 清单里的链接可以指向别处，也可能带签名。同一首曲子只看 bgm/ 以后的部分。
+  const trackName = link => link.split(/[?#]/)[0].replace(/^.*\/(?=bgm\/)/, '');
+  function useMusicOf(manifest) {
+    currentBgmMap = manifest.bgm || {};
+    silentBgm = Object.fromEntries(Object.entries(manifest.silentBgm || {}).map(([track, original]) => [trackName(track), original]));
+  }
+
   function usingOriginal() {
-    return preferOriginal && !!silentBgm[requestedTrack];
+    return preferOriginal && !!silentBgm[trackName(requestedTrack)];
   }
 
   async function playMusic() {
@@ -976,7 +990,14 @@
       if (url === desiredBgmUrl) musicError = '';
     } catch (error) {
       if (url !== desiredBgmUrl || error.name === 'AbortError') return;
-      musicError = error.name === 'NotAllowedError' ? '点击画面允许播放音乐' : '配乐加载失败，请检查本地文件';
+      if (error.name !== 'NotAllowedError' && !musicRenewed) {
+        musicRenewed = true;
+        await renewLinks();
+        if (url !== desiredBgmUrl) return;
+        requestedTrack = currentBgmMap[requestedKey] || requestedTrack;
+        return selectMusic();
+      }
+      musicError = error.name === 'NotAllowedError' ? '点击画面允许播放音乐' : '配乐加载失败，请检查网络或本地文件';
     }
     updateAudioBadge();
   }
@@ -986,7 +1007,7 @@
     originalMusic.setAttribute('aria-pressed', String(preferOriginal));
     originalMusic.hidden = !Object.values(silentBgm).some(Boolean);
     if (!requestedTrack) return;
-    const src = usingOriginal() ? silentBgm[requestedTrack] : requestedTrack;
+    const src = usingOriginal() ? silentBgm[trackName(requestedTrack)] : requestedTrack;
     desiredBgmUrl = canonicalBgmHref(src);
     musicError = '';
     bgmAudio.loop = desiredBgmLoop;
@@ -997,6 +1018,7 @@
 
   originalMusic.addEventListener('click', () => {
     preferOriginal = !preferOriginal;
+    musicRenewed = false;
     try { localStorage.setItem('lf2_original_music', preferOriginal ? 'on' : 'off'); } catch (_) {}
     selectMusic();
     updateAudioBadge();
@@ -1004,7 +1026,9 @@
 
   window.__lf2BgmPlay = (wmaPath, vol, loop) => {
     const key = String(wmaPath || '').toLowerCase();
+    requestedKey = key;
     requestedTrack = currentBgmMap[key] || key.replace(/\.wma$/i, '.mp3');
+    musicRenewed = false;
     desiredBgmLoop = !!loop;
     bgmExplicitlyPaused = false;
     if (typeof vol === 'number') engineBgmVol = vol;
@@ -1117,7 +1141,7 @@
     if (!requestedTrack) return '当前场景未请求配乐';
     if (musicError) return musicError;
     if (bgmExplicitlyPaused || bgmPausedByTab) return '暂停中';
-    if (Object.hasOwn(silentBgm, requestedTrack) && !usingOriginal()) return '当前曲目文件全程静音';
+    if (Object.hasOwn(silentBgm, trackName(requestedTrack)) && !usingOriginal()) return '当前曲目文件全程静音';
     if (bgmAudio.muted) return '配乐音量为零';
     if (bgmAudio.paused || bgmAudio.readyState < 2) return '等待播放';
     return usingOriginal() ? '原曲静音，正在使用原版配乐' : '播放中';
@@ -1517,7 +1541,8 @@
   });
 
   // 3. Multi-Edition Incremental Content-Addressed VFS Hot-Swap (Kate Ver1..3 <-> Naruto NTSD 2.4 <-> Official Vanilla LF2 v2.0a)
-  const mountedUrlByPath = new Map();
+  const {assetName} = window;
+  const mountedNameByPath = new Map();
   let activeEdition = 'ver1';
   let lastKateEdition = 'ver1';
   let activeManifest = null;
@@ -1962,7 +1987,7 @@ function icon(name) {
 
   function setLoading(loading) {
     if (loading) showFunctions(false);
-    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnSubtick, #btnGpu, #btnRefillMp')
+    document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnSubtick, #btnGpu, #btnClearAssets, #btnRefillMp')
       .forEach(button => { button.disabled = loading; });
   }
   setLoading(true);
@@ -1978,24 +2003,75 @@ function icon(name) {
     }
   }
 
-  // Fetches and reads `url`. `what` names the file in the message for the player, if it never arrives.
-  async function download(what, url, signal, read) {
+  // 游戏资源存在浏览器里，再次打开时不用重新下载，见 docs/loading.md。
+  const assets = window.createAssetCache({
+    // 有些浏览器禁用存储后，连读取这个属性都会报错。
+    indexedDB: (() => { try { return window.indexedDB; } catch (_) { return null; } })(),
+    storage: navigator.storage, subtle: window.crypto?.subtle,
+  });
+  // 出招表用 <img> 显示这些头像，只能从浏览器自己的缓存里取。
+  const PORTRAIT = /^sprite\/(kate|sys)\/\w+_f\.bmp$/;
+  document.getElementById('btnClearAssets').onclick = async () => {
+    toast(await assets.clear() ? '已清空，下次打开时重新下载' : '浏览器没有保存游戏资源');
+    canvas.focus();
+  };
+
+  // The manifest is asked for every time, so that a reload finds what has been published since. The files it lists can
+  // be anywhere: a link is relative to this page or complete, and may lead elsewhere by a redirect.
+  const manifestOf = edition => ({url: 'manifests/' + edition + '.json?v=' + BUILD_VER});
+
+  // Links can expire. Gives the files of this edition the links that the server hands out now.
+  let renewing = null;
+  function renewLinks() {
+    return renewing ??= (async () => {
+      const manifest = activeManifest;
+      const res = await fetch(manifestOf(activeEdition).url, {cache: 'no-cache'});
+      if (!res.ok) return;
+      const now = await res.json();
+      if (manifest !== activeManifest) return;
+      const links = new Map(Object.values(now.files).map(({url}) => [assetName(url), url]));
+      for (const info of Object.values(manifest.files)) info.url = links.get(assetName(info.url)) ?? info.url;
+      useMusicOf(now);
+    })().catch(() => {}).finally(() => { renewing = null; }); // The old links will tell what is wrong.
+  }
+
+  // Fetches and reads `file.url`. `what` names the file in the message for the player, if it never arrives. `renew` may
+  // give the file another link when the server turns this one down. Another origin can do that without letting on.
+  async function download(what, file, signal, read, {cache, renew}) {
     for (let tries = 1; ; tries++) {
-      let status = 200;
+      const {url} = file;
+      let status = 0;
       try {
-        const res = await fetch(url, {signal});
-        if (!res.ok) throw new Error('HTTP ' + (status = res.status));
+        // What the browser has kept may be what is wrong.
+        const res = await fetch(url, {signal, cache: tries > 1 && cache === 'default' ? 'reload' : cache});
+        status = res.status;
+        if (!res.ok) throw new Error('HTTP ' + status);
         return await read(res);
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (tries === 4) {
-          const reason = status === 200 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
+          const reason = cause.wrong ? `${what} 与资源清单不符`
+            : status < 400 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
           throw Object.assign(new Error(reason + '。请检查网络，然后刷新页面重试。', {cause}), {explained: true});
         }
         await new Promise(r => setTimeout(r, 120 * tries));
+        if (renew && [0, 401, 403, 404].includes(status) && file.url === url) {
+          await renew();
+          renew = null;
+        }
         if (signal.aborted) throw cause;
       }
     }
+  }
+
+  async function fetchFile(path, info, signal) {
+    const read = async res => {
+      const bytes = await res.arrayBuffer();
+      if (!await assets.genuine(info, bytes)) throw Object.assign(new Error('not the file in the manifest'), {wrong: true});
+      return bytes;
+    };
+    return new Uint8Array(await assets.load(info.url, cache =>
+      download('游戏文件 ' + path, info, signal, read, {cache: PORTRAIT.test(path) ? 'default' : cache, renew: renewLinks})));
   }
 
   async function mountEdition(editionKey) {
@@ -2024,11 +2100,10 @@ function icon(name) {
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
       const manifestPath = 'manifests/' + editionKey + '.json';
-      const manifest = await download('资源清单 ' + manifestPath, manifestPath + '?v=' + BUILD_VER, downloads.signal, res => res.json());
+      const manifest = await download('资源清单 ' + manifestPath, manifestOf(editionKey), downloads.signal, res => res.json(), {cache: 'no-cache'});
       activeManifest = manifest;
       renderCombos(manifest.family);
-      currentBgmMap = manifest.bgm || {};
-      silentBgm = manifest.silentBgm || {};
+      useMusicOf(manifest);
       kateMusicActive = false;
       selectMusic();
       document.getElementById('charSearch').value = '';
@@ -2037,16 +2112,17 @@ function icon(name) {
       const entries = Object.entries(manifest.files);
       const nextPaths = new Set(entries.map(([vp]) => '/' + vp));
 
-      for (const oldPath of Array.from(mountedUrlByPath.keys())) {
+      for (const oldPath of Array.from(mountedNameByPath.keys())) {
         if (!nextPaths.has(oldPath)) {
           try { Module.FS.unlink(oldPath); } catch (_) {}
-          mountedUrlByPath.delete(oldPath);
+          mountedNameByPath.delete(oldPath);
         }
       }
 
-      const deltaEntries = entries.filter(([vp, info]) => mountedUrlByPath.get('/' + vp) !== info.url);
+      const deltaEntries = entries.filter(([vp, info]) => mountedNameByPath.get('/' + vp) !== assetName(info.url));
       const total = deltaEntries.length;
       let done = 0;
+      await assets.begin(editionKey, entries.map(([, info]) => info.url));
 
       if (total > 0) {
         const CONCURRENCY = 12;
@@ -2055,12 +2131,12 @@ function icon(name) {
           while (cursor < total) {
             const idx = cursor++;
             const [vpath, info] = deltaEntries[idx];
-            const bytes = new Uint8Array(await download('游戏文件 ' + vpath, info.url, downloads.signal, res => res.arrayBuffer()));
+            const bytes = await fetchFile(vpath, info, downloads.signal);
             if (downloads.signal.aborted) return;
             const fsPath = '/' + vpath;
             ensureFsDir(Module.FS, fsPath);
             Module.FS.writeFile(fsPath, bytes);
-            mountedUrlByPath.set(fsPath, info.url);
+            mountedNameByPath.set(fsPath, assetName(info.url));
             done++;
             if (done % 16 === 0 || done === total) {
               const pct = Math.round((done / total) * 100);
@@ -2076,6 +2152,7 @@ function icon(name) {
 
       if (!engineStarted) bootTitle.textContent = '正在启动游戏…';
       loadInEngine(editionKey);
+      assets.settle();
       restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
@@ -2188,10 +2265,11 @@ function updateDrawerScopeButtons() {
     const name = character.name.toLowerCase().replaceAll(' ', '_');
     const files = activeManifest.files;
     const entry = files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
-    if (!entry || !/^cas\/[a-f0-9]+\.bmp$/.test(entry.url)) {
+    if (!entry || !/^[a-f0-9]+\.bmp$/.test(assetName(entry.url))) {
       return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }
-    return `<img class="avatar" alt="" loading="lazy" src="${entry.url}" />`;
+    // Asked for the same way as by fetch(), or the browser may keep an answer that fetch() is not allowed to read.
+    return `<img class="avatar" alt="" loading="lazy" crossorigin="anonymous" src="${escapeText(entry.url)}" />`;
   }
 
   function characterRow(character, open, player) {
@@ -2207,6 +2285,15 @@ function updateDrawerScopeButtons() {
       ${info}<div class="move-list">${open ? moveGroups(character.moves) : ''}</div>
     </details>`;
   }
+
+  document.getElementById('charList').addEventListener('error', async ({target: image}) => {
+    const old = image.getAttribute('src');
+    if (image.dataset.renewed) return;
+    image.dataset.renewed = 'true';
+    await renewLinks();
+    const info = Object.values(activeManifest.files).find(({url}) => assetName(url) === assetName(old));
+    if (info && info.url !== old) image.src = info.url;
+  }, true);
 
   // Only render long move lists for characters the player actually opens.
   document.getElementById('charList').addEventListener('toggle', event => {
@@ -2481,6 +2568,7 @@ function updateDrawerScopeButtons() {
     isReady: () => engineStarted && bootOverlay.classList.contains('hidden'),
     getEdition: () => activeEdition,
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
+    getAssetCache: () => assets.stats(),
     getState() {
       if (!engineStarted || !Module._lf2_web_get_state_json) return null;
       const ptr = Module._lf2_web_get_state_json();
@@ -2527,6 +2615,14 @@ function updateDrawerScopeButtons() {
       if (engineStarted) Module._lf2_web_send_vk(vk, down ? 1 : 0);
     }
   };
+
+  function cacheSummary({problem, kept, network, cache}) {
+    const size = ({bytes}) => (bytes / 1e6).toFixed(bytes && bytes < 1e7 ? 1 : 0);
+    const state = {
+      unavailable: '浏览器不允许保存', failed: '保存出错，已停止', full: `空间不足，只存了 ${size(kept)} MB`,
+    }[problem] || `已存 ${size(kept)} MB`;
+    return `${state}\n下载 ${size(network)} · 读取 ${size(cache)} MB`;
+  }
 
   let lastStatus = '';
   setInterval(() => {
@@ -2578,8 +2674,9 @@ function updateDrawerScopeButtons() {
         devScene: `${sceneNames[st.scene] || '运行中'}（${st.scene}）${st.paused ? ' · 暂停' : ''}${st.fastForward ? ' · 加速' : ''}${map}`,
         devRender: render ? (RENDER_PATHS[render.path] || '尚未开始') + (render.reason ? ' · ' + render.reason : '') : '加载器不支持',
         devAssets: `${Math.max(0, st.rosterCount - 1)} 名角色 · ${st.bgCount} 张地图`,
+        devCache: cacheSummary(assets.stats()),
         engineTelemetry: stats || '不在对局中',
-        devBgm: st.kateBgm || (!bgmAudio.paused && decodeURIComponent(bgmAudio.src.split('/').pop())) || '无',
+        devBgm: st.kateBgm || (!bgmAudio.paused && decodeURIComponent(assetName(bgmAudio.src))) || '无',
         devAudio: contexts.length ? `${contexts.map(c => c.state).join(' / ')} · 电平 ${sampleWebAudioRms().toFixed(3)}` : '尚未启动',
       };
       for (const [id, text] of Object.entries(readout)) {

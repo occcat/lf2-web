@@ -25,6 +25,7 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 - **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，64 位桌面端也能[进网页的房间](docs/online.md#桌面端加入房间)同场对战，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。回滚对战最多 8 人，对方的输入晚到超过 8 帧时停下等待，恢复后接着打。各端必须使用同一版本的引擎。
 - **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
 - **按差异加载与可选无损压缩**。打包时按内容摘要去重，支持可选 `--compress zstd`（Zstd-19 与一阶差分 Delta-PCM）并自动跳过 `Thumbs.db` 等垃圾文件。切换版本时只卸载或挂载增量差异。
+- **再次打开不用重新下载**。下载过的游戏文件存在浏览器里，五个版本共用一份，空间不足时先清理最久没玩的版本。占用多少和清空入口都在调试面板里，规则见[资源加载](docs/loading.md#持久缓存)。
 - **随选随查的招式表**。按中文角色名、技能名、英文原名或角色编号搜索。展开角色即可按起手、派生和特定状态查看招式，悬停可核对原始动作名和目标帧。
 - **敌方血量**。对战和闯关时，可见敌人头顶显示剩余 HP 与血条，全屏幕布盖住人物时血条一起隐藏。网页调试面板的“对局”一行显示横向最近的对手，闯关右上角保留敌方总血量。
 - **平滑轮廓**。默认柔化角色和特效的斜向边缘。想看原始像素，可在左侧“画面”中关闭。开关不会改写贴图文件。
@@ -67,7 +68,7 @@ python tools/build_engine.py --release
 python tools/build_engine.py --release --qa --desktop
 ```
 
-编译成功后，`dist/` 中应有 `index.html`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
+编译成功后，`dist/` 中应有 `index.html`、`assets.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
 
 发布前请安装 [Binaryen](https://github.com/WebAssembly/binaryen) 并确保 `wasm-opt` 在 `PATH` 中，构建脚本会自动用它优化产物。缺少时仍能构建，但脚本会警告产物未经优化。每次构建都会打印 Wasm 的原始大小、gzip 大小和优化情况。桌面端可执行文件位于 `target/desktop/`。
 
@@ -89,7 +90,7 @@ python tools/build_assets.py
 python tools/server.py
 ```
 
-端口 `18765` 被占用时，把端口号作为第一个参数传给 `tools/server.py`，例如 `python tools/server.py 8080`，下面的地址相应替换。`start-web.cmd` 固定用 `18765`，这时要直接运行命令。浏览器按地址保存键位、音乐等设置，换端口后要重新设置一次。
+端口 `18765` 被占用时，把端口号作为第一个参数传给 `tools/server.py`，例如 `python tools/server.py 8080`，下面的地址相应替换。`start-web.cmd` 固定用 `18765`，这时要直接运行命令。浏览器按地址保存键位、音乐等设置和下载过的游戏文件，换端口后要重新设置，文件也会重新下载一次。
 
 1. 打开 [本地首页](http://127.0.0.1:18765/)，等画布下方出现角色和地图数量。请通过 HTTP 加载页面，直接双击 HTML 会影响 Wasm 和资源请求。
 2. 在左侧 **游戏版本** 选择 **官方原版**，再从 **快速开始** 点击 **原版闯关第一关**。状态栏显示 `Lion Forest` 时即可操作。
@@ -149,7 +150,7 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 联机时只有 F10、F11 和 F12 可用。它们只改变自己这一端的画面和音量，不影响队友和战局。
 
-更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
+更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`assets.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
 
 ### 直接进入某个版本
 

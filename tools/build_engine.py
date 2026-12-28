@@ -342,8 +342,8 @@ def build_web(cargo: str, release: bool, use_wasm_opt: bool, dist_dir: Path):
     report = build_wasm(cargo, dist_dir / "lf2_kate.wasm", "release", release, use_wasm_opt)
 
     shutil.copyfile(ROOT / "web" / "lf2_loader.js", dist_dir / "lf2_kate.js")
-    shutil.copyfile(ROOT / "web" / "index.html", dist_dir / "index.html")
-    shutil.copyfile(ROOT / "web" / "online.js", dist_dir / "online.js")
+    for name in ("index.html", "assets.js", "online.js"):
+        shutil.copyfile(ROOT / "web" / name, dist_dir / name)
 
     print(f"[WEB] lf2_kate.wasm：{report}", flush=True)
     print(f"[WEB] lf2_kate.js：{(dist_dir / 'lf2_kate.js').stat().st_size / 1024:.1f} KB", flush=True)
@@ -388,7 +388,7 @@ def main(argv=None):
     source = describe_source()
     if not args.no_web:
         build_web(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, dist_dir=args.dist)
-        record_build(source, [args.dist / name for name in ("lf2_kate.wasm", "lf2_kate.js", "index.html", "online.js")])
+        record_build(source, [args.dist / name for name in ("lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "online.js")])
     if args.qa:
         build_qa(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, qa_dir=args.qa_dir)
         record_build(source, [args.qa_dir / "qa.wasm"])

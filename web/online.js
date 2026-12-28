@@ -182,7 +182,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   const defaultMap = mode => mode === 0 && catalog.maps.some(m => m.id === 2) ? 2 : Number(Object.keys(maps(mode))[0]);
 
   // A room is compatible only when its engine and gameplay data match. The engine says what stands for both, the
-  // same way in a browser and on a desktop, so that the two can share a room. The relay only compares it.
+  // same way in a browser and on a desktop, so that the two can share a room. It reads the game data themselves:
+  // where the files come from and how they were packed makes no difference. The relay only compares it.
   async function load(edition) {
     if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
     if (game.getEdition() !== edition || !game.isReady()) await game.switchEdition(edition);

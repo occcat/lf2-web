@@ -1027,9 +1027,10 @@
   });
 
   window.__lf2BgmPlay = (wmaPath, vol, loop) => {
-    const key = String(wmaPath || '').toLowerCase();
+    // 清单只列出 .wma 的名字，模组脚本里也可以写成 .mp3。
+    const key = String(wmaPath || '').toLowerCase().replace(/\.mp3$/, '.wma');
     requestedKey = key;
-    requestedTrack = currentBgmMap[key] || key.replace(/\.wma$/i, '.mp3');
+    requestedTrack = currentBgmMap[key] || key.replace(/\.wma$/, '.mp3');
     musicRenewed = false;
     desiredBgmLoop = !!loop;
     bgmExplicitlyPaused = false;

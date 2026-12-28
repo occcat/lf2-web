@@ -12,6 +12,7 @@ lf2-audio.workspace = true
 lf2-render.workspace = true
 lf2-stream.workspace = true
 lf2-net.workspace = true
+serde_json.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "pcm"] }
 

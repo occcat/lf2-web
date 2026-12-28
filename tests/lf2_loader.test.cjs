@@ -242,6 +242,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
     ...localGet(4), ...i32Const(3), 0x46, 0x71,
     0x1b, // select
   ]);
+  addFn('lf2_web_online_build', 8, [], [...i32Const(256)]);
   // lf2_web_online_begin(13 args) -> stores s0+s1+s7 in global11 and returns 1
   addFn('lf2_web_online_begin', 11, [], [
     ...localGet(5), ...localGet(6), 0x6a, ...localGet(12), 0x6a, ...globalSet(11),
@@ -325,7 +326,7 @@ function buildTestWasm({ frameSerial = false } = {}) {
   ]);
 }
 
-test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 26 exports, input, audio, canvas2d, and env imports', async () => {
+test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 27 exports, input, audio, canvas2d, and env imports', async () => {
   const wasmBytes = buildTestWasm();
   const listeners = new Map();
   const canvasListeners = new Map();
@@ -453,7 +454,7 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 26 exports, i
   // Staged file was flushed to Wasm VFS
   assert.equal(Buffer.from(Module.FS.readFile('/data/staged.txt')).toString('utf8'), 'staged-ok');
 
-  // Verify all 26 _lf2_web_* + _main + _lf2_web_set_mouse are bound
+  // Verify all 27 _lf2_web_* + _main + _lf2_web_set_mouse are bound
   const expectedExports = [
     '_main', '_lf2_web_set_mouse',
     '_lf2_web_unlock_lf2net', '_lf2_web_toggle_hitbox_debug', '_lf2_web_set_sprite_smoothing',
@@ -462,7 +463,7 @@ test('web/lf2_loader.js is classic IIFE, bridges VFS, memory.grow, 26 exports, i
     '_lf2_web_set_p1_preset', '_lf2_web_set_master_volume', '_lf2_web_set_random_seed', '_lf2_web_test_sound',
     '_lf2_web_refill_mp', '_lf2_web_trigger_p1_frame', '_lf2_web_send_vk',
     '_lf2_web_quick_vs', '_lf2_web_quick_stage', '_lf2_web_get_state_json',
-    '_lf2_web_asset_layers', '_lf2_web_battle_assets', '_lf2_web_online_options', '_lf2_web_online_begin', '_lf2_web_online_step',
+    '_lf2_web_asset_layers', '_lf2_web_battle_assets', '_lf2_web_online_options', '_lf2_web_online_build', '_lf2_web_online_begin', '_lf2_web_online_step',
     '_lf2_web_online_input', '_lf2_web_online_clear_input', '_lf2_web_online_catchup',
     '_lf2_web_online_hash', '_lf2_web_online_end',
   ];

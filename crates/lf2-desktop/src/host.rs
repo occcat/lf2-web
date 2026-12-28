@@ -53,6 +53,18 @@ pub trait DesktopEngineHost: 'static {
     /// Milliseconds the event loop may sleep before the next logic tick is due.
     fn ms_until_next_step(&self) -> f64;
 
+    /// Whether a run without a window has to keep to the clock, because it talks to others.
+    /// Otherwise it runs its ticks as fast as it can, and is the same every time.
+    fn runs_in_real_time(&self) -> bool {
+        false
+    }
+
+    /// Why the run did not do what it was started for, once that is clear. A run without a window
+    /// ends with it as its error.
+    fn failure(&self) -> Option<String> {
+        None
+    }
+
     /// Identifies the current picture. Changes whenever [`Self::tick`] draws a new one, so equal
     /// values mean there is nothing to upload. Compare for equality only.
     fn frame_serial(&self) -> u32;

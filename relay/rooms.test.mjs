@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once, EventEmitter} from 'node:events';
+import net from 'node:net';
 import {WebSocket} from 'ws';
 import {listen} from './server.mjs';
 import {openLink} from './link.mjs';
@@ -157,6 +158,101 @@ test('real HTTP, WS, TCP and UDP clients share the same four-player game', {time
   }
   assert.equal(s.rooms.rooms.size,0);
   assert.equal(s.rooms.tickets.size,0);
+});
+
+// The line of the desktop program: TCP, one JSON message in each line of UTF-8. Several messages
+// may share a packet, and a packet may end in the middle of one.
+async function desktop(t, port) {
+  const socket = net.createConnection({host: '127.0.0.1', port});
+  t.after(() => socket.destroy());
+  socket.setEncoding('utf8');
+  const events = new EventEmitter(), q = [];
+  let rest = '';
+  socket.on('data', chunk => {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop();
+    q.push(...lines.map(line => JSON.parse(line)));
+    events.emit('event');
+  });
+  await once(socket, 'connect');
+  return {
+    send(...messages) {
+      const text = messages.map(m => JSON.stringify(m) + '\n').join('');
+      socket.write(text.slice(0, text.length >> 1));
+      socket.write(text.slice(text.length >> 1));
+    },
+    async get(type) {
+      const signal = AbortSignal.timeout(4000);
+      while (!q.some(m => m.type === type))
+        await once(events, 'event', {signal}).catch(() => assert.fail('desktop waiting ' + type + ' got ' + JSON.stringify(q.slice(-1))));
+      return q.splice(q.findIndex(m => m.type === type), 1)[0];
+    },
+  };
+}
+
+test('a desktop program on TCP and a web page on WS share a room from the lookup to the result', {timeout: 10000}, async t => {
+  // The match runs faster than a player would see it. Nothing else depends on the clock.
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0, now: () => Date.now() * 8});
+  t.after(s.close);
+  // Both ask their engine what stands for itself and its game data, and get the same.
+  const build = '0100aa63e35d0000beef'.padEnd(64, '0');
+  const page = await client(t, 'ws', s.port);
+  page.send({...base, build, type: 'create', name: '网页', config: {...config, bots: []}});
+  const {code} = await page.get('seat');
+
+  // The desktop program has one edition. It asks which one the room plays before it asks for a seat,
+  // and turns the answers of the relay into its own words: lf2-desktop/src/room.rs knows these texts.
+  const stranger = await desktop(t, s.tcpPort);
+  stranger.send({type: 'ping', time: 5}, {v: 1, type: 'lookup', code: '000000'});
+  assert.equal((await stranger.get('pong')).time, 5);
+  assert.equal((await stranger.get('error')).error, '找不到这个房间');
+  stranger.send({v: 1, type: 'lookup', code});
+  assert.deepEqual(await stranger.get('found'), {type: 'found', edition: 'vanilla', code});
+  stranger.send({...base, build: build.replace('aa63', 'aa64'), type: 'join', code, name: 'Other'});
+  assert.equal((await stranger.get('error')).error, '游戏版本、引擎或玩法资源不一致');
+
+  const native = await desktop(t, s.tcpPort);
+  native.send({type: 'ping', time: 1}, {v: 1, type: 'lookup', code});
+  await native.get('found');
+  native.send({...base, build, type: 'join', code, name: 'Desktop', fighter: 1});
+  assert.equal((await native.get('seat')).code, code);
+  // A change, then a ping: its pong says that the relay is done with the change.
+  native.send({type: 'select', fighter: 2, team: 2}, {type: 'ping', time: 2});
+  assert.equal((await native.get('pong')).time, 1);
+  assert.equal((await native.get('pong')).time, 2);
+  native.send({type: 'ready', ready: true});
+  page.send({type: 'ready', ready: true});
+  let room;
+  do room = await page.get('room'); while (room.players.length !== 2 || room.players.some(p => !p.ready));
+  assert.deepEqual(room.players.map(p => [p.name, p.fighter, p.team]), [['网页', 11, 1], ['Desktop', 2, 2]]);
+  page.send({type: 'start'});
+
+  const seats = [page, native];
+  const prepared = await Promise.all(seats.map(c => c.get('prepare')));
+  assert.deepEqual(prepared.map(p => p.slot), [0, 1]);
+  assert.deepEqual(prepared[1].slots, [11 | 1 << 16, 2 | 2 << 16]);
+  const game = {game: prepared[0].game, epoch: prepared[0].epoch};
+  for (const c of seats) c.send({...game, type: 'check', frame: 0, hash: 7});
+  await Promise.all(seats.map(c => c.get('go')));
+  const delay = prepared[0].config.delay;
+  for (let frame = 1; frame <= 62; ++frame) {
+    // Each side sends its buttons a few frames ahead, the first ones together.
+    const ahead = frame === 1 ? Array.from({length: delay}, (_, i) => i + 1) : [frame + delay - 1];
+    const inputs = i => ahead.map(n => ({...game, type: 'input', frame: n, keys: 2 << i}));
+    inputs(0).forEach(page.send);
+    native.send(...inputs(1));
+    for (const c of seats) assert.deepEqual(await c.get('frame'), {type: 'frame', ...game, frame, keys: [2, 4]});
+    if (frame === 60) for (const c of seats) c.send({...game, type: 'check', frame, hash: 60});
+  }
+  for (const c of seats) c.send({...game, type: 'finish', frame: 62, hash: 62, result: 2});
+  for (const c of seats) {
+    const ended = await c.get('ended');
+    assert.deepEqual([ended.reason, ended.result], ['对局结束', 2]);
+  }
+  native.send({type: 'leave'});
+  await native.get('left');
+  do room = await page.get('room'); while (room.players.length !== 1);
+  assert.equal(room.phase, 'lobby');
 });
 
 test('different round trips keep the input stream ordered through checkpoint barriers', () => {

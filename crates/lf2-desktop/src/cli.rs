@@ -47,6 +47,20 @@ pub struct CliConfig {
     /// Deterministic PRNG seed used for GGPO rollback matches (default: `0x1F2026`). A guest that
     /// joins without a relay gets it from the host.
     pub net_seed: u32,
+    /// Where the relay of the online rooms is: a host, with a port unless it is `18767`.
+    pub room_relay: String,
+    /// Take a seat in the room with this number, next to players of the web page.
+    pub room_join: Option<String>,
+    /// Open a new room at the relay.
+    pub room_create: bool,
+    /// What the others in the room call this player (default: `Player` and three digits).
+    pub room_name: Option<String>,
+    /// Get ready in the room right away and, as its host, start once everybody is ready.
+    pub room_ready: bool,
+    /// The id of the fighter to take in the room (default: the first one of the edition).
+    pub room_fighter: Option<u32>,
+    /// The team to join in a versus match, `1` to `4` (default: one of your own).
+    pub room_team: Option<u32>,
 }
 
 impl Default for CliConfig {
@@ -76,6 +90,13 @@ impl Default for CliConfig {
             net_relay: None,
             net_room: 1,
             net_seed: 0x001F_2026,
+            room_relay: "127.0.0.1".into(),
+            room_join: None,
+            room_create: false,
+            room_name: None,
+            room_ready: false,
+            room_fighter: None,
+            room_team: None,
         }
     }
 }
@@ -196,9 +217,54 @@ impl CliConfig {
                         .parse::<u32>()
                         .map_err(|_| format!("invalid --net-seed value: {val}"))?;
                 }
+                "--room-relay" => {
+                    cfg.room_relay = iter
+                        .next()
+                        .filter(|val| !val.trim().is_empty())
+                        .ok_or_else(|| "missing value after --room-relay".to_string())?;
+                }
+                "--room-join" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --room-join".to_string())?;
+                    if val.len() != 6 || !val.bytes().all(|c| c.is_ascii_digit()) {
+                        return Err(format!("--room-join takes the six digits of a room: {val}"));
+                    }
+                    cfg.room_join = Some(val);
+                }
+                "--room-create" => cfg.room_create = true,
+                "--room-name" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --room-name".to_string())?;
+                    let name = val.trim();
+                    // What the relay accepts. It counts as the web page does, in UTF-16.
+                    let fits = (1..=16).contains(&name.encode_utf16().count());
+                    if !fits || name.chars().any(char::is_control) {
+                        return Err(format!("--room-name takes 1 to 16 characters: {val}"));
+                    }
+                    cfg.room_name = Some(name.to_string());
+                }
+                "--room-ready" => cfg.room_ready = true,
+                "--room-fighter" | "--room-team" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| format!("missing value after {arg}"))?;
+                    let most = if arg == "--room-team" { 4 } else { 65535 };
+                    let parsed = val.parse::<u32>().ok().filter(|n| (1..=most).contains(n));
+                    let parsed = parsed.ok_or_else(|| format!("invalid {arg} value: {val}"))?;
+                    if arg == "--room-team" {
+                        cfg.room_team = Some(parsed);
+                    } else {
+                        cfg.room_fighter = Some(parsed);
+                    }
+                }
                 "-h" | "--help" => return Err(Self::usage().to_string()),
                 other => return Err(format!("unknown argument: {other}\n\n{}", Self::usage())),
             }
+        }
+        if cfg.room_join.is_some() && cfg.room_create {
+            return Err("--room-join and --room-create exclude each other".to_string());
         }
         if cfg.test_mode && cfg.max_frames.is_none() {
             cfg.max_frames = Some(30);
@@ -228,7 +294,14 @@ impl CliConfig {
            --net-connect <ADDR>   Join the match hosted at UDP ADDR, e.g. 192.168.1.20:12345\n\
            --net-relay <ADDR>     Run standalone UDP room relay (or route peers via ADDR)\n\
            --net-room <ID>        Relay room ID (default: 1)\n\
-           --net-seed <SEED>      Match seed. With a relay, both sides need the same"
+           --net-seed <SEED>      Match seed. With a relay, both sides need the same\n\
+           --room-join <CODE>     Join the online room with this number, as on the web page\n\
+           --room-create          Open a new online room\n\
+           --room-relay <HOST>    Where the relay of the rooms is (default: 127.0.0.1, port 18767)\n\
+           --room-name <NAME>     Your name in the room (default: Player and three digits)\n\
+           --room-ready           Get ready at once; as the host, start when everybody is ready\n\
+           --room-fighter <ID>    The fighter to take in the room (default: the first one)\n\
+           --room-team <1..4>     The team to join in a versus match (default: one of your own)"
     }
 }
 
@@ -284,6 +357,60 @@ mod tests {
         assert_eq!(seed(&["--seed", "7"]), Ok(Some(7)));
         assert!(seed(&["--seed", "-1"]).is_err());
         assert!(seed(&["--seed"]).is_err());
+    }
+
+    #[test]
+    fn a_room_is_named_by_six_digits_and_a_player_by_what_the_relay_accepts() {
+        let parse = |args: &[&str]| CliConfig::parse_args(args.iter().copied());
+        let cfg = parse(&[]).expect("valid cli");
+        assert_eq!((cfg.room_join, cfg.room_create), (None, false));
+        assert_eq!(cfg.room_relay, "127.0.0.1");
+
+        let cfg = parse(&["--room-join", "012345", "--room-relay", "lf2.example:80"]);
+        let cfg = cfg.expect("valid cli");
+        assert_eq!(cfg.room_join.as_deref(), Some("012345"));
+        assert_eq!(cfg.room_relay, "lf2.example:80");
+        let cfg = parse(&[
+            "--room-create",
+            "--room-name",
+            " \u{73a9}\u{5bb6} ",
+            "--room-ready",
+        ]);
+        let cfg = cfg.expect("valid cli");
+        assert!(cfg.room_create && cfg.room_ready);
+        assert_eq!(cfg.room_name.as_deref(), Some("\u{73a9}\u{5bb6}"));
+
+        for bad in [
+            &["--room-join", "12345"][..],
+            &["--room-join", "12345a"],
+            &["--room-join", "123456", "--room-create"],
+            &["--room-name", "seventeen letters"],
+            &["--room-name", " "],
+            &["--room-name", "a\tb"],
+            &["--room-relay", ""],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        let cfg = parse(&["--room-fighter", "11", "--room-team", "4"]).expect("valid cli");
+        assert_eq!((cfg.room_fighter, cfg.room_team), (Some(11), Some(4)));
+        for bad in [
+            ["--room-team", "5"],
+            ["--room-team", "0"],
+            ["--room-fighter", "0"],
+        ] {
+            assert!(parse(&bad).is_err(), "{bad:?}");
+        }
+        for flag in [
+            "--room-join",
+            "--room-create",
+            "--room-relay",
+            "--room-name",
+            "--room-ready",
+            "--room-fighter",
+            "--room-team",
+        ] {
+            assert!(CliConfig::usage().contains(flag), "{flag}");
+        }
     }
 
     #[test]

@@ -18,10 +18,9 @@ import zlib
 from typing import Any
 
 from console import use_utf8_output
+from move_guide import dat_to_pack
 
 PACK_SCHEMA_VERSION = 1
-DAT_CIPHER_KEY = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
-DAT_HEADER_SIZE = 123
 
 try:
     import zstandard as zstd  # type: ignore
@@ -49,20 +48,6 @@ def sanitize_vfs_path(rel_path: str) -> str:
     if not parts:
         raise ValueError(f"empty normalized path from {rel_path!r}")
     return "/".join(parts)
-
-
-def decrypt_lf2_dat_if_needed(raw: bytes) -> bytes:
-    """Decrypts standard LF2 123B-header ciphered `.dat` blobs when not already plaintext."""
-    if len(raw) <= DAT_HEADER_SIZE:
-        return raw
-    head = raw[:256]
-    if b"<bmp_begin>" in head or b"<frame>" in head or b"<stage>" in head or b"<object>" in head:
-        return raw
-    out = bytearray(len(raw) - DAT_HEADER_SIZE)
-    klen = len(DAT_CIPHER_KEY)
-    for i, b in enumerate(raw[DAT_HEADER_SIZE:]):
-        out[i] = (b - DAT_CIPHER_KEY[i % klen]) & 0xFF
-    return bytes(out)
 
 
 def encode_wav_delta_pcm(wav: bytes) -> bytes:
@@ -140,7 +125,7 @@ def encode_asset(logical_path: str, raw: bytes, force_codec: str | None = None) 
             return "raw", raw, len(raw)
         return "zlib", zlib.compress(raw, level=9), len(raw)
     if logical_path.endswith(".dat"):
-        plain = decrypt_lf2_dat_if_needed(raw)
+        plain = dat_to_pack(raw)
         if cctx is not None:
             return "plain-zstd-dat", cctx.compress(plain), len(plain)
         if force_codec == "raw":

@@ -28,6 +28,7 @@
     'lf2_web_asset_layers',
     'lf2_web_battle_assets',
     'lf2_web_online_options',
+    'lf2_web_online_build',
     'lf2_web_online_begin',
     'lf2_web_online_step',
     'lf2_web_online_input',

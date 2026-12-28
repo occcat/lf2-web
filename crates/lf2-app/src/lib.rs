@@ -25,7 +25,9 @@ pub use battle_render::{
     compute_world_visible_opponents, object_to_render_view, render_battle_world, BattleRenderConfig,
 };
 pub use engine::{HostCallbackEvent, Lf2App};
-pub use online::{build_online_options_json, compute_online_hash, OnlineRoomState};
+pub use online::{
+    build_online_options_json, compute_online_hash, room_build, OnlineRoomState, ROOM_RULES,
+};
 pub use rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 
 pub use input::{
@@ -48,7 +50,8 @@ pub use scenes::battle_setup::{
 pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
-    NetIpInput, NetLobbyScene, NetLobbyState, DEFAULT_NET_PORT, MAX_NET_IP_LEN,
+    NetIpInput, NetLobbyScene, NetLobbyState, RoomCommand, RoomItem, RoomRow, RoomView,
+    DEFAULT_NET_PORT, MAX_NET_IP_LEN, ROOM_CODE_LEN,
 };
 pub use scenes::options::{OptionsSubstate, OptionsUi};
 pub use scenes::replay_browser::ReplayBrowserScene;

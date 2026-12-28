@@ -117,6 +117,8 @@ pub enum HostAction {
         port: u16,
     },
     NetCancelAndExit,
+    /// Something to do with an online room, see [`net_lobby::RoomCommand`].
+    Room(net_lobby::RoomCommand),
 }
 
 /// Authentic LF2 roster visibility gating (`1..=29` standard heroes unless `lf2.net` unlocked).

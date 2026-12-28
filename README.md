@@ -22,7 +22,7 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 - **100% 纯 Rust 双端同源**。无需 Emscripten、SDL2 或 C/C++ 工具链，标准 `cargo` 即可构建 WebAssembly 与 64 位桌面端。
 - **沙箱化 Lua 5.4 脚本与热重载**。内置纯 Rust `piccolo` Lua 沙箱（只读 `_ENV`、10k fuel / 512 KiB 堆上限、72B `EntityVars` / 64B `StageVars` 回滚安全 POD 黑板），支持零 `.dat` 角色/道具/飞行物/闯关定义、五版本 `stage.dat` 无损转译及帧边界秒级热重载（`mods/**/*.lua`、桌面 `notify`、`Module.evalLuaMod` / `Module.hotReloadVfs`）。
 - **内容寻址流式角色包与四重安全防线**。通过 `tools/build_pack.py` 生成 `pack.json` 与 `blobs/<sha256>`，桌面端支持 `--mount-pack <URL|DIR>`，网页端支持 `Module.mountRemotePack(manifestUrl)` + IndexedDB `lf2-cas-v1`，挂载前强制执行 POSIX 路径净化、解压前 SHA-256 校验、`Read::take` 防压缩炸弹与非信任 Lua 沙箱预检。
-- **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。回滚对战最多 8 人，对方的输入晚到超过 8 帧时停下等待，恢复后接着打。各端必须使用同一版本的引擎。
+- **好友联机与低延迟回滚对战**。五版支持 2–4 人对战、2 对 2、合作闯关、生存挑战与电脑补位。完整保留现有房间中继与断线重放，64 位桌面端也能[进网页的房间](docs/online.md#桌面端加入房间)同场对战，并新增纯 Rust `lf2-net` 零本地延迟 GGPO 确定性回滚联机（48 B 八帧冗余数据报、桌面 `--net-host` / `--net-connect` / `--net-relay`、网页 `Module.rollback` WebRTC DataChannel / WebTransport、120/240Hz 子帧视觉插值与 8 ms 音频微淡出）。回滚对战最多 8 人，对方的输入晚到超过 8 帧时停下等待，恢复后接着打。各端必须使用同一版本的引擎。
 - **五个入口**。页面默认进入凯特原版模式，也可以用网址参数直接打开指定版本。
 - **按差异加载与无损压缩**。打包时按内容去重，跳过 `Thumbs.db` 等垃圾文件，再用 Zstandard 压缩，五个版本的下载量约为原始文件的一成，由引擎读取时解压。切换版本时只卸载或挂载有差异的文件。[压缩方式与清单字段](docs/resources.md#压缩)
 - **不用等全部下载完**。先取标题画面要用的文件，只占一个版本下载量的一到三成，到齐就能操作。其余的在后台下载，光标所在的角色和马上要打的关卡优先，规则见[资源加载](docs/loading.md#加载顺序)。

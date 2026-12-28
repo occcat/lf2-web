@@ -156,6 +156,37 @@ class WebTests(unittest.TestCase):
             subprocess.run(["node", "--check"], input=script.encode(), check=True)
         subprocess.run(["node", "--check", str(ROOT / "web/lf2_loader.js")], check=True)
 
+    def test_the_move_list_shows_the_face_of_the_character_selection(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        function = re.search(r"\n  function portrait\(character\) \{.*?\n  \}\n", html, re.S)[0]
+        script = function + """
+          const escapeText = text => String(text);
+          const assetName = url => url.split('/').pop();
+          const face = name => ({url: `cas/${name}.bmp`});
+          const activeManifest = {files: {
+            'sprite/sys/lee_f.bmp': face('aa01'), 'sprite/sys/naruto_f.bmp': face('aa02'),
+            'sprite/sys/kyubi_f.bmp': face('aa03'), 'sprite/kate/kate_f.bmp': face('aa04'),
+            'sprite/sys/packed_f.bmp': {url: 'cas/aa05-bb.bmp.zst'},
+          }};
+          const shown = character => (portrait(character).match(/src="([^"]*)"/) || [null, null])[1];
+          console.log(JSON.stringify([
+            // The file need not be called like the fighter.
+            shown({name: 'Rock_Lee', head: 'sprite/sys/lee_f.bmp'}),
+            // Two fighters with one name each get their own face.
+            shown({name: 'Naruto', head: 'sprite/sys/naruto_f.bmp'}),
+            shown({name: 'Naruto', head: 'sprite/sys/kyubi_f.bmp'}),
+            // Manifests from before only know the name.
+            shown({name: 'Kate'}), shown({name: 'Naruto'}),
+            // A face the edition does not ship, and one a browser cannot show.
+            shown({name: 'Rock_Lee', head: 'sprite/sys/missing_f.bmp'}),
+            shown({name: 'Packed', head: 'sprite/sys/packed_f.bmp'}),
+          ]));
+        """
+        result = subprocess.run(["node", "-e", script], capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(result.stdout), [
+            "cas/aa01.bmp", "cas/aa02.bmp", "cas/aa03.bmp", "cas/aa04.bmp", "cas/aa02.bmp", None, None,
+        ])
+
     def run_build_engine(self, *args, wasm_opt="/opt/wasm-opt", debug=False):
         """Run the build script on a fake checkout. cargo and wasm-opt are replaced by stand-ins."""
         build_engine = import_build_engine()
@@ -1094,6 +1125,112 @@ class WebTests(unittest.TestCase):
         before = {path: path.read_bytes() for path in source.rglob("*") if path.is_file()}
         self.assertEqual(build("--from-dist", str(source)), packed)
         self.assertEqual({path: path.read_bytes() for path in source.rglob("*") if path.is_file()}, before)
+
+    def test_pictures_are_replaced_by_the_ones_kept_beside_the_resources(self):
+        def picture(*colour):
+            head = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 54 + 192, 0, 0, 54, 40, 8, 8, 1, 24, 0, 192, 0, 0, 0, 0)
+            return head + bytes(colour) * 64
+
+        old, new, sheet = picture(18, 52, 86), picture(200, 100, 50), picture(1, 2, 3)
+        self._populate_synthetic_editions(old)
+        for name in ("vanilla", "ntsd"):
+            (self.resources / name / "sprite/sys/davis_f.bmp").write_bytes(old)
+        overrides = self.resources / "overrides/ntsd"
+        (overrides / "Sprite/SYS").mkdir(parents=True)
+        (overrides / "Sprite/SYS/Davis_F.bmp").write_bytes(new)
+        (overrides / "sprite/sys/mirror.bmp").write_bytes(sheet)
+        # Notes may lie beside the pictures, and what an operating system leaves behind.
+        (overrides / "SOURCES.md").write_text("where the pictures come from", encoding="utf-8")
+        (overrides / "sprite/sys/Thumbs.db").write_bytes(b"cache")
+
+        def build(*args):
+            result = self.build_assets(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.packed_files()
+
+        def check(mode):
+            ntsd, vanilla = self.manifest("ntsd")["files"], self.manifest("vanilla")["files"]
+            # Packed like the picture it replaces: the page shows a face itself.
+            self.assertEqual(ntsd["sprite/sys/davis_f.bmp"]["codec"], "raw")
+            self.assertRegex(ntsd["sprite/sys/davis_f.bmp"]["url"], r"^cas/[a-f0-9]+\.bmp$")
+            self.assertEqual(ntsd["sprite/sys/mirror.bmp"]["codec"], "raw" if mode == "none" else "zstd-bmp")
+            self.assertEqual(self.unpack(ntsd["sprite/sys/davis_f.bmp"]), new)
+            self.assertEqual(self.unpack(ntsd["sprite/sys/mirror.bmp"]), sheet)
+            self.assertEqual(self.unpack(ntsd["sprite/sys/mirror2.bmp"]), old)
+            self.assertNotIn("sources.md", ntsd)
+            # Only that edition.
+            self.assertEqual(self.unpack(vanilla["sprite/sys/davis_f.bmp"]), old)
+            self.assertEqual(self.unpack(vanilla["sprite/sys/mirror.bmp"]), old)
+            manifest = self.manifest("ntsd")
+            self.assertEqual(manifest["totalBytes"], sum(f["size"] for f in ntsd.values()))
+            self.assertEqual(manifest["compressedBytes"], sum(f["compressedSize"] for f in ntsd.values()))
+            report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["overriddenFiles"], {"ntsd": 2})
+            # Nothing is left over, and nothing that is named is missing.
+            self.assertEqual({path.name for path in (self.dist / "cas").iterdir()}, {
+                Path(f["url"]).name for edition in EDITIONS for f in self.manifest(edition)["files"].values()
+            })
+
+        # From the original files, from an uncompressed build, and in the build that is there:
+        # the result is the same.
+        for mode in ("zstd", "none"):
+            with self.subTest(mode):
+                shutil.rmtree(self.dist, ignore_errors=True)
+                packed = build("--compress", mode)
+                check(mode)
+
+                shutil.move(overrides, self.root / "aside")
+                without = build("--compress", mode)
+                self.assertNotEqual(without, packed)
+                report = json.loads((self.dist / "asset_report.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["overriddenFiles"], {})
+                shutil.move(self.root / "aside", overrides)
+                self.assertEqual(build("--overrides-only"), packed)
+                check(mode)
+                # Doing it again changes nothing.
+                self.assertEqual(build("--overrides-only"), packed)
+
+        shutil.move(overrides, self.root / "aside")
+        build("--compress", "none")
+        source = self.root / "old"
+        self.dist.rename(source)
+        shutil.move(self.root / "aside", overrides)
+        build("--from-dist", str(source), "--compress", "zstd")
+        check("zstd")
+
+    def test_pictures_that_cannot_be_replaced_are_refused(self):
+        bmp = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+        bmp += bytes((18, 52, 86, 0))
+        self._populate_synthetic_editions(bmp)
+        self.assertEqual(self.build_assets().returncode, 0)
+        overrides = self.resources / "overrides/ntsd/sprite/sys"
+
+        def refused(*args) -> str:
+            before = self.packed_files()
+            result = self.build_assets(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.packed_files(), before)
+            return result.stderr
+
+        # Nothing to replace with.
+        self.assertIn("没有可以替换的贴图", refused("--overrides-only"))
+        overrides.mkdir(parents=True)
+        (overrides.parent.parent / "data").mkdir()
+        # Data would change how a match goes, so it is not even looked at.
+        (overrides.parent.parent / "data/test.dat").write_bytes(b"other rules")
+        self.assertIn("没有可以替换的贴图", refused("--overrides-only"))
+        # A path that the edition does not have, most likely misspelled.
+        (overrides / "miror.bmp").write_bytes(bmp)
+        self.assertIn("sprite/sys/miror.bmp", refused("--overrides-only"))
+        (overrides / "miror.bmp").unlink()
+        (overrides / "mirror.bmp").write_bytes(b"\x89PNG not a bitmap")
+        self.assertIn("不是 BMP 位图", refused("--overrides-only"))
+        (overrides / "mirror.bmp").write_bytes(bmp)
+        result = self.build_assets("--overrides-only", "--from-dist", str(self.root / "old"))
+        self.assertNotEqual(result.returncode, 0)
+        shutil.rmtree(self.dist / "manifests")
+        result = self.build_assets("--overrides-only")
+        self.assertIn("缺少清单", result.stderr)
 
     def test_an_unsuitable_dist_is_not_packed_again(self):
         bmp = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)

@@ -1405,6 +1405,40 @@ jump_distancez 3.0
     }
 
     #[test]
+    fn the_page_can_have_a_match_wait_for_its_files() {
+        with_host(|host| {
+            populate_synthetic_vfs(host);
+            assert_eq!(host.qa_init(0), 5);
+        });
+        let wanted = || {
+            // SAFETY: the export returns NUL-terminated text that lives until the next call.
+            let text = unsafe { std::ffi::CStr::from_ptr(lf2_web_wanted_files()) };
+            text.to_str().unwrap().to_string()
+        };
+        let expect = |paths: &str| {
+            // SAFETY: the pointer and the length belong to the same text.
+            unsafe { lf2_web_expect_files(paths.as_ptr(), paths.len()) }
+        };
+        let nothing = r#"{"waiting":false,"missing":[],"next":[]}"#;
+        assert_eq!(expect("data/data.txt\nsprite/f.bmp\n"), 1);
+        assert_eq!(wanted(), nothing);
+        with_host(|host| {
+            host.app.set_prewarm_enabled(true);
+            host.vfs.unlink("sprite/f.bmp");
+        });
+        lf2_web_quick_vs(11, 11, 2);
+        assert_eq!(
+            wanted(),
+            r#"{"waiting":true,"missing":["sprite/f.bmp"],"next":[]}"#
+        );
+        // Without a single name the match goes on.
+        assert_eq!(expect(""), 0);
+        assert_eq!(wanted(), nothing);
+        // SAFETY: a null pointer stands for no text.
+        assert_eq!(unsafe { lf2_web_expect_files(std::ptr::null(), 0) }, 0);
+    }
+
+    #[test]
     fn audit_reports_objects_spawned_into_undefined_frames() {
         // A weapon keeps falling on a frame it does not define; a projectile would be gone at once.
         // Released above the ground, it moves from frame 0 to 212 straight away, undefined as well.

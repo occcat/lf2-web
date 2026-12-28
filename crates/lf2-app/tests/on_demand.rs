@@ -3,7 +3,8 @@
 mod small_edition;
 
 use lf2_app::{scenes::SceneId, Lf2App};
-use lf2_core::{CtrlAction, GameMode, VirtualKey};
+use lf2_core::{CtrlAction, Edition, GameMode, VirtualKey};
+use lf2_data::encrypt_dat;
 use serde_json::Value;
 use small_edition::{app, bmp, files, start_with};
 use std::collections::{BTreeMap, BTreeSet};
@@ -326,6 +327,27 @@ fn a_stage_waits_for_its_first_wave_and_the_next_one_for_its_own() {
     page.load();
     assert_eq!(page.app.router.scene, SceneId::Battle);
     assert_eq!(page.app.active_bg_id, 2);
+}
+
+/// Some stages begin with a board that shows the rules and is gone at once.
+#[test]
+fn a_wave_without_enemies_is_not_worth_opening_with() {
+    let mut page = Page::new();
+    let stage = b"<stage> id: 0\n<phase> bound: 900\n id: 301 hp: 500 act: 1\n<phase_end>\n\
+        <phase> bound: 900\n id: 30 hp: 500\n<phase_end>\n\
+        <phase> bound: 900\n id: 10 hp: 500\n<phase_end>\n<stage_end>\n";
+    page.app
+        .vfs
+        .write_file("data/stage.dat", encrypt_dat(stage));
+    assert!(page.app.load_edition_internal(Edition::Vanilla, true) > 0);
+    let names: Vec<&str> = page.server.keys().map(String::as_str).collect();
+    page.app.expect_files(&names.join("\n"));
+    page.app.quick_stage(11, 100);
+    let missing = page.missing();
+    let has = |path: &str| missing.iter().any(|p| p == path);
+    assert!(has("sprite/unused.bmp"), "{missing:?}");
+    assert!(!has("sprite/woody.bmp"), "that wave comes later");
+    assert!(page.next().iter().any(|path| path == "sprite/woody.bmp"));
 }
 
 #[test]

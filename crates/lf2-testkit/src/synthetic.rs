@@ -1,7 +1,30 @@
 //! Small hand-written assets for tests that must run without the real game files.
 
 use lf2_core::{Edition, MemoryVfs};
-use lf2_data::{encrypt_dat, AssetDb};
+use lf2_data::{encrypt_dat, AssetDb, ZSTD_MAGIC};
+
+/// The most that a block of a Zstandard file may hold.
+const ZSTD_BLOCK_BYTES: usize = 128 * 1024;
+
+/// `content` as a Zstandard file that begins with its unpacked length, like those of the asset
+/// builder and unlike those of the `ruzstd` encoder. Only repeated bytes get smaller.
+pub fn zstd_frame(content: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(content.len()).expect("a small file");
+    let mut frame = ZSTD_MAGIC.to_vec();
+    // One segment, and a length of 4 bytes.
+    frame.push(0b1010_0000);
+    frame.extend(len.to_le_bytes());
+    let runs = content.chunk_by(|a, b| a == b);
+    for run in runs.flat_map(|run| run.chunks(ZSTD_BLOCK_BYTES)) {
+        let run_length_block = 1 << 1;
+        let header = (run.len() as u32) << 3 | run_length_block;
+        frame.extend(&header.to_le_bytes()[..3]);
+        frame.push(run[0]);
+    }
+    // An empty block that is marked as the last one.
+    frame.extend([1, 0, 0]);
+    frame
+}
 
 /// Builds the asset database for [`synthetic_vfs`] under the given edition's rules.
 pub fn build_synthetic_db(edition: Edition) -> AssetDb {

@@ -4,6 +4,7 @@
 
 use crate::sample::PcmSample;
 use lf2_data::{decompress_zlib, decompress_zstd, is_zlib, is_zstd};
+use ruzstd::decoding::FrameDecoder;
 use std::fmt;
 
 /// Canonical LF2 output sample rate (`44.1 kHz` stereo).
@@ -194,6 +195,17 @@ pub fn unwrap_wav_blob(raw: &[u8]) -> Result<Vec<u8>, WavError> {
     Ok(cur)
 }
 
+/// How much there is to decode in `raw`, in bytes, without unpacking it: a Zstandard file says in its
+/// header how long the content is. Our packed sounds are 4 bytes longer than the plain ones, which
+/// is the `DP1\0` mark. A file that does not say counts as long as it is.
+pub fn unpacked_wav_len(raw: &[u8]) -> usize {
+    let mut frame = FrameDecoder::new();
+    if is_zstd(raw) && frame.init(raw).is_ok() && frame.content_size() > 0 {
+        return usize::try_from(frame.content_size()).unwrap_or(raw.len());
+    }
+    raw.len()
+}
+
 /// Decodes a RIFF/WAVE audio file (with transparent Zstd / zlib / `DP1\0` unwrapping).
 ///
 /// Tolerantly handles 16-byte, 18-byte (`cbSize=0`, 73% of LF2 WAVs), and 40-byte `fmt ` chunks,
@@ -344,6 +356,30 @@ pub fn build_pcm_wav(
 mod tests {
     use super::*;
     use lf2_data::ZSTD_MAGIC;
+    use lf2_testkit::synthetic::zstd_frame;
+    use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+
+    #[test]
+    fn the_unpacked_length_is_read_from_the_header() {
+        // Silence packs best, so its file says the least about the work.
+        let plain = build_pcm_wav(1, 22050, 16, 18, &[0; 300_000], &[]);
+        let packed = zstd_frame(&encode_dp1_wav(&plain));
+        assert!(packed.len() * 100 < plain.len());
+        assert_eq!(decode_wav(&packed).unwrap(), decode_wav(&plain).unwrap());
+        assert_eq!(unpacked_wav_len(&plain), plain.len());
+        let expected = plain.len() + DP1_MAGIC.len();
+        assert_eq!(unpacked_wav_len(&packed), expected);
+        assert_eq!(
+            unpacked_wav_len(&packed[..20]),
+            expected,
+            "nothing else is read"
+        );
+        // Without a length in it, all that is known is the file.
+        let silent_about_it = compress_to_vec(&plain[..], CompressionLevel::Fastest);
+        for raw in [&silent_about_it[..], &packed[..5], &[]] {
+            assert_eq!(unpacked_wav_len(raw), raw.len());
+        }
+    }
 
     #[test]
     fn decodes_18b_fmt_nonstandard_rate_extra_chunks_and_dp1_zstd() {

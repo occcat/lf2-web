@@ -3,8 +3,10 @@
 mod small_edition;
 
 use lf2_app::{scenes::SceneId, Lf2App};
+use lf2_audio::{build_pcm_wav, encode_dp1_wav};
 use lf2_core::VirtualKey;
 use lf2_stream::security::compress_zstd_pure;
+use lf2_testkit::synthetic::zstd_frame;
 use small_edition::{app, bmp, files, start_with, TRACKS};
 
 const TICK_MS: f64 = 33.0;
@@ -283,4 +285,29 @@ fn compressed_pictures_are_waited_for_like_plain_ones() {
         ready,
         "nothing is decoded during the battle"
     );
+}
+
+/// The file of a quiet sound is tiny, but there is as much to decode as in any other of its length.
+#[test]
+fn a_packed_sound_counts_like_the_plain_one() {
+    let sounds = ["data/davis.wav", "data/woody.wav", "data/ball.wav"];
+    let plain = build_pcm_wav(1, 22050, 16, 16, &vec![0; 4 << 20], &[]);
+    let packed = zstd_frame(&encode_dp1_wav(&plain));
+    assert!(packed.len() * 1000 < plain.len());
+    let progress = |sound: &[u8]| {
+        let mut app = start_with(|path| !path.ends_with(".wav") && !path.ends_with(".bmp"));
+        for path in sounds {
+            app.vfs.write_file(path, sound.to_vec());
+        }
+        app.quick_vs(11, 10, 0);
+        let mut shown = Vec::new();
+        while app.is_prewarming() {
+            shown.push(app.loading_state.filename.clone());
+            app.tick_with_dt_ms(TICK_MS);
+        }
+        shown
+    };
+    let shown = progress(&packed);
+    assert_eq!(shown.len(), sounds.len(), "one a frame: {shown:?}");
+    assert_eq!(shown, progress(&plain));
 }

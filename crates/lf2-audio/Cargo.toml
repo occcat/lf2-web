@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 lf2-core.workspace = true
 lf2-data.workspace = true
+ruzstd.workspace = true
 
 [dev-dependencies]
 lf2-testkit.workspace = true

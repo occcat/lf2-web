@@ -14,6 +14,7 @@ use crate::engine::Lf2App;
 use crate::on_demand::LateAsset;
 use crate::scenes::SceneId;
 use crate::stage_hud::{LETTERS, SURVIVAL_LETTERS};
+use lf2_audio::unpacked_wav_len;
 use lf2_core::{FileIdx, GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::{phase_spawns, stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use std::collections::VecDeque;
@@ -46,8 +47,9 @@ pub(crate) const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
 /// smoothing, and the music of the next chapter online. About a millisecond in the browser.
 const BACKGROUND_PIXELS_PER_FRAME: i64 = 256 * 1024;
 
-/// What a byte of WAV data costs to decode, in decoded pixels, rounded up. With the Wasm build the
-/// longest track takes one to two milliseconds, so no sound is spread over several frames.
+/// What a byte of WAV data costs to decode, in decoded pixels. On average a packed one costs about
+/// half as much as a packed pixel. With the Wasm build the longest track takes about ten
+/// milliseconds, nearly all of it for unpacking, so no sound is spread over several frames.
 const PIXELS_PER_WAV_BYTE: u64 = 1;
 
 /// Work allowed per Loading frame. The engine has no clock of its own, so the amount follows the
@@ -319,7 +321,7 @@ impl Lf2App {
         let queued = self.prewarm.sounds.iter().any(|&(id, _)| id == sound_id);
         if !queued && !self.audio.has_sample(sound_id) {
             let bytes = self.audio.item_sound_bytes(&self.vfs, sound_id);
-            let cost = bytes.map_or(0, <[u8]>::len) as u64 * PIXELS_PER_WAV_BYTE;
+            let cost = bytes.map_or(0, unpacked_wav_len) as u64 * PIXELS_PER_WAV_BYTE;
             self.prewarm.sounds.push_back((sound_id, cost));
         }
     }

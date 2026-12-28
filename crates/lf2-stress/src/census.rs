@@ -5,7 +5,7 @@
 
 use crate::drive::timed;
 use crate::{Result, MATCH_EXTENSIONS};
-use lf2_audio::decode_wav;
+use lf2_audio::{decode_wav, unwrap_wav_blob};
 use lf2_core::{Edition, MemoryVfs};
 use lf2_data::AssetDb;
 use lf2_render::{decode_bmp, smooth_sprite_edges, RowSpanSprite, TextureCache};
@@ -69,13 +69,20 @@ fn sheet_steps(raw: &[u8], cell_w: i32, cell_h: i32) -> Value {
     json!({"unpack": unpack, "smooth": smooth, "spans": spans})
 }
 
+/// The length of a sound or picture without its compression. Reports made from packed and from plain
+/// assets can only be compared by this one.
+fn unpacked_len(raw: &[u8]) -> usize {
+    // Pictures are wrapped like sounds, except that nothing is left to undo after unpacking.
+    unwrap_wav_blob(raw).map_or(raw.len(), |plain| plain.len())
+}
+
 fn measure(db: &AssetDb, vfs: &MemoryVfs) -> Vec<Value> {
     let mut out = Vec::new();
     let mut push = |kind: &str, owner: String, path: &str, us: f64, steps: Value| {
-        let bytes = vfs.read_file(path).map_or(0, <[u8]>::len);
+        let raw = vfs.read_file(path).unwrap_or_default();
         out.push(json!({
             "edition": db.edition.as_str(), "kind": kind, "owner": owner, "path": path,
-            "bytes": bytes, "us": us, "steps": steps,
+            "bytes": unpacked_len(raw), "packed": raw.len(), "us": us, "steps": steps,
         }));
     };
     for file in &db.files {
@@ -118,8 +125,9 @@ fn measure(db: &AssetDb, vfs: &MemoryVfs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lf2_audio::{build_pcm_wav, encode_dp1_wav};
     use lf2_render::encode_bmp_24bpp_dims;
-    use lf2_testkit::synthetic::synthetic_vfs;
+    use lf2_testkit::synthetic::{synthetic_vfs, zstd_frame};
 
     #[test]
     fn files_that_do_not_exist_are_left_out() {
@@ -136,6 +144,20 @@ mod tests {
             assert!(steps[step].as_f64().unwrap() >= 0.0);
         }
         assert_eq!(sheet_steps(b"not an image", 4, 4), Value::Null);
+    }
+
+    #[test]
+    fn packed_and_plain_files_are_listed_with_the_same_size() {
+        let picture = encode_bmp_24bpp_dims(64, 64, &[0; 64 * 64 * 4]).unwrap();
+        let sound = build_pcm_wav(1, 22050, 16, 16, &[0; 4096], &[]);
+        for (plain, packed) in [
+            (&picture, zstd_frame(&picture)),
+            (&sound, zstd_frame(&encode_dp1_wav(&sound))),
+        ] {
+            assert!(packed.len() < plain.len());
+            assert_eq!(unpacked_len(&packed), plain.len());
+            assert_eq!(unpacked_len(plain), plain.len());
+        }
     }
 
     #[test]

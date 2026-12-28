@@ -1,0 +1,2 @@
+# 只有 tools/publish_assets.py 需要。
+boto3==1.45.8

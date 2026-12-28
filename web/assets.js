@@ -4,11 +4,15 @@
 // its name in cas/, which changes with the content, and is kept the way it came. The editions share their files.
 //
 // Nothing in here may keep the game from loading: files that cannot be kept simply come from the network again.
+
+// What a file is called, wherever it comes from. The rest of its link may change: another host, or a signature.
+window.assetName = url => url.split(/[?#]/)[0].split('/').pop();
+
 window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
   const BATCH = 16 << 20; // How many bytes go into one transaction.
   const BACKLOG = 64 << 20; // From here on, downloads wait for the disk.
   const STORES = ['files', 'sizes', 'editions'];
-  const nameOf = url => url.slice(url.lastIndexOf('/') + 1);
+  const {assetName} = window;
 
   let db = null;
   let problem = ''; // Why nothing is kept any more: 'unavailable', 'full' or 'failed'.
@@ -83,14 +87,6 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
     return bytes;
   }
 
-  // A page of an error or of a login must not be taken for the file for good. The name starts with the digest of what
-  // the server sends. For a compressed file, that comes after the digest of the content and a dash.
-  async function genuine([name, bytes]) {
-    if (!subtle) return true;
-    const digest = new Uint8Array(await subtle.digest('SHA-256', bytes));
-    return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('').startsWith(name.split('.')[0].split('-').pop());
-  }
-
   // Deletes the files that no edition lists any more. If there are none and `room` is needed, gives up the editions
   // that have not been played for the longest time until there are some. Tells whether anything has gone.
   async function sweep(room) {
@@ -149,8 +145,7 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
         batch.push(entry);
         if ((bytes += entry[1].byteLength) >= BATCH) break;
       }
-      const good = await Promise.all(batch.map(entry => genuine(entry).catch(() => false)));
-      if (!problem) await save(batch.filter((_, i) => good[i]));
+      if (!problem) await save(batch);
       for (const [name] of problem ? [...waiting] : batch) {
         backlog -= waiting.get(name)?.byteLength ?? 0;
         waiting.delete(name);
@@ -184,10 +179,18 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
   }
 
   return {
+    // Whether `bytes` are the file that a manifest lists, not the page of an error or a part of the file. The digest is
+    // that of the bytes as they come. Manifests without one only list uncompressed files, whose name starts with it.
+    async genuine({url, size, compressedSize = size, sha256 = assetName(url).slice(0, 20)}, bytes) {
+      if (!subtle) return bytes.byteLength === compressedSize; // A page that is not from this machine and not over HTTPS.
+      const digest = new Uint8Array(await subtle.digest('SHA-256', bytes));
+      return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('').startsWith(sha256);
+    },
+
     // The content of a file as an ArrayBuffer. `download(mode)` has to bring it if it is not here, with `mode` as the
-    // `cache` option of the request.
+    // `cache` option of the request, and has to fail if it is not genuine.
     load(url, download) {
-      const name = nameOf(url);
+      const name = assetName(url);
       if (!coming.has(name)) coming.set(name, fetchOnce(name, download).finally(() => coming.delete(name)));
       return coming.get(name);
     },
@@ -197,7 +200,7 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
       current = edition;
       await ready;
       if (!db) return;
-      const names = [...new Set(urls.map(nameOf))];
+      const names = [...new Set(urls.map(assetName))];
       await transact(['editions'], 'readwrite', store => { store.put({edition, names, used: Date.now()}); }).catch(() => {});
     },
 

@@ -99,10 +99,9 @@ function open(disk, options = {}) {
 }
 
 // A file with content of its own, named the way tools/build_assets.py does it.
-function asset(seed, size = 100, packed = false) {
+function asset(seed, size = 100) {
   const bytes = Buffer.alloc(size, seed + ' ');
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  const name = packed ? `${'0123456789'.repeat(2)}-${digest.slice(0, 8)}.bmp.zst` : digest.slice(0, 20) + '.bmp';
+  const name = createHash('sha256').update(bytes).digest('hex').slice(0, 20) + '.bmp';
   return {url: 'cas/' + name, name, bytes: new Uint8Array(bytes).buffer};
 }
 
@@ -266,27 +265,36 @@ test('a write that fails does not keep the game from loading', async () => {
   assert.equal(cache.stats().problem, 'failed');
 });
 
-for (const packed of [false, true]) test(`${packed ? 'compressed ' : ''}content that does not match its name is used but not kept`, async () => {
+test('only the file that the manifest lists is genuine', async () => {
+  const cache = open(fakeDisk());
+  const {url, bytes} = asset('file');
+  const size = bytes.byteLength;
+  const page = new TextEncoder().encode('<title>Please log in</title>'.padEnd(size)).buffer;
+  const sha256 = createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
+  // Older manifests give no digest. A compressed file is named after its content before that, and `size` is that of it.
+  const packed = {url: 'https://files.example/cas/01234567890123456789-01234567.bmp.zst?signature=1', size: 5000, compressedSize: size, sha256};
+  for (const file of [{url, size}, {url, size, compressedSize: size, sha256}, packed]) {
+    assert.equal(await cache.genuine(file, bytes), true);
+    assert.equal(await cache.genuine(file, page), false);
+    // Pages that are not from this machine and not over HTTPS can only tell how much has arrived.
+    const insecure = open(fakeDisk(), {subtle: undefined});
+    assert.equal(await insecure.genuine(file, bytes), true);
+    assert.equal(await insecure.genuine(file, bytes.slice(1)), false);
+  }
+});
+
+test('a file is the same wherever it comes from', async () => {
   const disk = fakeDisk();
-  const file = asset('file', 100, packed);
-  const wrong = {...file, bytes: new TextEncoder().encode('<title>Please log in</title>').buffer};
-  const cache = open(disk);
-  await cache.begin('ver1', [file.url]);
-  assert.equal((await server([wrong]).load(cache))[0], wrong.bytes);
-  await cache.settle();
-  assert.deepEqual(disk.names('files'), []);
-
-  const next = open(disk);
-  await server([file]).load(next);
-  await next.settle();
-  assert.deepEqual(disk.names('files'), [file.name]);
-  await next.clear();
-
-  // Pages that are not from this machine and not over HTTPS cannot check it.
-  const insecure = open(disk, {subtle: undefined});
-  await insecure.begin('ver1', [file.url]);
-  await server([file]).load(insecure);
-  await insecure.settle();
+  const file = asset('file');
+  const {requests, get} = server([file]);
+  const links = [file.url, 'https://files.example/a/' + file.url, `https://files.example/${file.url}?X-Amz-Date=1&X-Amz-Signature=a/b.c#d`];
+  for (const link of links) {
+    const cache = open(disk);
+    await cache.begin('ver1', [link]);
+    assert.deepEqual(Buffer.from(await cache.load(link, get(file))), Buffer.from(file.bytes));
+    await cache.settle();
+  }
+  assert.equal(requests.length, 1);
   assert.deepEqual(disk.names('files'), [file.name]);
 });
 

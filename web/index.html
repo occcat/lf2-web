@@ -836,7 +836,7 @@
 <div id="toast" role="status"></div>
 
 <script src="assets.js?v=20261228a"></script>
-<script src="online.js?v=20261227a"></script>
+<script src="online.js?v=20261228a"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -949,6 +949,8 @@
   try { preferOriginal = localStorage.getItem('lf2_original_music') !== 'off'; } catch (_) {}
   let silentBgm = {};
   let requestedTrack = '';
+  let requestedKey = '';
+  let musicRenewed = false;
   let musicError = '';
   let kateMusicActive = false;
   let desiredBgmUrl = null;
@@ -969,8 +971,15 @@
     bgmAudio.muted = eff <= 0 || (kateMusicActive && usingOriginal());
   }
 
+  // 清单里的链接可以指向别处，也可能带签名。同一首曲子只看 bgm/ 以后的部分。
+  const trackName = link => link.split(/[?#]/)[0].replace(/^.*\/(?=bgm\/)/, '');
+  function useMusicOf(manifest) {
+    currentBgmMap = manifest.bgm || {};
+    silentBgm = Object.fromEntries(Object.entries(manifest.silentBgm || {}).map(([track, original]) => [trackName(track), original]));
+  }
+
   function usingOriginal() {
-    return preferOriginal && !!silentBgm[requestedTrack];
+    return preferOriginal && !!silentBgm[trackName(requestedTrack)];
   }
 
   async function playMusic() {
@@ -981,7 +990,14 @@
       if (url === desiredBgmUrl) musicError = '';
     } catch (error) {
       if (url !== desiredBgmUrl || error.name === 'AbortError') return;
-      musicError = error.name === 'NotAllowedError' ? '点击画面允许播放音乐' : '配乐加载失败，请检查本地文件';
+      if (error.name !== 'NotAllowedError' && !musicRenewed) {
+        musicRenewed = true;
+        await renewLinks();
+        if (url !== desiredBgmUrl) return;
+        requestedTrack = currentBgmMap[requestedKey] || requestedTrack;
+        return selectMusic();
+      }
+      musicError = error.name === 'NotAllowedError' ? '点击画面允许播放音乐' : '配乐加载失败，请检查网络或本地文件';
     }
     updateAudioBadge();
   }
@@ -991,7 +1007,7 @@
     originalMusic.setAttribute('aria-pressed', String(preferOriginal));
     originalMusic.hidden = !Object.values(silentBgm).some(Boolean);
     if (!requestedTrack) return;
-    const src = usingOriginal() ? silentBgm[requestedTrack] : requestedTrack;
+    const src = usingOriginal() ? silentBgm[trackName(requestedTrack)] : requestedTrack;
     desiredBgmUrl = canonicalBgmHref(src);
     musicError = '';
     bgmAudio.loop = desiredBgmLoop;
@@ -1002,6 +1018,7 @@
 
   originalMusic.addEventListener('click', () => {
     preferOriginal = !preferOriginal;
+    musicRenewed = false;
     try { localStorage.setItem('lf2_original_music', preferOriginal ? 'on' : 'off'); } catch (_) {}
     selectMusic();
     updateAudioBadge();
@@ -1009,7 +1026,9 @@
 
   window.__lf2BgmPlay = (wmaPath, vol, loop) => {
     const key = String(wmaPath || '').toLowerCase();
+    requestedKey = key;
     requestedTrack = currentBgmMap[key] || key.replace(/\.wma$/i, '.mp3');
+    musicRenewed = false;
     desiredBgmLoop = !!loop;
     bgmExplicitlyPaused = false;
     if (typeof vol === 'number') engineBgmVol = vol;
@@ -1122,7 +1141,7 @@
     if (!requestedTrack) return '当前场景未请求配乐';
     if (musicError) return musicError;
     if (bgmExplicitlyPaused || bgmPausedByTab) return '暂停中';
-    if (Object.hasOwn(silentBgm, requestedTrack) && !usingOriginal()) return '当前曲目文件全程静音';
+    if (Object.hasOwn(silentBgm, trackName(requestedTrack)) && !usingOriginal()) return '当前曲目文件全程静音';
     if (bgmAudio.muted) return '配乐音量为零';
     if (bgmAudio.paused || bgmAudio.readyState < 2) return '等待播放';
     return usingOriginal() ? '原曲静音，正在使用原版配乐' : '播放中';
@@ -1522,7 +1541,8 @@
   });
 
   // 3. Multi-Edition Incremental Content-Addressed VFS Hot-Swap (Kate Ver1..3 <-> Naruto NTSD 2.4 <-> Official Vanilla LF2 v2.0a)
-  const mountedUrlByPath = new Map();
+  const {assetName} = window;
+  const mountedNameByPath = new Map();
   let activeEdition = 'ver1';
   let lastKateEdition = 'ver1';
   let activeManifest = null;
@@ -1996,24 +2016,62 @@ function icon(name) {
     canvas.focus();
   };
 
-  // Fetches and reads `url`. `what` names the file in the message for the player, if it never arrives.
-  async function download(what, url, signal, read, cache = 'default') {
+  // The manifest is asked for every time, so that a reload finds what has been published since. The files it lists can
+  // be anywhere: a link is relative to this page or complete, and may lead elsewhere by a redirect.
+  const manifestOf = edition => ({url: 'manifests/' + edition + '.json?v=' + BUILD_VER});
+
+  // Links can expire. Gives the files of this edition the links that the server hands out now.
+  let renewing = null;
+  function renewLinks() {
+    return renewing ??= (async () => {
+      const manifest = activeManifest;
+      const res = await fetch(manifestOf(activeEdition).url, {cache: 'no-cache'});
+      if (!res.ok) return;
+      const now = await res.json();
+      if (manifest !== activeManifest) return;
+      const links = new Map(Object.values(now.files).map(({url}) => [assetName(url), url]));
+      for (const info of Object.values(manifest.files)) info.url = links.get(assetName(info.url)) ?? info.url;
+      useMusicOf(now);
+    })().catch(() => {}).finally(() => { renewing = null; }); // The old links will tell what is wrong.
+  }
+
+  // Fetches and reads `file.url`. `what` names the file in the message for the player, if it never arrives. `renew` may
+  // give the file another link when the server turns this one down. Another origin can do that without letting on.
+  async function download(what, file, signal, read, {cache, renew}) {
     for (let tries = 1; ; tries++) {
-      let status = 200;
+      const {url} = file;
+      let status = 0;
       try {
-        const res = await fetch(url, {signal, cache});
-        if (!res.ok) throw new Error('HTTP ' + (status = res.status));
+        // What the browser has kept may be what is wrong.
+        const res = await fetch(url, {signal, cache: tries > 1 && cache === 'default' ? 'reload' : cache});
+        status = res.status;
+        if (!res.ok) throw new Error('HTTP ' + status);
         return await read(res);
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (tries === 4) {
-          const reason = status === 200 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
+          const reason = cause.wrong ? `${what} 与资源清单不符`
+            : status < 400 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
           throw Object.assign(new Error(reason + '。请检查网络，然后刷新页面重试。', {cause}), {explained: true});
         }
         await new Promise(r => setTimeout(r, 120 * tries));
+        if (renew && [0, 401, 403, 404].includes(status) && file.url === url) {
+          await renew();
+          renew = null;
+        }
         if (signal.aborted) throw cause;
       }
     }
+  }
+
+  async function fetchFile(path, info, signal) {
+    const read = async res => {
+      const bytes = await res.arrayBuffer();
+      if (!await assets.genuine(info, bytes)) throw Object.assign(new Error('not the file in the manifest'), {wrong: true});
+      return bytes;
+    };
+    return new Uint8Array(await assets.load(info.url, cache =>
+      download('游戏文件 ' + path, info, signal, read, {cache: PORTRAIT.test(path) ? 'default' : cache, renew: renewLinks})));
   }
 
   async function mountEdition(editionKey) {
@@ -2042,11 +2100,10 @@ function icon(name) {
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
       const manifestPath = 'manifests/' + editionKey + '.json';
-      const manifest = await download('资源清单 ' + manifestPath, manifestPath + '?v=' + BUILD_VER, downloads.signal, res => res.json());
+      const manifest = await download('资源清单 ' + manifestPath, manifestOf(editionKey), downloads.signal, res => res.json(), {cache: 'no-cache'});
       activeManifest = manifest;
       renderCombos(manifest.family);
-      currentBgmMap = manifest.bgm || {};
-      silentBgm = manifest.silentBgm || {};
+      useMusicOf(manifest);
       kateMusicActive = false;
       selectMusic();
       document.getElementById('charSearch').value = '';
@@ -2055,14 +2112,14 @@ function icon(name) {
       const entries = Object.entries(manifest.files);
       const nextPaths = new Set(entries.map(([vp]) => '/' + vp));
 
-      for (const oldPath of Array.from(mountedUrlByPath.keys())) {
+      for (const oldPath of Array.from(mountedNameByPath.keys())) {
         if (!nextPaths.has(oldPath)) {
           try { Module.FS.unlink(oldPath); } catch (_) {}
-          mountedUrlByPath.delete(oldPath);
+          mountedNameByPath.delete(oldPath);
         }
       }
 
-      const deltaEntries = entries.filter(([vp, info]) => mountedUrlByPath.get('/' + vp) !== info.url);
+      const deltaEntries = entries.filter(([vp, info]) => mountedNameByPath.get('/' + vp) !== assetName(info.url));
       const total = deltaEntries.length;
       let done = 0;
       await assets.begin(editionKey, entries.map(([, info]) => info.url));
@@ -2074,13 +2131,12 @@ function icon(name) {
           while (cursor < total) {
             const idx = cursor++;
             const [vpath, info] = deltaEntries[idx];
-            const bytes = new Uint8Array(await assets.load(info.url, cache =>
-              download('游戏文件 ' + vpath, info.url, downloads.signal, res => res.arrayBuffer(), PORTRAIT.test(vpath) ? 'default' : cache)));
+            const bytes = await fetchFile(vpath, info, downloads.signal);
             if (downloads.signal.aborted) return;
             const fsPath = '/' + vpath;
             ensureFsDir(Module.FS, fsPath);
             Module.FS.writeFile(fsPath, bytes);
-            mountedUrlByPath.set(fsPath, info.url);
+            mountedNameByPath.set(fsPath, assetName(info.url));
             done++;
             if (done % 16 === 0 || done === total) {
               const pct = Math.round((done / total) * 100);
@@ -2209,10 +2265,11 @@ function updateDrawerScopeButtons() {
     const name = character.name.toLowerCase().replaceAll(' ', '_');
     const files = activeManifest.files;
     const entry = files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
-    if (!entry || !/^cas\/[a-f0-9]+\.bmp$/.test(entry.url)) {
+    if (!entry || !/^[a-f0-9]+\.bmp$/.test(assetName(entry.url))) {
       return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }
-    return `<img class="avatar" alt="" loading="lazy" src="${entry.url}" />`;
+    // Asked for the same way as by fetch(), or the browser may keep an answer that fetch() is not allowed to read.
+    return `<img class="avatar" alt="" loading="lazy" crossorigin="anonymous" src="${escapeText(entry.url)}" />`;
   }
 
   function characterRow(character, open, player) {
@@ -2228,6 +2285,15 @@ function updateDrawerScopeButtons() {
       ${info}<div class="move-list">${open ? moveGroups(character.moves) : ''}</div>
     </details>`;
   }
+
+  document.getElementById('charList').addEventListener('error', async ({target: image}) => {
+    const old = image.getAttribute('src');
+    if (image.dataset.renewed) return;
+    image.dataset.renewed = 'true';
+    await renewLinks();
+    const info = Object.values(activeManifest.files).find(({url}) => assetName(url) === assetName(old));
+    if (info && info.url !== old) image.src = info.url;
+  }, true);
 
   // Only render long move lists for characters the player actually opens.
   document.getElementById('charList').addEventListener('toggle', event => {
@@ -2610,7 +2676,7 @@ function updateDrawerScopeButtons() {
         devAssets: `${Math.max(0, st.rosterCount - 1)} 名角色 · ${st.bgCount} 张地图`,
         devCache: cacheSummary(assets.stats()),
         engineTelemetry: stats || '不在对局中',
-        devBgm: st.kateBgm || (!bgmAudio.paused && decodeURIComponent(bgmAudio.src.split('/').pop())) || '无',
+        devBgm: st.kateBgm || (!bgmAudio.paused && decodeURIComponent(assetName(bgmAudio.src))) || '无',
         devAudio: contexts.length ? `${contexts.map(c => c.state).join(' / ')} · 电平 ${sampleWebAudioRms().toFixed(3)}` : '尚未启动',
       };
       for (const [id, text] of Object.entries(readout)) {

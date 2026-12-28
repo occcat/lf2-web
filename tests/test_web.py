@@ -399,7 +399,8 @@ class WebTests(unittest.TestCase):
     def test_a_failed_download_is_explained(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
-                 for name in ("download", "mountEdition")]
+                 for name in ("renewLinks", "download", "fetchFile", "mountEdition")]
+        rules.append(re.search(r"^  const manifestOf = .*$", html, re.M)[0])
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
         const assert = require('node:assert/strict');
@@ -412,17 +413,18 @@ class WebTests(unittest.TestCase):
         Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: nothing}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
-        const [renderEditionChrome, setLoading, renderCombos, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(8).fill(nothing);
-        let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, currentBgmMap, silentBgm, kateMusicActive;
+        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(9).fill(nothing);
+        let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing;
         let masterVolPct, engineStarted = false, loads = 0;
-        const assets = window.createAssetCache({}), PORTRAIT = /^$/;
+        const {assetName} = window, assets = window.createAssetCache({}), PORTRAIT = /^$/;
         let broken;
         const loadInEngine = () => { loads++; if (broken) throw broken; };
-        const mountedUrlByPath = new Map();
+        const mountedNameByPath = new Map();
         const ensureFsDir = nothing;
         const written = [];
         const Module = {FS: {writeFile: path => written.push(path), unlink: nothing}};
-        const manifest = {files: Object.fromEntries(Array.from({length: 200}, (_, i) => [`data/${i}.dat`, {url: `cas/${i}`}]))};
+        let host = '', signature = '';
+        const manifest = () => ({files: Object.fromEntries(Array.from({length: 200}, (_, i) => [`data/${i}.dat`, {url: `${host}cas/${i}${signature}`, size: 1}]))});
 
         // Every answer takes a moment. `answer` gives a status, or fails like a lost connection.
         let answer, asked;
@@ -435,11 +437,11 @@ class WebTests(unittest.TestCase):
           const status = answer(url);
           if (status === 'lost') throw new TypeError('Failed to fetch');
           const body = async value => { await wait(); if (status === 'cut') throw new TypeError('network error'); return value; };
-          return {ok: status !== 404, status, json: () => body(manifest), arrayBuffer: () => body(new ArrayBuffer(1))};
+          return {ok: !(status >= 400), status: Number(status) || 200, json: () => body(manifest()), arrayBuffer: () => body(new ArrayBuffer(status === 'part' ? 0 : 1))};
         };
-        const mount = async rule => {
+        const mount = async (rule, keep) => {
           [answer, asked, written.length, loads] = [rule, [], 0, 0];
-          mountedUrlByPath.clear();
+          if (!keep) mountedNameByPath.clear();
           return mountEdition('ver1').then(() => true, () => false);
         };
         const again = '请检查网络，然后刷新页面重试。';
@@ -450,6 +452,7 @@ class WebTests(unittest.TestCase):
             [404, '服务器没有提供游戏文件 data/20.dat（HTTP 404）。'],
             ['lost', '游戏文件 data/20.dat 下载失败。'],
             ['cut', '游戏文件 data/20.dat 下载失败。'],
+            ['part', '游戏文件 data/20.dat 与资源清单不符。'],
           ]) {
             assert.equal(await mount(url => url === 'cas/20' ? status : 200), false);
             assert.deepEqual([bootTitle.textContent, bootSub.textContent, loads], ['资源挂载出错', reason + again, 0]);
@@ -471,6 +474,27 @@ class WebTests(unittest.TestCase):
           let bad = 3;
           assert.equal(await mount(url => url === 'cas/20' && bad-- > 0 ? 'cut' : 200), true);
           assert.deepEqual([written.length, loads], [200, 1]);
+
+          // The same files somewhere else are the same files.
+          host = 'https://files.example/';
+          assert.equal(await mount(() => 200, true), true);
+          assert.deepEqual([asked.length, written.length, loads], [1, 0, 1]);
+          assert.equal(await mount(() => 200), true);
+          assert.equal(asked.filter(url => url.startsWith(host)).length, 200);
+
+          // Links that have expired are replaced, all of them by the same new manifest.
+          for (const refusal of [403, 'lost']) {
+            signature = '?until=1';
+            assert.equal(await mount(url => {
+              if (!url.startsWith('manifests/')) return url.endsWith('?until=1') ? refusal : 200;
+              if (asked.length > 1) signature = '?until=2';
+              return 200;
+            }), true);
+            assert.deepEqual([written.length, loads], [200, 1]);
+            assert.ok(asked.filter(url => url.startsWith('manifests/')).length <= 3);
+            assert.ok(asked.filter(url => url.endsWith('?until=1')).length <= 24);
+          }
+
           broken = new Error('unreachable');
           assert.equal(await mount(() => 200), false);
           assert.equal(bootSub.textContent, '游戏启动失败（unreachable）。请刷新页面重试。');

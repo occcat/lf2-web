@@ -3,11 +3,13 @@
 //! LF2 application layer: non-battle 10-scene menu state machines, sub-tick input latching,
 //! secret cheat FSMs, F11/F12 volume OSD, and deterministic state JSON serializer.
 
+pub mod asset_query;
 pub mod audio_stream;
 pub mod battle_render;
 pub mod engine;
 pub mod gpu;
 pub mod input;
+mod late_files;
 pub mod menu_render;
 pub mod online;
 pub mod present;

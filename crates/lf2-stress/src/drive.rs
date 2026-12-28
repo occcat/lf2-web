@@ -93,8 +93,7 @@ impl Player {
         }
         app.audio = audio;
         // Menu sounds are decoded while the edition loads, not when a match starts.
-        app.ui_sounds_loaded = false;
-        app.ensure_ui_sounds_loaded();
+        app.reload_ui_sounds();
     }
 
     fn enter(&mut self, case: &Case) -> Result<(), String> {

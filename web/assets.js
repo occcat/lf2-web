@@ -308,10 +308,15 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
     } catch (error) {
       if (signal.aborted) return;
       file.state = 'failed';
-      for (const wait of waits) if (wait.files.has(file)) wait.end(error);
+      for (const wait of waits) {
+        if (!wait.files.has(file)) continue;
+        hurry = true;
+        wait.end(error);
+      }
       failed(error);
       // The connection may be back later. The game goes on without the file until then.
       setTimeout(() => {
+        if (file.state !== 'failed') return; // Someone needed it before.
         file.state = 'waiting';
         (hurry ? urgent : rest).push(file);
         fill();
@@ -325,6 +330,7 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
     need(paths, progress = () => {}) {
       const files = missing(paths);
       const total = sum([...files]);
+      for (const file of files) if (file.state === 'failed') file.state = 'waiting';
       urgent = [...files, ...urgent.filter(file => !files.has(file))];
       return new Promise((done, fail) => {
         if (!files.size) return done();

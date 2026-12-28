@@ -501,6 +501,24 @@ test('a file that does not arrive is told and tried again', async () => {
   assert.equal(events.at(-1), 'finished');
 });
 
+test('a file that failed behind the game is tried at once when a match needs it', async () => {
+  const {queue, asked, answer, events, timers} = queueOf(named('a b c d'));
+  queue.open([]);
+  assert.equal(asked(), 'a b');
+  await answer('a', 'fail');
+  assert.equal(asked(), 'c');
+  let over = false;
+  queue.need(['a', 'b']).then(() => { over = true; });
+  assert.equal(asked(), 'a!');
+  // The time for the next try comes while it is on its way already.
+  for (const [, run] of timers.splice(0)) run();
+  assert.equal(asked(), '');
+  await answer('c a b');
+  assert.deepEqual([over, asked()], [true, 'd']);
+  await answer('d');
+  assert.deepEqual(events, ['no a', 'finished']);
+});
+
 test('nothing is written after another edition was chosen', async () => {
   const {queue, asked, answer, written, events, timers} = queueOf(named('a b c d'));
   queue.need(['a', 'b']);

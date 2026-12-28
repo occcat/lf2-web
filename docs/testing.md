@@ -29,6 +29,7 @@ python -m compileall -q tools tests
 python -m unittest discover -s tests -v
 node --test tests/*.test.cjs
 node --check web/lf2_loader.js
+node --check web/assets.js
 node --check web/online.js
 for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
 npm ci --prefix relay --ignore-scripts --no-audit --no-fund
@@ -52,6 +53,7 @@ Python 脚本读写文本、与子进程交换文本时都要显式指定 `encod
 ```bash
 python tools/build_engine.py --release --qa --desktop-check
 cmp web/index.html dist/index.html
+cmp web/assets.js dist/assets.js
 cmp web/online.js dist/online.js
 cmp web/lf2_loader.js dist/lf2_kate.js
 node --check dist/lf2_kate.js
@@ -67,7 +69,7 @@ node -e '
 node tools/qa_golden.cjs
 ```
 
-核对退出码、四个 `dist/` 产物、`target/qa/` 垫片以及 Wasm 导入导出契约与 [web/lf2_loader.js](../web/lf2_loader.js) 一致。最后一条让 QA Wasm 跑与原生测试相同的合成场景，每组都应输出 `ok`，约 2 秒，不需要游戏资源。需要验证桌面可执行文件链接时将 `--desktop-check` 替换为 `--desktop`。
+核对退出码、五个 `dist/` 产物、`target/qa/` 垫片以及 Wasm 导入导出契约与 [web/lf2_loader.js](../web/lf2_loader.js) 一致。最后一条让 QA Wasm 跑与原生测试相同的合成场景，每组都应输出 `ok`，约 2 秒，不需要游戏资源。需要验证桌面可执行文件链接时将 `--desktop-check` 替换为 `--desktop`。
 
 三种产物使用根目录 [Cargo.toml](../Cargo.toml) 中不同的编译配置，第三方依赖各编译一份，因此首次构建较慢：
 
@@ -219,7 +221,7 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 
 | 组 | 内容 |
 | --- | --- |
-| `boot` | 首次打开、慢速网络、切换版本（各组都会核对引擎载入的版本与页面显示的一致），以及清单、资源、引擎缺失和断网时的提示，出错原因不能被其余下载的进度盖掉 |
+| `boot` | 首次打开、慢速网络、再次打开时不重新下载、切换版本（各组都会核对引擎载入的版本与页面显示的一致），以及清单、资源、引擎缺失和断网时的提示，出错原因不能被其余下载的进度盖掉 |
 | `menus`、`options` | 主菜单、模式选择、控制设置、录像信息，每个键位和按钮各点一次，保存的键位在重新打开页面后仍然有效 |
 | `players`、`modes` | 选人、每名角色的头像、人数与对局选项、闯关选项、淘汰赛直到冠军、混战布阵 |
 | `backgrounds` | 全部背景的两端、中间、前景角落和动画阶段，与按数据文件独立合成的参照逐像素比较 |
@@ -249,6 +251,23 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 对局中的截图按数据文件另行切出每个对象的贴图，再到画面里找。应该在的位置只剩背景，或者附近没有别的对象却画着别的东西，就算有问题；被别的对象挡住的不判断，截图说明里的 `hidden` 是它们的数量。角色每一招的逐帧核对不在这里。
 
 判定规则在 [page_checks.cjs](../tools/page_checks.cjs) 和 [page_objects.cjs](../tools/page_objects.cjs)，单元测试是 `node --test tests/page_*.test.cjs`。
+
+### 资源缓存
+
+改动 [web/assets.js](../web/assets.js)、加载流程、`tools/server.py` 或资源打包格式时检查，规则见[资源加载](loading.md)。[逐场景截图](#逐场景截图)的 `boot` 组会自动做前两步。
+
+1. 用全新的浏览器配置打开页面，等调试面板“缓存”一行的已存大小不再增加。
+2. 刷新页面，进入标题画面后执行下面这行，应为 `0`。“缓存”一行应为“下载 0”。
+
+   ```js
+   performance.getEntriesByType('resource').filter(r => r.name.includes('/cas/') && r.transferSize).length
+   ```
+
+3. 依次切换五个版本再刷新，每个版本都不再下载。重新打包后打开一次，只下载内容变了的文件，已存大小不会越积越多。
+4. 点“清空资源缓存”，已存变成 0 MB，当前一局不中断。刷新后重新下载，键位和音量不变。
+5. 禁用 IndexedDB 再打开（在控制台之外注入 `Object.defineProperty(window, 'indexedDB', {value: undefined})`，或用浏览器的隐私设置阻止网站保存数据），游戏照常加载，“缓存”一行写明浏览器不允许保存。
+6. 用[跨源模拟](loading.md#在本机模拟)各开一次：不带参数，加 `--redirect`，加 `--min-size 0 --expire 0.5`。三种都应能进入标题画面，头像和配乐正常，刷新后“缓存”一行为“下载 0”。跨源请求的 `transferSize` 总是 0，不能用第 2 步的命令判断。
+7. 用 `curl -I` 核对[响应头](loading.md#程序文件)，带上 `If-None-Match` 再请求一次应返回 304，重新构建后返回 200。
 
 ### 随机结果
 

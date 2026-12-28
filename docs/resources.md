@@ -102,7 +102,7 @@ python tools/build_engine.py --release
 
 ### 整个目录上传
 
-`dist/` 可以原样上传到任何静态文件服务。清单里全是相对地址，不依赖服务器改写路径或目录索引，类型由后缀决定：`.zst` 是 `application/zstd`，`.bmp`、`.mp3`、`.json`、`.png` 用各自的常见类型，`.txt` 按纯文本，其余按 `application/octet-stream`。`.zst` 文件要当作普通内容传送，服务器加上 `Content-Encoding: zstd` 会让浏览器提前解压，`sha256` 就对不上了。
+`dist/` 可以原样上传到任何静态文件服务。清单里全是相对地址，不依赖服务器改写路径或目录索引。想把一部分文件放到别处，见[链接怎样写](loading.md#链接怎样写)。文件类型由后缀决定：`.zst` 是 `application/zstd`，`.bmp`、`.mp3`、`.json`、`.png` 用各自的常见类型，`.txt` 按纯文本，其余按 `application/octet-stream`。`.zst` 文件要当作普通内容传送，服务器加上 `Content-Encoding: zstd` 会让浏览器提前解压，`sha256` 就对不上了。
 
 ## 刷新招式和配乐信息
 

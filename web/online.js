@@ -182,7 +182,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
   const defaultMap = mode => mode === 0 && catalog.maps.some(m => m.id === 2) ? 2 : Number(Object.keys(maps(mode))[0]);
 
   // A room is compatible only when its engine and gameplay data match. The
-  // manifest contains content-addressed URLs, so no asset bytes go to the relay.
+  // manifest names files after their content, so no asset bytes go to the relay.
   async function digest(data) {
     const hash = await crypto.subtle.digest('SHA-256', data);
     return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
@@ -198,8 +198,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen}) =
       const entry = data.characters.find(c => c.id === id);
       return [id, entry?.nameZh || entry?.name || '角色 ' + id];
     }));
+    // The first 20 digits of the name stand for the content before it was compressed. The rest of the link and the size
+    // depend on where the files are and how they were packed, which makes no difference to a match.
     const files = Object.keys(data.files).filter(k => /\.(dat|txt)$/i.test(k)).sort()
-      .map(k => [k, data.files[k].url, data.files[k].size]);
+      .map(k => [k, window.assetName(data.files[k].url).slice(0, 20)]);
     if (!engineDigest) {
       const response = await fetch(Module.locateFile('lf2_kate.wasm',''));
       if (!response.ok) throw new Error('读取本地引擎失败');

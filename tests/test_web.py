@@ -14,7 +14,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.request import ProxyHandler, build_opener
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 import zstandard
 
@@ -209,7 +210,7 @@ class WebTests(unittest.TestCase):
         self.run_build_engine("--qa")
         record = self.root / "target/builds.json"
         builds = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "online.js", "qa.wasm"})
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "online.js", "qa.wasm"})
         self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
         self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
 
@@ -417,7 +418,9 @@ class WebTests(unittest.TestCase):
     def test_a_failed_download_is_explained(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
-                 for name in ("download", "mountEdition")]
+                 for name in ("renewLinks", "download", "fetchFile", "mountEdition")]
+        rules.append(re.search(r"^  const manifestOf = .*$", html, re.M)[0])
+        cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
         const assert = require('node:assert/strict');
         const nothing = () => {};
@@ -426,19 +429,21 @@ class WebTests(unittest.TestCase):
         const document = {getElementById: element};
         const [bootOverlay, bootTitle, bootSub, bootBar, telemetryEl, canvas] =
           ['bootOverlay', 'bootTitle', 'bootSub', 'bootBar', 'telemetry', 'canvas'].map(element);
-        const window = {__lf2BgmStop: nothing, __lf2KateWeb: {getState: nothing}};
+        Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: nothing}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
-        const [renderEditionChrome, setLoading, renderCombos, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(8).fill(nothing);
-        let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, currentBgmMap, silentBgm, kateMusicActive;
+        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(9).fill(nothing);
+        let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing;
         let masterVolPct, engineStarted = false, loads = 0;
+        const {assetName} = window, assets = window.createAssetCache({}), PORTRAIT = /^$/;
         let broken;
         const loadInEngine = () => { loads++; if (broken) throw broken; };
-        const mountedUrlByPath = new Map();
+        const mountedNameByPath = new Map();
         const ensureFsDir = nothing;
         const written = [];
         const Module = {FS: {writeFile: path => written.push(path), unlink: nothing}};
-        const manifest = {files: Object.fromEntries(Array.from({length: 200}, (_, i) => [`data/${i}.dat`, {url: `cas/${i}`}]))};
+        let host = '', signature = '';
+        const manifest = () => ({files: Object.fromEntries(Array.from({length: 200}, (_, i) => [`data/${i}.dat`, {url: `${host}cas/${i}${signature}`, size: 1}]))});
 
         // Every answer takes a moment. `answer` gives a status, or fails like a lost connection.
         let answer, asked;
@@ -451,11 +456,11 @@ class WebTests(unittest.TestCase):
           const status = answer(url);
           if (status === 'lost') throw new TypeError('Failed to fetch');
           const body = async value => { await wait(); if (status === 'cut') throw new TypeError('network error'); return value; };
-          return {ok: status !== 404, status, json: () => body(manifest), arrayBuffer: () => body(new ArrayBuffer(1))};
+          return {ok: !(status >= 400), status: Number(status) || 200, json: () => body(manifest()), arrayBuffer: () => body(new ArrayBuffer(status === 'part' ? 0 : 1))};
         };
-        const mount = async rule => {
+        const mount = async (rule, keep) => {
           [answer, asked, written.length, loads] = [rule, [], 0, 0];
-          mountedUrlByPath.clear();
+          if (!keep) mountedNameByPath.clear();
           return mountEdition('ver1').then(() => true, () => false);
         };
         const again = '请检查网络，然后刷新页面重试。';
@@ -466,6 +471,7 @@ class WebTests(unittest.TestCase):
             [404, '服务器没有提供游戏文件 data/20.dat（HTTP 404）。'],
             ['lost', '游戏文件 data/20.dat 下载失败。'],
             ['cut', '游戏文件 data/20.dat 下载失败。'],
+            ['part', '游戏文件 data/20.dat 与资源清单不符。'],
           ]) {
             assert.equal(await mount(url => url === 'cas/20' ? status : 200), false);
             assert.deepEqual([bootTitle.textContent, bootSub.textContent, loads], ['资源挂载出错', reason + again, 0]);
@@ -487,12 +493,33 @@ class WebTests(unittest.TestCase):
           let bad = 3;
           assert.equal(await mount(url => url === 'cas/20' && bad-- > 0 ? 'cut' : 200), true);
           assert.deepEqual([written.length, loads], [200, 1]);
+
+          // The same files somewhere else are the same files.
+          host = 'https://files.example/';
+          assert.equal(await mount(() => 200, true), true);
+          assert.deepEqual([asked.length, written.length, loads], [1, 0, 1]);
+          assert.equal(await mount(() => 200), true);
+          assert.equal(asked.filter(url => url.startsWith(host)).length, 200);
+
+          // Links that have expired are replaced, all of them by the same new manifest.
+          for (const refusal of [403, 'lost']) {
+            signature = '?until=1';
+            assert.equal(await mount(url => {
+              if (!url.startsWith('manifests/')) return url.endsWith('?until=1') ? refusal : 200;
+              if (asked.length > 1) signature = '?until=2';
+              return 200;
+            }), true);
+            assert.deepEqual([written.length, loads], [200, 1]);
+            assert.ok(asked.filter(url => url.startsWith('manifests/')).length <= 3);
+            assert.ok(asked.filter(url => url.endsWith('?until=1')).length <= 24);
+          }
+
           broken = new Error('unreachable');
           assert.equal(await mount(() => 200), false);
           assert.equal(bootSub.textContent, '游戏启动失败（unreachable）。请刷新页面重试。');
         })().catch(error => { console.error(error); process.exit(1); });
         """
-        subprocess.run(["node"], input="\n".join([page, *rules, checks]), encoding="utf-8", check=True, timeout=20)
+        subprocess.run(["node"], input="\n".join([cache, page, *rules, checks]), encoding="utf-8", check=True, timeout=20)
 
     def test_quick_starts_do_what_they_say(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
@@ -966,10 +993,29 @@ class WebTests(unittest.TestCase):
                 self.assertTrue(url.startswith("http://127.0.0.1:"))
                 with local.open(url, timeout=5) as response:
                     self.assertEqual(response.read(), b"index")
-                    self.assertIn("no-store", response.headers["Cache-Control"])
+                    self.assertEqual(response.headers["Cache-Control"], "no-cache")
+                    first = {"If-None-Match": response.headers["ETag"]}
                 with local.open(url + "test.wasm", timeout=5) as response:
                     self.assertEqual(response.headers["Content-Type"], "application/wasm")
                 with local.open(url + "cas/test.bmp", timeout=5) as response:
                     self.assertIn("immutable", response.headers["Cache-Control"])
+
+                def answer(path, headers={}):
+                    try:
+                        with local.open(Request(url + path, headers=headers), timeout=5) as response:
+                            return response.status, response.read(), response.headers
+                    except HTTPError as error:
+                        with error:
+                            return error.code, error.read(), error.headers
+
+                # A program file is only sent again after it has changed, even to one that is older.
+                self.assertEqual(answer("", first)[:2], (304, b""))
+                (self.dist / "index.html").write_bytes(b"other")
+                os.utime(self.dist / "index.html", (1, 1))
+                self.assertEqual(answer("", first)[:2], (200, b"other"))
+                # A missing file may be there after the next build.
+                status, _, headers = answer("cas/missing.bmp")
+                self.assertEqual((status, headers["Cache-Control"], headers["ETag"]), (404, "no-store", None))
+                self.assertEqual(answer("", first)[0], 200)
             finally:
                 server.terminate()

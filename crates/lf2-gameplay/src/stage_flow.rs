@@ -9,9 +9,10 @@
 //! * The last stage of a chapter has no exit. "STAGE CLEAR!" and the scores appear, and after a key
 //!   the next chapter begins like a new match. After the last chapter comes the ending.
 
-use lf2_core::{GameMode, ObjSlot, UiSoundId, MAX_OBJECTS, TYPE_CHARACTER};
+use lf2_core::{Edition, GameMode, ObjSlot, UiSoundId, MAX_OBJECTS, TYPE_CHARACTER};
 use lf2_data::AssetDb;
 
+use crate::stage::{StageRuntime, FIRST_DYNAMIC_SLOT};
 use crate::survival::SurvivalDifficulty;
 use crate::world::{WorldEvent, WorldState, FIRST_COMPUTER_SLOT, MUSIC_STOPS_AT};
 
@@ -35,6 +36,13 @@ const SHUTTER_TICKS: i32 = 10;
 const CLONES_KEPT: i32 = 2;
 /// "STAGE CLEAR!" stays for so many ticks.
 const STAGE_CLEAR_TICKS: i32 = 90;
+
+/// NTSD: the clay bird (206) that the last phase of stage 1-1 sets as time bombs, see
+/// [`WorldState::call_off_time_bombs`].
+const NTSD_TIME_BOMB: u32 = 206;
+/// The frames in which it waits (`BOMB`, 850 ticks, and `BOMB2`, 780) and the one after each, in
+/// which it goes off.
+const NTSD_TIME_BOMB_FRAMES: [u32; 4] = [135, 136, 145, 146];
 
 /// What `0x00437860` painted over the battle in the last tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,10 +149,58 @@ impl WorldState {
         if self.stage_runtime.phase_spawned {
             self.stage_runtime
                 .tick_active_spawns(&mut self.pool, db, &mut self.rng);
+            self.call_off_time_bombs(db);
             self.step_title_and_arrow(db);
             self.step_exit(db);
         }
         self.hold_reserves(db);
+    }
+
+    /// NTSD: takes the time bombs away once everybody they were set for is beaten.
+    ///
+    /// The last phase of stage 1-1 is a race. Three impostors come on together with clay birds that
+    /// wait, and Kakashi says to defeat the impostors before the bombs go off. After 780 ticks one of
+    /// the birds leaves a hidden character that hits everybody on the ground for 999 every 21 ticks
+    /// and never stops, and after 850 the others blow up. Whoever is too slow loses the match, which
+    /// is kept as it is.
+    ///
+    /// The original lets the birds wait on when the impostors have fallen in time (`0x00437860`
+    /// knows nothing of them). Players who are still on their way to the exit at tick 780 fall there,
+    /// are taken to stage 1-2 as the fallen are, get up with a part of their HP, and fall for good 79
+    /// ticks later: the hidden character is a character, so `0x00436FC0` took it along. With the
+    /// data of NTSD the battle loop of 2.0a does just that, see `docs/original-parity.md`.
+    ///
+    /// Nobody is beaten before the units of every entry came on, and nobody on the side of the
+    /// enemies has HP left. Helpers of their moves count while they last, which is a few ticks.
+    fn call_off_time_bombs(&mut self, db: &AssetDb) {
+        if db.edition != Edition::Ntsd {
+            return;
+        }
+        let waits = |world: &Self, slot: usize| {
+            let object = &world.pool.slots[slot];
+            world.pool.exists[slot]
+                && NTSD_TIME_BOMB_FRAMES.contains(&object.frame_id1)
+                && (db.file(object.file_idx)).is_some_and(|file| file.id == NTSD_TIME_BOMB)
+        };
+        let bombs = FIRST_DYNAMIC_SLOT..MAX_OBJECTS;
+        if !bombs.clone().any(|slot| waits(self, slot)) {
+            return;
+        }
+        let queue = &self.stage_runtime.active_queue;
+        let more_to_come = queue
+            .iter()
+            .any(|entry| entry.unit_state.spawned_count < entry.total);
+        let somebody_stands = (FIRST_DYNAMIC_SLOT..MAX_OBJECTS).any(|slot| {
+            StageRuntime::is_enemy(&self.pool, db, slot) && self.pool.slots[slot].hp > 0
+        });
+        if more_to_come || somebody_stands {
+            return;
+        }
+        for slot in bombs {
+            if waits(self, slot) {
+                self.pool.exists[slot] = false;
+            }
+        }
     }
 
     /// Generated Survival waves never end.

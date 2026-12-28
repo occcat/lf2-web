@@ -61,6 +61,7 @@ function pageOf(rooms, data = DATA, build = BUILD) {
     close() { this.readyState = 3; }
   }
   const window = {addEventListener() {}};
+  const files = {slow: false, asked: []}; // What the room has asked for. It is here at once unless the page is slow.
   const context = vm.createContext({
     window, WebSocket, URL, structuredClone, performance, TextEncoder, Date, JSON, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {},
@@ -74,10 +75,18 @@ function pageOf(rooms, data = DATA, build = BUILD) {
   window.installOnline({
     game: {getEdition: () => 'vanilla', isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0})},
     manifest: () => data, canvas: element(), escapeText: String, beforeOpen() {},
+    gather(ids, map, stage, progress) {
+      const arrive = bytes => progress({files: 0, bytes}, {files: 3, bytes: 300});
+      const request = {what: [ids.join('+'), map, stage].join(' '), arrive};
+      files.asked.push(request);
+      if (!files.slow) return Promise.resolve();
+      arrive(0);
+      return new Promise(done => { request.done = done; });
+    },
   });
   const get = id => elements.get(id) ?? assert.fail(`there is no ${id}`);
   return {
-    get, line, notice: () => elements.get('netNotice').textContent,
+    get, line, files, notice: () => elements.get('netNotice').textContent,
     // Everything sent so far reaches the relay, or its answers this page. `count` holds the rest back.
     up(count = Infinity) { for (let i = 0; i < count && line.up.length; i++) line.socket.receive(line.up.shift()); },
     down(count = Infinity) { for (let i = 0; i < count && line.down.length; i++) line.socket.onmessage({data: line.down.shift()}); },
@@ -210,4 +219,89 @@ test('the same game data match wherever they come from and however they are pack
   // Other data, or another engine: the last eight digits stand for the data, the eight before for the engine.
   assert.equal(await joins(plain, dataOf(`cas/${other}.dat`, 900), BUILD.replace('0000beef', '0000feed')), false);
   assert.equal(await joins(plain, plain, BUILD.replace('aa63e35d', 'aa63e35e')), false);
+});
+
+test('nobody is ready before the files of all fighters are here', async () => {
+  const {host, guest, seats, bots} = await room();
+  const button = page => page.get('netReady').textContent;
+  const click = async page => { page.get('netReady').onclick(); await host.settle(); await guest.settle(); };
+  const settle = async () => { await host.settle(); await guest.settle(); await host.settle(); };
+  assert.deepEqual([host.files.asked.at(-1).what, guest.files.asked.at(-1).what], ['1 2 -1', '1 2 -1']);
+
+  // The host changes fighter. The files are here at once, but the guest has to get them first.
+  guest.files.slow = true;
+  await click(host);
+  host.choose('net-fighter-0', 6);
+  await settle();
+  assert.deepEqual([host.files.asked.at(-1).what, guest.files.asked.at(-1).what], ['6+1 2 -1', '6+1 2 -1']);
+  assert.deepEqual([button(host), button(guest)], ['准备', '准备（已下载 0%）']);
+  guest.files.asked.at(-1).arrive(125);
+  assert.equal(button(guest), '准备（已下载 41%）');
+  await click(guest);
+  assert.deepEqual([button(guest), seats()[1][2]], ['正在下载 41%', false]);
+  assert.match(guest.get('netMain').html, /到齐后自动准备/);
+  guest.files.asked.at(-1).done();
+  await settle();
+  assert.deepEqual([button(guest), seats()[1][2]], ['取消准备', true]);
+
+  // Another fighter after that: ready no more, and again without a click. What was wanted before no longer counts.
+  host.choose('net-fighter-0', 7);
+  await settle();
+  const before = guest.files.asked.at(-1);
+  assert.deepEqual([button(guest), seats()[1][2]], ['正在下载 0%', false]);
+  host.choose('net-fighter-0', 2);
+  await settle();
+  before.arrive(200);
+  before.done();
+  await settle();
+  assert.deepEqual([button(guest), seats()[1][2]], ['正在下载 0%', false]);
+  guest.files.asked.at(-1).done();
+  await settle();
+  assert.deepEqual([button(guest), seats()[1][2]], ['取消准备', true]);
+
+  // New rules have to be looked at. The files come all the same.
+  host.choose('net-fighter-0', 1);
+  await settle();
+  assert.equal(button(guest), '正在下载 0%');
+  host.choose('net-mode', 1);
+  await settle();
+  assert.deepEqual([guest.files.asked.at(-1).what, button(guest)], ['1 -1 0', '准备（已下载 0%）']);
+  host.get('netBot').onclick();
+  await settle();
+  host.choose('net-fighter-2', 7);
+  await settle();
+  assert.deepEqual([bots(), guest.files.asked.at(-1).what], [[[7, 1]], '1+7 -1 0']);
+  guest.files.asked.at(-1).done();
+  await settle();
+  assert.deepEqual([button(guest), seats()[1][2]], ['准备', false]);
+
+  // A second click takes the first one back, and so does another choice.
+  for (const [fighter, change] of [[6, () => click(guest)], [7, () => guest.choose('net-fighter-1', 2)]]) {
+    guest.choose('net-fighter-1', fighter);
+    await settle();
+    await click(guest);
+    assert.equal(button(guest), '正在下载 0%');
+    await change();
+    await settle();
+    assert.equal(button(guest), '准备（已下载 0%）');
+    guest.files.asked.at(-1).done();
+    await settle();
+    assert.deepEqual([button(guest), seats()[1][2]], ['准备', false]);
+  }
+});
+
+test('changing fighter oneself is not taken for the change of another', async () => {
+  const {host, guest, seats} = await room();
+  guest.get('netReady').onclick();
+  await guest.settle();
+  assert.equal(seats()[1][2], true);
+  guest.files.slow = true;
+  guest.choose('net-fighter-1', 6);
+  host.get('netReady').onclick();
+  host.up();
+  guest.down(); // The relay has not heard of the change yet and still says that the guest is ready.
+  await guest.settle();
+  guest.files.asked.at(-1).done();
+  await guest.settle();
+  assert.deepEqual([seats()[1], guest.get('netReady').textContent], [[6, 2, false], '准备']);
 });

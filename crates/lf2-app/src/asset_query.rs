@@ -118,6 +118,32 @@ pub struct AssetGroup {
 /// First come the objects, then the arena, then wave after wave up to the end of the last chapter,
 /// each new arena before its first wave. Waves that need nothing new are listed as well.
 pub fn battle_assets(db: &AssetDb, layers: &AssetLayers, query: &BattleQuery) -> Vec<AssetGroup> {
+    plan(db, layers, query, false).groups
+}
+
+/// The part of [`battle_assets`] that has to be there before the match or the stage begins: the
+/// objects, the arena and the enemies who come first. Waves without a fighter, such as the rules
+/// some editions put up, are over too soon to wait for the next one, so they do not count as one.
+pub(crate) fn opening_assets(
+    db: &AssetDb,
+    layers: &AssetLayers,
+    query: &BattleQuery,
+) -> BattlePlan {
+    plan(db, layers, query, true)
+}
+
+/// The groups of a match together with the object files they were found through.
+pub(crate) struct BattlePlan {
+    pub groups: Vec<AssetGroup>,
+    pub files: BTreeSet<FileIdx>,
+}
+
+pub(crate) fn plan(
+    db: &AssetDb,
+    layers: &AssetLayers,
+    query: &BattleQuery,
+    opening_only: bool,
+) -> BattlePlan {
     let mut plan = Plan::new(db, layers);
     for &id in &query.objects {
         if db.file_idx_by_id(id).is_some() {
@@ -137,6 +163,7 @@ pub fn battle_assets(db: &AssetDb, layers: &AssetLayers, query: &BattleQuery) ->
     }
     let mut shown = arena.map(|bg| bg.id);
     let mut first_wave = query.first_wave;
+    stages.truncate(if opening_only { 1 } else { usize::MAX });
     for (n, sid) in stages.into_iter().enumerate() {
         let bg = match n {
             0 => first_stage_background(db, sid).map(|(_, bg)| bg),
@@ -146,14 +173,21 @@ pub fn battle_assets(db: &AssetDb, layers: &AssetLayers, query: &BattleQuery) ->
             shown = Some(bg.id);
             plan.add_arena(bg);
         }
-        plan.add_stage(sid, std::mem::take(&mut first_wave));
+        plan.add_stage(sid, std::mem::take(&mut first_wave), opening_only);
     }
     plan.finish()
 }
 
 /// `{"groups":[{"kind":"object","id":11,"paths":[..]},..]}`
 pub fn groups_to_json(groups: &[AssetGroup]) -> String {
-    let mut out = String::from("{\"groups\":[");
+    let mut out = String::from("{\"groups\":");
+    push_groups(&mut out, groups);
+    out.push('}');
+    out
+}
+
+pub(crate) fn push_groups(out: &mut String, groups: &[AssetGroup]) {
+    out.push('[');
     for (n, group) in groups.iter().enumerate() {
         out.push_str(if n > 0 { ",{" } else { "{" });
         let _ = match group.kind {
@@ -165,11 +199,10 @@ pub fn groups_to_json(groups: &[AssetGroup]) -> String {
             AssetGroupKind::Jukebox => write!(out, "\"kind\":\"jukebox\""),
         };
         out.push_str(",\"paths\":");
-        push_paths(&mut out, &group.paths);
+        push_paths(out, &group.paths);
         out.push('}');
     }
-    out.push_str("]}");
-    out
+    out.push(']');
 }
 
 pub(crate) fn push_paths<'p>(out: &mut String, paths: impl IntoIterator<Item = &'p String>) {
@@ -262,9 +295,8 @@ impl<'a> Plan<'a> {
         };
         let set = PrewarmSet::compute(db, &seeds);
         // Stages play music by placing an object that sounds like it. What fighters bring is a
-        // jukebox with every track there is. Ids without a file stand for some fighter.
-        let object = db.file_by_id(id).map(|(_, file)| file.obj_type);
-        let picks_music = object.is_none_or(|obj_type| obj_type == TYPE_CHARACTER);
+        // jukebox with every track there is.
+        let picks_music = self.is_fighter(id);
         for path in paths_of(db, &set) {
             if picks_music && is_kate_music_track_path(&path) {
                 self.jukebox.push(path);
@@ -275,6 +307,12 @@ impl<'a> Plan<'a> {
         self.present.extend(set.files.iter().copied());
         self.sets.insert((id, frame), set);
         self.add_fusion();
+    }
+
+    /// Ids without a file stand for some fighter.
+    fn is_fighter(&self, id: u32) -> bool {
+        let file = self.db.file_by_id(id).map(|(_, file)| file);
+        file.is_none_or(|file| file.obj_type == TYPE_CHARACTER)
     }
 
     /// Two fighters who may merge into a third one do not have to come from the same spawn.
@@ -291,17 +329,23 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn add_stage(&mut self, stage: u32, first_wave: u32) {
+    /// All waves from `first_wave` on, or only up to the first one with a fighter.
+    fn add_stage(&mut self, stage: u32, first_wave: u32, opening_only: bool) {
         let db = self.db;
         let phases = db.stages.get(stage).map_or(&[][..], |st| &st.phases);
         let waves = phases.len() as u32;
         for (wave, phase) in (0..).zip(phases).skip(first_wave as usize) {
             self.begin(AssetGroupKind::Wave { stage, wave });
+            let mut fighters = false;
             for (id, frame) in phase_spawns(phase) {
                 self.add_spawn(id, frame);
+                fighters |= self.is_fighter(id);
             }
             if wave == first_wave && db.lua_stage_ids.contains_key(&stage) {
                 self.add_scripted(stage);
+            }
+            if opening_only && fighters {
+                return;
             }
         }
         if is_survival(stage) {
@@ -312,6 +356,9 @@ impl<'a> Plan<'a> {
                 let line_up = SurvivalRuntime::default().generate_wave(db.edition, wave + 1);
                 for spawn in &line_up.spawns {
                     self.add_spawn(spawn.id, 0);
+                }
+                if opening_only {
+                    return;
                 }
             }
         }
@@ -331,7 +378,7 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn finish(mut self) -> Vec<AssetGroup> {
+    fn finish(mut self) -> BattlePlan {
         let jukebox = std::mem::take(&mut self.jukebox);
         self.begin(AssetGroupKind::Jukebox);
         jukebox.into_iter().for_each(|path| self.add(path));
@@ -342,6 +389,9 @@ impl<'a> Plan<'a> {
         {
             self.groups.pop();
         }
-        self.groups
+        BattlePlan {
+            groups: self.groups,
+            files: self.present,
+        }
     }
 }

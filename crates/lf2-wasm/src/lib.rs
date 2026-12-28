@@ -671,7 +671,7 @@ pub extern "C" fn lf2_web_get_state_json() -> *const c_char {
 // =============================================================================
 // Loading On Demand (`lf2_app::asset_query`, described in docs/loading.md)
 //
-// Both return JSON that stays valid until the next call that returns a string.
+// Returned JSON stays valid until the next call that returns a string.
 // =============================================================================
 
 /// `{"late":[..],"early":[..]}`: files that the title screen does not need, and those of them that
@@ -701,6 +701,28 @@ pub unsafe extern "C" fn lf2_web_battle_assets(
     let ids = unsafe { str_from_raw(ids_ptr, ids_len) }.unwrap_or_default();
     with_host(|host| {
         let json = host.app.battle_assets_json(ids, arena, stage, first_wave);
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+/// Switches loading on demand on: `paths_ptr` holds all files that this page can deliver, one per
+/// line. Call it after loading an edition, which switches it off, and again without a file that
+/// cannot be fetched. Returns how many files matches will wait for; 0 means off.
+///
+/// # Safety
+/// `paths_ptr` must point to `paths_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_expect_files(paths_ptr: *const u8, paths_len: usize) -> i32 {
+    let paths = unsafe { str_from_raw(paths_ptr, paths_len) }.unwrap_or_default();
+    with_host(|host| host.app.expect_files(paths) as i32)
+}
+
+/// `{"waiting":..,"missing":[..],"next":[{"kind":..,"paths":[..]},..]}`: files the running match
+/// waits for, and those it will use later. Files that have arrived are left out.
+#[no_mangle]
+pub extern "C" fn lf2_web_wanted_files() -> *const c_char {
+    with_host(|host| {
+        let json = host.app.wanted_files_json();
         host.app.store_cstr(&json).as_ptr().cast::<c_char>()
     })
 }

@@ -145,6 +145,10 @@ pub struct StateJsonSnapshot {
     pub stage_id: u32,
     pub stage_phase: i32,
     pub survival_wave: i32,
+    /// The match stands still until files arrive, see [`crate::on_demand`].
+    pub waiting_for_files: bool,
+    /// How many files the start of the match or of the stage still lacks. Online it goes on anyway.
+    pub missing_files: usize,
     pub active_bg_id: i32,
     pub active_bg_name: String,
     pub active_bg_width: i32,
@@ -206,6 +210,8 @@ impl Default for StateJsonSnapshot {
             stage_id: 0,
             stage_phase: 0,
             survival_wave: 0,
+            waiting_for_files: false,
+            missing_files: 0,
             active_bg_id: -1,
             active_bg_name: String::new(),
             active_bg_width: 0,
@@ -310,6 +316,12 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
         s.online_frame,
         s.online_result,
         s.survival_wave
+    );
+    let _ = write!(
+        out,
+        "\"waitingForFiles\":{},\"missingFiles\":{},",
+        bool_str(s.waiting_for_files),
+        s.missing_files
     );
     let _ = write!(
         out,
@@ -640,7 +652,7 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_KEYS: [&str; 53] = [
+    const EXPECTED_KEYS: [&str; 55] = [
         // Scene, cursor, keys & online (13)
         "scene",
         "titleCursor",
@@ -655,6 +667,9 @@ pub(crate) mod tests {
         "localSlot",
         "onlineFrame",
         "onlineResult",
+        // Files that arrive on demand (2)
+        "waitingForFiles",
+        "missingFiles",
         // Battle & function keys (16)
         "inBattle",
         "paused",
@@ -708,6 +723,8 @@ pub(crate) mod tests {
             online_frame: 42,
             online_result: 1,
             survival_wave: 3,
+            waiting_for_files: true,
+            missing_files: 12,
             scene: SceneId::Battle.as_i32(),
             in_battle: true,
             paused: true,
@@ -769,7 +786,7 @@ pub(crate) mod tests {
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let expected_keys: BTreeSet<&str> = EXPECTED_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 53);
+        assert_eq!(actual_keys.len(), 55);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(

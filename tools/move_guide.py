@@ -1,5 +1,6 @@
 """Derive the move guide from the same local edition files that the engine mounts."""
 from collections import defaultdict, deque
+from itertools import cycle, islice
 import re
 from pathlib import Path
 
@@ -7,17 +8,30 @@ from move_names import character_name, skill_name
 
 
 KEY = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
+HEADER_SIZE = 123
+PLAIN_MARKERS = (
+    b"<bmp_begin>", b"<frame>", b"<stage>", b"<object>", b"<background>",
+    b"name:", b"width:", b"layer:", b"zboundary:",
+)
 
-def decrypt_dat_bytes(raw: bytes, encoding: str = "cp950") -> str:
-    if any(k in raw[:512] for k in (b"<bmp_begin>", b"<stage>", b"<object>", b"layer:")):
-        return raw.decode(encoding, errors="replace")
-    if len(raw) <= 123:
-        return ""
-    out = bytearray(len(raw) - 123)
-    klen = len(KEY)
-    for i in range(123, len(raw)):
-        out[i - 123] = (raw[i] - KEY[i % klen]) & 0xFF
-    return bytes(out).decode(encoding, errors="replace")
+
+def looks_like_plain_dat(data: bytes) -> bool:
+    """Whether the engine takes `data` for decrypted text, as in `lf2-data/src/cipher.rs`."""
+    sample = data[:512]
+    if any(marker in sample for marker in PLAIN_MARKERS):
+        return True
+    printable = sum(byte in b"\t\n\r" or 0x20 <= byte <= 0x7E for byte in sample)
+    return printable * 10 >= len(sample) * 9
+
+
+def decrypt_dat(raw: bytes) -> bytes:
+    """The text of a `.dat`, which may be decrypted already."""
+    if len(raw) <= HEADER_SIZE or looks_like_plain_dat(raw):
+        return raw
+    # The key runs on through the header, which holds no data.
+    key = islice(cycle(KEY), HEADER_SIZE % len(KEY), None)
+    return bytes((byte - shift) & 0xFF for byte, shift in zip(raw[HEADER_SIZE:], key))
+
 
 PRIORITY_BY_FAMILY = {
     "kate":    {7: 0, 51: 1, 52: 2, 8: 3, 34: 4, 54: 5, 60: 6, 39: 7, 38: 8},
@@ -102,9 +116,12 @@ def read_asset(files, root, path, family):
     if not source.is_relative_to(root.resolve()):
         raise ValueError(f"资源路径超出目录 {path}")
     raw = source.read_bytes()
-    if source.suffix.lower() == ".zst" and _zstandard is not None:
+    if source.suffix == ".zst":
+        if _zstandard is None:
+            raise SystemExit("读取压缩过的资源需要 Python 包 zstandard，"
+                             "请运行 python -m pip install -r requirements.txt。")
         raw = _zstandard.ZstdDecompressor().decompress(raw)
-    return decrypt_dat_bytes(raw, "cp950" if family == "kate" else "latin1")
+    return decrypt_dat(raw).decode("cp950" if family == "kate" else "latin1", errors="replace")
 
 
 def bandit_transform_chain(frames):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import imageio_ffmpeg
 
@@ -18,7 +19,7 @@ except ImportError:
     zstandard = None
 
 from console import use_utf8_output
-from move_guide import KEY as DAT_CIPHER_KEY, build_characters
+from move_guide import build_characters, decrypt_dat, looks_like_plain_dat
 from music import silent_tracks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +48,7 @@ STOCK_UI_FILENAMES = (
 STOCK_UI_STEM_TO_NAME = {Path(name).stem.upper(): name for name in STOCK_UI_FILENAMES}
 
 SKIP_EXTENSIONS = frozenset((
-    ".exe", ".dll", ".wma", ".mp3", ".doc", ".url", ".htm", ".html",
+    ".exe", ".dll", ".wma", ".mp3", ".mid", ".doc", ".url", ".htm", ".html",
     ".rar", ".zip", ".db",
 ))
 SKIP_BASENAMES = frozenset(("thumbs.db", "desktop.ini", ".ds_store"))
@@ -60,6 +61,11 @@ def is_flipped_copy(name: str) -> bool:
     ice mirrors `mirror.bmp` and `mirror2.bmp` of NTSD, and are sheets of their own.
     """
     return name.endswith("_mirror.bmp")
+
+
+def is_portrait(vpath: str) -> bool:
+    """Whether the page shows this picture itself, for which a browser needs it uncompressed."""
+    return vpath.startswith(("sprite/kate/", "sprite/sys/")) and vpath.endswith("_f.bmp")
 
 
 def dib_to_bmp(dib: bytes) -> bytes:
@@ -206,103 +212,54 @@ def load_stock_ui_bitmaps(stock_ui_root: Path, vanilla_root: Path) -> tuple[dict
     return {}, "missing"
 
 
-def decrypt_dat_to_plain(raw: bytes) -> bytes:
-    """Strip LF2's 123-byte header + 37-byte additive stream cipher for lossless Zstd packing."""
-    if any(k in raw[:512] for k in (b"<bmp_begin>", b"<stage>", b"<object>", b"layer:")):
-        return raw
-    if len(raw) <= 123:
-        return raw
-    klen = len(DAT_CIPHER_KEY)
-    out = bytearray(len(raw) - 123)
-    for i in range(123, len(raw)):
-        out[i - 123] = (raw[i] - DAT_CIPHER_KEY[i % klen]) & 0xFF
-    return bytes(out)
+def dat_to_pack(raw: bytes) -> bytes:
+    """The text of an encrypted `.dat`, which compresses far better than the ciphertext.
+
+    Returns `raw` when the engine would not recognize the text and decrypt it a second time.
+    """
+    plain = decrypt_dat(raw)
+    return plain if looks_like_plain_dat(plain) else raw
 
 
-def delta_pcm_encode(wav_bytes: bytes) -> bytes:
-    """Lossless 1st-order per-channel Delta-PCM transform on an uncompressed PCM WAV."""
-    if len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
-        return wav_bytes
-    pos = 12
-    fmt_tag = channels = bits = 0
-    data_off = data_sz = -1
-    n = len(wav_bytes)
-    while pos + 8 <= n:
-        cid = wav_bytes[pos:pos + 4]
-        csz = struct.unpack_from("<I", wav_bytes, pos + 4)[0]
+# Tells the engine that the samples of a WAV are differences. Without it they would be played as is.
+DP1_MAGIC = b"DP1\0"
+
+
+def wav_samples(wav: bytes) -> tuple[int, int, str] | None:
+    """Start, end and `struct` code of the samples that `lf2-audio/src/wav.rs` takes for differences."""
+    if len(wav) < 12 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        return None
+    pos, bits = 12, 16
+    while pos + 8 <= len(wav):
+        chunk, size = struct.unpack_from("<4sI", wav, pos)
         body = pos + 8
-        if cid == b"fmt " and body + 16 <= n:
-            fmt_tag, channels, _, _, _, bits = struct.unpack_from("<HHIIHH", wav_bytes, body)
-        elif cid == b"data":
-            data_off = body
-            data_sz = min(csz, max(0, n - body))
-            break
-        pos = body + csz + (csz & 1)
-    if fmt_tag != 1 or channels not in (1, 2) or bits not in (8, 16) or data_off < 0 or data_sz <= 0:
-        return wav_bytes
-
-    out = bytearray(wav_bytes)
-    if bits == 8:
-        prev = [0] * channels
-        for i in range(data_sz):
-            ch = i % channels
-            v = wav_bytes[data_off + i]
-            out[data_off + i] = (v - prev[ch]) & 0xFF
-            prev[ch] = v
-    else:
-        n_samples = data_sz // 2
-        prev = [0] * channels
-        for i in range(n_samples):
-            ch = i % channels
-            o = data_off + i * 2
-            v = struct.unpack_from("<h", wav_bytes, o)[0]
-            delta = ((v - prev[ch]) + 32768) & 0xFFFF
-            struct.pack_into("<H", out, o, (delta - 32768) & 0xFFFF)
-            prev[ch] = v
-    return bytes(out)
+        end = min(body + size, len(wav))
+        if chunk == b"fmt " and end - body >= 16:
+            bits = struct.unpack_from("<H", wav, body + 14)[0]
+        elif chunk == b"data":
+            code = {8: "B", 16: "h"}.get(bits)
+            return (body, end - (end - body) % (bits // 8), code) if code else None
+        if chunk == b"\0\0\0\0" and size == 0:
+            return None
+        pos = body + size + (size & 1)
+    return None
 
 
-def delta_pcm_decode(dpcm_bytes: bytes) -> bytes:
-    """Exact inverse of delta_pcm_encode restoring bit-identical PCM WAV bytes."""
-    if len(dpcm_bytes) < 44 or dpcm_bytes[:4] != b"RIFF" or dpcm_bytes[8:12] != b"WAVE":
-        return dpcm_bytes
-    pos = 12
-    fmt_tag = channels = bits = 0
-    data_off = data_sz = -1
-    n = len(dpcm_bytes)
-    while pos + 8 <= n:
-        cid = dpcm_bytes[pos:pos + 4]
-        csz = struct.unpack_from("<I", dpcm_bytes, pos + 4)[0]
-        body = pos + 8
-        if cid == b"fmt " and body + 16 <= n:
-            fmt_tag, channels, _, _, _, bits = struct.unpack_from("<HHIIHH", dpcm_bytes, body)
-        elif cid == b"data":
-            data_off = body
-            data_sz = min(csz, max(0, n - body))
-            break
-        pos = body + csz + (csz & 1)
-    if fmt_tag != 1 or channels not in (1, 2) or bits not in (8, 16) or data_off < 0 or data_sz <= 0:
-        return dpcm_bytes
+def delta_pcm_encode(wav: bytes) -> bytes:
+    """Replaces every sample by its difference to the one before, losslessly, and marks the result.
 
-    out = bytearray(dpcm_bytes)
-    if bits == 8:
-        prev = [0] * channels
-        for i in range(data_sz):
-            ch = i % channels
-            v = (prev[ch] + dpcm_bytes[data_off + i]) & 0xFF
-            out[data_off + i] = v
-            prev[ch] = v
-    else:
-        n_samples = data_sz // 2
-        prev = [0] * channels
-        for i in range(n_samples):
-            ch = i % channels
-            o = data_off + i * 2
-            d = struct.unpack_from("<h", dpcm_bytes, o)[0]
-            v = ((prev[ch] + d + 32768) & 0xFFFF) - 32768
-            struct.pack_into("<h", out, o, v)
-            prev[ch] = v
-    return bytes(out)
+    Both channels of a stereo sound form one sequence, because that is how the engine adds them up.
+    """
+    found = wav_samples(wav)
+    if not found:
+        return wav
+    start, end, code = found
+    layout = f"<{(end - start) // struct.calcsize(code)}{code}"
+    samples = struct.unpack(layout, wav[start:end])
+    unsigned = layout.upper()
+    mask = 0xFF if code == "B" else 0xFFFF
+    deltas = struct.pack(unsigned, *((b - a) & mask for a, b in zip((0, *samples), samples)))
+    return DP1_MAGIC + wav[:start] + deltas + wav[end:]
 
 
 def make_clean_058_wav() -> bytes:
@@ -613,28 +570,18 @@ def main(argv=None):
     use_utf8_output()
     t0 = time.time()
 
-    default_compress = os.environ.get("LF2_ASSET_COMPRESS", "none").strip().lower() or "none"
-    if default_compress not in ("none", "zstd"):
-        default_compress = "none"
     parser = argparse.ArgumentParser(description="Build content-addressed LF2 Web asset manifests.")
     parser.add_argument(
         "--compress",
-        choices=("none", "zstd"),
-        default=default_compress,
-        help="Lossless CAS compression mode (default: none, or LF2_ASSET_COMPRESS).",
+        default=os.environ.get("LF2_ASSET_COMPRESS", "").strip().lower() or "zstd",
+        help="zstd or none, for lossless compression (default: LF2_ASSET_COMPRESS, or zstd)",
     )
-    args = parser.parse_args(argv)
-
-    compress_mode = args.compress
-    compress_fallback = None
-    zstd_cctx = None
-    if compress_mode == "zstd":
-        if zstandard is None:
-            compress_mode = "none"
-            compress_fallback = "zstandard_not_installed"
-            print("[WARN] Python package 'zstandard' is not installed; falling back to uncompressed CAS.", file=sys.stderr)
-        else:
-            zstd_cctx = zstandard.ZstdCompressor(level=19)
+    compress_mode = parser.parse_args(argv).compress
+    if compress_mode not in ("none", "zstd"):
+        parser.error(f"unknown compression {compress_mode!r}, use zstd or none")
+    if compress_mode == "zstd" and zstandard is None:
+        sys.exit("压缩资源需要 Python 包 zstandard，请运行 python -m pip install -r requirements.txt。\n"
+                 "确实不想压缩时，显式传入 --compress none。")
 
     resources = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
     kate_v100_root = resources / "kate"
@@ -669,66 +616,60 @@ def main(argv=None):
     bmp_stats = {"already_24bpp": 0, "converted_rle8": 0, "converted_8bpp": 0, "converted_1bpp": 0, "converted_other": 0}
     referenced_cas = set()
     bmp_memo = {}
-    zstd_memo = {}
+    entry_memo = {}
+    pool = ThreadPoolExecutor(os.cpu_count())
+    unfinished = []
 
-    def write_cas_blob(blob: bytes, ext: str) -> str:
-        h = hashlib.sha256(blob).hexdigest()[:20]
-        fname = f"{h}{ext}"
-        dst = os.path.join(cas_dir, fname)
-        if not os.path.exists(dst):
-            with open(dst, "wb") as f:
-                f.write(blob)
-        referenced_cas.add(fname)
-        return f"cas/{fname}"
+    def fill_entry(entry: dict, raw: bytes, ext: str, kind: str):
+        """Writes the blob of `raw` and describes it in `entry`."""
+        # Named after the content before packing, so that a file is recognized in every build.
+        name = hashlib.sha256(raw).hexdigest()[:20]
+        if kind == "raw" or compress_mode == "none":
+            codec, unpacked, blob = "raw", raw, raw
+            name += ext
+        else:
+            codec, unpacked = {
+                "dat": lambda: ("plain-zstd-dat", dat_to_pack(raw)),
+                "wav": lambda: ("dpcm-zstd-wav", delta_pcm_encode(raw)),
+                "bmp": lambda: ("zstd-bmp", raw),
+            }[kind]()
+            # A compressor must not be shared between threads.
+            blob = zstandard.ZstdCompressor(level=19).compress(unpacked)
+            # Browsers keep a blob forever, so another compressor has to give it another name.
+            name += f"-{hashlib.sha256(blob).hexdigest()[:8]}{ext}.zst"
+        referenced_cas.add(name)
+        target = Path(cas_dir, name)
+        # A size that differs is what an interrupted build leaves behind.
+        if not target.is_file() or target.stat().st_size != len(blob):
+            target.write_bytes(blob)
+        entry.update({
+            "url": f"cas/{name}",
+            "size": len(unpacked),
+            "compressedSize": len(blob),
+            "codec": codec,
+            "sha256": hashlib.sha256(blob).hexdigest(),
+        })
 
     def put_cas_entry(raw: bytes, ext: str, kind: str = "raw") -> dict:
-        if zstd_cctx is None:
-            return {"url": write_cas_blob(raw, ext), "size": len(raw)}
-        key = (kind, hashlib.sha256(raw).hexdigest())
-        if key in zstd_memo:
-            ent = zstd_memo[key]
-            referenced_cas.add(os.path.basename(ent["url"]))
-            return ent
-        if kind == "dat":
-            payload = decrypt_dat_to_plain(raw)
-            codec = "plain-zstd-dat"
-        elif kind == "wav":
-            payload = delta_pcm_encode(raw)
-            codec = "dpcm-zstd-wav"
-        elif kind == "bmp":
-            payload = raw
-            codec = "zstd-bmp"
-        else:
-            payload = raw
-            codec = "zstd-raw"
-        compressed = zstd_cctx.compress(payload)
-        url = write_cas_blob(compressed, f"{ext}.zst")
-        ent = {
-            "url": url,
-            "size": len(raw),
-            "compressedSize": len(compressed),
-            "codec": codec,
-            "sha256": hashlib.sha256(compressed).hexdigest(),
-        }
-        zstd_memo[key] = ent
-        return ent
+        """Returns the manifest entry of `raw`, which is empty until `finish_entries` has run."""
+        key = (kind, ext, hashlib.sha256(raw).digest())
+        if key not in entry_memo:
+            entry_memo[key] = {}
+            unfinished.append(pool.submit(fill_entry, entry_memo[key], raw, ext, kind))
+        return entry_memo[key]
 
-    def put_bmp_cas(raw: bytes, custom_tag: str = ""):
-        src_h = hashlib.sha256(raw).hexdigest() + custom_tag
-        if src_h in bmp_memo:
-            ent = bmp_memo[src_h]
-            referenced_cas.add(os.path.basename(ent["url"]))
-            return ent
-        norm = normalize_bmp_to_24bpp(raw, bmp_stats)
-        ent = put_cas_entry(norm, ".bmp", kind="bmp")
-        bmp_memo[src_h] = ent
-        return ent
+    def finish_entries():
+        while unfinished:
+            unfinished.pop().result()
+
+    def put_bmp_cas(raw: bytes, kind: str = "bmp"):
+        key = (kind, hashlib.sha256(raw).digest())
+        if key not in bmp_memo:
+            bmp_memo[key] = put_cas_entry(normalize_bmp_to_24bpp(raw, bmp_stats), ".bmp", kind=kind)
+        return bmp_memo[key]
 
     def put_polished_bmp_cas(polished_bytes: bytes):
         return put_cas_entry(polished_bytes, ".bmp", kind="bmp")
-
-    clean_058_bytes = make_clean_058_wav()
-    clean_058_entry = put_cas_entry(clean_058_bytes, ".wav", kind="wav")
 
     # 1. Build base stock LF2 v2.0a UI entries (from resources/vanilla-ui or vanilla/lf2.exe PE fallback)
     stock_ui_entries = {}
@@ -839,13 +780,13 @@ def main(argv=None):
                 if raw[:2] == b"MZ" or raw[:4] == b"\x7fELF":
                     quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
                     if vpath == "data/058.wav":
-                        files_map[vpath] = clean_058_entry
+                        files_map[vpath] = put_cas_entry(make_clean_058_wav(), ".wav", kind="wav")
                     continue
                 if ext == ".bmp":
                     if raw[:2] != b"BM":
                         quarantined.append({"edition": ver_key, "path": rel, "bytes": len(raw)})
                         continue
-                    files_map[vpath] = put_bmp_cas(raw)
+                    files_map[vpath] = put_bmp_cas(raw, "raw" if is_portrait(vpath) else "bmp")
                     continue
                 if ext == ".wav":
                     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
@@ -853,31 +794,33 @@ def main(argv=None):
                         continue
                     files_map[vpath] = put_cas_entry(raw, ".wav", kind="wav")
                     continue
-                if ext in (".dat", ".txt"):
+                if ext == ".dat":
                     files_map[vpath] = put_cas_entry(raw, ext, kind="dat")
                     continue
-                files_map[vpath] = put_cas_entry(raw, ext if ext else ".bin", kind="raw")
+                # The engine reads text such as control.txt as it is. Recordings are compressed already.
+                files_map[vpath] = put_cas_entry(raw, ext if ext else ".bin")
 
+        finish_entries()
         chars_info = build_characters(files_map, family, dist_root)
         manifest_obj = {
             "edition": ver_key,
             "family": family,
             "fileCount": len(files_map),
+            "compression": compress_mode,
             "totalBytes": sum(x["size"] for x in files_map.values()),
+            "compressedBytes": sum(x["compressedSize"] for x in files_map.values()),
             "bgm": bgm_by_family[family],
             "silentBgm": kate_silence if family == "kate" else {},
             "characters": chars_info,
             "files": files_map,
         }
-        if compress_mode != "none":
-            manifest_obj["compression"] = compress_mode
-            manifest_obj["compressedBytes"] = sum(x.get("compressedSize", x["size"]) for x in files_map.values())
         with open(os.path.join(man_dir, f"{ver_key}.json"), "w", encoding="utf-8") as mf:
             json.dump(manifest_obj, mf, ensure_ascii=False)
         editions_meta[ver_key] = {
             "family": family,
             "fileCount": len(files_map),
             "totalMB": round(manifest_obj["totalBytes"] / (1024 * 1024), 2),
+            "compressedMB": round(manifest_obj["compressedBytes"] / (1024 * 1024), 2),
             "characterCount": len([c for c in chars_info if c["id"] != 0 and c["id"] != 99]),
         }
 
@@ -906,8 +849,6 @@ def main(argv=None):
         "editions": editions_meta,
         "elapsedSec": round(time.time() - t0, 2),
     }
-    if compress_fallback:
-        report["compressionFallback"] = compress_fallback
     with open(os.path.join(dist_root, "asset_report.json"), "w", encoding="utf-8") as rf:
         json.dump(report, rf, ensure_ascii=False, indent=2)
     print(json.dumps(report, ensure_ascii=True))

@@ -11,7 +11,9 @@ use crate::scenes::battle_setup::{
 };
 use crate::scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
-use crate::scenes::net_lobby::{NetLobbyScene, NetLobbyState};
+use crate::scenes::net_lobby::{
+    NetLobbyScene, NetLobbyState, RoomView, LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y,
+};
 use crate::scenes::options::{
     key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON, CANCEL_BUTTON,
     DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
@@ -1453,6 +1455,9 @@ pub fn render_text_panel(renderer: &mut Lf2Renderer, lines: &[impl AsRef<str>], 
 /// Renders `SceneId::NetLobby` (`app.cpp::render_net_lobby`).
 pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
     renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+    if net_lobby.state == NetLobbyState::Room {
+        return render_room(renderer, &net_lobby.room);
+    }
     renderer.draw_rect(170, 90, 454, 340, 12, 24, 64, 235, true);
     renderer.draw_rect(170, 90, 454, 340, 150, 190, 255, 255, false);
     renderer.draw_text("NETWORK GAME LOBBY", 295, 118, 255, 220, 120, 1, true);
@@ -1467,26 +1472,44 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
         true,
     );
 
+    let input_box = |renderer: &mut Lf2Renderer, prompt: &str, text: &str, hint: &str| {
+        renderer.draw_text(prompt, 220, 220, 255, 255, 255, 1, true);
+        renderer.draw_rect(220, 248, 354, 32, 30, 50, 110, 255, true);
+        renderer.draw_rect(220, 248, 354, 32, 255, 215, 0, 255, false);
+        renderer.draw_text(text, 232, 259, 255, 255, 255, 1, true);
+        renderer.draw_text(hint, 220, 300, 180, 200, 235, 1, true);
+    };
     match net_lobby.state {
         NetLobbyState::ClientIpInput => {
-            renderer.draw_text("Enter Host IP:", 220, 220, 255, 255, 255, 1, true);
-            renderer.draw_rect(220, 248, 354, 32, 30, 50, 110, 255, true);
-            renderer.draw_rect(220, 248, 354, 32, 255, 215, 0, 255, false);
             let mut txt = net_lobby.ip_input.text.clone();
             if net_lobby.ip_input.active {
                 txt.push('_');
             }
-            renderer.draw_text(&txt, 232, 259, 255, 255, 255, 1, true);
+            input_box(renderer, "Enter Host IP:", &txt, "");
         }
-        NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting => {
+        NetLobbyState::RoomServerInput => {
+            let text = format!("{}_", net_lobby.room_server);
+            let hint = "Enter: next   Esc: back   Port 18767 unless :port";
+            input_box(renderer, "Address of the room service:", &text, hint);
+        }
+        NetLobbyState::RoomCodeInput => {
+            let text = format!("{}_", net_lobby.room_code);
+            let hint = "Enter: join   Esc: back";
+            input_box(renderer, "Room number (empty: a new room):", &text, hint);
+        }
+        NetLobbyState::HostWaiting
+        | NetLobbyState::ClientConnecting
+        | NetLobbyState::RoomConnecting => {
             renderer.draw_text(&net_lobby.status_msg, 220, 240, 255, 255, 180, 1, true);
             renderer.draw_text(&net_lobby.hint, 220, 265, 255, 140, 140, 1, true);
             renderer.draw_text("Press ESC to cancel", 300, 300, 180, 200, 235, 1, true);
         }
-        NetLobbyState::Menu | NetLobbyState::Connected | NetLobbyState::Error => {
-            const ITEMS: [&str; 3] = ["Host Game", "Connect to Opponent", "Back"];
-            for (i, label) in ITEMS.iter().enumerate() {
-                let ry = 210 + (i as i32) * 48;
+        NetLobbyState::Menu
+        | NetLobbyState::Connected
+        | NetLobbyState::Error
+        | NetLobbyState::Room => {
+            for (i, label) in LOBBY_ITEMS.iter().enumerate() {
+                let ry = LOBBY_ITEM_Y + (i as i32) * LOBBY_ITEM_STEP;
                 let sel = net_lobby.cursor == i as i32;
                 renderer.draw_rect(
                     230,
@@ -1518,6 +1541,50 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
             }
         }
     }
+}
+
+/// The seats and rules of an online room on top, below them what the player can change.
+fn render_room(renderer: &mut Lf2Renderer, room: &RoomView) {
+    const LEFT: i32 = 60;
+    renderer.draw_rect(40, 24, 714, 502, 12, 24, 64, 235, true);
+    renderer.draw_rect(40, 24, 714, 502, 150, 190, 255, 255, false);
+    renderer.draw_text(&room.title, LEFT, 40, 255, 220, 120, 1, true);
+    let mut y = 66;
+    for line in &room.lines {
+        renderer.draw_text(line, LEFT, y, 180, 230, 255, 1, true);
+        y += 16;
+    }
+    y += 10;
+    let cursor = room.cursor_row();
+    for (i, row) in room.rows.iter().enumerate() {
+        let sel = i == cursor;
+        let (r, g, b) = if sel { (45, 75, 165) } else { (24, 42, 90) };
+        renderer.draw_rect(LEFT, y, 674, 22, r, g, b, 230, true);
+        if sel {
+            renderer.draw_rect(LEFT, y, 674, 22, 255, 215, 0, 255, false);
+        }
+        let (r, g, b) = if sel {
+            (255, 255, 180)
+        } else {
+            (200, 220, 255)
+        };
+        renderer.draw_text(&row.label, LEFT + 12, y + 6, r, g, b, 1, true);
+        let value = if row.adjustable {
+            format!("< {} >", row.value)
+        } else {
+            row.value.clone()
+        };
+        renderer.draw_text(&value, LEFT + 200, y + 6, r, g, b, 1, true);
+        y += 24;
+    }
+    let (r, g, b) = if room.notice_is_error {
+        (255, 140, 140)
+    } else {
+        (255, 255, 180)
+    };
+    renderer.draw_text(&room.notice, LEFT, 480, r, g, b, 1, true);
+    let keys = "Up/Down: line   Left/Right: change   Attack: choose   Esc: leave the room";
+    renderer.draw_text(keys, LEFT, 502, 160, 180, 215, 1, true);
 }
 
 /// Renders `SceneId::ReplayBrowser` (`app.cpp::render_replay_browser`).

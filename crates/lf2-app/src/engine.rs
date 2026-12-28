@@ -84,6 +84,8 @@ pub enum HostCallbackEvent {
     },
     /// Stop waiting for the other player.
     NetCancel,
+    /// The player asks something of an online room. Answered through the `net_lobby` as well.
+    Room(crate::RoomCommand),
     QuitRequested,
 }
 
@@ -120,6 +122,9 @@ pub struct Lf2App {
     pub recording_notify: RecordingNotifyState,
     pub(crate) prewarm: BattlePrewarm,
     pub online: OnlineRoomState,
+    /// What the host of the game has to tell the player during a room match, with its text color
+    /// (red, green, blue). Drawn where a rollback match reports its connection.
+    pub room_notice: Option<(String, [u8; 3])>,
     pub rollback: Option<RollbackMatchSession>,
     pub visual_interp: VisualInterpState,
     pub render_subtick_alpha: f32,
@@ -186,6 +191,7 @@ impl Lf2App {
             recording_notify: RecordingNotifyState::new(),
             prewarm: BattlePrewarm::new(),
             online: OnlineRoomState::default(),
+            room_notice: None,
             rollback: None,
             visual_interp: VisualInterpState::new(false),
             render_subtick_alpha: 1.0,
@@ -1484,17 +1490,17 @@ impl Lf2App {
         build_online_options_json(db)
     }
 
+    /// What a room compares before it lets this client in, see [`room_build`].
+    pub fn online_build(&self) -> String {
+        room_build(self.game_identity())
+    }
+
     /// Replaces the world before a match that runs on several machines.
     ///
     /// Each of them has to start from the same world, whatever was played on it before. A reset
     /// match keeps leftovers in the object slots and the stage, and the engine reads some of them.
     fn create_shared_world(&mut self, seed: u32) {
         self.world = WorldState::new(self.edition());
-    /// What a room compares before it lets this client in, see [`room_build`].
-    pub fn online_build(&self) -> String {
-        room_build(self.game_identity())
-    }
-
         let tbl = *self.world.rng.table();
         self.world
             .rng
@@ -2480,6 +2486,10 @@ impl Lf2App {
                 HostAction::NetCancelAndExit => {
                     self.host_events.push(HostCallbackEvent::NetCancel);
                 }
+                HostAction::Room(command) => {
+                    self.host_events
+                        .push(HostCallbackEvent::Room(command.clone()));
+                }
                 HostAction::RequestQuit => {
                     self.quit_requested = true;
                     self.host_events.push(HostCallbackEvent::QuitRequested);
@@ -2609,7 +2619,8 @@ impl Lf2App {
                 let online_notice = self
                     .rollback
                     .as_ref()
-                    .and_then(RollbackMatchSession::notice);
+                    .and_then(RollbackMatchSession::notice)
+                    .or_else(|| self.room_notice.clone().filter(|_| self.online.active));
                 if let Some((text, [r, g, b])) = &online_notice {
                     // Just above the volume bar.
                     self.renderer.draw_text(text, 4, 0x1FC, *r, *g, *b, 1, true);

@@ -81,7 +81,8 @@ fn dispatch_host_events(host: &mut QaHost) {
             // The menu only offers these outside the browser.
             HostCallbackEvent::NetHost { .. }
             | HostCallbackEvent::NetConnect { .. }
-            | HostCallbackEvent::NetCancel => {}
+            | HostCallbackEvent::NetCancel
+            | HostCallbackEvent::Room(_) => {}
             HostCallbackEvent::QuitRequested => {}
         }
     }
@@ -676,7 +677,6 @@ pub extern "C" fn lf2_web_online_options() -> *const c_char {
     })
 }
 
-#[no_mangle]
 /// What the relay compares between the players of a room, as 64 hex digits.
 #[no_mangle]
 pub extern "C" fn lf2_web_online_build() -> *const c_char {
@@ -686,6 +686,7 @@ pub extern "C" fn lf2_web_online_build() -> *const c_char {
     })
 }
 
+#[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn lf2_web_online_begin(
     mode: i32,

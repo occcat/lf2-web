@@ -47,7 +47,8 @@ pub use scenes::battle_setup::{
 pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
-    NetIpInput, NetLobbyScene, NetLobbyState, DEFAULT_NET_PORT, MAX_NET_IP_LEN,
+    NetIpInput, NetLobbyScene, NetLobbyState, RoomCommand, RoomItem, RoomRow, RoomView,
+    DEFAULT_NET_PORT, MAX_NET_IP_LEN, ROOM_CODE_LEN,
 };
 pub use scenes::options::{OptionsSubstate, OptionsUi};
 pub use scenes::replay_browser::ReplayBrowserScene;

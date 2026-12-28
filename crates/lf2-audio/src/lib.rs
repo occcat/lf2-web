@@ -43,6 +43,7 @@ pub use wav::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lf2_core::MemoryVfs;
 
     fn constant_stereo_sample(frames: usize, value: i16) -> PcmSample {
         PcmSample::new(TARGET_SAMPLE_RATE, 2, vec![value; frames * 2])
@@ -75,6 +76,51 @@ mod tests {
         // The right side is 30 dB quieter.
         assert!((buf[0] - 0.5).abs() < 1e-3);
         assert!((buf[1] - 0.5 * 0.0316).abs() < 1e-3);
+    }
+
+    #[test]
+    fn music_begins_once_its_file_arrives_unless_something_else_came_first() {
+        const TRACK: &str = "data/m_kate_stage.wav";
+        let wav = || {
+            let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+            wav.extend(22050u32.to_le_bytes());
+            wav.extend(44100u32.to_le_bytes());
+            wav.extend(b"\x02\0\x10\0data\x08\0\0\0\0\x20\0\x20\0\x20\0\x20");
+            wav
+        };
+        // The stage asks for its music, then `meanwhile` happens, then the file arrives.
+        let playing = |meanwhile: fn(&mut AudioMixer)| {
+            let (mut mixer, mut vfs) = (AudioMixer::new(), MemoryVfs::new());
+            mixer.register_sound_path(10, TRACK);
+            mixer.register_sound_path(11, "data/mg_kate_boss.wav");
+            mixer.register_sound_path(20, "data/001.wav");
+            mixer.insert_sample(11, constant_stereo_sample(64, 8192));
+            mixer.queue_item_sound_at(0, 0, 10);
+            mixer.queue_item_sound_at(200, 0, 20);
+            mixer.flush_queued_sounds(Some(&vfs));
+            mixer.start_waiting_track(&vfs);
+            assert_eq!(mixer.active_channel_count(), 0);
+            meanwhile(&mut mixer);
+            vfs.write_file(TRACK, wav());
+            vfs.write_file("data/001.wav", wav());
+            mixer.start_waiting_track(&vfs);
+            let track = mixer.active_kate_bgm_path().map(str::to_string);
+            let voices = mixer.active_channel_count();
+            mixer.start_waiting_track(&vfs);
+            assert_eq!(mixer.active_channel_count(), voices, "only once");
+            (track, voices)
+        };
+        // The short sound is not made up for.
+        assert_eq!(playing(|_| ()), (Some(TRACK.to_string()), 1));
+        assert_eq!(playing(AudioMixer::stop_all), (None, 0));
+        assert_eq!(playing(AudioMixer::stop_kate_bgm), (None, 0));
+        assert_eq!(playing(AudioMixer::clear_item_sounds), (None, 0));
+        assert_eq!(playing(AudioMixer::forget_waiting_track), (None, 0));
+        let boss = |mixer: &mut AudioMixer| {
+            mixer.play_sound(11, false, 128, 100, 100);
+        };
+        let boss_track = Some("data/mg_kate_boss.wav".to_string());
+        assert_eq!(playing(boss), (boss_track, 1));
     }
 
     #[test]

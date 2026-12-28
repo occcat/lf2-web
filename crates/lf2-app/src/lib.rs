@@ -8,6 +8,7 @@ pub mod battle_render;
 pub mod engine;
 pub mod gpu;
 pub mod input;
+mod late_files;
 pub mod menu_render;
 pub mod online;
 pub mod present;

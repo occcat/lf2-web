@@ -7,6 +7,7 @@ use crate::battle_render::{
     compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
 };
 use crate::gpu::GpuState;
+use crate::late_files::LateFiles;
 use crate::menu_render::{
     render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
     RecordingNotifyState,
@@ -129,7 +130,7 @@ pub struct Lf2App {
     pub last_frame_time_ms: Option<f64>,
     pub accumulator_ms: f64,
     pub quit_requested: bool,
-    pub ui_sounds_loaded: bool,
+    pub(crate) late_files: LateFiles,
 
     pub host_events: Vec<HostCallbackEvent>,
     pub audio_mix_buf: Vec<f32>,
@@ -194,7 +195,7 @@ impl Lf2App {
             last_frame_time_ms: None,
             accumulator_ms: 0.0,
             quit_requested: false,
-            ui_sounds_loaded: false,
+            late_files: LateFiles::default(),
             host_events: Vec::with_capacity(16),
             audio_mix_buf: vec![0.0f32; 4096],
             vfs_read_scratch: Vec::new(),
@@ -315,17 +316,6 @@ impl Lf2App {
         }
     }
 
-    pub fn ensure_ui_sounds_loaded(&mut self) {
-        if self.ui_sounds_loaded {
-            return;
-        }
-        let ui_n = self.audio.preload_ui_sounds(&self.vfs);
-        let fixed_n = self.audio.preload_fixed_battle_sounds(&self.vfs);
-        if ui_n > 0 || fixed_n > 0 {
-            self.ui_sounds_loaded = true;
-        }
-    }
-
     pub fn play_ui_sound(&mut self, id: UiSoundId) {
         self.ensure_ui_sounds_loaded();
         self.audio.play_ui_sound(id);
@@ -352,7 +342,7 @@ impl Lf2App {
         self.audio.stop_all();
         self.audio.bgm.stop();
         self.audio.clear_item_sounds();
-        self.ui_sounds_loaded = false;
+        self.late_files = LateFiles::default();
         self.renderer.clear_textures();
 
         // Nothing of the previous edition may stay, even if there are no files to load.
@@ -2049,8 +2039,10 @@ impl Lf2App {
             if l <= 0 && r <= 0 {
                 continue;
             }
-            if matches!(trig.event, AudioEvent::ItemSound { .. }) {
-                self.audio.ensure_item_sound(&self.vfs, sid);
+            if matches!(trig.event, AudioEvent::ItemSound { .. })
+                && !self.audio.ensure_item_sound(&self.vfs, sid)
+            {
+                self.audio.wait_for_track(sid);
             }
             sounds.push(TrackedSound {
                 sound_id: sid,
@@ -2267,11 +2259,13 @@ impl Lf2App {
             match ev {
                 WorldEvent::BgmPlay(path) => {
                     if !suppress_audio {
+                        self.audio.forget_waiting_track();
                         self.audio.bgm.play(&path);
                     }
                 }
                 WorldEvent::BgmStageDefault(stage_num) => {
                     if !suppress_audio {
+                        self.audio.forget_waiting_track();
                         self.audio.bgm.on_stage_start(stage_num as i32);
                     }
                 }
@@ -2490,6 +2484,7 @@ impl Lf2App {
         if self.quit_requested {
             return false;
         }
+        self.notice_late_files();
         if self.prewarm.is_waiting() && self.tick_loading(dt_ms) {
             if self.needs_render() {
                 self.render();

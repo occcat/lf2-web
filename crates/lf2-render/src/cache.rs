@@ -133,12 +133,20 @@ struct Request {
     pinned: bool,
 }
 
-/// The request being decoded, together with the VFS state its source bytes belong to.
+/// Where the bytes of a file are and how many. The VFS never moves the contents of a file, and a
+/// new version of one is in place before the old one goes, so this only changes with the file.
+type SourceId = (usize, usize);
+
+fn source_id(raw: &[u8]) -> SourceId {
+    (raw.as_ptr() as usize, raw.len())
+}
+
+/// The request being decoded, together with the file its first part was decoded from.
 #[derive(Clone, Debug)]
 struct ActiveBuild {
     norm: String,
     cell: Cell,
-    vfs_revision: u64,
+    source: SourceId,
     build: TextureBuild,
 }
 
@@ -532,16 +540,17 @@ impl TextureCache {
         };
         if id.is_none() {
             let raw = vfs.read_file(&norm).unwrap_or_default();
-            let revision = vfs.revision();
+            // Other files may arrive meanwhile. They must not make this one start over.
+            let source = source_id(raw);
             let mut active = self
                 .active
                 .take()
-                .filter(|a| a.norm == norm && a.cell == cell && a.vfs_revision == revision)
+                .filter(|a| a.norm == norm && a.cell == cell && a.source == source)
                 .unwrap_or_else(|| ActiveBuild {
                     build: TextureBuild::new(raw, color_key, cell),
                     norm: norm.clone(),
                     cell,
-                    vfs_revision: revision,
+                    source,
                 });
             match active.build.step(raw, budget) {
                 Ok(false) => {
@@ -933,6 +942,43 @@ mod tests {
         vfs.write_file("a.bmp", bmp(16, 16, [1, 2, 3]));
         assert!(cache.load_texture(&vfs, "BAR", true).is_some());
         assert!(cache.load_sprite_texture(&vfs, &file, 0).is_some());
+    }
+
+    #[test]
+    fn files_that_arrive_do_not_make_a_half_built_request_start_over() {
+        let slices = |arrivals: bool| {
+            let (mut vfs, file) = (MemoryVfs::new(), fighter(1, &["a.bmp"]));
+            vfs.write_file("a.bmp", bmp(64, 16384, [200, 10, 10]));
+            let mut cache = TextureCache::new();
+            cache.request_sheet(&vfs, &file, 0);
+            let mut slices = 0;
+            while cache.has_requests() {
+                cache.build_requested(&vfs, &mut 1);
+                slices += 1;
+                if arrivals {
+                    vfs.write_file(&format!("other{slices}.bmp"), vec![0; 64]);
+                }
+                assert!(slices < 1000, "never done");
+            }
+            slices
+        };
+        assert!(slices(false) > 4);
+        assert_eq!(slices(true), slices(false));
+    }
+
+    #[test]
+    fn a_file_replaced_while_it_is_decoded_shows_the_new_picture() {
+        let (mut vfs, file) = (vfs(), fighter(1, &["a.bmp"]));
+        let mut cache = TextureCache::new();
+        cache.request_sheet(&vfs, &file, 0);
+        cache.build_requested(&vfs, &mut 1);
+        assert!(cache.has_requests());
+        vfs.write_file("a.bmp", bmp(64, 2048, [10, 10, 200]));
+        build_all(&mut cache, &vfs);
+        let id = cache.load_sprite_texture(&vfs, &file, 0).unwrap();
+        let mut other = TextureCache::new();
+        let want = other.load_sprite_texture(&vfs, &file, 0).unwrap();
+        assert!(pixels(&cache, id) == pixels(&other, want));
     }
 
     #[test]

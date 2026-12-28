@@ -180,6 +180,8 @@ pub struct AudioMixer {
     pub(crate) clock: i64,
     /// What the ticks of a rollback match asked for, see [`crate::tracked`].
     pub(crate) starts: Vec<Start>,
+    /// The music that should be playing by now, but whose file has not arrived yet.
+    waiting_track: Option<u32>,
     /// Present while a [`crate::stream::RealtimeMixer`] on the audio thread produces the output.
     pub(crate) stream: Option<Box<StreamRecorder>>,
 
@@ -221,6 +223,7 @@ impl AudioMixer {
             channels: [ActiveChannel::default(); MAX_CHANNELS],
             clock: 0,
             starts: Vec::new(),
+            waiting_track: None,
             stream: None,
             item_queued: [false; MAX_ITEM_SOUNDS],
             item_left: [0; MAX_ITEM_SOUNDS],
@@ -398,26 +401,34 @@ impl AudioMixer {
         }
     }
 
-    /// Preloads all 18 fixed battle sound WAVs (`600..617`) from `MemoryVfs`.
-    pub fn preload_fixed_battle_sounds(&mut self, vfs: &MemoryVfs) -> usize {
-        let mut loaded = 0;
-        for (i, path) in FIXED_BATTLE_SOUND_PATHS.iter().enumerate() {
-            if self.load_sound_from_vfs(vfs, FIXED_SOUND_BASE + i as u32, path) {
-                loaded += 1;
-            }
+    /// Plays a Kate track as soon as [`Self::start_waiting_track`] finds its file, unless other
+    /// music begins or everything falls silent before that. A short sound that comes too late is
+    /// better left out, but a stage would stay without music until the next track.
+    pub fn wait_for_track(&mut self, sound_id: u32) {
+        if self.is_kate_music_track_id(sound_id) && !self.has_sample(sound_id) {
+            self.waiting_track = Some(sound_id);
         }
-        loaded
     }
 
-    /// Preloads all 5 UI sound WAVs (`700..704`) from `MemoryVfs`.
-    pub fn preload_ui_sounds(&mut self, vfs: &MemoryVfs) -> usize {
-        let mut loaded = 0;
-        for &(id, path) in &UI_SOUND_PATHS {
-            if self.load_sound_from_vfs(vfs, id as u32, path) {
-                loaded += 1;
+    /// Other music was chosen in the meantime.
+    pub fn forget_waiting_track(&mut self) {
+        self.waiting_track = None;
+    }
+
+    /// Starts the track of [`Self::wait_for_track`] from its beginning if its file is there now.
+    pub fn start_waiting_track(&mut self, vfs: &MemoryVfs) {
+        if let Some(sound_id) = self.waiting_track {
+            if self.ensure_item_sound(vfs, sound_id) {
+                self.play_at_ears(sound_id, (100, 100), 0, 0);
             }
         }
-        loaded
+    }
+
+    /// The sounds that exist whatever the edition's data says, with the file each of them comes
+    /// from: those of the menus and the fixed ones of every battle.
+    pub fn standing_sounds() -> impl Iterator<Item = (u32, &'static str)> {
+        let menus = UI_SOUND_PATHS.iter().map(|&(id, path)| (id as u32, path));
+        menus.chain((FIXED_SOUND_BASE..).zip(FIXED_BATTLE_SOUND_PATHS))
     }
 
     // ---------------------------------------------------------------------
@@ -495,6 +506,7 @@ impl AudioMixer {
 
         let is_kate_track = self.is_kate_music_track_id(sound_id);
         if is_kate_track {
+            self.waiting_track = None;
             left_gain = 100;
             right_gain = 100;
             volume = MIX_MAX_VOLUME;
@@ -588,6 +600,7 @@ impl AudioMixer {
     pub fn stop_all(&mut self) {
         self.record(AudioCommand::StopAll);
         self.starts.clear();
+        self.waiting_track = None;
         for ch in &mut self.channels {
             ch.active = false;
         }
@@ -600,6 +613,7 @@ impl AudioMixer {
 
     pub(crate) fn stop_kate_voices(&mut self) {
         self.record(AudioCommand::StopKateVoices);
+        self.waiting_track = None;
         for i in 0..MAX_CHANNELS {
             if self.channels[i].active && self.is_kate_music_track_id(self.channels[i].sound_id) {
                 self.channels[i].active = false;
@@ -612,6 +626,7 @@ impl AudioMixer {
     pub fn clear_item_sounds(&mut self) {
         self.record(AudioCommand::ClearItemSounds);
         self.starts.clear();
+        self.waiting_track = None;
         if let Some(stream) = &mut self.stream {
             stream.forget_item_sounds();
         }
@@ -758,8 +773,8 @@ impl AudioMixer {
 
             if master_pct > 0 {
                 let sid = i as u32;
-                if let Some(vfs_ref) = vfs {
-                    self.ensure_item_sound(vfs_ref, sid);
+                if vfs.is_some_and(|vfs| !self.ensure_item_sound(vfs, sid)) {
+                    self.wait_for_track(sid);
                 }
                 self.item_play_count[i] += 1;
                 self.play_at_ears(sid, ears, 0, 0);

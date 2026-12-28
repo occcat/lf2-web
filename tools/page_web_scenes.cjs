@@ -92,6 +92,7 @@ async function boot({page, album, edition, url, browser}) {
   await pageShot(page, album, 'opened directly', [await page.wrongEdition()]);
 
   // Opened again: the browser has kept everything.
+  await page.allFiles();
   await page.until('!window.__lf2KateWeb.getAssetCache().saving', 'the files to be kept');
   await page.start(url);
   const sent = await page.run(() => performance.getEntriesByType('resource').filter(entry => entry.name.includes('/cas/') && entry.transferSize).length);

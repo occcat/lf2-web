@@ -82,10 +82,17 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.summary.read_text(encoding="utf-8").startswith("结论：未通过，1/2 项有问题\n"))
 
     def test_without_dist_the_asset_tests_are_left_out(self):
-        assets = next(step for step in full_check.STEPS if step.name == "real-assets")
+        assets = select(["assets"], lint=True)
+        self.assertEqual([step.name for step in assets], ["online-rules", "real-assets"])
         with mock.patch.object(full_check, "find_dist", return_value=None):
-            self.assertEqual([r.status for r in self.run_steps(assets)], ["有跳过"])
-            self.assertEqual([r.status for r in self.run_steps(assets, expected=("dist",))], ["失败"])
+            self.assertEqual([r.status for r in self.run_steps(*assets)], ["有跳过"] * 2)
+            self.assertEqual([r.status for r in self.run_steps(*assets, expected=("dist",))], ["失败"] * 2)
+
+    def test_a_command_can_be_given_variables_of_its_own(self):
+        show = (sys.executable, "-c", "import os; print(os.environ.get('LF2_DIST_DIR'), 'CARGO_TARGET_DIR' in os.environ)")
+        os.environ["LF2_DIST_DIR"] = "outer"
+        result, = self.run_steps(Step("show", "", "checks", (lambda run: run.command(*show, env={"LF2_DIST_DIR": "inner"}), show)))
+        self.assertEqual([line for line in result.lines if line.endswith("True")], ["inner True", "outer True"])
 
     def test_summary_shows_progress_until_the_last_step(self):
         seen = []

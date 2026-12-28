@@ -97,6 +97,8 @@ cargo test --workspace --release --locked -- --ignored
 python tools/full_check.py assets --expect dist
 ```
 
+`assets` 作业还会先构建 QA 引擎，[逐帧比较联机的两端](#联机回归)，不改写 `dist/`。
+
 **通过不等于比较过**。缺少某类资源时，用例打印一行 `SKIPPED[资源]: 内容 (原因)`，然后照常通过。检查脚本会把这些内容单独列在摘要里，结论写成「没有失败，但有 N 处因缺少资源而跳过」。`--expect` 用逗号分隔列出应当存在的资源，缺少或不一致时算失败：
 
 | 资源 | 内容 | 缺少时跳过的检查 |
@@ -426,15 +428,13 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 - 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
 
 ```bash
-for ed in vanilla ver1 ver2 ver3 ntsd; do
-  node tests/qa_online.cjs "$ed" 10000 || break
-done
+node tests/qa_online.cjs
 node relay/qa-wasm.mjs
 node relay/qa-wasm.mjs --long
 node relay/qa-desktop.mjs
 ```
 
-第一项对每版四种配置逐帧比较两端。第二项让真实 HTTP、WS、TCP 和 UDP 连接加入同一个房间，中途换新实例重放。第三项加速中继时钟，覆盖跨包重放与持续轮询。这些测试不测图像、声音或真实网络手感。
+第一项对每版四种配置各打 10000 帧，逐帧比较两端，五个版本约 10 秒。全量检查的 `assets` 作业包含这一项，其余三项要手动运行。可以只跑一个版本并指定帧数，例如 `node tests/qa_online.cjs ntsd 2000`。第二项让真实 HTTP、WS、TCP 和 UDP 连接加入同一个房间，中途换新实例重放。第三项加速中继时钟，覆盖跨包重放与持续轮询。这些测试不测图像、声音或真实网络手感。
 
 第四项另外需要 `python tools/build_engine.py --release --qa --desktop` 构建的桌面端可执行文件。它让无窗口的桌面端和节点里的网页引擎经真实中继同房，五个版本各两局：网页开房、带两个电脑打到分出胜负；桌面端开房，打 240 帧后取消。每 60 帧由中继核对两端的状态摘要，结束时再比较桌面端报告的帧号、摘要和结果。最后检查版本或兼容摘要不同时桌面端被拒绝。中继的时钟调快到 4 倍，五个版本约一分钟。可以只跑指定的版本，例如 `node relay/qa-desktop.mjs vanilla ntsd`。
 
@@ -448,7 +448,7 @@ node relay/qa-desktop.mjs
 python -m pip install -r requirements.txt
 # 依次运行快速检查、桌面端和 Wasm 三个作业，与 CI 相同
 python tools/full_check.py
-# 再加上需要本机 dist/ 的真实资源测试
+# 再加上需要本机 dist/ 的测试
 python tools/full_check.py all --expect dist
 # 只运行一个作业，或者只运行某些步骤，名字用 --list 查看
 python tools/full_check.py checks
@@ -462,8 +462,8 @@ python tools/full_check.py --log target/check.log --summary target/check.txt
 - 单个步骤默认最长 30 分钟，超时会连同子进程一起结束，用 `--step-minutes` 调整。
 - 运行期间不要修改文件。脚本检查的是工作区当前内容，有未提交改动时会在摘要里标明。
 - 没有安装 `wasm-opt` 时只打印警告，检查照常进行。
-- 默认不运行[真实资源测试](#真实资源测试)，摘要会写明。改动玩法、数据解析、渲染或音频时用 `all`。
-- 不包括 L0 的暂存差异检查、真实资源测试以外的 L2.5，以及 L3。
+- 默认不运行 `assets` 作业，摘要会写明。它包含[真实资源测试](#真实资源测试)和[联机两端的逐帧比较](#联机回归)。改动玩法、数据解析、渲染、音频或联机时用 `all`。
+- 不包括 L0 的暂存差异检查、`assets` 作业以外的 L2.5，以及 L3。
 
 ### 谁来运行
 

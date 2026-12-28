@@ -162,7 +162,7 @@ impl AppDesktopHost {
         Ok(())
     }
 
-    fn show_lobby(&mut self) {
+    pub(crate) fn show_lobby(&mut self) {
         let router = &mut self.app.router;
         router.change_scene(SceneId::NetLobby, None);
         let ip = lf2_net::local_ip().map_or_else(|| "127.0.0.1".into(), |ip| ip.to_string());
@@ -181,7 +181,7 @@ impl AppDesktopHost {
     }
 
     /// Goes back to the choices of the lobby, with `text` below them.
-    fn fail_lobby(&mut self, text: String, detail: &dyn std::fmt::Display) {
+    pub(crate) fn fail_lobby(&mut self, text: String, detail: &dyn std::fmt::Display) {
         eprintln!("[lf2-desktop] {text} ({detail})");
         self.lobby = None;
         self.app.router.net_lobby.mark_error(text);

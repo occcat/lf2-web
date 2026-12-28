@@ -81,6 +81,11 @@ fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::FAILURE;
             }
 
+            if let Err(err) = host.start_room(&cfg) {
+                eprintln!("[lf2-desktop] {err}");
+                return std::process::ExitCode::FAILURE;
+            }
+
             eprintln!(
                 "[lf2-desktop] loaded {} engine ({} mounted assets, {} .dat files, {} queued packs)",
                 cfg.edition.as_str(),

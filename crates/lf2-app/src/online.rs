@@ -9,7 +9,30 @@ use crate::state_json::json_escape;
 use lf2_core::{Edition, GameMode, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::WorldState;
+use lf2_net::GameIdentity;
 use std::fmt::Write as _;
+
+/// Stands for how this crate sets a room match up, steps it and sums it up. Raise it when
+/// `online_begin`, `online_step` or [`compute_online_hash`] change in a way that two clients have
+/// to agree on. The rules of the battle itself are covered by `ENGINE_FINGERPRINT`.
+pub const ROOM_RULES: u8 = 1;
+
+/// What everybody in a room has to have in common, in the form the relay asks for: 64 hex digits.
+///
+/// The relay only compares it. Every client works it out with this function, in a browser as well
+/// as on a desktop, so that both can meet in one room. From the left: [`ROOM_RULES`] and the
+/// edition with two digits each, then the engine and the gameplay data with eight digits each.
+pub fn room_build(identity: GameIdentity) -> String {
+    let GameIdentity {
+        edition,
+        engine,
+        data,
+    } = identity;
+    format!(
+        "{ROOM_RULES:02x}{edition:02x}{engine:08x}{data:08x}{:0<44}",
+        ""
+    )
+}
 
 /// Online room match state and saved local pre-match session backup.
 #[derive(Clone, Debug)]
@@ -303,4 +326,40 @@ pub fn compute_online_hash(
     }
 
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_build_of_a_room_is_what_the_relay_accepts_and_tells_the_parts_apart() {
+        let identity = GameIdentity {
+            edition: 4,
+            engine: 0xAA63_E35D,
+            data: 0x0000_BEEF,
+        };
+        let build = room_build(identity);
+        assert_eq!(build.len(), 64);
+        assert!(build.starts_with("0104aa63e35d0000beef"));
+        assert!(build
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        for other in [
+            GameIdentity {
+                edition: 3,
+                ..identity
+            },
+            GameIdentity {
+                engine: 1,
+                ..identity
+            },
+            GameIdentity {
+                data: 1,
+                ..identity
+            },
+        ] {
+            assert_ne!(room_build(other), build);
+        }
+    }
 }

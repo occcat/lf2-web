@@ -1,0 +1,1950 @@
+//! A seat in an online room of the relay, next to the players of the web page.
+//!
+//! This is the desktop side of `web/online.js` and speaks the same messages, over the relay's TCP
+//! port. The relay orders the inputs of all players into frames. Every client steps the same match
+//! with them through the `online_*` functions of [`Lf2App`], and compares its state with the others
+//! every 60 frames and at the end.
+
+use lf2_app::{Lf2App, RoomItem, RoomRow, RoomView, SceneId};
+use serde_json::{json, Value};
+
+use crate::room_link::{LinkEvent, RoomLine, TcpLine};
+
+const PROTOCOL: u32 = 1;
+/// The relay drops a line that was silent for 15 seconds.
+const PING_EVERY_MS: f64 = 2000.0;
+/// Without any message for this long, the line counts as lost.
+const SILENCE_MS: f64 = 9000.0;
+/// How long the relay keeps the seat of a player who lost the connection.
+const RESUME_FOR_MS: f64 = 45_000.0;
+const RETRY_AFTER_MS: f64 = 1200.0;
+const LEAVE_WITHIN_MS: f64 = 3500.0;
+/// The others do not wait longer for this computer to load a battle.
+const LOAD_WITHIN_MS: f64 = 30_000.0;
+const REPLAY_AFTER_MS: f64 = 10.0;
+/// A second Escape within this time leaves a running match.
+const ESCAPE_TWICE_MS: f64 = 3000.0;
+const MODES: [&str; 3] = ["Versus", "Stage", "Survival"];
+/// As the web page orders them, from easy to crazy.
+const DIFFICULTIES: [(i64, &str); 4] =
+    [(2, "Easy"), (1, "Normal"), (0, "Difficult"), (-1, "Crazy")];
+const TEAMS: [&str; 5] = ["", "Red", "Blue", "Green", "Yellow"];
+const WHITE: [u8; 3] = [255, 255, 255];
+const YELLOW: [u8; 3] = [255, 255, 0];
+
+/// Opens a line to the relay at an address.
+pub type Connect = Box<dyn FnMut(&str) -> Box<dyn RoomLine>>;
+
+/// Why a [`RoomClient`] has nothing more to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomEnd {
+    /// The player left, and the relay knows.
+    Left,
+    /// There is no seat (any more), with the reason for the player.
+    Failed(String),
+}
+
+/// How the last match of the room ended on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchEnd {
+    /// The last frame that ran here.
+    pub frame: u32,
+    /// The state that this computer last sent to the relay for comparison.
+    pub hash: u32,
+    /// The winning team, `-1` for none, or what a stage match ended with. Without a result the
+    /// match was stopped, and `reason` says why.
+    pub result: Option<i64>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Bot {
+    fighter: i64,
+    team: i64,
+}
+
+/// The rules of a room. The relay takes and gives them as a whole.
+#[derive(Clone, Debug, PartialEq)]
+struct Rules {
+    mode: i64,
+    map: i64,
+    difficulty: i64,
+    delay: i64,
+    bots: Vec<Bot>,
+}
+
+impl Rules {
+    fn read(value: &Value) -> Option<Self> {
+        let bots = value.get("bots")?.as_array()?.iter().map(|bot| {
+            Some(Bot {
+                fighter: bot.get("fighter")?.as_i64()?,
+                team: bot.get("team")?.as_i64()?,
+            })
+        });
+        Some(Self {
+            mode: value.get("mode")?.as_i64()?,
+            map: value.get("map")?.as_i64()?,
+            difficulty: value.get("difficulty")?.as_i64()?,
+            delay: value.get("delay")?.as_i64()?,
+            bots: bots.collect::<Option<_>>()?,
+        })
+    }
+
+    fn write(&self) -> Value {
+        let bot = |bot: &Bot| json!({"fighter": bot.fighter, "team": bot.team});
+        json!({
+            "mode": self.mode, "map": self.map, "difficulty": self.difficulty, "delay": self.delay,
+            "bots": self.bots.iter().map(bot).collect::<Vec<_>>(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Seat {
+    name: String,
+    team: i64,
+    fighter: i64,
+    ready: bool,
+    connected: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Phase {
+    Lobby,
+    /// A match was set up, and the relay waits for everybody to check in.
+    Sync,
+    Playing,
+    /// A match stands still until a player is back.
+    Waiting,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Room {
+    code: String,
+    phase: Phase,
+    rules: Rules,
+    seats: Vec<Seat>,
+    /// The seat of this computer.
+    slot: usize,
+}
+
+impl Room {
+    fn read(m: &Value) -> Option<Self> {
+        let seats = m.get("players")?.as_array()?.iter().map(|seat| {
+            Some(Seat {
+                name: seat.get("name")?.as_str()?.to_string(),
+                team: seat.get("team")?.as_i64()?,
+                fighter: seat.get("fighter")?.as_i64()?,
+                ready: seat.get("ready")?.as_bool()?,
+                connected: seat.get("connected")?.as_bool()?,
+            })
+        });
+        let room = Self {
+            code: m.get("code")?.as_str()?.to_string(),
+            phase: match m.get("phase")?.as_str()? {
+                "lobby" => Phase::Lobby,
+                "sync" => Phase::Sync,
+                "playing" => Phase::Playing,
+                "waiting" => Phase::Waiting,
+                _ => return None,
+            },
+            rules: Rules::read(m.get("config")?)?,
+            seats: seats.collect::<Option<_>>()?,
+            slot: m.get("slot")?.as_u64()? as usize,
+        };
+        (room.slot < room.seats.len()).then_some(room)
+    }
+}
+
+/// What can be chosen in this edition, with names that the game can draw.
+#[derive(Clone, Debug, Default)]
+struct Catalog {
+    fighters: Vec<(i64, String)>,
+    maps: Vec<(i64, String)>,
+    stages: Vec<i64>,
+}
+
+impl Catalog {
+    fn read(app: &Lf2App) -> Option<Self> {
+        let options: Value = serde_json::from_str(&app.online_options_json()).ok()?;
+        let name_of = |id: i64| {
+            let entry = app.roster().iter().find(|entry| i64::from(entry.id) == id);
+            entry.map_or_else(|| format!("Fighter {id}"), |entry| drawable(&entry.name))
+        };
+        let fighters = options.get("fighters")?.as_array()?.iter();
+        let fighters = fighters
+            .filter_map(Value::as_i64)
+            .map(|id| (id, name_of(id)));
+        let maps = options.get("maps")?.as_array()?.iter().filter_map(|map| {
+            let id = map.get("id")?.as_i64()?;
+            let name = map.get("name").and_then(Value::as_str).unwrap_or_default();
+            let name = if name.is_empty() {
+                format!("Map {id}")
+            } else {
+                drawable(name)
+            };
+            Some((id, name))
+        });
+        let stages = options.get("stages")?.as_array()?.iter();
+        let catalog = Self {
+            fighters: fighters.collect(),
+            maps: maps.collect(),
+            stages: stages.filter_map(Value::as_i64).collect(),
+        };
+        (!catalog.fighters.is_empty()).then_some(catalog)
+    }
+
+    /// The maps or stages that a mode is played on.
+    fn places(&self, mode: i64) -> Vec<i64> {
+        match mode {
+            0 => self.maps.iter().map(|&(id, _)| id).collect(),
+            1 => self.stages.clone(),
+            _ => vec![50],
+        }
+    }
+
+    /// Where a room starts in a mode, as on the web page.
+    fn first_place(&self, mode: i64) -> i64 {
+        let places = self.places(mode);
+        let preferred = (mode == 0 && places.contains(&2)).then_some(2);
+        preferred.or_else(|| places.first().copied()).unwrap_or(0)
+    }
+
+    fn place_name(&self, mode: i64, id: i64) -> String {
+        match mode {
+            0 => (self.maps.iter().find(|map| map.0 == id))
+                .map_or_else(|| format!("Map {id}"), |map| map.1.clone()),
+            1 => format!("Stage {}-{}", id / 10 + 1, id % 10 + 1),
+            _ => "Endless waves".into(),
+        }
+    }
+
+    fn fighter_name(&self, id: i64) -> String {
+        (self.fighters.iter().find(|fighter| fighter.0 == id))
+            .map_or_else(|| format!("Fighter {id}"), |fighter| fighter.1.clone())
+    }
+}
+
+/// `text` with a question mark for everything outside the font of the game.
+fn drawable(text: &str) -> String {
+    let drawn = |c: char| {
+        if c.is_ascii_graphic() || c == ' ' {
+            c
+        } else {
+            '?'
+        }
+    };
+    text.chars().map(drawn).collect()
+}
+
+/// The value `steps` places after `current` in `values`, going around.
+fn cycle(values: &[i64], current: i64, steps: i32) -> Option<i64> {
+    let count = values.len() as i32;
+    let at = values.iter().position(|&value| value == current);
+    let next = at.map_or(0, |at| (at as i32 + steps).rem_euclid(count.max(1)));
+    values.get(next as usize).copied()
+}
+
+/// What the relay says in its own language, for a screen that only shows ASCII. Each text fits
+/// below the choices of the lobby, which holds 50 characters.
+fn relay_text(original: &str) -> String {
+    let known = match original {
+        "联机协议不匹配，请更新游戏" => "The room service speaks another protocol.",
+        "房间已过期，或当前游戏版本不一致" => {
+            "The room is gone, or the game is another now."
+        }
+        "找不到这个房间" => "There is no room with this number.",
+        "请检查昵称、角色和版本" => "The service refused name, fighter or edition.",
+        "房间规则无效" => "The service refused the rules of the room.",
+        "房间已满，请稍后重试" => "The service has no room left. Try again later.",
+        "游戏版本、引擎或玩法资源不一致" => {
+            "Other edition, program version or game data."
+        }
+        "房间正在对局中" => "The room is in the middle of a match.",
+        "房间没有空位" => "The room is full.",
+        "选角或队伍无效" => "The service refused the fighter or the team.",
+        "请检查地图和电脑席位" => "The service refused the map or the computers.",
+        "至少需要两名玩家，且所有人都要准备" => {
+            "Needs two players, and everybody ready."
+        }
+        "对战至少需要两支队伍" => "A versus match needs two teams.",
+        "当前操作不可用" => "This cannot be done now.",
+        "无效消息" => "The room service did not understand.",
+        "玩家已离开，重新准备后可开局" => {
+            "A player left. Get ready for the next match."
+        }
+        "对局结束" => "The match is over.",
+        "本局已取消，回到准备区" => "The match was called off.",
+        "等待玩家超时，请重新准备" => "Waited too long for a player. Get ready again.",
+        "达到本局时长上限" => "The match reached its time limit.",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    // "第 N 帧状态不一致，本局已停止"
+    let frame = original
+        .strip_prefix("第 ")
+        .and_then(|rest| rest.split(' ').next());
+    match frame.filter(|_| original.contains("状态不一致")) {
+        Some(frame) => format!("Out of sync at frame {frame}. The match was stopped."),
+        None => {
+            eprintln!("[lf2-desktop] the room service says: {original}");
+            "The room service said something unknown (see log).".into()
+        }
+    }
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut count) = (0u32, 0);
+    for c in text.bytes().filter(|&c| c != b'=') {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// The match that the relay is running, as far as this computer has to know.
+#[derive(Clone, Debug)]
+struct Game {
+    id: String,
+    /// Changes when a match goes on after a break. Messages of older ones are ignored.
+    epoch: i64,
+    /// The frame that everybody has to be at before the match goes on.
+    target: u32,
+    /// How many frames ahead the players send their buttons.
+    delay: u32,
+}
+
+/// What the player changed and the relay has not answered yet. It goes before what the room says,
+/// so that the next change does not undo the last one. See `change` in `web/online.js`.
+#[derive(Clone, Debug, Default)]
+struct Draft {
+    rules: Option<Rules>,
+    /// Fighter and team.
+    select: Option<(i64, i64)>,
+    /// The ping that the relay answers once it is done with the changes.
+    until: u32,
+}
+
+enum Goal {
+    Create,
+    Join(String),
+    /// Take the seat again that the ticket stands for.
+    Resume,
+}
+
+/// A seat in an online room, or the attempt to get one.
+pub struct RoomClient {
+    server: String,
+    name: String,
+    edition: &'static str,
+    build: String,
+    catalog: Catalog,
+    connect: Connect,
+    line: Option<Box<dyn RoomLine>>,
+    open: bool,
+    goal: Goal,
+    /// No seat yet, or it has to be taken again.
+    entering: bool,
+    room: Option<Room>,
+    /// Stands for the seat when the connection has to be made again.
+    ticket: Option<String>,
+    draft: Draft,
+    pings: u32,
+    pongs: u32,
+    game: Option<Game>,
+    /// The last frame of the match that ran here.
+    frame: u32,
+    finished: bool,
+    last_hash: u32,
+    now_ms: f64,
+    last_message_ms: f64,
+    next_ping_ms: f64,
+    retry_at: Option<f64>,
+    resume_until: Option<f64>,
+    leave_until: Option<f64>,
+    replay_at: Option<f64>,
+    loading_since: Option<f64>,
+    escape_at: Option<f64>,
+    round_trip_ms: Option<u32>,
+    notice: String,
+    notice_is_error: bool,
+    /// Gets ready without being asked, and starts the match as the host.
+    unattended: bool,
+    /// The fighter and the team to take once there is a seat, where they are not the usual ones.
+    choice: Option<(Option<i64>, Option<i64>)>,
+    last_match: Option<MatchEnd>,
+    end: Option<RoomEnd>,
+}
+
+impl RoomClient {
+    /// Asks the relay at `server` for a seat in room `code`, or in a new room if that is empty.
+    pub fn enter(app: &Lf2App, server: &str, code: &str, name: &str) -> Result<Self, String> {
+        let connect: Connect = Box::new(|address| Box::new(TcpLine::open(address)));
+        Self::enter_through(app, server, code, name, connect)
+    }
+
+    pub(crate) fn enter_through(
+        app: &Lf2App,
+        server: &str,
+        code: &str,
+        name: &str,
+        connect: Connect,
+    ) -> Result<Self, String> {
+        let catalog = Catalog::read(app).ok_or("There are no game data for a room.")?;
+        let build = app.online_build();
+        // Players who are refused can compare this with what the others have.
+        eprintln!("[lf2-desktop] room build {build}");
+        let mut client = Self {
+            server: server.to_string(),
+            name: name.to_string(),
+            edition: app.edition().as_str(),
+            build,
+            catalog,
+            connect,
+            line: None,
+            open: false,
+            goal: if code.is_empty() {
+                Goal::Create
+            } else {
+                Goal::Join(code.to_string())
+            },
+            entering: true,
+            room: None,
+            ticket: None,
+            draft: Draft::default(),
+            pings: 0,
+            pongs: 0,
+            game: None,
+            frame: 0,
+            finished: false,
+            last_hash: 0,
+            now_ms: 0.0,
+            last_message_ms: 0.0,
+            next_ping_ms: 0.0,
+            retry_at: None,
+            resume_until: None,
+            leave_until: None,
+            replay_at: None,
+            loading_since: None,
+            escape_at: None,
+            round_trip_ms: None,
+            notice: String::new(),
+            notice_is_error: false,
+            unattended: false,
+            choice: None,
+            last_match: None,
+            end: None,
+        };
+        client.dial();
+        Ok(client)
+    }
+
+    /// Gets ready as soon as there is a seat and, as the host, starts once everybody is ready.
+    pub fn set_unattended(&mut self, unattended: bool) {
+        self.unattended = unattended;
+    }
+
+    /// Takes this fighter and this team as soon as there is a seat. `None` leaves what the relay
+    /// gave: the first fighter of the edition, and a team of one's own.
+    pub fn set_choice(&mut self, fighter: Option<u32>, team: Option<u32>) {
+        self.choice = Some((fighter.map(i64::from), team.map(i64::from)));
+    }
+
+    /// Why there is nothing more to do, once that is so. The client can be dropped then.
+    pub fn end(&self) -> Option<&RoomEnd> {
+        self.end.as_ref()
+    }
+
+    /// How the last match ended, if one did since the seat was taken.
+    pub fn last_match(&self) -> Option<&MatchEnd> {
+        self.last_match.as_ref()
+    }
+
+    pub fn in_match(&self) -> bool {
+        self.game.is_some()
+    }
+
+    /// The number of the room, once there is a seat in it.
+    pub fn code(&self) -> Option<&str> {
+        self.room.as_ref().map(|room| room.code.as_str())
+    }
+
+    // --- the line ---
+
+    fn dial(&mut self) {
+        self.hang_up();
+        self.line = Some((self.connect)(&self.server));
+        self.last_message_ms = self.now_ms;
+        self.next_ping_ms = self.now_ms + PING_EVERY_MS;
+    }
+
+    fn hang_up(&mut self) {
+        self.line = None;
+        self.open = false;
+        self.retry_at = None;
+        self.leave_until = None;
+        self.round_trip_ms = None;
+        self.draft = Draft::default();
+        (self.pings, self.pongs) = (0, 0);
+    }
+
+    fn send(&mut self, message: Value) {
+        if let Some(line) = self.line.as_mut().filter(|_| self.open) {
+            line.send(&message);
+        }
+    }
+
+    /// Sends something about the running match.
+    fn post(&mut self, kind: &str, mut fields: Value) {
+        let Some(game) = &self.game else {
+            return;
+        };
+        fields["type"] = kind.into();
+        fields["game"] = game.id.as_str().into();
+        fields["epoch"] = game.epoch.into();
+        self.send(fields);
+    }
+
+    /// The relay answers in order: the pong tells that everything sent before is done with.
+    fn ping(&mut self) {
+        self.pings += 1;
+        self.send(json!({"type": "ping", "time": self.now_ms as u32}));
+    }
+
+    fn hello(&self, kind: &str) -> Value {
+        json!({
+            "v": PROTOCOL, "type": kind, "edition": self.edition, "build": self.build,
+            "name": self.name, "fighter": self.catalog.fighters[0].0,
+        })
+    }
+
+    fn on_open(&mut self) {
+        self.open = true;
+        self.ping();
+        match &self.goal {
+            // The room says which edition it plays before this one asks for a seat.
+            Goal::Join(code) => self.send(json!({"v": PROTOCOL, "type": "lookup", "code": code})),
+            Goal::Create => {
+                let rules = Rules {
+                    mode: 0,
+                    map: self.catalog.first_place(0),
+                    difficulty: 1,
+                    delay: 3,
+                    bots: Vec::new(),
+                };
+                let mut create = self.hello("create");
+                create["config"] = rules.write();
+                self.send(create);
+            }
+            Goal::Resume => {
+                let mut resume = self.hello("resume");
+                resume["ticket"] = self.ticket.clone().into();
+                self.send(resume);
+            }
+        }
+    }
+
+    /// The line is gone without the player asking for it.
+    fn on_lost(&mut self, app: &mut Lf2App) {
+        self.hang_up();
+        app.online_clear_input();
+        if self.ticket.is_none() {
+            let text = format!("No room service answers at {}.", drawable(&self.server));
+            return self.close(app, RoomEnd::Failed(text));
+        }
+        let until = *self.resume_until.get_or_insert(self.now_ms + RESUME_FOR_MS);
+        if self.now_ms >= until {
+            let text = "The connection was lost for too long.".into();
+            return self.close(app, RoomEnd::Failed(text));
+        }
+        self.goal = Goal::Resume;
+        self.entering = true;
+        self.retry_at = Some(self.now_ms + RETRY_AFTER_MS);
+    }
+
+    fn close(&mut self, app: &mut Lf2App, end: RoomEnd) {
+        self.hang_up();
+        self.stop_match(app);
+        app.room_notice = None;
+        self.room = None;
+        self.ticket = None;
+        self.end.get_or_insert(end);
+    }
+
+    // --- the room ---
+
+    fn say(&mut self, text: impl Into<String>, is_error: bool) {
+        self.notice = text.into();
+        self.notice_is_error = is_error;
+    }
+
+    /// The room with what the player changed and the relay has not answered yet.
+    fn shown(&self) -> Option<Room> {
+        let mut room = self.room.clone()?;
+        if let Some(rules) = &self.draft.rules {
+            room.rules = rules.clone();
+        }
+        if let Some((fighter, team)) = self.draft.select {
+            let seat = &mut room.seats[room.slot];
+            (seat.fighter, seat.team) = (fighter, team);
+        }
+        Some(room)
+    }
+
+    fn change_rules(&mut self, rules: Rules) {
+        self.send(json!({"type": "config", "config": rules.write()}));
+        self.draft.rules = Some(rules);
+        self.ping();
+        self.draft.until = self.pings;
+    }
+
+    fn change_seat(&mut self, fighter: i64, team: i64) {
+        self.send(json!({"type": "select", "fighter": fighter, "team": team}));
+        self.draft.select = Some((fighter, team));
+        self.ping();
+        self.draft.until = self.pings;
+    }
+
+    /// Does what the player asked for in the lobby of the room.
+    pub fn command(&mut self, app: &mut Lf2App, item: RoomItem, step: i32) {
+        let Some(room) = self.shown().filter(|room| room.phase == Phase::Lobby) else {
+            return;
+        };
+        let (host, seat, rules) = (room.slot == 0, &room.seats[room.slot], &room.rules);
+        let seats = (room.seats.len() + rules.bots.len()) as i64;
+        match item {
+            RoomItem::Leave => self.leave(app),
+            RoomItem::Ready => {
+                // Not what is shown: the relay alone says who is ready.
+                let ready = self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.seats[room.slot].ready);
+                self.say("", false);
+                self.send(json!({"type": "ready", "ready": !ready}));
+            }
+            RoomItem::Start if host => self.send(json!({"type": "start"})),
+            RoomItem::Fighter => {
+                let ids: Vec<i64> = self.catalog.fighters.iter().map(|f| f.0).collect();
+                if let Some(fighter) = cycle(&ids, seat.fighter, step) {
+                    self.change_seat(fighter, seat.team);
+                }
+            }
+            RoomItem::Team if rules.mode == 0 => {
+                if let Some(team) = cycle(&[1, 2, 3, 4], seat.team, step) {
+                    self.change_seat(seat.fighter, team);
+                }
+            }
+            _ if !host => {}
+            RoomItem::Mode => {
+                if let Some(mode) = cycle(&[0, 1, 2], rules.mode, step) {
+                    let map = self.catalog.first_place(mode);
+                    self.change_rules(Rules {
+                        mode,
+                        map,
+                        ..rules.clone()
+                    });
+                }
+            }
+            RoomItem::Map => {
+                let places = self.catalog.places(rules.mode);
+                if let Some(map) = cycle(&places, rules.map, step).filter(|&map| map != rules.map) {
+                    self.change_rules(Rules {
+                        map,
+                        ..rules.clone()
+                    });
+                }
+            }
+            RoomItem::Difficulty => {
+                let values = DIFFICULTIES.map(|(value, _)| value);
+                if let Some(difficulty) = cycle(&values, rules.difficulty, step) {
+                    self.change_rules(Rules {
+                        difficulty,
+                        ..rules.clone()
+                    });
+                }
+            }
+            RoomItem::Delay => {
+                let delay = (rules.delay + i64::from(step)).clamp(1, 8);
+                if delay != rules.delay {
+                    self.change_rules(Rules {
+                        delay,
+                        ..rules.clone()
+                    });
+                }
+            }
+            RoomItem::Computers => {
+                let mut bots = rules.bots.clone();
+                if step > 0 && seats < 8 && bots.len() < 6 {
+                    let team = if rules.mode == 0 { 2 } else { 1 };
+                    let fighter = self.catalog.fighters[0].0;
+                    bots.push(Bot { fighter, team });
+                } else if step < 0 && bots.pop().is_some() {
+                } else {
+                    return;
+                }
+                self.change_rules(Rules {
+                    bots,
+                    ..rules.clone()
+                });
+            }
+            RoomItem::Team | RoomItem::Start => {}
+        }
+    }
+
+    /// Gives the seat up. The relay confirms it, so that the others are not left waiting for it.
+    pub fn leave(&mut self, app: &mut Lf2App) {
+        if self.room.is_none() || !self.open {
+            return self.close(app, RoomEnd::Left);
+        }
+        if self.leave_until.is_none() {
+            self.say("Leaving the room...", false);
+            self.leave_until = Some(self.now_ms + LEAVE_WITHIN_MS);
+            self.send(json!({"type": "leave"}));
+        }
+    }
+
+    /// Escape during a match: the second one in a row leaves the room, which ends the match for
+    /// everybody.
+    pub fn escape(&mut self, app: &mut Lf2App) {
+        if !self.in_match() {
+            return;
+        }
+        if self.escape_at.take().is_some() {
+            self.leave(app);
+        } else {
+            self.escape_at = Some(self.now_ms);
+        }
+    }
+
+    // --- the match ---
+
+    fn stop_match(&mut self, app: &mut Lf2App) {
+        if self.game.take().is_some() {
+            app.online_end();
+            // The lobby of the room instead of the title screen.
+            app.router.change_scene(SceneId::NetLobby, None);
+            app.router.net_lobby.show_room();
+            app.request_redraw();
+        }
+        self.frame = 0;
+        self.finished = false;
+        (self.replay_at, self.loading_since, self.escape_at) = (None, None, None);
+    }
+
+    /// Sends the state of this computer for comparison with the others.
+    fn check(&mut self, app: &Lf2App, finish: bool) {
+        self.last_hash = app.online_hash();
+        let mut vote = json!({"frame": self.frame, "hash": self.last_hash});
+        if finish {
+            self.finished = true;
+            vote["result"] = app.online.result.into();
+        }
+        self.post(if finish { "finish" } else { "check" }, vote);
+    }
+
+    /// Sends the buttons that this player holds for `frame`.
+    fn input(&mut self, app: &mut Lf2App, frame: u32) {
+        let keys = app.online_input();
+        self.post("input", json!({"frame": frame, "keys": keys}));
+    }
+
+    fn advance(&mut self, app: &mut Lf2App, frame: u32, keys: [u32; 4]) -> Result<i32, String> {
+        if frame != self.frame + 1 {
+            return Err("The frames of the match came out of order.".into());
+        }
+        let result = app.online_step(frame, keys);
+        if result == 0 {
+            return Err("The match cannot go on with these inputs.".into());
+        }
+        self.frame = frame;
+        Ok(result)
+    }
+
+    /// Catches up with the match, or tells the relay that this computer is ready for it.
+    fn sync(&mut self, app: &mut Lf2App) {
+        let target = self.game.as_ref().map_or(0, |game| game.target);
+        if self.frame < target {
+            self.replay_at = Some(self.now_ms + REPLAY_AFTER_MS);
+        } else {
+            app.online_catchup(false);
+            app.online_clear_input();
+            // The match goes on once everybody has checked in, so do that with the battle loaded.
+            self.loading_since = Some(self.now_ms);
+        }
+    }
+
+    fn prepare(&mut self, app: &mut Lf2App, m: &Value) -> Result<(), String> {
+        let invalid = || "The room service sent a match that cannot be set up.".to_string();
+        let int = |value: Option<&Value>| value.and_then(Value::as_i64);
+        let rules = m.get("config").and_then(Rules::read).ok_or_else(invalid)?;
+        let seats = m
+            .get("slots")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?;
+        if !(1..=8).contains(&rules.delay) || !(2..=8).contains(&seats.len()) {
+            return Err(invalid());
+        }
+        let mut slots = [0u32; 8];
+        for (slot, seat) in slots.iter_mut().zip(seats) {
+            *slot = seat.as_u64().ok_or_else(invalid)? as u32;
+        }
+        let id = m.get("game").and_then(Value::as_str).ok_or_else(invalid)?;
+        let target = int(m.get("frame")).ok_or_else(invalid)? as u32;
+        let seed = int(m.get("seed")).ok_or_else(invalid)? as u32;
+        let local = int(m.get("slot")).ok_or_else(invalid)? as i32;
+        let restart = self.finished
+            || self.frame > target
+            || self.game.as_ref().is_none_or(|game| game.id != id);
+        self.game = Some(Game {
+            id: id.to_string(),
+            epoch: int(m.get("epoch")).ok_or_else(invalid)?,
+            target,
+            delay: rules.delay as u32,
+        });
+        self.escape_at = None;
+        if restart {
+            self.finished = false;
+            self.frame = 0;
+            let (mode, map, difficulty) = (rules.mode, rules.map, rules.difficulty);
+            if !app.online_begin(
+                mode as i32,
+                map as i32,
+                difficulty as i32,
+                seed,
+                local,
+                slots,
+            ) {
+                return Err("This version cannot play that map, stage or fighter.".into());
+            }
+            eprintln!(
+                "[lf2-desktop] room match started as player {} (seed {seed:#x})",
+                local + 1
+            );
+        }
+        if self.frame < target {
+            app.online_catchup(true);
+        }
+        self.sync(app);
+        Ok(())
+    }
+
+    /// Whether `m` belongs to the match as it is running now.
+    fn is_current(&self, m: &Value) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            m.get("game").and_then(Value::as_str) == Some(&game.id)
+                && m.get("epoch").and_then(Value::as_i64) == Some(game.epoch)
+        })
+    }
+
+    fn receive(&mut self, app: &mut Lf2App, m: &Value) -> Result<(), String> {
+        let text = |key: &str| m.get(key).and_then(Value::as_str).unwrap_or_default();
+        let number = |key: &str| m.get(key).and_then(Value::as_u64).unwrap_or_default() as u32;
+        match text("type") {
+            "pong" => {
+                self.round_trip_ms = Some((self.now_ms as u32).wrapping_sub(number("time")));
+                self.pongs += 1;
+                if self.pongs == self.draft.until {
+                    self.draft = Draft::default();
+                }
+            }
+            "error" => {
+                let error = relay_text(text("error"));
+                if self.entering {
+                    self.close(app, RoomEnd::Failed(error));
+                } else {
+                    self.say(error, true);
+                }
+            }
+            "found" => {
+                let edition = text("edition");
+                if !matches!(&self.goal, Goal::Join(code) if code == text("code")) {
+                } else if edition != self.edition {
+                    let (theirs, ours) = (drawable(edition), self.edition);
+                    let error = format!("The room plays edition {theirs}, this is {ours}.");
+                    self.close(app, RoomEnd::Failed(error));
+                } else {
+                    let mut join = self.hello("join");
+                    join["code"] = text("code").into();
+                    self.send(join);
+                }
+            }
+            "seat" => {
+                eprintln!("[lf2-desktop] seated in room {}", drawable(text("code")));
+                self.ticket = Some(text("ticket").to_string());
+                self.resume_until = None;
+                self.say("", false);
+            }
+            "left" => self.close(app, RoomEnd::Left),
+            "room" => {
+                let room =
+                    Room::read(m).ok_or("The room service sent a room that makes no sense.")?;
+                let grown =
+                    (self.room.as_ref()).is_some_and(|old| old.seats.len() < room.seats.len());
+                if grown {
+                    self.say("", false);
+                }
+                let phase = room.phase;
+                self.room = Some(room);
+                if std::mem::take(&mut self.entering) && !self.in_match() {
+                    app.router.net_lobby.show_room();
+                }
+                // A match may have ended while this computer was away.
+                if phase == Phase::Lobby {
+                    self.stop_match(app);
+                    self.attend_unasked();
+                } else if phase == Phase::Waiting {
+                    app.online_clear_input();
+                }
+            }
+            "prepare" => self.prepare(app, m)?,
+            "ended" => {
+                let result = m.get("result").and_then(Value::as_i64);
+                let mode = self.room.as_ref().map_or(0, |room| room.rules.mode);
+                let reason = match result {
+                    None => relay_text(text("reason")),
+                    Some(1) if mode != 0 => "The stage is cleared.".into(),
+                    Some(_) if mode != 0 => "The challenge is over.".into(),
+                    Some(team @ 1..=4) => format!("{} team wins.", TEAMS[team as usize]),
+                    Some(_) => "Nobody wins.".into(),
+                };
+                if self.in_match() {
+                    let (frame, hash) = (self.frame, self.last_hash);
+                    self.last_match = Some(MatchEnd {
+                        frame,
+                        hash,
+                        result,
+                        reason: reason.clone(),
+                    });
+                }
+                eprintln!(
+                    "[lf2-desktop] room match over at frame {}: {reason}",
+                    self.frame
+                );
+                self.stop_match(app);
+                self.say(reason, result.is_none());
+                // Whoever watches now decides about the next match.
+                self.unattended = false;
+            }
+            "history" if self.is_current(m) => {
+                let target = self.game.as_ref().map_or(0, |game| game.target);
+                let inputs = decode_base64(text("data")).unwrap_or_default();
+                let frames = (inputs.len() / 4) as u32;
+                if inputs.is_empty()
+                    || !inputs.len().is_multiple_of(4)
+                    || number("from") != self.frame + 1
+                    || self.frame + frames > target
+                {
+                    return Err("The record of the match is incomplete.".into());
+                }
+                for keys in inputs.chunks_exact(4) {
+                    let keys = [keys[0], keys[1], keys[2], keys[3]].map(u32::from);
+                    self.advance(app, self.frame + 1, keys)?;
+                }
+                self.sync(app);
+            }
+            "go" if self.is_current(m) => {
+                self.say("", false);
+                let delay = self.game.as_ref().map_or(0, |game| game.delay);
+                for ahead in 1..=delay {
+                    self.input(app, self.frame + ahead);
+                }
+            }
+            "frame" if self.is_current(m) && !self.finished => {
+                let mut keys = [0u32; 4];
+                let sent = m.get("keys").and_then(Value::as_array);
+                for (key, sent) in keys.iter_mut().zip(sent.into_iter().flatten()) {
+                    *key = sent.as_u64().unwrap_or_default() as u32;
+                }
+                if self.advance(app, number("frame"), keys)? == 2 {
+                    self.check(app, true);
+                } else {
+                    if self.frame.is_multiple_of(60) {
+                        self.check(app, false);
+                    }
+                    let delay = self.game.as_ref().map_or(0, |game| game.delay);
+                    self.input(app, self.frame + delay);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// What the command line asked for: takes the fighter and the team that it named. Without a
+    /// player at the keys it also gets ready, and starts the match as the host.
+    fn attend_unasked(&mut self) {
+        let Some(seat) = self.room.as_ref().map(|room| room.seats[room.slot].clone()) else {
+            return;
+        };
+        if let Some((fighter, team)) = self.choice.take() {
+            let known = |id: &i64| self.catalog.fighters.iter().any(|fighter| fighter.0 == *id);
+            if fighter.is_some_and(|id| !known(&id)) {
+                eprintln!("[lf2-desktop] this edition has no fighter {fighter:?}");
+            }
+            let fighter = fighter.filter(known).unwrap_or(seat.fighter);
+            let team = team.unwrap_or(seat.team);
+            if (fighter, team) != (seat.fighter, seat.team) {
+                // The relay takes the readiness back with it, and hears of the new one after it.
+                self.change_seat(fighter, team);
+            }
+        }
+        let Some(room) = self.room.as_ref().filter(|_| self.unattended) else {
+            return;
+        };
+        if !room.seats[room.slot].ready {
+            self.send(json!({"type": "ready", "ready": true}));
+        } else if room.slot == 0
+            && room.seats.len() >= 2
+            && room.seats.iter().all(|seat| seat.ready && seat.connected)
+        {
+            self.send(json!({"type": "start"}));
+        }
+    }
+
+    /// Lets `dt_ms` pass: takes what the relay sent, steps the match with it and answers. Returns
+    /// whether there is still something to do, see [`Self::end`].
+    pub fn tick(&mut self, app: &mut Lf2App, dt_ms: f64) -> bool {
+        self.now_ms += dt_ms.max(0.0);
+        while self.end.is_none() {
+            let Some(event) = self.line.as_mut().and_then(|line| line.poll()) else {
+                break;
+            };
+            match event {
+                LinkEvent::Open => self.on_open(),
+                LinkEvent::Closed if self.leave_until.is_some() => self.close(app, RoomEnd::Left),
+                LinkEvent::Closed => self.on_lost(app),
+                LinkEvent::Message(m) => {
+                    self.last_message_ms = self.now_ms;
+                    if let Err(error) = self.receive(app, &m) {
+                        eprintln!("[lf2-desktop] room: {error}");
+                        if self.in_match() {
+                            self.post("abort", json!({}));
+                        } else {
+                            self.leave(app);
+                        }
+                        self.say(error, true);
+                    }
+                }
+            }
+        }
+        self.run_timers(app);
+        if self.end.is_none() {
+            self.show(app);
+        }
+        self.end.is_none()
+    }
+
+    fn run_timers(&mut self, app: &mut Lf2App) {
+        let now = self.now_ms;
+        let due = |at: &mut Option<f64>| at.is_some_and(|at| now >= at) && at.take().is_some();
+        if self.end.is_some() {
+            return;
+        }
+        if due(&mut self.leave_until) {
+            // The relay frees the seat by itself when the line is gone.
+            return self.close(app, RoomEnd::Left);
+        }
+        if due(&mut self.retry_at) {
+            self.dial();
+        }
+        if self.line.is_some() && now >= self.next_ping_ms {
+            self.next_ping_ms = now + PING_EVERY_MS;
+            if now - self.last_message_ms > SILENCE_MS {
+                return self.on_lost(app);
+            }
+            self.ping();
+        }
+        if due(&mut self.replay_at) && self.room.as_ref().is_some_and(|r| r.phase == Phase::Sync) {
+            self.post("replay", json!({"from": self.frame + 1}));
+        }
+        if let Some(since) = self.loading_since {
+            if !app.is_prewarming() || now - since > LOAD_WITHIN_MS {
+                self.loading_since = None;
+                self.check(app, false);
+            }
+        }
+        if self.escape_at.is_some_and(|at| now - at > ESCAPE_TWICE_MS) {
+            self.escape_at = None;
+        }
+    }
+
+    // --- the screen ---
+
+    /// What the player has to know during a match, above the battle.
+    fn match_notice(&self) -> Option<(String, [u8; 3])> {
+        let game = self.game.as_ref()?;
+        let phase = self.room.as_ref().map(|room| room.phase);
+        let left = |until: Option<f64>| {
+            until
+                .map_or(0.0, |until| (until - self.now_ms) / 1000.0)
+                .ceil()
+        };
+        let text = if self.escape_at.is_some() {
+            "Press Esc again to leave the room. This ends the match.".to_string()
+        } else if self.leave_until.is_some() {
+            "Leaving the room...".into()
+        } else if !self.open {
+            format!(
+                "Connection lost. Trying again for {} s...",
+                left(self.resume_until)
+            )
+        } else if phase == Some(Phase::Waiting) {
+            "A player lost the connection. Waiting up to 45 s...".into()
+        } else if self.frame < game.target {
+            format!("Catching up: frame {} of {}", self.frame, game.target)
+        } else if phase == Some(Phase::Sync) {
+            "Waiting for the other players...".into()
+        } else {
+            return None;
+        };
+        let color = if self.escape_at.is_some() {
+            WHITE
+        } else {
+            YELLOW
+        };
+        Some((text, color))
+    }
+
+    fn view(&self, old: &RoomView) -> Option<RoomView> {
+        let room = self.shown()?;
+        let (rules, mine) = (&room.rules, &room.seats[room.slot]);
+        let (host, lobby, versus) = (room.slot == 0, room.phase == Phase::Lobby, rules.mode == 0);
+        let team = |team: i64| match TEAMS.get(team as usize) {
+            Some(name) if versus => format!("{name} team"),
+            _ => "Same team".into(),
+        };
+        let mut lines = Vec::new();
+        for (i, seat) in room.seats.iter().enumerate() {
+            let state = match (seat.connected, seat.ready) {
+                (false, _) => "offline",
+                (true, true) => "ready",
+                (true, false) => "not ready",
+            };
+            let (name, fighter) = (
+                drawable(&seat.name),
+                self.catalog.fighter_name(seat.fighter),
+            );
+            let mut line = format!(
+                "P{} {name:<16} {fighter:<14} {:<12} {state}",
+                i + 1,
+                team(seat.team)
+            );
+            for (holds, note) in [(i == 0, "  host"), (i == room.slot, "  you")] {
+                if holds {
+                    line.push_str(note);
+                }
+            }
+            lines.push(line);
+        }
+        for bot in &rules.bots {
+            let fighter = self.catalog.fighter_name(bot.fighter);
+            lines.push(format!(
+                "AI {:<16} {fighter:<14} {}",
+                "Computer",
+                team(bot.team)
+            ));
+        }
+        let mode = MODES.get(rules.mode as usize).copied().unwrap_or("?");
+        let place = self.catalog.place_name(rules.mode, rules.map);
+        let difficulty = DIFFICULTIES.iter().find(|d| d.0 == rules.difficulty);
+        let difficulty = difficulty.map_or("?", |d| d.1);
+        let delay = format!("{} frames", rules.delay);
+        lines.push(String::new());
+        lines.push(format!(
+            "{mode}  -  {place}  -  {difficulty}  -  input delay {delay}"
+        ));
+
+        let row = |item, label: &str, value: String, adjustable| RoomRow {
+            item,
+            label: label.into(),
+            value,
+            adjustable,
+        };
+        let mut rows = Vec::new();
+        if lobby {
+            rows.push(row(
+                RoomItem::Fighter,
+                "Fighter",
+                self.catalog.fighter_name(mine.fighter),
+                true,
+            ));
+            rows.push(row(RoomItem::Team, "Team", team(mine.team), versus));
+            if host {
+                let place_label = if versus { "Map" } else { "Stage" };
+                rows.push(row(RoomItem::Mode, "Mode", mode.into(), true));
+                rows.push(row(RoomItem::Map, place_label, place, rules.mode != 2));
+                rows.push(row(
+                    RoomItem::Difficulty,
+                    "Difficulty",
+                    difficulty.into(),
+                    true,
+                ));
+                rows.push(row(RoomItem::Delay, "Input delay", delay, true));
+                let computers = rules.bots.len().to_string();
+                rows.push(row(RoomItem::Computers, "Computers", computers, true));
+            }
+            let ready = self
+                .room
+                .as_ref()
+                .is_some_and(|room| room.seats[room.slot].ready);
+            let ready = if ready {
+                "Yes (choose to take back)"
+            } else {
+                "No (choose when ready)"
+            };
+            rows.push(row(RoomItem::Ready, "Ready", ready.into(), false));
+            if host {
+                rows.push(row(
+                    RoomItem::Start,
+                    "Start the match",
+                    String::new(),
+                    false,
+                ));
+            }
+        }
+        rows.push(row(RoomItem::Leave, "Leave the room", String::new(), false));
+
+        let everybody = room.seats.len() >= 2 && room.seats.iter().all(|s| s.ready && s.connected);
+        let hint = if !self.open {
+            let left = self
+                .resume_until
+                .map_or(0.0, |until| (until - self.now_ms) / 1000.0);
+            format!("Connection lost. Trying again for {} s...", left.ceil())
+        } else if !lobby {
+            "A match is running.".into()
+        } else if room.seats.len() < 2 {
+            "Tell your friends the room number and the address of the service.".into()
+        } else if !everybody {
+            "Choose a fighter and get ready. Changed rules need a new ready.".into()
+        } else if host {
+            "Everybody is ready.".into()
+        } else {
+            "Waiting for the host to start.".into()
+        };
+        let delay = self
+            .round_trip_ms
+            .map_or_else(String::new, |ms| format!("   {ms} ms"));
+        let (notice, notice_is_error) = if self.notice.is_empty() || !self.open {
+            (hint, false)
+        } else {
+            (self.notice.clone(), self.notice_is_error)
+        };
+        Some(RoomView {
+            title: format!("ROOM {}   {}{delay}", room.code, self.edition),
+            lines,
+            rows,
+            cursor: old.cursor,
+            notice,
+            notice_is_error,
+        })
+    }
+
+    /// Brings the lobby of the room and the notice above the battle up to date.
+    fn show(&self, app: &mut Lf2App) {
+        let notice = self.match_notice();
+        let view = self.view(&app.router.net_lobby.room);
+        if app.room_notice != notice {
+            app.room_notice = notice;
+            app.request_redraw();
+        }
+        if let Some(view) = view.filter(|view| *view != app.router.net_lobby.room) {
+            app.router.net_lobby.room = view;
+            if app.router.scene == SceneId::NetLobby {
+                app.request_redraw();
+            }
+        }
+    }
+}
+
+impl Drop for RoomClient {
+    fn drop(&mut self) {
+        // The window was closed, for example. The others need not wait 45 seconds for this seat.
+        if self.room.is_some() && self.leave_until.is_none() {
+            self.send(json!({"type": "leave"}));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use lf2_app::NetLobbyState;
+    use lf2_core::constants::Edition;
+    use lf2_golden::assets::synthetic_vfs;
+
+    use super::*;
+
+    /// Both ends of a line that only delivers what a test puts on it.
+    #[derive(Default)]
+    struct Wire {
+        down: VecDeque<LinkEvent>,
+        up: Vec<Value>,
+        /// How often the client has dialled.
+        calls: u32,
+    }
+
+    struct WireEnd(Rc<RefCell<Wire>>);
+
+    impl RoomLine for WireEnd {
+        fn poll(&mut self) -> Option<LinkEvent> {
+            self.0.borrow_mut().down.pop_front()
+        }
+
+        fn send(&mut self, message: &Value) {
+            self.0.borrow_mut().up.push(message.clone());
+        }
+    }
+
+    /// A computer with a client that asked for a seat, and the relay's end of its line.
+    struct Seated {
+        app: Lf2App,
+        client: RoomClient,
+        wire: Rc<RefCell<Wire>>,
+    }
+
+    const CODE: &str = "123456";
+    const DAVIS: i64 = 11;
+
+    fn app(edition: Edition) -> Lf2App {
+        let mut app = Lf2App::new(edition, false);
+        app.vfs = synthetic_vfs();
+        assert!(app.load_edition_internal(edition, false) > 0);
+        app.set_gpu_drawing(true);
+        app.router.change_scene(SceneId::NetLobby, None);
+        app.router.net_lobby.state = NetLobbyState::RoomConnecting;
+        app
+    }
+
+    impl Seated {
+        fn asking(code: &str) -> Self {
+            let app = app(Edition::Vanilla);
+            let wire = Rc::new(RefCell::new(Wire::default()));
+            let theirs = Rc::clone(&wire);
+            let connect: Connect = Box::new(move |address| {
+                assert_eq!(address, "relay.test");
+                theirs.borrow_mut().calls += 1;
+                Box::new(WireEnd(Rc::clone(&theirs)))
+            });
+            let client = RoomClient::enter_through(&app, "relay.test", code, "Tester", connect);
+            let mut seated = Self {
+                app,
+                client: client.unwrap(),
+                wire,
+            };
+            seated.event(LinkEvent::Open);
+            seated
+        }
+
+        /// In room [`CODE`] as the second player, behind a host on the web page.
+        fn joined() -> Self {
+            let mut seated = Self::asking(CODE);
+            seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+            seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+            seated.relay(room("lobby", DAVIS, false));
+            seated.sent();
+            seated
+        }
+
+        fn event(&mut self, event: LinkEvent) {
+            self.wire.borrow_mut().down.push_back(event);
+            self.pass(0.0);
+        }
+
+        fn relay(&mut self, message: Value) {
+            self.event(LinkEvent::Message(message));
+        }
+
+        /// Lets time pass for the client and the game.
+        fn pass(&mut self, ms: f64) -> bool {
+            let alive = self.client.tick(&mut self.app, ms);
+            self.app.tick_with_dt_ms(ms);
+            alive
+        }
+
+        /// What the client sent since the last call, without the pings.
+        fn sent(&mut self) -> Vec<Value> {
+            let sent = std::mem::take(&mut self.wire.borrow_mut().up);
+            sent.into_iter().filter(|m| m["type"] != "ping").collect()
+        }
+
+        fn view(&self) -> &RoomView {
+            &self.app.router.net_lobby.room
+        }
+
+        fn row(&self, item: RoomItem) -> &RoomRow {
+            let row = self.view().rows.iter().find(|row| row.item == item);
+            row.unwrap_or_else(|| panic!("there is no line for {item:?}"))
+        }
+
+        /// Sets a match up and answers the client's check with the start.
+        fn start_match(&mut self, frame: u32, epoch: i64) -> Value {
+            self.relay(room("sync", DAVIS, true));
+            let slots = [7 | 1 << 16, DAVIS as u32 | 2 << 16];
+            self.relay(json!({
+                "type": "prepare", "game": "match", "epoch": epoch, "seed": 77, "frame": frame,
+                "config": rules(), "slots": slots, "slot": 1,
+            }));
+            let mut sent = Vec::new();
+            for _ in 0..2000 {
+                sent.extend(self.sent());
+                if sent.iter().any(|m| m["type"] == "check") {
+                    break;
+                }
+                self.pass(5.0);
+            }
+            sent.pop().expect("a check before the match goes on")
+        }
+    }
+
+    fn rules() -> Value {
+        json!({"mode": 0, "map": 2, "difficulty": 1, "delay": 3, "bots": []})
+    }
+
+    /// The room as the relay tells it to the second seat. The name of the host is not ASCII.
+    fn room(phase: &str, fighter: i64, ready: bool) -> Value {
+        json!({
+            "type": "room", "code": CODE, "edition": "vanilla", "config": rules(), "phase": phase, "slot": 1,
+            "players": [
+                {"name": "\u{623f}\u{4e3b}", "team": 1, "fighter": 7, "ready": true, "connected": true},
+                {"name": "Tester", "team": 2, "fighter": fighter, "ready": ready, "connected": true},
+            ],
+        })
+    }
+
+    fn game(kind: &str, fields: Value) -> Value {
+        let mut message = json!({"type": kind, "game": "match", "epoch": 1});
+        for (key, value) in fields.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        message
+    }
+
+    #[test]
+    fn a_seat_is_asked_for_with_the_build_that_the_engine_gives() {
+        let mut seated = Seated::asking(CODE);
+        let lookup = json!({"v": 1, "type": "lookup", "code": CODE});
+        assert_eq!(seated.sent(), [lookup], "first the edition of the room");
+        seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+        let build = seated.app.online_build();
+        assert_eq!(build.len(), 64);
+        let join = json!({
+            "v": 1, "type": "join", "code": CODE, "edition": "vanilla", "build": build,
+            "name": "Tester", "fighter": 1,
+        });
+        assert_eq!(seated.sent(), [join]);
+        assert_eq!(
+            seated.app.router.net_lobby.state,
+            NetLobbyState::RoomConnecting
+        );
+
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        seated.relay(room("lobby", 1, false));
+        assert_eq!(seated.app.router.net_lobby.state, NetLobbyState::Room);
+        assert_eq!(seated.client.code(), Some(CODE));
+        let view = seated.view();
+        assert!(
+            view.title.starts_with("ROOM 123456   vanilla"),
+            "{}",
+            view.title
+        );
+        assert!(
+            view.lines[0].starts_with("P1 ??               Firen"),
+            "{}",
+            view.lines[0]
+        );
+        assert!(view.lines[0].ends_with("Red team     ready  host"));
+        assert!(
+            view.lines[1].ends_with("Blue team    not ready  you"),
+            "{}",
+            view.lines[1]
+        );
+        assert!(
+            view.lines[3].starts_with("Versus  -  "),
+            "{}",
+            view.lines[3]
+        );
+        let items: Vec<_> = view.rows.iter().map(|row| row.item).collect();
+        let guest = [
+            RoomItem::Fighter,
+            RoomItem::Team,
+            RoomItem::Ready,
+            RoomItem::Leave,
+        ];
+        assert_eq!(items, guest, "the rules are the host's");
+        assert!(view
+            .lines
+            .iter()
+            .chain([&view.title, &view.notice])
+            .all(|line| line.is_ascii()));
+
+        // A new room instead: the rules of the web page, and the first fighter.
+        let mut host = Seated::asking("");
+        let create = &host.sent()[0];
+        assert_eq!(create["type"], "create");
+        assert_eq!(create["config"], rules());
+        assert_eq!(
+            (&create["build"], &create["fighter"]),
+            (&json!(build), &json!(1))
+        );
+    }
+
+    #[test]
+    fn changes_stay_on_the_screen_until_the_relay_has_answered_them() {
+        let mut seated = Seated::joined();
+        let fighter = |seated: &Seated| seated.row(RoomItem::Fighter).value.clone();
+        assert_eq!(fighter(&seated), "Davis");
+        seated
+            .client
+            .command(&mut seated.app, RoomItem::Fighter, -1);
+        seated.client.command(&mut seated.app, RoomItem::Team, 1);
+        let select =
+            |fighter: i64, team: i64| json!({"type": "select", "fighter": fighter, "team": team});
+        assert_eq!(seated.sent(), [select(10, 2), select(10, 3)]);
+
+        // The answer to the first change says nothing of the second one yet.
+        let mut answer = room("lobby", 10, false);
+        seated.relay(answer.clone());
+        seated.relay(json!({"type": "pong", "time": 0}));
+        seated.relay(json!({"type": "pong", "time": 0}));
+        assert_eq!(fighter(&seated), "Woody");
+        assert_eq!(seated.row(RoomItem::Team).value, "Green team");
+        seated
+            .client
+            .command(&mut seated.app, RoomItem::Fighter, -1);
+        assert_eq!(seated.sent(), [select(9, 3)], "the team is not lost");
+
+        // The relay turns the last change down: its word counts once it has answered.
+        answer["players"][1]["team"] = 3.into();
+        seated.relay(answer);
+        seated.relay(json!({"type": "pong", "time": 0}));
+        seated.relay(json!({"type": "error", "error": "选角或队伍无效"}));
+        seated.relay(json!({"type": "pong", "time": 0}));
+        assert_eq!(fighter(&seated), "Woody");
+        assert_eq!(
+            seated.view().notice,
+            "The service refused the fighter or the team."
+        );
+        assert!(seated.view().notice_is_error);
+
+        // Only the host may change the rules, and nobody anything during a match.
+        seated.client.command(&mut seated.app, RoomItem::Mode, 1);
+        seated.client.command(&mut seated.app, RoomItem::Start, 1);
+        seated.client.command(&mut seated.app, RoomItem::Ready, 1);
+        assert_eq!(seated.sent(), [json!({"type": "ready", "ready": true})]);
+        seated.relay(room("playing", 10, true));
+        seated.client.command(&mut seated.app, RoomItem::Fighter, 1);
+        assert_eq!(seated.sent(), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn the_host_changes_the_rules_as_a_whole() {
+        let mut seated = Seated::asking("");
+        let mut state = room("lobby", 7, false);
+        state["slot"] = 0.into();
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        seated.relay(state);
+        seated.sent();
+        fn change(seated: &mut Seated, item: RoomItem, step: i32) -> (Option<Value>, String) {
+            seated.client.command(&mut seated.app, item, step);
+            seated.pass(0.0);
+            let config = seated.sent().pop().map(|sent| sent["config"].clone());
+            (config, seated.row(item).value.clone())
+        }
+        let with = |key: &str, value: Value| {
+            let mut config = rules();
+            config[key] = value;
+            Some(config)
+        };
+        assert_eq!(
+            change(&mut seated, RoomItem::Delay, 1),
+            (with("delay", 4.into()), "4 frames".into())
+        );
+        assert_eq!(
+            change(&mut seated, RoomItem::Delay, -9).1,
+            "1 frames",
+            "not below one"
+        );
+        assert_eq!(change(&mut seated, RoomItem::Delay, -1).0, None);
+        assert_eq!(change(&mut seated, RoomItem::Difficulty, 1).1, "Difficult");
+        assert_eq!(change(&mut seated, RoomItem::Difficulty, 1).1, "Crazy");
+        assert_eq!(change(&mut seated, RoomItem::Difficulty, 1).1, "Easy");
+        assert_eq!(change(&mut seated, RoomItem::Map, 1).0.unwrap()["map"], 3);
+
+        // Computers are on the other side in a versus match, and on ours in a stage.
+        let bots = change(&mut seated, RoomItem::Computers, 1).0.unwrap()["bots"].clone();
+        assert_eq!(bots, json!([{"fighter": 1, "team": 2}]));
+        for _ in 0..7 {
+            change(&mut seated, RoomItem::Computers, 1);
+        }
+        assert_eq!(
+            change(&mut seated, RoomItem::Computers, 1),
+            (None, "6".into()),
+            "eight seats in all"
+        );
+        let (config, mode) = change(&mut seated, RoomItem::Mode, 1);
+        assert_eq!(
+            (config.unwrap()["map"].clone(), mode.as_str()),
+            (json!(0), "Stage")
+        );
+        assert_eq!(seated.row(RoomItem::Map).label, "Stage");
+        assert_eq!(seated.row(RoomItem::Map).value, "Stage 1-1");
+        assert!(
+            !seated.row(RoomItem::Team).adjustable,
+            "everybody is on one side"
+        );
+        assert_eq!(change(&mut seated, RoomItem::Mode, 1).0.unwrap()["map"], 50);
+        assert_eq!(
+            change(&mut seated, RoomItem::Map, 1),
+            (None, "Endless waves".into())
+        );
+        seated.client.command(&mut seated.app, RoomItem::Start, 1);
+        assert_eq!(seated.sent(), [json!({"type": "start"})]);
+    }
+
+    #[test]
+    fn a_match_runs_on_the_frames_of_the_relay_and_is_compared_with_the_others() {
+        let mut seated = Seated::joined();
+        let check = seated.start_match(0, 1);
+        assert!(seated.app.online.active);
+        assert_eq!(seated.app.online.local, 1);
+        assert_ne!(seated.app.router.scene, SceneId::NetLobby);
+        let hash = seated.app.online_hash();
+        assert_eq!(check, game("check", json!({"frame": 0, "hash": hash})));
+        assert_eq!(
+            seated.app.room_notice.as_ref().unwrap().0,
+            "Waiting for the other players..."
+        );
+
+        // The buttons are sent three frames ahead, as the rules of the room say.
+        seated.relay(room("playing", DAVIS, true));
+        seated.relay(game("go", json!({"frame": 0})));
+        assert_eq!(seated.app.room_notice, None);
+        let input = |frame: u32, keys: u32| game("input", json!({"frame": frame, "keys": keys}));
+        assert_eq!(seated.sent(), [input(1, 0), input(2, 0), input(3, 0)]);
+
+        // The second seat plays with the keys of the first player on this computer.
+        let right = seated.app.router.control_cfg.players[0].keys[4] as u8;
+        seated.app.send_vk_down(right);
+        let x = |seated: &Seated| seated.app.world.pool.slots[1].x;
+        let before = x(&seated);
+        for frame in 1..=60 {
+            seated.relay(game("frame", json!({"frame": frame, "keys": [0, 0x10]})));
+            let mut sent = seated.sent();
+            assert_eq!(sent.pop().unwrap(), input(frame + 3, 0x10), "frame {frame}");
+            if frame == 60 {
+                let hash = seated.app.online_hash();
+                assert_eq!(sent, [game("check", json!({"frame": 60, "hash": hash}))]);
+            } else {
+                assert_eq!(sent, [] as [Value; 0]);
+            }
+        }
+        assert_eq!(seated.app.online.frame, 60);
+        assert!(
+            x(&seated) > before,
+            "the fighter of the second seat walked to the right"
+        );
+
+        // Messages of another match or of an earlier run of this one do not count.
+        seated.relay(
+            json!({"type": "frame", "game": "other", "epoch": 1, "frame": 61, "keys": [0, 0]}),
+        );
+        seated.relay(
+            json!({"type": "frame", "game": "match", "epoch": 0, "frame": 61, "keys": [0, 0]}),
+        );
+        assert_eq!(seated.app.online.frame, 60);
+
+        seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 2}));
+        seated.relay(room("lobby", DAVIS, false));
+        assert!(!seated.app.online.active);
+        assert_eq!(seated.app.router.scene, SceneId::NetLobby);
+        assert_eq!(seated.app.router.net_lobby.state, NetLobbyState::Room);
+        assert_eq!(seated.view().notice, "Blue team wins.");
+        let over = seated.client.last_match().unwrap();
+        assert_eq!((over.frame, over.result), (60, Some(2)));
+        assert_eq!(over.hash, hash_of_last_check(&seated));
+    }
+
+    fn hash_of_last_check(seated: &Seated) -> u32 {
+        seated.client.last_hash
+    }
+
+    #[test]
+    fn a_lost_connection_is_made_again_and_the_missed_frames_are_replayed() {
+        let mut seated = Seated::joined();
+        seated.start_match(0, 1);
+        seated.relay(room("playing", DAVIS, true));
+        seated.relay(game("go", json!({"frame": 0})));
+        for frame in 1..=5 {
+            seated.relay(game("frame", json!({"frame": frame, "keys": [0x20, 0]})));
+        }
+        seated.sent();
+
+        seated.event(LinkEvent::Closed);
+        assert!(seated.app.online.active, "the match waits");
+        let notice = seated.app.room_notice.clone().unwrap().0;
+        assert_eq!(notice, "Connection lost. Trying again for 45 s...");
+        assert!(seated.pass(RETRY_AFTER_MS - 1.0));
+        assert_eq!(seated.wire.borrow().calls, 1);
+        seated.pass(1.0);
+        assert_eq!(seated.wire.borrow().calls, 2);
+        seated.event(LinkEvent::Open);
+        let resume = &seated.sent()[0];
+        assert_eq!(
+            (&resume["type"], &resume["ticket"]),
+            (&json!("resume"), &json!("first"))
+        );
+        assert_eq!(resume["build"], seated.app.online_build());
+
+        // The others went on to frame 8 meanwhile. The relay hands the inputs out in parts.
+        seated.relay(json!({"type": "seat", "ticket": "second", "code": CODE}));
+        seated.relay(room("sync", DAVIS, true));
+        let slots = [7 | 1 << 16, DAVIS as u32 | 2 << 16];
+        seated.relay(json!({
+            "type": "prepare", "game": "match", "epoch": 2, "seed": 77, "frame": 8,
+            "config": rules(), "slots": slots, "slot": 1,
+        }));
+        assert_eq!(seated.app.online.frame, 5, "the same match goes on");
+        assert!(seated.app.online.catching_up);
+        let notice = seated.app.room_notice.clone().unwrap().0;
+        assert_eq!(notice, "Catching up: frame 5 of 8");
+        let second = |kind: &str, fields: Value| {
+            let mut message = game(kind, fields);
+            message["epoch"] = 2.into();
+            message
+        };
+        seated.pass(REPLAY_AFTER_MS);
+        assert_eq!(seated.sent(), [second("replay", json!({"from": 6}))]);
+        // Frames 6 and 7: "IAAAACAAAAA=" are the bytes 0x20 0 0 0, twice.
+        seated.relay(second(
+            "history",
+            json!({"from": 6, "data": "IAAAACAAAAA="}),
+        ));
+        seated.pass(REPLAY_AFTER_MS);
+        assert_eq!(seated.sent(), [second("replay", json!({"from": 8}))]);
+        seated.relay(second("history", json!({"from": 8, "data": "IAAAAA=="})));
+        let hash = seated.app.online_hash();
+        let check = second("check", json!({"frame": 8, "hash": hash}));
+        assert_eq!(seated.sent(), [check]);
+        assert!(!seated.app.online.catching_up);
+
+        // A record that does not follow the last frame ends the match for everybody.
+        seated.relay(second("history", json!({"from": 8, "data": "IAAAAA=="})));
+        assert_eq!(seated.sent(), [second("abort", json!({}))]);
+
+        // Without any word from the relay, the line counts as lost as well.
+        seated.pass(SILENCE_MS + PING_EVERY_MS);
+        assert_eq!(seated.wire.borrow().calls, 2);
+        seated.pass(PING_EVERY_MS);
+        seated.pass(RETRY_AFTER_MS);
+        assert_eq!(seated.wire.borrow().calls, 3);
+        // Nobody answers until the relay has given the seat away.
+        for _ in 0..40 {
+            seated.event(LinkEvent::Closed);
+            seated.pass(RETRY_AFTER_MS);
+        }
+        let end = RoomEnd::Failed("The connection was lost for too long.".into());
+        assert_eq!(seated.client.end(), Some(&end));
+        assert!(!seated.app.online.active);
+        assert_eq!(seated.app.router.scene, SceneId::NetLobby);
+    }
+
+    #[test]
+    fn escape_leaves_a_match_only_when_it_is_pressed_twice() {
+        let mut seated = Seated::joined();
+        seated.client.escape(&mut seated.app);
+        assert_eq!(
+            seated.sent(),
+            [] as [Value; 0],
+            "the lobby has a line for leaving"
+        );
+        seated.start_match(0, 1);
+        seated.relay(room("playing", DAVIS, true));
+        seated.relay(game("go", json!({"frame": 0})));
+        seated.sent();
+
+        seated.client.escape(&mut seated.app);
+        seated.pass(0.0);
+        let notice = seated.app.room_notice.clone().unwrap().0;
+        assert!(notice.starts_with("Press Esc again to leave the room."));
+        seated.pass(ESCAPE_TWICE_MS + 1.0);
+        assert_eq!(seated.app.room_notice, None);
+        seated.client.escape(&mut seated.app);
+        assert_eq!(
+            seated.sent(),
+            [] as [Value; 0],
+            "too late for the second one"
+        );
+        seated.client.escape(&mut seated.app);
+        assert_eq!(seated.sent(), [json!({"type": "leave"})]);
+
+        seated.relay(json!({"type": "left"}));
+        assert_eq!(seated.client.end(), Some(&RoomEnd::Left));
+        assert!(!seated.app.online.active);
+
+        // If the relay does not confirm, the seat is given up all the same.
+        let mut seated = Seated::joined();
+        seated.client.command(&mut seated.app, RoomItem::Leave, 1);
+        assert!(seated.pass(LEAVE_WITHIN_MS - 1.0));
+        assert!(!seated.pass(1.0));
+        assert_eq!(seated.client.end(), Some(&RoomEnd::Left));
+    }
+
+    #[test]
+    fn there_is_no_seat_for_another_edition_another_build_or_without_a_relay() {
+        let failed = |seated: &Seated| match seated.client.end() {
+            Some(RoomEnd::Failed(text)) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        let mut seated = Seated::asking(CODE);
+        seated.relay(json!({"type": "found", "edition": "ntsd", "code": CODE}));
+        assert_eq!(
+            failed(&seated),
+            "The room plays edition ntsd, this is vanilla."
+        );
+        assert_eq!(seated.sent().len(), 1, "no seat was asked for");
+
+        let mut seated = Seated::asking(CODE);
+        seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+        seated.relay(json!({"type": "error", "error": "游戏版本、引擎或玩法资源不一致"}));
+        assert_eq!(
+            failed(&seated),
+            "Other edition, program version or game data."
+        );
+
+        let mut seated = Seated::asking(CODE);
+        seated.relay(json!({"type": "error", "error": "找不到这个房间"}));
+        assert_eq!(failed(&seated), "There is no room with this number.");
+
+        let mut seated = Seated::asking(CODE);
+        seated.event(LinkEvent::Closed);
+        assert_eq!(failed(&seated), "No room service answers at relay.test.");
+    }
+
+    #[test]
+    fn an_unattended_client_gets_ready_and_starts_as_the_host_once() {
+        let mut seated = Seated::asking("");
+        seated.client.set_unattended(true);
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        let mut state = room("lobby", 7, false);
+        state["slot"] = 0.into();
+        state["players"][0]["ready"] = false.into();
+        seated.sent();
+        seated.relay(state.clone());
+        assert_eq!(seated.sent(), [json!({"type": "ready", "ready": true})]);
+        state["players"][0]["ready"] = true.into();
+        seated.relay(state.clone());
+        assert_eq!(
+            seated.sent(),
+            [] as [Value; 0],
+            "the other player is not ready"
+        );
+        state["players"][1]["ready"] = true.into();
+        seated.relay(state.clone());
+        assert_eq!(seated.sent(), [json!({"type": "start"})]);
+
+        // After the match, the player at the keys decides.
+        seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 1}));
+        state["players"][0]["ready"] = false.into();
+        seated.relay(state);
+        assert_eq!(seated.sent(), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn the_fighter_and_the_team_of_the_command_line_are_taken_before_getting_ready() {
+        let mut seated = Seated::asking(CODE);
+        seated.client.set_unattended(true);
+        seated.client.set_choice(Some(8), Some(4));
+        seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        seated.sent();
+        seated.relay(room("lobby", 1, false));
+        let select = json!({"type": "select", "fighter": 8, "team": 4});
+        let ready = json!({"type": "ready", "ready": true});
+        assert_eq!(seated.sent(), [select, ready.clone()]);
+        assert_eq!(seated.row(RoomItem::Fighter).value, "Freeze");
+        // Once: what the player chooses later is not undone.
+        seated.relay(room("lobby", 2, false));
+        assert_eq!(seated.sent(), [ready]);
+
+        // A fighter that this edition does not have would stop the match for everybody.
+        let mut seated = Seated::asking(CODE);
+        seated.client.set_choice(Some(999), None);
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
+        seated.sent();
+        seated.relay(room("lobby", 1, false));
+        assert_eq!(seated.sent(), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn every_word_of_the_relay_has_a_text_that_the_lobby_can_show() {
+        // All the texts of `relay/rooms.mjs`.
+        let errors = [
+            "无效消息",
+            "联机协议不匹配，请更新游戏",
+            "房间已过期，或当前游戏版本不一致",
+            "找不到这个房间",
+            "请检查昵称、角色和版本",
+            "房间规则无效",
+            "房间已满，请稍后重试",
+            "游戏版本、引擎或玩法资源不一致",
+            "房间正在对局中",
+            "房间没有空位",
+            "选角或队伍无效",
+            "请检查地图和电脑席位",
+            "至少需要两名玩家，且所有人都要准备",
+            "对战至少需要两支队伍",
+            "当前操作不可用",
+            "玩家已离开，重新准备后可开局",
+            "对局结束",
+            "本局已取消，回到准备区",
+            "等待玩家超时，请重新准备",
+            "达到本局时长上限",
+            "第 120 帧状态不一致，本局已停止",
+        ];
+        let unknown = relay_text("新的说法");
+        let mut texts: Vec<_> = errors.map(relay_text).to_vec();
+        assert!(texts.iter().all(|text| *text != unknown), "{texts:?}");
+        assert_eq!(
+            texts[20],
+            "Out of sync at frame 120. The match was stopped."
+        );
+        texts.push(unknown);
+        assert!(
+            texts.iter().all(|text| text.is_ascii() && text.len() <= 50),
+            "{texts:?}"
+        );
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), errors.len() + 1);
+    }
+
+    #[test]
+    fn inputs_of_a_match_are_read_from_base64() {
+        assert_eq!(
+            decode_base64("IAAAACAAAAA=").unwrap(),
+            [0x20, 0, 0, 0, 0x20, 0, 0, 0]
+        );
+        assert_eq!(decode_base64("+/8=").unwrap(), [0xFB, 0xFF]);
+        assert_eq!(decode_base64("").unwrap(), [] as [u8; 0]);
+        assert_eq!(decode_base64("a b"), None);
+    }
+}

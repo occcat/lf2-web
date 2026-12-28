@@ -3,12 +3,21 @@
 //! Parity: `lf2.exe` `0x00402B60..0x004031D0`, non-blocking web fallback,
 //! and authentic IP text input widget (`net_lobby_input_t`).
 
-use crate::input::InputState;
+use crate::input::{InputState, MenuTriggers};
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, UiSoundId, VirtualKey};
 
 pub const DEFAULT_NET_PORT: u16 = 12345;
 pub const MAX_NET_IP_LEN: usize = 299;
+/// The address of a room service fits into its input box.
+pub const MAX_ROOM_SERVER_LEN: usize = 40;
+/// A room is named by six digits.
+pub const ROOM_CODE_LEN: usize = 6;
+/// The choices of the lobby, from top to bottom.
+pub const LOBBY_ITEMS: [&str; 4] = ["Host Game", "Connect to Opponent", "Online Room", "Back"];
+/// Top edge of the first choice, and the distance to the next one.
+pub const LOBBY_ITEM_Y: i32 = 200;
+pub const LOBBY_ITEM_STEP: i32 = 44;
 
 /// Sub-state of `SceneId::NetLobby` (serialized as `netLobbyState` in `state_json`).
 #[repr(u8)]
@@ -21,6 +30,14 @@ pub enum NetLobbyState {
     ClientConnecting = 3,
     Connected = 4,
     Error = 5,
+    /// The player types where the room service is.
+    RoomServerInput = 6,
+    /// The player types the number of a room, or nothing for a new one.
+    RoomCodeInput = 7,
+    /// The room service was asked for a seat.
+    RoomConnecting = 8,
+    /// In a room, between its matches. [`NetLobbyScene::room`] is on the screen.
+    Room = 9,
 }
 
 impl NetLobbyState {
@@ -80,10 +97,97 @@ impl NetIpInput {
     }
 }
 
+/// A line of a room that the player can do something with.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum RoomItem {
+    Fighter,
+    Team,
+    Mode,
+    Map,
+    Difficulty,
+    Delay,
+    Computers,
+    Ready,
+    Start,
+    Leave,
+}
+
+/// What the player asks of the room. The host of the game talks to the room service.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RoomCommand {
+    /// Take a seat in room `code` of the service at `server`, or in a new room if it is empty.
+    Enter { server: String, code: String },
+    /// Go to the next (`1`) or the previous (`-1`) value of `item`.
+    Adjust { item: RoomItem, step: i32 },
+    /// The attack key on `item`.
+    Choose(RoomItem),
+    /// Give the seat up, or stop asking for one.
+    Leave,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoomRow {
+    pub item: RoomItem,
+    pub label: String,
+    pub value: String,
+    /// Whether left and right change the value.
+    pub adjustable: bool,
+}
+
+/// A room as it is shown between matches. The host of the game keeps it up to date; only printable
+/// ASCII can be drawn.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RoomView {
+    pub title: String,
+    /// The seats and the rules, one line each.
+    pub lines: Vec<String>,
+    pub rows: Vec<RoomRow>,
+    /// The row the player is on. The first one if it is gone.
+    pub cursor: Option<RoomItem>,
+    pub notice: String,
+    pub notice_is_error: bool,
+}
+
+impl RoomView {
+    /// Index of the row the cursor is on.
+    pub fn cursor_row(&self) -> usize {
+        let at = |row: &RoomRow| Some(row.item) == self.cursor;
+        self.rows.iter().position(at).unwrap_or(0)
+    }
+}
+
+/// Types into the address of a room service: a host name or an IP address, with a port if it is
+/// not the usual one. The key of `;` and `:` gives the colon, with or without Shift.
+fn type_room_server(text: &mut String, vk: u8) {
+    let typed = match vk {
+        b'A'..=b'Z' => vk.to_ascii_lowercase() as char,
+        b'0'..=b'9' => vk as char,
+        _ if vk == VirtualKey::OemPeriod.as_u8() => '.',
+        _ if vk == VirtualKey::OemMinus.as_u8() => '-',
+        _ if vk == VirtualKey::Oem1.as_u8() => ':',
+        _ if vk == VirtualKey::Backspace.as_u8() => {
+            text.pop();
+            return;
+        }
+        _ => return,
+    };
+    if text.len() < MAX_ROOM_SERVER_LEN {
+        text.push(typed);
+    }
+}
+
+fn type_room_code(text: &mut String, vk: u8) {
+    if vk.is_ascii_digit() && text.len() < ROOM_CODE_LEN {
+        text.push(vk as char);
+    } else if vk == VirtualKey::Backspace.as_u8() {
+        text.pop();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NetLobbyScene {
     pub state: NetLobbyState,
-    /// Menu cursor `0..=2`: `0 = Host Game`, `1 = Connect to Opponent`, `2 = Back`.
+    /// Menu cursor, an index into [`LOBBY_ITEMS`].
     pub cursor: i32,
     pub local_ip: String,
     pub status_msg: String,
@@ -91,6 +195,11 @@ pub struct NetLobbyScene {
     pub hint: String,
     pub ip_input: NetIpInput,
     pub default_port: u16,
+    /// Where the room service is, as the player typed it. Kept for the next visit.
+    pub room_server: String,
+    /// The number of the room that the player wants to join.
+    pub room_code: String,
+    pub room: RoomView,
 }
 
 impl Default for NetLobbyScene {
@@ -109,6 +218,9 @@ impl NetLobbyScene {
             hint: String::new(),
             ip_input: NetIpInput::default(),
             default_port: DEFAULT_NET_PORT,
+            room_server: String::from("127.0.0.1"),
+            room_code: String::new(),
+            room: RoomView::default(),
         }
     }
 
@@ -133,9 +245,105 @@ impl NetLobbyScene {
             DECIMAL => VirtualKey::OemPeriod.as_u8(),
             _ => vk,
         };
-        if self.state == NetLobbyState::ClientIpInput && self.ip_input.active {
-            self.ip_input.handle_vk(vk);
+        match self.state {
+            NetLobbyState::ClientIpInput if self.ip_input.active => self.ip_input.handle_vk(vk),
+            NetLobbyState::RoomServerInput => type_room_server(&mut self.room_server, vk),
+            NetLobbyState::RoomCodeInput => type_room_code(&mut self.room_code, vk),
+            _ => {}
         }
+    }
+
+    /// Asks the room service for a seat, as typed. [`Self::show_room`] or [`Self::mark_error`]
+    /// follow.
+    pub fn enter_room(&mut self) -> Vec<HostAction> {
+        let server = self.room_server.trim().to_string();
+        self.state = NetLobbyState::RoomConnecting;
+        self.hint.clear();
+        self.status_msg = format!("Connecting to {server}...");
+        vec![
+            HostAction::PlayUiSound(UiSoundId::Ok),
+            HostAction::Room(RoomCommand::Enter {
+                server,
+                code: self.room_code.clone(),
+            }),
+        ]
+    }
+
+    /// The room service gave us a seat, or a match of the room is over.
+    pub fn show_room(&mut self) {
+        self.state = NetLobbyState::Room;
+        self.status_msg.clear();
+    }
+
+    /// Steps the lobby while it has to do with a room.
+    fn update_room(&mut self, input: &InputState, trig: MenuTriggers) -> Vec<HostAction> {
+        let escape = input.is_vk_just_pressed(VirtualKey::Escape);
+        let enter = input.is_vk_just_pressed(VirtualKey::Return);
+        let ok = HostAction::PlayUiSound(UiSoundId::Ok);
+        let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
+        match self.state {
+            // The keys of the players type here, only Escape and Enter are free.
+            NetLobbyState::RoomServerInput if escape => {
+                self.state = NetLobbyState::Menu;
+                vec![cancel]
+            }
+            NetLobbyState::RoomServerInput if enter && !self.room_server.trim().is_empty() => {
+                self.state = NetLobbyState::RoomCodeInput;
+                vec![ok]
+            }
+            NetLobbyState::RoomCodeInput if escape => {
+                self.state = NetLobbyState::RoomServerInput;
+                vec![cancel]
+            }
+            NetLobbyState::RoomCodeInput
+                if enter && matches!(self.room_code.len(), 0 | ROOM_CODE_LEN) =>
+            {
+                self.enter_room()
+            }
+            NetLobbyState::RoomConnecting if escape => {
+                self.state = NetLobbyState::Menu;
+                self.status_msg.clear();
+                vec![cancel, HostAction::Room(RoomCommand::Leave)]
+            }
+            NetLobbyState::Room => self.update_seat(escape, enter, trig),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Steps the lobby while the player has a seat in a room.
+    fn update_seat(&mut self, escape: bool, enter: bool, trig: MenuTriggers) -> Vec<HostAction> {
+        let room = &mut self.room;
+        if escape {
+            let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
+            return vec![cancel, HostAction::Room(RoomCommand::Leave)];
+        }
+        if room.rows.is_empty() {
+            return Vec::new();
+        }
+        let count = room.rows.len();
+        let mut at = room.cursor_row();
+        if trig.up {
+            at = (at + count - 1) % count;
+        } else if trig.down {
+            at = (at + 1) % count;
+        }
+        let row = &room.rows[at];
+        room.cursor = Some(row.item);
+        let command = if row.adjustable && (trig.left || trig.right) {
+            let step = if trig.left { -1 } else { 1 };
+            RoomCommand::Adjust {
+                item: row.item,
+                step,
+            }
+        } else if trig.attack || enter {
+            RoomCommand::Choose(row.item)
+        } else {
+            return Vec::new();
+        };
+        vec![
+            HostAction::PlayUiSound(UiSoundId::Ok),
+            HostAction::Room(command),
+        ]
     }
 
     pub fn start_host(&mut self, is_web: bool, port: u16) -> Vec<HostAction> {
@@ -212,6 +420,24 @@ impl NetLobbyScene {
 
         if matches!(
             self.state,
+            NetLobbyState::RoomServerInput
+                | NetLobbyState::RoomCodeInput
+                | NetLobbyState::RoomConnecting
+                | NetLobbyState::Room
+        ) {
+            let keys = MenuTriggers {
+                up: k_up,
+                down: k_down,
+                left: trig.left || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Left),
+                right: trig.right || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Right),
+                attack: k_attack,
+                ..trig
+            };
+            return self.update_room(input, keys);
+        }
+
+        if matches!(
+            self.state,
             NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting
         ) {
             if k_defend || input.is_mouse_lbutton_just_pressed() {
@@ -242,9 +468,10 @@ impl NetLobbyScene {
         let mx = input.mouse_x as i32;
         let my = input.mouse_y as i32;
         let mut hovered: Option<i32> = None;
+        let items = LOBBY_ITEMS.len() as i32;
         if (230..=564).contains(&mx) {
-            for i in 0..3 {
-                let ry = 210 + i * 48;
+            for i in 0..items {
+                let ry = LOBBY_ITEM_Y + i * LOBBY_ITEM_STEP;
                 if my >= ry && my <= ry + 34 {
                     hovered = Some(i);
                     self.cursor = i;
@@ -254,9 +481,9 @@ impl NetLobbyScene {
         }
 
         if k_up {
-            self.cursor = (self.cursor + 2) % 3;
+            self.cursor = (self.cursor + items - 1) % items;
         } else if k_down {
-            self.cursor = (self.cursor + 1) % 3;
+            self.cursor = (self.cursor + 1) % items;
         }
 
         if k_attack || (hovered.is_some() && input.is_mouse_lbutton_just_pressed()) {
@@ -271,6 +498,14 @@ impl NetLobbyScene {
                         self.state = NetLobbyState::ClientIpInput;
                         actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                     }
+                }
+                // A browser has rooms of its own, behind `HostAction::OpenOnline`.
+                2 if is_web => actions.extend(self.start_host(true, self.default_port)),
+                2 => {
+                    self.status_msg.clear();
+                    self.room_code.clear();
+                    self.state = NetLobbyState::RoomServerInput;
+                    actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 }
                 _ => actions.extend(self.cancel_and_exit()),
             }
@@ -332,6 +567,129 @@ mod tests {
             ]
         );
         assert_eq!(lobby.state, NetLobbyState::ClientConnecting);
+    }
+
+    #[test]
+    fn a_room_is_entered_with_the_address_of_its_service_and_its_number() {
+        const ENTER: u8 = VirtualKey::Return.as_u8();
+        const ESCAPE: u8 = VirtualKey::Escape.as_u8();
+        let ok = HostAction::PlayUiSound(UiSoundId::Ok);
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.cursor = 2;
+        assert_eq!(LOBBY_ITEMS[2], "Online Room");
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), vec![ok.clone()]);
+        assert_eq!(lobby.state, NetLobbyState::RoomServerInput);
+        assert_eq!(lobby.room_server, "127.0.0.1", "the relay on this computer");
+
+        // Letters that are controls of the players, and the colon without Shift.
+        for _ in 0..9 {
+            tap(&mut lobby, &mut input, VirtualKey::Backspace.as_u8());
+        }
+        let keys = [b'L', b'F', b'2', VirtualKey::OemMinus.as_u8(), b'A'];
+        let port = [VirtualKey::Oem1.as_u8(), b'8', b'0'];
+        for vk in keys.into_iter().chain(port) {
+            assert_eq!(tap(&mut lobby, &mut input, vk), vec![]);
+        }
+        assert_eq!(lobby.room_server, "lf2-a:80");
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), vec![ok.clone()]);
+        assert_eq!(lobby.state, NetLobbyState::RoomCodeInput);
+
+        // A room has six digits, nothing else can be typed and nothing shorter be sent.
+        for vk in [b'1', b'J', b'2', b'3'] {
+            tap(&mut lobby, &mut input, vk);
+        }
+        assert_eq!(lobby.room_code, "123");
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), vec![]);
+        for vk in [b'4', b'5', b'6', b'7'] {
+            tap(&mut lobby, &mut input, vk);
+        }
+        let enter = RoomCommand::Enter {
+            server: "lf2-a:80".into(),
+            code: "123456".into(),
+        };
+        assert_eq!(
+            tap(&mut lobby, &mut input, ENTER),
+            vec![ok.clone(), HostAction::Room(enter)]
+        );
+        assert_eq!(lobby.state, NetLobbyState::RoomConnecting);
+        assert_eq!(lobby.status_msg, "Connecting to lf2-a:80...");
+
+        let leave = vec![
+            HostAction::PlayUiSound(UiSoundId::Cancel),
+            HostAction::Room(RoomCommand::Leave),
+        ];
+        assert_eq!(tap(&mut lobby, &mut input, ESCAPE), leave);
+        assert_eq!(lobby.state, NetLobbyState::Menu);
+
+        // Without a number the service opens a new room. The address is still there.
+        tap(&mut lobby, &mut input, ENTER);
+        tap(&mut lobby, &mut input, ENTER);
+        let enter = RoomCommand::Enter {
+            server: "lf2-a:80".into(),
+            code: String::new(),
+        };
+        assert_eq!(
+            tap(&mut lobby, &mut input, ENTER),
+            vec![ok, HostAction::Room(enter)]
+        );
+    }
+
+    #[test]
+    fn the_lines_of_a_room_are_chosen_and_changed_with_the_keys_of_a_player() {
+        let ctrl = ControlConfig::authentic_defaults();
+        let key = |action| ctrl.action_key(0, action) as u8;
+        let row = |item, adjustable| RoomRow {
+            item,
+            label: String::new(),
+            value: String::new(),
+            adjustable,
+        };
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.show_room();
+        assert_eq!(tap(&mut lobby, &mut input, key(CtrlAction::Attack)), vec![]);
+        lobby.room.rows = vec![row(RoomItem::Fighter, true), row(RoomItem::Ready, false)];
+
+        let command = |actions: Vec<HostAction>| match &actions[..] {
+            [HostAction::PlayUiSound(UiSoundId::Ok), HostAction::Room(command)] => command.clone(),
+            other => panic!("{other:?}"),
+        };
+        let fighter = RoomItem::Fighter;
+        assert_eq!(
+            command(tap(&mut lobby, &mut input, key(CtrlAction::Left))),
+            RoomCommand::Adjust {
+                item: fighter,
+                step: -1
+            }
+        );
+        assert_eq!(
+            command(tap(&mut lobby, &mut input, key(CtrlAction::Attack))),
+            RoomCommand::Choose(fighter)
+        );
+        assert_eq!(tap(&mut lobby, &mut input, key(CtrlAction::Down)), vec![]);
+        assert_eq!(lobby.room.cursor, Some(RoomItem::Ready));
+        assert_eq!(
+            tap(&mut lobby, &mut input, key(CtrlAction::Right)),
+            vec![],
+            "nothing to change"
+        );
+        assert_eq!(
+            command(tap(&mut lobby, &mut input, VirtualKey::Return.as_u8())),
+            RoomCommand::Choose(RoomItem::Ready)
+        );
+
+        // The line is gone, for example because somebody else is the host now.
+        lobby.room.rows.pop();
+        assert_eq!(lobby.room.cursor_row(), 0);
+        assert_eq!(
+            tap(&mut lobby, &mut input, VirtualKey::Escape.as_u8()),
+            vec![
+                HostAction::PlayUiSound(UiSoundId::Cancel),
+                HostAction::Room(RoomCommand::Leave)
+            ]
+        );
+        assert_eq!(lobby.state, NetLobbyState::Room, "until the service agrees");
     }
 
     #[test]

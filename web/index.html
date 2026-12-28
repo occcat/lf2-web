@@ -244,6 +244,7 @@
     margin: 0 0 0 auto; min-width: 0; text-align: right; color: var(--fg-2); overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
   }
+  #devCache { white-space: pre-line; }
   dialog {
     color: var(--fg); background: var(--pop); border: 0; border-radius: 14px; box-shadow: var(--shadow);
     overflow: auto; padding: 24px; width: min(460px, 92vw); max-height: 90dvh;
@@ -2550,11 +2551,11 @@ function updateDrawerScopeButtons() {
   };
 
   function cacheSummary({problem, kept, network, cache}) {
-    const size = ({bytes}) => (bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0) + ' MB';
+    const size = ({bytes}) => (bytes / 1e6).toFixed(bytes && bytes < 1e7 ? 1 : 0);
     const state = {
-      unavailable: '浏览器不允许保存', failed: '保存出错，已停止', full: `空间不足，只存了 ${size(kept)}`,
-    }[problem] || '已存 ' + size(kept);
-    return `${state} · 本次下载 ${size(network)}，从缓存读取 ${size(cache)}`;
+      unavailable: '浏览器不允许保存', failed: '保存出错，已停止', full: `空间不足，只存了 ${size(kept)} MB`,
+    }[problem] || `已存 ${size(kept)} MB`;
+    return `${state}\n下载 ${size(network)} · 读取 ${size(cache)} MB`;
   }
 
   let lastStatus = '';

@@ -108,20 +108,25 @@ except ImportError:
     _zstandard = None
 
 
+def read_unpacked(root, url):
+    """The bytes behind an address in a manifest, decompressed if necessary."""
+    source = (root / url).resolve()
+    if not source.is_relative_to(root.resolve()):
+        raise ValueError(f"资源路径超出目录 {url}")
+    raw = source.read_bytes()
+    if source.suffix != ".zst":
+        return raw
+    if _zstandard is None:
+        raise SystemExit("读取压缩过的资源需要 Python 包 zstandard，"
+                         "请运行 python -m pip install -r requirements.txt。")
+    return _zstandard.ZstdDecompressor().decompress(raw)
+
+
 def read_asset(files, root, path, family):
     entry = files.get(path.lower().replace("\\", "/"))
     if not entry:
         return ""
-    source = (root / entry["url"]).resolve()
-    if not source.is_relative_to(root.resolve()):
-        raise ValueError(f"资源路径超出目录 {path}")
-    raw = source.read_bytes()
-    if source.suffix == ".zst":
-        if _zstandard is None:
-            raise SystemExit("读取压缩过的资源需要 Python 包 zstandard，"
-                             "请运行 python -m pip install -r requirements.txt。")
-        raw = _zstandard.ZstdDecompressor().decompress(raw)
-    return decrypt_dat(raw).decode("cp950" if family == "kate" else "latin1", errors="replace")
+    return decrypt_dat(read_unpacked(root, entry["url"])).decode("cp950" if family == "kate" else "latin1", errors="replace")
 
 
 def bandit_transform_chain(frames):

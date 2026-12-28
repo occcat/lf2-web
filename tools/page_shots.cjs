@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {parseArgs} = require('node:util');
+const zlib = require('node:zlib');
 const checks = require('./page_checks.cjs');
 const {parseObject, spritePoints} = require('./page_objects.cjs');
 const {Browser, EDITIONS, serve} = require('./page_browser.cjs');
@@ -31,7 +32,9 @@ class GameData {
 
   read(name) {
     const url = this.files.get(this.normal(name));
-    return url ? fs.readFileSync(path.join(this.assets, url)) : null;
+    if (!url) return null;
+    const bytes = fs.readFileSync(path.join(this.assets, url));
+    return url.endsWith('.zst') ? zlib.zstdDecompressSync(bytes) : bytes;
   }
 
   image(name, keyed = false) {

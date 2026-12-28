@@ -836,8 +836,8 @@
 </dialog>
 <div id="toast" role="status"></div>
 
-<script src="assets.js?v=20261228b"></script>
-<script src="online.js?v=20261228a"></script>
+<script src="assets.js?v=20261228c"></script>
+<script src="online.js?v=20261228c"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -2024,24 +2024,27 @@ function icon(name) {
   // be anywhere: a link is relative to this page or complete, and may lead elsewhere by a redirect.
   const manifestOf = edition => ({url: 'manifests/' + edition + '.json?v=' + BUILD_VER});
 
-  // Links can expire. Gives the files of this edition the links that the server hands out now.
+  // Links can expire. Gives the files of this edition the links that the server hands out now. Tells whether it answers.
   let renewing = null;
   function renewLinks() {
     return renewing ??= (async () => {
       const manifest = activeManifest;
       const res = await fetch(manifestOf(activeEdition).url, {cache: 'no-cache'});
-      if (!res.ok) return;
+      if (!res.ok) return true;
       const now = await res.json();
-      if (manifest !== activeManifest) return;
+      if (manifest !== activeManifest) return true;
       const links = new Map(Object.values(now.files).map(({url}) => [assetName(url), url]));
       for (const info of Object.values(manifest.files)) info.url = links.get(assetName(info.url)) ?? info.url;
       useMusicOf(now);
-    })().catch(() => {}).finally(() => { renewing = null; }); // The old links will tell what is wrong.
+      return true;
+    })().catch(() => false).finally(() => { renewing = null; }); // The old links will tell what is wrong.
   }
 
   // Fetches and reads `file.url`. `what` names the file in the message for the player, if it never arrives. `renew` may
   // give the file another link when the server turns this one down. Another origin can do that without letting on.
+  // See createAssetQueue for `gone` and `offline`.
   async function download(what, file, signal, read, {cache, renew, priority}) {
+    let answered = false;
     for (let tries = 1; ; tries++) {
       const {url} = file;
       let status = 0;
@@ -2053,14 +2056,18 @@ function icon(name) {
         return await read(res);
       } catch (cause) {
         if (signal.aborted) throw cause;
+        answered ||= status > 0;
         if (tries === 4) {
           const reason = cause.wrong ? `${what} 与资源清单不符`
             : status < 400 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
-          throw Object.assign(new Error(reason + '。请检查网络，然后刷新页面重试。', {cause}), {explained: true});
+          throw Object.assign(new Error(reason + '。请检查网络，然后刷新页面重试。', {cause}), {
+            explained: true, offline: !answered,
+            gone: !!cause.wrong || status >= 400 && status < 500 && status !== 408 && status !== 429,
+          });
         }
         await new Promise(r => setTimeout(r, 120 * tries));
         if (renew && [0, 401, 403, 404].includes(status) && file.url === url) {
-          await renew();
+          answered = await renew() || answered;
           renew = null;
         }
         if (signal.aborted) throw cause;
@@ -2091,27 +2098,48 @@ function icon(name) {
     return [...groups, ...paths.filter(path => path.startsWith('bg/')), ...paths.filter(path => !replays(path)), ...paths.filter(replays)];
   }
 
-  // 选人时先取光标所在和已选的角色，进入对局后先取这一局马上要用的，见 docs/loading.md。
+  // 对局会等引擎叫得出名字的文件。取不到的要去掉，否则一直等下去。
+  let givenUp = null;
+  function expectFiles() {
+    const lost = queue.lost();
+    if (lost.join() === givenUp) return;
+    givenUp = lost.join();
+    Module.expectFiles(Object.keys(activeManifest.files).filter(path => !lost.includes(path)));
+  }
+
+  const withoutJukebox = groups => groups.filter(group => group.kind !== 'jukebox').flatMap(group => group.paths);
+
+  // 选人时先取光标所在和已选的角色。进入对局后，引擎知道正在等什么、接下来要什么。见 docs/loading.md。
   let steered = '';
+  let gathering = new Set();
   function steerLoading(st) {
-    if (!queue || queue.stats().here.files === queue.stats().total.files) return;
-    const playing = st.scene === 3 || st.scene === 4;
+    if (!queue) return;
+    expectFiles();
+    if (queue.stats().here.files === queue.stats().total.files) return;
+    const playing = st.scene === 3 || st.scene === 4 || st.missingFiles > 0;
     const ids = [...new Set([
       ...(playing ? st.fighters.map(fighter => fighter.id) : st.humanPlayers.map(player => player.charId)),
       ...st.armies.flatMap(army => army.units.map(unit => unit.id)),
     ])].filter(id => id >= 0);
     const stage = playing ? (st.stageMode ? st.stageId : -1) : st.scene === 2 && st.modeCursor === 1 ? 0 : -1;
-    const wave = playing ? (st.survivalWave ? st.survivalWave - 1 : st.stagePhase) : 0;
     const arena = stage < 0 && (playing || ids.length) ? st.activeBgId : -1;
-    const plan = [playing, ids, arena, stage, stage < 0 ? 0 : wave].join();
-    if (plan === steered) return;
+    const plan = [playing, ids, arena, stage].join();
+    if (plan === steered && !st.missingFiles) return;
     steered = plan;
-    const {groups} = Module.battleAssets(ids, arena, stage, wave);
-    const first = [groups.find(group => group.kind === 'arena'), groups.find(group => group.kind === 'wave')];
-    const now = groups.filter(group => group.kind === 'object' || first.includes(group));
-    // A failure has been told already, and the file is tried again later.
-    if (playing) queue.need(now.flatMap(group => group.paths)).catch(() => {});
-    queue.prefer(groups.filter(group => group.kind !== 'jukebox').flatMap(group => group.paths));
+    if (!playing) return queue.prefer(withoutJukebox(Module.battleAssets(ids, arena, stage, 0).groups));
+    const {missing, next} = Module.wantedFiles();
+    if (missing.some(path => !gathering.has(path))) {
+      gathering = new Set(missing);
+      queue.gather(missing);
+    }
+    queue.prefer(withoutJukebox(next));
+  }
+
+  // 联机对局打起来以后不等文件，所以各人在房间里就要取齐。返回的 Promise 到齐时完成。
+  function gatherBattle(ids, arena, stage, progress) {
+    const {groups} = Module.battleAssets(ids, arena, stage, 0);
+    queue.prefer(withoutJukebox(groups));
+    return queue.gather(window.openingFiles(groups), progress);
   }
 
   async function mountEdition(editionKey) {
@@ -2162,6 +2190,8 @@ function icon(name) {
 
       await assets.begin(editionKey, entries.map(([, info]) => info.url));
       steered = '';
+      gathering.clear();
+      givenUp = null;
       let warned = -Infinity;
       queue = window.createAssetQueue({
         // The engine never reads .db and .mid.
@@ -2175,7 +2205,8 @@ function icon(name) {
         failed() {
           if (!window.__lf2KateWeb.isReady() || performance.now() - warned < 60000) return;
           warned = performance.now();
-          toast('部分游戏文件下载失败，稍后自动重试');
+          toast(window.__lf2KateWeb.getState().waitingForFiles
+            ? '对局需要的文件下载失败，正在重试，按 Esc 可以返回' : '部分游戏文件下载失败，稍后自动重试');
         },
         finished: () => assets.settle(),
       });
@@ -2195,6 +2226,7 @@ function icon(name) {
       for (const path of early) later.delete(path);
       await bring('标题画面', paths.filter(path => !later.has(path) && !path.endsWith('.lfr')), 20, 100);
 
+      expectFiles();
       restoreKeys(editionKey);
       if (Module._lf2_web_set_master_volume) Module._lf2_web_set_master_volume(masterVolPct);
       syncKeys(window.__lf2KateWeb.getState());
@@ -2759,7 +2791,7 @@ function updateDrawerScopeButtons() {
     return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
   }
 
-  const BUILD_VER = '20261228a';
+  const BUILD_VER = '20261228c';
   window.Module = {
     canvas,
     noInitialRun: true,
@@ -2782,10 +2814,10 @@ function updateDrawerScopeButtons() {
   };
   const network = window.installOnline({
     game: window.__lf2KateWeb, manifest: () => activeManifest, canvas, escapeText,
-    beforeOpen() { showFunctions(false); closePanels(); },
+    beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle,
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261228a" onerror="Module.onAbort()"></script>
+<script src="lf2_kate.js?v=20261228c" onerror="Module.onAbort()"></script>
 </body>
 </html>

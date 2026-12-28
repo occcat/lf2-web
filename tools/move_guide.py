@@ -126,7 +126,10 @@ def read_asset(files, root, path, family):
     entry = files.get(path.lower().replace("\\", "/"))
     if not entry:
         return ""
-    return decrypt_dat(read_unpacked(root, entry["url"])).decode("cp950" if family == "kate" else "latin1", errors="replace")
+    raw = read_unpacked(root, entry["url"])
+    # Like the engine, which never takes other files for encrypted ones.
+    text = decrypt_dat(raw) if path.lower().endswith(".dat") else raw
+    return text.decode("cp950" if family == "kate" else "latin1", errors="replace")
 
 
 def bandit_transform_chain(frames):

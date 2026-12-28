@@ -4,6 +4,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 import build_pack
@@ -54,6 +55,16 @@ class BuildPackTest(unittest.TestCase):
 
             disk_manifest = json.loads((out / "pack.json").read_text(encoding="utf-8"))
             self.assertEqual(disk_manifest, manifest)
+
+    def test_encrypted_data_is_packed_as_the_text_the_engine_reads(self) -> None:
+        text = b"<bmp_begin>\r\nname: Hero\r\n<bmp_end>\r\n<frame> 0 standing\r\n   pic: 0\r\n<frame_end>\r\n" * 3
+        # The key runs through the header as well: byte 123 of the file takes letter 123 % 37 = 12.
+        key = b"SiuHungIsAGoodBearBecauseHeIsVeryGood"
+        encrypted = bytes((byte + key[i % 37]) & 0xFF for i, byte in enumerate(bytes(123) + text))
+        for packed in (encrypted, text):
+            self.assertEqual(build_pack.encode_asset("data/hero.dat", packed, "raw"), ("raw", text, len(text)))
+            codec, wire, size = build_pack.encode_asset("data/hero.dat", packed, "zlib")
+            self.assertEqual((codec, zlib.decompress(wire), size), ("zlib", text, len(text)))
 
 
 if __name__ == "__main__":

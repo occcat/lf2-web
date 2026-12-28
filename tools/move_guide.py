@@ -33,6 +33,15 @@ def decrypt_dat(raw: bytes) -> bytes:
     return bytes((byte - shift) & 0xFF for byte, shift in zip(raw[HEADER_SIZE:], key))
 
 
+def dat_to_pack(raw: bytes) -> bytes:
+    """The text of an encrypted `.dat`, which compresses far better than the ciphertext.
+
+    Returns `raw` when the engine would not recognize the text and decrypt it a second time.
+    """
+    plain = decrypt_dat(raw)
+    return plain if looks_like_plain_dat(plain) else raw
+
+
 PRIORITY_BY_FAMILY = {
     "kate":    {7: 0, 51: 1, 52: 2, 8: 3, 34: 4, 54: 5, 60: 6, 39: 7, 38: 8},
     "ntsd":    {2: 0, 11: 1, 3: 2, 9: 3, 16: 4, 7: 5, 1: 6, 21: 7, 20: 8, 10: 9, 50: 10, 52: 11, 38: 12},

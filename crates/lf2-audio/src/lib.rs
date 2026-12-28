@@ -37,7 +37,7 @@ pub use stream::{
 pub use tracked::TrackedSound;
 pub use wav::{
     build_pcm_wav, decode_wav, decode_wav_delta_pcm, encode_dp1_wav, encode_wav_delta_pcm,
-    unwrap_wav_blob, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
+    unpacked_wav_len, unwrap_wav_blob, WavError, DP1_MAGIC, TARGET_SAMPLE_RATE,
 };
 
 #[cfg(test)]

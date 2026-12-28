@@ -573,6 +573,33 @@ def strip_ntsd_grid_green(raw: bytes, max_y: int = 410, bmp_stats: dict | None =
     return bytes(norm)
 
 
+def apply_overrides(cas: "Cas", folder: Path, edition: str, files: dict) -> int:
+    """Replaces pictures of an edition by the ones kept in `folder/<edition>/`, and returns how many.
+
+    A picture lies there under the path it has in the game, such as `sprite/sys/davis_f.bmp`, and
+    is packed like the one it replaces. Only pictures that the edition already has can be replaced:
+    a misspelled path would otherwise add a file that nothing shows. Data and sounds are left out
+    on purpose, so that nothing kept there can change how a match goes. Other files, such as notes
+    on where the pictures come from, are ignored.
+    """
+    root = folder / edition
+    if not root.is_dir():
+        return 0
+    pictures = {}
+    for path in sorted(root.rglob("*")):
+        vpath = path.relative_to(root).as_posix().lower()
+        if path.is_file() and vpath.endswith(".bmp") and not is_garbage(vpath):
+            pictures[vpath] = path
+    if unknown := sorted(set(pictures) - set(files)):
+        sys.exit(f"{root} 里有 {edition} 没有的贴图，只能替换已有的文件：\n" + "\n".join(unknown))
+    for vpath, path in pictures.items():
+        raw = path.read_bytes()
+        if raw[:2] != b"BM":
+            sys.exit(f"{path} 不是 BMP 位图。")
+        files[vpath] = cas.put(normalize_bmp_to_24bpp(raw), ".bmp", packing_of(vpath))
+    return len(pictures)
+
+
 class Cas:
     """The files in `dist/cas/`, named after their content and written by several threads."""
 
@@ -683,7 +710,64 @@ def write_report(dist_root: Path, cas: Cas, started: float, details: dict, editi
     print(json.dumps(report, ensure_ascii=True))
 
 
-def pack_from_dist(source: Path, dist_root: Path, compress_mode: str, started: float):
+def override_in_place(dist_root: Path, overrides: Path, started: float):
+    """Replaces pictures in the `dist/` that is there, whether it is compressed or not.
+
+    For those who have neither the original files nor an uncompressed build. Everything else stays
+    as it is, apart from the characters in the manifests, which are read from the files again.
+    """
+    manifests = {}
+    for edition in EDITION_FAMILIES:
+        path = dist_root / "manifests" / f"{edition}.json"
+        if not path.is_file():
+            sys.exit(f"缺少清单 {path}，请先完整打包一次。")
+        manifests[edition] = json.loads(path.read_text(encoding="utf-8"))
+    modes = {manifest.get("compression", "none") for manifest in manifests.values()}
+    if len(modes) != 1:
+        sys.exit("五份清单的压缩方式不一致，请重新完整打包。")
+    compress_mode = modes.pop()
+    if compress_mode == "zstd" and zstandard is None:
+        sys.exit("压缩资源需要 Python 包 zstandard，请运行 python -m pip install -r requirements.txt。")
+
+    cas = Cas(dist_root / "cas", compress_mode)
+    replaced = set()
+    counts = {}
+    for edition, manifest in manifests.items():
+        before = {vpath: entry["url"] for vpath, entry in manifest["files"].items()}
+        counts[edition] = apply_overrides(cas, overrides, edition, manifest["files"])
+        cas.finish()
+        replaced |= {before[vpath] for vpath, entry in manifest["files"].items() if entry["url"] != before[vpath]}
+    if not any(counts.values()):
+        sys.exit(f"{overrides} 里没有可以替换的贴图，见 docs/resources.md。")
+    editions = {
+        edition: write_manifest(
+            dist_root, cas, edition, manifest["family"], manifest["files"], manifest["bgm"], manifest["silentBgm"])
+        for edition, manifest in manifests.items()
+    }
+    # Only what was replaced may go, and only if no edition shows it any more.
+    named = {entry["url"] for manifest in manifests.values() for entry in manifest["files"].values()}
+    removed = 0
+    for url in sorted(replaced - named):
+        (dist_root / url).unlink(missing_ok=True)
+        removed += 1
+
+    report_path = dist_root / "asset_report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+    sizes = [path.stat().st_size for path in cas.folder.iterdir()]
+    report.update({
+        "compressionMode": compress_mode,
+        "casUniqueFiles": len(sizes),
+        "casTotalMB": round(sum(sizes) / (1024 * 1024), 2),
+        "removedStaleCas": removed,
+        "overriddenFiles": {edition: count for edition, count in counts.items() if count},
+        "editions": editions,
+        "elapsedSec": round(time.time() - started, 2),
+    })
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=True))
+
+
+def pack_from_dist(source: Path, dist_root: Path, overrides: Path, compress_mode: str, started: float):
     """Packs an uncompressed `dist/` again, for those who no longer have the original files.
 
     The result is the same as from the original files, because an uncompressed `cas/` holds
@@ -713,6 +797,7 @@ def pack_from_dist(source: Path, dist_root: Path, compress_mode: str, started: f
         (dist_root / folder).mkdir(parents=True, exist_ok=True)
     garbage = 0
     editions = {}
+    overridden = {}
     for edition, manifest in manifests.items():
         files = {}
         for vpath, entry in manifest["files"].items():
@@ -721,6 +806,7 @@ def pack_from_dist(source: Path, dist_root: Path, compress_mode: str, started: f
                 garbage += is_garbage(vpath)
                 continue
             files[vpath] = cas.put((source / entry["url"]).read_bytes(), extension or ".bin", packing_of(vpath))
+        overridden[edition] = apply_overrides(cas, overrides, edition, files)
         music = {*manifest["bgm"].values(), *manifest["silentBgm"], *filter(None, manifest["silentBgm"].values())}
         for track in sorted(music):
             target = dist_root / track
@@ -730,7 +816,11 @@ def pack_from_dist(source: Path, dist_root: Path, compress_mode: str, started: f
             dist_root, cas, edition, manifest["family"], files, manifest["bgm"], manifest["silentBgm"])
     if (source / "movesheet.png").is_file():
         shutil.copy2(source / "movesheet.png", dist_root)
-    write_report(dist_root, cas, started, {"source": "dist", "skippedGarbageCount": garbage}, editions)
+    write_report(dist_root, cas, started, {
+        "source": "dist",
+        "skippedGarbageCount": garbage,
+        "overriddenFiles": {edition: count for edition, count in overridden.items() if count},
+    }, editions)
 
 
 def main(argv=None):
@@ -747,7 +837,17 @@ def main(argv=None):
         "--from-dist", type=Path, metavar="DIR",
         help="pack the files of an uncompressed dist/ elsewhere again, instead of the original resources",
     )
+    parser.add_argument(
+        "--overrides-only", action="store_true",
+        help="only replace pictures in the dist/ that is there by those in resources/overrides/",
+    )
     options = parser.parse_args(argv)
+    resources = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
+    overrides = resources / "overrides"
+    if options.overrides_only:
+        if options.from_dist:
+            parser.error("--overrides-only changes the dist/ that is there, without --from-dist")
+        return override_in_place(ROOT / "dist", overrides, t0)
     compress_mode = options.compress
     if compress_mode not in ("none", "zstd"):
         parser.error(f"unknown compression {compress_mode!r}, use zstd or none")
@@ -755,9 +855,8 @@ def main(argv=None):
         sys.exit("压缩资源需要 Python 包 zstandard，请运行 python -m pip install -r requirements.txt。\n"
                  "确实不想压缩时，显式传入 --compress none。")
     if options.from_dist:
-        return pack_from_dist(options.from_dist.expanduser().resolve(), ROOT / "dist", compress_mode, t0)
+        return pack_from_dist(options.from_dist.expanduser().resolve(), ROOT / "dist", overrides, compress_mode, t0)
 
-    resources = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
     kate_v100_root = resources / "kate"
     kate_v091_rsrc = resources / "kate-ui"
     vanilla_root = resources / "vanilla"
@@ -885,6 +984,7 @@ def main(argv=None):
     skipped_mirrors = 0
     skipped_garbage = 0
     editions_meta = {}
+    overridden = {}
 
     for ver_key, family, vdir, base_ui_map in editions:
         files_map = dict(base_ui_map)
@@ -922,6 +1022,7 @@ def main(argv=None):
                         continue
                 files_map[vpath] = cas.put(raw, ext or ".bin", packing_of(vpath))
 
+        overridden[ver_key] = apply_overrides(cas, overrides, ver_key, files_map)
         editions_meta[ver_key] = write_manifest(
             ROOT / "dist", cas, ver_key, family, files_map,
             bgm_by_family[family], kate_silence if family == "kate" else {})
@@ -933,6 +1034,7 @@ def main(argv=None):
         "quarantinedCount": len(quarantined),
         "skippedMirrorsCount": skipped_mirrors,
         "skippedGarbageCount": skipped_garbage,
+        "overriddenFiles": {edition: count for edition, count in overridden.items() if count},
     }, editions_meta)
 
 

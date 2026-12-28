@@ -26,10 +26,12 @@ resources/
 │   │   ├── data/data.txt
 │   │   └── bgm/
 │   └── 凱特大改版招式表.png      可选的图鉴页
-└── kate-ui/                    凯特 V0.91 的 .bmp 界面位图
-    ├── rsrc_ver1/
-    ├── rsrc_ver2/
-    └── rsrc_ver3/
+├── kate-ui/                    凯特 V0.91 的 .bmp 界面位图
+│   ├── rsrc_ver1/
+│   ├── rsrc_ver2/
+│   └── rsrc_ver3/
+└── overrides/                  可选：自己换掉的贴图，见下文「替换个别贴图」
+    └── ntsd/sprite/sys/sakura_f.bmp
 ```
 
 凯特三个模式共用 Ver3 的音乐。各自的位图目录中请直接放置 `.bmp` 文件，保留原始文件名。打包时会自动跳过 `.db`（含 `Thumbs.db`）、`desktop.ini`、`.DS_Store`、引擎不会播放的 `.mid` 和冗余 `*_mirror.bmp`，不分大小写，同时完整保留被 `.dat` 引用的精灵贴图（如 `jack_b.bmp`、`sharingan*_b.bmp`）。
@@ -67,6 +69,31 @@ python tools/build_engine.py --release
 两条路径共用写 `cas/` 和清单的代码，同一份资源得到的 `cas/`、`manifests/` 和 `bgm/` 逐字节相同，[test_web.py](../tests/test_web.py) 用合成资源核对这一点。未压缩的 `cas/` 正是压缩前的那份内容，垃圾文件会按现在的规则去掉。脚本先核对每个文件与文件名里的摘要，缺失或损坏时什么都不写。
 
 有两点限制。旧脚本打包时漏掉的文件无法补回，例如 2026 年 12 月 25 日之前打的包缺忍者版的 `mirror.bmp` 与 `mirror2.bmp`，要用原始资源重打才有。压缩过的 `dist/` 不能当来源，其中的 `.dat` 已经不是原来的密文，所以旧的 `dist-old` 确认不再需要后才删。
+
+### 替换个别贴图
+
+想换掉某个版本的几张贴图时，把新图放进 `resources/overrides/<版本>/`，路径和文件名照它在游戏里的写法，大小写不限。版本是 `vanilla`、`ntsd`、`ver1`、`ver2`、`ver3` 之一，每个版本各放各的。例如忍者版的大头像：
+
+```text
+resources/overrides/ntsd/sprite/sys/sakura_f.bmp
+```
+
+之后每一种打包都会用它，从原始资源打包和用 `--from-dist` 重新打包都一样。手边只有一份打好的 `dist/`（压缩过的也行）时，直接在原地替换，结果与重新打包相同：
+
+```bash
+python tools/build_assets.py --overrides-only
+python tools/build_engine.py --release
+```
+
+- **只能换贴图，只能换这个版本本来就有的文件。** 路径写错时脚本列出对不上的文件并退出，什么都不改。数据和音效不在此列，所以放在这里的东西改不了对局规则，联机双方的校验结果也不变。
+- 新图要是 `.bmp`，按它所替换的文件同样的方式入库：大头像不压缩，其余贴图照常压缩。尺寸不检查，换大头像时用原来的 120×120。
+- 目录里别的文件会被忽略，可以把图片的来源记在旁边，例如 `resources/overrides/ntsd/SOURCES.md`。
+- 原地替换只改被换掉的文件和清单，换下来的旧文件没有别的版本在用时删掉。清单里的角色信息会顺便按现在的规则重新读一遍。
+- 换了几张记在 `dist/asset_report.json` 的 `overriddenFiles` 里。想换回去，把图从 `overrides/` 里拿走，再从原始资源或未压缩的 `dist/` 打包一次。原地替换不留旧图，换不回去。
+
+选人画面和网页右侧的招式表用的是同一张大头像：清单里每个角色的 `head` 记着人物数据 `head:` 一行指的文件，招式表按它取图。所以换掉一张大头像，两处一起变。
+
+`resources/` 不进仓库，这些图只在本机。放进去的图片版权归各自的作者，公开部署前自己确认能不能用。
 
 ## 压缩
 

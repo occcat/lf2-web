@@ -36,7 +36,7 @@ const BATTLE_TEXTURES: [(&str, bool); 14] = [
 const DEFAULT_ARENA_TEXTURES: [&str; 3] = ["BACK99_1.bmp", "BACK99_2.bmp", "BACK99_3.bmp"];
 
 /// Survival waves repeat their line-up from here on.
-const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
+pub(crate) const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;
 
 /// Work done per frame while a battle is running: sheets to rebuild after switching edge
 /// smoothing, and the music of the next chapter online. About a millisecond in the browser.
@@ -368,8 +368,28 @@ impl Lf2App {
 }
 
 /// The arena a stage is played in, see `WorldState`'s stage-clear progression.
-fn stage_background(db: &AssetDb, stage_id: u32) -> Option<&BackgroundDef> {
-    db.backgrounds.get((stage_id / 10).min(5) as usize + 1)
+pub(crate) fn stage_background(db: &AssetDb, stage_id: u32) -> Option<&BackgroundDef> {
+    db.backgrounds.get(stage_background_index(stage_id))
+}
+
+fn stage_background_index(stage_id: u32) -> usize {
+    (stage_id / 10).min(5) as usize + 1
+}
+
+/// The arena, and its place in the list, of a match that starts with `stage_id`. Editions without a
+/// Survival stage or with fewer arenas make do with another one.
+pub(crate) fn first_stage_background(
+    db: &AssetDb,
+    stage_id: u32,
+) -> Option<(usize, &BackgroundDef)> {
+    let arenas = || db.backgrounds.iter().enumerate();
+    let mut index = stage_background_index(stage_id);
+    if stage_id >= 50 && db.stages.get(50).is_none() {
+        let narrow = arenas().find(|(_, bg)| (794..=1280).contains(&bg.width));
+        index = narrow.map_or(index, |(narrow, _)| narrow);
+    }
+    let by_index = db.backgrounds.get(index).map(|bg| (index, bg));
+    by_index.or_else(|| arenas().find(|(_, bg)| bg.id == index as i32))
 }
 
 #[cfg(test)]

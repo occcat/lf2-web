@@ -351,8 +351,12 @@ def build_characters(files, family, root: Path):
         name = match[1].strip() if match else f"ID_{cid}"
         frames = parse_frames(text)
         repair_move_frames(family, cid, frames, kate_bandit=kate_bandit)
+        # The large face that the character selection shows, as the key of the manifest. Several
+        # fighters can have the same name, and the file need not be called like the fighter.
+        head = re.search(r"\bhead:[ \t]*([^\s]+)", text)
         chars.append({
             "id": cid, "name": name, "nameZh": character_name(family, cid),
+            **({"head": head[1].replace("\\", "/").lower()} if head else {}),
             "featured": cid in priority, "secret": not 1 <= cid <= 29,
             "moves": moves_for(family, cid, frames) if cid else [],
         })

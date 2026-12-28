@@ -156,6 +156,37 @@ class WebTests(unittest.TestCase):
             subprocess.run(["node", "--check"], input=script.encode(), check=True)
         subprocess.run(["node", "--check", str(ROOT / "web/lf2_loader.js")], check=True)
 
+    def test_the_move_list_shows_the_face_of_the_character_selection(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        function = re.search(r"\n  function portrait\(character\) \{.*?\n  \}\n", html, re.S)[0]
+        script = function + """
+          const escapeText = text => String(text);
+          const assetName = url => url.split('/').pop();
+          const face = name => ({url: `cas/${name}.bmp`});
+          const activeManifest = {files: {
+            'sprite/sys/lee_f.bmp': face('aa01'), 'sprite/sys/naruto_f.bmp': face('aa02'),
+            'sprite/sys/kyubi_f.bmp': face('aa03'), 'sprite/kate/kate_f.bmp': face('aa04'),
+            'sprite/sys/packed_f.bmp': {url: 'cas/aa05-bb.bmp.zst'},
+          }};
+          const shown = character => (portrait(character).match(/src="([^"]*)"/) || [null, null])[1];
+          console.log(JSON.stringify([
+            // The file need not be called like the fighter.
+            shown({name: 'Rock_Lee', head: 'sprite/sys/lee_f.bmp'}),
+            // Two fighters with one name each get their own face.
+            shown({name: 'Naruto', head: 'sprite/sys/naruto_f.bmp'}),
+            shown({name: 'Naruto', head: 'sprite/sys/kyubi_f.bmp'}),
+            // Manifests from before only know the name.
+            shown({name: 'Kate'}), shown({name: 'Naruto'}),
+            // A face the edition does not ship, and one a browser cannot show.
+            shown({name: 'Rock_Lee', head: 'sprite/sys/missing_f.bmp'}),
+            shown({name: 'Packed', head: 'sprite/sys/packed_f.bmp'}),
+          ]));
+        """
+        result = subprocess.run(["node", "-e", script], capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(result.stdout), [
+            "cas/aa01.bmp", "cas/aa02.bmp", "cas/aa03.bmp", "cas/aa04.bmp", "cas/aa02.bmp", None, None,
+        ])
+
     def run_build_engine(self, *args, wasm_opt="/opt/wasm-opt", debug=False):
         """Run the build script on a fake checkout. cargo and wasm-opt are replaced by stand-ins."""
         build_engine = import_build_engine()

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import zstandard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from move_guide import moves_for, parse_frames, read_asset, read_unpacked, repair_move_frames
+from move_guide import build_characters, moves_for, parse_frames, read_asset, read_unpacked, repair_move_frames
 from move_names import character_name
 
 
@@ -125,6 +125,28 @@ class MoveGuideTests(unittest.TestCase):
                 read_unpacked(root, "../outside")
             with patch("move_guide._zstandard", None), self.assertRaisesRegex(SystemExit, "zstandard.*requirements.txt"):
                 read_asset(files, root, "data/packed.txt", "kate")
+
+    def test_characters_name_the_face_their_data_names(self):
+        fighter = "<bmp_begin>\nname: {name}\n{head}small: sprite\\sys\\x_s.bmp\n<bmp_end>\n<frame> 0 standing\n<frame_end>"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            texts = {
+                "data/data.txt": "<object>\nid: 7 type: 0 file: data\\lee.dat\nid: 38 type: 0 file: data\\cs2.dat\n"
+                                 "id: 30 type: 0 file: data\\plain.dat\n<object_end>",
+                # Not called like the fighter, and written the way Windows does.
+                "data/lee.dat": fighter.format(name="Rock_Lee", head="head: Sprite\\SYS\\Lee_F.bmp\n"),
+                # Two fighters may have the same name and different faces.
+                "data/cs2.dat": fighter.format(name="Sasuke", head="head:\tsprite\\sys\\sasuke_cs2_f.bmp  \n"),
+                "data/plain.dat": fighter.format(name="Enemy", head=""),
+            }
+            files = {}
+            for name, text in texts.items():
+                (root / Path(name).name).write_bytes(text.encode("latin1"))
+                files[name] = {"url": Path(name).name}
+            # The engine never decrypts what is plain text already.
+            with patch("move_guide.decrypt_dat", lambda raw: raw):
+                heads = {c["id"]: c.get("head") for c in build_characters(files, "ntsd", root)}
+        self.assertEqual(heads, {7: "sprite/sys/lee_f.bmp", 38: "sprite/sys/sasuke_cs2_f.bmp", 30: None})
 
     def test_state_only_cycle_and_single_key_alternatives(self):
         moves = guide("""

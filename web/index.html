@@ -2345,7 +2345,9 @@ function updateDrawerScopeButtons() {
   function portrait(character) {
     const name = character.name.toLowerCase().replaceAll(' ', '_');
     const files = activeManifest.files;
-    const entry = files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
+    // The face that the fighter's own data names is the one the character selection shows. The
+    // name only stands in for manifests that do not tell it.
+    const entry = files[character.head] || files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
     if (!entry || !/^[a-f0-9]+\.bmp$/.test(assetName(entry.url))) {
       return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }

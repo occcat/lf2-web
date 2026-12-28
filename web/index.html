@@ -1248,6 +1248,7 @@
 
   function functionEnabled(n, st) {
     if (n >= 10) return true;
+    if (st.waitingForFiles) return n === 4;
     if (!st.inBattle || st.functionUnlocked == null) return false;
     if (n === 5 && st.paused) return false;
     if (st.playback) return [1, 2, 4, 5, 6].includes(n);
@@ -1259,7 +1260,7 @@
 
   function functionWarning(n, st) {
     if (n === 3) return st.unlimitedMp ? '锁定后本局无法关闭无限魔力' : '本局将禁用 F6–F9';
-    if (n === 4) return st.playback ? '即将退出回放' : '即将结束本局';
+    if (n === 4 && !st.waitingForFiles) return st.playback ? '即将退出回放' : '即将结束本局';
     if (n === 9 && st.stageMode) return '将同时清除道具和场上敌人';
     return '';
   }
@@ -1274,7 +1275,7 @@
     if (functionPanel.hidden) return;
     if (!st.inBattle || (confirmingKey && !functionEnabled(confirmingKey, st))) confirmingKey = 0;
     const labels = [
-      st.paused ? '继续游戏' : '暂停游戏', '单步推进', '锁定 F6–F9', st.playback ? '退出回放' : '结束本局',
+      st.paused ? '继续游戏' : '暂停游戏', '单步推进', '锁定 F6–F9', st.playback ? '退出回放' : st.waitingForFiles ? '放弃开局' : '结束本局',
       st.fastForward ? '恢复常速' : '加速游戏', st.playback ? '回放信息' : '无限魔力',
       st.canRematch ? '回满血蓝再战' : (st.stageMode ? '我方回满血蓝' : '全员回满血蓝'),
       '空投武器', st.stageMode ? '清道具和敌人' : '清除道具',
@@ -1300,6 +1301,7 @@
     if (functionButtons[0].inert) hint = '联机时可用 F10–F12 · 音量 ' + masterVolPct + '%';
     else if (confirmingKey) hint = functionWarning(confirmingKey, st) + '，再按一次确认';
     else if (st.functionUnlocked == null) hint = '请更新引擎补丁并重新构建 Wasm 以使用 F1–F9';
+    else if (st.waitingForFiles) hint = '正在下载对局文件，按 F4 可以返回';
     else if (!st.inBattle) hint = '进入战斗后可使用 F1–F9';
     else if (st.playback) hint = '回放中可用 F6 切换战斗信息';
     else if (st.functionLocked) hint = 'F6–F9 已锁定，新一局恢复可用';
@@ -2202,10 +2204,10 @@ function icon(name) {
           Module.FS.writeFile('/' + path, new Uint8Array(bytes));
           mountedNameByPath.set('/' + path, assetName(info.url));
         },
-        failed() {
+        failed({gone}) {
           if (!window.__lf2KateWeb.isReady() || performance.now() - warned < 60000) return;
           warned = performance.now();
-          toast(window.__lf2KateWeb.getState().waitingForFiles
+          toast(!gone && window.__lf2KateWeb.getState().waitingForFiles
             ? '对局需要的文件下载失败，正在重试，按 Esc 可以返回' : '部分游戏文件下载失败，稍后自动重试');
         },
         finished: () => assets.settle(),

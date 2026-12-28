@@ -320,6 +320,9 @@ class WebTests(unittest.TestCase):
         assert.ok(functionWarning(3, battle) && functionWarning(4, battle));
         assert.ok(functionWarning(9, {...battle, stageMode:true}));
         assert.equal(functionWarning(9, battle), '');
+        // Nothing is lost yet while the match waits for its files.
+        const waiting = {inBattle: false, waitingForFiles: true, functionUnlocked: true};
+        assert.deepEqual([enabled(waiting), functionWarning(4, waiting)], [[4, 10, 11, 12], '']);
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
@@ -570,7 +573,7 @@ class WebTests(unittest.TestCase):
             queue.gather(['sprite/3.bmp']).then(() => { over = true; });
             for (let i = 0; i < 400; i++) await wait();
             assert.deepEqual([without().length, over], [lost, !!lost], `${status} ${manifests}`);
-            assert.deepEqual(toasts, ['对局需要的文件下载失败，正在重试，按 Esc 可以返回']);
+            assert.deepEqual(toasts, [status === 'part' ? '部分游戏文件下载失败，稍后自动重试' : '对局需要的文件下载失败，正在重试，按 Esc 可以返回']);
           }
           answer = () => 200;
           await all();

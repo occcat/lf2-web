@@ -1364,6 +1364,7 @@ jump_distancez 3.0
         };
         let layers = text(lf2_web_asset_layers());
         assert!(layers.starts_with(r#"{"late":["#) && layers.contains("sprite/f.bmp"));
+        // The arena does not say what shadows look like, so they are the usual ones.
         let ask = |ids: &str| {
             // SAFETY: the pointer and the length belong to the same text.
             text(unsafe { lf2_web_battle_assets(ids.as_ptr(), ids.len(), 2, -1, 0) })
@@ -1372,12 +1373,12 @@ jump_distancez 3.0
             ask("11,30"),
             concat!(
                 r#"{"groups":[{"kind":"object","id":11,"paths":["sprite/f.bmp"]},"#,
-                r#"{"kind":"object","id":30,"paths":[]},{"kind":"arena","id":2,"paths":[]}]}"#
+                r#"{"kind":"object","id":30,"paths":[]},{"kind":"arena","id":2,"paths":["bg/sys/hkc/s.bmp"]}]}"#
             )
         );
         assert_eq!(
             ask(""),
-            r#"{"groups":[{"kind":"arena","id":2,"paths":[]}]}"#
+            r#"{"groups":[{"kind":"arena","id":2,"paths":["bg/sys/hkc/s.bmp"]}]}"#
         );
     }
 

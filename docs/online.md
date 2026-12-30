@@ -81,6 +81,70 @@ docker compose -f relay/compose.yaml down
 
 Compose 发布地址默认 `127.0.0.1`，可用 `BIND_IP`、`WEB_PORT`、`TCP_PORT`、`UDP_PORT` 配置。原生 TCP、UDP 和明文 HTTP 适用于受信任网络。跨公网使用 TLS 反代或私有网络，按需开放端口。房间号是邀请凭据，不提供账号验证、公开匹配或防作弊保证。
 
+### 部署到服务器
+
+把中继放进一台 Linux 服务器的 Docker 容器，开机自动启动。服务器只需要 Docker，不需要 Node.js 和项目源码。命令里的 `服务器` 换成它的地址，三个端口换成自己选的。
+
+1. **选端口**。在服务器上挑三个没被占用的端口，下面第二条命令应无输出，第 3 步沿用这三个变量。对公网开放时不要用默认端口，可以用 `shuf -i 20000-32767 -n 3` 随机取。Linux 默认把 32768–60999 留给向外发起的连接，取在这一段之外，容器重启时才不会偶尔抢不到端口。
+
+   ```bash
+   WEB_PORT=21766 TCP_PORT=21767 UDP_PORT=21768
+   ss -tuln | grep -E ":($WEB_PORT|$TCP_PORT|$UDP_PORT)\b"
+   ```
+
+2. **准备镜像**。在有源码的电脑上，从项目根目录构建并经 SSH 传过去，服务器不用访问 Docker Hub 和 npm。`--platform` 要与服务器一致：服务器上 `uname -m` 输出 `x86_64` 时用 `linux/amd64`，输出 `aarch64` 时用 `linux/arm64`。
+
+   ```bash
+   docker buildx build --platform linux/amd64 -t lf2-relay --load relay
+   docker save lf2-relay | gzip | ssh root@服务器 'gunzip | docker load'
+   ```
+
+3. **启动**。在服务器上执行。容器内的端口固定，只改左边发布到服务器上的端口。只读文件系统、去掉全部权限等选项与 [compose.yaml](../relay/compose.yaml) 相同。
+
+   ```bash
+   docker run -d --name lf2-relay \
+     --init --restart always --read-only --cap-drop ALL \
+     --security-opt no-new-privileges:true \
+     -p "0.0.0.0:$WEB_PORT:18766/tcp" \
+     -p "0.0.0.0:$TCP_PORT:18767/tcp" \
+     -p "0.0.0.0:$UDP_PORT:18768/udp" \
+     -e ALLOWED_ORIGINS= \
+     --health-cmd 'node -e "fetch(\"http://127.0.0.1:18766/healthz\").then(r=>process.exit(r.ok?0:1))"' \
+     --health-interval 15s --health-timeout 3s --health-retries 3 \
+     --log-opt max-size=10m --log-opt max-file=3 \
+     lf2-relay
+   ```
+
+   `ALLOWED_ORIGINS` 留空时，只有玩家从自己电脑的 `127.0.0.1` 或 `localhost` 打开的页面连得上。游戏页面挂在别的地址时，把它的完整来源填在等号后面，例如 `https://lf2.example.com`，多个用逗号分隔。
+
+4. **确认开机自启**。`--restart always` 让容器在崩溃、Docker 重启和开机之后都重新启动，前提是 Docker 自己随系统启动。下面第一条应输出 `enabled`，否则执行 `systemctl enable docker`。第二条在启动十几秒后应输出 `always healthy`。
+
+   ```bash
+   systemctl is-enabled docker
+   docker inspect lf2-relay --format '{{.HostConfig.RestartPolicy.Name}} {{.State.Health.Status}}'
+   ```
+
+5. **放行端口，从外面验证**。云服务器的安全组和系统防火墙都要放行这三个端口，前两个是 TCP，第三个是 UDP。在另一台电脑的项目根目录执行，需要 Node.js 22 以上，不用安装依赖。
+
+   ```bash
+   curl -fsS http://服务器:21766/healthz
+   node -e 'import("./relay/link.mjs").then(({openLink})=>{for(const [t,p] of [["tcp",21767],["udp",21768]]){const l=openLink(t,"服务器",p);l.on("open",()=>l.send({type:"ping",time:1}));l.on("message",m=>{console.log(t,m.type);l.close()})}})'
+   ```
+
+   第一条应输出带 `"ok":true` 的一行，第二条应输出 `tcp pong` 和 `udp pong`。缺了哪一行，就是那个端口没有放行，命令最多等 8 秒就自己结束。
+
+6. **告诉玩家怎么连**。
+
+   | 玩家 | 填什么 |
+   | --- | --- |
+   | 网页 | **联机服务**里填 `ws://服务器:21766/ws` |
+   | 桌面端 | `--room-relay 服务器:21767`，菜单里填同样的内容 |
+   | 网页走 UDP | 在自己电脑上运行 `node relay/bridge.mjs udp 服务器 21768 18769`，见[下一节](#从浏览器使用其他传输) |
+
+更新中继时重做第 2 步，在服务器上执行 `docker rm -f lf2-relay`，再重做第 3 步。房间和进行中的对局会清空。查看运行情况用 `docker logs --tail 50 lf2-relay`。
+
+这样部署的三个端口都是明文。HTTPS 页面连不上 `ws://`，要在服务器上另加带证书的反向代理，把 `/ws` 转到网页端口，玩家改填 `wss://` 地址。
+
 ### 从浏览器使用其他传输
 
 浏览器通过 WebSocket 连接。要切换底层传输，在**玩家本机**运行下列转接命令之一，并把面板中的地址设置为 `ws://127.0.0.1:18769/ws`。转接只接受本机网页，改用远端中继时替换第一个地址。不同传输可以同房。

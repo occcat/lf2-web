@@ -10,7 +10,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
-use lf2_app::{HostCallbackEvent, Lf2App};
+use lf2_app::{HostCallbackEvent, Lf2App, RecentServers};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
 use lf2_net::MatchLobby;
@@ -21,6 +21,7 @@ use crate::host::{BgmCommand, DesktopEngineHost};
 use crate::room::RoomClient;
 use crate::room_host::ROOM_POLL_MS;
 use crate::saved_controls;
+use crate::saved_servers;
 use crate::sfx::SfxSender;
 
 /// Production 64-bit native host wrapping [`Lf2App`].
@@ -51,6 +52,9 @@ pub struct AppDesktopHost {
     fullscreen_toggle: bool,
     /// Where the player's control settings are kept. Without a place they last for this run.
     controls_dir: Option<PathBuf>,
+    /// Where the addresses of the lobby are kept, and what is written there.
+    servers_dir: Option<PathBuf>,
+    kept_servers: RecentServers,
 }
 
 impl AppDesktopHost {
@@ -91,6 +95,8 @@ impl AppDesktopHost {
             pending_bgm: VecDeque::new(),
             fullscreen_toggle: false,
             controls_dir: None,
+            servers_dir: None,
+            kept_servers: RecentServers::default(),
         };
         host.drain_app_events();
         host
@@ -126,6 +132,35 @@ impl AppDesktopHost {
             eprintln!("[lf2-desktop] {file} has no usable controls, the default ones are in use");
         }
         self.controls_dir = Some(dir);
+    }
+
+    /// Offers the addresses that the player connected to in earlier runs, and keeps new ones in
+    /// the same directory.
+    pub fn keep_servers_in(&mut self, dir: PathBuf) {
+        let text = saved_servers::read(&dir).unwrap_or_else(|err| {
+            let file = saved_servers::file(&dir);
+            eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
+            None
+        });
+        let recent = RecentServers::parse(&text.unwrap_or_default());
+        self.kept_servers = recent.clone();
+        self.app.router.net_lobby.set_recent(recent);
+        self.servers_dir = Some(dir);
+    }
+
+    /// Writes the addresses of the lobby down when there is a new one.
+    fn keep_servers(&mut self) {
+        let recent = &self.app.router.net_lobby.recent;
+        if *recent == self.kept_servers {
+            return;
+        }
+        self.kept_servers = recent.clone();
+        if let Some(dir) = &self.servers_dir {
+            if let Err(err) = saved_servers::write(dir, &recent.to_text()) {
+                let file = saved_servers::file(dir);
+                eprintln!("[lf2-desktop] cannot write {}: {err}", file.display());
+            }
+        }
     }
 
     fn write_controls(&mut self, edition: Edition, text: &str) {
@@ -221,6 +256,14 @@ impl DesktopEngineHost for AppDesktopHost {
         self.drain_app_events();
     }
 
+    fn takes_text(&self) -> bool {
+        self.app.takes_text()
+    }
+
+    fn on_paste(&mut self, text: &str) {
+        self.app.paste_text(text);
+    }
+
     fn on_mouse(&mut self, x: i32, y: i32, buttons: u32) {
         self.app.set_mouse(x, y, buttons);
     }
@@ -230,6 +273,7 @@ impl DesktopEngineHost for AppDesktopHost {
         self.poll_room(dt_ms);
         let keep = self.app.tick_with_dt_ms(dt_ms);
         self.drain_app_events();
+        self.keep_servers();
         keep && !self.room_over
     }
 
@@ -492,7 +536,8 @@ mod tests {
     use super::*;
     use crate::host::FB_BYTE_LEN;
     use lf2_app::scenes::options::{key_box, FULLSCREEN_BUTTON, SAVE_BUTTON};
-    use lf2_app::SceneId;
+    use lf2_app::{NetLobbyState, SceneId};
+    use lf2_core::constants::VirtualKey;
     use lf2_core::CtrlAction;
     use lf2_render::Rect;
 
@@ -582,6 +627,83 @@ mod tests {
         let mut host = start(Edition::Kate1, &file);
         change_up_to_t(&mut host);
         assert!(notice(&host).unwrap().contains("could not be stored"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn addresses_of_the_lobby_are_there_again_in_the_next_run() {
+        let root = std::env::temp_dir().join(format!("lf2_servers_test_{}", std::process::id()));
+        let dir = root.join("made/when/needed");
+        let start = |dir: &Path| {
+            let mut host =
+                AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Kate1)
+                    .expect("graceful startup without assets");
+            host.keep_servers_in(dir.to_path_buf());
+            host.app.router.change_scene(SceneId::NetLobby, None);
+            host
+        };
+        let tap = |host: &mut AppDesktopHost, vk: VirtualKey| {
+            host.on_key(vk.as_u8(), true);
+            host.on_key(vk.as_u8(), false);
+            assert!(host.tick(33.0));
+        };
+
+        let mut host = start(&dir);
+        assert_eq!(host.app.router.net_lobby.room_server, "127.0.0.1");
+        assert!(!host.takes_text());
+        host.on_paste("10.7.3.2:90");
+        assert_eq!(host.app.router.net_lobby.room_server, "127.0.0.1", "no box");
+        // "Online Room", then the address from the clipboard.
+        host.app.router.net_lobby.cursor = 2;
+        tap(&mut host, VirtualKey::Return);
+        assert_eq!(
+            host.app.router.net_lobby.state,
+            NetLobbyState::RoomServerInput
+        );
+        assert!(host.takes_text());
+        host.on_paste("tcp://Relay.Example:80/");
+        assert_eq!(host.app.router.net_lobby.room_server, "relay.example:80");
+        assert!(host.tick(33.0));
+        assert!(!dir.exists(), "nothing worked yet");
+
+        // The room service gave a seat, and later an opponent started a match.
+        let lobby = &mut host.app.router.net_lobby;
+        lobby.state = NetLobbyState::RoomConnecting;
+        lobby.show_room();
+        assert!(host.tick(33.0));
+        let file = saved_servers::file(&dir);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "room relay.example:80\n"
+        );
+        let lobby = &mut host.app.router.net_lobby;
+        lobby.dialed = "10.7.3.2:90".into();
+        lobby.remember_host();
+        assert!(host.tick(33.0));
+        let text = "host 10.7.3.2:90\nroom relay.example:80\n";
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing but the file"
+        );
+
+        let host = start(&dir);
+        let lobby = &host.app.router.net_lobby;
+        assert_eq!(
+            lobby.room_server, "relay.example:80",
+            "where the player was"
+        );
+        assert_eq!(lobby.recent.hosts, ["10.7.3.2:90"]);
+
+        // A file stands where the directory should be: the addresses last for this run.
+        let mut host = start(&file);
+        assert!(host.app.router.net_lobby.recent.rooms.is_empty());
+        host.app.router.net_lobby.dialed = "10.7.3.9".into();
+        host.app.router.net_lobby.remember_host();
+        assert!(host.tick(33.0));
+        assert_eq!(host.app.router.net_lobby.recent.hosts, ["10.7.3.9"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
         fs::remove_dir_all(&root).unwrap();
     }
 }

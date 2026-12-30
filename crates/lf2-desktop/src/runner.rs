@@ -76,6 +76,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         drawn_frames: 0,
         held_vks: BTreeSet::new(),
         alt_down: false,
+        paste_key_down: false,
         mouse_buttons: 0,
         last_cursor_phys: (0.0, 0.0),
     };
@@ -172,6 +173,8 @@ struct DesktopApp<H: DesktopEngineHost> {
     drawn_frames: u64,
     held_vks: BTreeSet<u8>,
     alt_down: bool,
+    /// Command on a Mac and Control elsewhere is down: the key that pastes with V.
+    paste_key_down: bool,
     mouse_buttons: u32,
     last_cursor_phys: (f64, f64),
 }
@@ -197,6 +200,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
         self.held_vks.clear();
         self.alt_down = false;
+        self.paste_key_down = false;
     }
 
     fn pump_audio_ring(&mut self) {
@@ -433,8 +437,28 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 self.gate.invalidate();
             }
             WindowEvent::Occluded(occluded) => self.gate.set_occluded(occluded),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                self.paste_key_down = if cfg!(target_os = "macos") {
+                    state.super_key()
+                } else {
+                    state.control_key()
+                };
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let down = event.state == ElementState::Pressed;
+                // While the player types an address, the V of a paste is not a letter of it.
+                // Everywhere else both keys may be controls of a player.
+                let is_v = matches!(
+                    event.physical_key,
+                    winit::keyboard::PhysicalKey::Code(KeyCode::KeyV)
+                );
+                if down && is_v && self.paste_key_down && self.host.takes_text() {
+                    if let Some(text) = crate::clipboard::read_text().filter(|_| !event.repeat) {
+                        self.host.on_paste(&text);
+                    }
+                    return;
+                }
                 if matches!(
                     event.physical_key,
                     winit::keyboard::PhysicalKey::Code(KeyCode::AltLeft | KeyCode::AltRight)

@@ -4,7 +4,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lf2_app::SceneId;
+use lf2_app::{NetLobbyState, SceneId};
 use lf2_core::constants::Edition;
 use lf2_net::{
     encode_relay_control, LobbyFailure, LobbyState, MatchLobby, PeerId, UdpTransport,
@@ -72,7 +72,7 @@ impl AppDesktopHost {
     /// "Connect to Opponent" in the lobby, with the address as it was typed.
     pub(crate) fn join_from_menu(&mut self, ip: &str, port: u16) {
         let Ok(ip) = ip.parse::<IpAddr>() else {
-            let text = "This is not an IP address. Example: 192.168.1.20";
+            let text = "Not an IP address. Example: 192.168.1.20:12345";
             self.fail_lobby(text.into(), &ip);
             return;
         };
@@ -111,6 +111,10 @@ impl AppDesktopHost {
             return;
         };
         if self.begin_rollback(start.transport, start.local_slot, start.seed) {
+            // The address that the player typed has an opponent behind it.
+            if self.app.router.net_lobby.state == NetLobbyState::ClientConnecting {
+                self.app.router.net_lobby.remember_host();
+            }
             eprintln!(
                 "[lf2-desktop] match started as player {} (seed {:#x})",
                 start.local_slot + 1,
@@ -407,7 +411,7 @@ mod tests {
         assert_eq!(error_in(&other), expected);
 
         connect(&mut other, "127.0.1");
-        assert!(error_in(&other).starts_with("This is not an IP address."));
+        assert!(error_in(&other).starts_with("Not an IP address."));
 
         let mut naruto = computer(Edition::Ntsd);
         let mut modded = computer(Edition::Vanilla);

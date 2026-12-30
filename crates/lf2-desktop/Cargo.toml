@@ -21,6 +21,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 wgpu = { version = "30", default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl"] }
 pollster = "1"
 cpal = "0.18"
+# 只读写文字，不带图片解码。
+arboard = { version = "3.6", default-features = false }
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 
 [dev-dependencies]

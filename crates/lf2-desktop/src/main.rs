@@ -65,7 +65,8 @@ fn main() -> std::process::ExitCode {
             // Automated runs do not depend on what the user changed.
             if !cfg.headless {
                 if let Some(dir) = saved_controls::default_dir() {
-                    host.keep_controls_in(dir);
+                    host.keep_controls_in(dir.clone());
+                    host.keep_servers_in(dir);
                 }
             }
             for pack_src in &cfg.mount_packs {

@@ -1182,6 +1182,11 @@ impl RoomClient {
             row(RoomItem::Team, "Team", &team(mine.team).1, versus, versus),
             row(RoomItem::Ready, "Ready", ready, false, true),
             row(RoomItem::Start, "Start the match", "", false, true),
+            RoomRow {
+                // Always possible.
+                locked: false,
+                ..row(RoomItem::Leave, "Leave the room", "", false, true)
+            },
             rule(RoomItem::Mode, "Mode", mode, true),
             rule(RoomItem::Map, place_label, &place, rules.mode != 2),
             rule(RoomItem::Difficulty, "Difficulty", difficulty, true),
@@ -1189,10 +1194,6 @@ impl RoomClient {
             rule(RoomItem::Computers, "Computers", &computers, true),
         ];
         rows.retain(|row| host || row.item != RoomItem::Start);
-        rows.push(RoomRow {
-            locked: false,
-            ..row(RoomItem::Leave, "Leave the room", "", false, true)
-        });
 
         let everybody = room.seats.len() >= 2 && room.seats.iter().all(|s| s.ready && s.connected);
         let hint = if !self.open {
@@ -1663,12 +1664,12 @@ mod tests {
             RoomItem::Team,
             RoomItem::Ready,
             RoomItem::Start,
+            RoomItem::Leave,
             RoomItem::Mode,
             RoomItem::Map,
             RoomItem::Difficulty,
             RoomItem::Delay,
             RoomItem::Computers,
-            RoomItem::Leave,
         ];
         assert_eq!(open_items(seated.view()), host);
     }

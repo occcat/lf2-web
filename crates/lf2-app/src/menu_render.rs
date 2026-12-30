@@ -1606,22 +1606,24 @@ fn room_seat_line(seat: usize, line: i32) -> Rect {
     Rect::new(x - 4, y + 124 + 22 * line, 128, 18)
 }
 
-/// Where a row of the room is that does not belong to a seat. The cursor goes down a column, then
-/// on to the next one.
-fn room_rule_area(item: RoomItem) -> Option<Rect> {
-    let (column, line) = match item {
-        RoomItem::Fighter | RoomItem::Team => return None,
-        RoomItem::Ready => (0, 0),
-        RoomItem::Start => (0, 1),
-        RoomItem::Mode => (1, 0),
-        RoomItem::Map => (1, 1),
-        RoomItem::Difficulty => (1, 2),
-        RoomItem::Delay => (2, 0),
-        RoomItem::Computers => (2, 1),
-        RoomItem::Leave => (2, 2),
-    };
-    let (x, w) = [(ROOM_LEFT, 170), (216, 296), (518, 227)][column];
-    Some(Rect::new(x, 484 + 17 * line, w, 16))
+/// The rows of a room below the seats, each with its place: what the player does on the left, and
+/// the rules next to it in as many columns as they need. Three rows fit into a column, and six
+/// rules onto the screen. The rows for the own seat are left out.
+fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
+    let (mut actions, mut rules) = (0, 0);
+    rows.iter().filter_map(move |row| {
+        let (first, line) = match row.item {
+            RoomItem::Fighter | RoomItem::Team => return None,
+            RoomItem::Ready | RoomItem::Start | RoomItem::Leave => (0, &mut actions),
+            _ => (1, &mut rules),
+        };
+        // The rules begin with the longest one, the name of the map.
+        let columns = [(ROOM_LEFT, 170), (216, 296), (518, 227)];
+        let (x, w) = *columns.get(first + *line / 3)?;
+        let y = 484 + 17 * (*line % 3) as i32;
+        *line += 1;
+        Some((row, Rect::new(x, y, w, 16)))
+    })
 }
 
 /// The frame of a seat and the name of its team.
@@ -1671,10 +1673,7 @@ fn render_room(
         }
     }
 
-    for row in &room.rows {
-        let Some(area) = room_rule_area(row.item) else {
-            continue;
-        };
+    for (row, area) in room_rule_areas(&room.rows) {
         let chosen = cursor.is_some_and(|cursor| cursor.item == row.item);
         if chosen {
             draw_room_cursor(renderer, area);
@@ -2313,12 +2312,12 @@ mod tests {
             row(RoomItem::Team, "Team", "Yellow team", true, true),
             row(RoomItem::Ready, "Ready", "Yes", false, true),
             row(RoomItem::Start, "Start the match", "", false, host),
+            row(RoomItem::Leave, "Leave the room", "", false, true),
             row(RoomItem::Mode, "Mode", "Survival", true, host),
             row(RoomItem::Map, "Map", &"m".repeat(24), true, host),
             row(RoomItem::Difficulty, "Difficulty", "Difficult", true, host),
             row(RoomItem::Delay, "Input delay", "3 frames", true, host),
             row(RoomItem::Computers, "Computers", "6", true, host),
-            row(RoomItem::Leave, "Leave the room", "", false, true),
         ];
         RoomView {
             title: "ROOM 123456".into(),
@@ -2388,6 +2387,11 @@ mod tests {
 
     #[test]
     fn the_cursor_of_a_room_is_on_the_own_seat_or_on_a_rule() {
+        let area = |host, item| {
+            let rows = full_room(host, item).rows;
+            let found = room_rule_areas(&rows).find(|(row, _)| row.item == item);
+            found.expect("a place for the row").1
+        };
         for (host, seat) in [(true, 0), (false, 1)] {
             for (item, line) in [(RoomItem::Fighter, 1), (RoomItem::Team, 2)] {
                 let picture = draw_room(full_room(host, item));
@@ -2396,13 +2400,15 @@ mod tests {
                 assert_eq!(arrows.count(), 1);
             }
             let picture = draw_room(full_room(host, RoomItem::Leave));
-            let leave = room_rule_area(RoomItem::Leave).unwrap();
-            assert_eq!(outlines(&picture, CURSOR), [leave]);
+            assert_eq!(outlines(&picture, CURSOR), [area(host, RoomItem::Leave)]);
 
             // Only the host sees arrows on the rules, and can go there.
             let picture = draw_room(full_room(host, RoomItem::Mode));
-            let mode = room_rule_area(RoomItem::Mode).unwrap();
-            let cursor = if host { mode } else { room_seat_line(1, 1) };
+            let cursor = if host {
+                area(host, RoomItem::Mode)
+            } else {
+                room_seat_line(1, 1)
+            };
             assert_eq!(outlines(&picture, CURSOR), [cursor]);
             let mode = if host {
                 "Mode: < Survival >"
@@ -2430,14 +2436,23 @@ mod tests {
             }
         }
         // Below the page, each rule stays in the field that the cursor marks.
-        for row in &full_room(true, RoomItem::Fighter).rows {
-            let Some(area) = room_rule_area(row.item) else {
-                continue;
-            };
+        let mut rows = full_room(true, RoomItem::Fighter).rows;
+        let placed = room_rule_areas(&rows).count();
+        assert_eq!(placed, rows.len() - 2, "all but the two of the own seat");
+        for (row, area) in room_rule_areas(&rows) {
             let text = boxes.iter().find(|(text, _)| text.starts_with(&row.label));
             let (text, at) = text.unwrap();
             assert!(at.x >= area.x && at.x + at.w <= area.x + area.w, "{text}");
             assert!(at.y >= area.y && at.y + 8 <= area.y + area.h, "{text}");
+        }
+
+        // There is room for one more rule.
+        let extra = rows.iter().find(|row| row.item == RoomItem::Difficulty);
+        rows.push(extra.unwrap().clone());
+        let areas: Vec<_> = room_rule_areas(&rows).map(|(_, area)| area).collect();
+        assert_eq!(areas.len(), placed + 1);
+        for (i, area) in areas.iter().enumerate() {
+            assert!(!areas[..i].contains(area), "{area:?} is taken");
         }
     }
 

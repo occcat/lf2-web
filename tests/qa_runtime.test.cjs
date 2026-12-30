@@ -11,7 +11,8 @@ function load(t, files, types = /\.(dat|txt)$/i) {
   t.after(() => fs.rmSync(dist, {recursive: true}));
   for (const folder of ['cas', 'manifests']) fs.mkdirSync(path.join(dist, folder));
   const manifest = {files: Object.fromEntries(Object.entries(files).map(([name, url]) => [name, {url}]))};
-  for (const url of Object.values(files).filter(url => /^cas\/\w[^/]*$/.test(url))) fs.writeFileSync(path.join(dist, url), url);
+  // A name with a line break cannot be a file on Windows. Such an address has to be refused anyway.
+  for (const url of Object.values(files).filter(url => /^cas\/\w[^/\n]*$/.test(url))) fs.writeFileSync(path.join(dist, url), url);
   fs.writeFileSync(path.join(dist, 'manifests/ntsd.json'), JSON.stringify(manifest));
   const [folders, written] = [[], {}];
   const FS = {mkdirTree: name => folders.push(name), writeFile: (name, bytes) => { written[name] = String(bytes); }};

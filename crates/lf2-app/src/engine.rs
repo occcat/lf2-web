@@ -958,6 +958,14 @@ impl Lf2App {
         1
     }
 
+    /// Text that the player pastes, for the address or the room number that is being typed in the
+    /// lobby. It is ignored everywhere else.
+    pub fn paste_text(&mut self, text: &str) {
+        if !self.is_online() && self.router.paste_text(text) {
+            self.request_redraw();
+        }
+    }
+
     pub fn send_vk_down(&mut self, vk: u8) {
         if self.is_online() {
             let before = self.battle_key_overlays();

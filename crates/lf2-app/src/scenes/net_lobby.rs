@@ -8,9 +8,10 @@ use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, UiSoundId, VirtualKey};
 
 pub const DEFAULT_NET_PORT: u16 = 12345;
-pub const MAX_NET_IP_LEN: usize = 299;
-/// The address of a room service fits into its input box.
-pub const MAX_ROOM_SERVER_LEN: usize = 40;
+/// An address fits into its input box: that of an opponent, or that of a room service.
+pub const MAX_ADDRESS_LEN: usize = 40;
+/// How many addresses each of the two lists of [`RecentServers`] keeps.
+pub const MAX_RECENT_SERVERS: usize = 8;
 /// A room is named by six digits.
 pub const ROOM_CODE_LEN: usize = 6;
 /// The choices of the lobby, from top to bottom.
@@ -47,54 +48,110 @@ impl NetLobbyState {
     }
 }
 
-/// Authentic IP/Lobby text input widget (`0x004031B0` / `0x004031D0`).
+/// The input box for the address of an opponent (`0x004031B0`). The original takes digits, the
+/// period and some letters only (`0x004031D0`), and always connects to the same port. Here the
+/// box takes what [`type_address`] does, so that a port can follow the address.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NetIpInput {
     pub active: bool,
     pub text: String,
-    pub key_count: i32,
 }
 
 impl NetIpInput {
     /// Parity `0x004031B0`: resets control fields while preserving `text`.
     pub fn reset_control_fields(&mut self) {
         self.active = false;
-        self.key_count = 0;
     }
 
     pub fn clear_and_activate(&mut self) {
         self.text.clear();
         self.active = true;
-        self.key_count = 0;
     }
+}
 
-    /// Parity `0x004031D0` (`net_lobby_key_msg`): accepts `' '`, `'.'` (`0xBE`), `'B'..='Y'`
-    /// (intentionally excluding `'A'` and `'Z'` per binary), `'0'..='9'`, Backspace, and Enter.
-    pub fn handle_vk(&mut self, vk: u8) {
-        let accepted_char = if vk == 0x20 {
-            Some(' ')
-        } else if vk == VirtualKey::OemPeriod.as_u8() {
-            Some('.')
-        } else if (0x42..=0x59).contains(&vk) || (0x30..=0x39).contains(&vk) {
-            Some(vk as char)
-        } else {
-            None
-        };
+/// Where the player went before: opponents that hosted a game, and room services. The newest
+/// comes first. The host of the game keeps the lists between two runs.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RecentServers {
+    pub hosts: Vec<String>,
+    pub rooms: Vec<String>,
+}
 
-        if let Some(ch) = accepted_char {
-            if self.text.len() < MAX_NET_IP_LEN {
-                self.text.push(ch);
-                self.key_count += 1;
+impl RecentServers {
+    /// Reads what [`Self::to_text`] wrote. Lines that make no sense are left out.
+    pub fn parse(text: &str) -> Self {
+        let mut recent = Self::default();
+        for line in text.lines() {
+            let Some((kind, address)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            let list = match kind {
+                "host" => &mut recent.hosts,
+                "room" => &mut recent.rooms,
+                _ => continue,
+            };
+            let address = clean_address(address);
+            if !address.is_empty() && list.len() < MAX_RECENT_SERVERS && !list.contains(&address) {
+                list.push(address);
             }
-            return;
         }
+        recent
+    }
 
-        if vk == VirtualKey::Backspace.as_u8() {
-            self.text.pop();
-        } else if vk == VirtualKey::Return.as_u8() {
-            self.active = false;
+    /// One address in a line, after `host` or `room`.
+    pub fn to_text(&self) -> String {
+        let hosts = self.hosts.iter().map(|address| format!("host {address}\n"));
+        let rooms = self.rooms.iter().map(|address| format!("room {address}\n"));
+        hosts.chain(rooms).collect()
+    }
+}
+
+/// Puts `address` in front of `list`, where it is only once.
+fn remember(list: &mut Vec<String>, address: &str) {
+    let address = address.trim();
+    if address.is_empty() {
+        return;
+    }
+    list.retain(|old| old != address);
+    list.insert(0, address.to_string());
+    list.truncate(MAX_RECENT_SERVERS);
+}
+
+/// What of `text` can be an address: a host name or an IP address, with a port or without. Text
+/// from elsewhere may be a whole link, of which the host and the port are kept.
+pub fn clean_address(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or("");
+    let line = line.split_once("://").map_or(line, |(_, rest)| rest);
+    let end = line.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace());
+    let kept = line[..end.unwrap_or(line.len())].chars().filter_map(|c| {
+        // A keyboard set to Chinese gives these for the colon and the period.
+        let c = match c {
+            '\u{FF1A}' => ':',
+            '\u{3002}' => '.',
+            _ => c.to_ascii_lowercase(),
+        };
+        matches!(c, 'a'..='z' | '0'..='9' | '.' | '-' | ':' | '[' | ']').then_some(c)
+    });
+    kept.take(MAX_ADDRESS_LEN).collect()
+}
+
+/// The host and the port of the address of an opponent. The port is `default` unless the address
+/// ends with a colon and a number. An IPv6 address needs brackets to have a port.
+pub fn split_port(address: &str, default: u16) -> (String, u16) {
+    let address = address.trim();
+    let port = |text: &str| text.parse::<u16>().ok().filter(|port| *port != 0);
+    if let Some((host, tail)) = address.strip_prefix('[').and_then(|a| a.split_once(']')) {
+        match tail.strip_prefix(':').map(port) {
+            Some(Some(port)) => return (host.to_string(), port),
+            None if tail.is_empty() => return (host.to_string(), default),
+            _ => {}
+        }
+    } else if let Some((host, tail)) = address.rsplit_once(':') {
+        if let (false, Some(port)) = (host.contains(':'), port(tail)) {
+            return (host.to_string(), port);
         }
     }
+    (address.to_string(), default)
 }
 
 /// A line of a room that the player can do something with.
@@ -156,9 +213,9 @@ impl RoomView {
     }
 }
 
-/// Types into the address of a room service: a host name or an IP address, with a port if it is
-/// not the usual one. The key of `;` and `:` gives the colon, with or without Shift.
-fn type_room_server(text: &mut String, vk: u8) {
+/// Types into an address: a host name or an IP address, with a port if it is not the usual one.
+/// The key of `;` and `:` gives the colon, with or without Shift.
+fn type_address(text: &mut String, vk: u8) {
     let typed = match vk {
         b'A'..=b'Z' => vk.to_ascii_lowercase() as char,
         b'0'..=b'9' => vk as char,
@@ -171,9 +228,15 @@ fn type_room_server(text: &mut String, vk: u8) {
         }
         _ => return,
     };
-    if text.len() < MAX_ROOM_SERVER_LEN {
+    if text.len() < MAX_ADDRESS_LEN {
         text.push(typed);
     }
+}
+
+/// Down asks for the next recent address (`1`), Up for the one before (`-1`).
+fn recent_step(input: &InputState) -> i32 {
+    i32::from(input.is_vk_just_pressed(VirtualKey::Down))
+        - i32::from(input.is_vk_just_pressed(VirtualKey::Up))
 }
 
 fn type_room_code(text: &mut String, vk: u8) {
@@ -200,6 +263,12 @@ pub struct NetLobbyScene {
     /// The number of the room that the player wants to join.
     pub room_code: String,
     pub room: RoomView,
+    /// The addresses that worked before, to pick from with Up and Down.
+    pub recent: RecentServers,
+    /// Which of them is in the input box, unless the player typed something else.
+    pub recent_at: Option<usize>,
+    /// The address of the opponent that was tried last, as typed.
+    pub dialed: String,
 }
 
 impl Default for NetLobbyScene {
@@ -221,6 +290,85 @@ impl NetLobbyScene {
             room_server: String::from("127.0.0.1"),
             room_code: String::new(),
             room: RoomView::default(),
+            recent: RecentServers::default(),
+            recent_at: None,
+            dialed: String::new(),
+        }
+    }
+
+    /// Takes the addresses of earlier runs. The room service used last is the one to start with.
+    pub fn set_recent(&mut self, recent: RecentServers) {
+        if let Some(server) = recent.rooms.first() {
+            self.room_server = server.clone();
+        }
+        self.recent = recent;
+        self.recent_at = None;
+    }
+
+    /// The opponent that was tried last has started a match with us.
+    pub fn remember_host(&mut self) {
+        remember(&mut self.recent.hosts, &self.dialed);
+    }
+
+    /// The list and the input box that belong together, while the player types an address.
+    fn address_input(&mut self) -> Option<(&[String], &mut String)> {
+        match self.state {
+            NetLobbyState::ClientIpInput => Some((&self.recent.hosts, &mut self.ip_input.text)),
+            NetLobbyState::RoomServerInput => Some((&self.recent.rooms, &mut self.room_server)),
+            _ => None,
+        }
+    }
+
+    /// Notes which recent address the input box starts with, if any.
+    fn find_recent(&mut self) {
+        let found = self
+            .address_input()
+            .and_then(|(list, text)| list.iter().position(|address| *address == *text));
+        self.recent_at = found;
+    }
+
+    /// Puts the next (`1`) or the previous (`-1`) recent address into the input box.
+    fn show_recent(&mut self, step: i32) -> bool {
+        let before = self.recent_at;
+        let Some((list, text)) = self.address_input().filter(|(list, _)| !list.is_empty()) else {
+            return false;
+        };
+        let count = list.len() as i32;
+        let at = match before {
+            Some(at) => (at as i32 + step).rem_euclid(count),
+            None if step > 0 => 0,
+            None => count - 1,
+        } as usize;
+        text.clone_from(&list[at]);
+        self.recent_at = Some(at);
+        true
+    }
+
+    /// Text from the clipboard takes the place of what is in the input box, as far as it fits
+    /// there. Says whether there was an input box for it.
+    pub fn paste(&mut self, text: &str) -> bool {
+        match self.state {
+            NetLobbyState::ClientIpInput | NetLobbyState::RoomServerInput => {
+                let address = clean_address(text);
+                if address.is_empty() {
+                    return false;
+                }
+                if let Some((_, input)) = self.address_input() {
+                    *input = address;
+                }
+                self.find_recent();
+                true
+            }
+            NetLobbyState::RoomCodeInput => {
+                let digits = text.chars().filter(char::is_ascii_digit);
+                let code: String = digits.take(ROOM_CODE_LEN).collect();
+                if code.is_empty() {
+                    return false;
+                }
+                self.room_code = code;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -233,7 +381,7 @@ impl NetLobbyScene {
         self.status_msg.clear();
     }
 
-    /// Forwards keystrokes to the IP input widget while in `ClientIpInput`.
+    /// Forwards keystrokes to the input box that is open.
     ///
     /// The digits and the period of the numeric keypad count as well. The original ignores them.
     pub fn on_key_down(&mut self, vk: u8) {
@@ -246,8 +394,14 @@ impl NetLobbyScene {
             _ => vk,
         };
         match self.state {
-            NetLobbyState::ClientIpInput if self.ip_input.active => self.ip_input.handle_vk(vk),
-            NetLobbyState::RoomServerInput => type_room_server(&mut self.room_server, vk),
+            NetLobbyState::ClientIpInput if self.ip_input.active => {
+                type_address(&mut self.ip_input.text, vk);
+                self.find_recent();
+            }
+            NetLobbyState::RoomServerInput => {
+                type_address(&mut self.room_server, vk);
+                self.find_recent();
+            }
             NetLobbyState::RoomCodeInput => type_room_code(&mut self.room_code, vk),
             _ => {}
         }
@@ -271,6 +425,9 @@ impl NetLobbyScene {
 
     /// The room service gave us a seat, or a match of the room is over.
     pub fn show_room(&mut self) {
+        if self.state == NetLobbyState::RoomConnecting {
+            remember(&mut self.recent.rooms, &self.room_server);
+        }
         self.state = NetLobbyState::Room;
         self.status_msg.clear();
     }
@@ -281,11 +438,16 @@ impl NetLobbyScene {
         let enter = input.is_vk_just_pressed(VirtualKey::Return);
         let ok = HostAction::PlayUiSound(UiSoundId::Ok);
         let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
+        let recent = recent_step(input);
         match self.state {
-            // The keys of the players type here, only Escape and Enter are free.
+            // The keys of the players type here, only Escape, Enter and the arrows are free.
             NetLobbyState::RoomServerInput if escape => {
                 self.state = NetLobbyState::Menu;
                 vec![cancel]
+            }
+            NetLobbyState::RoomServerInput if recent != 0 => {
+                self.show_recent(recent);
+                Vec::new()
             }
             NetLobbyState::RoomServerInput if enter && !self.room_server.trim().is_empty() => {
                 self.state = NetLobbyState::RoomCodeInput;
@@ -447,19 +609,26 @@ impl NetLobbyScene {
         }
 
         if self.state == NetLobbyState::ClientIpInput {
-            // The keys of the players type here, only Escape is free.
+            // The keys of the players type here, only Escape, Enter and the arrows are free.
             if input.is_vk_just_pressed(VirtualKey::Escape) || input.is_mouse_lbutton_just_pressed()
             {
                 self.state = NetLobbyState::Menu;
                 return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
             }
+            let recent = recent_step(input);
+            if recent != 0 {
+                self.show_recent(recent);
+                return Vec::new();
+            }
             if !self.ip_input.active || input.is_vk_just_pressed(VirtualKey::Return) {
-                let ip = self.ip_input.text.trim().to_string();
-                if ip.is_empty() {
+                let address = self.ip_input.text.trim().to_string();
+                if address.is_empty() {
                     self.ip_input.active = true;
                     return Vec::new();
                 }
-                return self.connect_client(is_web, &ip, self.default_port);
+                let (ip, port) = split_port(&address, self.default_port);
+                self.dialed = address;
+                return self.connect_client(is_web, &ip, port);
             }
             return Vec::new();
         }
@@ -495,7 +664,12 @@ impl NetLobbyScene {
                     } else {
                         self.status_msg.clear();
                         self.ip_input.clear_and_activate();
+                        // What was tried last may only need a correction.
+                        let known = self.recent.hosts.first();
+                        let start = Some(&self.dialed).filter(|dialed| !dialed.is_empty());
+                        self.ip_input.text = start.or(known).cloned().unwrap_or_default();
                         self.state = NetLobbyState::ClientIpInput;
+                        self.find_recent();
                         actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                     }
                 }
@@ -505,6 +679,7 @@ impl NetLobbyScene {
                     self.status_msg.clear();
                     self.room_code.clear();
                     self.state = NetLobbyState::RoomServerInput;
+                    self.find_recent();
                     actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                 }
                 _ => actions.extend(self.cancel_and_exit()),
@@ -715,31 +890,191 @@ mod tests {
     }
 
     #[test]
-    fn ip_input_widget_matches_0x004031d0_filter_and_web_fallback_is_nonblocking() {
-        let mut ip = NetIpInput::default();
-        ip.clear_and_activate();
-        for &vk in &[
-            b'1',
-            b'2',
-            b'7',
-            VirtualKey::OemPeriod.as_u8(),
-            b'0',
-            b'A', // rejected by authentic 0x004031D0
-            b'Z', // rejected by authentic 0x004031D0
-            b'B', // accepted
-            VirtualKey::Backspace.as_u8(),
-            VirtualKey::OemPeriod.as_u8(),
-            b'0',
-            VirtualKey::OemPeriod.as_u8(),
-            b'1',
+    fn the_address_of_an_opponent_can_name_a_port() {
+        const ENTER: u8 = VirtualKey::Return.as_u8();
+        let colon = VirtualKey::Oem1.as_u8();
+        let dot = VirtualKey::OemPeriod.as_u8();
+        let connect = |ip: &str, port| {
+            vec![
+                HostAction::PlayUiSound(UiSoundId::Ok),
+                HostAction::NetConnectClient {
+                    ip: ip.into(),
+                    port,
+                },
+            ]
+        };
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.cursor = 1;
+        tap(&mut lobby, &mut input, ENTER);
+        for vk in [
+            b'1', b'0', dot, b'7', dot, b'3', dot, b'2', colon, b'9', b'0',
         ] {
-            ip.handle_vk(vk);
+            tap(&mut lobby, &mut input, vk);
         }
-        assert_eq!(ip.text, "127.0.0.1");
-        assert!(ip.active);
-        ip.handle_vk(VirtualKey::Return.as_u8());
-        assert!(!ip.active);
+        assert_eq!(lobby.ip_input.text, "10.7.3.2:90");
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), connect("10.7.3.2", 90));
+        assert_eq!(lobby.status_msg, "Connecting to 10.7.3.2:90...");
+        assert_eq!(lobby.dialed, "10.7.3.2:90");
 
+        // It did not work. What was typed is there to be corrected.
+        lobby.mark_error("no answer");
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
+        assert_eq!(lobby.ip_input.text, "10.7.3.2:90");
+        tap(&mut lobby, &mut input, VirtualKey::Backspace.as_u8());
+        assert_eq!(tap(&mut lobby, &mut input, ENTER), connect("10.7.3.2", 9));
+
+        for (address, host, port) in [
+            ("10.7.3.2", "10.7.3.2", DEFAULT_NET_PORT),
+            (" 10.7.3.2:80 ", "10.7.3.2", 80),
+            ("lf2.example:65535", "lf2.example", 65535),
+            ("[::1]:80", "::1", 80),
+            ("[fe80::2]", "fe80::2", DEFAULT_NET_PORT),
+            // No port: the address is tried as it is, and the host of the game says what is wrong.
+            ("::1", "::1", DEFAULT_NET_PORT),
+            ("10.7.3.2:", "10.7.3.2:", DEFAULT_NET_PORT),
+            ("10.7.3.2:0", "10.7.3.2:0", DEFAULT_NET_PORT),
+            ("10.7.3.2:65536", "10.7.3.2:65536", DEFAULT_NET_PORT),
+            ("[::1]:x", "[::1]:x", DEFAULT_NET_PORT),
+        ] {
+            let split = split_port(address, DEFAULT_NET_PORT);
+            assert_eq!(split, (host.to_string(), port), "{address}");
+        }
+    }
+
+    #[test]
+    fn pasted_text_replaces_what_is_in_the_input_box() {
+        const ENTER: u8 = VirtualKey::Return.as_u8();
+        for (pasted, address) in [
+            ("120.78.198.102:18767", "120.78.198.102:18767"),
+            ("  LF2.Example \n", "lf2.example"),
+            ("ws://192.168.1.20:18766/ws", "192.168.1.20:18766"),
+            ("https://lf2.example/room?x=1", "lf2.example"),
+            ("120.78.198.102\u{FF1A}18767", "120.78.198.102:18767"),
+            ("10.7.3.2 port 80", "10.7.3.2"),
+            ("[::1]:80", "[::1]:80"),
+            ("first.example\nsecond.example", "first.example"),
+            ("\u{4F60}\u{597D}", ""),
+        ] {
+            assert_eq!(clean_address(pasted), address, "{pasted:?}");
+        }
+        assert_eq!(clean_address(&"a".repeat(99)).len(), MAX_ADDRESS_LEN);
+
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        assert!(!lobby.paste("10.7.3.2"), "no input box in the menu");
+
+        lobby.cursor = 2;
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.room_server, "127.0.0.1");
+        assert!(lobby.paste("tcp://LF2.example:80/"));
+        assert_eq!(lobby.room_server, "lf2.example:80");
+        assert!(!lobby.paste(" \n"), "nothing of an address");
+        assert_eq!(lobby.room_server, "lf2.example:80");
+
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.state, NetLobbyState::RoomCodeInput);
+        assert!(lobby.paste("room 123 456 7"));
+        assert_eq!(lobby.room_code, "123456");
+        assert!(!lobby.paste("none"));
+        assert_eq!(lobby.room_code, "123456");
+
+        lobby.state = NetLobbyState::Menu;
+        lobby.cursor = 1;
+        tap(&mut lobby, &mut input, ENTER);
+        assert!(lobby.paste("10.7.3.2:90"));
+        assert_eq!(lobby.ip_input.text, "10.7.3.2:90");
+    }
+
+    #[test]
+    fn addresses_that_worked_are_offered_again() {
+        const ENTER: u8 = VirtualKey::Return.as_u8();
+        let (up, down) = (VirtualKey::Up.as_u8(), VirtualKey::Down.as_u8());
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.set_recent(RecentServers::parse(
+            "room relay.example:80\nhost 10.7.3.2\nroom 192.168.1.20\nhost 10.7.3.9:90\n",
+        ));
+        assert_eq!(lobby.recent.hosts, ["10.7.3.2", "10.7.3.9:90"]);
+        assert_eq!(lobby.recent.rooms, ["relay.example:80", "192.168.1.20"]);
+
+        // The room service of the last time is there to begin with.
+        lobby.cursor = 2;
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.room_server, "relay.example:80");
+        assert_eq!(lobby.recent_at, Some(0));
+        assert_eq!(tap(&mut lobby, &mut input, down), vec![]);
+        assert_eq!(lobby.room_server, "192.168.1.20");
+        tap(&mut lobby, &mut input, down);
+        assert_eq!(lobby.room_server, "relay.example:80", "around the end");
+        tap(&mut lobby, &mut input, up);
+        assert_eq!(
+            (lobby.room_server.as_str(), lobby.recent_at),
+            ("192.168.1.20", Some(1))
+        );
+        // Typing leaves the list, and the arrows come back to its ends.
+        tap(&mut lobby, &mut input, b'1');
+        assert_eq!(
+            (lobby.room_server.as_str(), lobby.recent_at),
+            ("192.168.1.201", None)
+        );
+        tap(&mut lobby, &mut input, up);
+        assert_eq!(lobby.room_server, "192.168.1.20");
+        tap(&mut lobby, &mut input, VirtualKey::Backspace.as_u8());
+        tap(&mut lobby, &mut input, b'1');
+        assert_eq!(
+            (lobby.room_server.as_str(), lobby.recent_at),
+            ("192.168.1.21", None)
+        );
+
+        // Only a service that gave a seat is kept, in front of the others.
+        tap(&mut lobby, &mut input, ENTER);
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.state, NetLobbyState::RoomConnecting);
+        assert_eq!(lobby.recent.rooms.len(), 2);
+        lobby.show_room();
+        assert_eq!(
+            lobby.recent.rooms,
+            ["192.168.1.21", "relay.example:80", "192.168.1.20"]
+        );
+        lobby.show_room();
+        assert_eq!(lobby.recent.rooms.len(), 3, "after a match of the room");
+
+        // The opponents have a list of their own.
+        lobby.state = NetLobbyState::Menu;
+        lobby.cursor = 1;
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.ip_input.text, "10.7.3.2");
+        tap(&mut lobby, &mut input, down);
+        assert_eq!(lobby.ip_input.text, "10.7.3.9:90");
+        tap(&mut lobby, &mut input, ENTER);
+        assert_eq!(lobby.state, NetLobbyState::ClientConnecting);
+        assert_eq!(lobby.recent.hosts[0], "10.7.3.2", "no match yet");
+        lobby.remember_host();
+        assert_eq!(lobby.recent.hosts, ["10.7.3.9:90", "10.7.3.2"]);
+
+        // The lists are written and read without change, and stay short.
+        assert_eq!(RecentServers::parse(&lobby.recent.to_text()), lobby.recent);
+        for i in 0..20 {
+            remember(&mut lobby.recent.rooms, &format!("10.0.0.{i}"));
+        }
+        assert_eq!(lobby.recent.rooms.len(), MAX_RECENT_SERVERS);
+        assert_eq!(lobby.recent.rooms[0], "10.0.0.19");
+        let damaged = "host\nroom \nother 10.7.3.2\nhost 10.7.3.2\nhost 10.7.3.2\n\u{0}";
+        assert_eq!(RecentServers::parse(damaged).hosts, ["10.7.3.2"]);
+
+        // Without a list the arrows do nothing.
+        let mut lobby = NetLobbyScene::new();
+        lobby.cursor = 1;
+        tap(&mut lobby, &mut input, ENTER);
+        tap(&mut lobby, &mut input, b'7');
+        tap(&mut lobby, &mut input, down);
+        assert_eq!((lobby.ip_input.text.as_str(), lobby.recent_at), ("7", None));
+    }
+
+    #[test]
+    fn the_browser_has_no_lobby_of_its_own_and_the_desktop_hosts() {
         // Web non-blocking guard stays in Menu with informative status
         let mut lobby = NetLobbyScene::new();
         let web_acts = lobby.start_host(true, DEFAULT_NET_PORT);

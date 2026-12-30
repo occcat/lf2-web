@@ -5,11 +5,14 @@
 //! Parity: `patched_src/app/{app.cpp, options.cpp, tournament.cpp, hud_overlays.cpp}`.
 
 use crate::input::InputState;
+use crate::option_label::{draw_label, HP_LABEL, HP_LABEL_PLAIN};
 use crate::scenes::battle_setup::{
     format_battle_multiplier, layout, BattleSetupScene, ROW_DEFENSE, ROW_FIGHT, ROW_FORMATION,
     ROW_TEAM,
 };
-use crate::scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
+use crate::scenes::char_select::{
+    CharSelectPhase, CharSelectScene, MatchOption, SeatStep, HP_ROW_H,
+};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{
     NetLobbyScene, NetLobbyState, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView,
@@ -580,10 +583,15 @@ pub fn render_mode_select(
 const OPTIONS_CELL: Rect = Rect::new(0x15c, 0, 0x130, 0x9c);
 const OPTIONS_EDGE_CELL: Rect = Rect::new(0x15c, 0x9c, 0x130, 10);
 const STAGE_ROW_CELL: Rect = Rect::new(0x14a, 0x16b, 0x117, 0x16);
+/// The line of the panel below which it opens up for the row of the health, and the height of the
+/// strip above that line that has neither the difficulty nor the exit on it.
+const OPTIONS_SPLIT: i32 = 0x84;
+const OPTIONS_GAP: i32 = 2;
 
-/// Cell of `MENU_CLIP3.bmp` with a match option while it is chosen.
-const fn chosen_option_cell(option: MatchOption, stage: bool) -> Rect {
-    match option {
+/// Cell of `MENU_CLIP3.bmp` with a match option while it is chosen. The sheet has none for the
+/// health, which is not a row of the original.
+const fn chosen_option_cell(option: MatchOption, stage: bool) -> Option<Rect> {
+    Some(match option {
         MatchOption::Fight => Rect::new(0x197, 0xb7, 0x7e, 0x15),
         MatchOption::ResetAll => Rect::new(0x17b, 0xce, 0xba, 0x15),
         MatchOption::ResetRandom => Rect::new(0x163, 0xe7, 0xeb, 0x15),
@@ -591,7 +599,8 @@ const fn chosen_option_cell(option: MatchOption, stage: bool) -> Rect {
         MatchOption::Arena => Rect::new(0x14a, 0xfe, 0x117, 0x16),
         MatchOption::Difficulty => Rect::new(0x160, 0x116, 0xe4, 0x16),
         MatchOption::Exit => Rect::new(0x1a0, 0x130, 0x6f, 0x13),
-    }
+        MatchOption::Hp => return None,
+    })
 }
 
 /// Renders `SceneId::CharSelect` like the original (`0x00429730`): the eight seats, and over them
@@ -715,21 +724,38 @@ fn render_match_options(
     backgrounds: &[BackgroundDef],
 ) {
     let stage = char_select.selected_mode == GameMode::Stage;
+    let hp_row = char_select.has_hp_row();
+    let grown = if hp_row { HP_ROW_H } else { 0 };
     let arena = MatchOption::Arena.area();
-    let chosen = char_select.option.area();
+    let chosen = char_select.option_area(char_select.option);
     if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", true) {
         let mut draw = |cell: Rect, x, y| {
             // Black is see-through in this sheet, but only the edge of the panel is meant to be.
             renderer.fill_color_rect(x, y, cell.w, cell.h, 0);
             renderer.draw_sprite(sheet, Some(cell), x, y, false, 255);
         };
-        draw(OPTIONS_CELL, 3, 3);
+        if hp_row {
+            // The panel opens up between the difficulty and the exit. What fills the opening is
+            // the strip of the panel between those two rows, which has nothing written on it.
+            let part = |y, h| Rect::new(OPTIONS_CELL.x, OPTIONS_CELL.y + y, OPTIONS_CELL.w, h);
+            draw(part(0, OPTIONS_SPLIT), 3, 3);
+            for y in (0..HP_ROW_H).step_by(OPTIONS_GAP as usize) {
+                let strip = part(OPTIONS_SPLIT - OPTIONS_GAP, OPTIONS_GAP);
+                draw(strip, 3, 3 + OPTIONS_SPLIT + y);
+            }
+            let rest = part(OPTIONS_SPLIT, OPTIONS_CELL.h - OPTIONS_SPLIT);
+            draw(rest, 3, 3 + OPTIONS_SPLIT + HP_ROW_H);
+        } else {
+            draw(OPTIONS_CELL, 3, 3);
+        }
         if stage {
             draw(STAGE_ROW_CELL, arena.x, arena.y);
         }
-        let cell = chosen_option_cell(char_select.option, stage);
-        draw(cell, chosen.x, chosen.y);
-        renderer.draw_sprite(sheet, Some(OPTIONS_EDGE_CELL), 3, 0x9f, false, 255);
+        if let Some(cell) = chosen_option_cell(char_select.option, stage) {
+            draw(cell, chosen.x, chosen.y);
+        }
+        let edge = 3 + OPTIONS_CELL.h + grown;
+        renderer.draw_sprite(sheet, Some(OPTIONS_EDGE_CELL), 3, edge, false, 255);
     }
     let name = char_select.arena_name(backgrounds);
     // The number of a stage stands in the middle of its field.
@@ -738,6 +764,54 @@ fn render_match_options(
     for (text, x, y) in [(&*name, name_x, 0x5b), (difficulty, 0xae, 0x73)] {
         renderer.draw_text(text, x, y + 4, 0x9b, 0x9b, 0xff, 1, false);
     }
+}
+
+/// The row for the health that a versus match starts with, in the opening of the panel. The
+/// sheet of the panel has no picture of it, so its words are those of [`crate::option_label`],
+/// in the colours that the sheet of `edition` gives its other rows.
+fn render_hp_option(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    char_select: &CharSelectScene,
+    edition: Edition,
+) {
+    /// Where the colon of every label ends on the panel, and where its value begins.
+    const LABEL_END: i32 = 3 + 163;
+    const FIELD: (i32, i32, i32) = (3 + 167, 90, 16);
+    /// The star beside the chosen row of NTSD, in the cell of its difficulty.
+    const STAR_CELL: Rect = Rect::new(0x160 + 26, 0x116 + 2, 17, 19);
+    let row = MatchOption::Hp.area();
+    let chosen = char_select.option == MatchOption::Hp;
+    let plain = edition == Edition::Ntsd;
+    let label: &[&str] = if plain { &HP_LABEL_PLAIN } else { &HP_LABEL };
+    let x = LABEL_END - label[0].len() as i32 + 1;
+    if plain {
+        // The panel of NTSD is a picture, and the strip that fills the opening smears it. A shade
+        // over the opening makes that as quiet as the dark picture around it.
+        let top = 3 + OPTIONS_SPLIT;
+        renderer.draw_rect(6, top, OPTIONS_CELL.w - 6, HP_ROW_H, 6, 4, 16, 170, true);
+    }
+    let colour = match (plain, chosen) {
+        // The chosen row of NTSD turns blue and gets a star in front of it.
+        (true, true) => {
+            if let Some(sheet) = renderer.load_texture(vfs, "data/ui/MENU_CLIP3.bmp", true) {
+                renderer.draw_sprite(sheet, Some(STAR_CELL), x - 24, row.y + 2, false, 255);
+            }
+            (85, 170, 255)
+        }
+        (true, false) => (255, 255, 255),
+        // The others light the whole row up and turn its words white.
+        (false, true) => {
+            renderer.draw_rect(row.x, row.y, row.w, row.h, 86, 112, 199, 255, true);
+            (255, 255, 255)
+        }
+        (false, false) => (149, 189, 255),
+    };
+    // The value stands in a dark field, like the background and the difficulty above it.
+    renderer.draw_rect(FIELD.0, row.y + 4, FIELD.1, FIELD.2, 0, 0, 0, 255, true);
+    draw_label(renderer, label, x, row.y + 4, colour);
+    let value = char_select.start_hp.to_string();
+    renderer.draw_text(&value, 0xae, row.y + 8, 0x9b, 0x9b, 0xff, 1, false);
 }
 
 /// Names the music of the next matches in the upper right corner (`0x00402130`). On a stage it can
@@ -1965,6 +2039,9 @@ pub fn render_non_battle_scene(
             if char_select.phase == CharSelectPhase::MatchOptions {
                 let stage = char_select.selected_mode == GameMode::Stage;
                 render_music_choice(renderer, ctx.music, stage);
+                if char_select.has_hp_row() {
+                    render_hp_option(renderer, ctx.vfs, char_select, router.edition);
+                }
             }
         }
         SceneId::Loading => render_loading(
@@ -2461,21 +2538,44 @@ mod tests {
         for mode in [GameMode::Vs, GameMode::Stage] {
             let mut scene = selection(mode, b"JJJKKKKKJJJ");
             scene.phase = CharSelectPhase::MatchOptions;
-            for option in MatchOption::ALL {
+            // A versus match has a row more, for which the panel is drawn in pieces: the part
+            // above the opening, the strips that fill it, and the part below.
+            let grown = if mode == GameMode::Vs { HP_ROW_H } else { 0 };
+            let pieces = if mode == GameMode::Vs {
+                2 + (HP_ROW_H / OPTIONS_GAP) as usize
+            } else {
+                1
+            };
+            for &option in scene.option_rows() {
                 scene.option = option;
                 let picture = draw_selection(&scene);
                 let cells = places(&picture, "MENU_CLIP3");
-                let panel = Rect::new(3, 3, OPTIONS_CELL.w, OPTIONS_CELL.h);
+                let panel = Rect::new(3, 3, OPTIONS_CELL.w, OPTIONS_CELL.h + grown);
                 assert_eq!(cells[0], (panel.x, panel.y));
-                let row = option.area();
-                assert_eq!(cells[cells.len() - 2], (row.x, row.y));
                 assert_eq!(cells.last(), Some(&(panel.x, panel.y + panel.h)));
-                let cell = chosen_option_cell(option, mode == GameMode::Stage);
-                assert_eq!((cell.w, cell.h), (row.w, row.h));
+                let row = scene.option_area(option);
                 assert!(row.x > panel.x && row.x + row.w < panel.x + panel.w);
                 assert!(row.y > panel.y && row.y + row.h <= panel.y + panel.h);
-                assert_eq!(cells.len(), if mode == GameMode::Stage { 4 } else { 3 });
+                // The rows that are painted on the sheet light up with a cell of it.
+                let lit = chosen_option_cell(option, mode == GameMode::Stage);
+                let stage_row = usize::from(mode == GameMode::Stage);
+                assert_eq!(
+                    cells.len(),
+                    pieces + stage_row + usize::from(lit.is_some()) + 1
+                );
+                let Some(cell) = lit else {
+                    assert_eq!(option, MatchOption::Hp);
+                    continue;
+                };
+                assert_eq!(cells[cells.len() - 2], (row.x, row.y));
+                assert_eq!((cell.w, cell.h), (row.w, row.h));
             }
+            // The rows do not lie on each other, the exit below the one for the health.
+            let rows = scene.option_rows().iter();
+            let rows: Vec<Rect> = rows.map(|option| scene.option_area(*option)).collect();
+            assert!(rows
+                .windows(2)
+                .all(|pair| pair[0].y + pair[0].h <= pair[1].y));
         }
     }
 

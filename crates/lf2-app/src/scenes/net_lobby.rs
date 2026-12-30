@@ -162,6 +162,8 @@ pub enum RoomItem {
     Mode,
     Map,
     Difficulty,
+    /// The health that the fighters of a versus match start with.
+    Hp,
     Delay,
     Computers,
     Ready,

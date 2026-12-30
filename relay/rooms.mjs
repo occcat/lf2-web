@@ -20,16 +20,22 @@ function everybodyInRoom(room, message) {
   room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
 }
 
+// The health that the fighters of a versus match can start with. The first is what a client
+// means that does not name any, because it is older than the choice.
+const HEALTH = [500, 1000, 2000, 5000];
+
 function configuration(value) {
   if (!value || !integer(value.mode, 0, 2) || !integer(value.difficulty, -1, 2) ||
       !integer(value.map, 0, 999) || !integer(value.delay, 1, 8) ||
       (value.mode === 2 && value.map !== 50) || !Array.isArray(value.bots) || value.bots.length > 6) return;
+  const hp = value.hp ?? HEALTH[0];
+  if (!HEALTH.includes(hp)) return;
   const bots = [];
   for (const bot of value.bots) {
     if (!bot || !integer(bot.fighter, 1, 65535) || !integer(bot.team, 1, 4)) return;
     bots.push({fighter: bot.fighter, team: value.mode ? 1 : bot.team});
   }
-  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, bots};
+  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, hp, bots};
 }
 
 function reset(room, reason, result) {

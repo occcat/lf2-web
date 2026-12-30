@@ -10,6 +10,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   const editions = {ver1: '凯特 · 经典', ver2: '凯特 · Plus', ver3: '凯特 · 2xPlus', ntsd: '火影 NTSD', vanilla: 'LF2 原版'};
   const modes = ['自由对战', '合作闯关', '生存挑战'];
   const teams = ['', '红队', '蓝队', '绿队', '黄队'];
+  // What the fighters of a versus match can start with. A service older than the choice names none.
+  const health = {500: '500', 1000: '1000', 2000: '2000', 5000: '5000'};
   const address = location.protocol === 'https:' ? 'wss://' + location.host + '/ws' : 'ws://127.0.0.1:18766/ws';
   const read = (key, fallback) => {
     try { return sessionStorage.getItem('lf2.net.' + key) || fallback; } catch { return fallback; }
@@ -137,6 +139,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const mine = players[slot];
     byId('netTitle').textContent = editions[edition] + ' · ' +
       ({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase];
+    c.hp ??= 500;
     const rule = (key, label, list) => `<label>${label}${select(key, label, list, c[key], !host || !lobby)}</label>`;
     const seats = [...players, ...c.bots].map((player, i) => {
       const bot = i >= players.length, own = slot === i;
@@ -162,6 +165,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     <div class="fields rules">
       ${rule('mode', '玩法', modes)}${rule('map', c.mode ? '关卡' : '地图', maps(c.mode))}
       ${rule('difficulty', '难度', {2:'简单', 1:'普通', 0:'困难', '-1':'疯狂'})}
+      ${c.mode ? '' : rule('hp', '血量', health)}
       ${rule('delay', '输入缓冲', Object.fromEntries(Array.from({length:8}, (_,i) => [i+1, i+1+' 帧'])))}
     </div>
     <div class="seats">${seats.join('')}</div>
@@ -279,7 +283,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     poll();
   }
   function prepare(msg) {
-    const {mode, map, difficulty} = msg.config;
+    const {mode, map, difficulty, hp = 500} = msg.config;
     if (!Number.isInteger(msg.config.delay) || msg.config.delay < 1 || msg.config.delay > 8 ||
         !Array.isArray(msg.slots) || msg.slots.length < 2 || msg.slots.length > 8)
       throw new Error('服务返回的对局设置无效');
@@ -288,6 +292,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (restart) {
       finished = false;
       frame = 0;
+      // The health is named for one match. An engine without the choice only knows 500.
+      if (!(Module._lf2_web_online_start_hp ? Module._lf2_web_online_start_hp(hp) : hp === 500))
+        throw new Error('当前版本不支持该血量，请重新构建游戏');
       if (!Module._lf2_web_online_begin(mode, map, difficulty, msg.seed, msg.slot, ...msg.slots))
         throw new Error('当前版本不支持该地图、关卡或角色');
     }
@@ -443,7 +450,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         if (socket !== ws) return;
         if (action === 'resume') send({...base, type: action, ticket: resume.ticket});
         else if (action === 'join') send({...base, type: action, code});
-        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, bots:[]}});
+        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, hp:500, bots:[]}});
       } catch (err) {
         if (socket === ws) reset(err.message);
       }

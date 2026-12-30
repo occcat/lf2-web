@@ -179,7 +179,7 @@ async function players({page, album, edition, url}) {
   }
   await reachPhase(page, 'options');
   for (const name of Object.keys(OPTIONS)) {
-    await page.hover(...option(name));
+    await page.hover(...option(name, true));
     await album.game(page, `match option ${name}`);
   }
   const maps = (await page.state()).bgCount + 2;
@@ -190,6 +190,10 @@ async function players({page, album, edition, url}) {
   for (let i = 0; i < 4; i++) {
     await page.click(...option('difficulty'));
     await album.game(page, `difficulty choice ${i}`, [], {crop: [0, 0, 320, 180]});
+  }
+  for (let i = 0; i < 4; i++) {
+    await page.click(...option('hp'));
+    await album.game(page, `health choice ${i}`, [], {crop: [0, 0, 320, 204]});
   }
   await page.click(...option('resetAll'));
   await sleep(200);
@@ -203,7 +207,11 @@ async function modes({page, album, edition, url}) {
     for (let i = 0; i < 8 && (await page.state()).scene !== SCENE.title; i++) {
       const {scene} = await page.state();
       if (scene === SCENE.modes) await page.click(...modeRow(MODES.quit));
-      else if (scene === SCENE.players) await page.click(...option('exit'));
+      else if (scene === SCENE.players) {
+        // Where the exit is in a versus match there is nothing in the other modes, so that one comes first.
+        await page.click(...option('exit', true));
+        if ((await page.state()).scene === SCENE.players) await page.click(...option('exit'));
+      }
       else await page.key('KeyL', {after: 200}); // Defend goes back from the others.
     }
     if ((await page.state()).scene !== SCENE.title) throw new Error('No way back to the title');

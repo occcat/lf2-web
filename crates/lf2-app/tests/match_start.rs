@@ -958,3 +958,145 @@ fn the_next_stage_brings_back_everyone_with_their_own_keys() {
         }
     }
 }
+
+/// Walks to the row for the health, which only a versus match has, and presses it `times` times.
+fn choose_health(app: &mut Lf2App, times: usize) {
+    assert_eq!(app.router.char_select.phase, CharSelectPhase::MatchOptions);
+    while app.router.char_select.option != MatchOption::Hp {
+        press(app, VirtualKey::Down.as_u8());
+    }
+    for _ in 0..times {
+        press(app, VirtualKey::Return.as_u8());
+    }
+}
+
+fn health_of_everyone(app: &Lf2App) -> Vec<(i32, i32, i32, i32)> {
+    let starters = app.world.starters();
+    let fighters = starters.map(|slot| &app.world.pool.slots[slot]);
+    fighters
+        .map(|f| (f.hp, f.dark_hp, f.max_hp, f.mp))
+        .collect()
+}
+
+#[test]
+fn a_versus_match_starts_with_the_health_that_was_chosen() {
+    let mut app = choose_mode(GameMode::Vs);
+    join(&mut app, &[0, 1]);
+    add_computers(&mut app, 1);
+    let scene = &app.router.char_select;
+    assert_eq!((scene.option_rows().len(), scene.start_hp), (7, 500));
+
+    // The row stands between the difficulty and the exit, and the rows go round.
+    while app.router.char_select.option != MatchOption::Difficulty {
+        press(&mut app, VirtualKey::Down.as_u8());
+    }
+    press(&mut app, VirtualKey::Down.as_u8());
+    assert_eq!(app.router.char_select.option, MatchOption::Hp);
+    press(&mut app, VirtualKey::Down.as_u8());
+    assert_eq!(app.router.char_select.option, MatchOption::Exit);
+    press(&mut app, VirtualKey::Down.as_u8());
+    assert_eq!(app.router.char_select.option, MatchOption::Fight);
+    for _ in 0..2 {
+        press(&mut app, VirtualKey::Up.as_u8());
+    }
+    assert_eq!(app.router.char_select.option, MatchOption::Hp);
+    for health in [1000, 2000, 5000, 500, 1000, 2000] {
+        press(&mut app, VirtualKey::Return.as_u8());
+        assert_eq!(app.router.char_select.start_hp, health);
+    }
+    assert_eq!(app.router.char_select.phase, CharSelectPhase::MatchOptions);
+
+    fight(&mut app);
+    assert_eq!(health_of_everyone(&app), [(2000, 2000, 2000, 200); 3]);
+
+    // The mana comes back by the share of the health that is gone: half of it here, as at 250
+    // of 500. Nobody presses a key, so nobody spends any.
+    let [hurt, whole] = [0, 1].map(|seat| slot_of_seat(&app, seat));
+    let computer = app
+        .world
+        .starters()
+        .find(|slot| ![hurt, whole].contains(slot));
+    app.world.pool.exists[computer.unwrap()] = false;
+    app.world.pool.slots[hurt].hp = 1000;
+    let mana = |app: &Lf2App| [hurt, whole].map(|slot| app.world.pool.slots[slot].mp);
+    let before = mana(&app);
+    while mana(&app) == before {
+        app.step_one_tick();
+    }
+    assert_eq!(mana(&app), [before[0] + 3, before[1] + 1]);
+
+    // Whatever heals, heals up to what the fighter started with.
+    app.refill_mp();
+    assert_eq!(app.world.pool.slots[hurt].hp, 2000);
+    app.world.pool.slots[hurt].hp = 100;
+    app.send_vk_down(VirtualKey::F7.as_u8());
+    app.send_vk_up(VirtualKey::F7.as_u8());
+    for _ in 0..2 {
+        app.step_one_tick();
+    }
+    let healed = &app.world.pool.slots[hurt];
+    assert_eq!((healed.hp, healed.dark_hp, healed.mp), (2000, 2000, 500));
+}
+
+#[test]
+fn only_a_versus_match_asks_for_the_health() {
+    let mut app = choose_mode(GameMode::Vs);
+    join(&mut app, &[0]);
+    add_computers(&mut app, 1);
+    choose_health(&mut app, 3);
+    assert_eq!(app.router.char_select.start_hp, 5000);
+    app.router.change_scene(SceneId::ModeSelect, None);
+
+    // A stage keeps to the six rows of the original and to its 500.
+    let mut app = {
+        let health = app.router.char_select.start_hp;
+        let mut stage = choose_mode(GameMode::Stage);
+        stage.router.char_select.start_hp = health;
+        stage.router.char_select.option = MatchOption::Hp;
+        stage
+    };
+    join(&mut app, &[0]);
+    add_computers(&mut app, 1);
+    assert_eq!(app.router.char_select.option_rows().len(), 6);
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        press(&mut app, VirtualKey::Down.as_u8());
+        seen.push(app.router.char_select.option);
+    }
+    assert!(!seen.contains(&MatchOption::Hp), "{seen:?}");
+    fight(&mut app);
+    assert_eq!(health_of_everyone(&app), [(500, 500, 500, 500); 2]);
+}
+
+#[test]
+fn a_room_names_the_health_of_its_versus_matches() {
+    // Two players, each in a team.
+    let seats: [u32; 8] = std::array::from_fn(|seat| match seat {
+        0 | 1 => DAVIS | (seat as u32 + 1) << 16,
+        _ => 0,
+    });
+    let mut app = app();
+    app.router.char_select.start_hp = 2000;
+    assert!(!app.set_online_start_hp(700), "not one of the choices");
+    assert!(app.set_online_start_hp(1000));
+    assert!(app.online_begin(0, 99, 1, 7, 0, seats));
+    assert_eq!(health_of_everyone(&app), [(1000, 1000, 1000, 200); 2]);
+    app.online_end();
+    assert_eq!(
+        app.router.char_select.start_hp, 2000,
+        "what the player chose"
+    );
+
+    // It counts for one match. Without it the fighters start as in the original.
+    assert!(app.online_begin(0, 99, 1, 7, 0, seats));
+    assert_eq!(health_of_everyone(&app), [(500, 500, 500, 200); 2]);
+    app.online_end();
+
+    // A stage of a room does not look at it.
+    assert!(app.set_online_start_hp(5000));
+    let together = seats.map(|seat| if seat == 0 { 0 } else { DAVIS | 1 << 16 });
+    assert!(app.online_begin(1, 0, 1, 7, 0, together));
+    assert_eq!(health_of_everyone(&app), [(500, 500, 500, 500); 2]);
+    app.online_end();
+    assert_eq!(app.router.char_select.start_hp, 2000);
+}

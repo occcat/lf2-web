@@ -5,7 +5,9 @@
 //! with them through the `online_*` functions of [`Lf2App`], and compares its state with the others
 //! every 60 frames and at the end.
 
-use lf2_app::{Lf2App, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SceneId};
+use lf2_app::{
+    Lf2App, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SceneId, START_HP_CHOICES,
+};
 use serde_json::{json, Value};
 
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
@@ -29,6 +31,8 @@ const MODES: [&str; 3] = ["Versus", "Stage", "Survival"];
 const DIFFICULTIES: [(i64, &str); 4] =
     [(2, "Easy"), (1, "Normal"), (0, "Difficult"), (-1, "Crazy")];
 const TEAMS: [&str; 5] = ["", "Red", "Blue", "Green", "Yellow"];
+/// What the fighters of a versus match start with unless the host of the room says otherwise.
+const DEFAULT_HP: i64 = START_HP_CHOICES[0] as i64;
 const WHITE: [u8; 3] = [255, 255, 255];
 const YELLOW: [u8; 3] = [255, 255, 0];
 
@@ -70,6 +74,9 @@ struct Rules {
     map: i64,
     difficulty: i64,
     delay: i64,
+    /// The health that the fighters of a versus match start with. A relay older than the choice
+    /// names none, which means the original's 500.
+    hp: i64,
     bots: Vec<Bot>,
 }
 
@@ -86,6 +93,10 @@ impl Rules {
             map: value.get("map")?.as_i64()?,
             difficulty: value.get("difficulty")?.as_i64()?,
             delay: value.get("delay")?.as_i64()?,
+            hp: match value.get("hp") {
+                Some(hp) => hp.as_i64()?,
+                None => DEFAULT_HP,
+            },
             bots: bots.collect::<Option<_>>()?,
         })
     }
@@ -94,6 +105,7 @@ impl Rules {
         let bot = |bot: &Bot| json!({"fighter": bot.fighter, "team": bot.team});
         json!({
             "mode": self.mode, "map": self.map, "difficulty": self.difficulty, "delay": self.delay,
+            "hp": self.hp,
             "bots": self.bots.iter().map(bot).collect::<Vec<_>>(),
         })
     }
@@ -545,6 +557,7 @@ impl RoomClient {
                     map: self.catalog.first_place(0),
                     difficulty: 1,
                     delay: 3,
+                    hp: DEFAULT_HP,
                     bots: Vec::new(),
                 };
                 let mut create = self.hello("create");
@@ -675,6 +688,15 @@ impl RoomClient {
                 if let Some(difficulty) = cycle(&values, rules.difficulty, step) {
                     self.change_rules(Rules {
                         difficulty,
+                        ..rules.clone()
+                    });
+                }
+            }
+            RoomItem::Hp => {
+                let values = START_HP_CHOICES.map(i64::from);
+                if let Some(hp) = cycle(&values, rules.hp, step) {
+                    self.change_rules(Rules {
+                        hp,
                         ..rules.clone()
                     });
                 }
@@ -822,6 +844,10 @@ impl RoomClient {
             self.finished = false;
             self.frame = 0;
             let (mode, map, difficulty) = (rules.mode, rules.map, rules.difficulty);
+            // The room names the health for every match. The engine knows the same choices.
+            if !i32::try_from(rules.hp).is_ok_and(|hp| app.set_online_start_hp(hp)) {
+                return Err("This build cannot start with that much health.".into());
+            }
             if !app.online_begin(
                 mode as i32,
                 map as i32,
@@ -1177,6 +1203,7 @@ impl RoomClient {
         let place_label = if versus { "Map" } else { "Stage" };
         let delay = format!("{} frames", rules.delay);
         let computers = rules.bots.len().to_string();
+        let hp = rules.hp.to_string();
         let mut rows = vec![
             row(RoomItem::Fighter, "Fighter", &fighter, true, true),
             row(RoomItem::Team, "Team", &team(mine.team).1, versus, versus),
@@ -1190,10 +1217,13 @@ impl RoomClient {
             rule(RoomItem::Mode, "Mode", mode, true),
             rule(RoomItem::Map, place_label, &place, rules.mode != 2),
             rule(RoomItem::Difficulty, "Difficulty", difficulty, true),
+            rule(RoomItem::Hp, "Starting HP", &hp, true),
             rule(RoomItem::Delay, "Input delay", &delay, true),
             rule(RoomItem::Computers, "Computers", &computers, true),
         ];
         rows.retain(|row| host || row.item != RoomItem::Start);
+        // Only a versus match looks at the health.
+        rows.retain(|row| versus || row.item != RoomItem::Hp);
 
         let everybody = room.seats.len() >= 2 && room.seats.iter().all(|s| s.ready && s.connected);
         let hint = if !self.open {
@@ -1488,7 +1518,9 @@ mod tests {
         let mut host = Seated::asking("");
         let create = &host.sent()[0];
         assert_eq!(create["type"], "create");
-        assert_eq!(create["config"], rules());
+        let mut config = rules();
+        config["hp"] = 500.into();
+        assert_eq!(create["config"], config);
         assert_eq!(
             (&create["build"], &create["fighter"]),
             (&json!(build), &json!(1))
@@ -1560,8 +1592,11 @@ mod tests {
             let config = seated.sent().pop().map(|sent| sent["config"].clone());
             (config, seated.row(item).value.clone())
         }
+        // The relay of these tests is older than the choice of the health and names none. This
+        // client names the original's, which is what the relay meant.
         let with = |key: &str, value: Value| {
             let mut config = rules();
+            config["hp"] = 500.into();
             config[key] = value;
             Some(config)
         };
@@ -1579,6 +1614,21 @@ mod tests {
         assert_eq!(change(&mut seated, RoomItem::Difficulty, 1).1, "Crazy");
         assert_eq!(change(&mut seated, RoomItem::Difficulty, 1).1, "Easy");
         assert_eq!(change(&mut seated, RoomItem::Map, 1).0.unwrap()["map"], 3);
+
+        // The health that the fighters start with, around the four choices.
+        assert_eq!(seated.row(RoomItem::Hp).value, "500");
+        for (step, health) in [
+            (1, 1000),
+            (1, 2000),
+            (1, 5000),
+            (1, 500),
+            (-1, 5000),
+            (-1, 2000),
+        ] {
+            let (config, shown) = change(&mut seated, RoomItem::Hp, step);
+            assert_eq!(config.unwrap()["hp"], health);
+            assert_eq!(shown, health.to_string());
+        }
 
         // Computers are on the other side in a versus match, and on ours in a stage.
         let bots = change(&mut seated, RoomItem::Computers, 1).0.unwrap()["bots"].clone();
@@ -1598,6 +1648,9 @@ mod tests {
         );
         assert_eq!(seated.row(RoomItem::Map).label, "Stage");
         assert_eq!(seated.row(RoomItem::Map).value, "Stage 1-1");
+        // A stage does not look at the health, so there is nothing to choose.
+        let room = &seated.app.router.net_lobby.room;
+        assert!(room.rows.iter().all(|row| row.item != RoomItem::Hp));
         assert!(
             seated.row(RoomItem::Team).locked,
             "everybody is on one side"
@@ -1668,6 +1721,7 @@ mod tests {
             RoomItem::Mode,
             RoomItem::Map,
             RoomItem::Difficulty,
+            RoomItem::Hp,
             RoomItem::Delay,
             RoomItem::Computers,
         ];
@@ -1766,6 +1820,45 @@ mod tests {
 
     fn hash_of_last_check(seated: &Seated) -> u32 {
         seated.client.last_hash
+    }
+
+    #[test]
+    fn the_fighters_start_with_the_health_that_the_room_names() {
+        let health = |seated: &Seated| {
+            let world = &seated.app.world;
+            let fighters = world.starters().map(|slot| &world.pool.slots[slot]);
+            fighters
+                .map(|f| (f.hp, f.dark_hp, f.max_hp))
+                .collect::<Vec<_>>()
+        };
+        let prepare = |game: &str, config: Value| {
+            let slots = [7 | 1 << 16, DAVIS as u32 | 2 << 16];
+            json!({
+                "type": "prepare", "game": game, "epoch": 1, "seed": 77, "frame": 0,
+                "config": config, "slots": slots, "slot": 1,
+            })
+        };
+        let mut seated = Seated::joined();
+        seated.relay(room("sync", DAVIS, true));
+        let mut config = rules();
+        config["hp"] = 2000.into();
+        seated.relay(prepare("first", config.clone()));
+        assert!(seated.app.online.active);
+        assert_eq!(health(&seated), [(2000, 2000, 2000); 2]);
+
+        // A relay older than the choice names none, which is the original's 500.
+        seated.relay(prepare("second", rules()));
+        assert_eq!(health(&seated), [(500, 500, 500); 2]);
+
+        // What this build does not know cannot be played, and the lobby says so.
+        config["hp"] = 700.into();
+        seated.relay(prepare("third", config));
+        let lobby = &seated.app.router.net_lobby;
+        let said = [&lobby.status_msg, &lobby.room.notice];
+        assert!(
+            said.iter().any(|text| text.contains("that much health")),
+            "{said:?}"
+        );
     }
 
     #[test]

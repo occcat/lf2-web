@@ -174,6 +174,21 @@ test('the rules can be changed one right after the other', async () => {
   assert.deepEqual([guest.shown(), host.shown()], [{'fighter-1': 1}, {mode: 1, map: 10, difficulty: 1, delay: 5, 'fighter-0': 2}]);
 });
 
+test('the host of a versus room chooses the health, and a stage has no such choice', async () => {
+  const {host, guest, state} = await room();
+  assert.equal(host.shown().hp, 500);
+  host.choose('net-hp', 2000);
+  await host.settle();
+  await guest.settle();
+  assert.equal(state.config.hp, 2000);
+  assert.equal(host.shown().hp, 2000);
+  assert.equal('hp' in guest.shown(), false, 'only the host');
+  host.choose('net-mode', 1);
+  await host.settle();
+  assert.equal('hp' in host.shown(), false);
+  assert.equal(state.config.hp, 2000, 'kept for the next versus match');
+});
+
 test('what others do is shown while a change is on the way, and what the relay turns down is taken back', async () => {
   const {host, guest, state} = await room();
   guest.choose('net-fighter-1', 6);

@@ -83,6 +83,27 @@ python tools/build_assets.py
 
 完成后查看 `dist/asset_report.json`，确认五个版本都有清单，原版 UI 来源、角色数、背景音乐数量和清理统计符合预期。打包会清理旧清单不再引用的缓存，原始文件请留在资源目录中。
 
+### 4. 装成 Mac 应用（可选）
+
+在 macOS 上，可以把桌面端和选定版本的资源装成一个应用，从启动台或聚焦搜索打开。先编译桌面端并完成资源打包，再运行安装脚本：
+
+```bash
+python tools/build_engine.py --release --no-web --desktop
+python tools/install_mac_app.py
+```
+
+默认把凯特三个模式装成 `~/Applications/LF2 Kate.app`。桌面端每次只载入一个版本，应用里有多个版本时，启动会先问玩哪一个。应用自带一份桌面端和所需资源，之后改动 `dist/` 或 `target/` 不影响它，更新引擎或资源后重新运行脚本即可覆盖安装。脚本只覆盖自己装过的应用，同名的其他应用会保留并报错。
+
+| 参数 | 含义 |
+| --- | --- |
+| `--editions <版本…>` | 装进应用的版本，可选 `vanilla`、`ver1`、`ver2`、`ver3`、`ntsd`，默认凯特三个模式 |
+| `--name <应用名>` | 应用的名字，默认 `LF2 Kate`。不同名字的应用互不覆盖 |
+| `--dest <目录>` | 安装到哪个目录，默认 `~/Applications` |
+| `--dist <目录>`、`--binary <文件>` | 资源和桌面端的来源，默认是当前检出的 `dist/` 和 `target/desktop/lf2-desktop` |
+| `--game-args "<选项>"` | 每次启动都传给桌面端的选项，例如 `"--scale 2 --interpolate"` |
+
+例如 `python tools/install_mac_app.py --editions ntsd --name "LF2 NTSD"` 再装一个只有 NTSD 的应用。应用使用系统默认图标，键位仍存放在[桌面端的设置目录](#切换-p1-键位)。
+
 ## 快速上手
 
 在项目根目录启动本地服务器。Windows 下也可以运行 [start-web.cmd](start-web.cmd)。

@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 /// Stands for how this crate sets a room match up, steps it and sums it up. Raise it when
 /// `online_begin`, `online_step` or [`compute_online_hash`] change in a way that two clients have
 /// to agree on. The rules of the battle itself are covered by `ENGINE_FINGERPRINT`.
-pub const ROOM_RULES: u8 = 1;
+pub const ROOM_RULES: u8 = 2;
 
 /// What everybody in a room has to have in common, in the form the relay asks for: 64 hex digits.
 ///
@@ -347,7 +347,7 @@ mod tests {
         };
         let build = room_build(identity);
         assert_eq!(build.len(), 64);
-        assert!(build.starts_with("0104aa63e35d0000beef"));
+        assert!(build.starts_with("0204aa63e35d0000beef"));
         assert!(build
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));

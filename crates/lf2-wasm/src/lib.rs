@@ -745,6 +745,13 @@ pub extern "C" fn lf2_web_online_build() -> *const c_char {
     })
 }
 
+/// Names the health that the fighters start with in the next versus match of the room. The page
+/// calls it before every `lf2_web_online_begin`. `0` if the engine does not know that much.
+#[no_mangle]
+pub extern "C" fn lf2_web_online_start_hp(hp: i32) -> i32 {
+    with_host(|host| i32::from(host.app.set_online_start_hp(hp)))
+}
+
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn lf2_web_online_begin(

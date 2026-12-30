@@ -348,3 +348,21 @@ test('messages of a finished match do not hide why it ended', () => {
     }
   }
 });
+
+test('the host names the health of a versus match, and 500 stands for none', () => {
+  const {team: [a, b], room, start} = players(2);
+  assert.equal(room.config.hp, 500, 'a client older than the choice names none');
+  b.post({type: 'config', config: {...config, hp: 2000}});
+  assert.equal(room.config.hp, 500, 'only the host');
+  a.post({type: 'config', config: {...config, hp: 2000}});
+  assert.equal(room.config.hp, 2000);
+  assert.equal(b.last('room').config.hp, 2000);
+  for (const hp of [0, 499, 750, 5001, -500, 1000.5, '1000', true]) {
+    a.events.length = 0;
+    a.post({type: 'config', config: {...config, hp}});
+    assert(a.last('error'), String(hp));
+    assert.equal(room.config.hp, 2000, String(hp));
+  }
+  start();
+  for (const member of [a, b]) assert.equal(member.last('prepare').config.hp, 2000);
+});

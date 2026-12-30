@@ -31,20 +31,32 @@ pub fn file(dir: &Path, edition: Edition) -> PathBuf {
 
 /// `None` if nothing was saved yet. Damaged text is for the engine to recognize.
 pub fn read(dir: &Path, edition: Edition) -> io::Result<Option<String>> {
-    match fs::read(file(dir, edition)) {
+    read_text(&file(dir, edition))
+}
+
+/// The new file takes the place of the old one when it is complete.
+pub fn write(dir: &Path, edition: Edition, text: &str) -> io::Result<()> {
+    write_text(&file(dir, edition), text)
+}
+
+/// The text of `file`, or `None` if there is no such file.
+pub(crate) fn read_text(file: &Path) -> io::Result<Option<String>> {
+    match fs::read(file) {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-/// The new file takes the place of the old one when it is complete.
-pub fn write(dir: &Path, edition: Edition, text: &str) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let target = file(dir, edition);
-    let new = target.with_extension("new");
+/// Makes the directory of `file` if needed. The new file takes the place of the old one when it
+/// is complete.
+pub(crate) fn write_text(file: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let new = file.with_extension("new");
     fs::write(&new, text)?;
-    fs::rename(&new, &target)
+    fs::rename(&new, file)
 }
 
 #[cfg(test)]

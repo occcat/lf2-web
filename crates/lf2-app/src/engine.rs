@@ -958,6 +958,21 @@ impl Lf2App {
         1
     }
 
+    /// Whether the player is typing an address or a room number in the lobby, so that the host of
+    /// the game should take the keys of a paste for one. Everywhere else they are keys to play
+    /// with.
+    pub fn takes_text(&self) -> bool {
+        !self.is_online() && self.router.takes_text()
+    }
+
+    /// Text that the player pastes into what [`Self::takes_text`] is about. It is ignored
+    /// everywhere else.
+    pub fn paste_text(&mut self, text: &str) {
+        if !self.is_online() && self.router.paste_text(text) {
+            self.request_redraw();
+        }
+    }
+
     pub fn send_vk_down(&mut self, vk: u8) {
         if self.is_online() {
             let before = self.battle_key_overlays();

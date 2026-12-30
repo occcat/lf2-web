@@ -14,6 +14,8 @@
 pub mod app_host;
 pub mod bgm;
 pub mod cli;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod clipboard;
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod netplay;
@@ -25,6 +27,7 @@ mod room_host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod room_link;
 pub mod saved_controls;
+pub mod saved_servers;
 pub mod sfx;
 
 pub use app_host::{mount_assets_into_vfs, AppDesktopHost};

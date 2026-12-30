@@ -37,6 +37,14 @@ pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
 
+    /// Whether the keys of a paste mean one right now. Otherwise they are keys of the game.
+    fn takes_text(&self) -> bool {
+        false
+    }
+
+    /// Receive the text of the clipboard, when the player pastes it.
+    fn on_paste(&mut self, _text: &str) {}
+
     /// Receive logical mouse coordinates in `0..794 x 0..550` and DOM-style button bitmask
     /// (`1 = left`, `2 = right`, `4 = middle`).
     fn on_mouse(&mut self, x: i32, y: i32, buttons: u32);

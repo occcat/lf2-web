@@ -50,8 +50,9 @@ pub use scenes::battle_setup::{
 pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
-    NetIpInput, NetLobbyScene, NetLobbyState, RoomCommand, RoomItem, RoomRow, RoomView,
-    DEFAULT_NET_PORT, MAX_NET_IP_LEN, ROOM_CODE_LEN,
+    clean_address, split_port, NetIpInput, NetLobbyScene, NetLobbyState, RecentServers,
+    RoomCommand, RoomItem, RoomRow, RoomView, DEFAULT_NET_PORT, MAX_ADDRESS_LEN,
+    MAX_RECENT_SERVERS, ROOM_CODE_LEN,
 };
 pub use scenes::options::{OptionsSubstate, OptionsUi};
 pub use scenes::replay_browser::ReplayBrowserScene;
@@ -171,6 +172,17 @@ impl MenuRouter {
             }
             _ => {}
         }
+    }
+
+    /// Whether an input box is open that [`Self::paste_text`] can fill.
+    pub fn takes_text(&self) -> bool {
+        self.scene == SceneId::NetLobby && self.net_lobby.takes_text()
+    }
+
+    /// Text from the clipboard goes to the input box of the lobby that is open. Says whether it
+    /// was put there.
+    pub fn paste_text(&mut self, text: &str) -> bool {
+        self.scene == SceneId::NetLobby && self.net_lobby.paste(text)
     }
 
     /// Dispatches a raw Win32 key-down across Options / NetLobby IP widget / global `InputState`.

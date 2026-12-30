@@ -1472,12 +1472,20 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
         true,
     );
 
-    let input_box = |renderer: &mut Lf2Renderer, prompt: &str, text: &str, hint: &str| {
+    // A line of the panel has room for 50 characters. An address that the player has not changed
+    // yet is marked like selected text: typing replaces it.
+    let fresh = net_lobby.input_fresh;
+    let input_box = |renderer: &mut Lf2Renderer, prompt: &str, text: &str, hints: [&str; 2]| {
         renderer.draw_text(prompt, 220, 220, 255, 255, 255, 1, true);
         renderer.draw_rect(220, 248, 354, 32, 30, 50, 110, 255, true);
         renderer.draw_rect(220, 248, 354, 32, 255, 215, 0, 255, false);
+        if fresh {
+            let marked = (text.len() as i32 - 1) * 8 + 4;
+            renderer.draw_rect(229, 254, marked, 20, 70, 110, 210, 255, true);
+        }
         renderer.draw_text(text, 232, 259, 255, 255, 255, 1, true);
-        renderer.draw_text(hint, 220, 300, 180, 200, 235, 1, true);
+        renderer.draw_text(hints[0], 220, 296, 180, 200, 235, 1, true);
+        renderer.draw_text(hints[1], 220, 314, 180, 200, 235, 1, true);
     };
     match net_lobby.state {
         NetLobbyState::ClientIpInput => {
@@ -1485,17 +1493,24 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
             if net_lobby.ip_input.active {
                 txt.push('_');
             }
-            input_box(renderer, "Enter Host IP:", &txt, "");
+            let keys = "Enter: connect   Esc: back   Ctrl/Cmd+V: paste";
+            let port = format!("Port {} unless you add :port", net_lobby.default_port);
+            input_box(renderer, "Enter Host IP:", &txt, [keys, &port]);
+            render_recent_servers(renderer, &net_lobby.recent.hosts, net_lobby.recent_at);
         }
         NetLobbyState::RoomServerInput => {
             let text = format!("{}_", net_lobby.room_server);
-            let hint = "Enter: next   Esc: back   Port 18767 unless :port";
-            input_box(renderer, "Address of the room service:", &text, hint);
+            let keys = "Enter: next   Esc: back   Ctrl/Cmd+V: paste";
+            let port = "Port 18767 unless you add :port";
+            let prompt = "Address of the room service:";
+            input_box(renderer, prompt, &text, [keys, port]);
+            render_recent_servers(renderer, &net_lobby.recent.rooms, net_lobby.recent_at);
         }
         NetLobbyState::RoomCodeInput => {
             let text = format!("{}_", net_lobby.room_code);
-            let hint = "Enter: join   Esc: back";
-            input_box(renderer, "Room number (empty: a new room):", &text, hint);
+            let keys = "Enter: join   Esc: back   Ctrl/Cmd+V: paste";
+            let prompt = "Room number (empty: a new room):";
+            input_box(renderer, prompt, &text, [keys, ""]);
         }
         NetLobbyState::HostWaiting
         | NetLobbyState::ClientConnecting
@@ -1539,6 +1554,29 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
             if !net_lobby.status_msg.is_empty() {
                 renderer.draw_text(&net_lobby.status_msg, 220, 385, 255, 140, 140, 1, true);
             }
+        }
+    }
+}
+
+/// How many recent addresses fit below an input box of the lobby.
+const RECENT_LINES: usize = 4;
+
+/// The addresses that worked before, below an input box of the lobby. `chosen` is in the box.
+fn render_recent_servers(renderer: &mut Lf2Renderer, list: &[String], chosen: Option<usize>) {
+    if list.is_empty() {
+        return;
+    }
+    renderer.draw_text("Recent, Up/Down to pick:", 220, 340, 180, 200, 235, 1, true);
+    // The chosen one stays in sight when the list is longer than the room for it.
+    let first = chosen.map_or(0, |at| at.saturating_sub(RECENT_LINES - 1));
+    let shown = list.iter().enumerate().skip(first).take(RECENT_LINES);
+    for (line, (i, address)) in shown.enumerate() {
+        let y = 358 + line as i32 * 16;
+        if chosen == Some(i) {
+            renderer.draw_text(">", 220, y, 255, 255, 180, 1, true);
+            renderer.draw_text(address, 236, y, 255, 255, 180, 1, true);
+        } else {
+            renderer.draw_text(address, 236, y, 200, 220, 255, 1, true);
         }
     }
 }

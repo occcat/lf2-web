@@ -984,17 +984,21 @@ fn a_versus_match_starts_with_the_health_that_was_chosen() {
     join(&mut app, &[0, 1]);
     add_computers(&mut app, 1);
     let scene = &app.router.char_select;
-    assert_eq!((scene.option_rows(), scene.start_hp), (7, 500));
+    assert_eq!((scene.option_rows().len(), scene.start_hp), (7, 500));
 
-    // The row comes after the six of the original, and the rows go round.
-    while app.router.char_select.option != MatchOption::Exit {
+    // The row stands between the difficulty and the exit, and the rows go round.
+    while app.router.char_select.option != MatchOption::Difficulty {
         press(&mut app, VirtualKey::Down.as_u8());
     }
     press(&mut app, VirtualKey::Down.as_u8());
     assert_eq!(app.router.char_select.option, MatchOption::Hp);
     press(&mut app, VirtualKey::Down.as_u8());
+    assert_eq!(app.router.char_select.option, MatchOption::Exit);
+    press(&mut app, VirtualKey::Down.as_u8());
     assert_eq!(app.router.char_select.option, MatchOption::Fight);
-    press(&mut app, VirtualKey::Up.as_u8());
+    for _ in 0..2 {
+        press(&mut app, VirtualKey::Up.as_u8());
+    }
     assert_eq!(app.router.char_select.option, MatchOption::Hp);
     for health in [1000, 2000, 5000, 500, 1000, 2000] {
         press(&mut app, VirtualKey::Return.as_u8());
@@ -1053,7 +1057,7 @@ fn only_a_versus_match_asks_for_the_health() {
     };
     join(&mut app, &[0]);
     add_computers(&mut app, 1);
-    assert_eq!(app.router.char_select.option_rows(), 6);
+    assert_eq!(app.router.char_select.option_rows().len(), 6);
     let mut seen = Vec::new();
     for _ in 0..6 {
         press(&mut app, VirtualKey::Down.as_u8());

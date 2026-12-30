@@ -45,8 +45,12 @@ pub enum SeatStep {
 /// How much health the fighters of a versus match can start with. The first is the original's.
 pub const START_HP_CHOICES: [i32; 4] = [500, 1000, 2000, 5000];
 
-/// Rows of the match options, from top to bottom. The original has the first six, which are
-/// painted on its panel. [`Self::Hp`] is a row of this port below them, for versus matches only.
+/// How much taller the panel of the match options is with the row for the health.
+pub const HP_ROW_H: i32 = 0x18;
+
+/// Rows of the match options. The original has the first six, from top to bottom, which are
+/// painted on its panel. [`Self::Hp`] is a row of this port, for versus matches only: the panel
+/// opens up for it between the difficulty and the exit.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum MatchOption {
@@ -79,13 +83,34 @@ impl MatchOption {
             Self::Arena => Rect::new(0x0f, 0x57, 0x117, 0x16),
             Self::Difficulty => Rect::new(0x25, 0x6f, 0xe4, 0x16),
             Self::Exit => Rect::new(0x65, 0x89, 0x6f, 0x13),
-            Self::Hp => Rect::new(0x0f, 0xad, 0x117, 0x16),
+            Self::Hp => Rect::new(0x0f, 0x88, 0x117, 0x16),
         }
     }
 
-    /// The row `delta` below this one, among the first `rows`. They go round.
-    fn step(self, delta: i32, rows: usize) -> Self {
-        Self::ALL[(self as i32 + delta).rem_euclid(rows as i32) as usize]
+    /// The rows from top to bottom, with the one for the health or as in the original.
+    pub fn rows(hp_row: bool) -> &'static [Self] {
+        const WITH_HP: [MatchOption; 7] = [
+            MatchOption::Fight,
+            MatchOption::ResetAll,
+            MatchOption::ResetRandom,
+            MatchOption::Arena,
+            MatchOption::Difficulty,
+            MatchOption::Hp,
+            MatchOption::Exit,
+        ];
+        if hp_row {
+            &WITH_HP
+        } else {
+            &Self::ALL[..6]
+        }
+    }
+
+    /// The row `delta` below this one among `rows`, which go round. A row that is not among
+    /// them, left from a mode that has it, counts as the last one.
+    fn step(self, delta: i32, rows: &[Self]) -> Self {
+        let last = rows.len() - 1;
+        let at = rows.iter().position(|row| *row == self).unwrap_or(last);
+        rows[(at as i32 + delta).rem_euclid(rows.len() as i32) as usize]
     }
 }
 
@@ -264,11 +289,23 @@ impl CharSelectScene {
         [-1, 99].into_iter().chain(listed).collect()
     }
 
-    /// The rows of the match options that the chosen mode has, the first so many of
-    /// [`MatchOption::ALL`]. Only a versus match has the row for the health.
-    pub fn option_rows(&self) -> usize {
-        let hp = usize::from(self.selected_mode == GameMode::Vs);
-        MatchOption::ALL.len() - 1 + hp
+    /// Whether the match options have the row for the health, which only a versus match has.
+    pub fn has_hp_row(&self) -> bool {
+        self.selected_mode == GameMode::Vs
+    }
+
+    /// The rows of the match options that the chosen mode has, from top to bottom.
+    pub fn option_rows(&self) -> &'static [MatchOption] {
+        MatchOption::rows(self.has_hp_row())
+    }
+
+    /// Where a row lights up in the chosen mode. The row for the health pushes the exit down.
+    pub fn option_area(&self, option: MatchOption) -> Rect {
+        let mut area = option.area();
+        if option == MatchOption::Exit && self.has_hp_row() {
+            area.y += HP_ROW_H;
+        }
+        area
     }
 
     /// Goes to the next (`1`) or the previous (`-1`) of [`START_HP_CHOICES`].
@@ -693,16 +730,12 @@ impl CharSelectScene {
         actions: &mut Vec<HostAction>,
     ) {
         let rows = self.option_rows();
-        let hovered = MatchOption::ALL[..rows]
+        let hovered = rows
             .iter()
             .copied()
-            .find(|option| pointer.over(option.area()));
+            .find(|option| pointer.over(self.option_area(*option)));
         if let Some(option) = hovered.filter(|_| pointer.moved || pointer.clicked) {
             self.option = option;
-        }
-        // The row may be left from a mode that has more of them.
-        if self.option as usize >= rows {
-            self.option = MatchOption::Exit;
         }
         let step = i32::from(keys.down) - i32::from(keys.up);
         self.option = self.option.step(step, rows);

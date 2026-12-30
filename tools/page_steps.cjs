@@ -8,9 +8,11 @@ const inScene = (page, name) => page.until(
   `window.__lf2KateWeb.getState().scene === ${SCENE[name]}`, `the ${name} scene`, name === 'battle' ? 90000 : 8000);
 const titleRow = (edition, row) => [400, (KATE.has(edition) ? 164 + 32 * row : 216 + 34 * row) + 14];
 const modeRow = row => [415, 208 + 30 * row + 12];
-// The match options, from top to bottom. Only a versus match has the last one, below the panel.
-const OPTIONS = {fight: 26, resetAll: 49, resetRandom: 74, arena: 98, difficulty: 122, exit: 146, hp: 184};
-const option = name => [155, OPTIONS[name]];
+// The match options, from top to bottom. A versus match has one more for the health, between the difficulty and
+// the exit, which is that much lower there.
+const OPTIONS = {fight: 26, resetAll: 49, resetRandom: 74, arena: 98, difficulty: 122, hp: 147, exit: 146};
+const HP_ROW = 24;
+const option = (name, versus = false) => [155, OPTIONS[name] + (versus && name === 'exit' ? HP_ROW : 0)];
 const countBox = count => [280 + 30 * count + 10, 293];
 
 async function toModes(page, edition) {

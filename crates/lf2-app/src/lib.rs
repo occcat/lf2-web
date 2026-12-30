@@ -13,6 +13,7 @@ mod late_files;
 pub mod menu_render;
 pub mod on_demand;
 pub mod online;
+mod option_label;
 pub mod present;
 pub mod prewarm;
 pub mod rollback;

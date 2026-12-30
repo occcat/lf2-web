@@ -12,7 +12,8 @@ use crate::scenes::battle_setup::{
 use crate::scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{
-    NetLobbyScene, NetLobbyState, RoomView, LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y,
+    NetLobbyScene, NetLobbyState, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView,
+    LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y, ROOM_SEATS,
 };
 use crate::scenes::options::{
     key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON, CANCEL_BUTTON,
@@ -1453,11 +1454,16 @@ pub fn render_text_panel(renderer: &mut Lf2Renderer, lines: &[impl AsRef<str>], 
 }
 
 /// Renders `SceneId::NetLobby` (`app.cpp::render_net_lobby`).
-pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
-    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
+pub fn render_net_lobby(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    net_lobby: &NetLobbyScene,
+    roster: &[RosterEntry],
+) {
     if net_lobby.state == NetLobbyState::Room {
-        return render_room(renderer, &net_lobby.room);
+        return render_room(renderer, vfs, &net_lobby.room, roster);
     }
+    renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
     renderer.draw_rect(170, 90, 454, 340, 12, 24, 64, 235, true);
     renderer.draw_rect(170, 90, 454, 340, 150, 190, 255, 255, false);
     renderer.draw_text("NETWORK GAME LOBBY", 295, 118, 255, 220, 120, 1, true);
@@ -1581,48 +1587,214 @@ fn render_recent_servers(renderer: &mut Lf2Renderer, list: &[String], chosen: Op
     }
 }
 
-/// The seats and rules of an online room on top, below them what the player can change.
-fn render_room(renderer: &mut Lf2Renderer, room: &RoomView) {
-    const LEFT: i32 = 60;
-    renderer.draw_rect(40, 24, 714, 502, 12, 24, 64, 235, true);
-    renderer.draw_rect(40, 24, 714, 502, 150, 190, 255, 255, false);
-    renderer.draw_text(&room.title, LEFT, 40, 255, 220, 120, 1, true);
-    let mut y = 66;
-    for line in &room.lines {
-        renderer.draw_text(line, LEFT, y, 180, 230, 255, 1, true);
-        y += 16;
+/// How far the page of the character selection is moved up in a room, for the rules below it.
+const ROOM_PAGE_UP: i32 = 31;
+/// Left and right edge of what is drawn below that page.
+const ROOM_LEFT: i32 = 40;
+const ROOM_RIGHT: i32 = 745;
+
+/// Where the picture of a seat is in a room. Its three lines are below it.
+fn room_seat_pos(seat: usize) -> (i32, i32) {
+    let (x, y) = CharSelectScene::card_pos(seat);
+    (x, y - ROOM_PAGE_UP)
+}
+
+/// One of the three lines of a seat: the name, the fighter or the team. All 16 characters of a
+/// name fit into it.
+fn room_seat_line(seat: usize, line: i32) -> Rect {
+    let (x, y) = room_seat_pos(seat);
+    Rect::new(x - 4, y + 124 + 22 * line, 128, 18)
+}
+
+/// Where a row of the room is that does not belong to a seat. The cursor goes down a column, then
+/// on to the next one.
+fn room_rule_area(item: RoomItem) -> Option<Rect> {
+    let (column, line) = match item {
+        RoomItem::Fighter | RoomItem::Team => return None,
+        RoomItem::Ready => (0, 0),
+        RoomItem::Start => (0, 1),
+        RoomItem::Mode => (1, 0),
+        RoomItem::Map => (1, 1),
+        RoomItem::Difficulty => (1, 2),
+        RoomItem::Delay => (2, 0),
+        RoomItem::Computers => (2, 1),
+        RoomItem::Leave => (2, 2),
+    };
+    let (x, w) = [(ROOM_LEFT, 170), (216, 296), (518, 227)][column];
+    Some(Rect::new(x, 484 + 17 * line, w, 16))
+}
+
+/// The frame of a seat and the name of its team.
+const fn team_color(team: u8) -> [u8; 3] {
+    match team {
+        1 => [255, 96, 96],
+        2 => [112, 168, 255],
+        3 => [96, 232, 120],
+        4 => [255, 224, 80],
+        _ => [200, 220, 255],
     }
-    y += 10;
+}
+
+/// Marks the row that the cursor is on.
+fn draw_room_cursor(renderer: &mut Lf2Renderer, area: Rect) {
+    draw_box(renderer, area, [45, 75, 165, 255], [255, 215, 0, 255]);
+}
+
+/// An online room between matches: the page of the character selection with a place for everybody,
+/// and below it what the players agree on.
+fn render_room(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    room: &RoomView,
+    roster: &[RosterEntry],
+) {
+    renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
+    if let Some(page) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
+        renderer.draw_sprite(page, None, 40, 33 - ROOM_PAGE_UP, false, 255);
+    }
+    // On both sides of the heading of the page.
+    renderer.draw_text(&room.title, 56, 36, 255, 220, 120, 1, true);
+    let detail_x = 730 - 8 * room.detail.len() as i32;
+    renderer.draw_text(&room.detail, detail_x, 36, 180, 200, 235, 1, true);
+
     let cursor = room.cursor_row();
-    for (i, row) in room.rows.iter().enumerate() {
-        let sel = i == cursor;
-        let (r, g, b) = if sel { (45, 75, 165) } else { (24, 42, 90) };
-        renderer.draw_rect(LEFT, y, 674, 22, r, g, b, 230, true);
-        if sel {
-            renderer.draw_rect(LEFT, y, 674, 22, 255, 215, 0, 255, false);
+    for place in 0..ROOM_SEATS {
+        match room.seats.get(place) {
+            Some(seat) => {
+                let cursor = cursor.filter(|_| seat.is_mine);
+                render_room_seat(renderer, vfs, roster, place, seat, cursor);
+            }
+            None => {
+                let area = room_seat_line(place, 0);
+                draw_centered(renderer, "Open", area, [90, 110, 160]);
+            }
         }
-        let (r, g, b) = if sel {
-            (255, 255, 180)
-        } else {
-            (200, 220, 255)
-        };
-        renderer.draw_text(&row.label, LEFT + 12, y + 6, r, g, b, 1, true);
-        let value = if row.adjustable {
-            format!("< {} >", row.value)
-        } else {
-            row.value.clone()
-        };
-        renderer.draw_text(&value, LEFT + 200, y + 6, r, g, b, 1, true);
-        y += 24;
     }
+
+    for row in &room.rows {
+        let Some(area) = room_rule_area(row.item) else {
+            continue;
+        };
+        let chosen = cursor.is_some_and(|cursor| cursor.item == row.item);
+        if chosen {
+            draw_room_cursor(renderer, area);
+        }
+        let [r, g, b] = match (chosen, row.locked) {
+            (true, _) => [255, 255, 180],
+            (false, true) => [140, 160, 200],
+            (false, false) => [255, 255, 255],
+        };
+        let mut text = row.label.clone();
+        if row.adjustable && !row.locked {
+            text = format!("{text}: < {} >", row.value);
+        } else if !row.value.is_empty() {
+            text = format!("{text}: {}", row.value);
+        }
+        renderer.draw_text(&text, area.x + 8, area.y + 4, r, g, b, 1, false);
+    }
+
     let (r, g, b) = if room.notice_is_error {
         (255, 140, 140)
     } else {
         (255, 255, 180)
     };
-    renderer.draw_text(&room.notice, LEFT, 480, r, g, b, 1, true);
-    let keys = "Up/Down: line   Left/Right: change   Attack: choose   Esc: leave the room";
-    renderer.draw_text(keys, LEFT, 502, 160, 180, 215, 1, true);
+    renderer.draw_text(&room.notice, ROOM_LEFT, 538, r, g, b, 1, false);
+    let keys = "Up/Down  Left/Right  Attack  Esc";
+    let keys_x = ROOM_RIGHT - 8 * keys.len() as i32;
+    renderer.draw_text(keys, keys_x, 538, 140, 160, 200, 1, false);
+}
+
+fn draw_centered(renderer: &mut Lf2Renderer, text: &str, area: Rect, [r, g, b]: [u8; 3]) {
+    let x = area.x + (area.w - 8 * text.len() as i32) / 2;
+    renderer.draw_text(text, x, area.y + 5, r, g, b, 1, false);
+}
+
+/// Somebody in a room. `cursor` is the row that the player of this seat is on.
+fn render_room_seat(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    roster: &[RosterEntry],
+    place: usize,
+    seat: &RoomSeat,
+    cursor: Option<&RoomRow>,
+) {
+    const FACE: i32 = 120;
+    const TAG_H: i32 = 14;
+    let (x, y) = room_seat_pos(place);
+    let team = team_color(seat.team);
+    let computer = seat.state == RoomSeatState::Computer;
+
+    // The picture has no transparent parts.
+    let known = roster.iter().find(|entry| entry.id == seat.fighter);
+    let face = known.and_then(|entry| renderer.load_texture(vfs, &entry.head_f, false));
+    let face = face.or_else(|| renderer.load_texture(vfs, "data/ui/RFACE.bmp", false));
+    if let Some(face) = face {
+        renderer.draw_sprite(face, None, x, y, false, 255);
+    }
+    let offline = seat.state == RoomSeatState::Offline;
+    if offline {
+        renderer.draw_rect(x, y, FACE, FACE, 0, 0, 0, 150, true);
+    }
+
+    // Who it is on the upper edge of the picture, and on the lower one whether the match can begin.
+    let mut tag = if computer {
+        "AI".to_string()
+    } else {
+        format!("P{}", place + 1)
+    };
+    for (holds, note) in [(seat.is_host, " HOST"), (seat.is_mine, " YOU")] {
+        if holds {
+            tag.push_str(note);
+        }
+    }
+    let tag_w = 8 * tag.len() as i32 + 8;
+    renderer.draw_rect(x, y, tag_w, TAG_H, 0, 0, 0, 190, true);
+    let [r, g, b] = if seat.is_mine {
+        [255, 255, 180]
+    } else {
+        [255; 3]
+    };
+    renderer.draw_text(&tag, x + 5, y + 4, r, g, b, 1, false);
+    let state = match seat.state {
+        RoomSeatState::Ready => Some(("READY", [96, 255, 120])),
+        RoomSeatState::NotReady => Some(("NOT READY", [200, 200, 200])),
+        RoomSeatState::Offline => Some(("OFFLINE", [255, 140, 140])),
+        RoomSeatState::Computer => None,
+    };
+    if let Some((text, color)) = state {
+        let strip = Rect::new(x, y + FACE - TAG_H - 2, FACE, TAG_H + 2);
+        renderer.draw_rect(strip.x, strip.y, strip.w, strip.h, 0, 0, 0, 190, true);
+        draw_centered(renderer, text, strip, color);
+    }
+    let [r, g, b] = team;
+    for edge in 0..2 {
+        let size = FACE + 2 * edge;
+        renderer.draw_rect(x - edge, y - edge, size, size, r, g, b, 255, false);
+    }
+
+    let name_color = match (computer, seat.is_mine) {
+        (true, _) => [0xff, 0x9b, 0x9b],
+        (_, true) => [255, 255, 180],
+        _ => [255; 3],
+    };
+    draw_centered(renderer, &seat.name, room_seat_line(place, 0), name_color);
+    let lines = [
+        (RoomItem::Fighter, &seat.fighter_name, name_color),
+        (RoomItem::Team, &seat.team_name, team),
+    ];
+    for (line, (item, text, color)) in (1..).zip(lines) {
+        let area = room_seat_line(place, line);
+        let chosen = cursor.filter(|row| row.item == item);
+        if chosen.is_some() {
+            draw_room_cursor(renderer, area);
+        }
+        draw_centered(renderer, text, area, color);
+        if chosen.is_some_and(|row| row.adjustable) {
+            let [r, g, b] = color;
+            renderer.draw_text("<", area.x + 3, area.y + 5, r, g, b, 1, false);
+            renderer.draw_text(">", area.x + area.w - 11, area.y + 5, r, g, b, 1, false);
+        }
+    }
 }
 
 /// Renders `SceneId::ReplayBrowser` (`app.cpp::render_replay_browser`).
@@ -1817,7 +1989,9 @@ pub fn render_non_battle_scene(
                 render_music_choice(renderer, ctx.music, false);
             }
         }
-        SceneId::NetLobby => render_net_lobby(renderer, &router.net_lobby),
+        SceneId::NetLobby => {
+            render_net_lobby(renderer, ctx.vfs, &router.net_lobby, ctx.roster);
+        }
         SceneId::ReplayBrowser => render_replay_browser(renderer, &router.replay_browser),
         SceneId::Battle => unreachable!(),
     }
@@ -1954,7 +2128,17 @@ mod tests {
     /// Everything a page draws, with the pictures all being 200x200 pixels.
     fn drawn(draw: impl FnOnce(&mut Lf2Renderer, &MemoryVfs)) -> (Lf2Renderer, MemoryVfs) {
         let mut vfs = MemoryVfs::new();
-        for name in ["CM3", "CMA", "CMA2", "MENU_CLIP3", "head", "small"] {
+        let names = [
+            "CM3",
+            "CMA",
+            "CMA2",
+            "CHARMENU",
+            "RFACE",
+            "MENU_CLIP3",
+            "head",
+            "small",
+        ];
+        for name in names {
             let path = format!("data/ui/{name}.bmp");
             vfs.write_file(&path, make_solid_bmp(200, 200, 90, 90, 90));
         }
@@ -2097,6 +2281,164 @@ mod tests {
                 ("     ----", 0xb1 + 3 * 0x99, 0xdb + 4, WHITE),
             ]
         );
+    }
+
+    /// A full room, as the host or as a guest sees it. The last two seats are computers.
+    fn full_room(host: bool, cursor: RoomItem) -> RoomView {
+        let seat = |place: usize| RoomSeat {
+            name: "ABCDEFGHIJKLMNOP".into(),
+            fighter: 1,
+            fighter_name: "Twelve chars".into(),
+            team: 1 + place as u8 % 4,
+            team_name: "Yellow team".into(),
+            state: match place {
+                0 => RoomSeatState::Ready,
+                1 => RoomSeatState::NotReady,
+                2 => RoomSeatState::Offline,
+                6.. => RoomSeatState::Computer,
+                _ => RoomSeatState::Ready,
+            },
+            is_host: place == 0,
+            is_mine: place == usize::from(!host),
+        };
+        let row = |item, label: &str, value: &str, adjustable, open: bool| RoomRow {
+            item,
+            label: label.into(),
+            value: value.into(),
+            adjustable,
+            locked: !open,
+        };
+        let rows = vec![
+            row(RoomItem::Fighter, "Fighter", "Twelve chars", true, true),
+            row(RoomItem::Team, "Team", "Yellow team", true, true),
+            row(RoomItem::Ready, "Ready", "Yes", false, true),
+            row(RoomItem::Start, "Start the match", "", false, host),
+            row(RoomItem::Mode, "Mode", "Survival", true, host),
+            row(RoomItem::Map, "Map", &"m".repeat(24), true, host),
+            row(RoomItem::Difficulty, "Difficulty", "Difficult", true, host),
+            row(RoomItem::Delay, "Input delay", "3 frames", true, host),
+            row(RoomItem::Computers, "Computers", "6", true, host),
+            row(RoomItem::Leave, "Leave the room", "", false, true),
+        ];
+        RoomView {
+            title: "ROOM 123456".into(),
+            detail: "vanilla  1234 ms".into(),
+            seats: (0..ROOM_SEATS).map(seat).collect(),
+            rows,
+            cursor: Some(cursor),
+            // The longest one there is.
+            notice: "The room service sent a match that cannot be set up.".into(),
+            notice_is_error: false,
+        }
+    }
+
+    fn draw_room(room: RoomView) -> (Lf2Renderer, MemoryVfs) {
+        let mut lobby = NetLobbyScene::new();
+        lobby.show_room();
+        lobby.room = room;
+        let roster = roster_with_faces();
+        drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster))
+    }
+
+    /// The outlines of a color, for example the one of the cursor.
+    fn outlines((renderer, _): &(Lf2Renderer, MemoryVfs), [r, g, b]: [u8; 3]) -> Vec<Rect> {
+        let wanted = u32::from_le_bytes([r, g, b, 255]);
+        let outline = |command: &RenderCommand| match *command {
+            RenderCommand::StrokeRect {
+                x, y, w, h, rgba, ..
+            } if rgba == wanted => Some(Rect::new(x, y, w, h)),
+            _ => None,
+        };
+        renderer.commands().iter().filter_map(outline).collect()
+    }
+
+    const CURSOR: [u8; 3] = [255, 215, 0];
+
+    #[test]
+    fn a_room_shows_everybody_like_the_character_selection() {
+        let mut room = full_room(true, RoomItem::Fighter);
+        room.seats.truncate(3);
+        // Data of another edition: there is a question mark rather than nothing.
+        room.seats[2].fighter = 9999;
+        let picture = draw_room(room);
+        let place = |seat| {
+            let (x, y) = CharSelectScene::card_pos(seat);
+            (x, y - ROOM_PAGE_UP)
+        };
+        assert_eq!(places(&picture, "CHARMENU"), [(40, 33 - ROOM_PAGE_UP)]);
+        assert_eq!(places(&picture, "head"), [place(0), place(1)]);
+        assert_eq!(places(&picture, "RFACE"), [place(2)]);
+
+        let count = |wanted: &str| {
+            let found = texts(&picture);
+            found.iter().filter(|text| text.0 == wanted).count()
+        };
+        for text in ["P1 HOST YOU", "P2", "P3", "READY", "NOT READY", "OFFLINE"] {
+            assert_eq!(count(text), 1, "{text}");
+        }
+        assert_eq!(count("Open"), 5);
+
+        // The frame of a picture has the color of the team.
+        for seat in 0..3 {
+            let (x, y) = place(seat);
+            let frame = Rect::new(x, y, 120, 120);
+            assert!(outlines(&picture, team_color(1 + seat as u8)).contains(&frame));
+        }
+    }
+
+    #[test]
+    fn the_cursor_of_a_room_is_on_the_own_seat_or_on_a_rule() {
+        for (host, seat) in [(true, 0), (false, 1)] {
+            for (item, line) in [(RoomItem::Fighter, 1), (RoomItem::Team, 2)] {
+                let picture = draw_room(full_room(host, item));
+                assert_eq!(outlines(&picture, CURSOR), [room_seat_line(seat, line)]);
+                let arrows = texts(&picture).into_iter().filter(|text| text.0 == "<");
+                assert_eq!(arrows.count(), 1);
+            }
+            let picture = draw_room(full_room(host, RoomItem::Leave));
+            let leave = room_rule_area(RoomItem::Leave).unwrap();
+            assert_eq!(outlines(&picture, CURSOR), [leave]);
+
+            // Only the host sees arrows on the rules, and can go there.
+            let picture = draw_room(full_room(host, RoomItem::Mode));
+            let mode = room_rule_area(RoomItem::Mode).unwrap();
+            let cursor = if host { mode } else { room_seat_line(1, 1) };
+            assert_eq!(outlines(&picture, CURSOR), [cursor]);
+            let mode = if host {
+                "Mode: < Survival >"
+            } else {
+                "Mode: Survival"
+            };
+            assert!(texts(&picture).iter().any(|text| text.0 == mode));
+        }
+    }
+
+    #[test]
+    fn nothing_in_a_full_room_covers_anything_else() {
+        let picture = draw_room(full_room(true, RoomItem::Fighter));
+        let boxes: Vec<_> = texts(&picture)
+            .into_iter()
+            .map(|(text, x, y, _)| (text, Rect::new(x, y, text.len() as i32 * 8, 10)))
+            .collect();
+        for (i, (text, a)) in boxes.iter().enumerate() {
+            assert!(a.x >= 0 && a.x + a.w <= WINDOW_WIDTH, "{text}");
+            assert!(a.y >= 0 && a.y + a.h <= WINDOW_HEIGHT, "{text}");
+            for (other, b) in &boxes[i + 1..] {
+                let apart =
+                    a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{text} and {other}");
+            }
+        }
+        // Below the page, each rule stays in the field that the cursor marks.
+        for row in &full_room(true, RoomItem::Fighter).rows {
+            let Some(area) = room_rule_area(row.item) else {
+                continue;
+            };
+            let text = boxes.iter().find(|(text, _)| text.starts_with(&row.label));
+            let (text, at) = text.unwrap();
+            assert!(at.x >= area.x && at.x + at.w <= area.x + area.w, "{text}");
+            assert!(at.y >= area.y && at.y + 8 <= area.y + area.h, "{text}");
+        }
     }
 
     #[test]

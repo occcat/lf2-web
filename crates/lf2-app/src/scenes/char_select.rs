@@ -42,7 +42,11 @@ pub enum SeatStep {
     Ready,
 }
 
-/// Rows of the match options, from top to bottom.
+/// How much health the fighters of a versus match can start with. The first is the original's.
+pub const START_HP_CHOICES: [i32; 4] = [500, 1000, 2000, 5000];
+
+/// Rows of the match options, from top to bottom. The original has the first six, which are
+/// painted on its panel. [`Self::Hp`] is a row of this port below them, for versus matches only.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum MatchOption {
@@ -52,16 +56,18 @@ pub enum MatchOption {
     Arena,
     Difficulty,
     Exit,
+    Hp,
 }
 
 impl MatchOption {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Fight,
         Self::ResetAll,
         Self::ResetRandom,
         Self::Arena,
         Self::Difficulty,
         Self::Exit,
+        Self::Hp,
     ];
 
     /// Where the row lights up while it is chosen.
@@ -73,11 +79,13 @@ impl MatchOption {
             Self::Arena => Rect::new(0x0f, 0x57, 0x117, 0x16),
             Self::Difficulty => Rect::new(0x25, 0x6f, 0xe4, 0x16),
             Self::Exit => Rect::new(0x65, 0x89, 0x6f, 0x13),
+            Self::Hp => Rect::new(0x0f, 0xad, 0x117, 0x16),
         }
     }
 
-    fn step(self, delta: i32) -> Self {
-        Self::ALL[(self as i32 + delta).rem_euclid(6) as usize]
+    /// The row `delta` below this one, among the first `rows`. They go round.
+    fn step(self, delta: i32, rows: usize) -> Self {
+        Self::ALL[(self as i32 + delta).rem_euclid(rows as i32) as usize]
     }
 }
 
@@ -101,6 +109,9 @@ pub struct CharSelectScene {
     pub selected_stage_choice: i32,
     /// `2 = Easy`, `1 = Normal`, `0 = Difficult`, `-1 = CRAZY!` (when `lf2.net` unlocked).
     pub difficulty: i32,
+    /// The health that the fighters of a versus match start with, one of [`START_HP_CHOICES`].
+    /// The other modes do not look at it.
+    pub start_hp: i32,
     /// Who takes part. Team 0 is "Independent": against everybody else.
     pub slots: [CharSlotUi; 8],
     /// Seats that have their fighter and choose a team now.
@@ -130,6 +141,7 @@ impl CharSelectScene {
             arena_choice_idx: 0,
             selected_stage_choice: 0,
             difficulty: 1,
+            start_hp: START_HP_CHOICES[0],
             slots: [CharSlotUi::default(); 8],
             choosing_team: [false; 8],
             drawn: [false; 8],
@@ -250,6 +262,21 @@ impl CharSelectScene {
     pub fn selectable_bg_ids(backgrounds: &[BackgroundDef]) -> Vec<i32> {
         let listed = backgrounds.iter().map(|bg| bg.id).filter(|&id| id != 99);
         [-1, 99].into_iter().chain(listed).collect()
+    }
+
+    /// The rows of the match options that the chosen mode has, the first so many of
+    /// [`MatchOption::ALL`]. Only a versus match has the row for the health.
+    pub fn option_rows(&self) -> usize {
+        let hp = usize::from(self.selected_mode == GameMode::Vs);
+        MatchOption::ALL.len() - 1 + hp
+    }
+
+    /// Goes to the next (`1`) or the previous (`-1`) of [`START_HP_CHOICES`].
+    pub fn cycle_start_hp(&mut self, delta: i32) {
+        let count = START_HP_CHOICES.len() as i32;
+        let at = START_HP_CHOICES.iter().position(|hp| *hp == self.start_hp);
+        let next = (at.unwrap_or(0) as i32 + delta).rem_euclid(count);
+        self.start_hp = START_HP_CHOICES[next as usize];
     }
 
     /// Cycles match difficulty (`Easy -> Normal -> Difficult [-> CRAZY! if lf2.net]`).
@@ -665,13 +692,20 @@ impl CharSelectScene {
         pointer: &Pointer,
         actions: &mut Vec<HostAction>,
     ) {
-        let hovered = MatchOption::ALL
-            .into_iter()
+        let rows = self.option_rows();
+        let hovered = MatchOption::ALL[..rows]
+            .iter()
+            .copied()
             .find(|option| pointer.over(option.area()));
         if let Some(option) = hovered.filter(|_| pointer.moved || pointer.clicked) {
             self.option = option;
         }
-        self.option = self.option.step(i32::from(keys.down) - i32::from(keys.up));
+        // The row may be left from a mode that has more of them.
+        if self.option as usize >= rows {
+            self.option = MatchOption::Exit;
+        }
+        let step = i32::from(keys.down) - i32::from(keys.up);
+        self.option = self.option.step(step, rows);
 
         // Left and right have nothing to do with the chosen row.
         let step = i32::from(keys.right) - i32::from(keys.left);
@@ -718,6 +752,10 @@ impl CharSelectScene {
             MatchOption::Exit => {
                 sound(UiSoundId::Ok);
                 actions.push(HostAction::ChangeScene(SceneId::ModeSelect));
+            }
+            MatchOption::Hp => {
+                self.cycle_start_hp(1);
+                sound(UiSoundId::Ok);
             }
         }
     }

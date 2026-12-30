@@ -48,6 +48,9 @@ pub struct OnlineRoomState {
     pub inputs: [u8; 4],
     /// Time since the volume display on this computer last counted down.
     pub osd_ms: f64,
+    /// The health that the fighters of the next versus match of the room start with. The room
+    /// names it before every match, see `Lf2App::set_online_start_hp`.
+    pub next_start_hp: i32,
 
     // Saved local state restored cleanly on `online_end()`
     pub saved_slots: [CharSlotUi; 8],
@@ -55,6 +58,7 @@ pub struct OnlineRoomState {
     pub saved_bg_id: i32,
     pub saved_stage_choice: i32,
     pub saved_difficulty: i32,
+    pub saved_start_hp: i32,
     pub saved_unlock: bool,
     pub saved_helpers: bool,
     pub saved_debug: bool,
@@ -73,11 +77,13 @@ impl Default for OnlineRoomState {
             pressed: 0,
             inputs: [0; 4],
             osd_ms: 0.0,
+            next_start_hp: 500,
             saved_slots: [CharSlotUi::default(); 8],
             saved_mode: GameMode::Vs,
             saved_bg_id: 99,
             saved_stage_choice: 0,
             saved_difficulty: 1,
+            saved_start_hp: 500,
             saved_unlock: false,
             saved_helpers: false,
             saved_debug: false,

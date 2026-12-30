@@ -47,7 +47,9 @@ pub use scenes::battle_setup::{
     BattleUnitSlot, BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
     BATTLE_UNIT_IDS,
 };
-pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, SeatStep};
+pub use scenes::char_select::{
+    CharSelectPhase, CharSelectScene, MatchOption, SeatStep, START_HP_CHOICES,
+};
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
     clean_address, split_port, NetIpInput, NetLobbyScene, NetLobbyState, RecentServers,

@@ -20,6 +20,7 @@ use crate::prewarm::{first_stage_background, BattlePrewarm};
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
 use crate::scenes::{
     battle_setup::format_battle_formation,
+    char_select::START_HP_CHOICES,
     default_fallback_roster,
     demo::{DemoMatch, DEMO_MP},
     random_arena, standard_heroes, CharSlotUi, HostAction, SceneId,
@@ -841,9 +842,11 @@ impl Lf2App {
         let fighters: Vec<usize> = self.world.starters().collect();
         for slot in fighters {
             let o = &mut self.world.pool.slots[slot];
-            if o.hp > 0 && o.hp < 500 {
-                o.hp = 500;
-                o.dark_hp = 500;
+            // As much as the fighter can have, which is more than 500 after a match option.
+            let full = o.max_hp.max(500);
+            if o.hp > 0 && o.hp < full {
+                o.hp = full;
+                o.dark_hp = full;
             }
             o.mp = 500;
         }
@@ -946,8 +949,8 @@ impl Lf2App {
         let o = &mut self.world.pool.slots[slot];
         o.mp = 500;
         if o.hp < 200 {
-            o.hp = 500;
-            o.dark_hp = 500;
+            o.hp = o.max_hp.max(500);
+            o.dark_hp = o.hp;
         }
         if facing == 0 || facing == 1 {
             o.facing = facing as u8;
@@ -1168,6 +1171,11 @@ impl Lf2App {
         let selected_bg_id = self.router.char_select.selected_bg_id;
         let selected_stage_choice = self.router.char_select.selected_stage_choice;
         let difficulty = self.router.char_select.difficulty;
+        // Only a versus match lets the players choose how much health they start with.
+        let start_hp = match selected_mode {
+            GameMode::Vs => self.router.char_select.start_hp,
+            _ => 500,
+        };
 
         self.world.reset_match();
         self.world.mode = selected_mode;
@@ -1304,7 +1312,7 @@ impl Lf2App {
             // Everyone comes to a championship match as the last one left them.
             let contestant = self.world.tournament_active_match.as_ref();
             let contestant = contestant.and_then(|m| m.seats[i]);
-            let hp = contestant.map_or(500, |seat| {
+            let hp = contestant.map_or(start_hp, |seat| {
                 self.world.tournament_mgr.contestants[seat.contestant as usize].hp
             });
 
@@ -1531,6 +1539,17 @@ impl Lf2App {
             .load_table(&tbl, seed.wrapping_mul(83), seed.wrapping_mul(211));
     }
 
+    /// Names the health that the fighters start with in the next versus match of a room, one of
+    /// [`START_HP_CHOICES`]. Every machine of the room has to name the same before
+    /// [`Self::online_begin`], which uses it once. Without it they start with 500.
+    pub fn set_online_start_hp(&mut self, hp: i32) -> bool {
+        let known = START_HP_CHOICES.contains(&hp);
+        if known {
+            self.online.next_start_hp = hp;
+        }
+        known
+    }
+
     pub fn online_begin(
         &mut self,
         mode: i32,
@@ -1621,6 +1640,8 @@ impl Lf2App {
             self.return_to_menu();
         }
 
+        // What the room named for this match. The next one has to name it again.
+        let start_hp = self.online.next_start_hp;
         self.online = OnlineRoomState {
             active: true,
             local,
@@ -1632,11 +1653,13 @@ impl Lf2App {
             pressed: 0,
             inputs: [0; 4],
             osd_ms: 0.0,
+            next_start_hp: 500,
             saved_slots: self.router.char_select.slots,
             saved_mode: self.router.char_select.selected_mode,
             saved_bg_id: self.router.char_select.selected_bg_id,
             saved_stage_choice: self.router.char_select.selected_stage_choice,
             saved_difficulty: self.router.char_select.difficulty,
+            saved_start_hp: self.router.char_select.start_hp,
             saved_unlock: self.router.input.cheat_lf2net,
             saved_helpers: self.router.input.cheat_herofighter,
             saved_debug: self.router.input.frame_debugger_active,
@@ -1655,6 +1678,7 @@ impl Lf2App {
         self.router.char_select.selected_bg_id = if mode == 0 { map } else { 99 };
         self.router.char_select.selected_stage_choice = if mode == 0 { 0 } else { map + 100 };
         self.router.char_select.difficulty = difficulty;
+        self.router.char_select.start_hp = start_hp;
         self.router.input.reset();
 
         self.create_shared_world(seed);
@@ -1782,6 +1806,7 @@ impl Lf2App {
         self.router.char_select.selected_bg_id = saved.saved_bg_id;
         self.router.char_select.selected_stage_choice = saved.saved_stage_choice;
         self.router.char_select.difficulty = saved.saved_difficulty;
+        self.router.char_select.start_hp = saved.saved_start_hp;
         self.router.input.cheat_lf2net = saved.saved_unlock;
         self.router.input.cheat_herofighter = saved.saved_helpers;
         self.router.input.frame_debugger_active = saved.saved_debug;
@@ -1853,6 +1878,7 @@ impl Lf2App {
         let saved_bg_id = self.router.char_select.selected_bg_id;
         let saved_stage_choice = self.router.char_select.selected_stage_choice;
         let saved_difficulty = self.router.char_select.difficulty;
+        let saved_start_hp = self.router.char_select.start_hp;
         let saved_interp = self.visual_interp.enabled;
 
         let mut players = [CharSlotUi::default(); 8];
@@ -1888,6 +1914,8 @@ impl Lf2App {
         self.router.char_select.selected_bg_id = if mode == 0 { map } else { 99 };
         self.router.char_select.selected_stage_choice = if mode == 0 { 0 } else { map + 100 };
         self.router.char_select.difficulty = difficulty;
+        // The two sides agree on a seed only, so they cannot agree on another health.
+        self.router.char_select.start_hp = START_HP_CHOICES[0];
         self.router.input.reset();
 
         self.create_shared_world(seed);
@@ -1930,6 +1958,9 @@ impl Lf2App {
             saved_difficulty,
             saved_interp,
         ));
+        if let Some(rb) = self.rollback.as_mut() {
+            rb.saved_start_hp = saved_start_hp;
+        }
         // Again, now that the match counts as online and must not stop for a Loading scene later.
         self.begin_battle_prewarm();
         true
@@ -2167,6 +2198,7 @@ impl Lf2App {
         self.router.char_select.selected_bg_id = rb.saved_bg_id;
         self.router.char_select.selected_stage_choice = rb.saved_stage_choice;
         self.router.char_select.difficulty = rb.saved_difficulty;
+        self.router.char_select.start_hp = rb.saved_start_hp;
         self.visual_interp.enabled = rb.saved_interp;
         self.visual_interp.reset();
         self.router.input.reset();

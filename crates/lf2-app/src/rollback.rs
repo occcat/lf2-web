@@ -233,6 +233,8 @@ pub struct RollbackMatchSession {
     pub saved_bg_id: i32,
     pub saved_stage_choice: i32,
     pub saved_difficulty: i32,
+    /// The health for versus matches that the player had chosen, 500 until the engine notes it.
+    pub saved_start_hp: i32,
     pub saved_interp: bool,
 }
 
@@ -273,6 +275,7 @@ impl RollbackMatchSession {
             saved_bg_id,
             saved_stage_choice,
             saved_difficulty,
+            saved_start_hp: 500,
             saved_interp,
         }
     }

@@ -191,6 +191,10 @@ async function players({page, album, edition, url}) {
     await page.click(...option('difficulty'));
     await album.game(page, `difficulty choice ${i}`, [], {crop: [0, 0, 320, 180]});
   }
+  for (let i = 0; i < 4; i++) {
+    await page.click(...option('hp'));
+    await album.game(page, `health choice ${i}`, [], {crop: [0, 0, 320, 210]});
+  }
   await page.click(...option('resetAll'));
   await sleep(200);
   await album.game(page, 'reset all', [await phase(page) !== PHASE.players && 'the players do not choose again']);

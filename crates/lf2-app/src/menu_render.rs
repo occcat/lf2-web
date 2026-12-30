@@ -580,9 +580,10 @@ const OPTIONS_CELL: Rect = Rect::new(0x15c, 0, 0x130, 0x9c);
 const OPTIONS_EDGE_CELL: Rect = Rect::new(0x15c, 0x9c, 0x130, 10);
 const STAGE_ROW_CELL: Rect = Rect::new(0x14a, 0x16b, 0x117, 0x16);
 
-/// Cell of `MENU_CLIP3.bmp` with a match option while it is chosen.
-const fn chosen_option_cell(option: MatchOption, stage: bool) -> Rect {
-    match option {
+/// Cell of `MENU_CLIP3.bmp` with a match option while it is chosen. The sheet has none for the
+/// health, which is not a row of the original.
+const fn chosen_option_cell(option: MatchOption, stage: bool) -> Option<Rect> {
+    Some(match option {
         MatchOption::Fight => Rect::new(0x197, 0xb7, 0x7e, 0x15),
         MatchOption::ResetAll => Rect::new(0x17b, 0xce, 0xba, 0x15),
         MatchOption::ResetRandom => Rect::new(0x163, 0xe7, 0xeb, 0x15),
@@ -590,7 +591,8 @@ const fn chosen_option_cell(option: MatchOption, stage: bool) -> Rect {
         MatchOption::Arena => Rect::new(0x14a, 0xfe, 0x117, 0x16),
         MatchOption::Difficulty => Rect::new(0x160, 0x116, 0xe4, 0x16),
         MatchOption::Exit => Rect::new(0x1a0, 0x130, 0x6f, 0x13),
-    }
+        MatchOption::Hp => return None,
+    })
 }
 
 /// Renders `SceneId::CharSelect` like the original (`0x00429730`): the eight seats, and over them
@@ -726,9 +728,13 @@ fn render_match_options(
         if stage {
             draw(STAGE_ROW_CELL, arena.x, arena.y);
         }
-        let cell = chosen_option_cell(char_select.option, stage);
-        draw(cell, chosen.x, chosen.y);
+        if let Some(cell) = chosen_option_cell(char_select.option, stage) {
+            draw(cell, chosen.x, chosen.y);
+        }
         renderer.draw_sprite(sheet, Some(OPTIONS_EDGE_CELL), 3, 0x9f, false, 255);
+    }
+    if char_select.option_rows() > MatchOption::Hp as usize {
+        render_hp_option(renderer, char_select);
     }
     let name = char_select.arena_name(backgrounds);
     // The number of a stage stands in the middle of its field.
@@ -737,6 +743,28 @@ fn render_match_options(
     for (text, x, y) in [(&*name, name_x, 0x5b), (difficulty, 0xae, 0x73)] {
         renderer.draw_text(text, x, y + 4, 0x9b, 0x9b, 0xff, 1, false);
     }
+}
+
+/// The row for the health that a versus match starts with, on a strip below the panel of the
+/// original. It is drawn, because the sheet of the panel has no picture of it.
+fn render_hp_option(renderer: &mut Lf2Renderer, char_select: &CharSelectScene) {
+    let row = MatchOption::Hp.area();
+    let chosen = char_select.option == MatchOption::Hp;
+    renderer.draw_rect(3, 0xa9, 0x130, 0x1e, 44, 66, 150, 255, true);
+    renderer.draw_rect(3, 0xa9, 0x130, 0x1e, 28, 44, 112, 255, false);
+    if chosen {
+        renderer.draw_rect(row.x, row.y, row.w, row.h, 62, 90, 190, 255, true);
+    }
+    // The value stands in a dark field below those of the background and the difficulty.
+    renderer.draw_rect(0xab, row.y + 3, 0x5a, 0x10, 0, 0, 0, 255, true);
+    let (r, g, b) = if chosen {
+        (0xff, 0xff, 0xff)
+    } else {
+        (0xa8, 0xb8, 0xf0)
+    };
+    let value = char_select.start_hp.to_string();
+    renderer.draw_text("Starting HP:", 0x48, row.y + 7, r, g, b, 1, false);
+    renderer.draw_text(&value, 0xae, row.y + 7, 0x9b, 0x9b, 0xff, 1, false);
 }
 
 /// Names the music of the next matches in the upper right corner (`0x00402130`). On a stage it can
@@ -2104,7 +2132,12 @@ mod tests {
         for mode in [GameMode::Vs, GameMode::Stage] {
             let mut scene = selection(mode, b"JJJKKKKKJJJ");
             scene.phase = CharSelectPhase::MatchOptions;
+            // The rows that are painted on the sheet. The one for the health is drawn below them.
             for option in MatchOption::ALL {
+                let Some(cell) = chosen_option_cell(option, mode == GameMode::Stage) else {
+                    assert_eq!(option, MatchOption::Hp);
+                    continue;
+                };
                 scene.option = option;
                 let picture = draw_selection(&scene);
                 let cells = places(&picture, "MENU_CLIP3");
@@ -2113,7 +2146,6 @@ mod tests {
                 let row = option.area();
                 assert_eq!(cells[cells.len() - 2], (row.x, row.y));
                 assert_eq!(cells.last(), Some(&(panel.x, panel.y + panel.h)));
-                let cell = chosen_option_cell(option, mode == GameMode::Stage);
                 assert_eq!((cell.w, cell.h), (row.w, row.h));
                 assert!(row.x > panel.x && row.x + row.w < panel.x + panel.w);
                 assert!(row.y > panel.y && row.y + row.h <= panel.y + panel.h);

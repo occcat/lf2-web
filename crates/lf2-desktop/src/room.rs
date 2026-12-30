@@ -5,7 +5,7 @@
 //! with them through the `online_*` functions of [`Lf2App`], and compares its state with the others
 //! every 60 frames and at the end.
 
-use lf2_app::{Lf2App, RoomItem, RoomRow, RoomView, SceneId};
+use lf2_app::{Lf2App, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SceneId};
 use serde_json::{json, Value};
 
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
@@ -1126,99 +1126,74 @@ impl RoomClient {
         let (rules, mine) = (&room.rules, &room.seats[room.slot]);
         let (host, lobby, versus) = (room.slot == 0, room.phase == Phase::Lobby, rules.mode == 0);
         let team = |team: i64| match TEAMS.get(team as usize) {
-            Some(name) if versus => format!("{name} team"),
-            _ => "Same team".into(),
+            Some(name) if versus && team > 0 => (team as u8, format!("{name} team")),
+            _ => (0, "Same team".into()),
         };
-        let mut lines = Vec::new();
-        for (i, seat) in room.seats.iter().enumerate() {
-            let state = match (seat.connected, seat.ready) {
-                (false, _) => "offline",
-                (true, true) => "ready",
-                (true, false) => "not ready",
-            };
-            let (name, fighter) = (
-                drawable(&seat.name),
-                self.catalog.fighter_name(seat.fighter),
-            );
-            let mut line = format!(
-                "P{} {name:<16} {fighter:<14} {:<12} {state}",
-                i + 1,
-                team(seat.team)
-            );
-            for (holds, note) in [(i == 0, "  host"), (i == room.slot, "  you")] {
-                if holds {
-                    line.push_str(note);
-                }
+        let seat = |name: &str, fighter: i64, side: i64, state| {
+            let (team, team_name) = team(side);
+            RoomSeat {
+                name: drawable(name),
+                fighter: fighter as u32,
+                fighter_name: self.catalog.fighter_name(fighter),
+                team,
+                team_name,
+                state,
+                ..RoomSeat::default()
             }
-            lines.push(line);
-        }
-        for bot in &rules.bots {
-            let fighter = self.catalog.fighter_name(bot.fighter);
-            lines.push(format!(
-                "AI {:<16} {fighter:<14} {}",
-                "Computer",
-                team(bot.team)
-            ));
-        }
+        };
+        let players = room.seats.iter().enumerate().map(|(i, player)| {
+            let state = match (player.connected, player.ready) {
+                (false, _) => RoomSeatState::Offline,
+                (true, true) => RoomSeatState::Ready,
+                (true, false) => RoomSeatState::NotReady,
+            };
+            RoomSeat {
+                is_host: i == 0,
+                is_mine: i == room.slot,
+                ..seat(&player.name, player.fighter, player.team, state)
+            }
+        });
+        let bots = (rules.bots.iter())
+            .map(|bot| seat("Computer", bot.fighter, bot.team, RoomSeatState::Computer));
+        let seats = players.chain(bots).collect();
+
         let mode = MODES.get(rules.mode as usize).copied().unwrap_or("?");
         let place = self.catalog.place_name(rules.mode, rules.map);
         let difficulty = DIFFICULTIES.iter().find(|d| d.0 == rules.difficulty);
         let difficulty = difficulty.map_or("?", |d| d.1);
-        let delay = format!("{} frames", rules.delay);
-        lines.push(String::new());
-        lines.push(format!(
-            "{mode}  -  {place}  -  {difficulty}  -  input delay {delay}"
-        ));
-
-        let row = |item, label: &str, value: String, adjustable| RoomRow {
+        // Everybody sees everything. `open` is what this player may do something with.
+        let row = |item, label: &str, value: &str, adjustable, open: bool| RoomRow {
             item,
             label: label.into(),
-            value,
+            value: value.into(),
             adjustable,
+            locked: !(open && lobby),
         };
-        let mut rows = Vec::new();
-        if lobby {
-            rows.push(row(
-                RoomItem::Fighter,
-                "Fighter",
-                self.catalog.fighter_name(mine.fighter),
-                true,
-            ));
-            rows.push(row(RoomItem::Team, "Team", team(mine.team), versus));
-            if host {
-                let place_label = if versus { "Map" } else { "Stage" };
-                rows.push(row(RoomItem::Mode, "Mode", mode.into(), true));
-                rows.push(row(RoomItem::Map, place_label, place, rules.mode != 2));
-                rows.push(row(
-                    RoomItem::Difficulty,
-                    "Difficulty",
-                    difficulty.into(),
-                    true,
-                ));
-                rows.push(row(RoomItem::Delay, "Input delay", delay, true));
-                let computers = rules.bots.len().to_string();
-                rows.push(row(RoomItem::Computers, "Computers", computers, true));
-            }
-            let ready = self
-                .room
-                .as_ref()
-                .is_some_and(|room| room.seats[room.slot].ready);
-            let ready = if ready {
-                "Yes (choose to take back)"
-            } else {
-                "No (choose when ready)"
-            };
-            rows.push(row(RoomItem::Ready, "Ready", ready.into(), false));
-            if host {
-                rows.push(row(
-                    RoomItem::Start,
-                    "Start the match",
-                    String::new(),
-                    false,
-                ));
-            }
-        }
-        rows.push(row(RoomItem::Leave, "Leave the room", String::new(), false));
+        let rule = |item, label, value: &str, open| row(item, label, value, true, host && open);
+        // Not what is shown: the relay alone says who is ready.
+        let ready = (self.room.as_ref()).is_some_and(|room| room.seats[room.slot].ready);
+        let ready = if ready { "Yes" } else { "No" };
+        let fighter = self.catalog.fighter_name(mine.fighter);
+        let place_label = if versus { "Map" } else { "Stage" };
+        let delay = format!("{} frames", rules.delay);
+        let computers = rules.bots.len().to_string();
+        let mut rows = vec![
+            row(RoomItem::Fighter, "Fighter", &fighter, true, true),
+            row(RoomItem::Team, "Team", &team(mine.team).1, versus, versus),
+            row(RoomItem::Ready, "Ready", ready, false, true),
+            row(RoomItem::Start, "Start the match", "", false, true),
+            RoomRow {
+                // Always possible.
+                locked: false,
+                ..row(RoomItem::Leave, "Leave the room", "", false, true)
+            },
+            rule(RoomItem::Mode, "Mode", mode, true),
+            rule(RoomItem::Map, place_label, &place, rules.mode != 2),
+            rule(RoomItem::Difficulty, "Difficulty", difficulty, true),
+            rule(RoomItem::Delay, "Input delay", &delay, true),
+            rule(RoomItem::Computers, "Computers", &computers, true),
+        ];
+        rows.retain(|row| host || row.item != RoomItem::Start);
 
         let everybody = room.seats.len() >= 2 && room.seats.iter().all(|s| s.ready && s.connected);
         let hint = if !self.open {
@@ -1229,25 +1204,26 @@ impl RoomClient {
         } else if !lobby {
             "A match is running.".into()
         } else if room.seats.len() < 2 {
-            "Tell your friends the room number and the address of the service.".into()
+            "Tell your friends the room number and the address.".into()
         } else if !everybody {
-            "Choose a fighter and get ready. Changed rules need a new ready.".into()
+            "Everybody has to get ready. Changed rules undo it.".into()
         } else if host {
             "Everybody is ready.".into()
         } else {
             "Waiting for the host to start.".into()
         };
-        let delay = self
+        let round_trip = self
             .round_trip_ms
-            .map_or_else(String::new, |ms| format!("   {ms} ms"));
+            .map_or_else(String::new, |ms| format!("  {ms} ms"));
         let (notice, notice_is_error) = if self.notice.is_empty() || !self.open {
             (hint, false)
         } else {
             (self.notice.clone(), self.notice_is_error)
         };
         Some(RoomView {
-            title: format!("ROOM {}   {}{delay}", room.code, self.edition),
-            lines,
+            title: format!("ROOM {}", room.code),
+            detail: format!("{}{round_trip}", self.edition),
+            seats,
             rows,
             cursor: old.cursor,
             notice,
@@ -1390,6 +1366,11 @@ mod tests {
             &self.app.router.net_lobby.room
         }
 
+        fn mine(&self) -> &RoomSeat {
+            let mine = self.view().seats.iter().find(|seat| seat.is_mine);
+            mine.expect("a seat of our own")
+        }
+
         fn row(&self, item: RoomItem) -> &RoomRow {
             let row = self.view().rows.iter().find(|row| row.item == item);
             row.unwrap_or_else(|| panic!("there is no line for {item:?}"))
@@ -1413,6 +1394,12 @@ mod tests {
             }
             sent.pop().expect("a check before the match goes on")
         }
+    }
+
+    /// What the player may do something with.
+    fn open_items(view: &RoomView) -> Vec<RoomItem> {
+        let open = view.rows.iter().filter(|row| !row.locked);
+        open.map(|row| row.item).collect()
     }
 
     fn rules() -> Value {
@@ -1461,40 +1448,41 @@ mod tests {
         assert_eq!(seated.app.router.net_lobby.state, NetLobbyState::Room);
         assert_eq!(seated.client.code(), Some(CODE));
         let view = seated.view();
-        assert!(
-            view.title.starts_with("ROOM 123456   vanilla"),
-            "{}",
-            view.title
+        assert_eq!(
+            (view.title.as_str(), view.detail.as_str()),
+            ("ROOM 123456", "vanilla")
         );
-        assert!(
-            view.lines[0].starts_with("P1 ??               Firen"),
-            "{}",
-            view.lines[0]
-        );
-        assert!(view.lines[0].ends_with("Red team     ready  host"));
-        assert!(
-            view.lines[1].ends_with("Blue team    not ready  you"),
-            "{}",
-            view.lines[1]
-        );
-        assert!(
-            view.lines[3].starts_with("Versus  -  "),
-            "{}",
-            view.lines[3]
-        );
-        let items: Vec<_> = view.rows.iter().map(|row| row.item).collect();
+        let host = RoomSeat {
+            name: "??".into(),
+            fighter: 7,
+            fighter_name: "Firen".into(),
+            team: 1,
+            team_name: "Red team".into(),
+            state: RoomSeatState::Ready,
+            is_host: true,
+            is_mine: false,
+        };
+        let mine = RoomSeat {
+            name: "Tester".into(),
+            fighter: 1,
+            fighter_name: seated.client.catalog.fighter_name(1),
+            team: 2,
+            team_name: "Blue team".into(),
+            state: RoomSeatState::NotReady,
+            is_host: false,
+            is_mine: true,
+        };
+        assert_eq!(view.seats, [host, mine]);
         let guest = [
             RoomItem::Fighter,
             RoomItem::Team,
             RoomItem::Ready,
             RoomItem::Leave,
         ];
-        assert_eq!(items, guest, "the rules are the host's");
-        assert!(view
-            .lines
-            .iter()
-            .chain([&view.title, &view.notice])
-            .all(|line| line.is_ascii()));
+        assert_eq!(open_items(view), guest, "the rules are the host's");
+        assert_eq!(seated.row(RoomItem::Mode).value, "Versus");
+        assert_eq!(seated.row(RoomItem::Delay).value, "3 frames");
+        assert!(view.rows.iter().all(|row| row.item != RoomItem::Start));
 
         // A new room instead: the rules of the web page, and the first fighter.
         let mut host = Seated::asking("");
@@ -1527,6 +1515,9 @@ mod tests {
         seated.relay(json!({"type": "pong", "time": 0}));
         assert_eq!(fighter(&seated), "Woody");
         assert_eq!(seated.row(RoomItem::Team).value, "Green team");
+        let mine = seated.mine();
+        assert_eq!((mine.fighter, mine.team), (10, 3), "the picture follows");
+        assert_eq!(mine.fighter_name, "Woody");
         seated
             .client
             .command(&mut seated.app, RoomItem::Fighter, -1);
@@ -1608,7 +1599,7 @@ mod tests {
         assert_eq!(seated.row(RoomItem::Map).label, "Stage");
         assert_eq!(seated.row(RoomItem::Map).value, "Stage 1-1");
         assert!(
-            !seated.row(RoomItem::Team).adjustable,
+            seated.row(RoomItem::Team).locked,
             "everybody is on one side"
         );
         assert_eq!(change(&mut seated, RoomItem::Mode, 1).0.unwrap()["map"], 50);
@@ -1618,6 +1609,96 @@ mod tests {
         );
         seated.client.command(&mut seated.app, RoomItem::Start, 1);
         assert_eq!(seated.sent(), [json!({"type": "start"})]);
+    }
+
+    #[test]
+    fn the_seats_show_everybody_and_the_computers() {
+        let mut seated = Seated::joined();
+        let mut state = room("lobby", DAVIS, true);
+        state["config"]["bots"] = json!([{"fighter": 8, "team": 4}, {"fighter": 1, "team": 2}]);
+        state["players"][0]["connected"] = false.into();
+        seated.relay(state.clone());
+        let shown = |seated: &Seated| {
+            let seats = seated.view().seats.iter();
+            seats
+                .map(|seat| (seat.name.clone(), seat.fighter, seat.team, seat.state))
+                .collect::<Vec<_>>()
+        };
+        let computer = |fighter, team| {
+            let state = RoomSeatState::Computer;
+            ("Computer".to_string(), fighter, team, state)
+        };
+        let versus = [
+            ("??".to_string(), 7, 1, RoomSeatState::Offline),
+            ("Tester".to_string(), 11, 2, RoomSeatState::Ready),
+            computer(8, 4),
+            computer(1, 2),
+        ];
+        assert_eq!(shown(&seated), versus);
+
+        // On a stage nobody has a team of their own, whatever they chose before.
+        state["config"]["mode"] = 1.into();
+        state["config"]["map"] = 0.into();
+        seated.relay(state.clone());
+        assert!(shown(&seated).iter().all(|seat| seat.2 == 0));
+        assert_eq!(seated.mine().team_name, "Same team");
+
+        // The way out is all that is left while a match is set up, and everything else comes back.
+        assert_eq!(
+            open_items(seated.view()),
+            [RoomItem::Fighter, RoomItem::Ready, RoomItem::Leave]
+        );
+        state["phase"] = "sync".into();
+        seated.relay(state.clone());
+        assert_eq!(open_items(seated.view()), [RoomItem::Leave]);
+
+        // Whoever moves up to the first seat gets to change the rules.
+        state["phase"] = "lobby".into();
+        state["config"]["mode"] = 0.into();
+        state["slot"] = 0.into();
+        state["players"].as_array_mut().unwrap().remove(0);
+        seated.relay(state);
+        assert!(seated.mine().is_host);
+        let host = [
+            RoomItem::Fighter,
+            RoomItem::Team,
+            RoomItem::Ready,
+            RoomItem::Start,
+            RoomItem::Leave,
+            RoomItem::Mode,
+            RoomItem::Map,
+            RoomItem::Difficulty,
+            RoomItem::Delay,
+            RoomItem::Computers,
+        ];
+        assert_eq!(open_items(seated.view()), host);
+    }
+
+    /// Everything that can be chosen, with the real pictures and names of all editions.
+    #[test]
+    #[ignore = "needs dist/"]
+    fn every_fighter_and_place_of_the_editions_fits_on_the_screen_of_a_room() {
+        use lf2_testkit::dist::DistDir;
+        for edition in Edition::ALL {
+            let vfs = DistDir::locate().load_vfs(edition, &["bmp", "dat", "txt"]);
+            let mut app = Lf2App::new(edition, false);
+            app.vfs = vfs;
+            assert!(app.load_edition_internal(edition, false) > 0);
+            let catalog = Catalog::read(&app).unwrap();
+            for (id, name) in &catalog.fighters {
+                let entry = app.roster().iter().find(|entry| i64::from(entry.id) == *id);
+                let face = &entry.expect("a fighter of the roster").head_f;
+                assert!(app.vfs.exists(face), "{edition:?} {name}: {face}");
+                assert!(name.len() <= 12, "{edition:?}: {name} hits the arrows");
+            }
+            for mode in 0..3 {
+                for place in catalog.places(mode) {
+                    // "Stage: < Endless waves >" in 296 pixels, 8 of them for a character.
+                    let name = catalog.place_name(mode, place);
+                    assert!(name.len() <= 24, "{edition:?}: {name}");
+                }
+            }
+        }
     }
 
     #[test]

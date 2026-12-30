@@ -189,27 +189,75 @@ pub struct RoomRow {
     pub value: String,
     /// Whether left and right change the value.
     pub adjustable: bool,
+    /// Shown, but not for this player to change: the rules are the host's, for example.
+    pub locked: bool,
 }
+
+/// What the others have to know about a seat before a match.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum RoomSeatState {
+    #[default]
+    NotReady,
+    Ready,
+    /// The connection is lost, and the room keeps the seat for a while.
+    Offline,
+    /// Nobody has to get ready here.
+    Computer,
+}
+
+/// Somebody who takes part in the next match.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RoomSeat {
+    pub name: String,
+    /// The `id` of the fighter in the data files, for the picture.
+    pub fighter: u32,
+    pub fighter_name: String,
+    /// `1..=4` for red, blue, green and yellow, and `0` where everybody is on one side.
+    pub team: u8,
+    pub team_name: String,
+    pub state: RoomSeatState,
+    pub is_host: bool,
+    /// The seat of this computer. [`RoomItem::Fighter`] and [`RoomItem::Team`] are about it.
+    pub is_mine: bool,
+}
+
+/// How many seats a room has, the computers among them.
+pub const ROOM_SEATS: usize = 8;
 
 /// A room as it is shown between matches. The host of the game keeps it up to date; only printable
 /// ASCII can be drawn.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RoomView {
     pub title: String,
-    /// The seats and the rules, one line each.
-    pub lines: Vec<String>,
+    /// The edition, and how long the room service takes to answer.
+    pub detail: String,
+    /// The players in the order of their seats, then the computers.
+    pub seats: Vec<RoomSeat>,
+    /// In the order in which the cursor goes through them.
     pub rows: Vec<RoomRow>,
-    /// The row the player is on. The first one if it is gone.
+    /// The row the player went to. The first one that is not locked if it is gone.
     pub cursor: Option<RoomItem>,
     pub notice: String,
     pub notice_is_error: bool,
 }
 
 impl RoomView {
-    /// Index of the row the cursor is on.
-    pub fn cursor_row(&self) -> usize {
-        let at = |row: &RoomRow| Some(row.item) == self.cursor;
-        self.rows.iter().position(at).unwrap_or(0)
+    /// The row the cursor is on. There is none if everything is locked.
+    pub fn cursor_row(&self) -> Option<&RoomRow> {
+        let mut open = self.rows.iter().filter(|row| !row.locked);
+        let chosen = open.clone().find(|row| Some(row.item) == self.cursor);
+        chosen.or_else(|| open.next())
+    }
+
+    /// Moves the cursor to the next (`1`) or the previous (`-1`) row that is not locked.
+    fn move_cursor(&mut self, step: i32) {
+        let open = self.rows.iter().filter(|row| !row.locked);
+        let open: Vec<_> = open.map(|row| row.item).collect();
+        let current = self.cursor_row().map(|row| row.item);
+        if let Some(at) = open.iter().position(|item| Some(*item) == current) {
+            let next = (at as i32 + step).rem_euclid(open.len() as i32);
+            self.cursor = Some(open[next as usize]);
+        }
     }
 }
 
@@ -518,18 +566,14 @@ impl NetLobbyScene {
             let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
             return vec![cancel, HostAction::Room(RoomCommand::Leave)];
         }
-        if room.rows.is_empty() {
-            return Vec::new();
-        }
-        let count = room.rows.len();
-        let mut at = room.cursor_row();
         if trig.up {
-            at = (at + count - 1) % count;
+            room.move_cursor(-1);
         } else if trig.down {
-            at = (at + 1) % count;
+            room.move_cursor(1);
         }
-        let row = &room.rows[at];
-        room.cursor = Some(row.item);
+        let Some(row) = room.cursor_row() else {
+            return Vec::new();
+        };
         let command = if row.adjustable && (trig.left || trig.right) {
             let step = if trig.left { -1 } else { 1 };
             RoomCommand::Adjust {
@@ -856,6 +900,7 @@ mod tests {
             label: String::new(),
             value: String::new(),
             adjustable,
+            locked: false,
         };
         let mut lobby = NetLobbyScene::new();
         let mut input = InputState::new();
@@ -893,7 +938,7 @@ mod tests {
 
         // The line is gone, for example because somebody else is the host now.
         lobby.room.rows.pop();
-        assert_eq!(lobby.room.cursor_row(), 0);
+        assert_eq!(lobby.room.cursor_row().unwrap().item, fighter);
         assert_eq!(
             tap(&mut lobby, &mut input, VirtualKey::Escape.as_u8()),
             vec![
@@ -902,6 +947,67 @@ mod tests {
             ]
         );
         assert_eq!(lobby.state, NetLobbyState::Room, "until the service agrees");
+    }
+
+    #[test]
+    fn the_cursor_of_a_room_passes_over_what_is_locked_and_comes_back() {
+        let ctrl = ControlConfig::authentic_defaults();
+        let key = |action| ctrl.action_key(0, action) as u8;
+        let (up, down) = (key(CtrlAction::Up), key(CtrlAction::Down));
+        let items = [
+            RoomItem::Fighter,
+            RoomItem::Team,
+            RoomItem::Ready,
+            RoomItem::Mode,
+            RoomItem::Map,
+            RoomItem::Leave,
+        ];
+        let rows = |open: &[RoomItem]| {
+            let row = |item: RoomItem| RoomRow {
+                item,
+                label: String::new(),
+                value: String::new(),
+                adjustable: true,
+                locked: !open.contains(&item),
+            };
+            items.map(row).to_vec()
+        };
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.show_room();
+        let guest = [
+            RoomItem::Fighter,
+            RoomItem::Team,
+            RoomItem::Ready,
+            RoomItem::Leave,
+        ];
+        lobby.room.rows = rows(&guest);
+        let mut visited = Vec::new();
+        for vk in [down, down, down, down, up, up] {
+            assert_eq!(tap(&mut lobby, &mut input, vk), vec![]);
+            visited.push(lobby.room.cursor_row().unwrap().item);
+        }
+        let expected = [
+            RoomItem::Team,
+            RoomItem::Ready,
+            RoomItem::Leave,
+            RoomItem::Fighter,
+            RoomItem::Leave,
+            RoomItem::Ready,
+        ];
+        assert_eq!(visited, expected);
+
+        // While a match is set up there is only the way out. The cursor does not stay there.
+        lobby.room.rows = rows(&[RoomItem::Leave]);
+        tap(&mut lobby, &mut input, VirtualKey::Shift.as_u8());
+        assert_eq!(lobby.room.cursor_row().unwrap().item, RoomItem::Leave);
+        lobby.room.rows = rows(&guest);
+        assert_eq!(lobby.room.cursor_row().unwrap().item, RoomItem::Ready);
+
+        lobby.room.rows = rows(&[]);
+        assert_eq!(lobby.room.cursor_row(), None);
+        assert_eq!(tap(&mut lobby, &mut input, key(CtrlAction::Right)), vec![]);
+        assert_eq!(tap(&mut lobby, &mut input, down), vec![]);
     }
 
     #[test]

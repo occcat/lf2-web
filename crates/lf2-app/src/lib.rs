@@ -51,8 +51,8 @@ pub use scenes::char_select::{CharSelectPhase, CharSelectScene, MatchOption, Sea
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
     clean_address, split_port, NetIpInput, NetLobbyScene, NetLobbyState, RecentServers,
-    RoomCommand, RoomItem, RoomRow, RoomView, DEFAULT_NET_PORT, MAX_ADDRESS_LEN,
-    MAX_RECENT_SERVERS, ROOM_CODE_LEN,
+    RoomCommand, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, DEFAULT_NET_PORT,
+    MAX_ADDRESS_LEN, MAX_RECENT_SERVERS, ROOM_CODE_LEN, ROOM_SEATS,
 };
 pub use scenes::options::{OptionsSubstate, OptionsUi};
 pub use scenes::replay_browser::ReplayBrowserScene;

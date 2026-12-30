@@ -1328,14 +1328,14 @@ impl WorldState {
                             let pf = (fusion_partner_id >= 0)
                                 .then(|| db.file_by_id(fusion_partner_id as u32))
                                 .flatten();
-                            let (hp_half, dhp_half, ox, oz, ofacing, oteam) = {
+                            let (hp_half, dhp_half, full, ox, oz, ofacing, oteam) = {
                                 let o = &mut self.pool.slots[i];
                                 o.hp /= 2;
                                 o.dark_hp /= 2;
                                 o.x_velocity = 0.0;
                                 o.frame_id1 = 112;
                                 o.mp = 0;
-                                (o.hp, o.dark_hp, o.x, o.z, o.facing, o.team)
+                                (o.hp, o.dark_hp, o.max_hp, o.x, o.z, o.facing, o.team)
                             };
                             let partner = &mut self.pool.slots[pid];
                             let owner = partner.owner;
@@ -1346,6 +1346,8 @@ impl WorldState {
                                 partner.weapon_hp = pf_def.weapon_hp;
                             }
                             self.pool.exists[pid] = true;
+                            // Half of more than 1000 would be more than a newborn can have.
+                            partner.max_hp = partner.max_hp.max(full);
                             partner.hp = hp_half;
                             partner.dark_hp = dhp_half;
                             partner.x = ox;
@@ -2186,7 +2188,14 @@ impl WorldState {
                     && self.counter_3 == 0
                     && obj.blink_time >= 0
                 {
-                    let mut eff_hp = obj.hp.min(500);
+                    // The less health is left of 500, the faster the mana comes back. A versus
+                    // match that starts with more health counts the same share of it instead,
+                    // or the fighters would be nearly dead before it made a difference.
+                    let mut eff_hp = if self.mode == GameMode::Vs && obj.max_hp > 500 {
+                        obj.hp.min(obj.max_hp) * 500 / obj.max_hp
+                    } else {
+                        obj.hp.min(500)
+                    };
                     // edition_boss_mp_regen_and_old_kind2_frame0_p5
                     if (db.edition == Edition::Vanilla
                         && (file.id == FIRZEN_DAT || file.id == JULIAN_DAT))

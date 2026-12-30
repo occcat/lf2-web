@@ -253,8 +253,10 @@ pub fn compute_hud_panel_metrics(
 
     if let Some(obj) = chosen {
         if obj.hp > 0 {
-            m.dark_hp_w = ((obj.dark_hp * 0x1f) / 0x7d).clamp(0, 0x7c);
-            m.hp_w = ((obj.hp * 0x1f) / 0x7d).clamp(0, 0x7c);
+            // The original's bar is full at 500. A fighter that can have more fills it with that.
+            let full = obj.max_hp.max(500);
+            m.dark_hp_w = ((obj.dark_hp * 0x7c) / full).clamp(0, 0x7c);
+            m.hp_w = ((obj.hp * 0x7c) / full).clamp(0, 0x7c);
             m.blink_heal =
                 (obj.curing_hp / 1000 == 1 || obj.heal_timer > 0) && ((counter_12 & 1) == 0);
             m.mp_w = ((obj.mp * 0x1f) / 0x7d).clamp(0, 0x7c);
@@ -1412,5 +1414,41 @@ impl Lf2Renderer {
         }
 
         summary
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bars_of_a_panel_are_full_at_what_the_fighter_can_have() {
+        let bars = |hp, dark_hp, max_hp| {
+            let fighter = EntityRenderView {
+                hp,
+                dark_hp,
+                max_hp,
+                mp: 250,
+                ..Default::default()
+            };
+            let m = compute_hud_panel_metrics(0, Some(&fighter), None, 0);
+            (m.hp_w, m.dark_hp_w, m.mp_w)
+        };
+        // As the original draws them (`hp * 31 / 125`), whatever the fighter has left of 500.
+        for hp in 1..=500 {
+            let dark_hp = (hp + 37).min(500);
+            let width = |points: i32| points * 0x1f / 0x7d;
+            assert_eq!(bars(hp, dark_hp, 500), (width(hp), width(dark_hp), 62));
+            // A fighter that can have less, as in a championship, is not drawn any fuller.
+            assert_eq!(bars(hp, dark_hp, 120), bars(hp, dark_hp, 500));
+        }
+        // Someone who starts with more does not look unhurt until 500 are left.
+        assert_eq!(bars(2000, 2000, 2000), (124, 124, 62));
+        assert_eq!(bars(1000, 1500, 2000), (62, 93, 62));
+        assert_eq!(bars(500, 500, 5000), (12, 12, 62));
+        assert_eq!(bars(1, 1, 5000), (0, 0, 62));
+        // More than the most, after a script for example, stays inside the panel.
+        assert_eq!(bars(900, 900, 500), (124, 124, 62));
+        assert_eq!(bars(0, 300, 500), (0, 0, 0), "nothing for the fallen");
     }
 }

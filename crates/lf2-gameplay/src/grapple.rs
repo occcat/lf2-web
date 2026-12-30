@@ -600,6 +600,8 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                         pool.exists[p_idx] = true;
                     }
                     let (obj, partner) = pool.pair_mut_raw(i, p_idx).unwrap();
+                    // Half of more than 1000 would be more than a newborn can have.
+                    partner.max_hp = partner.max_hp.max(obj.max_hp);
                     partner.hp = obj.hp / 2;
                     partner.dark_hp = obj.dark_hp / 2;
                     obj.hp /= 2;

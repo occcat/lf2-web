@@ -958,8 +958,15 @@ impl Lf2App {
         1
     }
 
-    /// Text that the player pastes, for the address or the room number that is being typed in the
-    /// lobby. It is ignored everywhere else.
+    /// Whether the player is typing an address or a room number in the lobby, so that the host of
+    /// the game should take the keys of a paste for one. Everywhere else they are keys to play
+    /// with.
+    pub fn takes_text(&self) -> bool {
+        !self.is_online() && self.router.takes_text()
+    }
+
+    /// Text that the player pastes into what [`Self::takes_text`] is about. It is ignored
+    /// everywhere else.
     pub fn paste_text(&mut self, text: &str) {
         if !self.is_online() && self.router.paste_text(text) {
             self.request_redraw();

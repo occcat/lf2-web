@@ -174,8 +174,13 @@ impl MenuRouter {
         }
     }
 
-    /// Text from the clipboard goes to the input box of the lobby that is open. Says whether there
-    /// was one for it.
+    /// Whether an input box is open that [`Self::paste_text`] can fill.
+    pub fn takes_text(&self) -> bool {
+        self.scene == SceneId::NetLobby && self.net_lobby.takes_text()
+    }
+
+    /// Text from the clipboard goes to the input box of the lobby that is open. Says whether it
+    /// was put there.
     pub fn paste_text(&mut self, text: &str) -> bool {
         self.scene == SceneId::NetLobby && self.net_lobby.paste(text)
     }

@@ -1472,11 +1472,17 @@ pub fn render_net_lobby(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene) {
         true,
     );
 
-    // A line of the panel has room for 50 characters.
+    // A line of the panel has room for 50 characters. An address that the player has not changed
+    // yet is marked like selected text: typing replaces it.
+    let fresh = net_lobby.input_fresh;
     let input_box = |renderer: &mut Lf2Renderer, prompt: &str, text: &str, hints: [&str; 2]| {
         renderer.draw_text(prompt, 220, 220, 255, 255, 255, 1, true);
         renderer.draw_rect(220, 248, 354, 32, 30, 50, 110, 255, true);
         renderer.draw_rect(220, 248, 354, 32, 255, 215, 0, 255, false);
+        if fresh {
+            let marked = (text.len() as i32 - 1) * 8 + 4;
+            renderer.draw_rect(229, 254, marked, 20, 70, 110, 210, 255, true);
+        }
         renderer.draw_text(text, 232, 259, 255, 255, 255, 1, true);
         renderer.draw_text(hints[0], 220, 296, 180, 200, 235, 1, true);
         renderer.draw_text(hints[1], 220, 314, 180, 200, 235, 1, true);

@@ -17,7 +17,7 @@ use lf2_app::{
     START_HP_CHOICES,
 };
 use lf2_core::constants::Edition;
-use lf2_core::GameMode;
+use lf2_core::{GameMode, ObjectKey};
 use serde_json::{json, Value};
 
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
@@ -34,6 +34,8 @@ const LONGEST_TRIP_MS: u32 = 9999;
 const PACED_REV: u64 = 2;
 /// From this one on, the relay can run a match with rollback.
 const ROLLBACK_REV: u64 = 3;
+/// From this one on, a room can bring the fighters of other editions together.
+const GUESTS_REV: u64 = 4;
 /// So many datagrams go into one message, as on the web page. The relay takes 16, in up to 4096
 /// bytes, and 14 of them fit into the 1232 bytes that a relayed UDP packet may have.
 const MOST_DATAGRAMS: usize = 12;
@@ -87,8 +89,35 @@ pub struct MatchEnd {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Bot {
-    fighter: i64,
+    fighter: ObjectKey,
     team: i64,
+}
+
+/// The fighter of a seat. `edition` is the one of the room, and the relay only names the home of
+/// those who come from another one.
+fn read_fighter(seat: &Value, edition: Edition) -> Option<ObjectKey> {
+    let home = match seat.get("home") {
+        Some(home) => Edition::from_key(home.as_str()?)?,
+        None => edition,
+    };
+    let id = u32::try_from(seat.get("fighter")?.as_u64()?).ok()?;
+    Some(ObjectKey { edition: home, id })
+}
+
+fn write_fighter(fighter: ObjectKey, team: i64, edition: Edition) -> Value {
+    let mut seat = json!({"fighter": fighter.id, "team": team});
+    if fighter.edition != edition {
+        seat["home"] = fighter.edition.as_str().into();
+    }
+    seat
+}
+
+/// The editions whose fighters play along in a room. The relay leaves them out if there are none.
+/// `None` stands for one that this version does not know.
+fn read_guests(m: &Value) -> Option<Vec<Edition>> {
+    let guests = m.get("guests").and_then(Value::as_array);
+    let guests = guests.into_iter().flatten();
+    guests.map(|key| Edition::from_key(key.as_str()?)).collect()
 }
 
 /// The rules of a room. The relay takes and gives them as a whole.
@@ -110,10 +139,10 @@ struct Rules {
 }
 
 impl Rules {
-    fn read(value: &Value) -> Option<Self> {
+    fn read(value: &Value, edition: Edition) -> Option<Self> {
         let bots = value.get("bots")?.as_array()?.iter().map(|bot| {
             Some(Bot {
-                fighter: bot.get("fighter")?.as_i64()?,
+                fighter: read_fighter(bot, edition)?,
                 team: bot.get("team")?.as_i64()?,
             })
         });
@@ -132,8 +161,8 @@ impl Rules {
         })
     }
 
-    fn write(&self) -> Value {
-        let bot = |bot: &Bot| json!({"fighter": bot.fighter, "team": bot.team});
+    fn write(&self, edition: Edition) -> Value {
+        let bot = |bot: &Bot| write_fighter(bot.fighter, bot.team, edition);
         let mut rules = json!({
             "mode": self.mode, "map": self.map, "difficulty": self.difficulty, "delay": self.delay,
             "auto": self.auto, "hp": self.hp,
@@ -151,7 +180,7 @@ impl Rules {
 struct Seat {
     name: String,
     team: i64,
-    fighter: i64,
+    fighter: ObjectKey,
     ready: bool,
     connected: bool,
     /// The version of the rules by which this player's game does rollback, 0 for none.
@@ -173,18 +202,19 @@ struct Room {
     code: String,
     phase: Phase,
     rules: Rules,
+    guests: Vec<Edition>,
     seats: Vec<Seat>,
     /// The seat of this computer.
     slot: usize,
 }
 
 impl Room {
-    fn read(m: &Value) -> Option<Self> {
+    fn read(m: &Value, edition: Edition) -> Option<Self> {
         let seats = m.get("players")?.as_array()?.iter().map(|seat| {
             Some(Seat {
                 name: seat.get("name")?.as_str()?.to_string(),
                 team: seat.get("team")?.as_i64()?,
-                fighter: seat.get("fighter")?.as_i64()?,
+                fighter: read_fighter(seat, edition)?,
                 ready: seat.get("ready")?.as_bool()?,
                 connected: seat.get("connected")?.as_bool()?,
                 rollback: seat.get("rb").and_then(Value::as_u64).unwrap_or(0),
@@ -199,7 +229,8 @@ impl Room {
                 "waiting" => Phase::Waiting,
                 _ => return None,
             },
-            rules: Rules::read(m.get("config")?)?,
+            rules: Rules::read(m.get("config")?, edition)?,
+            guests: read_guests(m)?,
             seats: seats.collect::<Option<_>>()?,
             slot: m.get("slot")?.as_u64()? as usize,
         };
@@ -220,6 +251,8 @@ impl Room {
             "Lockstep: old room service".into()
         } else if !self.rules.rollback {
             String::new()
+        } else if !self.guests.is_empty() {
+            "Lockstep: mixed editions".into()
         } else if let [one] = without.as_slice() {
             format!("Lockstep: {one} lacks Rollback")
         } else if !without.is_empty() {
@@ -232,10 +265,22 @@ impl Room {
     }
 }
 
-/// What can be chosen in this edition, with names that the game can draw.
-#[derive(Clone, Debug, Default)]
+/// A fighter that can be chosen.
+#[derive(Clone, Debug)]
+struct Choice {
+    /// What the room calls the fighter.
+    key: ObjectKey,
+    /// What this game calls the fighter while the same editions are loaded.
+    id: u32,
+    name: String,
+}
+
+/// What can be chosen in this edition and with its guests, with names that the game can draw.
+#[derive(Clone, Debug)]
 struct Catalog {
-    fighters: Vec<(i64, String)>,
+    edition: Edition,
+    /// Those of the edition itself come first.
+    fighters: Vec<Choice>,
     maps: Vec<(i64, String)>,
     stages: Vec<i64>,
 }
@@ -243,14 +288,18 @@ struct Catalog {
 impl Catalog {
     fn read(app: &Lf2App) -> Option<Self> {
         let options: Value = serde_json::from_str(&app.online_options_json()).ok()?;
-        let name_of = |id: i64| {
-            let entry = app.roster().iter().find(|entry| i64::from(entry.id) == id);
-            entry.map_or_else(|| format!("Fighter {id}"), |entry| drawable(&entry.name))
-        };
+        let edition = app.edition();
         let fighters = options.get("fighters")?.as_array()?.iter();
-        let fighters = fighters
-            .filter_map(Value::as_i64)
-            .map(|id| (id, name_of(id)));
+        let fighters = fighters.filter_map(|id| {
+            let id = u32::try_from(id.as_u64()?).ok()?;
+            let entry = app.roster().iter().find(|entry| entry.id == id)?;
+            let key = app.db.as_ref().and_then(|db| db.roster_key(entry));
+            Some(Choice {
+                key: key.unwrap_or(ObjectKey { edition, id }),
+                id,
+                name: drawable(&entry.name),
+            })
+        });
         let maps = options.get("maps")?.as_array()?.iter().filter_map(|map| {
             let id = map.get("id")?.as_i64()?;
             let name = map.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -263,6 +312,7 @@ impl Catalog {
         });
         let stages = options.get("stages")?.as_array()?.iter();
         let catalog = Self {
+            edition,
             fighters: fighters.collect(),
             maps: maps.collect(),
             stages: stages.filter_map(Value::as_i64).collect(),
@@ -295,10 +345,22 @@ impl Catalog {
         }
     }
 
-    fn fighter_name(&self, id: i64) -> String {
-        (self.fighters.iter().find(|fighter| fighter.0 == id))
-            .map_or_else(|| format!("Fighter {id}"), |fighter| fighter.1.clone())
+    fn find(&self, fighter: ObjectKey) -> Option<&Choice> {
+        self.fighters.iter().find(|choice| choice.key == fighter)
     }
+
+    fn fighter_name(&self, fighter: ObjectKey) -> String {
+        match self.find(fighter) {
+            Some(choice) => choice.name.clone(),
+            None if fighter.edition == self.edition => format!("Fighter {}", fighter.id),
+            None => fighter.to_string(),
+        }
+    }
+}
+
+fn names(editions: &[Edition], between: &str) -> String {
+    let names: Vec<&str> = editions.iter().map(|edition| edition.as_str()).collect();
+    names.join(between)
 }
 
 /// `text` with a question mark for everything outside the font of the game.
@@ -314,7 +376,7 @@ fn drawable(text: &str) -> String {
 }
 
 /// The value `steps` places after `current` in `values`, going around.
-fn cycle(values: &[i64], current: i64, steps: i32) -> Option<i64> {
+fn cycle<T: Copy + PartialEq>(values: &[T], current: T, steps: i32) -> Option<T> {
     let count = values.len() as i32;
     let at = values.iter().position(|&value| value == current);
     let next = at.map_or(0, |at| (at as i32 + steps).rem_euclid(count.max(1)));
@@ -447,7 +509,7 @@ struct Game {
 struct Draft {
     rules: Option<Rules>,
     /// Fighter and team.
-    select: Option<(i64, i64)>,
+    select: Option<(ObjectKey, i64)>,
     /// The ping that the relay answers once it is done with the changes.
     until: u32,
 }
@@ -463,13 +525,17 @@ enum Goal {
 pub struct RoomClient {
     server: String,
     name: String,
-    edition: &'static str,
+    edition: Edition,
+    /// The editions whose fighters play along in this game. A room has to have the same.
+    guests: Vec<Edition>,
     build: String,
     catalog: Catalog,
     connect: Connect,
     line: Option<Box<dyn RoomLine>>,
     open: bool,
     goal: Goal,
+    /// The guests of the room, while they are not those of this game.
+    wanted_guests: Option<Vec<Edition>>,
     /// No seat yet, or it has to be taken again.
     entering: bool,
     room: Option<Room>,
@@ -504,10 +570,14 @@ pub struct RoomClient {
     reported: Vec<Option<u32>>,
     notice: String,
     notice_is_error: bool,
+    /// What to say first once there is a seat.
+    welcome: String,
+    /// Why this computer had to call the match off. The relay only says that somebody did.
+    broken: Option<String>,
     /// Gets ready without being asked, and starts the match as the host.
     unattended: bool,
     /// The fighter and the team to take once there is a seat, where they are not the usual ones.
-    choice: Option<(Option<i64>, Option<i64>)>,
+    choice: Option<(Option<ObjectKey>, Option<i64>)>,
     last_match: Option<MatchEnd>,
     end: Option<RoomEnd>,
 }
@@ -533,7 +603,8 @@ impl RoomClient {
         let mut client = Self {
             server: server.to_string(),
             name: name.to_string(),
-            edition: app.edition().as_str(),
+            edition: app.edition(),
+            guests: app.guests().collect(),
             build,
             catalog,
             connect,
@@ -544,6 +615,7 @@ impl RoomClient {
             } else {
                 Goal::Join(code.to_string())
             },
+            wanted_guests: None,
             entering: true,
             room: None,
             ticket: None,
@@ -569,6 +641,8 @@ impl RoomClient {
             reported: Vec::new(),
             notice: String::new(),
             notice_is_error: false,
+            welcome: String::new(),
+            broken: None,
             unattended: false,
             choice: None,
             last_match: None,
@@ -585,8 +659,41 @@ impl RoomClient {
 
     /// Takes this fighter and this team as soon as there is a seat. `None` leaves what the relay
     /// gave: the first fighter of the edition, and a team of one's own.
-    pub fn set_choice(&mut self, fighter: Option<u32>, team: Option<u32>) {
-        self.choice = Some((fighter.map(i64::from), team.map(i64::from)));
+    pub fn set_choice(&mut self, fighter: Option<ObjectKey>, team: Option<u32>) {
+        self.choice = Some((fighter, team.map(i64::from)));
+    }
+
+    /// The guests that the room plays with, if this game has others or none. It takes no seat
+    /// before the edition was loaded with them and [`Self::guests_are_here`] was called, or
+    /// [`Self::fail`] if that is not possible.
+    pub fn wanted_guests(&self) -> Option<&[Edition]> {
+        self.wanted_guests.as_deref()
+    }
+
+    /// The edition was loaded again with other guests, so everything about the game is new.
+    pub fn guests_are_here(&mut self, app: &mut Lf2App) {
+        self.wanted_guests = None;
+        let Some(catalog) = Catalog::read(app) else {
+            return self.fail(app, "There are no game data for a room.");
+        };
+        self.catalog = catalog;
+        self.guests = app.guests().collect();
+        self.build = app.online_build();
+        eprintln!("[lf2-desktop] room build {}", self.build);
+        self.welcome = if self.guests.is_empty() {
+            "This room plays without your guest fighters.".into()
+        } else {
+            format!("Loaded for this room: {}.", names(&self.guests, ", "))
+        };
+        self.join(app);
+    }
+
+    /// Gives up, with the reason for the player.
+    pub fn fail(&mut self, app: &mut Lf2App, reason: impl Into<String>) {
+        if self.room.is_some() || self.ticket.is_some() {
+            self.send(json!({"type": "leave"}));
+        }
+        self.close(app, RoomEnd::Failed(reason.into()));
     }
 
     /// Why there is nothing more to do, once that is so. The client can be dropped then.
@@ -657,8 +764,8 @@ impl RoomClient {
 
     fn hello(&self, app: &Lf2App, kind: &str) -> Value {
         let mut hello = json!({
-            "v": PROTOCOL, "type": kind, "edition": self.edition, "build": self.build,
-            "name": self.name, "fighter": self.catalog.fighters[0].0,
+            "v": PROTOCOL, "type": kind, "edition": self.edition.as_str(), "build": self.build,
+            "name": self.name, "fighter": self.catalog.fighters[0].key.id,
         });
         // A mod can take the ability away while the game runs, so it is asked every time.
         let rollback = app.rollback_rules();
@@ -666,6 +773,15 @@ impl RoomClient {
             hello["rb"] = rollback.into();
         }
         hello
+    }
+
+    /// Asks for a seat in the room that was found.
+    fn join(&mut self, app: &Lf2App) {
+        if let Goal::Join(code) = &self.goal {
+            let mut join = self.hello(app, "join");
+            join["code"] = code.as_str().into();
+            self.send(join);
+        }
     }
 
     fn on_open(&mut self, app: &Lf2App) {
@@ -687,7 +803,11 @@ impl RoomClient {
                     bots: Vec::new(),
                 };
                 let mut create = self.hello(app, "create");
-                create["config"] = rules.write();
+                create["config"] = rules.write(self.edition);
+                if !self.guests.is_empty() {
+                    let guests = self.guests.iter().map(|guest| guest.as_str());
+                    create["guests"] = guests.collect();
+                }
                 self.send(create);
             }
             Goal::Resume => {
@@ -746,14 +866,16 @@ impl RoomClient {
     }
 
     fn change_rules(&mut self, rules: Rules) {
-        self.send(json!({"type": "config", "config": rules.write()}));
+        self.send(json!({"type": "config", "config": rules.write(self.edition)}));
         self.draft.rules = Some(rules);
         self.ping();
         self.draft.until = self.pings;
     }
 
-    fn change_seat(&mut self, fighter: i64, team: i64) {
-        self.send(json!({"type": "select", "fighter": fighter, "team": team}));
+    fn change_seat(&mut self, fighter: ObjectKey, team: i64) {
+        let mut select = write_fighter(fighter, team, self.edition);
+        select["type"] = "select".into();
+        self.send(select);
         self.draft.select = Some((fighter, team));
         self.ping();
         self.draft.until = self.pings;
@@ -779,8 +901,9 @@ impl RoomClient {
             }
             RoomItem::Start if host => self.send(json!({"type": "start"})),
             RoomItem::Fighter => {
-                let ids: Vec<i64> = self.catalog.fighters.iter().map(|f| f.0).collect();
-                if let Some(fighter) = cycle(&ids, seat.fighter, step) {
+                let fighters = self.catalog.fighters.iter().map(|choice| choice.key);
+                let fighters: Vec<ObjectKey> = fighters.collect();
+                if let Some(fighter) = cycle(&fighters, seat.fighter, step) {
                     self.change_seat(fighter, seat.team);
                 }
             }
@@ -851,7 +974,7 @@ impl RoomClient {
                 let mut bots = rules.bots.clone();
                 if step > 0 && seats < 8 && bots.len() < 6 {
                     let team = if rules.mode == 0 { 2 } else { 1 };
-                    let fighter = self.catalog.fighters[0].0;
+                    let fighter = self.catalog.fighters[0].key;
                     bots.push(Bot { fighter, team });
                 } else if step < 0 && bots.pop().is_some() {
                 } else {
@@ -1059,7 +1182,9 @@ impl RoomClient {
     fn prepare(&mut self, app: &mut Lf2App, m: &Value) -> Result<(), String> {
         let invalid = || "The room service sent a match that cannot be set up.".to_string();
         let int = |value: Option<&Value>| value.and_then(Value::as_i64);
-        let rules = m.get("config").and_then(Rules::read).ok_or_else(invalid)?;
+        let rules = m.get("config");
+        let rules = rules.and_then(|rules| Rules::read(rules, self.edition));
+        let rules = rules.ok_or_else(invalid)?;
         let seats = m
             .get("slots")
             .and_then(Value::as_array)
@@ -1094,6 +1219,10 @@ impl RoomClient {
             rollback: rollback != 0,
         });
         self.escape_at = None;
+        self.broken = None;
+        if read_guests(m).as_ref() != Some(&self.guests) {
+            return Err("The match has other guests than this game.".into());
+        }
         if restart || rollback != 0 {
             (self.over, self.finished) = (false, false);
             self.frame = 0;
@@ -1132,7 +1261,10 @@ impl RoomClient {
                 )
             };
             if !begun {
-                return Err("This version cannot play that map, stage or fighter.".into());
+                let stranger = self.unknown_fighter(&rules);
+                return Err(stranger.unwrap_or_else(|| {
+                    "This version cannot play that map, stage or fighter.".into()
+                }));
             }
             let way = if rollback != 0 {
                 "rollback"
@@ -1149,6 +1281,17 @@ impl RoomClient {
         }
         self.sync(app);
         Ok(())
+    }
+
+    /// Who of the room plays somebody that is not in this game. The relay does not know the
+    /// fighters, so it lets that happen.
+    fn unknown_fighter(&self, rules: &Rules) -> Option<String> {
+        let seats = self.room.iter().flat_map(|room| &room.seats).enumerate();
+        let players = seats.map(|(i, seat)| (format!("P{}", i + 1), seat.fighter));
+        let bots = rules.bots.iter().map(|bot| ("AI".into(), bot.fighter));
+        let mut all = players.chain(bots);
+        let (who, fighter) = all.find(|&(_, fighter)| self.catalog.find(fighter).is_none())?;
+        Some(format!("{who} has a fighter unknown here: {fighter}."))
     }
 
     /// Whether `m` belongs to the match as it is running now.
@@ -1190,14 +1333,19 @@ impl RoomClient {
             "found" => {
                 let edition = text("edition");
                 if !matches!(&self.goal, Goal::Join(code) if code == text("code")) {
-                } else if edition != self.edition {
-                    let (theirs, ours) = (drawable(edition), self.edition);
+                } else if edition != self.edition.as_str() {
+                    let (theirs, ours) = (drawable(edition), self.edition.as_str());
                     let error = format!("The room plays edition {theirs}, this is {ours}.");
                     self.close(app, RoomEnd::Failed(error));
+                } else if let Some(guests) = read_guests(m) {
+                    if guests == self.guests {
+                        self.join(app);
+                    } else {
+                        self.wanted_guests = Some(guests);
+                    }
                 } else {
-                    let mut join = self.hello(app, "join");
-                    join["code"] = text("code").into();
-                    self.send(join);
+                    let error = "The room has guests this version does not know.";
+                    self.close(app, RoomEnd::Failed(error.into()));
                 }
             }
             "seat" => {
@@ -1207,12 +1355,25 @@ impl RoomClient {
                 // Summing up the build and the data for the relay held those answers up.
                 self.trips.clear();
                 self.resume_until = None;
-                self.say("", false);
+                let welcome = std::mem::take(&mut self.welcome);
+                self.say(welcome, false);
             }
             "left" => self.close(app, RoomEnd::Left),
             "room" => {
-                let room =
-                    Room::read(m).ok_or("The room service sent a room that makes no sense.")?;
+                let room = Room::read(m, self.edition)
+                    .ok_or("The room service sent a room that makes no sense.")?;
+                if room.guests != self.guests {
+                    let is_old = self.rev < GUESTS_REV && room.guests.is_empty();
+                    self.fail(
+                        app,
+                        if is_old {
+                            "This room service cannot mix editions."
+                        } else {
+                            "The room has other guests than this game."
+                        },
+                    );
+                    return Ok(());
+                }
                 let grown =
                     (self.room.as_ref()).is_some_and(|old| old.seats.len() < room.seats.len());
                 if grown {
@@ -1243,7 +1404,10 @@ impl RoomClient {
                 let result = m.get("result").and_then(Value::as_i64);
                 let mode = self.room.as_ref().map_or(0, |room| room.rules.mode);
                 let reason = match result {
-                    None => relay_text(text("reason")),
+                    None => match self.broken.take() {
+                        Some(own) => own,
+                        None => relay_text(text("reason")),
+                    },
                     Some(1) if mode != 0 => "The stage is cleared.".into(),
                     Some(_) if mode != 0 => "The challenge is over.".into(),
                     Some(team @ 1..=4) => format!("{} team wins.", TEAMS[team as usize]),
@@ -1342,9 +1506,9 @@ impl RoomClient {
             return;
         };
         if let Some((fighter, team)) = self.choice.take() {
-            let known = |id: &i64| self.catalog.fighters.iter().any(|fighter| fighter.0 == *id);
-            if fighter.is_some_and(|id| !known(&id)) {
-                eprintln!("[lf2-desktop] this edition has no fighter {fighter:?}");
+            let known = |fighter: &ObjectKey| self.catalog.find(*fighter).is_some();
+            if let Some(stranger) = fighter.filter(|fighter| !known(fighter)) {
+                eprintln!("[lf2-desktop] nobody in this room can be {stranger}");
             }
             let fighter = fighter.filter(known).unwrap_or(seat.fighter);
             let team = team.unwrap_or(seat.team);
@@ -1409,6 +1573,7 @@ impl RoomClient {
             self.post("abort", json!({}));
             // Nothing more of it is played until the relay has ended it.
             self.finished = true;
+            self.broken = Some(error.clone());
         } else {
             self.leave(app);
         }
@@ -1497,11 +1662,15 @@ impl RoomClient {
             Some(name) if versus && team > 0 => (team as u8, format!("{name} team")),
             _ => (0, "Same team".into()),
         };
-        let seat = |name: &str, fighter: i64, side: i64, state| {
+        let seat = |name: &str, fighter: ObjectKey, side: i64, state| {
             let (team, team_name) = team(side);
             RoomSeat {
                 name: drawable(name),
-                fighter: fighter as u32,
+                // An id that nobody has stands for the picture of somebody unknown.
+                fighter: self
+                    .catalog
+                    .find(fighter)
+                    .map_or(u32::MAX, |known| known.id),
                 fighter_name: self.catalog.fighter_name(fighter),
                 team,
                 team_name,
@@ -1557,7 +1726,7 @@ impl RoomClient {
         };
         // In both languages, as on the page above, unless the sheets of the edition are English.
         let both = |english: &str, chinese: &str| {
-            if self.edition == Edition::Ntsd.as_str() {
+            if self.edition == Edition::Ntsd {
                 english.to_string()
             } else {
                 format!("{english} ({chinese})")
@@ -1613,6 +1782,7 @@ impl RoomClient {
         } else {
             "Waiting for the host to start.".into()
         };
+        let editions: Vec<Edition> = [self.edition].into_iter().chain(room.guests).collect();
         let round_trip = match spread(&self.trips) {
             Some((middle, most)) if middle < most => format!("  {middle}-{most} ms"),
             Some((middle, _)) => format!("  {middle} ms"),
@@ -1625,7 +1795,7 @@ impl RoomClient {
         };
         Some(RoomView {
             title: format!("ROOM {}", room.code),
-            detail: format!("{}{round_trip}", self.edition),
+            detail: format!("{}{round_trip}", names(&editions, " + ")),
             seats,
             rows,
             cursor: old.cursor,
@@ -1669,6 +1839,7 @@ mod tests {
 
     use lf2_app::NetLobbyState;
     use lf2_core::constants::Edition;
+    use lf2_data::guest_path;
     use lf2_golden::assets::synthetic_vfs;
     use lf2_render::RenderCommand;
 
@@ -1705,19 +1876,43 @@ mod tests {
     const CODE: &str = "123456";
     const DAVIS: i64 = 11;
 
+    fn vanilla(id: u32) -> ObjectKey {
+        let edition = Edition::Vanilla;
+        ObjectKey { edition, id }
+    }
+
     fn app(edition: Edition) -> Lf2App {
+        app_with_guests(edition, "")
+    }
+
+    /// Everybody of the small edition is there once more for each of the guests.
+    fn app_with_guests(edition: Edition, guests: &str) -> Lf2App {
         let mut app = Lf2App::new(edition, false);
         app.vfs = synthetic_vfs();
-        assert!(app.load_edition_internal(edition, false) > 0);
+        bring(&mut app, guests);
         app.set_gpu_drawing(true);
         app.router.change_scene(SceneId::NetLobby, None);
         app.router.net_lobby.state = NetLobbyState::RoomConnecting;
         app
     }
 
+    fn bring(app: &mut Lf2App, guests: &str) {
+        for guest in guests.split(',').filter_map(Edition::from_key) {
+            for (path, bytes) in synthetic_vfs().iter() {
+                app.vfs.write_file(&guest_path(guest, path), bytes);
+            }
+        }
+        app.set_guests(guests);
+        assert!(app.load_edition_internal(app.edition(), false) > 0);
+    }
+
     impl Seated {
         fn asking(code: &str) -> Self {
-            let app = app(Edition::Vanilla);
+            Self::asking_with(code, "")
+        }
+
+        fn asking_with(code: &str, guests: &str) -> Self {
+            let app = app_with_guests(Edition::Vanilla, guests);
             let wire = Rc::new(RefCell::new(Wire::default()));
             let theirs = Rc::clone(&wire);
             let connect: Connect = Box::new(move |address| {
@@ -1883,7 +2078,7 @@ mod tests {
         let mine = RoomSeat {
             name: "Tester".into(),
             fighter: 1,
-            fighter_name: seated.client.catalog.fighter_name(1),
+            fighter_name: seated.client.catalog.fighter_name(vanilla(1)),
             team: 2,
             team_name: "Blue team".into(),
             state: RoomSeatState::NotReady,
@@ -2132,8 +2327,8 @@ mod tests {
             app.vfs = vfs;
             assert!(app.load_edition_internal(edition, false) > 0);
             let catalog = Catalog::read(&app).unwrap();
-            for (id, name) in &catalog.fighters {
-                let entry = app.roster().iter().find(|entry| i64::from(entry.id) == *id);
+            for Choice { id, name, .. } in &catalog.fighters {
+                let entry = app.roster().iter().find(|entry| entry.id == *id);
                 let face = &entry.expect("a fighter of the roster").head_f;
                 assert!(app.vfs.exists(face), "{edition:?} {name}: {face}");
                 assert!(name.len() <= 12, "{edition:?}: {name} hits the arrows");
@@ -2740,7 +2935,7 @@ mod tests {
     fn the_fighter_and_the_team_of_the_command_line_are_taken_before_getting_ready() {
         let mut seated = Seated::asking(CODE);
         seated.client.set_unattended(true);
-        seated.client.set_choice(Some(8), Some(4));
+        seated.client.set_choice(Some(vanilla(8)), Some(4));
         seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
         seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
         seated.sent();
@@ -2755,7 +2950,7 @@ mod tests {
 
         // A fighter that this edition does not have would stop the match for everybody.
         let mut seated = Seated::asking(CODE);
-        seated.client.set_choice(Some(999), None);
+        seated.client.set_choice(Some(vanilla(999)), None);
         seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE}));
         seated.sent();
         seated.relay(room("lobby", 1, false));
@@ -3299,6 +3494,276 @@ mod tests {
         assert_eq!(step(&mut old, RoomItem::Sync), None);
     }
 
+    /// A room with a guest: the host plays Firen of NTSD, and a computer Freeze of NTSD.
+    fn mixed_room(phase: &str, slot: usize) -> Value {
+        let mut state = rollback_room(phase, slot);
+        state["guests"] = json!(["ntsd"]);
+        state["players"][0]["home"] = "ntsd".into();
+        state["config"]["bots"] = json!([{"fighter": 8, "team": 2, "home": "ntsd"}]);
+        for player in state["players"].as_array_mut().unwrap() {
+            player.as_object_mut().unwrap().remove("rb");
+        }
+        state
+    }
+
+    fn in_mixed_room(slot: usize) -> Seated {
+        let mut seated = Seated::asking_with(CODE, "ntsd");
+        let found = json!({
+            "type": "found", "edition": "vanilla", "code": CODE, "guests": ["ntsd"],
+        });
+        seated.relay(found);
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 4}));
+        seated.relay(mixed_room("lobby", slot));
+        assert_eq!(seated.client.end(), None);
+        seated.sent();
+        seated
+    }
+
+    fn failure(seated: &Seated) -> &str {
+        match seated.client.end() {
+            Some(RoomEnd::Failed(text)) => {
+                assert!(text.is_ascii() && text.len() <= 50, "{text}");
+                text
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_room_calls_the_fighters_of_a_guest_by_their_home() {
+        // Only a room with guests says so. The others are what they were for older services.
+        assert!(Seated::asking("").sent()[0].get("guests").is_none());
+        let mut host = Seated::asking_with("", "ntsd,ver3");
+        let create = &host.sent()[0];
+        assert_eq!(create["guests"], json!(["ntsd", "ver3"]));
+        assert!(create.get("rb").is_none(), "no rollback with guests yet");
+
+        let mut seated = in_mixed_room(0);
+        let view = seated.view();
+        assert_eq!(view.detail, "vanilla + ntsd");
+        assert_eq!(view.sync_note, "Lockstep: mixed editions");
+        assert!(view.sync_note.len() <= 27);
+        let shown = view
+            .seats
+            .iter()
+            .map(|seat| (seat.fighter, seat.fighter_name.as_str()));
+        let expected = [(100_007, "Firen"), (11, "Davis"), (100_008, "Freeze")];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
+
+        // The guests come after the last fighter of the edition itself.
+        let keys = seated.client.catalog.fighters.iter();
+        let keys: Vec<ObjectKey> = keys.map(|choice| choice.key).collect();
+        let own = app(Edition::Vanilla).roster().len() - 1;
+        let (hosts, guests) = keys.split_at(own);
+        assert!(hosts.iter().all(|key| key.edition == Edition::Vanilla));
+        assert!(!guests.is_empty() && guests.iter().all(|key| key.edition == Edition::Ntsd));
+        let at = |key: ObjectKey| keys.iter().position(|&other| other == key).unwrap() as i32;
+        let naruto = ObjectKey {
+            edition: Edition::Ntsd,
+            id: 7,
+        };
+        let across = at(naruto) - at(vanilla(7));
+        for (step, home) in [(-across, None), (across, Some("ntsd"))] {
+            seated
+                .client
+                .command(&mut seated.app, RoomItem::Fighter, step);
+            let mut select = json!({"type": "select", "fighter": 7, "team": 1});
+            if let Some(home) = home {
+                select["home"] = home.into();
+            }
+            assert_eq!(seated.sent(), [select]);
+        }
+
+        // The rules go to the relay as a whole, with the homes of the computers.
+        seated
+            .client
+            .command(&mut seated.app, RoomItem::Computers, 1);
+        let bots = json!([
+            {"fighter": 8, "team": 2, "home": "ntsd"}, {"fighter": keys[0].id, "team": 2},
+        ]);
+        assert_eq!(seated.sent().pop().unwrap()["config"]["bots"], bots);
+    }
+
+    #[test]
+    fn the_guests_of_a_room_are_loaded_before_a_seat_is_taken() {
+        let found = |guests: Value| {
+            let mut found = json!({"type": "found", "edition": "vanilla", "code": CODE});
+            found["guests"] = guests;
+            found
+        };
+        let mut seated = Seated::asking(CODE);
+        let naruto = ObjectKey {
+            edition: Edition::Ntsd,
+            id: 8,
+        };
+        seated.client.set_choice(Some(naruto), None);
+        seated.sent();
+        seated.relay(found(json!(["ntsd"])));
+        assert_eq!(seated.client.wanted_guests(), Some(&[Edition::Ntsd][..]));
+        assert_eq!(seated.sent(), [] as [Value; 0], "not with other data");
+        let alone = seated.app.online_build();
+        bring(&mut seated.app, "ntsd");
+        seated.app.router.change_scene(SceneId::NetLobby, None);
+        seated.client.guests_are_here(&mut seated.app);
+        assert_eq!(seated.client.wanted_guests(), None);
+        let join = seated.sent().pop().unwrap();
+        assert_eq!(
+            (&join["type"], &join["code"]),
+            (&json!("join"), &json!(CODE))
+        );
+        assert_eq!(join["build"], seated.app.online_build());
+        assert_ne!(join["build"], alone);
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 4}));
+        seated.relay(mixed_room("lobby", 1));
+        assert_eq!(seated.view().notice, "Loaded for this room: ntsd.");
+        assert!(!seated.view().notice_is_error);
+        // The fighter of the command line can be one who came with the room.
+        let select = json!({"type": "select", "fighter": 8, "team": 2, "home": "ntsd"});
+        assert_eq!(seated.sent(), [select]);
+
+        // The other way around, this game brings guests that the room does not have.
+        let mut seated = Seated::asking_with(CODE, "ntsd");
+        seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+        assert_eq!(seated.client.wanted_guests(), Some(&[][..]));
+        bring(&mut seated.app, "");
+        seated.app.router.change_scene(SceneId::NetLobby, None);
+        seated.client.guests_are_here(&mut seated.app);
+        assert_eq!(seated.sent().pop().unwrap()["build"], alone);
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 4}));
+        seated.relay(room("lobby", DAVIS, false));
+        let notice = &seated.view().notice;
+        assert_eq!(notice, "This room plays without your guest fighters.");
+        assert!(notice.len() <= 50);
+
+        // Nobody can bring an edition that this program has never heard of.
+        for guests in [json!(["ver9"]), json!([1])] {
+            let mut seated = Seated::asking(CODE);
+            seated.relay(found(guests));
+            let text = "The room has guests this version does not know.";
+            assert_eq!(failure(&seated), text);
+        }
+    }
+
+    #[test]
+    fn a_room_that_does_not_have_the_guests_of_this_game_is_left() {
+        for (rev, text) in [
+            (3, "This room service cannot mix editions."),
+            (4, "The room has other guests than this game."),
+        ] {
+            let mut seated = Seated::asking_with("", "ntsd");
+            seated.relay(json!({"type": "seat", "ticket": "t", "code": CODE, "rev": rev}));
+            seated.sent();
+            seated.relay(room("lobby", DAVIS, false));
+            assert_eq!(failure(&seated), text);
+            assert_eq!(seated.sent(), [json!({"type": "leave"})]);
+        }
+    }
+
+    #[test]
+    fn a_match_of_a_room_with_guests_runs_in_lockstep() {
+        let mut computers = [0, 1].map(in_mixed_room);
+        let home = 1 << 25;
+        let slots = [
+            7 | 1 << 16 | home,
+            DAVIS as u32 | 1 << 16,
+            8 | 1 << 16 | 1 << 24 | home,
+        ];
+        // Versus with two teams, and a stage together.
+        for (epoch, mode, map) in [(1, 0, 2), (2, 1, 0)] {
+            let mut slots = slots;
+            if mode == 0 {
+                slots[1] = DAVIS as u32 | 2 << 16;
+            }
+            for (slot, seated) in computers.iter_mut().enumerate() {
+                let mut state = mixed_room("sync", slot);
+                (state["config"]["mode"], state["config"]["map"]) = (mode.into(), map.into());
+                seated.relay(state.clone());
+                seated.sent();
+                seated.relay(json!({
+                    "type": "prepare", "game": "match", "epoch": epoch, "seed": 77, "frame": 0,
+                    "config": state["config"], "guests": ["ntsd"], "slots": slots, "slot": slot,
+                }));
+                let check = seated.sent().pop().unwrap();
+                assert_eq!(check["type"], "check", "{check}");
+                assert!(seated.app.online.active && seated.app.rollback.is_none());
+                seated.relay(json!({"type": "go", "game": "match", "epoch": epoch, "frame": 0}));
+            }
+            for frame in 1..=120 {
+                let keys = [frame % 7 * 8, frame % 5 * 16];
+                for seated in &mut computers {
+                    seated.relay(json!({
+                        "type": "frame", "game": "match", "epoch": epoch, "frame": frame, "keys": keys,
+                    }));
+                }
+            }
+            for seated in &mut computers {
+                seated.play_to(120);
+            }
+            let [first, second] = &computers;
+            assert_eq!(first.app.online_hash(), second.app.online_hash());
+            for seated in &mut computers {
+                seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 1}));
+                seated.relay(mixed_room("lobby", 0));
+                seated.sent();
+            }
+        }
+    }
+
+    /// The relay does not know the fighters, so it starts matches that nobody can play.
+    #[test]
+    fn a_match_that_cannot_be_set_up_says_why_and_leaves_the_room_open() {
+        let mut seated = in_mixed_room(1);
+        let mut state = mixed_room("sync", 1);
+        state["players"][0]["fighter"] = 999.into();
+        seated.relay(state.clone());
+        let unknown = &seated.view().seats[0];
+        assert_eq!(
+            (unknown.fighter, unknown.fighter_name.as_str()),
+            (u32::MAX, "ntsd:999")
+        );
+        let prepare = |slot: u32, guests: Value| {
+            json!({
+                "type": "prepare", "game": "match", "epoch": 1, "seed": 77, "frame": 0,
+                "config": state["config"], "guests": guests, "slot": 1,
+                "slots": [slot, DAVIS as u32 | 2 << 16, 8 | 2 << 16 | 1 << 24 | 1 << 25],
+            })
+        };
+        let ntsd = 1 << 25;
+        for (message, text) in [
+            (
+                prepare(999 | 1 << 16 | ntsd, json!(["ntsd"])),
+                "P1 has a fighter unknown here: ntsd:999.",
+            ),
+            (
+                prepare(7 | 1 << 16 | ntsd, json!(["ver3"])),
+                "The match has other guests than this game.",
+            ),
+            (
+                prepare(7 | 1 << 16 | ntsd, Value::Null),
+                "The match has other guests than this game.",
+            ),
+        ] {
+            assert!(text.len() <= 50);
+            seated.sent();
+            seated.relay(message);
+            let abort = json!({"type": "abort", "game": "match", "epoch": 1});
+            assert_eq!(seated.sent(), [abort]);
+            assert!(!seated.app.online.active && !seated.app.in_battle());
+            // The answer of the relay does not take the reason away.
+            seated.relay(json!({"type": "ended", "reason": "本局已取消，回到准备区"}));
+            seated.relay(mixed_room("lobby", 1));
+            assert_eq!(seated.view().notice, text);
+            assert!(seated.view().notice_is_error);
+            assert_eq!(seated.client.end(), None);
+        }
+        // It only counts for the match it was about.
+        seated.relay(prepare(7 | 1 << 16 | ntsd, json!(["ntsd"])));
+        assert_eq!(seated.sent().pop().unwrap()["type"], "check");
+        seated.relay(json!({"type": "ended", "reason": "本局已取消，回到准备区"}));
+        seated.relay(mixed_room("lobby", 1));
+        assert_eq!(seated.view().notice, "The match was called off.");
+    }
+
     #[test]
     fn a_mod_that_rollback_cannot_take_back_is_told_to_the_room() {
         let mut seated = Seated::asking(CODE);
@@ -3316,7 +3781,7 @@ mod tests {
     #[test]
     fn ntsd_has_no_chinese_words_in_a_room() {
         let mut seated = joined_with(3);
-        seated.client.edition = Edition::Ntsd.as_str();
+        seated.client.edition = Edition::Ntsd;
         seated.relay(rollback_room("lobby", 0));
         let sync = seated.row(RoomItem::Sync);
         assert_eq!(

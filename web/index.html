@@ -2912,6 +2912,7 @@ function updateDrawerScopeButtons() {
   const network = window.installOnline({
     game: window.__lf2KateWeb, manifest: () => activeManifest, canvas, escapeText,
     beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle,
+    closed: () => interlink ? '联机房间暂不支持互联。请先关闭左侧菜单里的“互联”，再创建或加入房间。' : '',
   });
 })();
 </script>

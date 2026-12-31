@@ -323,6 +323,19 @@ pub const CROSSOVERS: &[Scenario] = &[
         ],
         ..DEFAULTS
     },
+    Scenario {
+        name: "crossover_survival",
+        frames: 1200,
+        mode: GameMode::Stage,
+        difficulty: 2,
+        stage: Some(50),
+        entrants: &[
+            (guest_id(3, 2), 1, 300, 370, true),
+            (guest_id(2, 6), 1, 360, 400, true),
+            (guest_id(1, 38), 1, 400, 420, false),
+        ],
+        ..DEFAULTS
+    },
 ];
 
 /// A running scenario.

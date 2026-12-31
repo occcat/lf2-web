@@ -1,15 +1,21 @@
 // Usage: node tests/qa_rollback.cjs [edition ...] [--bench], after tools/build_engine.py --release --qa.
+// `ver3+ntsd` is ver3 with fighters of ntsd.
 // Four pages play rollback matches of a room through Module.rollback of web/lf2_loader.js, without a relay: `Relay`
 // below does what it does with the messages, and shows in which order a page calls the functions. Needs game files.
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const { openPage } = require('../tools/qa_runtime.cjs');
 
-const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
+const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd', 'ver3+ntsd', 'ntsd+ver3'];
 const FRAME_MS = 33;
 const DGRAM_LIMIT = 4096;
 const [UP, DOWN, LEFT, RIGHT, ATTACK, JUMP, DEFEND] = [128, 64, 32, 16, 8, 4, 2];
 const fighter = (id, team, computer = false) => id | team << 16 | Number(computer) << 24;
+const guest = (...seat) => fighter(...seat) | 1 << 25;
+const open = async name => {
+  const [edition, ...guests] = name.split('+');
+  return (await openPage(edition, guests)).Module;
+};
 
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
 
@@ -100,12 +106,17 @@ function fight(m, slot, frame) {
 
 // Plays a match to its end and compares it with the same inputs in lockstep.
 async function playMatch(edition) {
-  const pages = await Promise.all([0, 1, 2, 3].map(async () => (await openPage(edition)).Module));
+  const pages = await Promise.all([0, 1, 2, 3].map(() => open(edition)));
   const config = {
     mode: 0, map: 99, difficulty: 1, hp: 500, seed: 77,
     slots: [fighter(11, 1), fighter(7, 2), fighter(8, 1), fighter(5, 2), fighter(1, 1, true), fighter(6, 2, true), 0, 0],
   };
+  // Both teams have guests, at the keys and among the computers. Whoever `fight` plays has to be somebody who can hit
+  // from close by.
+  const mixed = edition.includes('+');
+  if (mixed) config.slots = [fighter(11, 1), guest(2, 2), guest(9, 1), fighter(7, 2), guest(6, 1, true), fighter(1, 2, true), 0, 0];
   begin(pages, config);
+  if (mixed) assert.deepEqual(state(pages[0]).fighters.map(f => f.id), [11, 100002, 100009, 7, 100006, 1]);
   const relay = new Relay({ latency: 2, jitter: 3, loss: 15 });
   const inputs = [], tapped = [0, 0, 0, 0];
   let finished = 0;
@@ -159,7 +170,7 @@ async function playMatch(edition) {
 
 // How long the first of four pages takes for a frame without a rollback, and for one that also goes back 4 or 8 frames.
 async function measure(edition) {
-  const pages = await Promise.all([0, 1, 2, 3].map(async () => (await openPage(edition)).Module));
+  const pages = await Promise.all([0, 1, 2, 3].map(() => open(edition)));
   const config = {
     mode: 0, map: 99, difficulty: 1, hp: 5000, seed: 77,
     slots: [fighter(11, 1), fighter(7, 2), fighter(8, 1), fighter(5, 2),

@@ -15,6 +15,7 @@ pub mod digest;
 pub mod entity;
 pub mod events;
 pub mod grapple;
+mod hidden_body;
 pub mod lua_host;
 pub mod object;
 mod pose;

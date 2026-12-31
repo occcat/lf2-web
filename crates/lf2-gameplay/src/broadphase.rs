@@ -1,8 +1,9 @@
 //! 64-bit safe broadphase overlap (`0x00417200`) and active-slot insertion-sorted X-sweep.
 
-use crate::object::{ObjectPool, OccupiedSlots};
+use crate::hidden_body;
+use crate::object::{Object, ObjectPool, OccupiedSlots};
 use lf2_core::{is_itr_bdy_overlap, ObjSlot, FACING_RIGHT, MAX_FRAMES};
-use lf2_data::AssetDb;
+use lf2_data::{AssetDb, FrameDef};
 
 /// Precomputed `i64` world-space union AABB for one active attacker or target.
 #[derive(Copy, Clone, Debug)]
@@ -13,6 +14,48 @@ struct SweepEntry {
     min_y: i64,
     w: i64,
     h: i64,
+    /// The hidden body of a target, which not every attacker finds.
+    hidden: bool,
+}
+
+impl SweepEntry {
+    /// A box in the coordinates of a frame, where the object is.
+    #[inline(always)]
+    fn new(
+        slot: ObjSlot,
+        obj: &Object,
+        frame: &FrameDef,
+        (x, y): (i64, i64),
+        (w, h): (i64, i64),
+    ) -> Self {
+        let left = if obj.facing == FACING_RIGHT {
+            x + (i64::from(obj.x) - i64::from(frame.centerx))
+        } else {
+            ((i64::from(frame.centerx) + i64::from(obj.x)) - w) - x
+        };
+        Self {
+            slot,
+            min_x: left,
+            max_x: left + w,
+            min_y: y + (i64::from(obj.y) - i64::from(frame.centery)),
+            w,
+            h,
+            hidden: false,
+        }
+    }
+
+    fn overlaps(&self, target: &Self) -> bool {
+        is_itr_bdy_overlap(
+            target.min_x,
+            target.min_y,
+            target.w,
+            target.h,
+            self.min_x,
+            self.min_y,
+            self.w,
+            self.h,
+        )
+    }
 }
 
 /// 1:1 Lift of `0x00417200`: 64-bit safe broadphase 2D bounding box check between two slots.
@@ -57,16 +100,9 @@ pub fn is_broadphase_overlap(
         return false;
     };
 
-    is_itr_bdy_overlap(
-        inj_box.min_x,
-        inj_box.min_y,
-        inj_box.w,
-        inj_box.h,
-        att_box.min_x,
-        att_box.min_y,
-        att_box.w,
-        att_box.h,
-    )
+    att_box.overlaps(&inj_box)
+        || (hidden_body::is_found_by(db, attacker.file_idx)
+            && hidden_box(pool, db, injured_id).is_some_and(|hidden| att_box.overlaps(&hidden)))
 }
 
 #[inline]
@@ -108,23 +144,8 @@ fn compute_itr_union_box(pool: &ObjectPool, db: &AssetDb, slot: ObjSlot) -> Opti
             max_y = y2;
         }
     }
-    let bw = max_x - min_x;
-    let bh = max_y - min_y;
-    let left = if obj.facing == FACING_RIGHT {
-        min_x + (i64::from(obj.x) - i64::from(f4.centerx))
-    } else {
-        ((i64::from(f4.centerx) + i64::from(obj.x)) - bw) - min_x
-    };
-    let top = min_y + (i64::from(obj.y) - i64::from(f4.centery));
-
-    Some(SweepEntry {
-        slot,
-        min_x: left,
-        max_x: left + bw,
-        min_y: top,
-        w: bw,
-        h: bh,
-    })
+    let size = (max_x - min_x, max_y - min_y);
+    Some(SweepEntry::new(slot, obj, f4, (min_x, min_y), size))
 }
 
 #[inline]
@@ -163,22 +184,20 @@ fn compute_bdy_union_box(pool: &ObjectPool, db: &AssetDb, slot: ObjSlot) -> Opti
             max_y = y2;
         }
     }
-    let bw = max_x - min_x;
-    let bh = max_y - min_y;
-    let left = if obj.facing == FACING_RIGHT {
-        min_x + (i64::from(obj.x) - i64::from(f4.centerx))
-    } else {
-        ((i64::from(f4.centerx) + i64::from(obj.x)) - bw) - min_x
-    };
-    let top = min_y + (i64::from(obj.y) - i64::from(f4.centery));
+    let size = (max_x - min_x, max_y - min_y);
+    Some(SweepEntry::new(slot, obj, f4, (min_x, min_y), size))
+}
 
+/// The hidden body of a target that has a box of its own.
+fn hidden_box(pool: &ObjectPool, db: &AssetDb, slot: ObjSlot) -> Option<SweepEntry> {
+    let obj = pool.get(slot)?;
+    let frame = db.file(obj.file_idx)?.frames.get(obj.frame_id4 as usize)?;
+    let body = hidden_body::hidden_body(db, obj.file_idx, frame)?;
+    let place = (i64::from(body.x), i64::from(body.y));
+    let size = (i64::from(body.w), i64::from(body.h));
     Some(SweepEntry {
-        slot,
-        min_x: left,
-        max_x: left + bw,
-        min_y: top,
-        w: bw,
-        h: bh,
+        hidden: true,
+        ..SweepEntry::new(slot, obj, frame, place, size)
     })
 }
 
@@ -210,6 +229,7 @@ pub fn sweep_broadphase_pairs(
     let mut attackers: Vec<SweepEntry> = Vec::with_capacity(32);
     let mut targets: Vec<SweepEntry> = Vec::with_capacity(64);
 
+    let may_hide = hidden_body::may_be_found(db);
     let mut occupied = OccupiedSlots::from(0);
     while let Some(raw) = occupied.next(pool) {
         let slot = ObjSlot(raw as u16);
@@ -220,6 +240,9 @@ pub fn sweep_broadphase_pairs(
         if let Some(t) = compute_bdy_union_box(pool, db, slot) {
             pool.active_targets.push(slot);
             targets.push(t);
+            if may_hide {
+                targets.extend(hidden_box(pool, db, slot));
+            }
         }
     }
 
@@ -257,7 +280,8 @@ pub fn sweep_broadphase_pairs(
             if (pool.slots[t.slot.as_usize()].vrest_of_objects[a.slot.as_usize()] as i8) > 0 {
                 continue;
             }
-            if is_itr_bdy_overlap(t.min_x, t.min_y, t.w, t.h, a.min_x, a.min_y, a.w, a.h) {
+            let found = || hidden_body::is_found_by(db, pool.slots[a.slot.as_usize()].file_idx);
+            if a.overlaps(t) && (!t.hidden || found()) {
                 out_pairs.push((a.slot, t.slot));
             }
         }
@@ -269,4 +293,6 @@ pub fn sweep_broadphase_pairs(
         let hi = att.0.max(inj.0);
         (lo, hi, att.0 > inj.0)
     });
+    // An attack may reach both bodies of the same target.
+    out_pairs.dedup();
 }

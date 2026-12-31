@@ -4,6 +4,7 @@
 
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, HitSpark};
+use crate::hidden_body;
 use crate::object::{Object, ObjectPool, OccupiedSlots};
 use crate::pose::{Pose, FIRE, ICE};
 use lf2_core::{
@@ -215,6 +216,12 @@ pub fn does_attack_success(
         return;
     }
 
+    let i_hidden = if hidden_body::is_found_by(db, att_fidx) {
+        hidden_body::hidden_body(db, inj_fidx, i_f4)
+    } else {
+        None
+    };
+
     let a_fid1 = pool.slots[aid].frame_id1 as usize;
     let i_fid1 = pool.slots[iid].frame_id1 as usize;
     let a_f1 = att_file.frames.get_or_blank(a_fid1).unwrap_or(a_f4);
@@ -252,7 +259,7 @@ pub fn does_attack_success(
     let i_frozen = injured.is_frozen_in(injured.frame_id1);
 
     for (itr_id, itr) in a_itrs.iter().enumerate() {
-        for bdy in i_bdys {
+        for bdy in i_bdys.iter().chain(&i_hidden) {
             if att_is_convertible_ball && inj_is_freeze_ball && itr.kind != ITR_FORCEFIELD {
                 break;
             }
@@ -687,12 +694,15 @@ pub fn attack_process(
         }
 
         // Somebody from another edition may have no frame to be held in. Then the grab is a mere hit.
+        // One that they cannot go along with passes by.
         let grabbed = if matches!(eff.kind, ITR_CATCH | ITR_CATCH_INJURED) {
             let act = eff.caught_act_1;
             let act = if (act as usize) < MAX_FRAMES { act } else { 0 };
             let pose = Pose::of_victim(db, att_fidx, inj_fidx, act);
-            if pose.is_none() {
-                eff.kind = ITR_NORMAL_ATTACK;
+            match pose {
+                None => eff.kind = ITR_NORMAL_ATTACK,
+                Some(_) if !Pose::follows(db, att_fidx, inj_fidx, eff.catching_act_1) => continue,
+                Some(_) => {}
             }
             pose
         } else {

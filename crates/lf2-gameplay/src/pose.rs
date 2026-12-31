@@ -129,6 +129,21 @@ impl Pose {
         }
         Self::of_victim(db, by, victim, frame)
     }
+
+    /// Whether a victim can go along with a grab that begins on that frame of `by`. The trees of NTSD
+    /// only take hold of people to let them jump through, which nobody else has a frame for. They would
+    /// be held anew in every tick instead. No other edition has anything like it.
+    pub fn follows(db: &AssetDb, by: FileIdx, victim: FileIdx, catching: u32) -> bool {
+        if !db.home_edition(by).is_ntsd() {
+            return true;
+        }
+        let from = db.file(by);
+        let frame = from.and_then(|file| file.frames.get(catching as usize));
+        frame.is_none_or(|frame| {
+            let point = &frame.cpoint;
+            point.kind != 1 || Self::of_held(db, by, victim, point.vaction).is_some()
+        })
+    }
 }
 
 impl Object {

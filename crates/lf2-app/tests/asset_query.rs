@@ -4,8 +4,8 @@ mod small_edition;
 
 use lf2_app::asset_query::{battle_assets, AssetGroup, AssetGroupKind, AssetLayers, BattleQuery};
 use lf2_app::Lf2App;
-use lf2_core::Edition;
-use lf2_data::{stage_chain, AssetDb, PrewarmSeeds, PrewarmSet};
+use lf2_core::{Edition, GUEST_ID_SPAN};
+use lf2_data::{guest_path, stage_chain, AssetDb, PrewarmSeeds, PrewarmSet};
 use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use serde_json::{json, Value};
 use small_edition::{app, files, start_with};
@@ -263,5 +263,64 @@ fn the_groups_of_the_real_editions_add_up() {
             let distinct: BTreeSet<&String> = groups.iter().flat_map(|g| &g.paths).collect();
             assert_eq!(listed, distinct.len(), "every file once");
         }
+    }
+}
+
+/// Guests bring what they need as if they were at home, and nothing of them is missing: neither the
+/// one that two of them become together, nor the ice around somebody who has none.
+#[test]
+#[ignore = "needs local dist/ with all five editions (or LF2_DIST_DIR)"]
+fn the_groups_of_real_guests_add_up() {
+    let dist = DistDir::locate();
+    let (kate, ntsd) = (Edition::Kate3, Edition::Ntsd);
+    for (host, guest) in [(kate, ntsd), (ntsd, kate)] {
+        let mut app = Lf2App::new(host, true);
+        dist.load_into(host, DATA_EXTENSIONS, &mut app.vfs);
+        dist.load_guest_into(guest, DATA_EXTENSIONS, &mut app.vfs);
+        app.set_guests(guest.as_str());
+        assert!(app.load_edition_internal(host, false) > 0);
+        let db = app.db.as_ref().unwrap();
+        let layers = AssetLayers::compute(db);
+        let of_kate = |path: &str| match guest {
+            Edition::Kate3 => guest_path(guest, path),
+            _ => path.to_string(),
+        };
+        let ice = ["sprite/sys/bandit_1.bmp", "sprite/sys/dennis_0.bmp"].map(of_kate);
+        let files_for = |fighters: &[u32]| {
+            let query = BattleQuery {
+                objects: fighters.to_vec(),
+                ..Default::default()
+            };
+            paths(&battle_assets(db, &layers, &query))
+        };
+
+        let ids: Vec<u32> = db.roster.iter().skip(1).map(|e| e.id).collect();
+        let (hosts, guests): (Vec<u32>, Vec<u32>) = ids.iter().partition(|&&id| id < GUEST_ID_SPAN);
+        for (n, &fighter) in guests.iter().enumerate() {
+            for other in [guests[(n + 1) % guests.len()], hosts[n % hosts.len()]] {
+                let pair = [fighter, other];
+                let mut listed = files_for(&pair);
+                let whole = at_once(db, &layers, &pair, Vec::new());
+                assert!(listed.is_superset(&whole), "{pair:?} in {host:?}");
+                listed.retain(|path| !whole.contains(path));
+                let only_ice = listed.iter().all(|path| ice.contains(path));
+                assert!(only_ice, "{pair:?} in {host:?}: {listed:?}");
+            }
+        }
+
+        let has_ice = |fighters: &[u32]| {
+            let files = files_for(fighters);
+            ice.iter().all(|path| files.contains(path))
+        };
+        let kates = if host == kate { 0 } else { GUEST_ID_SPAN };
+        let (freeze, davis, naruto) = (kates + 8, kates + 11, GUEST_ID_SPAN - kates + 2);
+        assert!(has_ice(&[freeze, naruto]) && has_ice(&[naruto, freeze]));
+        assert!(!has_ice(&[naruto, naruto + 1]));
+        assert!(!has_ice(&[freeze, davis]));
+        let fused = of_kate("sprite/sys/firzen_0.bmp");
+        let (fire, ice) = (kates + 3, freeze);
+        assert!(files_for(&[fire, ice]).contains(&fused));
+        assert!(files_for(&[ice, fire]).contains(&fused));
+        assert!(!files_for(&[fire, davis]).contains(&fused));
     }
 }

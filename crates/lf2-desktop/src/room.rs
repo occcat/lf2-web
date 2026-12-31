@@ -2314,17 +2314,34 @@ mod tests {
         assert_eq!(open_items(seated.view()), host);
     }
 
-    /// Everything that can be chosen, with the real pictures and names of all editions.
+    /// Everything that can be chosen, with the real pictures and names of all editions and of guests.
     #[test]
     #[ignore = "needs dist/"]
     fn every_fighter_and_place_of_the_editions_fits_on_the_screen_of_a_room() {
+        use lf2_core::GUEST_ID_SPAN;
         use lf2_testkit::dist::DistDir;
-        for edition in Edition::ALL {
-            let vfs = DistDir::locate().load_vfs(edition, &["bmp", "dat", "txt"]);
+        let dist = DistDir::locate();
+        let alone = Edition::ALL.map(|edition| (edition, None));
+        let together = [
+            (Edition::Kate3, Some(Edition::Ntsd)),
+            (Edition::Ntsd, Some(Edition::Kate3)),
+        ];
+        for (edition, guest) in alone.into_iter().chain(together) {
             let mut app = Lf2App::new(edition, false);
-            app.vfs = vfs;
+            app.vfs = dist.load_vfs(edition, &["bmp", "dat", "txt"]);
+            if let Some(guest) = guest {
+                dist.load_guest_into(guest, &["bmp", "dat", "txt"], &mut app.vfs);
+                app.set_guests(guest.as_str());
+            }
             assert!(app.load_edition_internal(edition, false) > 0);
             let catalog = Catalog::read(&app).unwrap();
+            let is_guest = |choice: &&Choice| choice.id >= GUEST_ID_SPAN;
+            let guests = catalog.fighters.iter().filter(is_guest).count();
+            assert_eq!(
+                guests > 9,
+                guest.is_some(),
+                "{guests} guests of {edition:?}"
+            );
             for Choice { id, name, .. } in &catalog.fighters {
                 let entry = app.roster().iter().find(|entry| entry.id == *id);
                 let face = &entry.expect("a fighter of the roster").head_f;

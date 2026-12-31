@@ -8,6 +8,7 @@ pub mod audio_stream;
 pub mod battle_render;
 pub mod engine;
 pub mod gpu;
+mod ice;
 pub mod input;
 mod late_files;
 pub mod match_sim;

@@ -432,6 +432,8 @@ cargo test -p lf2-golden --release --locked --test crossover --test victims --te
 
 火影角色没有冰冻帧，冰冻用 220 帧加一个负的 `wait_counter` 表示，数到 0 就解冻。同版本对局里它从不为负，所以不用另加字段，快照和摘要也已经包含它。判断一个人是否冻住要用 `Object::state_in` 或 `is_frozen_in`，不能只看帧的 `state`。
 
+画面上的冰由 [ice.rs](../crates/lf2-app/src/ice.rs) 画，取自原版或凯特版里强盗和丹尼斯的冰冻贴图：两人都没挡住的地方颜色相同，只挡住一个的地方用另一个的。它按同样的 220 帧和负的 `wait_counter` 认人，头 3 拍和最后 2 拍画四散的冰片，其余画冰块。改这个约定时两边一起改，`cargo test -p lf2-app --release --test ice -- --ignored` 让每个火影角色各挨一发冰球，核对画冰的拍数。
+
 ### 火影版的隐藏判定框
 
 火影版的角色大多有两个 `bdy`，第二个在画面下方 80000 像素处。许多抓取、飞行物和阻挡墙的 `itr` 只写在那里，为的是只打角色，不碰别的物件。别的版本的角色没有这个框，这些招式会直接穿过去，所以 `crates/lf2-gameplay/src/hidden_body.rs` 在判定时替他们补一个：

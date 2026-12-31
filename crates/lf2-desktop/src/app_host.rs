@@ -671,12 +671,13 @@ mod tests {
     use super::*;
     use crate::host::FB_BYTE_LEN;
     use lf2_app::scenes::options::{key_box, FULLSCREEN_BUTTON, SAVE_BUTTON};
-    use lf2_app::NetLobbyState;
+    use lf2_app::{CharSelectPhase, MatchOption, NetLobbyState, VISIBLE_MODES};
     use lf2_core::constants::VirtualKey;
-    use lf2_core::CtrlAction;
+    use lf2_core::{CtrlAction, GameMode, GUEST_ID_SPAN};
     use lf2_render::Rect;
     use lf2_testkit::synthetic::synthetic_vfs;
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
@@ -790,6 +791,129 @@ mod tests {
         let err = load(&[Edition::Ntsd]).err().unwrap();
         assert!(err.contains("names no files"), "{err}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The program with the real files, played with nothing but its keys.
+    struct Player(AppDesktopHost);
+
+    impl Player {
+        fn starts(edition: Edition, guest: Edition) -> Self {
+            let dist = lf2_testkit::dist::DistDir::locate().root().to_path_buf();
+            let mut player =
+                Self(AppDesktopHost::load_with_guests(dist, edition, &[guest]).unwrap());
+            assert!(player.0.window_title().contains(guest.as_str()));
+            player.waits_until("the title", |app| app.router.scene == SceneId::Title);
+            player
+        }
+
+        fn waits_until(&mut self, what: &str, done: impl Fn(&Lf2App) -> bool) {
+            for _ in 0..600 {
+                if done(&self.0.app) {
+                    return;
+                }
+                assert!(self.0.tick(33.0));
+            }
+            panic!("no {what} but {:?}", self.0.app.router.scene);
+        }
+
+        fn presses(&mut self, action: CtrlAction) {
+            let key = self.0.app.router.control_cfg.players[0].keys[action as usize] as u8;
+            for down in [true, false] {
+                self.0.on_key(key, down);
+                assert!(self.0.tick(33.0));
+            }
+        }
+
+        /// From the title to a match of `mode` as `fighter`, with computers as the menu has them.
+        fn plays(&mut self, mode: GameMode, fighter: u32) {
+            let key = VirtualKey::Return.as_u8();
+            self.0.on_key(key, true);
+            self.0.on_key(key, false);
+            self.waits_until("list of modes", |app| {
+                app.router.scene == SceneId::ModeSelect
+            });
+            let row = VISIBLE_MODES.iter().position(|&m| m == mode).unwrap();
+            for _ in 0..row {
+                self.presses(CtrlAction::Down);
+            }
+            self.presses(CtrlAction::Attack);
+            assert_eq!(self.0.app.router.scene, SceneId::CharSelect);
+            self.presses(CtrlAction::Attack);
+            let chosen = |app: &Lf2App| {
+                let seat = &app.router.char_select.slots[0];
+                app.db.as_ref().unwrap().roster[seat.roster_idx].id
+            };
+            for _ in 0..60 {
+                if chosen(&self.0.app) != fighter {
+                    self.presses(CtrlAction::Right);
+                }
+            }
+            assert_eq!(chosen(&self.0.app), fighter);
+            // Agrees to everything else that the menu asks, up to its last page.
+            let phase = |app: &Lf2App| app.router.char_select.phase;
+            for _ in 0..600 {
+                match phase(&self.0.app) {
+                    CharSelectPhase::MatchOptions => break,
+                    _ => self.presses(CtrlAction::Attack),
+                }
+            }
+            assert_eq!(phase(&self.0.app), CharSelectPhase::MatchOptions);
+            while self.0.app.router.char_select.option != MatchOption::Fight {
+                self.presses(CtrlAction::Up);
+            }
+            self.presses(CtrlAction::Attack);
+            self.waits_until("match", Lf2App::in_battle);
+        }
+    }
+
+    /// Kate's people in NTSD and the other way around: selection, a versus match and a stage.
+    #[test]
+    #[ignore = "requires dist/"]
+    fn real_guests_are_played_from_the_title_on() {
+        std::thread::scope(|scope| {
+            for (host, guest, fighters) in [
+                (Edition::Ntsd, Edition::Kate3, [8, 11]),
+                (Edition::Kate3, Edition::Ntsd, [2, 1]),
+            ] {
+                scope.spawn(move || {
+                    for (mode, original) in
+                        [GameMode::Vs, GameMode::Stage].into_iter().zip(fighters)
+                    {
+                        let mut player = Player::starts(host, guest);
+                        let fighter = GUEST_ID_SPAN + original;
+                        player.plays(mode, fighter);
+                        let what = format!("{original} of {guest:?} in {mode:?} of {host:?}");
+                        let app = &player.0.app;
+                        let db = app.db.clone().unwrap();
+                        assert_eq!(app.world.mode, mode, "{what}");
+                        let file = |app: &Lf2App| db.file(app.world.pool.slots[0].file_idx);
+                        assert_eq!(file(app).unwrap().id, fighter, "{what}");
+                        let start = app.world.pool.slots[0].x;
+
+                        // Walks and hits for half a minute. The picture moves, and there is sound.
+                        let right =
+                            app.router.control_cfg.players[0].keys[CtrlAction::Right as usize];
+                        player.0.on_key(right as u8, true);
+                        for _ in 0..30 {
+                            assert!(player.0.tick(33.0));
+                        }
+                        player.0.on_key(right as u8, false);
+                        assert!(player.0.app.world.pool.slots[0].x > start, "{what} walks");
+                        let mut loudest = 0.0f32;
+                        for _ in 0..450 {
+                            player.presses(CtrlAction::Attack);
+                            let mut pcm = [0.0f32; 2940];
+                            player.0.mix_audio(&mut pcm);
+                            loudest = pcm.iter().fold(loudest, |most, s| most.max(s.abs()));
+                        }
+                        assert!(loudest > 0.0, "{what} is silent");
+                        let picture = player.0.rgba_framebuffer();
+                        let colours: BTreeSet<&[u8]> = picture.chunks_exact(4).collect();
+                        assert!(colours.len() > 50, "{what}: {} colours", colours.len());
+                    }
+                });
+            }
+        });
     }
 
     #[test]

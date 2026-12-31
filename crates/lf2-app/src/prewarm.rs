@@ -11,6 +11,7 @@
 //! Hosts that step ticks themselves (tests, QA) leave this off and decode on first use.
 
 use crate::engine::Lf2App;
+use crate::ice;
 use crate::on_demand::LateAsset;
 use crate::scenes::SceneId;
 use crate::stage_hud::{LETTERS, SURVIVAL_LETTERS};
@@ -415,6 +416,9 @@ impl Lf2App {
             }
         }
         for &(idx, sheet) in set.sheets.iter().filter(|s| s.1 < MAX_BMP_SHEETS) {
+            self.want_sheet(db, idx, sheet);
+        }
+        for (idx, sheet) in ice::sheets(db, set.files.iter().copied()) {
             self.want_sheet(db, idx, sheet);
         }
         for sound_id in set.sounds.iter().chain(music).copied() {

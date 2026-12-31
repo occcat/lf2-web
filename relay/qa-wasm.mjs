@@ -1,9 +1,9 @@
 // Local game files required. Run after tools/build_engine.py --qa and npm ci --prefix relay.
-// node relay/qa-wasm.mjs [--long | --rollback]
+// node relay/qa-wasm.mjs [--long | --rollback [edition ...]]
 import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
 import {WebSocket} from 'ws';
-import {open} from '../tools/qa_runtime.cjs';
+import {open, openPage} from '../tools/qa_runtime.cjs';
 import {openLink} from './link.mjs';
 import {openLine} from './qa-line.mjs';
 import {PROTOCOL} from './rooms.mjs';
@@ -225,16 +225,16 @@ async function apart(edition, kinds, bots, bad) {
   const {trip, jitter, ...lost} = bad;
   const line = await openLine({to: 'ws://127.0.0.1:' + server.port + '/ws', trip: trip / SPEED, jitter: jitter / SPEED, ...lost});
   const now = () => performance.now() * SPEED;
-  const players = [], began = performance.now();
+  const players = [];
   const config = {mode: 0, map: 2, difficulty: 1, delay: 3, auto: true, hp: 500, bots, rollback: true};
   let clock;
   try {
     let code;
     for (const [slot, kind] of kinds.entries()) {
-      const {Module} = await open(edition);
+      const {Module} = await openPage(edition);
       Module._lf2_web_set_master_volume(0);
       Module._lf2_web_set_random_seed(slot + 1);
-      const player = {Module, engine: Module.rollback, sent: 0, turn: 0};
+      const player = {Module, engine: Module.rollback, sent: 0};
       const take = msg => {
         if (msg.type === 'dgram')
           for (const data of msg.data) assert.ok(player.engine.receive(msg.from, Buffer.from(data, 'base64')), 'refused by ' + kind);
@@ -269,12 +269,19 @@ async function apart(edition, kinds, bots, bad) {
       engine.start();
     }));
 
-    // Everybody presses keys of their own, and holds them for some time.
+    // Everybody walks up to the nearest opponent and hits, by what is on the own screen, and looks again a few times a
+    // second. The fallen do nothing: with a jump, the host would have everybody stand up again after the match.
     const drive = (player, slot) => {
-      const {Module, engine, client, game} = player, turn = Math.floor((now() - began * SPEED) / 170);
+      const {Module, engine, client, game} = player, turn = Math.floor(now() / 130);
       if (turn !== player.turn) {
         player.turn = turn;
-        const pick = (turn * 7 + slot * 3) % 11, keys = [16, 16 | 2, 32, 8, 8, 32 | 2, 64, 8, 4, 128, 8][pick];
+        const {fighters} = state(Module), me = fighters.find(f => f.slot === slot);
+        const far = f => Math.abs(f.x - me.x) + 2 * Math.abs(f.z - me.z);
+        const [goal] = me?.hp > 0 ? fighters.filter(f => f.team !== me.team && f.hp > 0)
+          .sort((a, b) => far(a) - far(b)) : [];
+        const beside = goal && Math.abs(goal.x - me.x) < 60, level = goal && Math.abs(goal.z - me.z) < 10;
+        const keys = !goal ? 0 : (level ? 0 : goal.z > me.z ? 64 : 128) |
+          (beside && level && turn % 2 ? 8 : goal.x > me.x ? 16 : 32) | (turn % 23 === 0 ? 4 : 0);
         for (const [i, key] of [...'WSADJKL'].entries()) Module._lf2_web_send_vk(key.charCodeAt(0), keys & (128 >> i) ? 1 : 0);
       }
       engine.advance(now());
@@ -285,7 +292,7 @@ async function apart(edition, kinds, bots, bad) {
       }
       const stats = engine.phase() === 'desync' ? engine.stats() : null;
       assert.equal(stats, null, `player ${slot + 1} is out of step at frame ${stats?.desyncFrame}`);
-      if (engine.phase() === 'over' && !player.told) client.send({...game, type: 'finish', ...player.told = engine.outcome()});
+      if (engine.phase() === 'over' && !player.told) client.send({...game, type: 'finish', ...player.told = {...engine.outcome()}});
     };
     const started = performance.now();
     await new Promise((done, fail) => {
@@ -293,7 +300,11 @@ async function apart(edition, kinds, bots, bad) {
         try {
           for (const [slot, player] of players.entries()) if (!player.ended) drive(player, slot);
           if (players.every(player => player.ended)) done();
-          assert.ok(performance.now() - started < 90000, 'nobody has won');
+          assert.ok(performance.now() - started < 90000, 'nobody has won: ' + players.map(({Module, engine}) => {
+            const {tick, confirmedTick, stalledTicks} = engine.stats();
+            const health = state(Module).fighters.map(f => f.team + ':' + f.hp);
+            return `frame ${tick}, sure of ${confirmedTick}, waited ${stalledTicks}, health ${health}`;
+          }).join('; '));
         } catch (err) { fail(err); }
       }, 4);
     });
@@ -311,7 +322,7 @@ async function apart(edition, kinds, bots, bad) {
       messages: players.map(({sent}) => +(sent / seconds / SPEED).toFixed(1))}));
   } finally {
     clearInterval(clock);
-    players.forEach(({client, engine}) => { client.close(); engine.end(); });
+    players.forEach(({client, engine}) => { client.close(); engine?.end(); });
     await line.close();
     await server.close();
   }
@@ -319,13 +330,17 @@ async function apart(edition, kinds, bots, bad) {
 
 if (process.argv.includes('--rollback')) {
   const bot = team => ({fighter: 1, team});
-  // Two at a time, because each takes as long as the match.
-  for (const pair of [
-    [['vanilla', ['line', 'line'], [], {trip: 70, jitter: 20}], ['ver1', ['line', 'line', 'udp'], [bot(4)], {trip: 150, jitter: 40}]],
-    [['ntsd', ['line', 'http', 'tcp', 'udp'], [bot(1), bot(2)], {trip: 100, jitter: 60, loss: 2, drop: 5}],
-      ['ver2', ['line', 'line'], [bot(1), bot(2)], {trip: 0, jitter: 0}]],
-    [['ver3', ['line', 'line', 'line', 'line'], [], {trip: 70, jitter: 120, drop: 10}]],
-  ]) await Promise.all(pair.map(args => apart(...args)));
+  const matches = [
+    ['vanilla', ['line', 'line'], [], {trip: 70, jitter: 20}],
+    ['ver1', ['line', 'line', 'udp'], [bot(4)], {trip: 150, jitter: 40}],
+    ['ntsd', ['line', 'http', 'tcp', 'udp'], [bot(1), bot(2)], {trip: 100, jitter: 60, loss: 2, drop: 5}],
+    ['ver2', ['line', 'line'], [bot(1), bot(2)], {trip: 0, jitter: 0}],
+    ['ver3', ['line', 'line', 'line', 'line'], [], {trip: 70, jitter: 120, drop: 10}],
+  ].filter(([edition]) => !process.argv[3] || process.argv.includes(edition, 3));
+  // Two at a time. Each takes as long as the match, and four engines keep a processor busy.
+  await Promise.all([0, 1].map(async first => {
+    for (let i = first; i < matches.length; i += 2) await apart(...matches[i]);
+  }));
 } else if (process.argv.includes('--long')) {
   await match('vanilla', 0, 3, true);
 } else {

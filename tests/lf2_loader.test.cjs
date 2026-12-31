@@ -676,6 +676,7 @@ async function startFrameLoop(wasmOptions) {
     },
     restoreContext: () => canvasListeners.get('contextrestored')(),
     hold: Module.holdFrames,
+    before(work) { Module.beforeFrame = work; },
     ticks: Module._test_get_ticks,
   };
 }
@@ -701,6 +702,18 @@ test('the game stands still while the page holds it', async () => {
   assert.deepEqual([page.frame(), page.frame(), page.ticks()], [0, 0, 1]);
   page.hold(false);
   assert.deepEqual([page.frame(), page.ticks()], [1, 2]);
+});
+
+test('what a page does before each frame is in the picture of that frame', async () => {
+  const page = await startFrameLoop({ frameSerial: false });
+  const seen = [];
+  page.before(time => seen.push([time, page.ticks()]));
+  page.frame();
+  page.hold(true);
+  page.frame();
+  assert.equal(seen.length, 1);
+  assert.equal(typeof seen[0][0], 'number');
+  assert.equal(seen[0][1], 0, 'the frame has not run yet');
 });
 
 test('wasm without lf2_frame_serial is presented every frame', async () => {

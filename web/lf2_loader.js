@@ -34,6 +34,9 @@
     'lf2_web_online_start_hp',
     'lf2_web_online_begin',
     'lf2_web_online_step',
+    'lf2_web_online_receive',
+    'lf2_web_online_play',
+    'lf2_web_online_pace',
     'lf2_web_online_input',
     'lf2_web_online_clear_input',
     'lf2_web_online_catchup',
@@ -1790,6 +1793,8 @@
     if (!rafRunning) return;
     rafId = global.requestAnimationFrame(frameStep);
     if (!wasmExports || framesHeld) return;
+    // An online room plays the frames whose time has come, so that they are in this picture.
+    if (typeof Module.beforeFrame === 'function') Module.beforeFrame(nowMs);
     if (typeof wasmExports.lf2_frame_tick === 'function') {
       wasmExports.lf2_frame_tick(typeof nowMs === 'number' ? nowMs : global.performance.now());
     }
@@ -1890,7 +1895,7 @@
   // Exports that can start or stop sounds outside the frame loop (e.g. online steps in a hidden tab).
   var AUDIO_EMITTERS = [
     'lf2_web_reload_edition', 'lf2_web_set_master_volume', 'lf2_web_quick_vs', 'lf2_web_quick_stage',
-    'lf2_web_online_step', 'lf2_web_online_catchup', 'lf2_web_online_end'
+    'lf2_web_online_step', 'lf2_web_online_play', 'lf2_web_online_catchup', 'lf2_web_online_end'
   ];
 
   function thenPumpAudio(fn) {

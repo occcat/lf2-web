@@ -786,6 +786,32 @@ pub extern "C" fn lf2_web_online_step(frame: u32, p0: u32, p1: u32, p2: u32, p3:
     with_host(|host| host.app.online_step(frame, [p0, p1, p2, p3]))
 }
 
+/// Takes a frame that arrived at `now_ms`, the clock of the page. `0` if one is missing before it.
+#[no_mangle]
+pub extern "C" fn lf2_web_online_receive(
+    now_ms: f64,
+    frame: u32,
+    p0: u32,
+    p1: u32,
+    p2: u32,
+    p3: u32,
+) -> i32 {
+    with_host(|host| i32::from(host.app.online_receive(frame, [p0, p1, p2, p3], now_ms)))
+}
+
+/// Plays one frame if one is due: `0` for none, `2` if it ended the match, `-1` for an error. The
+/// page calls it until nothing is due, with each frame that arrives and before each picture.
+#[no_mangle]
+pub extern "C" fn lf2_web_online_play(now_ms: f64) -> i32 {
+    with_host(|host| host.app.online_play(now_ms))
+}
+
+/// Whether frames wait for their time (`1`), or are due as they arrive.
+#[no_mangle]
+pub extern "C" fn lf2_web_online_pace(paced: i32) {
+    with_host(|host| host.app.online_pace(paced != 0));
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_web_online_input() -> i32 {
     with_host(|host| host.app.online_input())

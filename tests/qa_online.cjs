@@ -150,6 +150,40 @@ function checkSlots(a, b) {
   }
 }
 
+// The frames of an uneven network, played as they arrive by one client and evenly by the other one. Both see the same
+// states, and the second one sees each of them for about as long as the others.
+function checkPace(a, b) {
+  const game = games[0], hashes = [], played = [];
+  assert.equal(begin(a, game, 0, 9), 1);
+  assert.equal(begin(b, game, 1, 9), 1);
+  b._lf2_web_online_pace(1);
+  const play = now => {
+    for (let result; (result = b._lf2_web_online_play(now)); ) {
+      assert.equal(result, 1);
+      assert.equal(hash(b), hashes[played.length], 'frame ' + (played.length + 1));
+      played.push(now);
+    }
+  };
+  let now = 0, arrivals = [];
+  for (let frame = 1; frame <= 600; ++frame) {
+    const input = actions(game, frame);
+    assert.equal(a._lf2_web_online_step(frame, ...input), 1);
+    hashes.push(hash(a));
+    const arrival = Math.max(now, 33 * frame + frame * 7919 % 50);
+    for (; now + 4 < arrival; now += 4) play(now + 4);
+    now = arrival;
+    arrivals.push(now);
+    assert.equal(b._lf2_web_online_receive(now, frame, ...input), 1);
+    assert.equal(b._lf2_web_online_receive(now, frame, ...input), 0);
+    play(now);
+  }
+  b._lf2_web_online_pace(0);
+  play(now);
+  assert.equal(played.length, 600);
+  const longest = times => Math.max(...times.slice(61, -3).map((time, i) => time - times[i + 60]));
+  assert.ok(longest(arrivals) > 60 && longest(played) < 45, `${longest(arrivals)} and ${longest(played)} ms`);
+}
+
 function checkGame(a, b, game, ticks) {
   let rounds = 0, frame = 0, ended = 0, maxObjects = 0, wave = 0;
   for (let tick = 0; tick < ticks; ++tick) {
@@ -211,6 +245,7 @@ async function check(edition, ticks) {
   checkControls(a, b);
   checkSides(a, b);
   checkSlots(a, b);
+  checkPace(a, b);
   for (const game of games) console.log(JSON.stringify({ edition, ...checkGame(a, b, game, ticks) }));
   for (const m of [a, b]) {
     m._lf2_web_online_end();

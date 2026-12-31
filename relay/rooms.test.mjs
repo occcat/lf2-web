@@ -1,7 +1,8 @@
-import test from 'node:test';
+import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {once, EventEmitter} from 'node:events';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import {WebSocket} from 'ws';
 import {listen} from './server.mjs';
 import {openLink} from './link.mjs';
@@ -338,6 +339,56 @@ test('a missing input pauses immediately and expires cleanly', () => {
   tick(1001);
   assert.equal(room.phase,'lobby');
   assert.match(team[0].last('ended').reason,/超时/);
+});
+
+// Whatever throws while a message is dealt with takes the relay down, and all rooms with it.
+test('no message of a match can stop the relay, whatever is wrong or missing in it', () => {
+  const kinds = {check: {frame: 0, hash: 42}, finish: {frame: 60, hash: 42, result: 1}, input: {frame: 61, keys: 0},
+    replay: {from: 1}, dgram: {out: [[0, 'AAAA']]}, desync: {frame: 60}};
+  // How to get from `prepare` to each phase of a match.
+  const agree = ({team, g}) => { for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 42}); };
+  const phases = {
+    sync: () => {},
+    playing: agree,
+    comparing: s => { agree(s); run(s, s.g, 60, 33, undefined, i => i > 0); },
+    finishing: s => { agree(s); run(s, s.g, 60, 33); s.team[0].post({...s.g, type: 'finish', frame: 60, hash: 60, result: 1}); },
+    waiting: s => { agree(s); s.rooms.detach(s.team[0]); },
+  };
+  const match = (rollback, reach) => {
+    const s = players(2), [a] = s.team;
+    s.room.config = {...s.room.config, rollback};
+    for (const m of s.room.members) m.rb = 1;
+    for (const p of s.team) p.post({type: 'ready', ready: true});
+    a.post({type: 'start'});
+    const {game, epoch} = a.last('prepare');
+    reach(Object.assign(s, {g: {game, epoch}}));
+    assert.equal(!!s.room.game.rollback, rollback);
+    return s;
+  };
+  for (const [rollback, phase] of [...Object.keys(phases).map(phase => [false, phase]), [true, 'sync'], [true, 'playing']]) {
+    for (const [type, fields] of Object.entries(kinds)) {
+      for (const field of Object.keys(fields)) {
+        for (const value of [undefined, null, '0', -2, 0.5, {}, []]) {
+          const {team: [, b], room, g} = match(rollback, phases[phase]);
+          const message = {...g, type, ...fields, [field]: value};
+          const what = `${rollback ? 'rollback' : 'lockstep'}, ${phase}: ${type} with ${field} ${JSON.stringify(value)}`;
+          assert.doesNotThrow(() => b.post(message), what);
+          assert.equal(room.game?.id, g.game, what); // And the match goes on.
+        }
+      }
+    }
+  }
+});
+
+test('a UDP packet that cannot be answered is dropped', async t => {
+  const make = dgram.createSocket.bind(dgram);
+  let socket;
+  mock.method(dgram, 'createSocket', (...args) => socket = make(...args));
+  t.after(() => mock.restoreAll());
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const hello = Buffer.from(JSON.stringify({hello: 'x'.repeat(24), pad: '.'.repeat(48)}));
+  assert.doesNotThrow(() => socket.emit('message', hello, {address: '127.0.0.1', port: 0, family: 'IPv4', size: hello.length}));
 });
 
 test('messages of a finished match do not hide why it ended', () => {

@@ -111,10 +111,10 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
   };
 }
 
-// A host and a guest in the same room, with nothing on the way.
-async function room() {
+// A host and a guest in the same room, with nothing on the way. Their engines have what `engines` lists.
+async function room(...engines) {
   const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
-  const rooms = new Rooms(), host = pageOf(rooms), guest = pageOf(rooms);
+  const rooms = new Rooms(), [host, guest] = [0, 1].map(i => pageOf(rooms, DATA, BUILD, engines[i]));
   const enter = async (page, name, button, code) => {
     page.get('onlineToggle').onclick();
     page.get('netName').value = name;
@@ -875,4 +875,53 @@ test('a room that asks for rollback still plays in lockstep if the relay says so
   assert.deepEqual([lockstep.frame, engine.said(), page.workers.size], [1, [], 0]);
   say({type: 'ended', reason: '本局已取消，回到准备区'});
   assert.deepEqual(engine.said(), []);
+});
+
+test('two pages play a rollback match through the relay, and lockstep if one of them cannot', async () => {
+  const engines = [rollbackOf(), rollbackOf()], others = [engineOf(), engineOf()];
+  const {host, guest, state} = await room(...engines.map(({module}, i) => ({...others[i].module, ...module})));
+  const settle = async () => { for (let i = 0; i < 3; i++) { await host.settle(); await guest.settle(); } };
+  const begin = async () => {
+    for (const page of [host, guest]) page.get('netReady').onclick();
+    await settle();
+    host.get('netStart').onclick();
+    await settle();
+  };
+  await settle();
+  for (const page of [host, guest]) assert.match(page.get('netMain').html, /回滚时不使用/);
+  await begin();
+  assert.deepEqual(engines.map(engine => engine.said().map(([what]) => what).filter(what => what !== 'clear')), Array(2).fill(['begin', 'start']));
+  engines[0].out = [packet(1, 3), packet(1, 4)];
+  engines[1].out = [packet(0, 5)];
+  for (const page of [host, guest]) page.context.Module.beforeFrame(100);
+  await settle();
+  const got = engine => engine.said().filter(([what]) => what === 'receive').map(([, from, bytes]) => [from, bytes[0], bytes.length]);
+  assert.deepEqual(engines.map(got), [[[1, 5, 48]], [[0, 3, 48], [0, 4, 48]]]);
+  engines[0].now = 'over';
+  host.context.Module.beforeFrame(200);
+  await settle();
+  assert.equal(state.phase, 'playing', 'the other one has not said how it ended');
+  engines[1].now = 'over';
+  guest.context.Module.beforeFrame(200);
+  await settle();
+  assert.deepEqual([state.phase, host.notice(), guest.notice()], ['lobby', '蓝队获胜', '蓝队获胜']);
+  assert.deepEqual(others.map(({begun}) => begun), [0, 0]);
+
+  // The host takes lockstep, and the other engine plays.
+  engines.forEach(engine => engine.said());
+  host.choose('net-sync', 0);
+  await settle();
+  await begin();
+  assert.deepEqual([others.map(({begun}) => begun), engines.map(engine => engine.said())], [[1, 1], [[], []]]);
+
+  // The same if somebody has no rollback, whatever the host would like.
+  const old = [engineOf(), engineOf()], mixed = await room({...old[0].module, ...rollbackOf().module}, old[1].module);
+  for (let i = 0; i < 3; i++) { await mixed.host.settle(); await mixed.guest.settle(); }
+  assert.match(mixed.host.get('netMain').html, /客人的游戏不支持回滚/);
+  assert.match(mixed.guest.get('netMain').html, /你的游戏不支持回滚/);
+  for (const page of [mixed.host, mixed.guest]) { page.get('netReady').onclick(); await page.settle(); }
+  await mixed.host.settle();
+  mixed.host.get('netStart').onclick();
+  for (let i = 0; i < 3; i++) { await mixed.host.settle(); await mixed.guest.settle(); }
+  assert.deepEqual(old.map(({begun}) => begun), [1, 1]);
 });

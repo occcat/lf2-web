@@ -120,6 +120,9 @@ pub fn wpoint_sync_single(
                     weapon.y_velocity = -8.0;
                     weapon.x_velocity = f64::from(rng.next(seed, 7) - 3);
                     holder.frame_id1 = 0;
+                    if no_frame_for_it {
+                        holder.wait_counter = 0;
+                    }
                     weapon.weapon_hp = 0;
                     return;
                 }

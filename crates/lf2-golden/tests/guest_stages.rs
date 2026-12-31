@@ -126,6 +126,11 @@ impl Campaign {
         events.any(|event| matches!(event, WorldEvent::ReturnToMenu))
     }
 
+    fn all_stand(&self) -> bool {
+        let slots = &self.world.pool.slots;
+        Self::fighters().iter().all(|&slot| slots[slot].hp > 0)
+    }
+
     fn step(&mut self) {
         let (world, db) = (&mut self.world, &*self.db);
         if self.tick % self.fight == self.fight - 1 {
@@ -281,6 +286,9 @@ fn play(game: &mut Campaign, done: impl Fn(&Campaign) -> bool) -> Result<Vec<(u3
         if let Some(place) = game.place().filter(|place| places.last() != Some(place)) {
             places.push(place);
             last_change = game.tick;
+            if game.world.is_survival_stage && !game.all_stand() {
+                return Err(about("not everybody has another chance".into()));
+            }
         }
         if game.arrivals() != before.1 {
             last_change = game.tick;
@@ -624,7 +632,37 @@ fn drink_up(db: &AssetDb, id: u32, bottle: u32) -> Option<[i32; 3]> {
     hold(&mut world, db, attack, 2);
     hold(&mut world, db, InputState::default(), 118);
     let drinker = &world.pool.slots[0];
-    (drinker.weapon_type == 0).then_some([drinker.hp, drinker.dark_hp, drinker.mp])
+    let finished = drinker.weapon_type == 0;
+    // They breathe again as soon as nothing is left.
+    assert!(!finished || drinker.wait_counter >= 0, "{id} stands still");
+    finished.then_some([drinker.hp, drinker.dark_hp, drinker.mp])
+}
+
+/// Everybody else goes to the frame for it, whether they are guests or not. So do the fighters of NTSD at
+/// home, where that frame is something else.
+#[test]
+fn whoever_does_not_drink_standing_goes_to_the_frame_for_it() {
+    const DAVIS: u32 = 11;
+    let frame_of = |host: Edition, guest: Edition, id: u32| {
+        let db = synthetic_db_with_guests(host, &[guest]);
+        let mut world = thirsty(&db, id, true, MILK);
+        for tick in 0..8 {
+            let mut input = FrameInput::default();
+            input.slot_inputs[0] = Some(InputState {
+                attack: tick == 5,
+                ..Default::default()
+            });
+            world.step_frame(&db, &input);
+        }
+        (world.pool.slots[0].frame_id1, world.pool.slots[BOTTLE].hp)
+    };
+    let (vanilla, kate, ntsd) = (Edition::Vanilla, Edition::Kate1, Edition::Ntsd);
+    let at_home = frame_of(vanilla, kate, DAVIS);
+    assert_eq!(at_home.0, 55);
+    assert!(at_home.1 < 200);
+    assert_eq!(frame_of(vanilla, kate, guest_id(0, DAVIS)), at_home);
+    assert_eq!(frame_of(vanilla, ntsd, guest_id(0, DAVIS)), (0, at_home.1));
+    assert_eq!(frame_of(ntsd, kate, DAVIS), (55, 200));
 }
 
 /// In NTSD there is nothing to drink, so its fighters have no frames for it. As guests they find what the
@@ -707,6 +745,43 @@ fn a_guest_without_a_frame_for_it_drinks_standing() {
     let place = world.pool.slots[0].x;
     hold(&mut world, &db, press(|keys| keys.right = true), 20);
     assert!(world.pool.slots[0].x > place);
+}
+
+/// A blow ends it. Whoever staggers is not frozen, although a counter stands for either.
+#[test]
+fn a_blow_ends_the_drink() {
+    const DAVIS: u32 = 11;
+    const STAGGER: u32 = 220;
+    const LYING_DOWN: u32 = 182;
+    let db = synthetic_db_with_guests(Edition::Vanilla, &[Edition::Ntsd]);
+    let mut world = thirsty(&db, guest_id(0, DAVIS), true, MILK);
+    let attack = InputState {
+        attack: true,
+        ..Default::default()
+    };
+    hold(&mut world, &db, attack, 20);
+    // Poisoned, or else a punch would be too much for the shortest stagger.
+    world.pool.slots[0].fall = -10;
+    let puncher = &mut world.pool.slots[1];
+    (puncher.x, puncher.x_position, puncher.facing) = (340, 340.0, 1);
+    let mut frames = Vec::new();
+    for tick in 0..60 {
+        let mut input = FrameInput::default();
+        input.slot_inputs[1] = Some(InputState {
+            attack: tick < 2,
+            ..Default::default()
+        });
+        world.step_frame(&db, &input);
+        let frame = world.pool.slots[0].frame_id1;
+        if frames.last() != Some(&frame) {
+            frames.push(frame);
+        }
+    }
+    assert!(frames.contains(&STAGGER) && !frames.contains(&LYING_DOWN));
+    assert!(
+        frames.last() < Some(&5),
+        "they do not come round: {frames:?}"
+    );
 }
 
 /// Computers know what a bottle is for. How soon they come to it depends on the draws.

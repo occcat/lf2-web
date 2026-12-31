@@ -80,9 +80,10 @@ pub struct FileIdx(pub u16);
 impl FileIdx {
     pub const NONE: Self = Self(u16::MAX);
 
+    /// Whether it stands for an object at all, not whether that object is loaded.
     #[inline]
     pub const fn is_valid(self) -> bool {
-        (self.0 as usize) < MAX_FILES
+        self.0 != Self::NONE.0
     }
 
     #[inline]
@@ -114,11 +115,13 @@ impl ObjSlot {
 // ============================================================================
 
 pub const MAX_OBJECTS: usize = 400;
+/// Objects the original loads from one `data.txt`. Every edition that takes part has as many.
 pub const MAX_FILES: usize = 512;
 pub const MAX_FRAMES: usize = 400;
 pub const MAX_ITRS_PER_FRAME: usize = 5;
 pub const MAX_BDYS_PER_FRAME: usize = 5;
 pub const MAX_BMP_SHEETS: usize = 10;
+/// Sounds the original remembers for the objects. Every edition that takes part has as many.
 pub const MAX_SOUND_SLOTS: usize = 512;
 pub const MAX_CONTROL_PLAYERS: usize = 4;
 pub const KEYS_PER_PLAYER: usize = 11;

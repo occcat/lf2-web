@@ -16,7 +16,7 @@ export async function probe({seconds = 20, keys = true} = {}) {
   const wait = ms => new Promise(done => setTimeout(done, ms));
   const state = () => window.__lf2KateWeb.getState();
   const place = ({fighters, localSlot}) => fighters[localSlot]?.x;
-  const press = (code, down) => window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup',
+  const press = (code, down) => document.body.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup',
     {code, key: code.slice(3).toLowerCase(), keyCode: code.charCodeAt(3), bubbles: true}));
   const summary = values => {
     const sorted = [...values].sort((a, b) => a - b), at = part => sorted[Math.max(0, Math.ceil(part * sorted.length) - 1)];

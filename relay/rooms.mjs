@@ -5,7 +5,7 @@ export const PROTOCOL = 1;
 // match up, and a result may come from a client that plays the frames later than it receives them.
 const REVISION = 2;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
-const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort']);
+const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram']);
 const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
@@ -30,6 +30,25 @@ const FRAME = 33, TICK = 6;
 // In frames: how often everybody's state is compared during a match, and how far a client may be behind the frames it
 // has received, on top of the input it has sent ahead, when it tells the result.
 const AUDIT = 60, BEHIND = 16;
+// How long a match waits for somebody who is silent, and how long a rollback match may take, in milliseconds.
+const SILENCE = 20000, LONGEST = 2 * 60 * 60 * 1000;
+// A datagram that is passed on, in base64. Its content is up to the clients. These letters take one byte each in JSON.
+const DATAGRAM = /^[\w+/=-]{1,400}$/;
+// How many bytes of datagrams go into one message over UDP, where it has to fit in a packet with all that is around them.
+const PACKET = 1050;
+function packets(data) {
+  const parts = [[]];
+  let size = 0;
+  for (const d of data) {
+    size += d.length + 3; // Two quotes and a comma.
+    if (size > PACKET) {
+      parts.push([]);
+      size = d.length + 3;
+    }
+    parts.at(-1).push(d);
+  }
+  return parts;
+}
 
 // The health that the fighters of a versus match can start with. The first is what a client
 // means that does not name any, because it is older than the choice.
@@ -169,6 +188,10 @@ export class Rooms {
     g.activity = this.now();
     if (room.phase === 'sync') {
       room.phase = 'playing';
+      if (g.rollback) {
+        g.began = this.now();
+        g.heard = new Map(room.members.map(m => [m, g.began]));
+      }
       publish(room);
       everyone(room, {type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
     }
@@ -287,6 +310,26 @@ export class Rooms {
   // In a rollback match nobody waits for the input of the others, and the relay has no part in it.
   apart(room, p, msg) {
     if (msg.type === 'check' && room.phase === 'sync') this.vote(room, p, msg);
+    else if (msg.type === 'dgram') this.forward(room, p, msg.out);
+  }
+
+  // `out` lists pairs of a seat and a datagram. All for the same seat go out together.
+  forward(room, p, out) {
+    const {members, game: g} = room, from = members.indexOf(p);
+    if (!Array.isArray(out) || !integer(out.length, 1, 16)) return;
+    const parts = members.map(() => []);
+    for (const item of out) {
+      if (!Array.isArray(item) || item.length !== 2) return;
+      const [to, data] = item;
+      if (!integer(to, 0, members.length - 1) || to === from || typeof data !== 'string' || !DATAGRAM.test(data)) return;
+      parts[to].push(data);
+    }
+    g.heard?.set(p, this.now());
+    for (const [to, all] of parts.entries()) {
+      const {peer} = members[to];
+      if (!peer || !all.length) continue;
+      for (const data of peer.channel ? packets(all) : [all]) peer.send({type: 'dgram', game: g.id, epoch: g.epoch, from, data});
+    }
   }
 
   // Sends the next frame if it is due and everybody's input for it is here.
@@ -315,11 +358,14 @@ export class Rooms {
       for (const p of [...room.members]) if (!p.peer && now >= p.until) this.remove(p);
       const g = room.game;
       if (!g || room.phase === 'waiting') continue;
-      if (now - g.activity > (room.phase === 'sync' ? 90000 : 20000)) {
+      // In a rollback match everybody has to be heard of, elsewhere a frame tells that everybody is there.
+      const active = g.heard ? Math.min(...g.heard.values()) : g.activity;
+      if (now - active > (room.phase === 'sync' ? 90000 : SILENCE)) {
         reset(room, '等待玩家超时，请重新准备');
         continue;
       }
-      this.advance(room);
+      if (!g.rollback) this.advance(room);
+      else if (now - g.began > LONGEST) reset(room, '达到本局时长上限');
     }
   }
 }

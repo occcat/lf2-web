@@ -707,3 +707,151 @@ test('a rollback match starts together and then knows no frames of the relay', (
   for (const [hash, p] of other.team.entries()) p.post({...again, type: 'check', frame: 0, hash});
   assert.match(other.team[0].last('ended').reason, /^第 0 帧状态不一致/);
 });
+
+const letters = (n, c = 'A') => c.repeat(n);
+
+test('datagrams reach the seat they are for, all of one message together', () => {
+  const {team: [a, b, c], prepare, tick} = apart([1, 1, 1]);
+  const g = prepare();
+  const take = () => [a, b, c].map(p => p.events.splice(0).filter(e => e.type === 'dgram'));
+  take();
+  // Clients find each other before everybody is ready to start.
+  a.post({...g, type: 'dgram', from: 2, out: [[1, 'AAAA'], [2, 'BBBB'], [1, 'Cc+/09=='], [1, 'x-_y']]});
+  assert.deepEqual(take(), [[],
+    [{type: 'dgram', ...g, from: 0, data: ['AAAA', 'Cc+/09==', 'x-_y']}],
+    [{type: 'dgram', ...g, from: 0, data: ['BBBB']}]]);
+  for (const p of [a, b, c]) p.post({...g, type: 'check', frame: 0, hash: 1});
+  tick(6);
+  take();
+  c.post({...g, type: 'dgram', out: [[0, 'DDDD']]});
+  assert.deepEqual(take(), [[{type: 'dgram', ...g, from: 2, data: ['DDDD']}], [], []]);
+  b.post({...g, type: 'dgram', out: Array.from({length: 16}, (_, i) => [i % 2 * 2, letters(400, 'abcdefghijklmnop'[i])])});
+  const [forA, none, forC] = take();
+  assert.deepEqual([forA.length, none.length, forC.length], [1, 0, 1]);
+  assert.deepEqual(forC[0].data.map(d => d[0] + d.length), ['b400', 'd400', 'f400', 'h400', 'j400', 'l400', 'n400', 'p400']);
+});
+
+test('a message with anything wrong in it is dropped as a whole, without an answer', () => {
+  const {team: [a, b, c], begin} = apart([1, 1, 1]);
+  const g = begin(), good = [1, 'AAAA'];
+  for (const p of [a, b, c]) p.events.length = 0;
+  for (const out of [undefined, null, {}, 'AAAA', [], Array(17).fill(good), good, [good, []], [good, [1]], [good, [1, 'AAAA', 1]],
+    [good, null], [good, {0: 1, 1: 'AAAA', length: 2}], [good, [0, 'AAAA']], [good, [3, 'AAAA']], [good, [-1, 'AAAA']],
+    [good, ['2', 'AAAA']], [good, [1.5, 'AAAA']], [good, [2, letters(401)]], [good, [2, '']], [good, [2, 5]], [good, [2, null]],
+    [good, [2, ['AAAA']]], [good, [2, 'AA AA']], [good, [2, 'AAAA\n']], [good, [2, '\u0000']], [good, [2, '\u4e2d']], [good, [2, 'AA"A']]])
+    a.post({...g, type: 'dgram', out});
+  for (const wrong of [{game: 'other'}, {epoch: g.epoch + 1}, {epoch: g.epoch - 1}]) a.post({...g, ...wrong, type: 'dgram', out: [good]});
+  assert.deepEqual([a, b, c].map(p => p.events.length), [0, 0, 0]);
+  a.post({...g, type: 'dgram', out: [good]});
+  assert.deepEqual([a, b, c].map(p => p.events.length), [0, 1, 0]);
+});
+
+test('a match that the relay leads passes no datagrams on', () => {
+  const {team: [a, b], start, room, tick} = players(2), g = start();
+  const seen = [a.events.length, b.events.length];
+  a.post({...g, type: 'dgram', out: [[1, 'AAAA']]});
+  assert.deepEqual([a.events.length, b.events.length], seen);
+  tick(20001);
+  assert.equal(room.phase, 'lobby', 'and they do not keep it alive');
+});
+
+test('a rollback match ends when anybody is silent for 20 seconds, whoever that is', () => {
+  for (const silent of [0, 1, 2]) {
+    const {team, room, begin, tick} = apart([1, 1, 1]), g = begin();
+    const talk = ms => {
+      for (let i = 0; i < ms / 100 && room.game; i++) {
+        tick(100);
+        for (const [i, p] of team.entries()) if (i !== silent) p.post({...g, type: 'dgram', out: [[(i + 1) % 3, 'AAAA']]});
+      }
+    };
+    talk(15000);
+    team[silent].post({...g, type: 'dgram', out: [[silent, 'AAAA']]}); // To oneself: that is nothing.
+    talk(4900);
+    team[silent].post({...g, type: 'dgram', out: [[(silent + 1) % 3, 'AAAA']]});
+    talk(20000);
+    assert.equal(room.phase, 'playing');
+    talk(200);
+    assert.equal(room.phase, 'lobby');
+    assert.match(team[silent].last('ended').reason, /等待玩家超时/);
+  }
+});
+
+test('whoever is still loading has 90 seconds, whatever the datagrams say', () => {
+  const {team: [a, b], room, prepare, tick} = apart([1, 1]), g = prepare();
+  for (let i = 0; i < 90; i++) {
+    tick(1000);
+    for (const [i, p] of [a, b].entries()) p.post({...g, type: 'dgram', out: [[1 - i, 'AAAA']]});
+  }
+  assert.equal(room.phase, 'sync');
+  tick(1);
+  assert.match(a.last('ended').reason, /等待玩家超时/);
+
+  // The time to the first datagram counts from the start of the match, not from before.
+  const other = apart([1, 1]);
+  const again = other.prepare();
+  other.tick(80000);
+  for (const p of other.team) p.post({...again, type: 'check', frame: 0, hash: 1});
+  other.tick(20000);
+  assert.equal(other.room.phase, 'playing');
+  other.tick(1);
+  assert.equal(other.room.phase, 'lobby');
+});
+
+test('a rollback match takes two hours at most', () => {
+  const {team, room, prepare, tick} = apart([1, 1]), g = prepare();
+  const talk = seconds => {
+    for (let i = 0; i < seconds; i += 10) {
+      tick(10000);
+      for (const [i, p] of team.entries()) p.post({...g, type: 'dgram', out: [[1 - i, 'AAAA']]});
+    }
+  };
+  talk(60);
+  for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 1});
+  talk(7200);
+  assert.equal(room.phase, 'playing');
+  tick(1);
+  assert.equal(team[0].last('ended').reason, '达到本局时长上限');
+});
+
+test('datagrams go through every transport, and a long message does not cost a UDP player the seat', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
+  let code;
+  for (const [i, c] of team.entries()) {
+    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, config: {...config, bots: [], rollback: true}});
+    const seat = await c.get('seat');
+    code ??= seat.code;
+  }
+  for (const c of team) c.send({type: 'ready', ready: true});
+  let state;
+  do state = await team[0].get('room'); while (state.players.length !== 4 || state.players.some(p => !p.ready));
+  team[0].send({type: 'start'});
+  const {game, epoch, rollback} = await team[0].get('prepare');
+  assert.equal(rollback, 1);
+  // What a frame takes: 48 bytes for everybody else.
+  for (const [i, c] of team.entries())
+    c.send({game, epoch, type: 'dgram', out: [0, 1, 2, 3].filter(to => to !== i).map(to => [to, letters(64, 'abcd'[i])])});
+  for (const [i, c] of team.entries()) {
+    const got = [await c.get('dgram'), await c.get('dgram'), await c.get('dgram')].sort((a, b) => a.from - b.from);
+    assert.deepEqual(got, [0, 1, 2, 3].filter(from => from !== i).map(from => ({type: 'dgram', game, epoch, from, data: [letters(64, 'abcd'[from])]})));
+  }
+  // As much as fits in one message of a client.
+  const collect = async (c, count) => {
+    const data = [];
+    while (data.length < count) data.push(...(await c.get('dgram')).data);
+    return data;
+  };
+  for (const [count, size] of [[9, 400], [16, 200], [16, 64], [16, 1]]) {
+    const sent = Array.from({length: count}, (_, i) => letters(size, 'abcdefghijklmnop'[i]));
+    for (const from of [0, 1, 2]) {
+      team[from].send({game, epoch, type: 'dgram', out: sent.map(data => [3, data])});
+      assert.deepEqual(await collect(team[3], count), sent, `${count} × ${size}`);
+    }
+  }
+  const back = Array.from({length: 14}, (_, i) => letters(64, 'abcdefghijklmnop'[i]));
+  team[3].send({game, epoch, type: 'dgram', out: back.map(data => [0, data])});
+  assert.deepEqual(await collect(team[0], 14), back);
+  team[3].send({type: 'ping', time: 9});
+  assert.equal((await team[3].get('pong')).time, 9);
+});

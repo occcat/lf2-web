@@ -196,6 +196,8 @@
   }
   #familyPills { position: relative; }
   #familyPills .glide { background: color-mix(in srgb, var(--fg) 6.5%, transparent); }
+  #btnInterlink small { font-size: 11px; margin-left: auto; color: var(--muted); }
+  #btnInterlink .switch { margin-left: 0; }
   .family-pill.active { color: var(--fg); font-weight: 550; }
   .family-pill.active .icon { color: var(--fg); }
   .family-pill small { font-size: 11px; margin-left: auto; color: var(--muted); font-weight: 400; }
@@ -399,6 +401,7 @@
   summary:hover { background: var(--card-2); }
   summary:focus-visible { outline-offset: -2px; }
   summary .name { font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  summary .home { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--pill); color: var(--fg-2); font-size: 10.5px; }
   summary small, .locked, summary .i-right { color: var(--muted); }
   summary .icon { display: block; width: 13px; height: 13px; }
   summary .i-right { margin-left: auto; transition: transform .2s var(--ease-out); }
@@ -598,6 +601,7 @@
     <path id="i-bolt" d="M14 2 4 13h7l-1 9 10-12h-7z"/>
     <g id="i-spin"><path d="M12 8c-2-1-5-2-5-5 5 0 8 2 9 6 2-1 4-2 5-4 1 5-1 10-6 11 1 2 2 4 5 5-5 1-10-1-12-6-2 1-4 2-5 5-1-6 1-10 6-12"/><circle cx="12" cy="12" r="1.4"/></g>
     <path id="i-layers" d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>
+    <g id="i-link"><circle cx="8.5" cy="12" r="6"/><circle cx="15.5" cy="12" r="6"/></g>
     <path id="i-check" d="m5 12 4 4 10-10"/>
     <path id="i-flag" d="M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0"/>
     <path id="i-swords" d="M3 3h4l12 14-2 2L3 7zM14 20l6-6m-2 4 3 3M14.5 7 18 3h3v4l-4 3.5M4 14l6 6m-4-2-3 3m3-4 3-3"/>
@@ -644,6 +648,7 @@
         <button data-family="ntsd" class="family-pill"><svg class="icon i-spin" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-spin"/></svg>火影忍者版 <small>NTSD 2.4</small></button>
         <button data-family="vanilla" class="family-pill"><svg class="icon i-layers" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers"/></svg>官方原版 <small>v2.0a</small></button>
       </div>
+      <button id="btnInterlink" aria-pressed="false" title="让另一个版本的角色到当前版本里出场。切换时重新载入，回到标题画面"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-link"/></svg>互联 <small></small><i class="switch"></i></button>
     </section>
     <section id="quickSection">
       <h2>快速开始</h2>
@@ -841,8 +846,8 @@
 </dialog>
 <div id="toast" role="status"></div>
 
-<script src="assets.js?v=20261228c"></script>
-<script src="online.js?v=20261228c"></script>
+<script src="assets.js?v=20261231a"></script>
+<script src="online.js?v=20261231a"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -1577,6 +1582,46 @@
     vanilla: 'vanilla'
   };
 
+  // 互联：哪些版本的角色可以来做客。没有列出的版本还不能做主方。
+  const GUESTS_OF = { ver1: ['ntsd'], ver2: ['ntsd'], ver3: ['ntsd'] };
+  let interlink = false;
+
+  // 当前版本现在为什么不能互联，可以时为空。
+  function interlinkProblem(editionKey = activeEdition) {
+    if (editionKey === 'ntsd') return '稍后提供';
+    if (!GUESTS_OF[editionKey]) return '此版本不支持';
+    return Module._lf2_web_set_guests ? '' : '引擎尚未支持';
+  }
+
+  function showInterlink() {
+    const button = document.getElementById('btnInterlink');
+    const problem = interlinkProblem();
+    button.disabled = !!problem;
+    button.classList.toggle('active', interlink);
+    button.setAttribute('aria-pressed', String(interlink));
+    button.querySelector('small').textContent = problem || '火影角色';
+  }
+
+  // 网址里的 ?ed=ver3&guest=ntsd 打开互联。做不到时照常进入这个版本，返回原因。
+  function readInterlink(guest, editionKey) {
+    const problem = guest && (interlinkProblem(editionKey)
+      || (guest === GUESTS_OF[editionKey].join() ? '' : '不认识网址里的客方版本'));
+    interlink = !!guest && !problem;
+    return problem;
+  }
+
+  // 让网址与开关一致，刷新或分享后得到同样的画面。没有用过互联时不改网址，改过一次以后版本也要跟着更新。
+  let addressFollows = false;
+  function showInterlinkInAddress() {
+    const url = new URL(location.href);
+    addressFollows ||= interlink || url.searchParams.has('guest');
+    if (!addressFollows) return;
+    url.searchParams.set('ed', activeEdition);
+    if (interlink) url.searchParams.set('guest', GUESTS_OF[activeEdition].join());
+    else url.searchParams.delete('guest');
+    history.replaceState(history.state, '', url);
+  }
+
 function icon(name) {
     return `<svg class="icon i-${name}" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   }
@@ -1843,7 +1888,7 @@ function icon(name) {
     playerKeys = st.playerKeys;
     renderKeys();
     renderCombos(EDITION_FAMILY[activeEdition]);
-    if (activeManifest) renderCharacterMoves(activeManifest.characters || [], search.value);
+    if (activeManifest) renderCharacterMoves(search.value);
   }
 
   // A label that differs between the editions of a family is listed for each. The first stage of ver2 is on the beach,
@@ -2001,6 +2046,8 @@ function icon(name) {
     if (loading) showFunctions(false);
     document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnSubtick, #btnGpu, #btnClearAssets, #btnRefillMp')
       .forEach(button => { button.disabled = loading; });
+    if (loading) document.getElementById('btnInterlink').disabled = true;
+    else showInterlink();
   }
   setLoading(true);
 
@@ -2022,7 +2069,7 @@ function icon(name) {
     storage: navigator.storage, subtle: window.crypto?.subtle,
   });
   // 出招表用 <img> 显示这些头像，只能从浏览器自己的缓存里取。
-  const PORTRAIT = /^sprite\/(kate|sys)\/\w+_f\.bmp$/;
+  const PORTRAIT = /^(guest\/\w+\/)?sprite\/(kate|sys)\/\w+_f\.bmp$/;
   document.getElementById('btnClearAssets').onclick = async () => {
     toast(await assets.clear() ? '已清空，下次打开时重新下载' : '浏览器没有保存游戏资源');
     canvas.focus();
@@ -2030,22 +2077,26 @@ function icon(name) {
 
   // The manifest is asked for every time, so that a reload finds what has been published since. The files it lists can
   // be anywhere: a link is relative to this page or complete, and may lead elsewhere by a redirect.
-  const manifestOf = edition => ({url: 'manifests/' + edition + '.json?v=' + BUILD_VER});
+  const siteFile = path => ({url: path + '?v=' + BUILD_VER});
 
   // Links can expire. Gives the files of this edition the links that the server hands out now. Tells whether it answers.
   let renewing = null;
   function renewLinks() {
+    let answered = false;
     return renewing ??= (async () => {
       const manifest = activeManifest;
-      const res = await fetch(manifestOf(activeEdition).url, {cache: 'no-cache'});
-      if (!res.ok) return true;
-      const now = await res.json();
+      const now = await window.loadManifest(activeEdition, guestEditions(), async path => {
+        const res = await fetch(siteFile(path).url, {cache: 'no-cache'});
+        answered = true;
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      });
       if (manifest !== activeManifest) return true;
       const links = new Map(Object.values(now.files).map(({url}) => [assetName(url), url]));
       for (const info of Object.values(manifest.files)) info.url = links.get(assetName(info.url)) ?? info.url;
       useMusicOf(now);
       return true;
-    })().catch(() => false).finally(() => { renewing = null; }); // The old links will tell what is wrong.
+    })().catch(() => answered).finally(() => { renewing = null; }); // The old links will tell what is wrong.
   }
 
   // Fetches and reads `file.url`. `what` names the file in the message for the player, if it never arrives. `renew` may
@@ -2100,7 +2151,7 @@ function icon(name) {
     const paths = Object.keys(manifest.files);
     const groups = [
       ...Module.battleAssets([], -1, 0, 0).groups,
-      ...Module.battleAssets((manifest.characters || []).map(character => character.id), -1, -1, 0).groups,
+      ...Module.battleAssets(roster(manifest).map(engineId), -1, -1, 0).groups,
     ].filter(group => group.kind !== 'jukebox').flatMap(group => group.paths);
     const replays = path => path.endsWith('.lfr');
     return [...groups, ...paths.filter(path => path.startsWith('bg/')), ...paths.filter(path => !replays(path)), ...paths.filter(replays)];
@@ -2156,10 +2207,13 @@ function icon(name) {
     const downloads = new AbortController();
     try {
       activeEdition = editionKey;
+      interlink &&= !interlinkProblem();
+      const guests = Module.setGuests(interlink ? GUESTS_OF[editionKey] : []);
       if (EDITION_FAMILY[editionKey] === 'kate') {
         lastKateEdition = editionKey;
       }
       renderEditionChrome(editionKey);
+      showInterlink();
       setLoading(true);
       Module.holdFrames(true);
       document.getElementById('scene').textContent = '正在加载';
@@ -2170,20 +2224,20 @@ function icon(name) {
       try { localStorage.setItem('lf2_collection_edition', editionKey); } catch (_) {}
 
       bootOverlay.classList.remove('hidden');
-      bootTitle.textContent = '正在加载 ' + familyNames[EDITION_FAMILY[editionKey]] + '...';
+      bootTitle.textContent = '正在加载 ' + [editionKey, ...guests].map(key => familyNames[EDITION_FAMILY[key]]).join(' ＋ ') + '...';
       bootBar.style.width = '5%';
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
       await queue?.stop();
-      const manifestPath = 'manifests/' + editionKey + '.json';
-      const manifest = await download('资源清单 ' + manifestPath, manifestOf(editionKey), downloads.signal, res => res.json(), {cache: 'no-cache'});
+      const manifest = await window.loadManifest(editionKey, guests, path =>
+        download('资源清单 ' + path, siteFile(path), downloads.signal, res => res.json(), {cache: 'no-cache'}));
       activeManifest = manifest;
       renderCombos(manifest.family);
       useMusicOf(manifest);
       kateMusicActive = false;
       selectMusic();
       document.getElementById('charSearch').value = '';
-      renderCharacterMoves(manifest.characters || [], '');
+      renderCharacterMoves('');
 
       // The engine takes files of the last edition for those of this one if they have the same path.
       const entries = Object.entries(manifest.files);
@@ -2194,7 +2248,7 @@ function icon(name) {
         mountedNameByPath.delete(fsPath);
       }
 
-      await assets.begin(editionKey, entries.map(([, info]) => info.url));
+      await assets.begin(editionKey, entries.map(([, info]) => info.url), manifest.guests);
       steered = '';
       gathering.clear();
       givenUp = null;
@@ -2244,6 +2298,7 @@ function icon(name) {
       selectMusic();
       queue.open(laterFiles(manifest));
       document.getElementById('statusDot').classList.add('live');
+      showInterlinkInAddress();
       document.title = familyNames[EDITION_FAMILY[editionKey]] + ' · LF2 Web';
       unlockAudio();
       canvas.focus();
@@ -2291,7 +2346,7 @@ function icon(name) {
 function updateDrawerScopeButtons() {
     const selected = document.getElementById('btnScopeSelected');
     const all = document.getElementById('btnScopeAll');
-    const total = activeManifest?.characters.filter(visibleCharacter).length || 0;
+    const total = roster().filter(visibleCharacter).length;
     selected.innerHTML = `已选玩家 <small>${latestHumanPlayers.length}</small>`;
     all.innerHTML = `全部角色 <small>${total}</small>`;
     for (const button of [selected, all]) {
@@ -2301,8 +2356,22 @@ function updateDrawerScopeButtons() {
     }
   }
 
+  // 当前版本和客方的全部角色。同一个编号在两个版本里是不同的角色，所以用「版本:编号」区分。引擎里则是把客方的编号
+  // 错开，与 crates/lf2-core/src/constants.rs 的 GUEST_ID_SPAN 相同。
+  const GUEST_ID_SPAN = 100000;
+  const guestEditions = () => (activeManifest?.guests ?? []).map(guest => guest.edition);
+  const roster = (manifest = activeManifest) => [
+    ...manifest?.characters ?? [],
+    ...(manifest?.guests ?? []).flatMap((guest, i) =>
+      guest.characters.map(character => ({...character, engineId: GUEST_ID_SPAN * (i + 1) + character.id}))),
+  ];
+  const engineId = character => character.engineId ?? character.id;
+  const keyOf = character => character.key ?? activeEdition + ':' + character.id;
+  const homeOf = character => keyOf(character).split(':')[0];
+  const plays = (player, character) => !player.isRandom && player.charId === engineId(character);
+
   function visibleCharacter(c) {
-    return c.id !== 0 && !(activeEdition === 'ntsd' && [33, 39, 55].includes(c.id));
+    return c.id !== 0 && !(homeOf(c) === 'ntsd' && [33, 39, 55].includes(c.id));
   }
 
   function escapeText(value) {
@@ -2352,7 +2421,7 @@ function updateDrawerScopeButtons() {
     const files = activeManifest.files;
     // The face that the fighter's own data names is the one the character selection shows. The
     // name only stands in for manifests that do not tell it.
-    const entry = files[character.head] || files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`];
+    const entry = files[character.head] || !character.key && (files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`]);
     if (!entry || !/^[a-f0-9]+\.bmp$/.test(assetName(entry.url))) {
       return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }
@@ -2362,14 +2431,15 @@ function updateDrawerScopeButtons() {
 
   function characterRow(character, open, player) {
     const name = character.nameZh || character.name;
-    const players = player ? [player] : latestHumanPlayers.filter(p => !p.isRandom && p.charId === character.id);
+    const players = player ? [player] : latestHumanPlayers.filter(p => plays(p, character));
     const badges = players.map(p => `<b>${escapeText(p.label)}</b>`).join('');
     const lock = character.secret ? `<span class="locked" title="隐藏角色">${icon('lock')}</span>` : '';
+    const home = character.key ? `<span class="home">${escapeText(familyNames[EDITION_FAMILY[homeOf(character)]])}</span>` : '';
     const team = player?.team ? '队伍 ' + player.team : '独立阵营';
     const info = player ? `<p class="player">${team} · ${player.ready ? '已锁定' : '选人中'}<br>${getPlayerKeySummary(player.slot)}</p>` : '';
-    return `<details ${open ? 'open' : ''} data-id="${character.id}">
-      <summary aria-label="${escapeText(name)}" title="${escapeText(character.name)}">${portrait(character)}<span class="name">${escapeText(name)}</span>
-        <small>#${character.id} · ${character.moves.length} 条</small>${badges}${lock}${icon('right')}</summary>
+    return `<details ${open ? 'open' : ''} data-key="${keyOf(character)}">
+      <summary aria-label="${escapeText(name)}" title="${escapeText(character.name)}">${portrait(character)}<span class="name">${escapeText(name)}</span>${home}
+        <small>${character.key ?? '#' + character.id} · ${character.moves.length} 条</small>${badges}${lock}${icon('right')}</summary>
       ${info}<div class="move-list">${open ? moveGroups(character.moves) : ''}</div>
     </details>`;
   }
@@ -2389,30 +2459,30 @@ function updateDrawerScopeButtons() {
     if (!details.open) return;
     const list = details.querySelector('.move-list');
     if (!list || list.hasChildNodes()) return;
-    const character = activeManifest.characters.find(c => c.id === Number(details.dataset.id));
+    const character = roster().find(c => keyOf(c) === details.dataset.key);
     if (character) list.innerHTML = moveGroups(character.moves);
   }, true);
 
-  function renderSelectedPlayerMoves(chars) {
+  function renderSelectedPlayerMoves() {
     if (!latestHumanPlayers.length) {
       return '<p class="empty">尚未选择角色。进入选人界面后，按攻击键加入游戏。</p>';
     }
     return latestHumanPlayers.map(player => {
-      const character = chars.find(c => c.id === player.charId);
-      if (!character || player.isRandom) {
+      const character = roster().find(c => plays(player, c));
+      if (!character) {
         return `<p class="empty">${escapeText(player.label)} · 随机角色<br>进入对局后显示招式。</p>`;
       }
       return characterRow(character, true, player);
     }).join('');
   }
 
-  function renderCharacterMoves(chars, filter = '') {
+  function renderCharacterMoves(filter = '') {
     updateDrawerScopeButtons();
     const q = filter.trim().toLowerCase();
     const listEl = document.getElementById('charList');
     listEl.scrollTop = 0;
     if (drawerScope === 'selected' && !q) {
-      listEl.innerHTML = renderSelectedPlayerMoves(chars);
+      listEl.innerHTML = renderSelectedPlayerMoves();
       return;
     }
     const aliases = {
@@ -2420,11 +2490,10 @@ function updateDrawerScopeButtons() {
       vanilla: {52: '朱利安', 11: '戴维斯 大卫'},
       ntsd: {1: '小樱', 7: '小李', 8: '千代', 12: '赤丸', 24: '死司凭血', 32: '暗部', 51: '百机蝎 赤秘技', 52: '九尾暴走'}
     };
-    const family = EDITION_FAMILY[activeEdition];
     const matches = [];
-    for (const c of chars.filter(visibleCharacter)) {
-      const name = [c.nameZh, c.name, aliases[family][c.id]].join(' ').toLowerCase();
-      if (!q || name.includes(q) || String(c.id) === q.replace(/^#/, '')) {
+    for (const c of roster().filter(visibleCharacter)) {
+      const name = [c.nameZh, c.name, aliases[EDITION_FAMILY[homeOf(c)]][c.id]].join(' ').toLowerCase();
+      if (!q || name.includes(q) || [String(c.id), keyOf(c)].includes(q.replace(/^#/, ''))) {
         matches.push(c);
         continue;
       }
@@ -2453,6 +2522,13 @@ function updateDrawerScopeButtons() {
     });
   });
 
+  // 与切换版本一样重新载入，回到标题画面。
+  document.getElementById('btnInterlink').onclick = async () => {
+    if (!engineStarted) return;
+    interlink = !interlink;
+    await mountEdition(activeEdition);
+  };
+
   // Kate sub-mode switcher
   document.querySelectorAll('.mode-pill').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -2470,14 +2546,14 @@ function updateDrawerScopeButtons() {
     drawerScope = 'selected';
     manualAllForSig = null;
     document.getElementById('charSearch').value = '';
-    if (activeManifest) renderCharacterMoves(activeManifest.characters || [], '');
+    if (activeManifest) renderCharacterMoves('');
     canvas.focus();
   });
 
   document.getElementById('btnScopeAll').addEventListener('click', () => {
     drawerScope = 'all';
     if (lastHumanSig) manualAllForSig = lastHumanSig;
-    if (activeManifest) renderCharacterMoves(activeManifest.characters || [], document.getElementById('charSearch').value);
+    if (activeManifest) renderCharacterMoves(document.getElementById('charSearch').value);
     canvas.focus();
   });
 
@@ -2486,7 +2562,7 @@ function updateDrawerScopeButtons() {
       drawerScope = 'all';
       manualAllForSig = lastHumanSig;
     }
-    if (activeManifest) renderCharacterMoves(activeManifest.characters || [], e.target.value);
+    if (activeManifest) renderCharacterMoves(e.target.value);
   });
 
   document.getElementById('tabParsed').addEventListener('click', () => {
@@ -2655,6 +2731,7 @@ function updateDrawerScopeButtons() {
   window.__lf2KateWeb = {
     isReady: () => engineStarted && bootOverlay.classList.contains('hidden'),
     getEdition: () => activeEdition,
+    getGuests: () => guestEditions(),
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
     getAssetCache: () => assets.stats(),
     // How much of the edition is here. The title is there long before the rest. `awaited` is what the match lacks.
@@ -2751,7 +2828,7 @@ function updateDrawerScopeButtons() {
         drawerScope = 'selected';
       }
       if (activeManifest) {
-        renderCharacterMoves(activeManifest.characters || [], document.getElementById('charSearch').value);
+        renderCharacterMoves(document.getElementById('charSearch').value);
       }
     }
     const sceneNames = ['标题画面', '模式选择', '角色选择', '加载中', '战斗中', '控制设定', '淘汰赛', '混战布阵', '联机大厅', '录像回放'];
@@ -2807,7 +2884,7 @@ function updateDrawerScopeButtons() {
     return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
   }
 
-  const BUILD_VER = '20261228c';
+  const BUILD_VER = '20261231a';
   window.Module = {
     canvas,
     noInitialRun: true,
@@ -2825,7 +2902,11 @@ function updateDrawerScopeButtons() {
         initialEd = urlMode;
       }
       Module._lf2_web_set_random_seed(randomSeed(params));
-      mountEdition(initialEd).then(network.ready).catch(console.error);
+      const problem = readInterlink(params.get('guest'), initialEd);
+      mountEdition(initialEd).then(() => {
+        if (problem) toast('互联没有打开：' + problem);
+        network.ready();
+      }).catch(console.error);
     }
   };
   const network = window.installOnline({
@@ -2834,6 +2915,6 @@ function updateDrawerScopeButtons() {
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261228c" onerror="Module.onAbort()"></script>
+<script src="lf2_kate.js?v=20261231a" onerror="Module.onAbort()"></script>
 </body>
 </html>

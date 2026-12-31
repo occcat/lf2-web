@@ -488,7 +488,7 @@ class WebTests(unittest.TestCase):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
                  for name in ("renewLinks", "download", "fetchFile", "laterFiles", "expectFiles", "mountEdition")]
-        rules.append(re.search(r"^  const manifestOf = .*$", html, re.M)[0])
+        rules += [re.search(rf"^  const {name} = .*$", html, re.M)[0] for name in ("siteFile", "engineId")]
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
         const assert = require('node:assert/strict');
@@ -503,7 +503,9 @@ class WebTests(unittest.TestCase):
         Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: () => ({waitingForFiles: waiting}), isReady: () => ready}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
-        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio] = Array(9).fill(nothing);
+        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio, showInterlink, showInterlinkInAddress] = Array(11).fill(nothing);
+        const interlinkProblem = nothing, guestEditions = () => [], roster = () => [];
+        let interlink = false;
         let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing, queue, steered, givenUp;
         let masterVolPct, engineStarted = false, loads = 0;
         const {assetName} = window, assets = window.createAssetCache({}), PORTRAIT = /^$/, gathering = new Set();
@@ -518,6 +520,7 @@ class WebTests(unittest.TestCase):
         const Module = {
           FS: {writeFile: path => written.push(path), unlink: path => unlinked.push(path)},
           expectFiles(paths) { expected = paths; },
+          setGuests: guests => guests,
           holdFrames(on) { held = on; if (!on) [atTitle, atStart] = [[...written], expected]; },
           assetLayers: () => ({late: ['sprite/1.bmp', 'sprite/2.bmp', 'sprite/3.bmp', 'bg/1.bmp'], early: ['sprite/1.bmp']}),
           battleAssets: (ids, arena, stage) => ({groups: stage === 0

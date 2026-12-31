@@ -21,9 +21,8 @@ pub use bgm::{
 pub use lf2_core::UiSoundId;
 pub use mixer::{
     compute_ear_volumes, get_fixed_sound_path, get_ui_sound_path, is_kate_music_track_path,
-    side_gains, AudioMixer, FIXED_BATTLE_SOUND_PATHS, FIXED_SOUND_BASE, MAX_CHANNELS,
-    MAX_FIXED_SOUNDS, MAX_ITEM_SOUNDS, MIX_MAX_VOLUME, NUM_FIXED_SOUNDS, UI_SOUND_BASE,
-    UI_SOUND_PATHS,
+    side_gains, ui_sound_id, AudioMixer, FIXED_BATTLE_SOUND_PATHS, FIXED_SOUND_BASE, MAX_CHANNELS,
+    MAX_FIXED_SOUNDS, MIX_MAX_VOLUME, NUM_FIXED_SOUNDS, UI_SOUND_BASE, UI_SOUND_PATHS,
 };
 pub use rollback::{
     cosine_fade_gain, AudioRollbackAction, AudioRollbackTracker, MICRO_FADE_FRAMES, MICRO_FADE_MS,
@@ -76,6 +75,26 @@ mod tests {
         // The right side is 30 dB quieter.
         assert!((buf[0] - 0.5).abs() < 1e-3);
         assert!((buf[1] - 0.5 * 0.0316).abs() < 1e-3);
+
+        // The next tick counts from nothing again. Without any volume a sound is not even started.
+        let queue_once = |mixer: &mut AudioMixer| {
+            mixer.queue_item_sound_at(200, 0, 1);
+            mixer.queue_fixed_sound_at(200, 0, 0);
+            mixer.flush_queued_sounds(None);
+        };
+        queue_once(&mut mixer);
+        assert_eq!(
+            (mixer.last_item_pan(1), mixer.item_play_count(1)),
+            (-1500, 2)
+        );
+        mixer.set_master_volume(0);
+        queue_once(&mut mixer);
+        assert_eq!(
+            (mixer.last_item_vol(1), mixer.item_play_count(1)),
+            (-3800, 2)
+        );
+        let fixed = (mixer.last_fixed_pan(0), mixer.last_fixed_vol(0));
+        assert_eq!((fixed, mixer.fixed_play_count(0)), ((-1500, -3800), 1));
     }
 
     #[test]
@@ -146,7 +165,10 @@ mod tests {
             mixer.insert_sample(sfx, constant_stereo_sample(4096, 4096));
         }
         mixer.insert_sample(FIXED_SOUND_BASE, constant_stereo_sample(4096, 4096));
-        mixer.insert_sample(UiSoundId::Pass as u32, constant_stereo_sample(4096, 4096));
+        mixer.insert_sample(
+            ui_sound_id(UiSoundId::Pass),
+            constant_stereo_sample(4096, 4096),
+        );
 
         // Playing Kate WAV-as-BGM stops WMA BGM and forces centered L=100, R=100 even far offscreen
         assert!(mixer.bgm.play("bgm/stage1.wma"));
@@ -189,7 +211,7 @@ mod tests {
         mixer.mix_f32(&mut buf);
         assert!((buf[0] - 0.25).abs() < 1e-3);
 
-        // clear_item_sounds clears Kate BGM & item samples (<600) while preserving fixed (600+) and UI (700+)
+        // clear_item_sounds clears Kate BGM & item samples while preserving fixed and UI
         mixer.play_ui_sound(UiSoundId::Pass);
         mixer.clear_item_sounds();
         assert_eq!(mixer.active_kate_bgm_path(), None);

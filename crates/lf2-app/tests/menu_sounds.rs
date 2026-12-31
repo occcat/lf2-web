@@ -8,7 +8,7 @@ use lf2_app::scenes::battle_setup::{
 };
 use lf2_app::scenes::options::{key_box, name_box, DEFAULTS_BUTTON};
 use lf2_app::{CharSelectPhase, Lf2App, OptionsSubstate, SceneId};
-use lf2_audio::{AudioCommand, PcmSample, UI_SOUND_PATHS};
+use lf2_audio::{ui_sound_id, AudioCommand, PcmSample, UI_SOUND_PATHS};
 use lf2_core::{Edition, GameMode, ReplayFrame10, UiSoundId, VirtualKey};
 use lf2_gameplay::{TournamentState, WorldEvent, FKEY_SECRET_HEROFIGHTER, FKEY_SECRET_LF2NET};
 use lf2_render::Rect;
@@ -23,7 +23,7 @@ fn title() -> Lf2App {
     assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
     for (id, _) in UI_SOUND_PATHS {
         let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
-        app.audio.insert_sample(id as u32, sample);
+        app.audio.insert_sample(ui_sound_id(id), sample);
     }
     app.audio.begin_stream();
     app
@@ -42,7 +42,11 @@ fn heard(app: &mut Lf2App) -> Vec<UiSoundId> {
         AudioCommand::Play(start) => Some(start.sound_id),
         _ => None,
     });
-    let of = |sound| UI_SOUND_PATHS.iter().find(|(id, _)| *id as u32 == sound);
+    let of = |sound| {
+        UI_SOUND_PATHS
+            .iter()
+            .find(|&&(id, _)| ui_sound_id(id) == sound)
+    };
     sounds.filter_map(of).map(|(id, _)| *id).collect()
 }
 

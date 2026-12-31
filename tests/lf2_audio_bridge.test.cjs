@@ -213,13 +213,13 @@ test('a blocked main thread does not interrupt the audio thread', async () => {
 
 test('queued uploads of a cleared edition are dropped and replaced samples load at once', async () => {
   const big = new Int16Array(9000).fill(3);
-  const t = await start({ pcm: { 5: big, 610: big }, playing: 610 });
+  const t = await start({ pcm: { 5: big, 32778: big }, playing: 32778 });
   t.node.render();
-  t.emit(command(LOAD, 5, 44100, 2, 9000), command(CLEAR), command(LOAD, 610, 44100, 2, 9000));
+  t.emit(command(LOAD, 5, 44100, 2, 9000), command(CLEAR), command(LOAD, 32778, 44100, 2, 9000));
   t.frame();
   t.node.render();
   const { samples } = t.node.processor.engine;
-  assert.equal(samples.get(610).length, 9000, 'a sample in use is complete before the next render');
+  assert.equal(samples.get(32778).length, 9000, 'a sample in use is complete before the next render');
   t.node.render(20);
   assert.equal(samples.get(5).length, 0, 'nothing is copied for a cleared sound');
 });

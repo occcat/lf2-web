@@ -5,11 +5,12 @@
 use lf2_core::{Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::{
-    attack_process, does_attack_success, FrameInput, InputState, Object, WorldState,
+    attack_process, does_attack_success, is_broadphase_overlap, sweep_broadphase_pairs, FrameInput,
+    InputState, Object, WorldState,
 };
 use lf2_golden::assets::{
     db_with_guests, guest_id, synthetic_db_with_guests, BURNING_GRAB, DEADLY_GRAB, DRAINING_GRAB,
-    HIDDEN_GRAB,
+    FAR_BLOW, FAR_GRAB, FAR_WALL, HIDDEN_GRAB,
 };
 use lf2_golden::pad::Pad;
 use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
@@ -556,4 +557,375 @@ fn play_everybody(db: &AssetDb) -> (u32, Vec<String>) {
     strays.sort();
     strays.dedup();
     (grabs, strays)
+}
+
+/// Whether an attack of player 1 gets at player 2. The tests before it have to say the same.
+fn reaches(db: &AssetDb, world: &mut WorldState) -> bool {
+    let pool = &mut world.pool;
+    let players = [ObjSlot(0), ObjSlot(1)];
+    let mut found = Vec::new();
+    sweep_broadphase_pairs(pool, db, &mut found);
+    let near = is_broadphase_overlap(pool, db, players[0], players[1]);
+    assert_eq!(found.contains(&(players[0], players[1])), near);
+    does_attack_success(pool, db, &mut Lf2Prng::new(), players[0], players[1], 0);
+    let hits = std::mem::take(&mut pool.slots[0].successful_attacks);
+    assert!(hits == 0 || near, "nobody would have looked");
+    hits > 0
+}
+
+#[test]
+fn an_attack_of_ntsd_for_hidden_bodies_reaches_everybody() {
+    for db in all_together() {
+        for by in Edition::ALL {
+            for victim in Edition::ALL {
+                let about = format!("{victim:?} hit by {by:?} in {:?}", db.edition);
+                let ids = [by, victim].map(|edition| number(db, edition, DAVIS));
+                // At home only the fighters of NTSD have such a body, which anybody may hit.
+                let expected = by.is_ntsd() || victim.is_ntsd();
+                for frame in [FAR_GRAB, FAR_BLOW, FAR_WALL] {
+                    let mut world = face_off(db, ids[0], frame, ids[1]);
+                    assert_eq!(reaches(db, &mut world), expected, "{about}, {frame}");
+                }
+                let mut world = strike(db, ids[0], FAR_BLOW, ids[1]);
+                assert_eq!(world.pool.slots[1].hp < 500, expected, "{about}");
+                wait(&mut world, db, 150);
+                assert_free(&world, db, &about);
+                let mut world = face_off(db, ids[0], FAR_GRAB, ids[1]);
+                wait(&mut world, db, 5);
+                let held = &world.pool.slots[1];
+                assert_eq!(held.cpoint_caught == 0, expected, "{about}");
+                assert_eq!(state(db, held) == HELD, expected, "{about}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hidden_body_comes_and_goes_with_what_somebody_does() {
+    // Standing, walking, running, an attack, a jump, a dash and a guard.
+    const WITH: [u32; 7] = [0, 5, 9, 60, 212, 213, 110];
+    // A broken guard, being hurt, falling, lying and on fire.
+    const WITHOUT: [u32; 5] = [112, 220, 180, 230, 203];
+    for db in all_together() {
+        for victim in Edition::ALL {
+            let ids = [Edition::Ntsd, victim].map(|edition| number(db, edition, DAVIS));
+            let about = format!("{victim:?} in {:?}", db.edition);
+            for (frames, expected) in [(&WITH[..], true), (&WITHOUT[..], false)] {
+                for &frame in frames {
+                    for facing in [0, 1] {
+                        let mut world = face_off(db, ids[0], FAR_BLOW, ids[1]);
+                        set_frame(&mut world.pool.slots[1], frame);
+                        world.pool.slots[1].facing = facing;
+                        let about = format!("{about} on {frame}, facing {facing}");
+                        assert_eq!(reaches(db, &mut world), expected, "{about}");
+                        // It goes along with them, so a jump takes it out of reach.
+                        (world.pool.slots[1].x, world.pool.slots[1].y) = (640, -70);
+                        assert!(!reaches(db, &mut world), "{about}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Somebody who is held can be hit unless the one who holds them says otherwise.
+#[test]
+fn whoever_is_held_has_a_hidden_body() {
+    const CAUGHT: usize = 130;
+    let mut db = synthetic_db_with_guests(Edition::Ntsd, &[Edition::Kate3]);
+    let victim = guest_id(0, DAVIS);
+    let (index, _) = db.file_by_id(victim).expect("a fighter");
+    let frames = &mut db.files[index.as_usize()].frames;
+    let body = frames.bdys(0).to_vec();
+    let caught = frames.get(CAUGHT).expect("a frame").clone();
+    frames.upsert_frame(CAUGHT, caught, &[], &body);
+    let mut world = face_off(&db, DAVIS, FAR_BLOW, victim);
+    set_frame(&mut world.pool.slots[1], CAUGHT as u32);
+    assert!(reaches(&db, &mut world));
+}
+
+#[test]
+fn whoever_hides_has_no_hidden_body() {
+    for (host, guest) in [
+        (Edition::Ntsd, Edition::Kate3),
+        (Edition::Kate3, Edition::Ntsd),
+    ] {
+        let mut db = synthetic_db_with_guests(host, &[guest]);
+        let ids = [Edition::Ntsd, Edition::Kate3].map(|edition| number(&db, edition, DAVIS));
+        let (index, _) = db.file_by_id(ids[1]).expect("a fighter");
+        // Kate moves the body out of the picture or leaves it out.
+        for (hides, reached) in [(None, true), (Some(true), false), (Some(false), false)] {
+            let frames = &mut db.files[index.as_usize()].frames;
+            let frame = frames.get(0).expect("a frame").clone();
+            let mut bodies = frame.bdys(frames).to_vec();
+            match hides {
+                Some(true) => bodies[0].y = -100,
+                Some(false) => bodies.clear(),
+                None => {}
+            }
+            frames.upsert_frame(0, frame, &[], &bodies);
+            let mut world = face_off(&db, ids[0], FAR_BLOW, ids[1]);
+            assert_eq!(reaches(&db, &mut world), reached, "{host:?}, {hides:?}");
+        }
+    }
+}
+
+#[test]
+fn a_crowd_with_hidden_bodies_meets_as_every_two_of_them() {
+    const CROWD: usize = 40;
+    for db in all_together() {
+        let mut rng = Lf2Prng::new();
+        let mut pairs = 0;
+        for _ in 0..50 {
+            let mut world = WorldState::new(db.edition);
+            for slot in 0..CROWD {
+                let edition = Edition::ALL[rng.next(1, 5) as usize];
+                let object = &mut world.pool.slots[slot];
+                object.reset();
+                let id = number(db, edition, DAVIS);
+                object.file_idx = db.file_idx_by_id(id).expect("a fighter");
+                (object.x, object.y) = (rng.next(1, 900), -rng.next(1, 90));
+                object.facing = rng.next(1, 2) as u8;
+                let frames = [0, 9, 220, PLAIN_BLOW, FAR_GRAB, FAR_BLOW];
+                set_frame(object, frames[rng.next(1, 6) as usize]);
+                world.pool.exists[slot] = true;
+            }
+            let mut expected = Vec::new();
+            for first in 0..CROWD {
+                for second in first + 1..CROWD {
+                    let [first, second] = [first, second].map(|slot| ObjSlot(slot as u16));
+                    let both = [(first, second), (second, first)].into_iter();
+                    expected.extend(
+                        both.filter(|&(by, to)| is_broadphase_overlap(&world.pool, db, by, to)),
+                    );
+                }
+            }
+            let mut found = Vec::new();
+            sweep_broadphase_pairs(&mut world.pool, db, &mut found);
+            assert_eq!(found, expected);
+            pairs += found.len();
+        }
+        assert!(pairs > 1000, "{pairs}");
+    }
+}
+
+const LEFT: InputState = InputState {
+    left: true,
+    ..NO_KEYS
+};
+
+const NO_KEYS: InputState = InputState {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    attack: false,
+    jump: false,
+    defend: false,
+};
+
+#[test]
+fn a_wall_of_ntsd_stops_everybody() {
+    for db in all_together() {
+        let walk = |by: Edition, victim: Edition| {
+            let ids = [by, victim].map(|edition| number(db, edition, DAVIS));
+            let mut world = face_off(db, ids[0], FAR_WALL, ids[1]);
+            for _ in 0..60 {
+                step(&mut world, db, [NO_KEYS, LEFT]);
+            }
+            world.pool.slots[1].x
+        };
+        let stopped = walk(Edition::Ntsd, Edition::Ntsd);
+        assert!(stopped > 600, "{stopped}");
+        for victim in Edition::ALL
+            .into_iter()
+            .filter(|edition| !edition.is_ntsd())
+        {
+            let about = format!("{victim:?} in {:?}", db.edition);
+            assert_eq!(walk(Edition::Ntsd, victim), stopped, "{about}");
+            // Nobody else has such walls.
+            assert!(walk(Edition::Kate1, victim) < 550, "{about}");
+        }
+    }
+}
+
+/// The trees of NTSD take hold of people and let them jump through, on frames that nobody else has.
+#[test]
+fn a_grab_that_somebody_cannot_go_along_with_passes_by() {
+    /// Where the grab begins for whoever does it, and the jump.
+    const CATCHING: usize = 120;
+    const TREE_JUMP: i32 = 17;
+    for victim in Edition::ALL {
+        let guests: &[_] = if victim.is_ntsd() { &[] } else { &[victim] };
+        let mut db = synthetic_db_with_guests(Edition::Ntsd, guests);
+        let (index, _) = db.file_by_id(DAVIS).expect("a fighter");
+        let frames = &mut db.files[index.as_usize()].frames;
+        frames.get_mut(CATCHING).expect("a frame").cpoint.vaction = TREE_JUMP;
+        let mut world = face_off(&db, DAVIS, FAR_GRAB, number(&db, victim, DAVIS));
+        assert!(reaches(&db, &mut world), "{victim:?}");
+        wait(&mut world, &db, 1);
+        let [tree, other] = [0, 1].map(|slot| &world.pool.slots[slot]);
+        if victim.is_ntsd() {
+            assert_eq!((tree.cpoint_catcher, other.cpoint_caught), (1, 0));
+            continue;
+        }
+        assert_eq!((tree.cpoint_catcher, tree.shaking), (-1, 0), "{victim:?}");
+        assert_eq!((other.cpoint_caught, other.shaking), (-1, 0), "{victim:?}");
+        assert_eq!((other.hp, state(&db, other)), (500, 0), "{victim:?}");
+    }
+}
+
+/// Moves that only reach for hidden bodies, and where they begin: the fighter, the frame and the way
+/// to the victim.
+const HIDDEN_MOVES: &[(&str, u32, u32, i32)] = &[
+    ("Sakura's grab after a blow", 1, 306, 30),
+    ("Sakura's grab while running", 1, 85, 40),
+    ("Naruto's rasengan", 2, 256, 140),
+    ("Naruto's rendan", 2, 295, 60),
+    ("Shino's grab after a blow", 5, 318, 30),
+    ("Neji's grab after a blow", 18, 155, 30),
+    ("Neji's hakke", 18, 360, 60),
+    ("Jiraiya's rasengan", 21, 235, 60),
+    ("Shikamaru's shadow", 22, 240, 60),
+    ("Kakuzu's hearts", 57, 385, 80),
+];
+
+/// The same for objects.
+const HIDDEN_OBJECTS: &[(&str, u32, u32, i32)] = &[
+    ("black fire", 205, 84, 0),
+    ("a trap of wood", 205, 117, 40),
+    ("sand", 205, 193, 40),
+    ("a snake", 205, 315, 40),
+    ("a rat of ink", 207, 115, 40),
+    ("a flame", 211, 1, 40),
+    ("a crow", 220, 31, 40),
+    ("Manda", 223, 8, 40),
+    ("a worm of clay", 407, 60, 40),
+    ("a spider", 438, 53, 0),
+    ("a ball of the four tails", 446, 31, 40),
+    ("the creature of air", 450, 50, 40),
+    ("the creature of thunder", 451, 67, -120),
+    ("the creature of fire", 452, 85, 0),
+    ("the creature of earth", 453, 11, 40),
+    ("a paralysing shadow", 462, 5, 40),
+    ("a trap of wire", 462, 205, 0),
+    ("falling feathers", 462, 255, 40),
+    ("Kakuzu's arm", 499, 0, 40),
+    ("needles of ice", 516, 53, 40),
+    ("a field of ice", 516, 80, 40),
+];
+
+/// Lets go of an object of team 1 that far before player 2. Player 1 is far away.
+fn send(db: &AssetDb, id: u32, frame: u32, way: i32, victim: u32) -> WorldState {
+    const SLOT: usize = 60;
+    let mut world = face_off(db, 2, 0, victim);
+    place(&mut world.pool.slots[0], 1500);
+    let object = &mut world.pool.slots[SLOT];
+    object.reset();
+    object.file_idx = db.file_idx_by_id(id).expect("an object");
+    (object.team, object.hp) = (1, 500);
+    (object.z, object.z_position) = (400, 400.0);
+    place(object, 640 - way);
+    set_frame(object, frame);
+    world.pool.exists[SLOT] = true;
+    world
+}
+
+fn place(object: &mut Object, x: i32) {
+    (object.x, object.x_position) = (x, f64::from(x));
+}
+
+/// NTSD with everybody else as a guest, from the real files.
+fn real_ntsd_with_guests() -> AssetDb {
+    let dist = DistDir::locate();
+    let load = |edition| dist.load_vfs(edition, DATA_EXTENSIONS);
+    let guests = Edition::ALL.into_iter().filter(|guest| !guest.is_ntsd());
+    let files: Vec<_> = guests.map(|guest| (guest, load(guest))).collect();
+    let guests = files.iter().map(|(guest, files)| (*guest, files));
+    db_with_guests(Edition::Ntsd, &load(Edition::Ntsd), guests)
+}
+
+/// A move does the same to a guest as to somebody of NTSD: they lose as much and are held as long.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_moves_for_hidden_bodies_work_on_everybody() {
+    /// Longer than anybody is held.
+    const TICKS: usize = 260;
+    /// Naruto, who is as heavy as Davis.
+    const NINJA: u32 = 2;
+    let db = real_ntsd_with_guests();
+    let watch = |mut world: WorldState, ticks: usize| {
+        let mut held = 0;
+        for _ in 0..ticks {
+            wait(&mut world, &db, 1);
+            held += u32::from(state(&db, &world.pool.slots[1]) == HELD);
+        }
+        (500 - world.pool.slots[1].hp, held)
+    };
+    let mut wrong = Vec::new();
+    let mut compare = |about: &str, holds: bool, play: &dyn Fn(u32) -> (i32, u32)| {
+        let at_home = play(NINJA);
+        // A shadow holds without hurting anybody.
+        let works = if holds { at_home.1 } else { at_home.0 as u32 };
+        assert!(works > 0, "{about} does nothing in NTSD: {at_home:?}");
+        for guest in Edition::ALL.into_iter().filter(|guest| !guest.is_ntsd()) {
+            let away = play(number(&db, guest, DAVIS));
+            if away != at_home {
+                wrong.push(format!("{about}: {guest:?} {away:?}, not {at_home:?}"));
+            }
+        }
+    };
+    for &(about, fighter, frame, way) in HIDDEN_MOVES {
+        compare(about, true, &|victim| {
+            let mut world = face_off(&db, fighter, frame, victim);
+            place(&mut world.pool.slots[0], 640 - way);
+            world.pool.slots[0].facing = 0;
+            watch(world, TICKS)
+        });
+    }
+    for &(about, id, frame, way) in HIDDEN_OBJECTS {
+        compare(about, false, &|victim| {
+            let (hurt, held) = watch(send(&db, id, frame, way, victim), 100);
+            // Either is an effect.
+            (hurt + held as i32, held)
+        });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A cage has walls for hidden bodies alone. A tree would take hold of guests again and again.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_walls_stop_everybody_and_trees_let_go() {
+    const CAGE: (u32, u32) = (441, 145);
+    const TREE: (u32, u32) = (417, 90);
+    const RIGHT: InputState = InputState {
+        right: true,
+        ..NO_KEYS
+    };
+    let db = real_ntsd_with_guests();
+    for edition in Edition::ALL {
+        let victim = number(&db, edition, if edition.is_ntsd() { 2 } else { DAVIS });
+        let walk = |mut world: WorldState| {
+            for _ in 0..60 {
+                step(&mut world, &db, [NO_KEYS, RIGHT]);
+            }
+            world.pool.slots[1].x - 640
+        };
+        let mut open = face_off(&db, 2, 0, victim);
+        place(&mut open.pool.slots[0], 1500);
+        let (open, caged) = (walk(open), walk(send(&db, CAGE.0, CAGE.1, -60, victim)));
+        assert!(open > 150 && caged < 60, "{edition:?}: {open}, {caged}");
+        if edition.is_ntsd() {
+            continue;
+        }
+        for way in (-120..=120).step_by(20) {
+            let mut world = send(&db, TREE.0, TREE.1, way, victim);
+            for tick in 0..300 {
+                wait(&mut world, &db, 1);
+                let state = state(&db, &world.pool.slots[1]);
+                assert_eq!(state, 0, "{edition:?}, {way} before a tree, tick {tick}");
+            }
+        }
+    }
 }

@@ -196,6 +196,12 @@ pub const HIDDEN_GRAB: u32 = 310;
 pub const DRAINING_GRAB: u32 = 311;
 pub const DEADLY_GRAB: u32 = 312;
 
+/// Frames on which any of those fighters reaches for the hidden bodies of NTSD and for nothing else,
+/// with a grab, a blow and a wall.
+pub const FAR_GRAB: u32 = 313;
+pub const FAR_BLOW: u32 = 314;
+pub const FAR_WALL: u32 = 315;
+
 /// A fighter whose numbers mean what they do in the files of the edition.
 fn with_own_frames(edition: Edition, fighter: &str) -> String {
     let anchor = "centerx: 39 centery: 79";
@@ -205,6 +211,21 @@ fn with_own_frames(edition: Edition, fighter: &str) -> String {
         format!("{anchor} {BODY} {}", itr(3, &acts))
     };
     let mut f = Frames(String::new());
+    let far = |kind, attributes: &str| {
+        let itr = itr(kind, attributes).replace("y: 12", "y: 80000");
+        format!("{anchor} {BODY} {itr}")
+    };
+    let grab_far = far(3, "catchingact: 120 120 caughtact: 130 130 vrest: 1");
+    f.add(FAR_GRAB, "far_grab", 3, 3, 999, &grab_far);
+    f.add(
+        FAR_BLOW,
+        "far_blow",
+        3,
+        3,
+        999,
+        &far(0, "vrest: 20 injury: 40 fall: 70"),
+    );
+    f.add(FAR_WALL, "far_wall", 3, 3, FAR_WALL, &far(14, "vrest: 1"));
     let replaced: &[u32] = if edition.is_ntsd() {
         f.add(200, "mpdrain", 15, 0, 201, anchor);
         f.add(201, "mpdrain", 15, 0, 999, &format!("{anchor} mp: -45"));
@@ -251,8 +272,35 @@ fn with_own_frames(edition: Edition, fighter: &str) -> String {
             "itr: kind: 3 x: 34 y: 12 w: 50 h: 60 catchingact: 120 120 caughtact: 130 130",
             "itr: kind: 3 x: 34 y: 12 w: 50 h: 60 catchingact: 394 394 caughtact: 396 396",
         );
+        text = with_hidden_bodies(&text);
     }
     text + &f.0
+}
+
+/// Gives fighters the second body that most of them have in NTSD, unless they are hurt or lie down.
+fn with_hidden_bodies(fighter: &str) -> String {
+    const STATES: [&str; 9] = [
+        "state: 0 ",
+        "state: 1 ",
+        "state: 2 ",
+        "state: 3 ",
+        "state: 4 ",
+        "state: 5 ",
+        "state: 7 ",
+        "state: 10 ",
+        "state: 17 ",
+    ];
+    let bodies = format!("{BODY} {}", BODY.replace("y: 18", "y: 80000"));
+    let mut text = String::new();
+    for line in fighter.lines() {
+        if STATES.iter().any(|state| line.contains(state)) {
+            text.push_str(&line.replace(BODY, &bodies));
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    text
 }
 
 const STAGES: &str = "

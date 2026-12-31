@@ -21,6 +21,7 @@ use crate::cli::CliConfig;
 use crate::gpu::{AdapterChoice, DesktopGpu};
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
+use crate::on_time::OnTime;
 use crate::pacing::{sleep_ms, PresentGate};
 use crate::watcher::HotReloadWatcher;
 
@@ -73,6 +74,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         gpu_error: None,
         gate: PresentGate::default(),
         last_instant: Instant::now(),
+        on_time: None,
         drawn_frames: 0,
         held_vks: BTreeSet::new(),
         alt_down: false,
@@ -169,6 +171,8 @@ struct DesktopApp<H: DesktopEngineHost> {
     gate: PresentGate,
     /// When the host was last given time.
     last_instant: Instant,
+    /// There while others wait for this program, even if nobody sees its window.
+    on_time: Option<OnTime>,
     /// Pictures the host has drawn, for `--frames N`.
     drawn_frames: u64,
     held_vks: BTreeSet<u8>,
@@ -546,6 +550,10 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 return;
             }
             self.gate.on_logic_tick();
+            let others_wait = self.host.others_wait();
+            if others_wait != self.on_time.is_some() {
+                self.on_time = others_wait.then(OnTime::begin);
+            }
         }
         self.pump_audio_ring();
 

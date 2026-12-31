@@ -25,6 +25,11 @@ cpal = "0.18"
 arboard = { version = "3.6", default-features = false }
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# 联机时请系统不要放慢看不见的窗口。winit 和 arboard 已经带入这两个包。
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+
 [dev-dependencies]
 lf2-golden.workspace = true
 lf2-testkit.workspace = true

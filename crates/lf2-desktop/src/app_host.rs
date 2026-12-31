@@ -304,6 +304,10 @@ impl DesktopEngineHost for AppDesktopHost {
         self.room_run
     }
 
+    fn others_wait(&self) -> bool {
+        self.room.is_some() || self.app.rollback.is_some()
+    }
+
     fn failure(&self) -> Option<String> {
         self.room_failure.clone()
     }

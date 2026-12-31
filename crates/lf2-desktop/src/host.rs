@@ -70,6 +70,11 @@ pub trait DesktopEngineHost: 'static {
         false
     }
 
+    /// Whether others play with this game right now, so that theirs stop when it is late.
+    fn others_wait(&self) -> bool {
+        false
+    }
+
     /// Why the run did not do what it was started for, once that is clear. A run without a window
     /// ends with it as its error.
     fn failure(&self) -> Option<String> {

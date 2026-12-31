@@ -323,6 +323,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let mut host = computer();
+        assert!(!host.others_wait());
         let cfg = ["--room-create", "--room-relay", &address];
         host.start_room(&CliConfig::parse_args(cfg).unwrap())
             .unwrap();
@@ -358,5 +359,6 @@ mod tests {
         assert_eq!(keys(&host), (0x10, 0x10));
         host.on_focus_lost();
         assert_eq!(keys(&host), (0, 0), "the window has lost the keyboard");
+        assert!(host.others_wait(), "or nobody could rely on its timers");
     }
 }

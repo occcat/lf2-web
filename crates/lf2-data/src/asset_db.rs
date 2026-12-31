@@ -254,6 +254,9 @@ impl AssetDb {
 
     /// Registers or hot-updates a pure-Lua entity directly into `self.files` (preserving
     /// `FileIdx` stability in-place so live fighters retain HP, MP, kinematics, and `EntityVars`!).
+    ///
+    /// Refuses a number from [`GUEST_ID_SPAN`] on, with guests or without. It would replace somebody
+    /// of a guest, and count as whoever has the rest of that number in the original.
     pub fn register_lua_entity(&mut self, def: &EntityScriptDef) -> Option<(u32, FileIdx)> {
         let numeric_id = if let Some(&existing) = self.lua_name_to_id.get(&def.id) {
             existing
@@ -267,6 +270,9 @@ impl AssetDb {
             self.next_dynamic_id = self.next_dynamic_id.saturating_add(1);
             id
         };
+        if numeric_id >= GUEST_ID_SPAN {
+            return None;
+        }
 
         let mut sound_cache = SoundPathCache::resume(self.sound_paths.clone(), self.guests.len());
         let lookup = self.lua_name_to_id.clone();
@@ -1017,7 +1023,7 @@ id: 4 file: bg\hkc.dat
     fn without_guests_an_id_means_the_same_everywhere() {
         for edition in Edition::ALL {
             let mut db = AssetDb::empty(edition);
-            // Lua mods may choose any number.
+            // The data of the original may have any number.
             let ids = [1, 38, 200, 10_000, GUEST_ID_SPAN, GUEST_ID_SPAN + 38];
             for id in ids {
                 add(&mut db, None, id);

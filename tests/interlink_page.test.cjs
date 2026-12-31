@@ -32,7 +32,7 @@ function pageAt(address, {supported = true} = {}) {
   });
   vm.runInContext([
     'let activeEdition, activeManifest;',
-    ...['const GUESTS_OF = ', 'let interlink = ', 'function interlinkProblem(', 'const guestsFor = ', 'function showInterlink(', 'function readInterlink(',
+    ...['const GUESTS_OF = ', 'const guestLabel = ', 'let interlink = ', 'function interlinkProblem(', 'const guestsFor = ', 'function showInterlink(', 'function readInterlink(',
       'let addressFollows = ', 'function showInterlinkInAddress(', 'const GUEST_ID_SPAN = ', 'const guestEditions = ', 'const roster = ',
       'const engineId = ', 'const keyOf = ', 'const homeOf = ', 'const plays = ', 'function visibleCharacter(',
       "document.getElementById('btnInterlink').onclick = "].map(piece),
@@ -85,9 +85,26 @@ test('a page that could not start with guests can go on without them', () => {
   assert.deepEqual([page.shown()[0], page.address()], [false, '?ed=ver3']);
 });
 
+test('the other way round, the fighters of Kate come along', () => {
+  const page = pageAt('?ed=ntsd');
+  page.run('mount("ntsd")');
+  assert.deepEqual([page.shown(), page.address()], [[false, 'false', false, '凯特角色'], '?ed=ntsd']);
+  page.run('flip()');
+  assert.deepEqual([page.shown(), page.address()], [[true, 'true', false, '凯特角色'], '?ed=ntsd&guest=ver3']);
+
+  const again = pageAt(page.address());
+  assert.equal(again.run('readInterlink("ver3", "ntsd")'), '');
+  again.run('mount("ntsd")');
+  assert.deepEqual([again.shown(), again.address()], [page.shown(), page.address()]);
+  // The switch stays on for whoever comes along in the next edition.
+  again.run('mount("ver3")');
+  assert.deepEqual([again.shown(), again.address()], [[true, 'true', false, '火影角色'], '?ed=ver3&guest=ntsd']);
+  assert.equal(pageAt('').run('readInterlink("ntsd", "ntsd")'), '不认识网址里的客方版本');
+});
+
 test('where there are no guests the switch is greyed out and says why', () => {
   for (const [edition, supported, reason] of [
-    ['ntsd', true, '稍后提供'], ['vanilla', true, '此版本不支持'], ['ver1', false, '引擎尚未支持'], ['ntsd', false, '稍后提供'],
+    ['vanilla', true, '此版本不支持'], ['ver1', false, '引擎尚未支持'], ['ntsd', false, '引擎尚未支持'],
   ]) {
     const page = pageAt(`?ed=${edition}&guest=ntsd`, {supported});
     assert.equal(page.run(`readInterlink("ntsd", "${edition}")`), reason);
@@ -99,7 +116,7 @@ test('where there are no guests the switch is greyed out and says why', () => {
   page.run('mount("ver1")');
   assert.deepEqual(page.shown(), [false, 'false', false, '火影角色']);
   // Changing to an edition that cannot have guests turns it off for good.
-  page.run('flip(); mount("ntsd"); mount("ver1")');
+  page.run('flip(); mount("vanilla"); mount("ver1")');
   assert.deepEqual([page.shown()[0], page.address()], [false, '?ed=ver1']);
 });
 
@@ -139,8 +156,10 @@ test('a room can turn the switch, and the switch stays as it is without one', ()
     assert.deepEqual([vm.runInContext('interlink', context), mounted], [after, ['ver2']]);
   }
   const page = pageAt('');
-  assert.deepEqual(plain(page.run("['ver1', 'ver2', 'ver3', 'ntsd', 'vanilla'].map(guestsFor)")), [['ntsd'], ['ntsd'], ['ntsd'], [], []]);
+  assert.deepEqual(plain(page.run("['ver1', 'ver2', 'ver3', 'ntsd', 'vanilla'].map(guestsFor)")), [['ntsd'], ['ntsd'], ['ntsd'], ['ver3'], []]);
   assert.deepEqual(plain(pageAt('', {supported: false}).run("guestsFor('ver1')")), []);
+  assert.deepEqual(plain(page.run("['ver1', 'ver2', 'ver3', 'ntsd', 'vanilla'].map(key => guestLabel(key) ?? '')")),
+    ['火影角色', '火影角色', '火影角色', '凯特角色', '']);
 });
 
 test('the window for rooms knows how the engine numbers fighters', () => {

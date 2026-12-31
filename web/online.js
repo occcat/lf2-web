@@ -97,7 +97,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     main.innerHTML = `<div class="fields">
       <label>昵称<input id="netName" maxlength="16" autocomplete="off" value="${esc(name)}"></label>
       <label>创建房间的版本${select('edition', '游戏版本', editions, game.getEdition())}</label>
-      <label class="check"><input id="netGuests" type="checkbox"><span>带上火影角色</span></label>
+      <label class="check"><input id="netGuests" type="checkbox"><span id="netGuestsLabel"></span></label>
     </div>
     <button class="primary" id="netCreate">创建房间</button>
     <div class="divider-text">或加入已有房间</div>
@@ -105,7 +105,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       <input id="netCode" class="code" aria-label="房间号" placeholder="6 位房间号" inputmode="numeric" maxlength="6" value="${esc(code)}">
       <button id="netJoin">加入房间</button>
     </div>
-    <small>支持 2–4 人对战、合作闯关和生存挑战。加入时自动切换到房间的版本，带不带火影角色也跟着房间。双方需使用同一服务和相同的游戏数据。</small>
+    <small>支持 2–4 人对战、合作闯关和生存挑战。加入时自动切换到房间的版本，带不带别的版本的角色也跟着房间。双方需使用同一服务和相同的游戏数据。</small>
     <details><summary>联机服务</summary><input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}"></details>`;
     // As the switch of the page says, until the player says something else. Not every edition can have guests.
     const edition = byId('net-edition'), along = byId('netGuests');
@@ -114,6 +114,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     edition.onchange = () => {
       along.disabled = !game.guestsFor(edition.value).length;
       along.checked = wish && !along.disabled;
+      byId('netGuestsLabel').textContent = '带上' + (game.guestLabel(edition.value) ?? '别的版本的角色');
     };
     edition.onchange();
     byId('netCreate').onclick = () => enter('create');
@@ -509,7 +510,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } else if (m.type === 'room') {
       // An older relay does not hear that a new room should have guests, and nobody would see them.
       if (!same(m.guests, guests)) {
-        farewell = rev < 4 ? '联机服务的版本较旧，房间不能带上火影角色。更新服务，或者不带他们再创建'
+        farewell = rev < 4 ? '联机服务的版本较旧，房间不能带上别的版本的角色。更新服务，或者不带他们再创建'
           : '房间带着的版本与本页不同，请重新加入';
         notice(farewell, true);
         return depart();

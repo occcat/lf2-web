@@ -349,9 +349,11 @@ async function apart(edition, kind, host, trip, trouble) {
         // The player of the page walks up to the other one and hits. Once that one has fallen, this leaves the score board.
         turn = Math.floor(now / 130);
         const all = state(m).fighters, me = all.find(f => f.slot === slot), goal = all.find(f => f.slot === 1 - slot);
-        const chase = goal?.hp > 0 && me?.hp > 0, beside = chase && Math.abs(goal.x - me.x) < 60;
-        const level = chase && Math.abs(goal.z - me.z) < 10, hit = turn % 2 ? 8 : 0;
-        const keys = !chase ? hit : (level ? 0 : goal.z > me.z ? 64 : 128) | (beside && level && hit || (goal.x > me.x ? 16 : 32));
+        const chase = goal?.hp > 0 && me?.hp > 0, dx = chase ? goal.x - me.x : 0, dz = chase ? goal.z - me.z : 0;
+        // Now and then it hits on the way too, or a stone can hold it up for good. With a direction the blow throws what
+        // is in its hands. Swung again and again from the same spot, a weapon may never reach the other one.
+        const hit = turn % 2 && (Math.abs(dx) < 90 || turn % 8 === 1) ? 8 : 0;
+        const keys = !chase ? hit : (dx > 0 ? 16 : 32) | (hit || (Math.abs(dz) < 10 ? 0 : dz > 0 ? 64 : 128));
         for (const [i, key] of [...'WSADJKL'].entries()) m._lf2_web_send_vk(key.charCodeAt(0), keys & (128 >> i) ? 1 : 0);
       }
       engine.advance(now);

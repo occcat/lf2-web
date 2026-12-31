@@ -17,8 +17,10 @@ pub use lf2_app::battle_render::{
     BattleRenderConfig,
 };
 pub use lf2_app::{HostCallbackEvent, Lf2App};
+use lf2_app::{RoomOutcome, RoomSetup};
 use lf2_audio::{AudioCommand, RealtimeMixer, SampleFormat, STREAM_ABI_VERSION};
 pub use lf2_core::Edition;
+use lf2_net::DATAGRAM_BYTES;
 use lf2_render::compose::{COMPOSE_ABI, COMPOSE_GLSL, QUADS_PER_ROW, WORDS_PER_ROW};
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
@@ -998,6 +1000,135 @@ pub unsafe extern "C" fn lf2_web_rollback_pop_datagram(out_ptr: *mut u8, cap: us
     with_host(|host| host.app.rollback_pop_datagram(out))
 }
 
+/// The version of the rules for rollback matches of a room, `0` if this page cannot play one. It
+/// can change with the edition and with mods.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_rules() -> u32 {
+    with_host(|host| host.app.rollback_rules())
+}
+
+/// Sets a match of a room up that stays in step by rollback. It takes what
+/// `lf2_web_online_begin` takes, and the health of `lf2_web_online_start_hp`. The match waits for
+/// `lf2_web_rollback_start`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn lf2_web_rollback_begin_room(
+    mode: i32,
+    map: i32,
+    difficulty: i32,
+    start_hp: i32,
+    seed: u32,
+    local: i32,
+    s0: u32,
+    s1: u32,
+    s2: u32,
+    s3: u32,
+    s4: u32,
+    s5: u32,
+    s6: u32,
+    s7: u32,
+) -> i32 {
+    let setup = RoomSetup {
+        mode,
+        map,
+        difficulty,
+        seed,
+        local,
+        slots: [s0, s1, s2, s3, s4, s5, s6, s7],
+        start_hp,
+    };
+    with_host(|host| i32::from(host.app.rollback_begin_room(&setup)))
+}
+
+/// Stands for the state before the first tick. The players compare it before they start.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_start_hash() -> u32 {
+    with_host(|host| host.app.rollback_start_hash())
+}
+
+/// Lets the match begin that `lf2_web_rollback_begin_room` has set up.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_start() -> i32 {
+    with_host(|host| i32::from(host.app.rollback_start()))
+}
+
+/// Runs the ticks that are due, without drawing. `now_ms` is on the same clock as that of
+/// `lf2_frame_tick`, and both can be called in any order. `0` if there is no rollback match.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_advance(now_ms: f64) -> i32 {
+    with_host(|host| i32::from(host.app.rollback_advance(now_ms)))
+}
+
+/// Takes in a datagram that the relay got from the player in seat `from`. `0` if it is not from
+/// there, or not for this match.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_rollback_receive(from: u32, ptr: *const u8, len: usize) -> i32 {
+    let Some(bytes) = (unsafe { bytes_from_raw(ptr, len) }) else {
+        return -22;
+    };
+    with_host(|host| i32::from(host.app.rollback_receive(from, bytes)))
+}
+
+/// Writes what has to be sent to `out_ptr[..cap]`, and returns how many bytes that are. Each
+/// datagram is one byte with the seat of the player whom it is for, and 48 bytes to send there.
+/// What does not fit stays for the next call.
+///
+/// # Safety
+/// `out_ptr` must point to at least `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_rollback_take_datagrams(out_ptr: *mut u8, cap: usize) -> i32 {
+    if out_ptr.is_null() {
+        return -22;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, cap) };
+    with_host(|host| {
+        let mut written = 0;
+        for record in out.chunks_exact_mut(1 + DATAGRAM_BYTES) {
+            let Some((to, data)) = host.app.rollback_take_datagram() else {
+                break;
+            };
+            record[0] = to;
+            record[1..].copy_from_slice(&data);
+            written += record.len();
+        }
+        written as i32
+    })
+}
+
+/// Lets go of all keys, as `lf2_web_online_clear_input` does.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_clear_input() {
+    with_host(|host| host.app.rollback_clear_input());
+}
+
+/// Where the match of the room is: `0` there is none, `1` it waits for its start, `2` it runs,
+/// `3` its outcome is certain, `4` the players do not see the same match any more.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_phase() -> i32 {
+    with_host(|host| host.app.rollback_phase() as i32)
+}
+
+/// How the last rollback match of a room ended: `{"frame":..,"hash":..,"result":..}`, or `null`
+/// until that is certain. It stays after `lf2_web_rollback_end`.
+#[no_mangle]
+pub extern "C" fn lf2_web_rollback_outcome_json() -> *const c_char {
+    with_host(|host| {
+        let outcome = host.app.rollback_outcome();
+        let json = outcome.map_or("null".to_owned(), |outcome| {
+            let RoomOutcome {
+                frame,
+                hash,
+                result,
+            } = outcome;
+            format!("{{\"frame\":{frame},\"hash\":{hash},\"result\":{result}}}")
+        });
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_web_rollback_stats_json() -> *const c_char {
     with_host(|host| {
@@ -1884,6 +2015,69 @@ jump_distancez 3.0
         }
         a.online_end();
         assert_eq!(a.online_hash(), 0);
+    }
+
+    /// Goes through the exports like the page does: three players, of whom this is the second one.
+    #[test]
+    fn a_rollback_match_of_a_room_goes_through_the_c_abi() {
+        const RECORD: usize = 1 + DATAGRAM_BYTES;
+        let outcome =
+            || unsafe { std::ffi::CStr::from_ptr(lf2_web_rollback_outcome_json()) }.to_str();
+        let fighter = |id: u32, team: u32| id | team << 16;
+        let [a, b, c] = [fighter(1, 1), fighter(11, 2), fighter(30, 1)];
+        with_host(|host| {
+            populate_synthetic_vfs(host);
+            assert_eq!(host.qa_init(0), 5);
+        });
+        assert_eq!(lf2_web_rollback_rules(), 1);
+        assert_eq!(lf2_web_rollback_phase(), 0);
+        assert_eq!(lf2_web_rollback_advance(0.0), 0);
+        assert_eq!(lf2_web_rollback_start(), 0);
+        let begin =
+            |start_hp| lf2_web_rollback_begin_room(0, 2, 1, start_hp, 7, 1, a, b, c, 0, 0, 0, 0, 0);
+        assert_eq!(begin(600), 0, "nobody can choose that health");
+        assert_eq!(begin(1000), 1);
+        assert_eq!(lf2_web_rollback_phase(), 1);
+        let start_hash = lf2_web_rollback_start_hash();
+        with_host(|host| {
+            let world = &host.app.world;
+            assert_eq!(start_hash, world.state_hash32());
+            assert_eq!(world.pool.slots[1].hp, 1000);
+            assert_eq!(world.pool.slots[1].team, 2);
+        });
+        assert_eq!(lf2_web_rollback_start(), 1);
+        assert_eq!(lf2_web_rollback_phase(), 2);
+        assert_eq!(lf2_web_rollback_start_hash(), 0, "it has begun");
+        assert_eq!(lf2_web_rollback_advance(100.0), 1);
+
+        // One datagram for each of the others. What does not fit waits.
+        let mut out = [0xEE; 2 * RECORD];
+        unsafe {
+            assert_eq!(lf2_web_rollback_take_datagrams(ptr::null_mut(), 99), -22);
+            assert_eq!(lf2_web_rollback_take_datagrams(out.as_mut_ptr(), 48), 0);
+            let size = RECORD as i32;
+            let rest = out[RECORD..].as_mut_ptr();
+            assert_eq!(lf2_web_rollback_take_datagrams(rest, RECORD + 9), size);
+            assert_eq!(
+                lf2_web_rollback_take_datagrams(out.as_mut_ptr(), RECORD),
+                size
+            );
+            assert_eq!(lf2_web_rollback_take_datagrams(out.as_mut_ptr(), RECORD), 0);
+        }
+        assert_eq!((out[RECORD], out[0]), (0, 2));
+        let sent = lf2_net::InputDatagram::decode(&out[1..RECORD]).unwrap();
+        assert_eq!((sent.sender_id(), sent.current_tick), (1, 1));
+
+        // The same one could have come from seat 0, but not from another seat than it says.
+        let mut data = out[1..RECORD].to_vec();
+        data[1] &= 0xF0;
+        let receive = |from| unsafe { lf2_web_rollback_receive(from, data.as_ptr(), data.len()) };
+        assert_eq!([receive(0), receive(1), receive(2)], [1, 0, 0]);
+
+        assert_eq!(outcome(), Ok("null"));
+        lf2_web_rollback_clear_input();
+        lf2_web_rollback_end();
+        assert_eq!(lf2_web_rollback_phase(), 0);
     }
 
     #[test]

@@ -992,3 +992,48 @@ test('cancelling and leaving end a rollback match as any other, and what comes l
     assert.equal(a.events.length, seen);
   }
 });
+
+test('datagrams are left out for a line that falls behind, and everything else is not', () => {
+  const {team: [a, b, c], begin} = apart([1, 1, 1]), g = begin();
+  let behind = true;
+  b.behind = () => behind;
+  const both = data => a.post({...g, type: 'dgram', out: [[1, data], [2, data]]});
+  both('AAAA');
+  assert.deepEqual([b.all('dgram').length, c.all('dgram').length], [0, 1]);
+  behind = false;
+  both('BBBB');
+  assert.deepEqual([b.last('dgram').data, c.all('dgram').length], [['BBBB'], 2]);
+  behind = true;
+  c.post({...g, type: 'abort'});
+  assert.match(b.last('ended').reason, /已取消/);
+});
+
+test('every transport knows that it is behind well before it gives the line up', {timeout: 20000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const team = [await client(t, 'ws', s.port), await client(t, 'http', s.port), await desktop(t, s.tcpPort), await client(t, 'udp', s.udpPort)];
+  let code;
+  for (const [i, c] of team.entries()) {
+    c.send({...base, type: i ? 'join' : 'create', code, config: {...config, bots: []}});
+    const seat = await c.get('seat');
+    code ??= seat.code;
+  }
+  const peers = s.rooms.rooms.get(code).members.map(m => m.peer);
+  // Nothing can be taken in while this runs, however fast the machine is.
+  for (const [i, count, size] of [[1, 96, 1], [3, 48, 1], [0, 1, 2e6], [2, 1, 2e6]]) {
+    while (peers[i].behind()) await new Promise(done => setTimeout(done, 5));
+    const kept = i === 1 ? count - 8 : count - 4; // Some of the news of the room may still be on the way.
+    for (let n = 0; n < count; n++) {
+      if (count > 1 && n < kept) assert.equal(peers[i].behind(), false, `${i} after ${n}`);
+      peers[i].send({type: 'x', data: letters(size)});
+    }
+    assert.equal(peers[i].behind(), true, String(i));
+  }
+  // All of them get over it and still have their seats.
+  for (const [i, c] of team.entries()) {
+    while (peers[i].behind()) await new Promise(done => setTimeout(done, 5));
+    c.send({type: 'ping', time: i});
+    assert.equal((await c.get('pong')).time, i);
+  }
+  assert(s.rooms.rooms.get(code).members.every((m, i) => m.peer === peers[i]));
+});

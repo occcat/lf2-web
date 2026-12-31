@@ -354,7 +354,8 @@ export class Rooms {
     g.heard?.set(p, this.now());
     for (const [to, all] of parts.entries()) {
       const {peer} = members[to];
-      if (!peer || !all.length) continue;
+      // What piles up for a slow line would cost the seat in the end. Clients send again what has not arrived.
+      if (!peer || !all.length || peer.behind?.()) continue;
       for (const data of peer.channel ? packets(all) : [all]) peer.send({type: 'dgram', game: g.id, epoch: g.epoch, from, data});
     }
   }

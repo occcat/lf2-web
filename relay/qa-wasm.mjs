@@ -1,10 +1,11 @@
 // Local game files required. Run after tools/build_engine.py --qa and npm ci --prefix relay.
-// node relay/qa-wasm.mjs [--long]
+// node relay/qa-wasm.mjs [--long | --rollback]
 import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
 import {WebSocket} from 'ws';
 import {open} from '../tools/qa_runtime.cjs';
 import {openLink} from './link.mjs';
+import {openLine} from './qa-line.mjs';
 import {PROTOCOL} from './rooms.mjs';
 import {listen} from './server.mjs';
 
@@ -13,14 +14,17 @@ const fighters = [11, 7, 8, 5];
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
 const hash = m => m._lf2_web_online_hash() >>> 0;
 
-function connect(server, kind) {
+// `take` gets every message first, and says whether it was for it. The others wait for get().
+function connect(server, kind, {url, take = () => false} = {}) {
   const web = kind === 'ws';
   const port = {ws: server.port, http: server.port, tcp: server.tcpPort, udp: server.udpPort}[kind];
-  const link = web ? new WebSocket('ws://127.0.0.1:' + port + '/ws') : openLink(kind, '127.0.0.1', port);
+  const link = web ? new WebSocket(url ?? 'ws://127.0.0.1:' + port + '/ws') : openLink(kind, '127.0.0.1', port);
   const queue = [], events = new EventEmitter();
   let closed = false;
   link.on('message', data => {
-    queue.push(web ? JSON.parse(data) : data);
+    const msg = web ? JSON.parse(data) : data;
+    if (take(msg)) return;
+    queue.push(msg);
     events.emit('wake');
   });
   const stop = () => { closed = true; events.emit('wake'); };
@@ -211,7 +215,118 @@ async function match(edition, mode, lost, long = false) {
   }
 }
 
-if (process.argv.includes('--long')) {
+// A rollback match, played until somebody has won. `kinds` has one entry for each player. Those on `line` reach the
+// relay over a bad line with these properties, the others directly.
+async function apart(edition, kinds, bots, bad) {
+  // The time of the engines passes so much faster, and the line is as much shorter. The relay allows each player 120
+  // messages in a second of ours, so it cannot be much more.
+  const SPEED = 3;
+  const server = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  const {trip, jitter, ...lost} = bad;
+  const line = await openLine({to: 'ws://127.0.0.1:' + server.port + '/ws', trip: trip / SPEED, jitter: jitter / SPEED, ...lost});
+  const now = () => performance.now() * SPEED;
+  const players = [], began = performance.now();
+  const config = {mode: 0, map: 2, difficulty: 1, delay: 3, auto: true, hp: 500, bots, rollback: true};
+  let clock;
+  try {
+    let code;
+    for (const [slot, kind] of kinds.entries()) {
+      const {Module} = await open(edition);
+      Module._lf2_web_set_master_volume(0);
+      Module._lf2_web_set_random_seed(slot + 1);
+      const player = {Module, engine: Module.rollback, sent: 0, turn: 0};
+      const take = msg => {
+        if (msg.type === 'dgram')
+          for (const data of msg.data) assert.ok(player.engine.receive(msg.from, Buffer.from(data, 'base64')), 'refused by ' + kind);
+        else if (msg.type === 'ended') player.ended = msg;
+        else return msg.type === 'pong';
+        return true;
+      };
+      const client = player.client = connect(server, kind === 'line' ? 'ws' : kind, {url: kind === 'line' ? line.url : undefined, take});
+      players.push(player);
+      await client.ready;
+      const rb = player.engine.rules();
+      assert.ok(rb > 0, 'the engine has no rollback for rooms');
+      client.send({v: PROTOCOL, edition, build: Module.UTF8ToString(Module._lf2_web_online_build()), rb, name: kind + slot,
+        fighter: fighters[slot], type: slot ? 'join' : 'create', code, config});
+      const seat = await client.get('seat');
+      assert.ok(seat.rev >= 3);
+      code ??= seat.code;
+    }
+    players.forEach(({client}) => client.send({type: 'ready', ready: true}));
+    let room;
+    do room = await players[0].client.get('room');
+    while (room.players.length !== kinds.length || !room.players.every(p => p.ready));
+    players[0].client.send({type: 'start'});
+    await Promise.all(players.map(async (player, slot) => {
+      const {client, engine} = player, prep = await client.get('prepare');
+      assert.equal(prep.rollback, engine.rules());
+      const {mode, map, difficulty, hp} = prep.config;
+      player.game = {game: prep.game, epoch: prep.epoch};
+      assert.ok(engine.beginRoom({mode, map, difficulty, hp, seed: prep.seed, slot, slots: prep.slots}));
+      client.send({...player.game, type: 'check', frame: 0, hash: engine.startHash()});
+      await client.get('go');
+      engine.start();
+    }));
+
+    // Everybody presses keys of their own, and holds them for some time.
+    const drive = (player, slot) => {
+      const {Module, engine, client, game} = player, turn = Math.floor((now() - began * SPEED) / 170);
+      if (turn !== player.turn) {
+        player.turn = turn;
+        const pick = (turn * 7 + slot * 3) % 11, keys = [16, 16 | 2, 32, 8, 8, 32 | 2, 64, 8, 4, 128, 8][pick];
+        for (const [i, key] of [...'WSADJKL'].entries()) Module._lf2_web_send_vk(key.charCodeAt(0), keys & (128 >> i) ? 1 : 0);
+      }
+      engine.advance(now());
+      const out = engine.takeDatagrams().map(({to, data}) => [to, Buffer.from(data).toString('base64')]);
+      while (out.length) {
+        client.send({...game, type: 'dgram', out: out.splice(0, 12)});
+        player.sent++;
+      }
+      const stats = engine.phase() === 'desync' ? engine.stats() : null;
+      assert.equal(stats, null, `player ${slot + 1} is out of step at frame ${stats?.desyncFrame}`);
+      if (engine.phase() === 'over' && !player.told) client.send({...game, type: 'finish', ...player.told = engine.outcome()});
+    };
+    const started = performance.now();
+    await new Promise((done, fail) => {
+      clock = setInterval(() => {
+        try {
+          for (const [slot, player] of players.entries()) if (!player.ended) drive(player, slot);
+          if (players.every(player => player.ended)) done();
+          assert.ok(performance.now() - started < 90000, 'nobody has won');
+        } catch (err) { fail(err); }
+      }, 4);
+    });
+    const seconds = (performance.now() - started) / 1000;
+    const {told} = players[0], {result} = players[0].ended;
+    assert.ok(told, players[0].ended.reason);
+    for (const [slot, player] of players.entries()) {
+      assert.deepEqual(player.told, told, `player ${slot + 1} has another result`);
+      assert.equal(player.ended.result, told.result);
+    }
+    const stats = players.map(({engine}) => engine.stats());
+    if (trip) assert.ok(stats.every(({totalRollbacks}) => totalRollbacks > 0), 'nothing had to be corrected');
+    console.log(JSON.stringify({edition, players: kinds.join(), bots: bots.length, ...bad, frames: told.frame, result,
+      again: stats.map(s => +(s.totalResimFrames / told.frame).toFixed(2)), waited: stats.map(s => s.stalledTicks),
+      messages: players.map(({sent}) => +(sent / seconds / SPEED).toFixed(1))}));
+  } finally {
+    clearInterval(clock);
+    players.forEach(({client, engine}) => { client.close(); engine.end(); });
+    await line.close();
+    await server.close();
+  }
+}
+
+if (process.argv.includes('--rollback')) {
+  const bot = team => ({fighter: 1, team});
+  // Two at a time, because each takes as long as the match.
+  for (const pair of [
+    [['vanilla', ['line', 'line'], [], {trip: 70, jitter: 20}], ['ver1', ['line', 'line', 'udp'], [bot(4)], {trip: 150, jitter: 40}]],
+    [['ntsd', ['line', 'http', 'tcp', 'udp'], [bot(1), bot(2)], {trip: 100, jitter: 60, loss: 2, drop: 5}],
+      ['ver2', ['line', 'line'], [bot(1), bot(2)], {trip: 0, jitter: 0}]],
+    [['ver3', ['line', 'line', 'line', 'line'], [], {trip: 70, jitter: 120, drop: 10}]],
+  ]) await Promise.all(pair.map(args => apart(...args)));
+} else if (process.argv.includes('--long')) {
   await match('vanilla', 0, 3, true);
 } else {
   for (const args of [['vanilla', 0, 0], ['ver1', 1, 1], ['ver2', 2, 2], ['ver3', 0, 3], ['ntsd', 1, 3]])

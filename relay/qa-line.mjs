@@ -29,11 +29,12 @@ export function lane({trip = 0, jitter = 0, loss = 0, drop = 0}, random = Math.r
 function pass(from, to, options, count = () => {}) {
   const arrival = lane(options), waiting = [];
   let timer;
+  const wind = () => { timer = setTimeout(deliver, Math.max(0, waiting[0].at - performance.now())); };
   const deliver = () => {
     timer = undefined;
     if (to.readyState === WebSocket.CONNECTING) return void to.once('open', deliver);
     while (waiting.length && waiting[0].at <= performance.now()) to.send(waiting.shift().text);
-    if (waiting.length) timer = setTimeout(deliver, waiting[0].at - performance.now());
+    if (waiting.length) wind();
   };
   from.on('message', data => {
     const text = data.toString(), type = text.match(/"type":"(\w+)"/)?.[1];
@@ -41,7 +42,7 @@ function pass(from, to, options, count = () => {}) {
     const at = arrival(performance.now(), type === 'dgram');
     if (at === null) return;
     waiting.push({at, text});
-    timer ??= setTimeout(deliver, at - performance.now());
+    if (!timer) wind();
   });
   from.on('close', () => { clearTimeout(timer); to.close(); }).on('error', () => to.close());
 }

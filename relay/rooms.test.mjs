@@ -6,7 +6,7 @@ import {WebSocket} from 'ws';
 import {listen} from './server.mjs';
 import {openLink} from './link.mjs';
 import {Rooms} from './rooms.mjs';
-import {Ordered} from './ordered.mjs';
+import {MAX_DATAGRAM, Ordered} from './ordered.mjs';
 
 const config = {mode: 0, delay: 3, difficulty: 1, map: 2, bots: [{fighter: 52,team: 2}]};
 const base = {edition: 'vanilla', build: 'a'.repeat(64), v: 1, name: '队员', fighter: 11};
@@ -565,7 +565,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.equal(b.events.length, seen);
   assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
   for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
-  assert.equal(b.last('seat').rev, 3);
+  assert.equal(b.last('seat').rev, 4);
 
   // It stays with the seat, over a lost line as well, and goes with the player.
   x.post({...base, type: 'join', code});
@@ -574,7 +574,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
   const back = fresh();
   back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
-  assert.equal(back.last('seat').rev, 3);
+  assert.equal(back.last('seat').rev, 4);
   assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
   back.post({type: 'leave'});
   assert.deepEqual(ping(x).rtts, [41, 80]);
@@ -1090,4 +1090,158 @@ test('every transport knows that it is behind well before it gives the line up',
     assert.equal((await c.get('pong')).time, i);
   }
   assert(s.rooms.rooms.get(code).members.every((m, i) => m.peer === peers[i]));
+});
+
+// A room of ver3 in which the fighters of `guests` play along. The first player has a fighter of the edition itself.
+function hosting(count, guests = ['ntsd'], rules = {bots: []}) {
+  const {rooms, fresh, tick} = players(1), team = Array.from({length: count}, fresh), mine = {...base, edition: 'ver3'};
+  team[0].post({...mine, type: 'create', guests, config: {...config, ...rules}});
+  const {code} = team[0].last('seat') ?? {}, room = rooms.rooms.get(code);
+  for (const p of team.slice(1)) p.post({...mine, type: 'join', code, fighter: 2, home: guests[0]});
+  const ready = () => { for (const p of team) p.post({type: 'ready', ready: true}); };
+  return {rooms, fresh, tick, team, code, room, mine, ready};
+}
+
+test('the guests of a room are named when it is created, and everybody is told', () => {
+  const {team: [a, b], rooms, room, code, fresh, mine} = hosting(2, ['ntsd', 'ver1']);
+  const x = fresh();
+  x.post({v: 1, type: 'lookup', code});
+  assert.deepEqual(x.last('found'), {type: 'found', edition: 'ver3', code, guests: ['ntsd', 'ver1']});
+  for (const p of [a, b]) assert.deepEqual(p.last('room').guests, ['ntsd', 'ver1']);
+  a.post({type: 'config', guests: ['vanilla'], config: {...config, bots: [], guests: ['vanilla']}});
+  assert.deepEqual([a.last('room').guests, 'guests' in a.last('room').config], [['ntsd', 'ver1'], false], 'they stay');
+
+  const before = rooms.rooms.size;
+  for (const guests of [['ver3'], ['ntsd', 'ntsd'], ['ver9'], [1], [null], 'ntsd', {length: 1}, 1]) {
+    const y = fresh();
+    y.post({...mine, type: 'create', guests, config});
+    assert(y.last('error'), JSON.stringify(guests));
+  }
+  assert.equal(rooms.rooms.size, before);
+  assert.equal(room.members.length, 2);
+  x.post({...mine, type: 'join', code: '000000', home: 'ntsd'});
+  assert.equal(x.last('error').error, '找不到这个房间');
+});
+
+test('a fighter comes from the edition of the room or from one of its guests', () => {
+  const {team: [a, b], room, code, fresh, mine} = hosting(2, ['ntsd', 'ver1']);
+  const seats = () => b.last('room').players.map(({fighter, home}) => [fighter, home]);
+  assert.deepEqual(seats(), [[11, undefined], [2, 'ntsd']]);
+  a.post({type: 'select', team: 1, fighter: 11, home: 'ver1'});
+  assert.deepEqual(seats(), [[11, 'ver1'], [2, 'ntsd']]);
+  a.post({type: 'select', team: 1, fighter: 11});
+  assert.deepEqual(seats()[0], [11, undefined], 'one from here again');
+  assert.deepEqual(Object.keys(b.last('room').players[0]), ['name', 'team', 'fighter', 'ready', 'connected']);
+
+  const bots = [{fighter: 38, team: 2, home: 'ntsd'}, {fighter: 38, team: 3}];
+  a.post({type: 'config', config: {...config, bots}});
+  assert.deepEqual(b.last('room').config.bots, bots);
+  a.post({type: 'config', config: {...config, mode: 1, map: 0, bots}});
+  assert.deepEqual(b.last('room').config.bots, [{fighter: 38, home: 'ntsd', team: 1}, {fighter: 38, team: 1}]);
+
+  // Not even the edition of the room is a home: there is one way to say it.
+  for (const wrong of [{home: 'ver3'}, {home: 'vanilla'}, {home: ''}, {home: null}, {home: 1}, {home: ['ntsd']},
+    {fighter: 0, home: 'ntsd'}, {fighter: 65536, home: 'ntsd'}, {fighter: 100002}]) {
+    const who = {fighter: 5, team: 1, ...wrong}, name = JSON.stringify(wrong), was = JSON.stringify([room.config, seats()]);
+    for (const message of [{type: 'select', ...who}, {type: 'config', config: {...config, bots: [who]}}]) {
+      a.events.length = 0;
+      a.post(message);
+      assert(a.last('error'), message.type + ' ' + name);
+    }
+    const x = fresh();
+    x.post({...mine, type: 'join', code, ...who});
+    assert(x.last('error'), 'join ' + name);
+    assert.equal(JSON.stringify([room.config, seats()]), was);
+  }
+});
+
+test('a match tells the engine where each fighter comes from, and a seat keeps it over a lost line', () => {
+  const {team: [a, b], rooms, room, fresh, mine, ready} = hosting(2, ['ntsd', 'ver1']);
+  a.post({type: 'config', config: {...config, bots: [{fighter: 38, team: 2, home: 'ver1'}, {fighter: 38, team: 1}]}});
+  ready();
+  a.post({type: 'start'});
+  const slots = [11 | 1 << 16, 2 | 2 << 16 | 1 << 25, 38 | 2 << 16 | 1 << 24 | 2 << 25, 38 | 1 << 16 | 1 << 24];
+  for (const p of [a, b]) assert.deepEqual([p.last('prepare').slots, p.last('prepare').guests], [slots, ['ntsd', 'ver1']]);
+  assert(slots.every(slot => slot >>> 28 === 0));
+
+  const {ticket} = b.last('seat'), back = fresh();
+  rooms.detach(b);
+  back.post({...mine, type: 'resume', ticket});
+  assert.deepEqual(back.events.map(({type}) => type), ['seat', 'room', 'prepare']);
+  assert.deepEqual([back.last('room').players[1].home, back.last('prepare').slots], ['ntsd', slots]);
+  assert.deepEqual([back.last('room').guests, back.last('prepare').guests], [['ntsd', 'ver1'], ['ntsd', 'ver1']]);
+  assert.equal(room.members[1].home, 'ntsd');
+});
+
+test('a room without guests says nothing of them', () => {
+  for (const guests of [undefined, []]) {
+    const {team, code, fresh, ready} = hosting(1, [], {}), x = fresh(), b = fresh(), a = fresh();
+    a.post({...base, type: 'create', config, ...(guests && {guests})});
+    b.post({...base, type: 'join', code: a.last('seat').code});
+    x.post({v: 1, type: 'lookup', code: a.last('seat').code});
+    for (const p of [a, b]) p.post({type: 'ready', ready: true});
+    a.post({type: 'start'});
+    assert.equal(a.last('prepare').slots[2], 52 | 2 << 16 | 1 << 24);
+    assert.doesNotMatch(JSON.stringify([a.events, b.events, x.events]), /guests|home/);
+    assert.deepEqual(Object.keys(a.last('prepare')), ['type', 'epoch', 'game', 'seed', 'frame', 'config', 'slots', 'slot']);
+    assert.deepEqual(Object.keys(a.last('room')), ['type', 'code', 'edition', 'config', 'phase', 'players', 'slot']);
+    ready();
+    assert.doesNotMatch(JSON.stringify([code, team[0].events]), /guests|home/);
+  }
+});
+
+test('nobody is stuck when the fighter of a guest does not exist', () => {
+  // The relay does not know who there is in an edition. The clients find out when the match is about to begin.
+  const {team, room, ready} = hosting(3);
+  team[1].post({type: 'select', team: 2, fighter: 999, home: 'ntsd'});
+  for (let round = 0; round < 2; round++) {
+    ready();
+    team[0].post({type: 'start'});
+    assert.equal(room.phase, 'sync');
+    const {game, epoch} = team[0].last('prepare');
+    // All of them have the same data, so all of them give up. The first one settles it.
+    for (const p of round ? [...team].reverse() : team) p.post({type: 'abort', game, epoch});
+    for (const p of team) {
+      assert.deepEqual(p.events.slice(-2).map(({type}) => type), ['ended', 'room']);
+      assert.equal(p.last('ended').reason, '本局已取消，回到准备区');
+      assert(p.last('room').phase === 'lobby' && p.last('room').players.every(({ready}) => !ready));
+      assert.equal(p.last('error'), undefined);
+    }
+  }
+  team[1].post({type: 'select', team: 2, fighter: 38, home: 'ntsd'});
+  ready();
+  team[0].post({type: 'start'});
+  assert.equal(room.phase, 'sync', 'with another one it goes on');
+});
+
+test('a full room with guests fits into one packet over UDP', () => {
+  // Ordered gives a line up that would have to carry more.
+  const size = data => Buffer.byteLength(JSON.stringify({id: 'x'.repeat(24), seq: 99999, data}));
+  const largest = (name, guests, people, computers) => {
+    const {team, room, mine, fresh, ready} = hosting(1, guests, {map: 999, hp: 5000, auto: true, rollback: true});
+    while (team.length < people) {
+      team.push(fresh());
+      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255});
+    }
+    room.members[0].name = room.members[1].name;
+    team[0].post({type: 'select', fighter: 65535, home: guests[0], team: 1});
+    for (const p of team.slice(1)) p.post({type: 'select', fighter: 65535, home: guests[0], team: 4});
+    room.members[0].rb = 255;
+    room.config.bots = Array.from({length: computers}, () => ({fighter: 65535, home: guests[0], team: 4}));
+    ready();
+    team[0].post({type: 'start'});
+    const told = team.flatMap(p => [p.last('room'), {...p.last('prepare'), epoch: 99999, seed: 0x7fffffff, frame: 216000}]);
+    assert.equal(told[0].players.length + told[0].config.bots.length, people + computers);
+    assert(told[1].slots.every(slot => slot >>> 25 === 1) && told[1].slots.length === people + computers);
+    return Math.max(...told.map(size));
+  };
+  // Eight seats is all there are. The ten of the first are more than can ever be.
+  for (const [people, computers] of [[4, 6], [4, 4], [2, 6]]) {
+    for (const name of ['霧'.repeat(16), '"'.repeat(16), '🥷'.repeat(8), '\ud800'.repeat(16)]) {
+      for (const guests of [['ntsd'], ['vanilla', 'ntsd', 'ver1', 'ver2']]) {
+        const bytes = largest(name, guests, people, computers);
+        assert(bytes <= MAX_DATAGRAM, `${JSON.stringify(name)}, ${guests}, ${people} + ${computers}: ${bytes}`);
+      }
+    }
+  }
 });

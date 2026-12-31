@@ -3,7 +3,8 @@ import { randomBytes, randomInt } from 'node:crypto';
 export const PROTOCOL = 1;
 // What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
 // match up, and a result may come from a client that plays the frames later than it receives them. 3: rollback matches.
-const REVISION = 3;
+// 4: fighters of other editions.
+const REVISION = 4;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
 const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync']);
 const token = () => randomBytes(24).toString('base64url');
@@ -12,14 +13,23 @@ const uint = n => integer(n, 0, 0xffffffff);
 // The version of the rules by which a client plays on its own and corrects itself. 0 if it cannot.
 const rollbackVersion = n => integer(n, 1, 255) ? n : 0;
 const input = n => integer(n, 0, 254) && !(n & 1);
+// Who plays: the number of a fighter in the edition it comes from. `home` names that edition if it is not the one of the
+// room but one of its guests. Which fighters there are only the clients know.
+const validFighter = ({fighter, home}, guests) => integer(fighter, 1, 65535) && (home === undefined || guests.includes(home));
+const cast = ({fighter, home}) => ({fighter, ...(home && {home})});
+// The guests of a room: the other editions whose fighters play along, in the order in which everybody loads them.
+const validGuests = (guests, edition) => Array.isArray(guests) && new Set(guests).size === guests.length &&
+  guests.every(guest => editions.has(guest) && guest !== edition);
+// Rooms without guests say nothing about them, as before there were any.
+const company = ({guests}) => guests.length ? {guests} : {};
 const validName = s => typeof s === 'string' && s.trim().length && s.length <= 16 && !/[\x00-\x1f\x7f]/.test(s);
 const validBuild = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const reject = (peer, error) => peer.send({type: 'error', error});
 const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
 const publish = room => everybodyInRoom(room, {
-  type: 'room', code: room.code, edition: room.edition, config: room.config,
-  phase: room.phase, players: room.members.map(({name, team, fighter, ready, peer, rb}) =>
-    ({name, team, fighter, ready, connected: !!peer, ...(rb && {rb})})),
+  type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
+  phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb}) =>
+    ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb})})),
 });
 function everybodyInRoom(room, message) {
   room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
@@ -54,7 +64,7 @@ function packets(data) {
 // means that does not name any, because it is older than the choice.
 const HEALTH = [500, 1000, 2000, 5000];
 
-function configuration(value) {
+function configuration(value, guests) {
   if (!value || !integer(value.mode, 0, 2) || !integer(value.difficulty, -1, 2) ||
       !integer(value.map, 0, 999) || !integer(value.delay, 1, 8) ||
       (value.mode === 2 && value.map !== 50) || !Array.isArray(value.bots) || value.bots.length > 6) return;
@@ -62,8 +72,8 @@ function configuration(value) {
   if (!HEALTH.includes(hp) || typeof auto !== 'boolean' || typeof rollback !== 'boolean') return;
   const bots = [];
   for (const bot of value.bots) {
-    if (!bot || !integer(bot.fighter, 1, 65535) || !integer(bot.team, 1, 4)) return;
-    bots.push({fighter: bot.fighter, team: value.mode ? 1 : bot.team});
+    if (!bot || !validFighter(bot, guests) || !integer(bot.team, 1, 4)) return;
+    bots.push({...cast(bot), team: value.mode ? 1 : bot.team});
   }
   return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, auto, hp, bots,
     ...(rollback && {rollback})};
@@ -159,7 +169,7 @@ export class Rooms {
     room.phase = 'sync';
     publish(room);
     const message = {type: 'prepare', epoch: g.epoch, game: g.id, seed: g.seed,
-      frame: g.n, config: room.config, slots: g.slots, ...(g.rollback && {rollback: g.rollback})};
+      frame: g.n, ...company(room), config: room.config, slots: g.slots, ...(g.rollback && {rollback: g.rollback})};
     // A line that turns out to be dead ends a rollback match at once. Nobody may be told to start it after that.
     room.members.forEach((member, slot) => { if (room.game === g) member.peer?.send({...message, slot}); });
   }
@@ -234,24 +244,30 @@ export class Rooms {
       let room = this.rooms.get(msg.code);
       if (msg.type === 'lookup') {
         if (!room) return reject(peer, '找不到这个房间');
-        return peer.send({type: 'found', edition: room.edition, code: room.code});
+        return peer.send({type: 'found', edition: room.edition, code: room.code, ...company(room)});
       }
+      const creating = msg.type === 'create';
+      // Where there is no room, that is what the player has to hear, and not that it has no such guest.
+      const guests = creating ? msg.guests ?? [] : room ? room.guests : [msg.home];
       if (!validName(msg.name) || !validBuild(msg.build) || !editions.has(msg.edition) ||
-          !integer(msg.fighter, 1, 65535)) return reject(peer, '请检查昵称、角色和版本');
-      if (msg.type === 'create') {
-        const config = configuration(msg.config);
+          creating && !validGuests(guests, msg.edition) || !validFighter(msg, guests))
+        return reject(peer, '请检查昵称、角色和版本');
+      if (creating) {
+        const config = configuration(msg.config, guests);
         if (!config) return reject(peer, '房间规则无效');
         if (this.rooms.size >= this.maxRooms) return reject(peer, '房间已满，请稍后重试');
         let code;
         do code = String(randomInt(100000, 1000000)); while (this.rooms.has(code));
-        room = {code, config, build: msg.build, edition: msg.edition, phase: 'lobby', members: [], game: null};
+        // The guests stay as they are for as long as there is the room: `build` covers their data as well.
+        room = {code, config, guests, build: msg.build, edition: msg.edition, phase: 'lobby', members: [], game: null};
         this.rooms.set(code, room);
       } else if (msg.type !== 'join' || !room) return reject(peer, '找不到这个房间');
       if (msg.build !== room.build || msg.edition !== room.edition) return reject(peer, '游戏版本、引擎或玩法资源不一致');
       if (room.game) return reject(peer, '房间正在对局中');
       if (room.members.length >= 4 || room.members.length + room.config.bots.length >= 8)
         return reject(peer, '房间没有空位');
-      const member = {room, name: msg.name.trim(), fighter: msg.fighter, ready: false, rb: rollbackVersion(msg.rb),
+      // Half of a character that takes two would go out as six letters, and sixteen of them would not fit in a packet.
+      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, rb: rollbackVersion(msg.rb),
         team: room.config.mode ? 1 : room.members.length + 1};
       for (const m of room.members) m.ready = false;
       room.members.push(member);
@@ -265,14 +281,15 @@ export class Rooms {
       // Sent before the news that the match is over. An error would replace the reason on the player's screen.
       if (matchTypes.has(msg.type)) return;
       if (msg.type === 'select') {
-        if (!integer(msg.team, 1, 4) || !integer(msg.fighter, 1, 65535)) return reject(peer, '选角或队伍无效');
+        if (!integer(msg.team, 1, 4) || !validFighter(msg, room.guests)) return reject(peer, '选角或队伍无效');
         p.fighter = msg.fighter;
+        p.home = msg.home;
         p.team = room.config.mode ? 1 : msg.team;
         p.ready = false;
       } else if (msg.type === 'ready') {
         p.ready = msg.ready === true;
       } else if (msg.type === 'config' && host) {
-        const config = configuration(msg.config);
+        const config = configuration(msg.config, room.guests);
         if (!config || room.members.length + config.bots.length > 8) return reject(peer, '请检查地图和电脑席位');
         for (const [i, m] of room.members.entries()) {
           m.ready = false;
@@ -289,7 +306,10 @@ export class Rooms {
         const alike = room.members.every(m => m.rb === p.rb);
         const rollback = room.config.rollback && !room.config.mode && alike ? p.rb : 0;
         if (room.config.auto && !rollback) room.config = {...room.config, delay: buffer(room)};
-        const slots = seats.map((s, i) => s.fighter | (s.team << 16) | (i >= room.members.length ? 1 << 24 : 0));
+        // The engine reads a seat as one number, from the right: the fighter (16 bits), the team (8), whether a computer
+        // plays (1), and where the fighter comes from (3). There 0 stands for the edition of the room and n for guests[n - 1].
+        const slots = seats.map((s, i) => s.fighter | s.team << 16 | (i >= room.members.length ? 1 << 24 : 0) |
+          room.guests.indexOf(s.home) + 1 << 25);
         room.game = {id: token().slice(0, 12), seed: randomInt(1, 0x7fffffff), slots, rollback,
           n: 0, epoch: 0, history: rollback ? null : Buffer.alloc(4 * this.maxFrames)};
         return this.prepare(room);

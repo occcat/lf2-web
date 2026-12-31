@@ -18,6 +18,7 @@ use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::{
     world_process_cpoint_chain_observed, world_process_cpoint_sync, world_process_firzen_fusion,
 };
+use crate::hidden_body::is_in_picture;
 use crate::object::{Object, ObjectPool, OccupiedSlots};
 use crate::stage::{StageRuntime, FIRST_DYNAMIC_SLOT};
 use crate::stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS};
@@ -430,13 +431,10 @@ impl Default for WorldState {
     }
 }
 
-/// Whether the frame has a body that can be hit where the object is drawn. Kate hides somebody by
-/// leaving the body out or by moving it above or to the left of the picture.
+/// Whether the frame has a body that can be hit where the object is drawn.
 fn shows_body(file: &FileDef, frame: u32) -> bool {
-    file.frames.get(frame as usize).is_some_and(|frame| {
-        let mut bodies = frame.bdys(&file.frames).iter();
-        bodies.any(|body| body.x + body.w > 0 && body.y + body.h > 0)
-    })
+    let frame = file.frames.get(frame as usize);
+    frame.is_some_and(|frame| frame.bdys(&file.frames).iter().any(is_in_picture))
 }
 
 /// Whether the frame has a body, but so far away from the character that only an attack made for it

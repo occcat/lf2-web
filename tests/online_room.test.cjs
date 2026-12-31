@@ -774,6 +774,19 @@ test('a rollback match is played by its own engine, which talks to the others', 
   assert.ok(parts.every(part => JSON.stringify(part).length < 1100));
   assert.deepEqual(parts.flatMap(({out}) => out.map(([, data]) => data)), Array.from({length: 16}, (_, i) => encode(i)));
 
+  // The relay may have split what the others sent, and mixed it. Neither they nor their line matter here.
+  const mixed = [[0, 5], [2, 6], [0, 7], [2, 8]];
+  engine.said();
+  for (const [from, first] of mixed) say({type: 'dgram', ...game, from, data: [encode(first)]});
+  assert.deepEqual(engine.said(), mixed.map(([from, first]) => ['receive', from, [...packet(0, first).data]]));
+
+  // Nor does the alphabet that somebody writes it with.
+  const high = Uint8Array.from({length: 48}, (_, i) => 255 - i % 9), plain = Buffer.from(high).toString('base64');
+  const forUrls = plain.replaceAll('+', '-').replaceAll('/', '_');
+  assert.ok(/-/.test(forUrls) && /_/.test(forUrls));
+  say({type: 'dgram', ...game, from: 0, data: [plain, forUrls]});
+  assert.deepEqual(engine.said(), Array(2).fill(['receive', 0, [...high]]));
+
   // What belongs to another match is not for this one.
   engine.said();
   say({type: 'dgram', ...game, game: 'other', from: 0, data: [text]});

@@ -525,7 +525,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         // The input does not wait for its frame to be played. That would make the way to the relay longer.
         if (!finished) input(m.frame + match.config.delay);
       } else if (m.type === 'dgram' && match.rollback) {
-        for (const data of m.data) Module.rollback.receive(m.from, Uint8Array.from(atob(data), ch => ch.charCodeAt(0)));
+        for (const data of m.data) {
+          const text = atob(data.replace(/-/g, '+').replace(/_/g, '/')); // Other clients may use either alphabet.
+          Module.rollback.receive(m.from, Uint8Array.from(text, ch => ch.charCodeAt(0)));
+        }
         if (document.hidden) play();
       }
     }

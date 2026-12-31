@@ -758,15 +758,14 @@ test('a match that the relay leads passes no datagrams on', () => {
 test('a rollback match ends when anybody is silent for 20 seconds, whoever that is', () => {
   for (const silent of [0, 1, 2]) {
     const {team, room, begin, tick} = apart([1, 1, 1]), g = begin();
+    const nothing = [[], [[silent, 'AAAA']]]; // To nobody, and to oneself.
     const talk = ms => {
-      for (let i = 0; i < ms / 100 && room.game; i++) {
+      for (let n = 0; n < ms / 100 && room.game; n++) {
         tick(100);
-        for (const [i, p] of team.entries()) if (i !== silent) p.post({...g, type: 'dgram', out: [[(i + 1) % 3, 'AAAA']]});
+        for (const [i, p] of team.entries()) p.post({...g, type: 'dgram', out: i === silent ? nothing[n % 2] : [[(i + 1) % 3, 'AAAA']]});
       }
     };
-    talk(15000);
-    team[silent].post({...g, type: 'dgram', out: [[silent, 'AAAA']]}); // To oneself: that is nothing.
-    talk(4900);
+    talk(19900);
     team[silent].post({...g, type: 'dgram', out: [[(silent + 1) % 3, 'AAAA']]});
     talk(20000);
     assert.equal(room.phase, 'playing');
@@ -857,8 +856,10 @@ test('datagrams go through every transport, and a long message does not cost a U
 });
 
 test('a rollback match has a result when everybody tells the same', () => {
-  const {team: [a, b, c], room, begin, tick} = apart([1, 1, 1]), g = begin();
+  const {team: [a, b, c], room, prepare, begin, tick} = apart([1, 1, 1]), g = prepare();
   const done = (p, more) => p.post({...g, type: 'finish', frame: 900, hash: 7, result: 2, ...more});
+  done(b, {hash: 9}); // Nothing has been played yet.
+  for (const p of [a, b, c]) p.post({...g, type: 'check', frame: 0, hash: 42});
   done(a);
   done(a, {hash: 8}); // Only the first counts.
   for (const wrong of [{frame: 0}, {frame: 216001}, {frame: 1.5}, {frame: undefined}, {hash: -1}, {hash: null}, {result: 5}, {result: -2},
@@ -899,15 +900,16 @@ test('results that differ in anything end a rollback match without one', () => {
 
 test('after the first result the others have 20 seconds, whether they talk or not', () => {
   for (const talk of [false, true]) {
-    const {team: [a, b], room, begin, tick} = apart([1, 1]), g = begin();
+    const {team: [a, b, c], room, begin, tick} = apart([1, 1, 1]), g = begin();
     for (let i = 0; i < 19; i++) {
       tick(1000);
-      b.post({...g, type: 'dgram', out: [[0, 'AAAA']]});
+      for (const p of [b, c]) p.post({...g, type: 'dgram', out: [[0, 'AAAA']]});
     }
     a.post({...g, type: 'finish', frame: 500, hash: 1, result: 1});
     // The first player has not sent a datagram for longer than that by now, and does not have to any more.
     for (let i = 0; i < 20; i++) {
       tick(1000);
+      if (i === 10) c.post({...g, type: 'finish', frame: 500, hash: 1, result: 1}); // That gives nobody more time.
       if (talk) for (const [i, p] of [a, b].entries()) p.post({...g, type: 'dgram', out: [[1 - i, 'AAAA']]});
     }
     assert.equal(room.phase, 'playing', String(talk));

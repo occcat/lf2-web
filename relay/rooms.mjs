@@ -321,7 +321,7 @@ export class Rooms {
 
   // In a rollback match nobody waits for the input of the others, and the relay has no part in it.
   apart(room, p, msg) {
-    if (msg.type === 'check' && room.phase === 'sync') this.vote(room, p, msg);
+    if (msg.type === 'check') this.vote(room, p, msg); // There is only the start to vote on.
     else if (msg.type === 'dgram') this.forward(room, p, msg.out);
     else if (msg.type === 'finish') this.finish(room, p, msg);
     else if (msg.type === 'desync' && uint(msg.frame)) diverged(room, msg.frame);

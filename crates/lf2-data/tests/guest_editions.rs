@@ -6,7 +6,9 @@ use lf2_core::{
     Edition, FileIdx, MemoryVfs, ObjectKey, GUEST_ID_SPAN, LOUIS_DAT, MAX_FILES, MAX_SOUND_SLOTS,
     RANDOM_ROSTER_ID, TYPE_ATTACK, TYPE_CHARACTER, TYPE_LIGHT_WEAPON,
 };
-use lf2_data::{encrypt_dat, guest_path, AssetDb, DataError, FileDef, FrameDef};
+use lf2_data::{
+    encrypt_dat, guest_path, AssetDb, DataError, FileDef, FrameDef, PrewarmSeeds, PrewarmSet,
+};
 use lf2_lua::LuaSandbox;
 use lf2_testkit::dist::{edition_db_from_vfs, DistDir, DATA_EXTENSIONS};
 use std::collections::BTreeSet;
@@ -583,6 +585,23 @@ fn check_guest(db: &AssetDb, own: &AssetDb, home: &AssetDb, pair: &str) {
         for id in all_ids(own, n) {
             assert_eq!(db.resolve_ref(n, id), own.file_idx_by_id(id), "{pair} {id}");
         }
+    }
+
+    // All it takes from the host is what every battle there needs.
+    let always = PrewarmSet::compute(db, &PrewarmSeeds::default());
+    for (n, _) in (0..).map(FileIdx).zip(&home.files) {
+        let alone = |idx| PrewarmSeeds {
+            objects: vec![(idx, 0)],
+            ..Default::default()
+        };
+        let set = PrewarmSet::compute(db, &alone(there(n)));
+        let hosts = set.files.iter().filter(|idx| idx.as_usize() < first);
+        assert!(hosts.eq(&always.files), "{pair} {n:?}");
+        let guests = set.files.iter().filter(|idx| idx.as_usize() >= first);
+        let at_home = PrewarmSet::compute(home, &alone(n)).files;
+        let at_home: BTreeSet<_> = at_home.into_iter().map(there).collect();
+        assert!(guests.copied().all(|idx| at_home.contains(&idx)), "{pair}");
+        assert_eq!(set.missing_ids, always.missing_ids, "{pair} {n:?}");
     }
 
     assert_eq!(db.roster[..own.roster.len()], own.roster, "{pair}");

@@ -25,6 +25,7 @@ use lf2_render::{
     TextureId, VisibleOpponent,
 };
 
+use crate::ice;
 use crate::option_label::draw_label;
 use crate::round_end_label::{AGAIN_LINE, HOST_LINE, LEAVE_LINE, REVIVE_LINE};
 use crate::stage_hud::draw_stage_hud;
@@ -366,8 +367,11 @@ pub fn render_battle_world(
             view.z = vz;
         }
         if !hide_held_no_wpoint && WorldState::is_entity_visible(blink_time) {
-            let picture =
-                renderer.draw_character(vfs, file, &view, view_x, 0, 0, world.shake, bars_tex);
+            let obj = &world.pool.slots[idx];
+            let in_ice = ice::draw(renderer, vfs, db, obj, &view, view_x, world.shake);
+            let picture = in_ice.or_else(|| {
+                renderer.draw_character(vfs, file, &view, view_x, 0, 0, world.shake, bars_tex)
+            });
             if let Some(picture) = picture {
                 bars.retain(|bar| !is_behind_curtain(bar, picture));
             }

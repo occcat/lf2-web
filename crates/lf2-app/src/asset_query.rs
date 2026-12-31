@@ -7,6 +7,7 @@
 //!
 //! See `docs/loading.md` for how a host uses this.
 
+use crate::ice;
 use crate::prewarm::{first_stage_background, stage_background, LAST_DISTINCT_SURVIVAL_WAVE};
 use crate::state_json::json_escape;
 use lf2_audio::{is_kate_music_track_path, AudioMixer};
@@ -245,6 +246,7 @@ struct Plan<'a> {
     sets: HashMap<(u32, u32), PrewarmSet>,
     present: BTreeSet<FileIdx>,
     jukebox: Vec<String>,
+    has_ice: bool,
 }
 
 impl<'a> Plan<'a> {
@@ -257,6 +259,7 @@ impl<'a> Plan<'a> {
             sets: HashMap::new(),
             present: BTreeSet::new(),
             jukebox: Vec::new(),
+            has_ice: false,
         }
     }
 
@@ -307,6 +310,7 @@ impl<'a> Plan<'a> {
         self.present.extend(set.files.iter().copied());
         self.sets.insert((id, frame), set);
         self.add_fusion();
+        self.add_ice();
     }
 
     /// Ids without a file stand for some fighter.
@@ -330,6 +334,20 @@ impl<'a> Plan<'a> {
                 if let Some(file) = result.and_then(|idx| db.file(idx)) {
                     self.add_spawn(file.id, 0);
                 }
+            }
+        }
+    }
+
+    /// The ice around those who have no picture of it, once somebody is there who can freeze them.
+    fn add_ice(&mut self) {
+        if self.has_ice {
+            return;
+        }
+        for (idx, sheet) in ice::sheets(self.db, self.present.iter().copied()) {
+            self.has_ice = true;
+            let sheet = self.db.file(idx).and_then(|file| file.sheets.get(sheet));
+            if let Some(sheet) = sheet {
+                self.add(name(&sheet.path));
             }
         }
     }

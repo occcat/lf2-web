@@ -266,8 +266,8 @@ fn the_groups_of_the_real_editions_add_up() {
     }
 }
 
-/// Guests bring what they need as if they were at home, up to the one that two of them become
-/// together.
+/// Guests bring what they need as if they were at home, and nothing of them is missing: neither the
+/// one that two of them become together, nor the ice around somebody who has none.
 #[test]
 #[ignore = "needs local dist/ with all five editions (or LF2_DIST_DIR)"]
 fn the_groups_of_real_guests_add_up() {
@@ -285,6 +285,7 @@ fn the_groups_of_real_guests_add_up() {
             Edition::Kate3 => guest_path(guest, path),
             _ => path.to_string(),
         };
+        let ice = ["sprite/sys/bandit_1.bmp", "sprite/sys/dennis_0.bmp"].map(of_kate);
         let files_for = |fighters: &[u32]| {
             let query = BattleQuery {
                 objects: fighters.to_vec(),
@@ -298,14 +299,26 @@ fn the_groups_of_real_guests_add_up() {
         for (n, &fighter) in guests.iter().enumerate() {
             for other in [guests[(n + 1) % guests.len()], hosts[n % hosts.len()]] {
                 let pair = [fighter, other];
+                let mut listed = files_for(&pair);
                 let whole = at_once(db, &layers, &pair, Vec::new());
-                assert_eq!(files_for(&pair), whole, "{pair:?} in {host:?}");
+                assert!(listed.is_superset(&whole), "{pair:?} in {host:?}");
+                listed.retain(|path| !whole.contains(path));
+                let only_ice = listed.iter().all(|path| ice.contains(path));
+                assert!(only_ice, "{pair:?} in {host:?}: {listed:?}");
             }
         }
 
+        let has_ice = |fighters: &[u32]| {
+            let files = files_for(fighters);
+            ice.iter().all(|path| files.contains(path))
+        };
         let kates = if host == kate { 0 } else { GUEST_ID_SPAN };
-        let [fire, ice, davis] = [3, 8, 11].map(|id| kates + id);
+        let (freeze, davis, naruto) = (kates + 8, kates + 11, GUEST_ID_SPAN - kates + 2);
+        assert!(has_ice(&[freeze, naruto]) && has_ice(&[naruto, freeze]));
+        assert!(!has_ice(&[naruto, naruto + 1]));
+        assert!(!has_ice(&[freeze, davis]));
         let fused = of_kate("sprite/sys/firzen_0.bmp");
+        let (fire, ice) = (kates + 3, freeze);
         assert!(files_for(&[fire, ice]).contains(&fused));
         assert!(files_for(&[ice, fire]).contains(&fused));
         assert!(!files_for(&[fire, davis]).contains(&fused));

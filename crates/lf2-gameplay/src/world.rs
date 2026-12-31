@@ -18,7 +18,7 @@ use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::{
     world_process_cpoint_chain_observed, world_process_cpoint_sync, world_process_firzen_fusion,
 };
-use crate::object::{Object, ObjectPool};
+use crate::object::{Object, ObjectPool, OccupiedSlots};
 use crate::stage::{StageRuntime, FIRST_DYNAMIC_SLOT};
 use crate::stage_flow::{ComputerTeam, StageOverlay, IDLE_COMPUTER_TICKS};
 use crate::survival::{SurvivalDifficulty, SurvivalRuntime};
@@ -1454,10 +1454,8 @@ impl WorldState {
 
     /// Undoes transformations and fusions.
     pub(crate) fn revert_forms(&mut self, db: &AssetDb) {
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
             let (uid, fidx, fusion_state, fusion_partner, fusion_self_id, fusion_partner_id) = {
                 let obj = &self.pool.slots[i];
                 (
@@ -1606,10 +1604,8 @@ impl WorldState {
     fn step_loop_1<O: SimObserver>(&mut self, db: &AssetDb, unlock_chars: i32, observer: &mut O) {
         let moves_cost_mp = !self.unlimited_mp;
 
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
             let fidx = self.pool.slots[i].file_idx;
             let Some(file) = db.file(fidx) else {
                 continue;
@@ -2102,14 +2098,13 @@ impl WorldState {
         let game_mode = self.mode as u32;
         world_process_weapons(&mut self.pool, db, &mut self.rng);
 
-        for i in 0..MAX_OBJECTS {
-            if self.pool.exists[i] {
-                let o = &mut self.pool.slots[i];
-                o.successful_attacks = 0;
-                o.attackable_distance = 1000;
-                o.vulnerable_distance = 1000;
-                o.flag_eb = 0;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
+            let o = &mut self.pool.slots[i];
+            o.successful_attacks = 0;
+            o.attackable_distance = 1000;
+            o.vulnerable_distance = 1000;
+            o.flag_eb = 0;
         }
 
         // Authentic double firzen_fusion cadence:
@@ -2119,10 +2114,8 @@ impl WorldState {
         world_process_firzen_fusion(&mut self.pool, db, unlock_chars);
 
         let mut weapon_count = 0i32;
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
             let Some(t) = db.file(self.pool.slots[i].file_idx).map(|f| f.obj_type) else {
                 continue;
             };
@@ -2192,10 +2185,8 @@ impl WorldState {
             }
         }
 
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
             if db
                 .file(self.pool.slots[i].file_idx)
                 .is_some_and(|f| f.obj_type > TYPE_CHARACTER)
@@ -2223,11 +2214,9 @@ impl WorldState {
     }
 
     fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
-        for i in 0..MAX_OBJECTS {
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
             // Objects released earlier in this loop are among them if their slot comes later.
-            if !self.pool.exists[i] {
-                continue;
-            }
             let pre_fidx = self.pool.slots[i].file_idx;
             let Some(pre_file) = db.file(pre_fidx) else {
                 continue;
@@ -3064,10 +3053,8 @@ impl WorldState {
     }
 
     fn step_loop_4(&mut self, db: &AssetDb) {
-        for i in 0..MAX_OBJECTS {
-            if !self.pool.exists[i] {
-                continue;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(i) = occupied.next(&self.pool) {
             let Some(file) = db.file(self.pool.slots[i].file_idx) else {
                 continue;
             };
@@ -3168,10 +3155,8 @@ impl WorldState {
         let d_bg_w = f64::from(bg_width);
 
         // Pass 1: Z/X bounds, stage player_x_bound & despawns. Speeds stay as they are, however high.
-        for idx in 0..MAX_OBJECTS {
-            if !self.pool.exists[idx] {
-                continue;
-            }
+        let mut occupied = OccupiedSlots::from(0);
+        while let Some(idx) = occupied.next(&self.pool) {
             let Some(file) = db.file(self.pool.slots[idx].file_idx) else {
                 continue;
             };
@@ -3238,17 +3223,15 @@ impl WorldState {
         }
 
         if count == 0 {
-            for i in 0..MAX_OBJECTS {
-                if self.pool.exists[i] {
-                    let obj = &self.pool.slots[i];
-                    if obj.hp > 0
-                        && db
-                            .file(obj.file_idx)
-                            .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
-                    {
-                        sum_x += obj.x;
-                        count += 1;
-                    }
+            for i in self.pool.occupied_from(0) {
+                let obj = &self.pool.slots[i];
+                if obj.hp > 0
+                    && db
+                        .file(obj.file_idx)
+                        .is_some_and(|f| f.obj_type == TYPE_CHARACTER)
+                {
+                    sum_x += obj.x;
+                    count += 1;
                 }
             }
             if count == 0 {

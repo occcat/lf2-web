@@ -1,7 +1,7 @@
 //! 64-bit safe broadphase overlap (`0x00417200`) and active-slot insertion-sorted X-sweep.
 
-use crate::object::ObjectPool;
-use lf2_core::{is_itr_bdy_overlap, ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS};
+use crate::object::{ObjectPool, OccupiedSlots};
+use lf2_core::{is_itr_bdy_overlap, ObjSlot, FACING_RIGHT, MAX_FRAMES};
 use lf2_data::AssetDb;
 
 /// Precomputed `i64` world-space union AABB for one active attacker or target.
@@ -210,10 +210,8 @@ pub fn sweep_broadphase_pairs(
     let mut attackers: Vec<SweepEntry> = Vec::with_capacity(32);
     let mut targets: Vec<SweepEntry> = Vec::with_capacity(64);
 
-    for raw in 0..MAX_OBJECTS {
-        if !pool.exists[raw] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(raw) = occupied.next(pool) {
         let slot = ObjSlot(raw as u16);
         if let Some(a) = compute_itr_union_box(pool, db, slot) {
             pool.active_attackers.push(slot);

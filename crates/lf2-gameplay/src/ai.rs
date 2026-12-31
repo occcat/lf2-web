@@ -267,8 +267,8 @@ pub fn ai_find_nearest_target(
     let mut best_target: Option<ObjSlot> = None;
     let mut best_dist = 100_000i32;
 
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] || i == ai_id {
+    for i in pool.occupied_from(0) {
+        if i == ai_id {
             continue;
         }
         let cand = &pool.slots[i];
@@ -949,8 +949,8 @@ pub fn ai_evaluate_character_special(
         if self_hp < 250 && self_hp < tgt_hp + 50 && rng.next(99, 20) == 0 && self_mp > 75 {
             let mut best = -1i32;
             let mut best_idx = -1i32;
-            for j in 0..MAX_OBJECTS {
-                if j != ai_id && pool.exists[j] {
+            for j in pool.occupied_from(0) {
+                if j != ai_id {
                     let cand = &pool.slots[j];
                     if db
                         .file(cand.file_idx)
@@ -1750,8 +1750,8 @@ pub fn ai_control_object(
 
     if (mode == 1 || mode == 4) && self_team != 5 {
         strongest = !((self_max_hp * 4) / 5 < self_hp || self_max_hp - 130 < self_hp);
-        for j in 0..MAX_OBJECTS {
-            if j != ai_id && pool.exists[j] {
+        for j in pool.occupied_from(0) {
+            if j != ai_id {
                 let ally = &pool.slots[j];
                 if ally.hp > 0
                     && db
@@ -1767,8 +1767,8 @@ pub fn ai_control_object(
             }
         }
         needs_help = self_hp > 430 || self_max_hp - 130 < self_hp;
-        for j in 0..MAX_OBJECTS {
-            if j != ai_id && pool.exists[j] {
+        for j in pool.occupied_from(0) {
+            if j != ai_id {
                 let ally = &pool.slots[j];
                 if ally.hp > 0
                     && db
@@ -1827,8 +1827,8 @@ pub fn ai_control_object(
     }
 
     // 4. Target acquisition Pass 1
-    for i in 0..MAX_OBJECTS {
-        if i == ai_id || !pool.exists[i] {
+    for i in pool.occupied_from(0) {
+        if i == ai_id {
             continue;
         }
         let cand = &pool.slots[i];
@@ -1862,8 +1862,8 @@ pub fn ai_control_object(
 
     // 5. Target acquisition Pass 2 (lying / blinking nearby enemy when not catching)
     if self_frame.state != STATE_CATCHING {
-        for i in 0..MAX_OBJECTS {
-            if i == ai_id || !pool.exists[i] {
+        for i in pool.occupied_from(0) {
+            if i == ai_id {
                 continue;
             }
             let cand = &pool.slots[i];
@@ -1918,10 +1918,7 @@ pub fn ai_control_object(
         let (mut right, mut left, mut deeper, mut shallower) = (0i32, 0i32, 0i32, 0i32);
         let (mut danger_aligned, mut danger_near, mut found) = (0i32, 0i32, 0i32);
 
-        for k in 20..MAX_OBJECTS {
-            if !pool.exists[k] {
-                continue;
-            }
+        for k in pool.occupied_from(20) {
             let obj = &pool.slots[k];
             let Some(of) = db.file(obj.file_idx) else {
                 continue;

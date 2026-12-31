@@ -227,7 +227,8 @@ fn with_own_frames(edition: Edition, fighter: &str) -> String {
         f.add(397, "injured", 3, 1, 398, anchor);
         f.add(398, "injured", 15, 0, 1000, anchor);
         f.add(399, "dummy", 15, 3, 1000, anchor);
-        &[200, 201, 202, 399]
+        // They have nothing to drink at home.
+        &[55, 56, 57, 58, 200, 201, 202, 399]
     } else if edition.is_kate() {
         f.add(BURNING_GRAB, "grab", 3, 3, 999, &grab(245, 393));
         f.run(393, 398, "bfire", 18, 1, 999, &format!("{anchor} {BODY}"));

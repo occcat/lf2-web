@@ -8,7 +8,7 @@
 //! comes to the same end.
 
 use crate::object::Object;
-use lf2_core::{FileIdx, MAX_FRAMES, STATE_ICE};
+use lf2_core::{FileIdx, MAX_FRAMES, STATE_DRINKING, STATE_ICE};
 use lf2_data::{AssetDb, FileDef};
 
 /// The first frame of ice in all editions but NTSD, where it is a drain of MP.
@@ -23,6 +23,9 @@ const STAGGER: u32 = 220;
 const OUT: u32 = 1000;
 /// As long as somebody of the original stays in the ice, with the frames before and after it.
 const ICE_TICKS: i32 = 96;
+/// The counter of somebody who drinks as they stand. It is always lower than that of somebody frozen,
+/// so a blow that makes them stagger does not look like ice.
+const DRINKING_COUNT: i32 = -ICE_TICKS - 3;
 
 /// What becomes of a victim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,13 +135,32 @@ impl Object {
     /// Whether they are frozen without a frame for it. Only a stagger that ice causes begins with a
     /// counter below zero, and it ends when that comes to zero.
     pub(crate) const fn is_frozen_in(&self, frame: u32) -> bool {
-        frame == STAGGER && self.wait_counter < 0
+        frame == STAGGER && self.wait_counter < 0 && self.wait_counter >= -ICE_TICKS
     }
 
-    /// The state of one of their frames, which is ice for somebody who is frozen without one.
+    /// Whether they drink without a frame for it, which they do as they stand.
+    pub(crate) const fn drinks_in(&self, frame: u32) -> bool {
+        frame == 0 && self.wait_counter < -ICE_TICKS
+    }
+
+    /// Begins to drink. Whoever is in the air falls instead, as all do who stand there.
+    pub(crate) fn drink_without_frame(&mut self) {
+        (self.frame_id1, self.frame_id2, self.wait_counter) = (0, 0, DRINKING_COUNT);
+    }
+
+    /// Starts the counter again, which goes on until next time. Without a bottle there is none.
+    pub(crate) fn go_on_drinking(&mut self) {
+        if self.drinks_in(self.frame_id1) {
+            self.wait_counter = DRINKING_COUNT;
+        }
+    }
+
+    /// The state of one of their frames, or of what they do without a frame for it.
     pub(crate) const fn state_in(&self, frame: u32, state: u32) -> u32 {
         if self.is_frozen_in(frame) {
             STATE_ICE
+        } else if self.drinks_in(frame) {
+            STATE_DRINKING
         } else {
             state
         }

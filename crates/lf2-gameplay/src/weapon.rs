@@ -9,6 +9,9 @@ use lf2_core::{
 };
 use lf2_data::{AssetDb, WeaponPickupMode};
 
+/// The frame that attack leads to for somebody with a bottle in their hand.
+const DRINKING: u32 = 55;
+
 /// 1:1 Lift of `0x00417f80` (`world_process_weapons`): syncs character `z` and processes all held weapons.
 pub fn world_process_weapons(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng) {
     let mut occupied = OccupiedSlots::from(0);
@@ -64,6 +67,18 @@ pub fn wpoint_sync_single(
         return;
     };
     let w_traits = db.traits(weapon_file_idx);
+    // There is nothing to drink in NTSD. Its fighters have no frame for it, and some have a move of their
+    // own at that number.
+    let drink = w_traits.and_then(|t| t.consumable_drink);
+    let no_frame_for_it = drink.is_some()
+        && w_file.guest != h_file.guest
+        && (h_file.frames.get(DRINKING as usize)).is_none_or(|f| f.state != STATE_DRINKING);
+    let holder = &mut pool.slots[hid];
+    if no_frame_for_it && holder.frame_id1 == DRINKING && holder.frame_id2 != DRINKING {
+        // The key has just been pressed.
+        holder.drink_without_frame();
+    }
+    holder.go_on_drinking();
 
     let holder_f1_id = pool.slots[hid].frame_id1 as usize;
     if holder_f1_id >= MAX_FRAMES {
@@ -71,6 +86,7 @@ pub fn wpoint_sync_single(
     }
     let holder_frame = h_file.frames.get(holder_f1_id);
     let h_state = holder_frame.map(|f| f.state).unwrap_or(0);
+    let h_state = pool.slots[hid].state_in(holder_f1_id as u32, h_state);
     let h_centerx = holder_frame.map(|f| f.centerx).unwrap_or(0);
     let h_centery = holder_frame.map(|f| f.centery).unwrap_or(0);
     let wp = holder_frame.map(|f| f.wpoint.clone()).unwrap_or_default();
@@ -79,7 +95,7 @@ pub fn wpoint_sync_single(
 
     // 1. ConsumableDrink (Milk / Beer) in STATE_DRINKING (17)
     if h_state == STATE_DRINKING {
-        if let Some(drink) = w_traits.and_then(|t| t.consumable_drink) {
+        if let Some(drink) = drink {
             if weapon.hp > 0 {
                 weapon.hp -= drink.tick_cost;
                 if drink.hp_period > 0 && weapon.hp % (drink.hp_period as i32) == 0 {
@@ -104,6 +120,9 @@ pub fn wpoint_sync_single(
                     weapon.y_velocity = -8.0;
                     weapon.x_velocity = f64::from(rng.next(seed, 7) - 3);
                     holder.frame_id1 = 0;
+                    if no_frame_for_it {
+                        holder.wait_counter = 0;
+                    }
                     weapon.weapon_hp = 0;
                     return;
                 }

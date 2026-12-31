@@ -3,11 +3,10 @@
 
 use lf2_core::{Edition, ObjSlot, VisualRng, MAX_OBJECTS};
 use lf2_data::AssetDb;
-use lf2_gameplay::digest::digest_outside_the_pool;
 use lf2_gameplay::{AudioEvent, HitSpark, Object, WorldRollbackSim, WorldState};
 use lf2_golden::assets::{db_with_guests, synthetic_db, synthetic_db_with_guests};
 use lf2_golden::battle::{Match, Scenario, CROSSOVERS, CROSSOVER_CLASSIC, SCENARIOS};
-use lf2_golden::digest::{world_differences, Hasher};
+use lf2_golden::digest::{describe_differences, identical};
 use lf2_net::{AudioRollbackTracker, RollbackSim, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
 use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use std::sync::Arc;
@@ -53,27 +52,6 @@ fn check_all(check: impl Fn(&Scenario, &Arc<AssetDb>) -> Result<(), String> + Sy
     assert!(reports.is_empty(), "\n{}", reports.join("\n"));
 }
 
-/// Compares every field. Much faster than two `WorldDigest`s in a debug build.
-fn identical(left: &WorldState, right: &WorldState) -> bool {
-    let outside_the_pool = |world: &WorldState| {
-        let mut hasher = Hasher::default();
-        digest_outside_the_pool(world, &mut hasher);
-        hasher.finish()
-    };
-    left.pool == right.pool && outside_the_pool(left) == outside_the_pool(right)
-}
-
-/// Names the first few differences, for a failure message.
-fn describe(want: &WorldState, got: &WorldState) -> String {
-    let differences = world_differences(want, got);
-    let shown = differences.len().min(12);
-    format!(
-        "{} differences\n  {}",
-        differences.len(),
-        differences[..shown].join("\n  ")
-    )
-}
-
 /// Rolls back the deepest possible distance over and over, so that every frame of every scenario
 /// gets replayed. A restored world must equal a full clone in every field, the leftovers in
 /// unoccupied slots included, and the replay must reproduce the original timeline.
@@ -102,7 +80,7 @@ fn replay_every_frame(scenario: &Scenario, db: &Arc<AssetDb>) -> Result<(), Stri
         let mut replay = base.clone();
         std::mem::swap(&mut replay.world, &mut sim.world);
         if !identical(&replay.world, &base.world) {
-            let differences = describe(&base.world, &replay.world);
+            let differences = describe_differences(&base.world, &replay.world);
             return Err(format!("restoring frame {}: {differences}", base.frame()));
         }
         for trace in traces {

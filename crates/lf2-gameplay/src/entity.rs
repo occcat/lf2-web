@@ -2201,11 +2201,14 @@ pub fn object_input_tick_observed<O: SimObserver>(
     }
 
     let wtype = obj.weapon_type;
+    // Defend puts the bottle down.
+    if obj.drinks_in(obj.frame_id1) && obj.click_defend && obj.defend_press > 0 {
+        obj.wait_counter = 0;
+    }
     let state_now = file
         .frames
         .get_or_blank(obj.frame_id1 as usize)
-        .map(|f| f.state)
-        .unwrap_or(u32::MAX);
+        .map_or(u32::MAX, |f| obj.state_in(obj.frame_id1, f.state));
 
     if wtype != HEAVY_WEAPON_TYPE && (state_now == STATE_STANDING || state_now == STATE_WALKING) {
         if obj.dash_counter > 0 {

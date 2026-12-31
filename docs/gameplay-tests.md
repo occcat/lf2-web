@@ -366,7 +366,7 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 
 画面不一致时，用 `LF2_GOLDEN_DUMP=<目录> cargo test -p lf2-golden --test golden frames` 导出 BMP，在改动前后各导出一次再对照。
 
-同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑，并各加几局有其余四个版本的客方角色参加的对战、合体和闯关：
+同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑，并各加几局有其余四个版本的客方角色参加的对战、合体、闯关和生存：
 
 - 每 8 帧做一次最深的回滚，每一帧都会被重放。恢复后的状态必须与整体克隆逐字段相同，空槽位里的残留也算在内，因为引擎会读其中一部分。
 - 每帧打乱 `state_hash64` 不覆盖的内容，战局、音效和事件必须不变。某个字段既不进哈希又影响了战局时，这里会失败，前提是场景用到了它。空槽位的 13 个哈希字段中，这批场景只用到 `click_attack` 和 `click_jump`，其余靠阅读代码确认，见 `hash_vacant_slot`。弗里森合体期间，哈希还包含搭档空槽位里的 `owner`，分离后搭档的伤害与击杀仍按它统计。
@@ -390,14 +390,14 @@ LF2_BLESS=1 cargo test -p lf2-golden --locked --test real_assets -- --ignored
 
 ## 跨版本对局
 
-别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/` 的 `crossover.rs` 和 `victims.rs`，不生成黄金文件：
+别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/` 的 `crossover.rs`、`victims.rs` 和 `guest_stages.rs`，不生成黄金文件：
 
 ```bash
-cargo test -p lf2-golden --locked --test crossover --test victims
-cargo test -p lf2-golden --release --locked --test crossover --test victims --test rollback_state -- --ignored real_
+cargo test -p lf2-golden --locked --test crossover --test victims --test guest_stages
+cargo test -p lf2-golden --release --locked --test crossover --test victims --test guest_stages --test rollback_state -- --ignored real_
 ```
 
-第一条用合成数据，不需要游戏资源。第二条用本机 `dist/` 的真实数据，把五个版本两两组合，核对下面主要的一项、最深的回滚，以及两边的全部角色轮流交手时没有人停在自己没有的帧里。
+第一条用合成数据，不需要游戏资源。第二条用本机 `dist/` 的真实数据，把五个版本两两组合，核对下面主要的一项、最深的回滚、[闯关和生存](#客方角色闯关和打生存)，以及两边的全部角色轮流交手时没有人停在自己没有的帧里。
 
 主要的一项让同一局打两遍，一遍在角色自己的版本里，一遍全员到另一个版本作客，20 种组合逐帧比较音效、事件和随机数，每 10 帧比较对象的全部字段。两边必须相同，场上也不能出现主方的对象。从天而降的武器属于主方，比较前清掉。其余几项检查合体、冰球、变身、分身和电脑的判断在两个版本之间怎样处理。
 
@@ -408,7 +408,8 @@ cargo test -p lf2-golden --release --locked --test crossover --test victims --te
 | 对象自己引用别的对象，例如 `opoint`、变身、`hit_Fa` 的火焰和冰柱 | `db.resolve_ref(来源的 file_idx, 原编号)` |
 | 只在某个版本成立的规则 | `db.home_edition(file_idx)`、`db.home_ruleset(file_idx)` 或 `db.traits(file_idx)`，编号比 `original_id` |
 | 所有版本通用、按编号识别的对象 | `original_id` |
-| 属于这一场的规则，例如天降武器、关卡、混战兵种 | `db.edition` 和 `id`，客方的 `id` 不会与它们相同 |
+| 属于这一场的规则，例如天降武器、关卡、招募兵、混战兵种 | `db.edition` 和 `id`，客方的 `id` 不会与它们相同 |
+| 一个客方角色算不算主角，例如闯关里的电脑队友是否全力以赴 | 能不能在选人界面选到，即 `db.roster` 里有没有，见 `ai.rs` 的 `is_hero` |
 | 存进状态的编号，例如 `uid`、`transformed_to_id` | `id`，用 `file_by_id` 取回 |
 
 ### 打中别的版本的角色
@@ -428,3 +429,20 @@ cargo test -p lf2-golden --release --locked --test crossover --test victims --te
 表里没有的编号，或者受害者没有对应的帧，抓取就按普通命中处理；已经被抓住的人保持原来的帧，被投掷时用 180。
 
 火影角色没有冰冻帧，冰冻用 220 帧加一个负的 `wait_counter` 表示，数到 0 就解冻。同版本对局里它从不为负，所以不用另加字段，快照和摘要也已经包含它。判断一个人是否冻住要用 `Object::state_in` 或 `is_frozen_in`，不能只看帧的 `state`。
+
+### 客方角色闯关和打生存
+
+关卡、敌人、Boss、招募兵和天降物都是主方的，客方角色只当玩家和电脑队友。`guest_stages.rs` 让两名真人和两名电脑从开局打到通关，四个人来自不同的版本：
+
+- 每个小节清场后都要有人上场或进入下一处，4000 拍没有动静就算卡住。
+- 每一拍检查四个人都在、仍是客方角色、没有停在自己没有的帧里，敌人里没有客方角色。鲁道夫这类角色抓住玩家后会变成对方的样子，按 `transformed_to_id` 排除。
+- 换关后所有人回到左侧，倒下的人站起来，过大关时恢复成开局选的角色并补满血。
+- 生存每到新的一波，倒下的人站起来。
+- 全员倒下算输，结算后返回菜单。
+- 每 32 帧做一次最深的回滚，逐字段比较。每一帧都重放的对局在 `rollback_state` 里。
+
+合成数据只有几个小节，真实数据的 `real_guests_play_the_stages_to_the_end` 用 20 种版本组合走完全部关卡，并打到生存第 12 波。用例里的玩家不会解机关，敌人由用例定时击倒，场景物件隔次移走，所以它只证明流程走得通，不说明难度是否合适。
+
+### 没有喝的动作的角色
+
+牛奶和啤酒在原版和凯特版里要用 55–58 帧喝，状态是 17。火影版里没有东西可喝，角色大多没有 55 帧，有的话多半是别的招式。他们作客时拿着饮料按攻击，就站在原地喝，喝到的和别人一样多，按防御停下，被打也会停。做法与冰冻类似：站立的 0 帧加一个比冰冻更低的 `wait_counter`，见 `pose.rs` 的 `drinks_in`。两者的范围不能重叠，否则喝的时候挨一拳进入 220 帧，会被当成冻住。`state_in` 这时返回 17，电脑也靠它知道自己正在喝。

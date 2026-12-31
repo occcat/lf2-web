@@ -1,7 +1,7 @@
 //! Asks macOS not to slow the program down. After about a minute without a visible window, App Nap
 //! lets its timers go off only ten times a second or less. In a match against others that is too
-//! late: their games stop and wait for the buttons of this one. The other systems have nothing like
-//! it that a game would notice.
+//! late: their games stop and wait for the buttons of this one. Windows 11 leaves a minimized window
+//! alone.
 
 #[cfg(target_os = "macos")]
 use objc2::{rc::Retained, runtime::ProtocolObject};

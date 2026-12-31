@@ -127,16 +127,27 @@ const manifest = await loadManifest('ver1', guests, path => fetchJson(path));
 - **网址**：`?ed=ver3&guest=ntsd` 直接打开互联。拨动开关后网址跟着变，刷新和分享得到同样的画面。没有用过互联时页面不改网址。网址要求的互联做不到时照常进入那个版本，并提示原因。
 - **切换版本**：在凯特版的三个模式之间切换时保持打开。换到不能互联的版本会关掉，换回来也不会自己打开。
 - **招式表**：客方角色排在主方后面，名字旁标出版本，编号写成 `ntsd:38`。搜索 `38` 得到两边的角色，搜索 `ntsd:38` 只得到客方的。
-- **联机房间**：暂不支持互联。互联打开时不能创建、加入或回到房间，窗口里会说明，由 `installOnline` 的 `closed` 决定。在房间里不能拨动开关。
+- **联机房间**：创建时可以勾选“带上火影角色”，默认与开关相同。进入房间后以房间为准，见[房间里的客方](#房间里的客方)。
 
 页面加载客方时要守住这几条：
 
-1. 取清单之前调用 `Module.setGuests(版本列表)`，它返回真正会参加的客方。引擎不支持时返回空列表，这样不会白下载。**关掉时也要用空列表调用一次**，否则引擎还记着上一次的。
+1. 取清单之前调用 `Module.setGuests(版本列表)`，它返回真正会参加的客方。引擎不支持客方，或者只认识其中一部分时，返回空列表，这样不会白下载。**关掉时也要用空列表调用一次**，否则引擎还记着上一次的。
 2. 用 `loadManifest` 取清单。`renewLinks` 换新链接时也要用它，不然客方的文件换不到。
 3. `assets.begin(edition, urls, manifest.guests)`，见[写入与清理](#写入与清理)。
 4. 招式表用 `<img>` 显示头像，认头像的 `PORTRAIT` 要能认出带前缀的路径。`openingFiles` 认配乐时也一样。
 
-单元测试是 [tests/guest_editions.test.cjs](../tests/guest_editions.test.cjs) 和 [tests/interlink_page.test.cjs](../tests/interlink_page.test.cjs)。引擎那一侧见 [`lf2_web_set_guests`](#客方lf2_web_set_guestseditions_ptr-editions_len)，测试是 [guests.rs](../crates/lf2-app/tests/guests.rs)。
+单元测试是 [tests/guest_editions.test.cjs](../tests/guest_editions.test.cjs) 和 [tests/interlink_page.test.cjs](../tests/interlink_page.test.cjs)，房间里的客方在 [tests/online_room.test.cjs](../tests/online_room.test.cjs)。引擎那一侧见 [`lf2_web_set_guests`](#客方lf2_web_set_guestseditions_ptr-editions_len)，测试是 [guests.rs](../crates/lf2-app/tests/guests.rs)。
+
+### 房间里的客方
+
+房间的客方在创建时定下，之后不变，所有人都用同样的几个，顺序也相同。[web/online.js](../web/online.js) 照下面的办法做，引擎那一侧见[联机选项和席位](#客方lf2_web_set_guestseditions_ptr-editions_len)：
+
+- **加入和重连**：载入房间的版本时连同客方一起换，开关和网址跟着变。退出房间后停在那里，与版本一样。恢复用的票据里存着客方，旧票据当作没有。
+- **角色编号**：页面内部只用引擎的编号，`ntsd:38` 是 `100038`。收发消息时才换算成原编号和来源 `{fighter: 38, home: 'ntsd'}`。`installOnline` 的 `span` 就是页面的 `GUEST_ID_SPAN`。
+- **选人**：角色列表按版本分组。
+- **同步方式**：引擎在有客方时不提供回滚，房间面板写明只有锁步。
+- **做不到时**：网页或引擎不支持房间的客方时不入座，窗口里写明原因。联机服务的 `rev` 小于 4 时不认识客方，建出来的房间不带他们，网页会退出房间并说明。
+- **角色不存在**：中继不知道各版本有哪些角色。引擎不肯开局时，每个人的窗口都写明是谁选的角色不存在，回到准备区后可以换人再来。
 
 ### 桌面端
 

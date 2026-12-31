@@ -32,7 +32,7 @@ function pageAt(address, {supported = true} = {}) {
   });
   vm.runInContext([
     'let activeEdition, activeManifest;',
-    ...['const GUESTS_OF = ', 'let interlink = ', 'function interlinkProblem(', 'function showInterlink(', 'function readInterlink(',
+    ...['const GUESTS_OF = ', 'let interlink = ', 'function interlinkProblem(', 'const guestsFor = ', 'function showInterlink(', 'function readInterlink(',
       'let addressFollows = ', 'function showInterlinkInAddress(', 'const GUEST_ID_SPAN = ', 'const guestEditions = ', 'const roster = ',
       'const engineId = ', 'const keyOf = ', 'const homeOf = ', 'const plays = ', 'function visibleCharacter(',
       "document.getElementById('btnInterlink').onclick = "].map(piece),
@@ -129,68 +129,22 @@ test('a match does not wait for the music of guests either', () => {
   assert.deepEqual(plain(window.openingFiles([{kind: 'object', paths}])), [paths[0], paths[2]]);
 });
 
-// The window for rooms, as far as it matters before the relay is asked. `lines` are the connections it has opened.
-function rooms(closed, resume = null) {
-  const elements = new Map(), lines = [], editions = [];
-  const byId = id => elements.get(id) ?? elements.set(id, {
-    dataset: {}, value: '', textContent: '', classList: {toggle() {}}, querySelector: () => ({}), querySelectorAll: () => [],
-    focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
-  }).get(id);
-  class WebSocket {
-    static OPEN = 1;
-    readyState = 1;
-    sent = [];
-    constructor() { lines.push(this); }
-    send(message) { this.sent.push(JSON.parse(message).type); }
-    close() {}
+test('a room can turn the switch, and the switch stays as it is without one', () => {
+  const [method] = PAGE.match(/^    switchEdition\(.*?^    }/ms);
+  for (const [before, given, after] of [
+    [false, [['ntsd']], true], [true, [[]], false], [true, [], true], [false, [], false],
+  ]) {
+    const mounted = [], context = vm.createContext({mountEdition: edition => mounted.push(edition), given});
+    vm.runInContext(`let interlink = ${before}; ({${method}}).switchEdition('ver2', ...given)`, context);
+    assert.deepEqual([vm.runInContext('interlink', context), mounted], [after, ['ver2']]);
   }
-  const window = {addEventListener() {}};
-  vm.runInNewContext(read('web/online.js'), {
-    window, WebSocket, URL, performance, setTimeout, clearTimeout, clearInterval() {}, setInterval() {},
-    location: {protocol: 'http:', host: ''}, Module: {},
-    sessionStorage: {getItem: key => key.endsWith('resume') ? JSON.stringify(resume) : null, setItem() {}},
-    document: {getElementById: byId, querySelectorAll: () => [], addEventListener() {}},
-  });
-  const network = window.installOnline({
-    game: {getEdition: () => 'ver1', isReady: () => true, unlockAudio() {}, switchEdition: async edition => { editions.push(edition); }},
-    manifest: () => ({}), canvas: byId('canvas'), escapeText: String, beforeOpen() {}, gather() {}, closed,
-  });
-  const open = () => byId('onlineToggle').onclick();
-  const enter = button => {
-    open();
-    Object.assign(byId('net-edition'), {value: 'ver2'});
-    byId('netName').value = '某人';
-    byId('netCode').value = '123456';
-    byId(button).onclick();
-  };
-  return {network, open, enter, lines, editions, notice: () => [byId('netNotice').textContent, byId('netNotice').dataset.error]};
-}
-
-test('no room is made or joined with guests around', async () => {
-  let reason = '先关掉互联';
-  const page = rooms(() => reason);
-  page.open();
-  assert.deepEqual(page.notice(), [reason, 'true']);
-  for (const button of ['netCreate', 'netJoin']) {
-    page.enter(button);
-    assert.deepEqual([page.notice(), page.lines.length], [[reason, 'true'], 0], button);
-  }
-  reason = '';
-  page.enter('netCreate');
-  assert.equal(page.lines.length, 1);
-
-  // A page that comes back to its room with guests in the address does not take them along.
-  const back = rooms(() => '先关掉互联', {ticket: 't', edition: 'ver3'});
-  back.network.ready();
-  back.lines[0].onopen();
-  await new Promise(done => setImmediate(done));
-  assert.deepEqual([back.notice(), back.editions], [['先关掉互联', 'true'], []]);
-  assert.ok(!back.lines[0].sent.includes('resume'));
+  const page = pageAt('');
+  assert.deepEqual(plain(page.run("['ver1', 'ver2', 'ver3', 'ntsd', 'vanilla'].map(guestsFor)")), [['ntsd'], ['ntsd'], ['ntsd'], [], []]);
+  assert.deepEqual(plain(pageAt('', {supported: false}).run("guestsFor('ver1')")), []);
 });
 
-test('the page tells rooms about its guests', () => {
+test('the window for rooms knows how the engine numbers fighters', () => {
   const [, given] = PAGE.match(/window\.installOnline\(\{\n(.*?)\n  \}\);/s);
-  const [, closed] = given.match(/closed: (.*),$/m);
-  assert.match(vm.runInNewContext(`let interlink = true; (${closed})()`), /^联机房间暂不支持互联/);
-  assert.equal(vm.runInNewContext(`let interlink = false; (${closed})()`), '');
+  assert.match(given, /\bspan: GUEST_ID_SPAN\b/);
+  assert.doesNotMatch(PAGE, /联机房间暂不支持互联/);
 });

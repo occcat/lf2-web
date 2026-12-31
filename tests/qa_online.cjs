@@ -23,7 +23,7 @@ const games = [
 // Long presses, one-tick taps, direction changes, attacks and D > A combinations.
 function actions(game, frame) {
   return Array.from({ length: 4 }, (_, p) => {
-    if (!game.slots[p] || game.slots[p] >> 24) return 0;
+    if (!game.slots[p] || game.slots[p] >> 24 & 1) return 0;
     const tick = frame + 7 * p;
     const toward = game.mode || !(p % 2) ? 16 : 32;
     const move = tick % 164 < 110 ? toward : 48 ^ toward;
@@ -195,7 +195,7 @@ function checkGame(a, b, game, ticks) {
       const s = state(a);
       assert.equal(s.onlineFrame, 0);
       assert.equal(s.fighters.length, game.slots.length);
-      assert.equal(s.humanPlayers.length, game.slots.filter(slot => !(slot >> 24)).length);
+      assert.equal(s.humanPlayers.length, game.slots.filter(slot => !(slot >> 24 & 1)).length);
       if (game.mode) {
         assert.equal(s.stageId, game.map);
       } else {

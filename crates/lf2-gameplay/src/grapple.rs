@@ -3,6 +3,7 @@
 
 use crate::events::{NoopObserver, SimObserver};
 use crate::object::ObjectPool;
+use crate::pose::Pose;
 use lf2_core::{
     ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, STATE_CATCHING, STATE_LYING,
     STATE_PICKED_CAUGHT, STATE_RUNNING,
@@ -97,16 +98,21 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
 
     let mut credit_kills = 0u32;
     let mut credit_attack = 0u32;
+    let pose = Pose::of_held(db, catcher_fidx, victim_fidx, cp.vaction);
 
     {
         let (catcher, victim) = pool.pair_mut(catcher_slot, ObjSlot(vid as u16)).unwrap();
 
         if (victim.shaking == 0 && cp.hurtable == 1) || cp.hurtable == 0 {
-            victim.frame_id1 = cp.vaction as u32;
-        }
-        if (victim.frame_id1 as i32) < 0 {
+            if let Some(pose) = pose {
+                if cp.vaction < 0 {
+                    victim.facing = 1 - victim.facing;
+                }
+                pose.strike(victim);
+            }
+        } else if (victim.frame_id1 as i32) < 0 {
             victim.facing = 1 - victim.facing;
-            victim.frame_id1 = (-(victim.frame_id1 as i32)) as u32;
+            victim.frame_id1 = victim.frame_id1.wrapping_neg();
         }
 
         let mut dmg = cp.injury();
@@ -138,7 +144,7 @@ pub fn cpoint_sync_single(pool: &mut ObjectPool, db: &AssetDb, catcher_slot: Obj
             catcher.x + catcher_frame.centerx - cp.x
         };
 
-        let vact_idx = cp.vaction.unsigned_abs() as usize;
+        let vact_idx = pose.map_or(victim.frame_id1, |pose| pose.frame) as usize;
         if vact_idx >= MAX_FRAMES || (victim.frame_id1 as usize) >= MAX_FRAMES {
             // Still apply credit below if damage occurred
         } else {
@@ -287,7 +293,11 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                                 observer.on_frame_enter(obj_slot, obj.frame_id1);
                                 let next_vact = next_fr.cpoint.vaction;
                                 if next_vact > 0 && (next_vact as usize) < MAX_FRAMES {
-                                    victim.frame_id1 = next_vact as u32;
+                                    let pose =
+                                        Pose::of_held(db, obj_fidx, victim.file_idx, next_vact);
+                                    if let Some(pose) = pose {
+                                        pose.strike(victim);
+                                    }
                                 }
                             }
                             victim.wait_counter = 0;
@@ -388,13 +398,16 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
                 } else {
                     f64::from(-clean_vx)
                 };
-                if cp.vaction > 0 && (cp.vaction as usize) < MAX_FRAMES {
-                    victim.frame_id1 = cp.vaction as u32;
-                    victim.frame_id4 = victim.frame_id1;
+                let thrown = if cp.vaction > 0 && (cp.vaction as usize) < MAX_FRAMES {
+                    Pose::of_held(db, obj_fidx, victim_fidx, cp.vaction)
                 } else {
-                    victim.frame_id1 = 180;
-                    victim.frame_id4 = 180;
+                    None
+                };
+                match thrown {
+                    Some(pose) => pose.strike(victim),
+                    None => victim.frame_id1 = 180,
                 }
+                victim.frame_id4 = victim.frame_id1;
                 victim.y_velocity = f64::from(clean_vy);
 
                 if obj.click_up && !obj.click_down {

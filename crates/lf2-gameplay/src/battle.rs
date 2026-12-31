@@ -507,28 +507,6 @@ pub struct BattleHudResult {
     pub team2_formation_x: i32,
 }
 
-/// Computes edition-specific `pic_no_gain` for Team-1 Battle Mode soldiers (`battle_hud_team1_pic_no_gain_p5`).
-#[inline]
-pub const fn battle_team1_pic_no_gain(edition: Edition, want_id: i32) -> i32 {
-    match edition {
-        Edition::Ntsd => {
-            if want_id == 30 {
-                140
-            } else {
-                0
-            }
-        }
-        Edition::Kate1 | Edition::Kate2 | Edition::Kate3 if want_id == 30 => 280,
-        _ => {
-            if want_id == 0x25 {
-                0x72
-            } else {
-                0x8c
-            }
-        }
-    }
-}
-
 /// HP of a unit when it comes in. The same for both teams.
 const fn battle_unit_hp(id: i32) -> i32 {
     match id {
@@ -642,7 +620,7 @@ pub fn step_battle_mode_spawner_and_hud(
                         obj.z_position = f64::from(obj.z);
 
                         if team_base == 0 && tpl.obj_type == TYPE_CHARACTER {
-                            obj.pic_no_gain = battle_team1_pic_no_gain(db.edition, want_id);
+                            obj.pic_no_gain = db.ruleset.team1_palette_gain(want_id as u32);
                         }
                         let hp_val = battle_unit_hp(want_id);
 

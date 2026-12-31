@@ -34,13 +34,12 @@ pub use ai::{
 };
 pub use attack::{attack_process, does_attack_success, process_all_attacks, spawn_projectile};
 pub use battle::{
-    apply_archetype_preset, apply_authentic_battle_preset, battle_team1_pic_no_gain,
-    calculate_squad_quota, cycle_battle_multiplier_next, cycle_battle_multiplier_prev,
-    format_battle_formation, format_battle_multiplier, format_battle_replay_filename,
-    format_battle_status_hud, format_stage_hud, format_survival_stage_hud,
-    step_battle_mode_spawner_and_hud, ArmyDamage, BattleArchetype, BattleArmy, BattleHudContext,
-    BattleHudResult, BattleSkirmishRuntime, BattleUnitSlot, BATTLE_MULTIPLIER_MAX,
-    BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
+    apply_archetype_preset, apply_authentic_battle_preset, calculate_squad_quota,
+    cycle_battle_multiplier_next, cycle_battle_multiplier_prev, format_battle_formation,
+    format_battle_multiplier, format_battle_replay_filename, format_battle_status_hud,
+    format_stage_hud, format_survival_stage_hud, step_battle_mode_spawner_and_hud, ArmyDamage,
+    BattleArchetype, BattleArmy, BattleHudContext, BattleHudResult, BattleSkirmishRuntime,
+    BattleUnitSlot, BATTLE_MULTIPLIER_MAX, BATTLE_MULTIPLIER_MIN, BATTLE_MULTIPLIER_STEP,
 };
 pub use broadphase::{is_broadphase_overlap, sweep_broadphase_pairs};
 pub use entity::{
@@ -100,7 +99,7 @@ mod tests {
         FACING_RIGHT, FIREN_DAT, FIRZEN_DAT, FREEZE_DAT, HOE_DAT, MILK_DAT, STATE_DIZZY,
         STATE_DRINKING, STATE_RUNNING, TELEPORT_TO_ENEMY,
     };
-    use lf2_data::{encrypt_dat, AssetDb};
+    use lf2_data::{encrypt_dat, AssetDb, EditionRuleset};
     use lf2_testkit::synthetic::build_synthetic_db;
 
     #[test]
@@ -1165,11 +1164,12 @@ id: 0
         assert!(surv.is_curtain_finished());
 
         // 2. Battle mode edition pic_no_gain & NTSD skip {33, 39, 122, 123}
-        assert_eq!(battle_team1_pic_no_gain(Edition::Vanilla, 30), 140);
-        assert_eq!(battle_team1_pic_no_gain(Edition::Vanilla, 0x25), 0x72);
-        assert_eq!(battle_team1_pic_no_gain(Edition::Kate2, 30), 280);
-        assert_eq!(battle_team1_pic_no_gain(Edition::Ntsd, 30), 140);
-        assert_eq!(battle_team1_pic_no_gain(Edition::Ntsd, 31), 0);
+        let palette = |edition, id| EditionRuleset::for_edition(edition).team1_palette_gain(id);
+        assert_eq!(palette(Edition::Vanilla, 30), 140);
+        assert_eq!(palette(Edition::Vanilla, 0x25), 0x72);
+        assert_eq!(palette(Edition::Kate2, 30), 280);
+        assert_eq!(palette(Edition::Ntsd, 30), 140);
+        assert_eq!(palette(Edition::Ntsd, 31), 0);
 
         let mut army1 = BattleArmy {
             team_id: 1,

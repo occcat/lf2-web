@@ -4,8 +4,8 @@
 use crate::events::InputState;
 use crate::object::{Object, ObjectPool};
 use lf2_core::{
-    Edition, Lf2Prng, ObjSlot, BASEBALL_DAT, BAT_DAT, BEER_DAT, BOOMERANG_DAT, DAVIS_DAT, DEEP_DAT,
-    DENNIS_DAT, FACING_LEFT, FACING_RIGHT, FIREN_DAT, FIREN_FLAME_DAT, FIRZEN_DAT,
+    Edition, FileIdx, Lf2Prng, ObjSlot, BASEBALL_DAT, BAT_DAT, BEER_DAT, BOOMERANG_DAT, DAVIS_DAT,
+    DEEP_DAT, DENNIS_DAT, FACING_LEFT, FACING_RIGHT, FIREN_DAT, FIREN_FLAME_DAT, FIRZEN_DAT,
     FREEZE_COLUMN_DAT, FREEZE_DAT, HENRY_DAT, HOE_DAT, HUNTER_DAT, ICE_SWORD_DAT, JACK_DAT,
     JAN_DAT, JOHN_BALL_DAT, JOHN_DAT, JULIAN_DAT, JUSTIN_DAT, KNIFE_DAT, LOUISE_EX_DAT, LOUIS_DAT,
     MARK_DAT, MAX_FRAMES, MAX_OBJECTS, MILK_DAT, MONK_DAT, RUDOLF_DAT, SORCERER_DAT,
@@ -74,6 +74,40 @@ impl Default for AiWorldParams {
 pub const fn is_between(a: i32, b: i32, c: i32) -> bool {
     (a < b && b < c) || (c < b && b < a)
 }
+
+/// The number by which somebody of `observer` knows an object of `seen`, or [`UNKNOWN`].
+///
+/// The rules of a computer player are written for the objects of 2.0a. NTSD gave most of their numbers to
+/// something else. Its own characters go by the numbers all the same, as they always have. To anybody
+/// else, what comes from NTSD is neither a danger nor a cure unless it is listed here.
+fn number_known_to(db: &AssetDb, observer: FileIdx, seen: FileIdx) -> u32 {
+    let (Some(by), Some(file)) = (db.file(observer), db.file(seen)) else {
+        return UNKNOWN;
+    };
+    let id = file.original_id;
+    let means_the_same = by.guest == file.guest
+        || !db.home_edition(seen).is_ntsd()
+        || matches!(
+            id,
+            STICK_DAT
+                | HOE_DAT
+                | KNIFE_DAT
+                | BASEBALL_DAT
+                | BOOMERANG_DAT
+                | STONE_DAT
+                | WOODEN_BOX_DAT
+                | FIREN_FLAME_DAT
+                | FREEZE_COLUMN_DAT
+        );
+    if means_the_same {
+        id
+    } else {
+        UNKNOWN
+    }
+}
+
+/// No object has this number.
+const UNKNOWN: u32 = u32::MAX;
 
 #[inline]
 fn copy_and_clear_keys(obj: &mut Object) {
@@ -325,10 +359,10 @@ pub fn ai_evaluate_character_special(
         return false;
     };
 
-    let edition = db.edition;
-    let raw_cid = self_file.id;
+    let edition = db.home_edition(self_fidx);
+    let raw_cid = self_file.original_id;
     let mut cid = raw_cid;
-    let tid = tgt_file.id;
+    let tid = number_known_to(db, self_fidx, tgt_fidx);
     let dx = (tgt_x - self_x).abs();
     let dz = (tgt_z - self_z).abs();
     let facing_toward = (self_facing == FACING_RIGHT && self_x < tgt_x)
@@ -1262,15 +1296,15 @@ pub fn ai_evaluate_weapon_decision(
         let t = &pool.slots[target_id];
         (t.file_idx, t.x, t.z, t.team)
     };
-    let (Some(self_file), Some(_), Some(weapon_file)) = (
-        db.file(self_fidx),
-        db.file(tgt_fidx),
-        db.file(pool.slots[self_wid as usize].file_idx),
-    ) else {
+    let weapon_fidx = pool.slots[self_wid as usize].file_idx;
+    if [self_fidx, tgt_fidx, weapon_fidx]
+        .iter()
+        .any(|&fidx| db.file(fidx).is_none())
+    {
         return 0;
-    };
+    }
 
-    let wid = weapon_file.id;
+    let wid = number_known_to(db, self_fidx, weapon_fidx);
     let mut ally_in_line = false;
     for i in 0..20usize {
         if i != ai_id && pool.exists[i] {
@@ -1417,7 +1451,7 @@ pub fn ai_evaluate_weapon_decision(
             }
         } else if rng.next(0x34, 5) == 0 {
             if incoming_proj == 0 {
-                let cid = self_file.id;
+                let cid = number_known_to(db, weapon_fidx, self_fidx);
                 if (cid == JOHN_DAT || cid == SORCERER_DAT)
                     && self_mp > 150
                     && rng.next(0x35, skill3 + 3) > 0
@@ -1473,7 +1507,7 @@ pub fn ai_evaluate_dodge(
         return 0;
     };
 
-    let cid = self_file.id;
+    let cid = self_file.original_id;
     let dx_self_lead = ((tgt_x - (self_vx as i32) * 2) - self_x).abs();
     let dx_target_lead = ((tgt_x + (tgt_vx as i32) * 2) - self_x).abs();
     let dz = (tgt_z - self_z).abs();
@@ -1596,6 +1630,8 @@ pub fn ai_control_object(
     let Some(self_file) = db.file(self_fidx) else {
         return;
     };
+    let self_edition = db.home_edition(self_fidx);
+    let self_is_ntsd = self_edition.is_ntsd();
     let self_fid1 = pool.slots[ai_id].frame_id1;
     let Some(self_frame) = self_file.frames.get_or_blank(self_fid1 as usize) else {
         return;
@@ -1618,7 +1654,7 @@ pub fn ai_control_object(
 
     // 2. Skill calculation & waypoint navigation
     let skill = if params.random_game
-        || (mode == 1 && pool.slots[ai_id].team != 5 && (ai_id < 20 || self_file.id < 30))
+        || (mode == 1 && pool.slots[ai_id].team != 5 && (ai_id < 20 || self_file.original_id < 30))
         || params.difficulty < 0
     {
         0
@@ -1893,15 +1929,19 @@ pub fn ai_control_object(
             let Some(ofr) = of.frames.get_or_blank(obj.frame_id1 as usize) else {
                 continue;
             };
-            let oid = of.id;
+            let oid = number_known_to(db, self_fidx, obj.file_idx);
             let ostate = ofr.state;
 
             let mut john_hazard = false;
             if oid == JOHN_BALL_DAT {
                 let tenth = (obj.frame_id1 as i32) / 10;
+                let healer = matches!(
+                    number_known_to(db, obj.file_idx, self_fidx),
+                    JOHN_DAT | SORCERER_DAT
+                );
                 if (tenth == 6 && obj.team != self_team)
                     || (tenth == 5
-                        && (self_file.id == JOHN_DAT || self_file.id == SORCERER_DAT)
+                        && healer
                         && (self_max_hp - 70 <= self_hp || self_max_hp - 200 <= self_hp)
                         && ((self_max_hp * 3) / 5 <= self_hp || self_hp < self_max_hp - 200)
                         && obj.team == self_team)
@@ -2000,12 +2040,13 @@ pub fn ai_control_object(
 
         if target_id >= 0 && (target_id as usize) < MAX_OBJECTS {
             let tidx = target_id as usize;
-            let tgt_info = db.file(pool.slots[tidx].file_idx).and_then(|tf| {
+            let tgt_fidx = pool.slots[tidx].file_idx;
+            let tgt_info = db.file(tgt_fidx).and_then(|tf| {
                 tf.frames
                     .get_or_blank(pool.slots[tidx].frame_id1 as usize)
                     .map(|tfr| {
                         (
-                            tf.id,
+                            number_known_to(db, self_fidx, tgt_fidx),
                             tf.obj_type,
                             tfr.state as i32,
                             pool.slots[tidx].x,
@@ -2031,7 +2072,7 @@ pub fn ai_control_object(
             )) = tgt_info
             {
                 let self_state = self_frame.state as i32;
-                let cid = self_file.id;
+                let cid = self_file.original_id;
 
                 // Obstacle breaker attack
                 if rng.next(0x14, skill5 + 8) == 0 {
@@ -2066,13 +2107,13 @@ pub fn ai_control_object(
                 if self_follow == 1 {
                     let wslot = pool.slots[ai_id].weapon_id;
                     if self_wtype > 0 && wslot >= 0 && (wslot as usize) < MAX_OBJECTS {
-                        if let Some(wf) = db.file(pool.slots[wslot as usize].file_idx) {
-                            if wf.id == MILK_DAT || wf.id == BEER_DAT {
-                                let s = &mut pool.slots[ai_id];
-                                s.holding_attack = false;
-                                s.click_attack = true;
-                                return;
-                            }
+                        let weapon_fidx = pool.slots[wslot as usize].file_idx;
+                        let wid = number_known_to(db, self_fidx, weapon_fidx);
+                        if wid == MILK_DAT || wid == BEER_DAT {
+                            let s = &mut pool.slots[ai_id];
+                            s.holding_attack = false;
+                            s.click_attack = true;
+                            return;
                         }
                     }
                     let s = &mut pool.slots[ai_id];
@@ -2230,8 +2271,8 @@ pub fn ai_control_object(
                     }
 
                     // ai_abs_kite_and_ntsd_melee_approach_p6
-                    let is_ranged_archer = db.edition != Edition::Ntsd
-                        && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
+                    let is_ranged_archer =
+                        !self_is_ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
                     let keep_dist = is_ranged_archer
                         || (mode == 1
                             && tgt_type == TYPE_CHARACTER
@@ -2343,9 +2384,8 @@ pub fn ai_control_object(
                     pool.slots[ai_id].click_jump = true;
                 }
 
-                let ed_is_ntsd = db.edition == Edition::Ntsd;
                 let archer_or_ninja =
-                    !ed_is_ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
+                    !self_is_ntsd && matches!(cid, HENRY_DAT | RUDOLF_DAT | HUNTER_DAT);
                 let self_vx_i = pool.slots[ai_id].x_velocity as i32;
                 if !(archer_or_ninja && target_state != STATE_DIZZY as i32)
                     && ((tgt_x - self_vx_i * 2) - self_x).abs() < 80
@@ -2369,7 +2409,7 @@ pub fn ai_control_object(
                     }
                 } else if self_wtype == 0
                     && target_state != STATE_DIZZY as i32
-                    && (archer_or_ninja || (!ed_is_ntsd && cid == JAN_DAT))
+                    && (archer_or_ninja || (!self_is_ntsd && cid == JAN_DAT))
                 {
                     let kite = too_close && rng.next(0x23, skill3 + 2) == 0;
                     if kite && self_state != STATE_DEFEND as i32 {
@@ -2436,11 +2476,11 @@ pub fn ai_control_object(
     }
 
     // ai_no_target_cancel_edition_gate_p6
-    if db.edition != Edition::Ntsd {
-        let mut self_cid = self_file.id;
-        if db.edition.is_kate() && self_cid == 3 {
+    if !self_is_ntsd {
+        let mut self_cid = self_file.original_id;
+        if self_edition.is_kate() && self_cid == 3 {
             self_cid = FIREN_DAT;
-        } else if db.edition.is_kate() && self_cid == 7 {
+        } else if self_edition.is_kate() && self_cid == 7 {
             self_cid = 0;
         }
         let f1 = pool.slots[ai_id].frame_id1 as i32;
@@ -2496,6 +2536,7 @@ pub fn ai_evaluate_behavior(
 /// The original picks the special moves of a computer by the number of its character and knows none
 /// of Kate's numbers. [`ai_evaluate_character_special`] fills that gap, and with the moves the
 /// computer needs to know how to end them. Otherwise it goes on for good and nobody else can act.
+/// `edition` is the one that the character comes from.
 pub(crate) fn ai_end_endless_move(
     object: &mut Object,
     edition: Edition,
@@ -2506,7 +2547,7 @@ pub(crate) fn ai_end_endless_move(
         return;
     }
     // Bat's beam costs 1.3 MP a tick, which is less than he recovers when his HP is low.
-    if file.id == KATE_BAT_ID
+    if file.original_id == KATE_BAT_ID
         && KATE_BAT_BEAM.contains(&object.frame_id1)
         && rng.next(0x63, END_MOVE_ODDS) == 0
     {
@@ -2517,7 +2558,9 @@ pub(crate) fn ai_end_endless_move(
     }
     // Whom Katian holds never slips from her hands. Computers strike a target within 80, but at the
     // edge of the stage the one she holds stays behind and the distance grows beyond that.
-    if file.id == KATIAN_ID && object.frame_id1 == KATIAN_HOLD && rng.next(0x64, END_MOVE_ODDS) == 0
+    if file.original_id == KATIAN_ID
+        && object.frame_id1 == KATIAN_HOLD
+        && rng.next(0x64, END_MOVE_ODDS) == 0
     {
         object.click_attack = true;
         object.holding_attack = false;

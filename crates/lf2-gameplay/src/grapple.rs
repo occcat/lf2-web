@@ -474,10 +474,14 @@ pub fn cpoint_chain_single_observed<O: SimObserver>(
 /// - Vanilla: Firen(7) + Freeze(8) -> Firzen(51)
 /// - Kate1..3: Firen(3) + Freeze(8) -> Firzen(55)
 /// - NTSD: disabled (`None`)
+///
+/// Both partners have to come from the same edition, whose rules they go by, and so does whoever
+/// they become.
 pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_chars: i32) {
-    let Some((firen_id, freeze_id, firzen_id)) = db.ruleset.firzen_fusion else {
+    let mut rulesets = std::iter::once(&db.ruleset).chain(&db.guests);
+    if rulesets.all(|rules| rules.firzen_fusion.is_none()) {
         return;
-    };
+    }
 
     for i in 0..20usize {
         if pool.slots[i].firen_counter > 0 {
@@ -486,10 +490,14 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
         if !pool.exists[i] {
             continue;
         }
-        let Some(file_i) = db.file(pool.slots[i].file_idx) else {
+        let fidx = pool.slots[i].file_idx;
+        let Some(file_i) = db.file(fidx) else {
             continue;
         };
-        let fid = file_i.id;
+        let Some((firen_id, freeze_id, firzen_id)) = db.home_ruleset(fidx).firzen_fusion else {
+            continue;
+        };
+        let fid = file_i.original_id;
         let want_partner_id = if fid == firen_id {
             Some(freeze_id)
         } else if fid == freeze_id {
@@ -518,7 +526,8 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                     let Some(pf) = db.file(p.file_idx) else {
                         continue;
                     };
-                    if pf.id != want_pid
+                    if pf.original_id != want_pid
+                        || pf.guest != file_i.guest
                         || p.hp <= 0
                         || pool.slots[i].team != p.team
                         || p.firen_counter != 0
@@ -544,7 +553,7 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                 }
 
                 if let Some(j) = found_partner {
-                    if let Some(firzen_fidx) = db.file_idx_by_id(firzen_id) {
+                    if let Some(firzen_fidx) = db.resolve_ref(fidx, firzen_id) {
                         let p_fid = db.file(pool.slots[j].file_idx).map(|f| f.id).unwrap_or(0);
                         let (obj, partner) = pool.pair_mut_raw(i, j).unwrap();
                         obj.hp += partner.hp;
@@ -565,7 +574,7 @@ pub fn world_process_firzen_fusion(pool: &mut ObjectPool, db: &AssetDb, unlock_c
                         obj.z_position = f64::from(obj.z);
                         obj.fusion_partner = Some(ObjSlot(j as u16));
                         obj.firen_counter = 4500;
-                        obj.fusion_self_id = fid as i32;
+                        obj.fusion_self_id = file_i.id as i32;
                         obj.fusion_partner_id = p_fid as i32;
                         obj.file_idx = firzen_fidx;
                         obj.mp = 500;

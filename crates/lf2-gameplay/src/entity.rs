@@ -9,12 +9,12 @@ use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::world_process_firzen_fusion;
 use crate::object::{Object, ObjectPool, NEWBORN_SPEED};
 use lf2_core::{
-    Edition, Lf2Prng, ObjSlot, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, FACING_LEFT, FACING_RIGHT,
-    FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT, JAN_CHASE_DAT,
-    JULIAN_BALL_DAT, MAX_FRAMES, MAX_OBJECTS, STATE_BURNING, STATE_DASHING, STATE_FALLING,
-    STATE_FIRE_RUN, STATE_ICE, STATE_JUMPING, STATE_LYING, STATE_ROWING, STATE_RUNNING,
-    STATE_STANDING, STATE_WALKING, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON,
-    TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
+    Edition, FileIdx, Lf2Prng, ObjSlot, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, FACING_LEFT,
+    FACING_RIGHT, FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT,
+    JAN_CHASE_DAT, JULIAN_BALL_DAT, MAX_FRAMES, MAX_OBJECTS, STATE_BURNING, STATE_DASHING,
+    STATE_FALLING, STATE_FIRE_RUN, STATE_ICE, STATE_JUMPING, STATE_LYING, STATE_ROWING,
+    STATE_RUNNING, STATE_STANDING, STATE_WALKING, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK,
+    TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON,
 };
 use lf2_data::{AssetDb, FileDef, FileTraits, FrameDef};
 
@@ -23,12 +23,12 @@ const HEAVY_WEAPON_TYPE: i32 = TYPE_HEAVY_WEAPON as i32;
 /// 1:1 Lift of `0x00406a20` (`object_spawn_opoint`): spawns an object in free slot `50..400`.
 ///
 /// Every caller passes a frame hard-coded for the vanilla file, so a file that does not define it
-/// spawns nothing.
+/// spawns nothing. Neither does `None`, for an object that the edition of the caller does not have.
 #[allow(clippy::too_many_arguments)]
 pub fn object_spawn_opoint(
     pool: &mut ObjectPool,
     db: &AssetDb,
-    file_id: u32,
+    file_idx: Option<FileIdx>,
     owner: i32,
     frame_id: u32,
     team: u32,
@@ -41,7 +41,8 @@ pub fn object_spawn_opoint(
     facing: u8,
 ) -> Option<ObjSlot> {
     let slot = pool.find_free_slot(50)?;
-    let (fidx, file) = db.file_by_id(file_id)?;
+    let fidx = file_idx?;
+    let file = db.file(fidx)?;
     if !file.frames.is_present(frame_id as i32) {
         return None;
     }
@@ -88,7 +89,8 @@ pub fn object_process_hit_fa(
         return;
     };
     let hit_fa = cur_frame.hit_fa as i32;
-    let file_id = file.id;
+    // The numbers below are those of the edition that the object comes from.
+    let refer = |id| db.resolve_ref(fidx, id);
     let (owner, team, ox, oy, oz, ovx, ovy, ovz, place, facing) = {
         let o = &pool.slots[oid];
         (
@@ -109,7 +111,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             109,
             team,
@@ -124,7 +126,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIRZEN_CHASEF_DAT,
+            refer(FIRZEN_CHASEF_DAT),
             owner,
             81,
             team,
@@ -139,7 +141,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FREEZE_COLUMN_DAT,
+            refer(FREEZE_COLUMN_DAT),
             owner,
             100,
             team,
@@ -154,7 +156,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FREEZE_COLUMN_DAT,
+            refer(FREEZE_COLUMN_DAT),
             owner,
             100,
             team,
@@ -169,7 +171,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FREEZE_COLUMN_DAT,
+            refer(FREEZE_COLUMN_DAT),
             owner,
             100,
             team,
@@ -184,7 +186,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FREEZE_COLUMN_DAT,
+            refer(FREEZE_COLUMN_DAT),
             owner,
             100,
             team,
@@ -199,7 +201,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FREEZE_COLUMN_DAT,
+            refer(FREEZE_COLUMN_DAT),
             owner,
             100,
             team,
@@ -214,7 +216,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FREEZE_COLUMN_DAT,
+            refer(FREEZE_COLUMN_DAT),
             owner,
             100,
             team,
@@ -229,7 +231,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             50,
             team,
@@ -244,7 +246,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             50,
             team,
@@ -259,7 +261,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             50,
             team,
@@ -274,7 +276,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             50,
             team,
@@ -289,7 +291,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             50,
             team,
@@ -304,7 +306,7 @@ pub fn object_process_hit_fa(
         object_spawn_opoint(
             pool,
             db,
-            FIREN_FLAME_DAT,
+            refer(FIREN_FLAME_DAT),
             owner,
             50,
             team,
@@ -343,7 +345,7 @@ pub fn object_process_hit_fa(
             if let Some(s) = object_spawn_opoint(
                 pool,
                 db,
-                BAT_CHASE_DAT,
+                refer(BAT_CHASE_DAT),
                 owner,
                 0,
                 team,
@@ -359,7 +361,7 @@ pub fn object_process_hit_fa(
                 bat.set_exact_place(place);
                 // mirror_vanilla_bat_launch (a7a3cc7): mirror initial X velocity on left-facing Vanilla bat launch
                 let mut vx = f64::from(rng.next(4, 21) - 11);
-                if db.edition == Edition::Vanilla && facing == FACING_LEFT {
+                if db.home_edition(fidx) == Edition::Vanilla && facing == FACING_LEFT {
                     vx = -vx;
                 }
                 bat.x_velocity = vx;
@@ -394,7 +396,7 @@ pub fn object_process_hit_fa(
         if let Some(s) = object_spawn_opoint(
             pool,
             db,
-            JULIAN_BALL_DAT,
+            refer(JULIAN_BALL_DAT),
             owner,
             0,
             team,
@@ -437,7 +439,7 @@ pub fn object_process_hit_fa(
                     if let Some(s) = object_spawn_opoint(
                         pool,
                         db,
-                        JAN_CHASEH_DAT,
+                        refer(JAN_CHASEH_DAT),
                         owner,
                         0,
                         team,
@@ -493,7 +495,7 @@ pub fn object_process_hit_fa(
                         last_ok = false;
                         break;
                     }
-                    let spawn_fid = if hit_fa == 6 {
+                    let spawn_id = if hit_fa == 6 {
                         JAN_CHASE_DAT
                     } else {
                         FIRZEN_CHASEF_DAT + rng.next(13, 2) as u32
@@ -501,7 +503,7 @@ pub fn object_process_hit_fa(
                     let Some(s) = object_spawn_opoint(
                         pool,
                         db,
-                        spawn_fid,
+                        refer(spawn_id),
                         owner,
                         0,
                         team,
@@ -546,7 +548,7 @@ pub fn object_process_hit_fa(
         if let Some(s) = object_spawn_opoint(
             pool,
             db,
-            file_id,
+            Some(fidx),
             owner,
             40,
             team,
@@ -1466,6 +1468,7 @@ fn apply_ground_drag(vel: &mut f64, friction: f64) {
 
 /// 1:1 Lift of `0x0040e490`: Per-object physics, velocity integration, 6 per-type gravities,
 /// ground landing/bounce, `FileTraits` Hoe/Knife drag, and `a7a3cc7` Vanilla Bat rounding.
+/// `edition` is the one that the object comes from.
 pub fn object_physics_tick(
     obj: &mut Object,
     file: &FileDef,
@@ -1788,7 +1791,7 @@ pub fn object_physics_tick(
                         obj.x_velocity *= 0.5;
                     }
                 }
-            } else if file.id == BROKEN_WEAPON_DAT && -0.0001 < new_y {
+            } else if file.original_id == BROKEN_WEAPON_DAT && -0.0001 < new_y {
                 obj.y_position = 0.0;
                 obj.frame_id1 = 101;
                 obj.y_velocity = 0.0;
@@ -1799,7 +1802,7 @@ pub fn object_physics_tick(
     }
 
     // round_vanilla_bat_motion (a7a3cc7): quantize displacement from last collision coord for Vanilla Bat
-    if file.id == BAT_CHASE_DAT && edition == Edition::Vanilla {
+    if file.original_id == BAT_CHASE_DAT && edition == Edition::Vanilla {
         obj.x += (obj.x_position - f64::from(obj.x)).round() as i32;
     } else {
         obj.x = obj.x_position as i32;
@@ -1842,7 +1845,7 @@ pub(crate) fn object_is_stranded(obj: &Object, file: &FileDef) -> bool {
         }
         TYPE_HEAVY_WEAPON => obj.y_position.abs() <= REST && obj.y_velocity.abs() <= REST,
         // Neither projectiles nor effects land, except shards, which come to rest on frame 101.
-        _ => file.id != BROKEN_WEAPON_DAT || !file.frames.is_present(101),
+        _ => file.original_id != BROKEN_WEAPON_DAT || !file.frames.is_present(101),
     }
 }
 

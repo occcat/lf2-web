@@ -1,7 +1,7 @@
 //! Endless Survival Mode manager & curtain transition state machine (`0x00436fc0`, `0x00437220`).
 
-use lf2_core::{Edition, BAT_DAT, FIRZEN_DAT, JULIAN_DAT, KNIGHT_DAT, LOUISE_EX_DAT};
-use lf2_data::{EnemySpawnIr, StageCatalog};
+use lf2_core::{Edition, BAT_DAT, FIRZEN_DAT, KNIGHT_DAT, LOUISE_EX_DAT};
+use lf2_data::{EditionRuleset, EnemySpawnIr, StageCatalog};
 
 /// Survival mode difficulty levels (`_DAT_00450c30`).
 #[repr(i32)]
@@ -167,12 +167,7 @@ impl SurvivalRuntime {
                 3 => (BAT_DAT, (900.0 * boss_hp_scale) as i32),
                 4 => (FIRZEN_DAT, (1100.0 * boss_hp_scale) as i32),
                 _ => {
-                    // survival_ver1_boss_id_fallback_p5: in Kate1 (ver1), Julian is 38 (ID 52 absent)
-                    let id = if edition == Edition::Kate1 {
-                        38
-                    } else {
-                        JULIAN_DAT
-                    };
+                    let id = EditionRuleset::for_edition(edition).survival_wave5_boss_id;
                     (id, (1500.0 * boss_hp_scale) as i32)
                 }
             };

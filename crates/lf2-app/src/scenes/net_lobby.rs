@@ -218,6 +218,8 @@ pub struct RoomSeat {
     pub team: u8,
     pub team_name: String,
     pub state: RoomSeatState,
+    /// How long the room service takes to answer this player, in milliseconds.
+    pub round_trip_ms: Option<u32>,
     pub is_host: bool,
     /// The seat of this computer. [`RoomItem::Fighter`] and [`RoomItem::Team`] are about it.
     pub is_mine: bool,

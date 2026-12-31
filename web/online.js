@@ -1,6 +1,7 @@
 'use strict';
 
-window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather, closed = () => ''}) => {
+// `span` is how far the numbers of fighters are moved for each guest, the other editions whose fighters play along.
+window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather, span}) => {
   const byId = id => document.getElementById(id);
   const toggle = byId('onlineToggle');
   const modal = byId('onlineModal');
@@ -23,7 +24,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let name = read('name', '玩家' + Math.floor(100 + Math.random() * 900));
   let code = '';
   let room, catalog, fighters, socket, resume, retry, heartbeat;
+  let guests = []; // Of the room, and of the engine as long as there is a room.
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
+  // Why this page leaves a room by itself, and why it has given up a match. What the relay says after that is less clear.
+  let farewell, broken;
   // `over`: the engine has the result and stays at that frame. `finished`: nothing more is sent or played. A match with
   // `match.rollback` is played by Module.rollback, which counts the frames itself. All others are in lockstep.
   let match = null, frame = 0, over = false, finished = false;
@@ -31,7 +35,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
   // later than they arrive, and it finds an input delay by itself from the round trips that the players report. From 3
-  // on it can run a match with rollback, in which everybody plays on without waiting for the input of the others.
+  // on it can run a match with rollback, in which everybody plays on without waiting for the input of the others. From 4
+  // on a room can have guests.
   let rev = 0;
   let trips = [], reported = []; // The last round trips of this computer, and what each seat reported.
   let lineup = '', percent = null, eager = false; // See collect().
@@ -67,16 +72,32 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     clearInput();
     canvas.focus();
   }
-  function select(id, title, choices, value, disabled = false) {
-    const options = Object.entries(choices).map(([key, text]) =>
-      `<option value="${esc(key)}" ${String(value) === key ? 'selected' : ''}>${esc(text)}</option>`);
-    return `<select id="net-${id}" aria-label="${title}" ${disabled ? 'disabled' : ''}>${options.join('')}</select>`;
+  const listed = (choices, value) => Object.entries(choices).map(([key, text]) =>
+    `<option value="${esc(key)}" ${String(value) === key ? 'selected' : ''}>${esc(text)}</option>`).join('');
+  function select(id, title, choices, value, disabled = false, options = listed(choices, value)) {
+    return `<select id="net-${id}" aria-label="${title}" ${disabled ? 'disabled' : ''}>${options}</select>`;
   }
+  // The fighters to choose from. With guests, those of each edition are under its name.
+  function cast(id, title, value) {
+    if (!guests.length) return select(id, title, fighters, value);
+    const groups = [room.edition, ...guests].map((edition, n) => {
+      const own = Object.entries(fighters).filter(([id]) => Math.floor(id / span) === n);
+      return `<optgroup label="${esc(editions[edition])}">${listed(Object.fromEntries(own), value)}</optgroup>`;
+    });
+    return select(id, title, fighters, value, false, groups.join(''));
+  }
+  // Here and in the engine a fighter is one number, see docs/loading.md. The relay gets the number that the fighter has in
+  // the edition it comes from, and the name of that edition if it is a guest.
+  const homeward = seat => ({...seat, fighter: seat.fighter % span,
+    ...(seat.fighter >= span && {home: guests[Math.floor(seat.fighter / span) - 1]})});
+  const inward = ({home, ...seat}) => ({...seat, fighter: seat.fighter + span * (guests.indexOf(home) + 1)});
+  const same = (some = [], others = []) => some.join() === others.join();
   function home() {
     byId('netTitle').textContent = '联机游戏';
     main.innerHTML = `<div class="fields">
       <label>昵称<input id="netName" maxlength="16" autocomplete="off" value="${esc(name)}"></label>
       <label>创建房间的版本${select('edition', '游戏版本', editions, game.getEdition())}</label>
+      <label class="check"><input id="netGuests" type="checkbox"><span>带上火影角色</span></label>
     </div>
     <button class="primary" id="netCreate">创建房间</button>
     <div class="divider-text">或加入已有房间</div>
@@ -84,8 +105,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       <input id="netCode" class="code" aria-label="房间号" placeholder="6 位房间号" inputmode="numeric" maxlength="6" value="${esc(code)}">
       <button id="netJoin">加入房间</button>
     </div>
-    <small>支持 2–4 人对战、合作闯关和生存挑战。加入时自动切换版本，双方需使用同一服务和相同的游戏数据。</small>
+    <small>支持 2–4 人对战、合作闯关和生存挑战。加入时自动切换到房间的版本，带不带火影角色也跟着房间。双方需使用同一服务和相同的游戏数据。</small>
     <details><summary>联机服务</summary><input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}"></details>`;
+    // As the switch of the page says, until the player says something else. Not every edition can have guests.
+    const edition = byId('net-edition'), along = byId('netGuests');
+    let wish = game.getGuests().length > 0;
+    along.onchange = () => { wish = along.checked; };
+    edition.onchange = () => {
+      along.disabled = !game.guestsFor(edition.value).length;
+      along.checked = wish && !along.disabled;
+    };
+    edition.onchange();
     byId('netCreate').onclick = () => enter('create');
     byId('netJoin').onclick = () => enter('join');
   }
@@ -94,7 +124,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // the pong for a ping sent after a change comes when the change is done with.
   function change(type, value) {
     draft[type] = value;
-    send({type, ...(type === 'config' ? {config: value} : value)});
+    send({type, ...(type === 'config' ? {config: {...value, bots: value.bots.map(homeward)}} : homeward(value))});
     beat();
     draft.until = pings;
     eager = false;
@@ -153,10 +183,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   const delays = c => ({...(rev >= 2 && {0: c.auto ? `自动（当前 ${c.delay} 帧）` : '自动'}),
     ...Object.fromEntries(Array.from({length: 8}, (_, i) => [i + 1, i + 1 + ' 帧']))});
   // Whether the next match uses rollback, and why not if somebody may wonder. The relay decides when the match begins, by
-  // the same rules.
+  // the same rules. `only`: there is no choice.
   function syncing({config: c, players, slot}) {
-    if (c.mode) return {why: '闯关和生存只有锁步。'};
-    if (rev < 3) return {why: '联机服务的版本较旧，只有锁步。'};
+    if (c.mode) return {only: true, why: '闯关和生存只有锁步。'};
+    if (rev < 3) return {only: true, why: '联机服务的版本较旧，只有锁步。'};
+    if (guests.length && players.every(p => !p.rb)) return {only: true, why: '带着别的版本的角色时，目前只有锁步。'};
     if (!c.rollback) return {};
     const without = players.filter(p => !p.rb);
     if (without.length) {
@@ -174,16 +205,15 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     }
     if (!room) return home();
     const current = view(), {slot, players, config: c, phase, edition} = current;
-    const {rollback, why} = syncing(current);
+    const {rollback, why, only} = syncing(current);
     const lobby = phase === 'lobby';
     const host = slot === 0;
     const mine = players[slot];
-    byId('netTitle').textContent = editions[edition] + ' · ' +
+    byId('netTitle').textContent = [edition, ...guests].map(key => editions[key]).join(' ＋ ') + ' · ' +
       ({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase];
     c.hp ??= 500;
     const rule = (key, label, list, value = c[key], fixed = false) =>
       `<label class="rule-${key}">${label}${select(key, label, list, value, fixed || !host || !lobby)}</label>`;
-    const choice = !c.mode && rev >= 3; // Nothing but lockstep otherwise.
     const seats = [...players, ...c.bots].map((player, i) => {
       const bot = i >= players.length, own = slot === i;
       const editable = lobby && (bot ? host : own);
@@ -195,7 +225,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       const team = c.mode ? '同队' : teams[player.team];
       return `<div class="seat">
         <b>${bot ? 'AI' : 'P' + (i + 1)}</b><span title="${esc(player.name || '电脑')}">${tag}${i === 0 ? ' <small>房主</small>' : ''}</span>
-        ${editable ? select('fighter-' + i, '角色 ' + (i + 1), fighters, player.fighter) : '<span>' + esc(fighters[player.fighter]) + '</span>'}
+        ${editable ? cast('fighter-' + i, '角色 ' + (i + 1), player.fighter) : '<span>' + esc(fighters[player.fighter] ?? '未知角色') + '</span>'}
         ${editable && !c.mode ? select('team-' + i, '队伍 ' + (i + 1), {1:teams[1],2:teams[2],3:teams[3],4:teams[4]}, player.team) : '<span>' + team + '</span>'}
         ${state}</div>`;
     });
@@ -210,7 +240,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       ${rule('mode', '玩法', modes)}${rule('map', c.mode ? '关卡' : '地图', maps(c.mode))}
       ${rule('difficulty', '难度', {2:'简单', 1:'普通', 0:'困难', '-1':'疯狂'})}
       ${c.mode ? '' : rule('hp', '血量', health)}
-      ${rule('sync', '同步方式', {...(choice && {1: '回滚'}), 0: '锁步'}, Number(choice && !!c.rollback), !choice)}
+      ${rule('sync', '同步方式', {...(!only && {1: '回滚'}), 0: '锁步'}, Number(!only && !!c.rollback), only)}
       ${rollback ? rule('delay', '输入缓冲', {0: '回滚时不使用'}, 0, true) : rule('delay', '输入缓冲', delays(c), c.auto ? 0 : c.delay)}
       ${why ? `<small id="netWhy">${esc(why)}</small>` : ''}
     </div>
@@ -276,15 +306,20 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // A room is compatible only when its engine and gameplay data match. The engine says what stands for both, the
   // same way in a browser and on a desktop, so that the two can share a room. It reads the game data themselves:
   // where the files come from and how they were packed makes no difference. The relay only compares it.
-  async function load(edition) {
-    if (closed()) throw new Error(closed()); // The page has loaded something that a room cannot have.
+  // The guests count as well, in the order that the room has them in.
+  async function load(edition, along) {
     if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
-    if (game.getEdition() !== edition || !game.isReady()) await game.switchEdition(edition);
+    if (along.length && !same(along, game.guestsFor(edition)))
+      throw new Error(`房间带着“${along.map(key => editions[key] ?? key).join('、')}”的角色，当前网页不支持`);
+    if (game.getEdition() !== edition || !same(along, game.getGuests()) || !game.isReady()) await game.switchEdition(edition, along);
     if (!Module._lf2_web_online_play) throw new Error('引擎未更新，请重新构建游戏');
     catalog = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
+    if (!same(along, catalog.guests)) throw new Error('引擎还不能带着别的版本的角色联机，请重新构建游戏');
+    guests = along;
     const data = manifest();
     fighters = Object.fromEntries(catalog.fighters.map(id => {
-      const entry = data.characters.find(c => c.id === id);
+      const {characters} = id < span ? data : data.guests[Math.floor(id / span) - 1];
+      const entry = characters.find(c => c.id === id % span);
       return [id, entry?.nameZh || entry?.name || '角色 ' + id];
     }));
     const build = Module.UTF8ToString(Module._lf2_web_online_build());
@@ -389,6 +424,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       work();
     } catch (err) {
       if (match) {
+        broken = err.message;
         post('abort');
         finished = true; // Nothing more of it is played until the relay has ended it.
       } else leave();
@@ -403,27 +439,33 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       throw new Error('服务返回的对局设置无效');
     if (match?.rollback) stopMatch();
     pace(false); // What is still waiting belongs to the time before the break.
-    if (msg.rollback) return prepareRollback(msg);
+    broken = undefined;
     const restart = !match || match.game !== msg.game || frame > msg.frame || finished && !over;
     match = msg;
+    if (!same(msg.guests, guests)) throw new Error('对局带着的版本与本页不同，请退出房间后重新加入');
+    if (msg.rollback) return prepareRollback(msg);
     if (restart) {
       over = finished = false;
       frame = 0;
       // The health is named for one match. An engine without the choice only knows 500.
       if (!(Module._lf2_web_online_start_hp ? Module._lf2_web_online_start_hp(hp) : hp === 500))
         throw new Error('当前版本不支持该血量，请重新构建游戏');
-      if (!Module._lf2_web_online_begin(mode, map, difficulty, msg.seed, msg.slot, ...msg.slots))
-        throw new Error('当前版本不支持该地图、关卡或角色');
+      if (!Module._lf2_web_online_begin(mode, map, difficulty, msg.seed, msg.slot, ...msg.slots)) throw new Error(refusal(msg));
     }
     if (frame < msg.frame && !over) Module._lf2_web_online_catchup(1);
     sync();
   }
+  // The engine does not take the match. The relay does not know who there is in each edition, so it passes any number on.
+  function refusal({slots}) {
+    const nobody = slots.findIndex(slot => slot && !Object.hasOwn(fighters, (slot & 0xffff) + span * (slot >>> 25)));
+    if (nobody < 0) return '当前版本不支持该地图、关卡或角色';
+    const who = nobody < room.players.length ? 'P' + (nobody + 1) : '电脑 ' + (nobody - room.players.length + 1);
+    return `${who} 选的角色不存在，本局没有开始。换一个角色再准备`;
+  }
   function prepareRollback(msg) {
     const {rollback} = Module, {mode, map, difficulty, hp = 500} = msg.config, {seed, slot, slots} = msg;
-    match = msg;
     over = finished = false;
-    if (!rollback.beginRoom({mode, map, difficulty, hp, seed, slot, slots}))
-      throw new Error('当前版本不支持该地图、关卡或角色');
+    if (!rollback.beginRoom({mode, map, difficulty, hp, seed, slot, slots})) throw new Error(refusal(msg));
     clearInput();
     whenLoaded(() => post('check', {frame: 0, hash: rollback.startHash()}));
   }
@@ -442,6 +484,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     over = finished = false;
   }
   function receive(m) {
+    if (farewell && m.type !== 'left') return;
     if (m.type === 'pong') {
       trips = [...trips.slice(-39), (now() - m.time) >>> 0];
       if (m.rtts) reported = m.rtts;
@@ -456,15 +499,23 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       notice(m.error, true);
       show();
     } else if (m.type === 'seat') {
-      resume = {ticket: m.ticket, edition: game.getEdition()};
+      resume = {ticket: m.ticket, edition: game.getEdition(), ...(guests.length && {guests})};
       store('resume', JSON.stringify(resume));
       rev = m.rev ?? 1;
       trips = []; // Until now this page was busy with loading the edition, which is not the fault of the line.
       deadline = 0;
       notice();
     } else if (m.type === 'left') {
-      reset();
+      reset(farewell);
     } else if (m.type === 'room') {
+      // An older relay does not hear that a new room should have guests, and nobody would see them.
+      if (!same(m.guests, guests)) {
+        farewell = rev < 4 ? '联机服务的版本较旧，房间不能带上火影角色。更新服务，或者不带他们再创建'
+          : '房间带着的版本与本页不同，请重新加入';
+        notice(farewell, true);
+        return depart();
+      }
+      m = {...m, players: m.players.map(inward), config: {...m.config, bots: m.config.bots.map(inward)}};
       const entering = busy;
       if (room && m.players.length > room.players.length) notice();
       if (room?.players.length !== m.players.length) reported = []; // The seats have moved up.
@@ -501,7 +552,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (m.result != null) text = room.config.mode ? (m.result === 1 ? '合作通关' : '挑战结束') :
         (teams[m.result] ? teams[m.result] + '获胜' : '平局');
       stopMatch();
-      notice(text, m.result == null);
+      notice(broken ?? text, m.result == null);
       show();
     } else if (match && match.game === m.game && match.epoch === m.epoch) {
       if (m.type === 'history') {
@@ -553,6 +604,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     disconnect();
     stopMatch();
     resume = room = null;
+    farewell = broken = undefined;
     lineup = '';
     eager = false;
     store('resume', '');
@@ -565,10 +617,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   function leave() {
     if (!room || socket?.readyState !== WebSocket.OPEN) return reset();
     if (leaving) return;
+    notice('正在退出房间…');
+    depart();
+  }
+  function depart() {
     // A native bridge may still be polling. Keep it alive until the relay
     // removes this seat, instead of leaving a disconnected player behind.
-    notice('正在退出房间…');
-    leaving = setTimeout(() => reset('未收到退出确认，席位会在断线后自动释放'), 3500);
+    leaving = setTimeout(() => reset(farewell ?? '未收到退出确认，席位会在断线后自动释放'), 3500);
     send({type:'leave'});
   }
   function reconnect() {
@@ -581,9 +636,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     notice('连接断开，正在重试 · 剩余 ' + Math.ceil((deadline - Date.now()) / 1000) + ' 秒');
     render();
     show();
-    retry = setTimeout(() => connect('resume', resume.edition), 1200);
+    retry = setTimeout(() => connect('resume', resume.edition, resume.guests), 1200);
   }
-  function connect(type, edition) {
+  function connect(type, edition, along = []) {
     disconnect();
     let ws;
     try {
@@ -593,14 +648,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } catch { return reset('请输入有效的 ws:// 或 wss:// 服务地址'); }
     store('server', server);
     lastMessage = Date.now();
-    const join = async (action, key) => {
+    const join = async (action, key, along) => {
       try {
         notice('正在校验 ' + editions[key] + ' 的游戏数据…');
-        const base = await load(key);
+        const base = await load(key, along);
         if (socket !== ws) return;
         if (action === 'resume') send({...base, type: action, ticket: resume.ticket});
         else if (action === 'join') send({...base, type: action, code});
-        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[], rollback:true}});
+        else send({...base, type:'create', ...(guests.length && {guests}), config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[], rollback:true}});
       } catch (err) {
         if (socket === ws) reset(err.message);
       }
@@ -609,20 +664,20 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (socket !== ws) return;
       beat();
       if (type === 'join') send({v:1, type:'lookup', code});
-      else join(type, edition);
+      else join(type, edition, along);
     };
     ws.onmessage = event => {
       if (socket !== ws) return;
       lastMessage = Date.now();
       attempt(() => {
         const m = JSON.parse(event.data);
-        if (m.type === 'found' && type === 'join' && busy && code === m.code) join('join', m.edition);
+        if (m.type === 'found' && type === 'join' && busy && code === m.code) join('join', m.edition, m.guests ?? []);
         else receive(m);
       });
     };
     ws.onclose = () => {
       if (socket !== ws) return;
-      if (leaving) reset('连接已关闭，席位会在断线后自动释放');
+      if (leaving) reset(farewell ?? '连接已关闭，席位会在断线后自动释放');
       else reconnect();
     };
     heartbeat = setInterval(() => {
@@ -633,8 +688,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   function enter(type) {
     if (busy || room) return;
-    if (closed()) return notice(closed(), true);
-    const edition = byId('net-edition').value;
+    const edition = byId('net-edition').value, along = byId('netGuests').checked ? game.guestsFor(edition) : [];
     name = byId('netName').value.trim();
     code = byId('netCode').value.trim();
     server = byId('netServer').value.trim() || address;
@@ -646,11 +700,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     game.unlockAudio();
     notice('正在连接联机服务…');
     render();
-    connect(type, edition);
+    connect(type, edition, along);
   }
   toggle.onclick = window.__lf2OpenOnline = () => {
     if (!game.isReady()) return;
-    if (!room && !busy) { notice(closed(), !!closed()); home(); }
+    if (!room && !busy) { notice(); home(); }
     show();
   };
   byId('netClose').onclick = hide;
@@ -675,7 +729,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       notice('正在恢复联机房间…');
       render();
       show();
-      connect('resume', resume.edition);
+      connect('resume', resume.edition, resume.guests);
     },
   };
 };

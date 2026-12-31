@@ -10,12 +10,17 @@ const root = path.join(__dirname, '..');
 const source = ['assets.js', 'online.js'].map(name => fs.readFileSync(path.join(root, 'web', name), 'utf8')).join('\n');
 const FIGHTERS = [1, 2, 6, 7];
 const DATA = {characters: [], files: {}};
+// Fighters of another edition. One has the same number as one of the host's, and the engine moves them all by SPAN.
+const GUESTS = [1, 38], SPAN = 100000;
 // What the engine says stands for itself and its game data.
 const BUILD = '0100aa63e35d0000beef'.padEnd(64, '0');
 const tick = () => new Promise(done => setImmediate(done));
 
-// As much of a page as the window needs. Its contents come from what the script writes into `netMain`.
-function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
+// As much of a page as the window needs. Its contents come from what the script writes into `netMain`. `loaded` is the
+// edition that is on the page with its guests, and which guests it could have. The engine is an `old` one if it does not
+// say who they are. `kept` is what the browser remembers.
+function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kept = {}) {
+  loaded = {edition: 'vanilla', guests: [], known: {}, switched: [], ...loaded};
   const elements = new Map();
   const clock = {time: 0, now() { return this.time; }}; // The time of the page, in milliseconds.
   const element = (extra = {}) => Object.defineProperties({
@@ -72,19 +77,28 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
   const context = vm.createContext({
     window, WebSocket, Worker, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, atob, btoa, setTimeout, clearTimeout, clearInterval() {},
     setInterval(work, every) { assert.equal(every, 500); beats.push(work); },
-    location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {},
+    location: {protocol: 'http:', host: ''}, navigator: {},
+    sessionStorage: {getItem: key => kept[key] ?? null, setItem(key, value) { kept[key] = value; }},
     document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [],
       addEventListener(name, listener) { listeners[name] = listener; }},
     Module: {
       _lf2_web_online_play: () => 0, ...engine,
       _lf2_web_online_options: () => 0, _lf2_web_online_build: () => 1,
-      UTF8ToString: text => text ? build : JSON.stringify({fighters: FIGHTERS, maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10]}),
+      UTF8ToString: text => text ? build : JSON.stringify({
+        fighters: [FIGHTERS, ...loaded.guests.map((guest, i) => GUESTS.map(id => id + SPAN * (i + 1)))].flat(),
+        maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10], ...(loaded.guests.length && !loaded.old && {guests: loaded.guests}),
+      }),
     },
   });
   vm.runInContext(source, context);
-  window.installOnline({
-    game: {getEdition: () => 'vanilla', isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0})},
-    manifest: () => data, canvas: element(), escapeText: String, beforeOpen() {},
+  const network = window.installOnline({
+    game: {getEdition: () => loaded.edition, isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0}),
+      getGuests: () => loaded.guests, guestsFor: edition => loaded.known[edition] ?? [],
+      async switchEdition(edition, guests) {
+        loaded.switched.push([edition, ...guests]);
+        Object.assign(loaded, {edition, guests});
+      }},
+    manifest: () => data, canvas: element(), escapeText: String, beforeOpen() {}, span: SPAN,
     gather(ids, map, stage, progress) {
       const arrive = bytes => progress({files: 0, bytes}, {files: 3, bytes: 300});
       const request = {what: [ids.join('+'), map, stage].join(' '), arrive};
@@ -96,7 +110,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
   });
   const get = id => elements.get(id) ?? assert.fail(`there is no ${id}`);
   return {
-    get, line, files, clock, context, listeners, workers, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
+    get, line, files, clock, context, listeners, workers, loaded, kept, network, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
     // Everything sent so far reaches the relay, or its answers this page. `count` holds the rest back.
     up(count = Infinity) { for (let i = 0; i < count && line.up.length; i++) line.socket.receive(line.up.shift()); },
     down(count = Infinity) { for (let i = 0; i < count && line.down.length; i++) line.socket.onmessage({data: line.down.shift()}); },
@@ -112,9 +126,10 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
 }
 
 // A host and a guest in the same room, with nothing on the way. Their engines have what `engines` lists.
-async function room(...engines) {
+const room = (...engines) => roomOf(DATA, engines);
+async function roomOf(data, engines, loaded = []) {
   const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
-  const rooms = new Rooms(), [host, guest] = [0, 1].map(i => pageOf(rooms, DATA, BUILD, engines[i]));
+  const rooms = new Rooms(), [host, guest] = [0, 1].map(i => pageOf(rooms, data, BUILD, engines[i], loaded[i]));
   const enter = async (page, name, button, code) => {
     page.get('onlineToggle').onclick();
     page.get('netName').value = name;
@@ -128,7 +143,7 @@ async function room(...engines) {
   await host.settle();
   const seats = () => state.members.map(({fighter, team, ready}) => [fighter, team, ready]);
   const bots = () => state.config.bots.map(({fighter, team}) => [fighter, team]);
-  return {host, guest, state, seats, bots};
+  return {host, guest, state, seats, bots, rooms, code};
 }
 
 test('a player changes fighter and team before the relay has answered', async () => {
@@ -956,4 +971,200 @@ test('two pages play a rollback match through the relay, and lockstep if one of 
   mixed.host.get('netStart').onclick();
   for (let i = 0; i < 3; i++) { await mixed.host.settle(); await mixed.guest.settle(); }
   assert.deepEqual(old.map(({begun}) => begun), [1, 1]);
+});
+
+// Two pages in a room of `ver3` that has the fighters of `ntsd` along. The one that joins was somewhere else.
+const TOGETHER = {characters: [{id: 1, name: 'Host 1'}, {id: 2, nameZh: '主方二'}], files: {},
+  guests: [{edition: 'ntsd', characters: [{id: 1, name: 'Guest 1'}, {id: 38, nameZh: '客方三八'}]}]};
+const KNOWN = {ver1: ['ntsd'], ver3: ['ntsd']};
+const ticket = page => JSON.parse(Object.entries(page.kept).find(([key]) => /resume/.test(key))[1]);
+const both = async (...work) => { for (const page of work) await page.settle(); };
+async function company(...engines) {
+  const seated = await roomOf(TOGETHER, engines, [{edition: 'ver3', guests: ['ntsd'], known: KNOWN}, {edition: 'ver1', known: KNOWN}]);
+  await both(seated.host, seated.guest, seated.host);
+  return seated;
+}
+
+test('a room brings its guests along to everybody who joins', async () => {
+  const {host, guest, state} = await company();
+  assert.deepEqual([state.guests, state.edition], [['ntsd'], 'ver3']);
+  assert.deepEqual([host.loaded.switched, guest.loaded.switched], [[], [['ver3', 'ntsd']]]);
+  for (const page of [host, guest]) {
+    assert.equal(page.get('netTitle').textContent, '凯特 · 2xPlus ＋ 火影 NTSD · 准备区');
+    assert.deepEqual(ticket(page).guests, ['ntsd']);
+  }
+  // Each edition has a list of its own.
+  const lists = html => [...html.match(/<select id="net-fighter-0".*?<\/select>/s)[0].matchAll(/<optgroup label="([^"]*)">(.*?)<\/optgroup>/gs)]
+    .map(([, title, options]) => [title, ...[...options.matchAll(/value="(\d+)" (?:selected)?>([^<]*)/g)].map(([, id, name]) => id + ' ' + name)]);
+  assert.deepEqual(lists(host.get('netMain').html), [
+    ['凯特 · 2xPlus', '1 Host 1', '2 主方二', '6 角色 6', '7 角色 7'], ['火影 NTSD', '100001 Guest 1', '100038 客方三八']]);
+
+  // The relay gets the numbers that the fighters have at home. Nobody is taken for the one with the same number.
+  guest.choose('net-fighter-1', SPAN + 1);
+  host.get('netBot').onclick();
+  await both(host, guest, host);
+  host.choose('net-fighter-2', SPAN + 38);
+  await both(host, guest, host);
+  assert.deepEqual(state.members.map(({fighter, home}) => [fighter, home]), [[1, undefined], [1, 'ntsd']]);
+  assert.deepEqual(state.config.bots.map(({fighter, home}) => [fighter, home]), [[38, 'ntsd']]);
+  assert.match(host.get('netMain').html, /<span>Guest 1<\/span>/);
+  assert.match(guest.get('netMain').html, /<span>客方三八<\/span>/);
+  assert.deepEqual([host.shown()['fighter-2'], guest.shown()['fighter-1']], [SPAN + 38, SPAN + 1]);
+  for (const page of [host, guest]) assert.match(page.files.asked.at(-1).what, /^1\+100001\+100038 /);
+  // Another rule changes nothing about them.
+  host.choose('net-difficulty', 2);
+  host.choose('net-fighter-0', 2);
+  await both(host, guest, host);
+  assert.deepEqual(state.config.bots.map(({fighter, home}) => [fighter, home]), [[38, 'ntsd']]);
+  assert.deepEqual(state.members.map(({fighter, home}) => [fighter, home]), [[2, undefined], [1, 'ntsd']]);
+});
+
+test('a match with guests is played in lockstep, and the engine hears where everybody comes from', async () => {
+  const engines = [engineOf(), engineOf()], begun = [];
+  engines.forEach(({module}, i) => { module._lf2_web_online_begin = (...given) => { (begun[i] ??= []).push(given); return 1; }; });
+  // As the engine does it: no rollback with guests.
+  const {host, guest, state} = await company(...engines.map(({module}) => ({...module, rollback: {rules: () => 0}})));
+  assert.match(host.get('netMain').html, /<small id="netWhy">带着别的版本的角色时，目前只有锁步。</);
+  assert.match(host.get('netMain').html, /<select id="net-sync" [^>]* disabled>/);
+  assert.match(host.get('netMain').html, /自动（当前 3 帧）/);
+  guest.choose('net-fighter-1', SPAN + 38);
+  await both(guest, host);
+  for (const page of [host, guest]) { page.get('netReady').onclick(); await both(page); }
+  await both(host);
+  host.get('netStart').onclick();
+  await both(host, guest, host);
+  assert.equal(state.phase, 'playing');
+  for (const [i, [given]] of begun.entries()) assert.deepEqual([given[4], ...given.slice(5)], [i, 1 | 1 << 16, 38 | 2 << 16 | 1 << 25]);
+});
+
+test('everybody hears about a fighter who is not there, and can get ready again', async () => {
+  const engines = [engineOf(), engineOf()];
+  let takes = false;
+  for (const {module} of engines) module._lf2_web_online_begin = () => Number(takes);
+  const {host, guest, state} = await company(...engines.map(({module}) => module));
+  const begin = async () => {
+    for (const page of [host, guest]) { page.get('netReady').onclick(); await both(host, guest); }
+    host.get('netStart').onclick();
+    await both(host, guest, host);
+  };
+  // A page only offers those that there are. Another client may send any number.
+  guest.line.socket.receive(JSON.stringify({type: 'select', fighter: 999, home: 'ntsd', team: 2}));
+  await both(guest, host);
+  assert.match(host.get('netMain').html, /<span>未知角色<\/span>/);
+  await begin();
+  assert.equal(state.phase, 'lobby');
+  for (const page of [host, guest]) {
+    assert.equal(page.notice(), 'P2 选的角色不存在，本局没有开始。换一个角色再准备');
+    assert.deepEqual([page.get('netNotice').dataset.error, page.get('netReady').textContent, page.get('onlineModal').open], ['true', '准备', true]);
+  }
+  guest.choose('net-fighter-1', SPAN + 38);
+  takes = true;
+  await both(guest, host);
+  await begin();
+  assert.equal(state.phase, 'playing');
+});
+
+test('a new room has guests or not, as the player says', async () => {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const open = async (loaded, use) => {
+    const rooms = new Rooms(), page = pageOf(rooms, TOGETHER, BUILD, {}, {known: KNOWN, ...loaded});
+    page.get('onlineToggle').onclick();
+    const {checked, disabled} = page.get('netGuests');
+    use?.(page);
+    page.get('netCreate').onclick();
+    for (let i = 0; i < 30 && !page.answered(); i++) await page.settle();
+    return [checked, !!disabled, page.loaded.switched, [...rooms.rooms.values()].map(({edition, guests}) => [edition, ...guests]), page.notice()];
+  };
+  const pick = edition => page => page.choose('net-edition', edition);
+  const tick = checked => page => { Object.assign(page.get('netGuests'), {checked}).onchange(); };
+  // It goes by the switch of the page, until the player says something else.
+  assert.deepEqual(await open({edition: 'ver3'}), [false, false, [], [['ver3']], '']);
+  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}), [true, false, [], [['ver3', 'ntsd']], '']);
+  assert.deepEqual(await open({edition: 'ver3'}, tick(true)), [false, false, [['ver3', 'ntsd']], [['ver3', 'ntsd']], '']);
+  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, tick(false)), [true, false, [['ver3']], [['ver3']], '']);
+  // Another edition may have none, and one after that may have them again.
+  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, page => {
+    pick('ntsd')(page);
+    assert.deepEqual([page.get('netGuests').checked, page.get('netGuests').disabled], [false, true]);
+    pick('ver1')(page);
+  }), [true, false, [['ver1', 'ntsd']], [['ver1', 'ntsd']], '']);
+  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, pick('ntsd')), [true, false, [['ntsd']], [['ntsd']], '']);
+  assert.deepEqual(await open({edition: 'ntsd'}), [false, true, [], [['ntsd']], '']);
+});
+
+test('a page that comes back brings the guests of its room along', async () => {
+  const {host, guest, state, rooms} = await company();
+  guest.choose('net-fighter-1', SPAN + 38);
+  await both(guest, host);
+  rooms.detach(guest.line.socket.peer);
+  const again = pageOf(rooms, TOGETHER, BUILD, {}, {edition: 'ver3', known: KNOWN}, guest.kept);
+  again.network.ready();
+  for (let i = 0; i < 4; i++) await both(again);
+  assert.deepEqual([again.loaded.switched, again.notice(), again.shown()['fighter-1']], [[['ver3', 'ntsd']], '', SPAN + 38]);
+  assert.deepEqual([state.members[1].home, state.members.length], ['ntsd', 2]);
+
+  // A ticket from before there were guests is one of a room without them.
+  const {host: old, rooms: others} = await room();
+  assert.equal('guests' in ticket(old), false);
+  others.detach(old.line.socket.peer);
+  const back = pageOf(others, DATA, BUILD, {}, {guests: ['ntsd'], known: {vanilla: ['ntsd']}}, old.kept);
+  back.network.ready();
+  for (let i = 0; i < 4; i++) await both(back);
+  assert.deepEqual([back.loaded.switched, back.notice()], [[['vanilla']], '']);
+});
+
+test('a page leaves a room whose guests are not its own, and says why', async () => {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const enter = async (rev, guests) => {
+    const page = pageOf(new Rooms(), TOGETHER, BUILD, engineOf().module, {edition: 'ver3', guests: ['ntsd'], known: KNOWN});
+    page.get('onlineToggle').onclick();
+    page.get('netCreate').onclick();
+    while (!page.line.up.some(text => text.includes('"create"'))) await tick();
+    const say = message => page.line.socket.onmessage({data: JSON.stringify(message)});
+    const state = {type: 'room', code: '123456', edition: 'ver3', phase: 'lobby', slot: 0, ...(guests && {guests}),
+      players: [{name: '甲', team: 1, fighter: 1, ready: false, connected: true}], config: {mode: 0, map: 2, difficulty: 1, delay: 3, bots: []}};
+    page.line.up.length = 0;
+    say({type: 'seat', ticket: 't', code: '123456', rev});
+    say(state);
+    return {page, say, state, sent: () => page.line.up.splice(0).map(text => JSON.parse(text).type)};
+  };
+  // An older relay does not know what it was asked for, and says nothing about it.
+  const old = await enter(3);
+  assert.deepEqual([old.sent(), old.page.get('netNotice').dataset.error], [['leave'], 'true']);
+  assert.match(old.page.notice(), /联机服务的版本较旧，房间不能带上火影角色/);
+  old.say(old.state); // Nothing else that is on the way matters now.
+  old.say({type: 'error', error: '别的'});
+  assert.deepEqual(old.sent(), []);
+  old.say({type: 'left'});
+  assert.match(old.page.notice(), /联机服务的版本较旧/, 'the reason stays');
+  assert.equal(old.page.get('netGuests').checked, true, 'and the page can be used again');
+  old.page.get('netCreate').onclick();
+  assert.match(old.page.notice(), /正在连接/);
+
+  const other = await enter(4, ['ver1']);
+  assert.deepEqual(other.sent(), ['leave']);
+  assert.match(other.page.notice(), /与本页不同/);
+  const fine = await enter(4, ['ntsd']);
+  assert.deepEqual([fine.sent(), fine.page.notice()], [[], '']);
+
+  // Neither does a match begin with guests that this page does not have.
+  fine.say({type: 'prepare', game: 'g', epoch: 1, seed: 1, frame: 0, slot: 0, slots: [1 | 1 << 16, 2 | 2 << 16], config: fine.state.config});
+  assert.deepEqual(fine.sent(), ['abort']);
+  fine.say({type: 'ended', reason: '本局已取消，回到准备区'});
+  assert.match(fine.page.notice(), /与本页不同/);
+});
+
+test('a page that cannot have the guests of a room does not join it', async () => {
+  const {rooms, code, state} = await company();
+  const join = async loaded => {
+    const page = pageOf(rooms, TOGETHER, BUILD, {}, loaded);
+    page.get('onlineToggle').onclick();
+    page.get('netCode').value = code;
+    page.get('netJoin').onclick();
+    for (let i = 0; i < 30 && !page.answered(); i++) await page.settle();
+    assert.equal(state.members.length, 2);
+    return page.notice();
+  };
+  assert.equal(await join({edition: 'ver3'}), '房间带着“火影 NTSD”的角色，当前网页不支持');
+  assert.equal(await join({edition: 'ver3', known: KNOWN, old: true}), '引擎还不能带着别的版本的角色联机，请重新构建游戏');
 });

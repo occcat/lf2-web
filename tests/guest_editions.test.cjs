@@ -228,17 +228,23 @@ async function engine(exports) {
 
 test('the engine is told which editions send guests, and that there are none', async () => {
   const memory = new WebAssembly.Memory({initial: 1});
-  const told = [], held = new Set();
+  const told = [], held = new Set(), known = ['ntsd', 'ver3', 'vanilla'];
   const Module = await engine({
     memory,
     lf2_vfs_alloc(size) { held.add(size); return 64; },
     lf2_vfs_free(ptr, size) { held.delete(size); },
-    lf2_web_set_guests(ptr, len) { told.push(Buffer.from(memory.buffer, ptr, len).toString()); },
+    lf2_web_set_guests(ptr, len) {
+      told.push(Buffer.from(memory.buffer, ptr, len).toString());
+      return told.at(-1).split(',').filter(guest => known.includes(guest)).length;
+    },
   });
   assert.deepEqual(plain(Module.setGuests(['ntsd'])), ['ntsd']);
   assert.deepEqual(plain(Module.setGuests(['ver3', 'vanilla'])), ['ver3', 'vanilla']);
   assert.deepEqual(plain(Module.setGuests([])), []);
-  assert.deepEqual(told, ['ntsd', 'ver3,vanilla', '']);
+  assert.deepEqual(told.splice(0), ['ntsd', 'ver3,vanilla', '']);
+  // An engine that knows only some of them plays without any, and does not look for their files.
+  assert.deepEqual(plain(Module.setGuests(['ntsd', 'lf3'])), []);
+  assert.deepEqual(told, ['ntsd,lf3', '']);
   assert.equal(held.size, 0, 'the memory is given back');
   assert.equal(typeof Module._lf2_web_set_guests, 'function');
 });

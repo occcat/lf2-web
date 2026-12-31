@@ -301,13 +301,17 @@
   };
 
   // Names the editions whose fighters play along from the next loading of an edition on, or none. Returns those that
-  // will: none if the engine cannot do that. Their data has to be under guest/<edition>/ by then.
+  // will: all of them, or none if the engine does not know them all. Their data has to be under guest/<edition>/ by then.
   Module.setGuests = function setGuests(editions) {
     if (typeof wasmExports.lf2_web_set_guests !== 'function') return [];
-    withTempBytes(enc.encode(editions.join(',')), function (ptr, len) {
-      wasmExports.lf2_web_set_guests(ptr, len);
-    });
-    return editions;
+    var name = function (list) {
+      return withTempBytes(enc.encode(list.join(',')), function (ptr, len) {
+        return wasmExports.lf2_web_set_guests(ptr, len);
+      });
+    };
+    if (name(editions) === editions.length) return editions;
+    name([]); // Or it would look for the files of those that it does know.
+    return [];
   };
 
   // What the game needs when, see docs/loading.md. Paths are those of the manifests.

@@ -504,7 +504,7 @@ class WebTests(unittest.TestCase):
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
         const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio, showInterlink, showInterlinkInAddress] = Array(11).fill(nothing);
-        const interlinkProblem = nothing, guestEditions = () => [], roster = () => [];
+        const guestsFor = () => [], guestEditions = () => [], roster = () => [];
         let interlink = false;
         let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing, queue, steered, givenUp;
         let masterVolPct, engineStarted = false, loads = 0;

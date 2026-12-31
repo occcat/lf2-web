@@ -471,6 +471,7 @@ test('the players see how good all lines are', async () => {
     return ping;
   };
   const drawn = guest.get('netMain').html;
+  assert.match(drawn, /id="netTrip0".*id="netTrip1"/s, 'the lines are there before the first number is');
   assert.equal(guest.get('netPing').textContent, '0 ms');
   for (let i = 0; i < 40; i++) beat(guest, i < 37 ? 35 : 120 + i, [48, null]);
   assert.equal(guest.get('netPing').textContent, '35–157 ms');
@@ -501,7 +502,7 @@ test('the relay can find the input delay if it knows how', async () => {
     say({type: 'room', code: '123456', edition: 'vanilla', phase: 'lobby', slot: 0, players, config: {...config, ...(auto && {auto})}});
   };
   enter(1);
-  assert.doesNotMatch(host.get('netMain').html, /自动/);
+  assert.doesNotMatch(host.get('netMain').html, /自动|netTrip/, 'an older relay does not pass the round trips on either');
   enter(2, true);
   assert.match(host.get('netMain').html, /<option value="0" selected>自动（当前 4 帧）/);
   assert.equal(host.shown().delay, 0);

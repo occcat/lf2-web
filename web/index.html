@@ -563,6 +563,7 @@
   #netMain .seat > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #netMain .seat > :last-child { text-align: right; }
   #netMain .seat > span:last-child small { display: block; font-variant-numeric: tabular-nums; }
+  #netMain .trip:empty::after { content: "\00a0"; } /* Buttons must not move when the number comes in. */
   #netMain .ready { color: var(--green); }
   #netMain button.remove { justify-self: end; height: 26px; font-size: 12px; }
   #netMain .divider-text { display: flex; align-items: center; color: var(--muted); gap: 12px; }

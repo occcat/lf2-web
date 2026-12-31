@@ -169,7 +169,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       const tag = bot ? '电脑' : esc(player.name) + (own ? ' <small>我</small>' : '');
       const state = bot ? (editable ? `<button class="remove" data-remove="${num}">移除</button>` : '<small>电脑</small>')
         : '<span>' + (!player.connected ? '<small>掉线</small>' : player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>') +
-          `<small id="netTrip${i}" title="往返延迟，20 次里有 19 次不超过"></small></span>`;
+          (rev >= 2 ? `<small class="trip" id="netTrip${i}" title="往返延迟，20 次里有 19 次不超过"></small>` : '') + '</span>';
       const team = c.mode ? '同队' : teams[player.team];
       return `<div class="seat">
         <b>${bot ? 'AI' : 'P' + (i + 1)}</b><span title="${esc(player.name || '电脑')}">${tag}${i === 0 ? ' <small>房主</small>' : ''}</span>

@@ -1,7 +1,9 @@
 // Load only the game data used for simulation, from a local Web asset build.
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
+const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
 
 function resolveQaModule(skills) {
   const name = skills ? 'qa_skills.cjs' : 'qa.cjs';
@@ -28,7 +30,7 @@ exports.mount = function mount(Module, dist, edition, types) {
 
 exports.open = async function open(edition, skills = false) {
   const factory = require(resolveQaModule(skills));
-  const idx = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'].indexOf(edition);
+  const idx = EDITIONS.indexOf(edition);
   if (idx < 0) throw new Error('Unknown edition ' + edition);
   // A worktree has no game files of its own. LF2_DIST_DIR names those of the main checkout.
   const root = process.env.LF2_DIST_DIR || path.resolve(__dirname, '../dist');
@@ -37,4 +39,23 @@ exports.open = async function open(edition, skills = false) {
   const manifest = exports.mount(Module, root, edition, /\.(dat|txt)$/i);
   if (!Module._qa_init(idx)) throw new Error('Failed to load game data for ' + edition);
   return { Module, manifest };
+};
+
+// The same engine behind the loader of the page, which has what qa.cjs lacks, such as Module.rollback. There is nothing
+// to draw on.
+exports.openPage = async function openPage(edition) {
+  const web = path.resolve(__dirname, '../web/lf2_loader.js');
+  const element = () => null;
+  const page = {
+    console, TextEncoder, TextDecoder, WebAssembly, performance, addEventListener() {},
+    document: {currentScript: {src: 'http://127.0.0.1/lf2_kate.js'}, getElementById: element, addEventListener() {}},
+    Module: {noInitialRun: true, wasmBinary: fs.readFileSync(path.resolve(__dirname, '../target/qa/qa.wasm'))},
+  };
+  page.window = page;
+  vm.runInNewContext(fs.readFileSync(web, 'utf8'), page, {filename: web});
+  const Module = await page.Module.ready;
+  const root = process.env.LF2_DIST_DIR || path.resolve(__dirname, '../dist');
+  const manifest = exports.mount(Module, root, edition, /\.(dat|txt)$/i);
+  if (!Module._qa_init(EDITIONS.indexOf(edition))) throw new Error('Failed to load game data for ' + edition);
+  return {Module, manifest};
 };

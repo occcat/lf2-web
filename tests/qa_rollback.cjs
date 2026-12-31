@@ -2,14 +2,9 @@
 // Four pages play rollback matches of a room through Module.rollback of web/lf2_loader.js, without a relay: `Relay`
 // below does what it does with the messages, and shows in which order a page calls the functions. Needs game files.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { performance } = require('node:perf_hooks');
-const vm = require('node:vm');
-const { mount } = require('../tools/qa_runtime.cjs');
+const { openPage } = require('../tools/qa_runtime.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const LOADER = new vm.Script(fs.readFileSync(path.join(ROOT, 'web/lf2_loader.js'), 'utf8'), { filename: 'web/lf2_loader.js' });
 const EDITIONS = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
 const FRAME_MS = 33;
 const DGRAM_LIMIT = 4096;
@@ -17,22 +12,6 @@ const [UP, DOWN, LEFT, RIGHT, ATTACK, JUMP, DEFEND] = [128, 64, 32, 16, 8, 4, 2]
 const fighter = (id, team, computer = false) => id | team << 16 | Number(computer) << 24;
 
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
-
-// The engine behind the loader of the page, with the data of an edition and nothing to draw on.
-async function openPage(edition) {
-  const element = () => null;
-  const sandbox = {
-    console, TextEncoder, TextDecoder, WebAssembly, performance, addEventListener() {},
-    document: { currentScript: { src: 'http://127.0.0.1/lf2_kate.js' }, getElementById: element, addEventListener() {} },
-    Module: { noInitialRun: true, wasmBinary: fs.readFileSync(path.join(ROOT, 'target/qa/qa.wasm')) },
-  };
-  sandbox.window = sandbox;
-  LOADER.runInNewContext(sandbox);
-  const Module = await sandbox.Module.ready;
-  mount(Module, process.env.LF2_DIST_DIR || path.join(ROOT, 'dist'), edition, /\.(dat|txt)$/i);
-  assert.ok(Module._qa_init(EDITIONS.indexOf(edition)), 'no game data for ' + edition);
-  return Module;
-}
 
 function press(m, keys) {
   for (const [i, key] of [...'WSADJKL'].entries()) m._lf2_web_send_vk(key.charCodeAt(0), keys & 128 >> i ? 1 : 0);
@@ -121,7 +100,7 @@ function fight(m, slot, frame) {
 
 // Plays a match to its end and compares it with the same inputs in lockstep.
 async function playMatch(edition) {
-  const pages = await Promise.all([0, 1, 2, 3].map(() => openPage(edition)));
+  const pages = await Promise.all([0, 1, 2, 3].map(async () => (await openPage(edition)).Module));
   const config = {
     mode: 0, map: 99, difficulty: 1, hp: 500, seed: 77,
     slots: [fighter(11, 1), fighter(7, 2), fighter(8, 1), fighter(5, 2), fighter(1, 1, true), fighter(6, 2, true), 0, 0],
@@ -180,7 +159,7 @@ async function playMatch(edition) {
 
 // How long the first of four pages takes for a frame without a rollback, and for one that also goes back 4 or 8 frames.
 async function measure(edition) {
-  const pages = await Promise.all([0, 1, 2, 3].map(() => openPage(edition)));
+  const pages = await Promise.all([0, 1, 2, 3].map(async () => (await openPage(edition)).Module));
   const config = {
     mode: 0, map: 99, difficulty: 1, hp: 5000, seed: 77,
     slots: [fighter(11, 1), fighter(7, 2), fighter(8, 1), fighter(5, 2),

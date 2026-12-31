@@ -634,8 +634,8 @@ async function online({page, album, edition, url, browser}) {
     await page.clickOn('#netBack');
     await guest.close();
     others.splice(others.indexOf(guest), 1);
-    await page.until('/重连/.test(document.getElementById("netTitle").textContent)', 'the pause', 30000);
-    await pageShot(page, album, 'the other one is gone');
+    await page.until('/断线/.test(document.getElementById("netNotice").textContent)', 'the end of the match', 30000);
+    await pageShot(page, album, 'the other one is gone', [], {text: await textOf(page, '#netNotice')});
     await relay.close();
     await page.until('/重试|重连|无法/.test(document.getElementById("netNotice").textContent)', 'the reconnection', 20000);
     await pageShot(page, album, 'the relay is gone', [], {text: await textOf(page, '#netNotice')});
@@ -740,6 +740,8 @@ async function netplay({page, album, url, browser}) {
       await page.clickOn('#netBot');
       await page.until(`document.querySelectorAll('.seat').length === ${3 + i}`, 'the computer player', 5000);
     }
+    // In lockstep the relay sets the pace, and waits for whoever has lost the connection.
+    await choose(page, 'net-sync', 0);
     await begin();
     await sleep(2000);
     speed = 0;
@@ -759,6 +761,21 @@ async function netplay({page, album, url, browser}) {
     speed = 3;
     await over(90000);
     await told('two lose to six', /获胜/);
+
+    // With rollback every page has its own clock, and a match does not outlive a connection.
+    speed = 1;
+    await choose(page, 'net-sync', 1);
+    await begin();
+    await sleep(4000); // The fighters flicker for the first 75 frames.
+    for (const [side, who] of both) {
+      const phase = await who.run('Module.rollback.phase()');
+      await pageShot(who, album, `rollback, ${side}`, [phase !== 'running' && `the state of the rollback match is ${phase}`]);
+    }
+    relay.rooms.rooms.values().next().value.members[1].peer.close();
+    for (const [, who] of both) await who.until('/本局已结束/.test(document.getElementById("netNotice").textContent)', 'the end of the match', 15000);
+    await told('connection lost with rollback', /本局已结束/);
+    await choose(page, 'net-sync', 0);
+    speed = 3;
 
     for (let left = 5; left >= 0; left--) {
       await page.run('document.querySelector("[data-remove]").click()');

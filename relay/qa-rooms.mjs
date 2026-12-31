@@ -352,12 +352,23 @@ for (const [i, edition] of editions.entries()) {
     {edition, players: all, mode: 0, bots: 3, via: {web: i % 2 ? 'udp' : 'http', win: i % 2 ? 'tcp' : 'udp', mac: i % 2 ? 'udp' : 'tcp'}},
   );
 }
-// The fighters of two editions in one match. Only whoever opens the room starts with the guests. The others hear of them
-// there. The stage is 1-1, because 3-1 and the last one only go on when somebody happens to jump up and hit an enemy who
-// cannot be seen.
-games.push(...[{players: ['web', 'win', 'mac'], mode: 0, bots: 3}, {players: ['web', 'win', 'mac'], mode: 1, stage: 0, bots: 1},
-  {players: ['win', 'web', 'mac']}, {players: ['mac', 'win', 'web'], mode: 1, stage: 0, bots: 1}]
-  .map(game => ({edition: 'ver3', guests: ['ntsd'], ...game})));
+// The fighters of two editions in one match, for every pair that the page offers. Only whoever opens the room starts with
+// the guests. The others hear of them there. The stage is 1-1, because 3-1 and the last one of ver3 only go on when
+// somebody happens to jump up and hit an enemy who cannot be seen.
+games.push(...[
+  {edition: 'ver3', players: ['web', 'win', 'mac'], mode: 0, bots: 3},
+  {edition: 'ver3', players: ['web', 'win', 'mac'], mode: 1, bots: 1},
+  {edition: 'ver3', players: ['win', 'web', 'mac']},
+  {edition: 'ver3', players: ['mac', 'win', 'web'], mode: 1, bots: 1},
+  {edition: 'ver3', players: ['win', 'mac', 'web'], mode: 2, bots: 0},
+  {edition: 'ver1', players: ['mac', 'web', 'win'], mode: 1, bots: 0},
+  {edition: 'ver1', players: ['web', 'mac', 'win'], mode: 2, bots: 1},
+  {edition: 'ver2', players: ['win', 'web', 'mac'], mode: 1, bots: 0},
+  {edition: 'ver2', players: ['mac', 'win', 'web'], mode: 2, bots: 0},
+  {edition: 'ntsd', players: ['web', 'win', 'mac'], mode: 0, bots: 3},
+  {edition: 'ntsd', players: ['win', 'web', 'mac'], mode: 1, bots: 0},
+  {edition: 'ntsd', players: ['mac', 'web', 'win'], mode: 2, bots: 0},
+].map(game => ({guests: [game.edition === 'ntsd' ? 'ver3' : 'ntsd'], stage: 0, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
   const {players, mode, via} = game;
@@ -453,7 +464,7 @@ async function play(game, line, known) {
 
 const bridges = {};
 async function lead() {
-  const chosen = games.filter(({name}) => !wanted.length || wanted.some(part => name.includes(part)));
+  const chosen = games.filter(({name}) => !wanted.length || wanted.some(part => ('/' + name).includes(part)));
   assert.ok(chosen.length, 'no such game; there are\n' + games.map(({name}) => name).join('\n'));
   const children = [];
   let line, failures = 0, left = 0;

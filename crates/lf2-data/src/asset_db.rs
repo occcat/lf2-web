@@ -563,6 +563,15 @@ pub fn guest_path(edition: Edition, path: &str) -> String {
     format!("guest/{}/{}", edition.as_str(), normalize_posix_path(path))
 }
 
+/// Where the file of a guest is in its own edition, the reverse of [`guest_path`]. Any other path
+/// stays as it is.
+pub fn home_path(path: &str) -> &str {
+    let guest = path.strip_prefix("guest/");
+    guest
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(path, |(_, home)| home)
+}
+
 /// `data.txt` of a guest edition, by its path there.
 const GUEST_MANIFEST: &str = "data/data.txt";
 

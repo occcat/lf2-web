@@ -10,18 +10,25 @@ use crate::sample::PcmSample;
 use crate::stream::{AudioCommand, StreamRecorder, VoiceStart};
 use crate::tracked::Start;
 use crate::wav::{decode_wav, WavError, TARGET_SAMPLE_RATE};
-use lf2_core::{to_lower_posix_path, MemoryVfs, UiSoundId};
+use lf2_core::{to_lower_posix_path, Edition, MemoryVfs, UiSoundId, MAX_SOUND_SLOTS};
+use lf2_data::home_path;
 use std::collections::{BTreeSet, HashMap};
 
 pub const MAX_CHANNELS: usize = 64;
-pub const MAX_ITEM_SOUNDS: usize = 512;
 pub const MAX_FIXED_SOUNDS: usize = 80;
 pub const NUM_FIXED_SOUNDS: usize = 18;
-pub const FIXED_SOUND_BASE: u32 = 600;
-pub const UI_SOUND_BASE: u32 = 700;
+/// The first number of the sounds that belong to no `.dat` file. Those of the files are numbered
+/// from 0, in one row for all editions that take part, and stay below.
+pub const FIXED_SOUND_BASE: u32 = 0x8000;
+/// The first number of the sounds of the menus, see [`ui_sound_id`].
+pub const UI_SOUND_BASE: u32 = FIXED_SOUND_BASE + 100;
 pub const MIX_MAX_VOLUME: i32 = 128;
 
-/// 18 fixed battle sound WAVs (`600..617`, parity `0x0041C000`).
+// Even with every edition as a guest, no sound has the number of another.
+const _: () = assert!(MAX_SOUND_SLOTS * Edition::ALL.len() <= FIXED_SOUND_BASE as usize);
+const _: () = assert!(FIXED_SOUND_BASE + MAX_FIXED_SOUNDS as u32 <= UI_SOUND_BASE);
+
+/// 18 fixed battle sound WAVs, numbered from [`FIXED_SOUND_BASE`] (parity `0x0041C000`).
 pub const FIXED_BATTLE_SOUND_PATHS: [&str; NUM_FIXED_SOUNDS] = [
     "data/001.wav",
     "data/002.wav",
@@ -43,7 +50,7 @@ pub const FIXED_BATTLE_SOUND_PATHS: [&str; NUM_FIXED_SOUNDS] = [
     "data/085.wav",
 ];
 
-/// 5 authentic UI sound WAVs (`700..704`).
+/// 5 authentic UI sound WAVs, numbered by [`ui_sound_id`].
 pub const UI_SOUND_PATHS: [(UiSoundId, &str); 5] = [
     (UiSoundId::Join, "data/m_join.wav"),
     (UiSoundId::Ok, "data/m_ok.wav"),
@@ -107,13 +114,15 @@ pub fn side_gains(left: i32, right: i32) -> Option<(i32, i32)> {
 
 /// Returns true if `path` identifies a Kate WAV-as-BGM track (`data/m_`, `data/mn`, `data/mg`),
 /// excluding `data/m_none.wav` and the 5 UI sound WAVs (`m_join`, `m_ok`, `m_cancel`, `m_pass`, `m_end`).
+/// The tracks of a guest edition count as well.
 pub fn is_kate_music_track_path(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
-    let s = to_lower_posix_path(path);
+    let path = to_lower_posix_path(path);
+    let s = home_path(&path);
     if matches!(
-        s.as_str(),
+        s,
         "data/m_none.wav"
             | "data/m_join.wav"
             | "data/m_ok.wav"
@@ -131,6 +140,12 @@ pub fn get_fixed_sound_path(index: usize) -> Option<&'static str> {
     FIXED_BATTLE_SOUND_PATHS.get(index).copied()
 }
 
+/// The number a sound of the menus has in the mixer. The value of a [`UiSoundId`] itself is part of
+/// what a battle does and may be the number of an item sound here.
+pub const fn ui_sound_id(id: UiSoundId) -> u32 {
+    UI_SOUND_BASE + (id as u32 - UiSoundId::Join as u32)
+}
+
 /// Returns the UI sound path for a [`UiSoundId`].
 pub fn get_ui_sound_path(id: UiSoundId) -> &'static str {
     match id {
@@ -139,6 +154,44 @@ pub fn get_ui_sound_path(id: UiSoundId) -> &'static str {
         UiSoundId::Cancel => "data/m_cancel.wav",
         UiSoundId::Pass => "data/m_pass.wav",
         UiSoundId::End => "data/m_end.wav",
+    }
+}
+
+/// What a tick has asked of one sound so far, and how it was played last.
+#[derive(Copy, Clone, Debug, Default)]
+struct SpatialSound {
+    queued: bool,
+    /// How much of it reaches each ear, added up over everything that asked for it.
+    left: i32,
+    right: i32,
+    last_pan: i32,
+    last_vol: i32,
+    play_count: u32,
+}
+
+impl SpatialSound {
+    fn queue(&mut self, (left, right): (i32, i32)) {
+        if !self.queued {
+            (self.left, self.right) = (0, 0);
+        }
+        self.left += left;
+        self.right += right;
+        self.queued = true;
+    }
+
+    /// Ends the tick. Returns what the ears hear if the sound is to be played.
+    fn flush(&mut self, master_pct: i32) -> Option<(i32, i32)> {
+        if !std::mem::take(&mut self.queued) {
+            return None;
+        }
+        let (loudness, pan) = loudness_and_pan(self.left, self.right)?;
+        self.last_pan = pan;
+        self.last_vol = ((master_pct - 100) * 3800) / 100 + loudness;
+        if master_pct <= 0 {
+            return None;
+        }
+        self.play_count += 1;
+        Some((self.left, self.right))
     }
 }
 
@@ -169,9 +222,10 @@ pub struct AudioMixer {
     pub(crate) master_volume: i32,
     camera_x: i32,
 
-    /// Loaded samples keyed by sound ID (`0..512` items, `600..617` fixed, `700..704` UI).
+    /// Loaded samples keyed by sound ID. Item sounds come first, then those from
+    /// [`FIXED_SOUND_BASE`] and those from [`UI_SOUND_BASE`].
     pub(crate) samples: HashMap<u32, PcmSample>,
-    /// Sound path lookup table for item sounds (`0..512`), typically populated from `AssetDb::sound_paths`.
+    /// Sound path lookup table for item sounds, typically populated from `AssetDb::sound_paths`.
     sound_paths: Vec<String>,
     /// Item sound IDs whose path is a Kate WAV-as-BGM track, so the audio thread never compares paths.
     pub(crate) kate_tracks: BTreeSet<u32>,
@@ -186,19 +240,9 @@ pub struct AudioMixer {
     pub(crate) stream: Option<Box<StreamRecorder>>,
 
     // Per-tick deduplication queues (0x00457588 / 0x00453E10)
-    item_queued: [bool; MAX_ITEM_SOUNDS],
-    item_left: [i32; MAX_ITEM_SOUNDS],
-    item_right: [i32; MAX_ITEM_SOUNDS],
-    last_item_pan: [i32; MAX_ITEM_SOUNDS],
-    last_item_vol: [i32; MAX_ITEM_SOUNDS],
-    item_play_count: [u32; MAX_ITEM_SOUNDS],
-
-    fixed_queued: [bool; MAX_FIXED_SOUNDS],
-    fixed_left: [i32; MAX_FIXED_SOUNDS],
-    fixed_right: [i32; MAX_FIXED_SOUNDS],
-    last_fixed_pan: [i32; MAX_FIXED_SOUNDS],
-    last_fixed_vol: [i32; MAX_FIXED_SOUNDS],
-    fixed_play_count: [u32; MAX_FIXED_SOUNDS],
+    /// By sound ID, up to the highest one asked for so far.
+    items: Vec<SpatialSound>,
+    fixed: [SpatialSound; MAX_FIXED_SOUNDS],
 }
 
 impl Default for AudioMixer {
@@ -225,18 +269,8 @@ impl AudioMixer {
             starts: Vec::new(),
             waiting_track: None,
             stream: None,
-            item_queued: [false; MAX_ITEM_SOUNDS],
-            item_left: [0; MAX_ITEM_SOUNDS],
-            item_right: [0; MAX_ITEM_SOUNDS],
-            last_item_pan: [0; MAX_ITEM_SOUNDS],
-            last_item_vol: [0; MAX_ITEM_SOUNDS],
-            item_play_count: [0; MAX_ITEM_SOUNDS],
-            fixed_queued: [false; MAX_FIXED_SOUNDS],
-            fixed_left: [0; MAX_FIXED_SOUNDS],
-            fixed_right: [0; MAX_FIXED_SOUNDS],
-            last_fixed_pan: [0; MAX_FIXED_SOUNDS],
-            last_fixed_vol: [0; MAX_FIXED_SOUNDS],
-            fixed_play_count: [0; MAX_FIXED_SOUNDS],
+            items: Vec::new(),
+            fixed: [SpatialSound::default(); MAX_FIXED_SOUNDS],
         }
     }
 
@@ -246,7 +280,7 @@ impl AudioMixer {
 
     pub fn set_sound_paths(&mut self, paths: Vec<String>) {
         self.sound_paths = paths.into_iter().map(|p| to_lower_posix_path(&p)).collect();
-        let kate: BTreeSet<u32> = (0..FIXED_SOUND_BASE)
+        let kate: BTreeSet<u32> = (0..self.sound_paths.len() as u32)
             .filter(|&id| self.sound_path(id).is_some_and(is_kate_music_track_path))
             .collect();
         for &id in self.kate_tracks.clone().symmetric_difference(&kate) {
@@ -255,10 +289,10 @@ impl AudioMixer {
     }
 
     pub fn register_sound_path(&mut self, sound_id: u32, path: &str) {
-        let idx = sound_id as usize;
-        if idx >= MAX_ITEM_SOUNDS {
+        if sound_id >= FIXED_SOUND_BASE {
             return;
         }
+        let idx = sound_id as usize;
         if self.sound_paths.len() <= idx {
             self.sound_paths.resize(idx + 1, String::new());
         }
@@ -392,11 +426,13 @@ impl AudioMixer {
                 .is_some_and(|bytes| self.load_sound_from_memory(sound_id, bytes).is_ok())
     }
 
-    /// The WAV file of an item sound.
+    /// The WAV file of an item sound. One that found no slot when its `.dat` was read has none.
     pub fn item_sound_bytes<'v>(&self, vfs: &'v MemoryVfs, sound_id: u32) -> Option<&'v [u8]> {
         match self.sound_path(sound_id) {
             Some(path) => vfs.read_file(path),
-            None if sound_id > 0 => vfs.read_file(&format!("data/{sound_id:03}.wav")),
+            None if (1..MAX_SOUND_SLOTS as u32).contains(&sound_id) => {
+                vfs.read_file(&format!("data/{sound_id:03}.wav"))
+            }
             None => None,
         }
     }
@@ -427,7 +463,9 @@ impl AudioMixer {
     /// The sounds that exist whatever the edition's data says, with the file each of them comes
     /// from: those of the menus and the fixed ones of every battle.
     pub fn standing_sounds() -> impl Iterator<Item = (u32, &'static str)> {
-        let menus = UI_SOUND_PATHS.iter().map(|&(id, path)| (id as u32, path));
+        let menus = UI_SOUND_PATHS
+            .iter()
+            .map(|&(id, path)| (ui_sound_id(id), path));
         menus.chain((FIXED_SOUND_BASE..).zip(FIXED_BATTLE_SOUND_PATHS))
     }
 
@@ -585,7 +623,7 @@ impl AudioMixer {
     }
 
     pub fn play_ui_sound(&mut self, id: UiSoundId) -> Option<usize> {
-        self.play_sound(id as u32, false, MIX_MAX_VOLUME, 100, 100)
+        self.play_sound(ui_sound_id(id), false, MIX_MAX_VOLUME, 100, 100)
     }
 
     pub fn stop_sound(&mut self, sound_id: u32) {
@@ -621,8 +659,8 @@ impl AudioMixer {
         }
     }
 
-    /// Stops and removes all item sounds (`sound_id < 600`), including Kate WAV-as-BGM,
-    /// while preserving fixed battle sounds (`600..617`) and UI sounds (`700..704`).
+    /// Stops and removes all item sounds, including Kate WAV-as-BGM, while preserving fixed battle
+    /// sounds and UI sounds.
     pub fn clear_item_sounds(&mut self) {
         self.record(AudioCommand::ClearItemSounds);
         self.starts.clear();
@@ -637,12 +675,7 @@ impl AudioMixer {
             }
         }
         self.samples.retain(|&id, _| id >= FIXED_SOUND_BASE);
-        self.item_queued.fill(false);
-        self.item_left.fill(0);
-        self.item_right.fill(0);
-        self.last_item_pan.fill(0);
-        self.last_item_vol.fill(0);
-        self.item_play_count.fill(0);
+        self.items.clear();
     }
 
     /// Triggers an 8ms raised-cosine micro-fade on any active channel matching `voice_id`.
@@ -712,22 +745,22 @@ impl AudioMixer {
 
     /// Parity: `0x00416fb0` (`queue_item_sound`).
     pub fn queue_item_sound_at(&mut self, world_x: i32, camera_x: i32, sound_id: i32) {
-        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
+        let Some(sid) = u32::try_from(sound_id)
+            .ok()
+            .filter(|&id| id < FIXED_SOUND_BASE)
+        else {
             return;
-        }
-        let sid = sound_id as usize;
-        let (left, right) = if self.is_kate_music_track_id(sound_id as u32) {
+        };
+        let ears = if self.is_kate_music_track_id(sid) {
             (100, 100)
         } else {
             compute_ear_volumes(world_x, camera_x)
         };
-        if !self.item_queued[sid] {
-            self.item_left[sid] = 0;
-            self.item_right[sid] = 0;
+        let idx = sid as usize;
+        if self.items.len() <= idx {
+            self.items.resize(idx + 1, SpatialSound::default());
         }
-        self.item_left[sid] += left;
-        self.item_right[sid] += right;
-        self.item_queued[sid] = true;
+        self.items[idx].queue(ears);
     }
 
     pub fn queue_item_sound(&mut self, world_x: i32, sound_id: i32) {
@@ -736,18 +769,10 @@ impl AudioMixer {
 
     /// Parity: `0x00417090` (`queue_fixed_sound`).
     pub fn queue_fixed_sound_at(&mut self, world_x: i32, camera_x: i32, fixed_idx: i32) {
-        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
-            return;
+        let fixed = usize::try_from(fixed_idx).ok();
+        if let Some(sound) = fixed.and_then(|idx| self.fixed.get_mut(idx)) {
+            sound.queue(compute_ear_volumes(world_x, camera_x));
         }
-        let fid = fixed_idx as usize;
-        let (left, right) = compute_ear_volumes(world_x, camera_x);
-        if !self.fixed_queued[fid] {
-            self.fixed_left[fid] = 0;
-            self.fixed_right[fid] = 0;
-        }
-        self.fixed_left[fid] += left;
-        self.fixed_right[fid] += right;
-        self.fixed_queued[fid] = true;
     }
 
     pub fn queue_fixed_sound(&mut self, world_x: i32, fixed_idx: i32) {
@@ -759,101 +784,73 @@ impl AudioMixer {
     pub fn flush_queued_sounds(&mut self, vfs: Option<&MemoryVfs>) {
         let master_pct = (self.master_volume * 100) / MIX_MAX_VOLUME;
 
-        for i in 0..MAX_ITEM_SOUNDS {
-            if !self.item_queued[i] {
-                continue;
-            }
-            let ears = (self.item_left[i], self.item_right[i]);
-            self.item_queued[i] = false;
-            let Some((loudness, pan)) = loudness_and_pan(ears.0, ears.1) else {
+        for i in 0..self.items.len() {
+            let Some(ears) = self.items[i].flush(master_pct) else {
                 continue;
             };
-            self.last_item_pan[i] = pan;
-            self.last_item_vol[i] = ((master_pct - 100) * 3800) / 100 + loudness;
-
-            if master_pct > 0 {
-                let sid = i as u32;
-                if vfs.is_some_and(|vfs| !self.ensure_item_sound(vfs, sid)) {
-                    self.wait_for_track(sid);
-                }
-                self.item_play_count[i] += 1;
-                self.play_at_ears(sid, ears, 0, 0);
+            let sid = i as u32;
+            if vfs.is_some_and(|vfs| !self.ensure_item_sound(vfs, sid)) {
+                self.wait_for_track(sid);
             }
+            self.play_at_ears(sid, ears, 0, 0);
         }
 
         for i in 0..MAX_FIXED_SOUNDS {
-            if !self.fixed_queued[i] {
-                continue;
-            }
-            let ears = (self.fixed_left[i], self.fixed_right[i]);
-            self.fixed_queued[i] = false;
-            let Some((loudness, pan)) = loudness_and_pan(ears.0, ears.1) else {
+            let Some(ears) = self.fixed[i].flush(master_pct) else {
                 continue;
             };
-            self.last_fixed_pan[i] = pan;
-            self.last_fixed_vol[i] = ((master_pct - 100) * 3800) / 100 + loudness;
-
-            if master_pct > 0 {
-                let sid = FIXED_SOUND_BASE + i as u32;
-                if i < NUM_FIXED_SOUNDS && !self.has_sample(sid) {
-                    if let Some(vfs_ref) = vfs {
-                        if let Some(fp) = get_fixed_sound_path(i) {
-                            self.load_sound_from_vfs(vfs_ref, sid, fp);
-                        }
-                    }
+            let sid = FIXED_SOUND_BASE + i as u32;
+            if !self.has_sample(sid) {
+                if let (Some(vfs), Some(path)) = (vfs, get_fixed_sound_path(i)) {
+                    self.load_sound_from_vfs(vfs, sid, path);
                 }
-                self.fixed_play_count[i] += 1;
-                self.play_at_ears(sid, ears, 0, 0);
             }
+            self.play_at_ears(sid, ears, 0, 0);
         }
+    }
+
+    /// What is known about an item sound, nothing yet if it was never asked for.
+    fn item(&self, sound_id: i32) -> SpatialSound {
+        let idx = usize::try_from(sound_id).ok();
+        idx.and_then(|idx| self.items.get(idx).copied())
+            .unwrap_or_default()
+    }
+
+    fn fixed(&self, fixed_idx: i32) -> SpatialSound {
+        let idx = usize::try_from(fixed_idx).ok();
+        idx.and_then(|idx| self.fixed.get(idx).copied())
+            .unwrap_or_default()
     }
 
     pub fn last_item_pan(&self, sound_id: i32) -> i32 {
-        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
-            0
-        } else {
-            self.last_item_pan[sound_id as usize]
-        }
+        self.item(sound_id).last_pan
     }
 
     pub fn last_item_vol(&self, sound_id: i32) -> i32 {
-        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
-            0
-        } else {
-            self.last_item_vol[sound_id as usize]
-        }
+        self.item(sound_id).last_vol
     }
 
     pub fn last_fixed_pan(&self, fixed_idx: i32) -> i32 {
-        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
-            0
-        } else {
-            self.last_fixed_pan[fixed_idx as usize]
-        }
+        self.fixed(fixed_idx).last_pan
     }
 
     pub fn last_fixed_vol(&self, fixed_idx: i32) -> i32 {
-        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
-            0
-        } else {
-            self.last_fixed_vol[fixed_idx as usize]
-        }
+        self.fixed(fixed_idx).last_vol
     }
 
     pub fn item_play_count(&self, sound_id: i32) -> u32 {
-        if sound_id < 0 || (sound_id as usize) >= MAX_ITEM_SOUNDS {
-            0
-        } else {
-            self.item_play_count[sound_id as usize]
-        }
+        self.item(sound_id).play_count
     }
 
     pub fn fixed_play_count(&self, fixed_idx: i32) -> u32 {
-        if fixed_idx < 0 || (fixed_idx as usize) >= MAX_FIXED_SOUNDS {
-            0
-        } else {
-            self.fixed_play_count[fixed_idx as usize]
-        }
+        self.fixed(fixed_idx).play_count
+    }
+
+    /// The item sounds that have been played since [`Self::clear_item_sounds`].
+    pub fn played_items(&self) -> impl Iterator<Item = u32> + '_ {
+        let ids = (0..).zip(&self.items);
+        ids.filter(|(_, sound)| sound.play_count > 0)
+            .map(|(id, _)| id)
     }
 
     // ---------------------------------------------------------------------

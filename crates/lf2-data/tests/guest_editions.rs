@@ -7,7 +7,8 @@ use lf2_core::{
     RANDOM_ROSTER_ID, TYPE_ATTACK, TYPE_CHARACTER, TYPE_LIGHT_WEAPON,
 };
 use lf2_data::{
-    encrypt_dat, guest_path, AssetDb, DataError, FileDef, FrameDef, PrewarmSeeds, PrewarmSet,
+    encrypt_dat, guest_path, home_path, AssetDb, DataError, FileDef, FrameDef, PrewarmSeeds,
+    PrewarmSet,
 };
 use lf2_lua::LuaSandbox;
 use lf2_testkit::dist::{edition_db_from_vfs, DistDir, DATA_EXTENSIONS};
@@ -142,6 +143,10 @@ fn guests_come_after_the_host_with_their_own_numbers_and_files() {
     assert_eq!(hero_and_ball(3), ntsd);
     let vanilla = ["guest/vanilla/data/001.wav", "guest/vanilla/data/002.wav"];
     assert_eq!(hero_and_ball(6), vanilla);
+    for paths in [ntsd, vanilla] {
+        assert_eq!(paths.map(home_path), ["data/001.wav", "data/002.wav"]);
+    }
+    assert_eq!(home_path("data/guest/001.wav"), "data/guest/001.wav");
     assert_eq!(db.sound_paths.len(), 6);
 
     // Only the edition being played has arenas and stages.

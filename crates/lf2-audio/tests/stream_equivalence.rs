@@ -1,9 +1,9 @@
 //! The command stream must sound exactly like calling the mixer directly.
 
 use lf2_audio::{
-    AudioCommand, AudioMixer, PcmSample, RealtimeMixer, SampleFormat, TrackedSound, UiSoundId,
-    VoiceStart, COMMAND_WORDS, FIXED_SOUND_BASE, LATE_LIMIT_MS, MAX_CHANNELS, MIX_MAX_VOLUME,
-    STREAM_ABI_VERSION, UI_LATE_LIMIT_MS,
+    ui_sound_id, AudioCommand, AudioMixer, PcmSample, RealtimeMixer, SampleFormat, TrackedSound,
+    UiSoundId, VoiceStart, COMMAND_WORDS, FIXED_SOUND_BASE, LATE_LIMIT_MS, MAX_CHANNELS,
+    MIX_MAX_VOLUME, STREAM_ABI_VERSION, UI_LATE_LIMIT_MS, UI_SOUND_BASE,
 };
 
 const BLOCK: usize = 128;
@@ -51,9 +51,10 @@ fn new_mixer() -> AudioMixer {
     m.register_sound_path(KATE_B, "data/mg_boss.wav");
     load_items(&mut m);
     for i in 0..4 {
-        m.insert_sample(FIXED_SOUND_BASE + i, sample(600 + i, 2_000));
+        m.insert_sample(FIXED_SOUND_BASE + i, sample(FIXED_SOUND_BASE + i, 2_000));
     }
-    m.insert_sample(UiSoundId::Ok as u32, sample(701, 1_500));
+    let ok = ui_sound_id(UiSoundId::Ok);
+    m.insert_sample(ok, sample(ok, 1_500));
     m
 }
 
@@ -157,7 +158,7 @@ fn streamed_mixer_matches_direct_mixer_sample_for_sample() {
                 for (id, path) in game.end_stream() {
                     assert!(path.starts_with("data/"));
                     let pcm = if id >= FIXED_SOUND_BASE {
-                        let frames = if id < 700 { 2_000 } else { 1_500 };
+                        let frames = if id < UI_SOUND_BASE { 2_000 } else { 1_500 };
                         sample(id, frames)
                     } else {
                         sample(id, direct.sample_frames(id).unwrap())

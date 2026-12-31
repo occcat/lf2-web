@@ -64,7 +64,8 @@ fn advance_stage(app: &mut Lf2App) {
 }
 
 fn sounds(app: &Lf2App) -> Vec<u32> {
-    let ids = 0..FIXED_SOUND_BASE + NUM_FIXED_SOUNDS as u32;
+    let items = 0..app.db.as_ref().unwrap().sound_paths.len() as u32;
+    let ids = items.chain((FIXED_SOUND_BASE..).take(NUM_FIXED_SOUNDS));
     ids.filter(|&id| app.audio.has_sample(id)).collect()
 }
 

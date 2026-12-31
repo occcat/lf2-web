@@ -110,6 +110,94 @@ fn a_match_is_the_same_whatever_the_players_did_before() {
     }
 }
 
+/// Frames that wait for their time are the same frames. Each one can be compared, also when several
+/// are played at once, and it does not matter that another client plays them as they arrive.
+#[test]
+fn a_match_that_is_played_evenly_stays_in_step() {
+    let mut clients = [app(), app()];
+    let slots = [DAVIS | 1 << 16, FREEZE | 2 << 16, 0, 0, 0, 0, 0, 0];
+    for (seat, app) in clients.iter_mut().enumerate() {
+        assert!(app.online_begin(0, 0, 1, 0xF00D, seat as i32, slots));
+    }
+    let [even, direct] = &mut clients;
+    assert!(
+        !even.online_receive(2, [0; 4], 0.0),
+        "the first one is missing"
+    );
+    even.online_pace(true);
+    let mut states = vec![(direct.world.state_hash64(), direct.online_hash())];
+    let (mut played, mut most_at_once) = (0, 0);
+    let mut play = |app: &mut Lf2App, states: &[(u64, u32)], now: f64| {
+        let before = played;
+        loop {
+            match app.online_play(now) {
+                0 => break,
+                result => assert_eq!(result, 1),
+            }
+            played += 1;
+            let state = (app.world.state_hash64(), app.online_hash());
+            assert_eq!(state, states[played], "tick {played}");
+        }
+        most_at_once = most_at_once.max(played - before);
+        app.tick_with_dt_ms(1.0);
+        played
+    };
+    let (mut now, mut waited) = (0.0, false);
+    for tick in 1..=600u32 {
+        let actions = [buttons(0, tick), buttons(1, tick), 0, 0];
+        assert_eq!(direct.online_step(tick, actions), 1);
+        states.push((direct.world.state_hash64(), direct.online_hash()));
+
+        // Every tenth frame is late, and once there is a break. What was sent meanwhile follows.
+        let late = match tick {
+            300 => 400.0,
+            _ => f64::from(tick % 10 / 9) * 25.0,
+        };
+        let arrival = (f64::from(tick) * 33.0 + late).max(now);
+        while now + 8.0 < arrival {
+            now += 8.0;
+            play(even, &states, now);
+        }
+        now = arrival;
+        assert!(even.online_receive(tick, actions, now));
+        assert!(!even.online_receive(tick, actions, now), "each frame once");
+        // The host finds all that came after the break at once.
+        if !(300..310).contains(&tick) {
+            waited |= play(even, &states, now) < tick as usize;
+        }
+    }
+    assert!(waited, "nothing was put off");
+    // Without pacing the rest is due at once, for example in a page that gets hidden.
+    even.online_pace(false);
+    assert_eq!(play(even, &states, now), 600);
+    assert!(most_at_once > 5, "the break left only two frames to wait");
+}
+
+/// The relay may be some frames ahead of the end of a match.
+#[test]
+fn nothing_is_played_after_the_result() {
+    let mut app = app();
+    let slots = [DAVIS | 1 << 16, FREEZE | 2 << 16, 0, 0, 0, 0, 0, 0];
+    assert!(app.online_begin(0, 0, 1, 7, 0, slots));
+    app.world.pool.slots[1].hp = 0;
+    // A versus match ends when the host has not said for ten seconds what follows.
+    let mut result = 1;
+    for tick in 1..=2000 {
+        while app.online.playout.newest().unwrap_or(tick - 1) < tick + 2 {
+            let next = app.online.playout.newest().unwrap_or(tick - 1) + 1;
+            assert!(app.online_receive(next, [0; 4], 0.0));
+        }
+        result = app.online_play(0.0);
+        if result != 1 {
+            break;
+        }
+    }
+    assert_eq!((result, app.online.result), (2, 1), "the first team wins");
+    let last = app.online.frame;
+    assert_eq!(app.online_play(0.0), 0, "the frames behind it are gone");
+    assert_eq!(app.online.frame, last);
+}
+
 /// The volume belongs to one computer. Its keys work during a match, and nobody else notices.
 #[test]
 fn volume_keys_change_this_computer_only() {

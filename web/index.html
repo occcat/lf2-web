@@ -554,6 +554,7 @@
   #netMain footer button:first-child:hover { color: var(--red); background: var(--red-soft); }
   #netMain .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   #netMain .rules { grid-template-columns: 1.3fr 1.7fr 1fr 1fr; }
+  #netMain .rules label:last-child { grid-column: span 2; } /* The input delay, which has the longest text. */
   #netMain .invite { background: none; padding: 0 5px; color: var(--muted); }
   #netMain .invite strong { font: 600 20px ui-monospace, monospace; letter-spacing: .1em; color: var(--fg); }
   #netMain .seats { display: grid; gap: 8px; }
@@ -561,6 +562,8 @@
   #netMain .seat > b { font: 500 12px ui-monospace, monospace; color: var(--accent); }
   #netMain .seat > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #netMain .seat > :last-child { text-align: right; }
+  #netMain .seat > span:last-child small { display: block; font-variant-numeric: tabular-nums; }
+  #netMain .trip:empty::after { content: "\00a0"; } /* Buttons must not move when the number comes in. */
   #netMain .ready { color: var(--green); }
   #netMain button.remove { justify-self: end; height: 26px; font-size: 12px; }
   #netMain .divider-text { display: flex; align-items: center; color: var(--muted); gap: 12px; }

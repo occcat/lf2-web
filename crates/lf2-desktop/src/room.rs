@@ -5,6 +5,8 @@
 //! with them through the `online_*` functions of [`Lf2App`], and compares its state with the others
 //! every 60 frames and at the end.
 
+use std::collections::VecDeque;
+
 use lf2_app::{
     Lf2App, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SceneId, START_HP_CHOICES,
 };
@@ -14,8 +16,15 @@ use serde_json::{json, Value};
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
 
 const PROTOCOL: u32 = 1;
-/// The relay drops a line that was silent for 15 seconds.
-const PING_EVERY_MS: f64 = 2000.0;
+/// Often enough to see how even the line is. The relay drops one that was silent for 15 seconds.
+const PING_EVERY_MS: f64 = 500.0;
+/// How many round trips say how good the line is, about 20 seconds.
+const WATCHED_TRIPS: usize = 40;
+/// The longest round trip that a player can report.
+const LONGEST_TRIP_MS: u32 = 9999;
+/// From this one on, the relay does not wait for the comparison of the states, so that frames can
+/// be played later than they arrive. It also finds an input delay by itself.
+const PACED_REV: u64 = 2;
 /// Without any message for this long, the line counts as lost.
 const SILENCE_MS: f64 = 9000.0;
 /// How long the relay keeps the seat of a player who lost the connection.
@@ -77,6 +86,8 @@ struct Rules {
     map: i64,
     difficulty: i64,
     delay: i64,
+    /// The relay sets `delay` when a match begins, by the round trips that the players report.
+    auto: bool,
     /// The health that the fighters of a versus match start with. A relay older than the choice
     /// names none, which means the original's 500.
     hp: i64,
@@ -96,6 +107,7 @@ impl Rules {
             map: value.get("map")?.as_i64()?,
             difficulty: value.get("difficulty")?.as_i64()?,
             delay: value.get("delay")?.as_i64()?,
+            auto: value.get("auto").and_then(Value::as_bool) == Some(true),
             hp: match value.get("hp") {
                 Some(hp) => hp.as_i64()?,
                 None => DEFAULT_HP,
@@ -108,7 +120,7 @@ impl Rules {
         let bot = |bot: &Bot| json!({"fighter": bot.fighter, "team": bot.team});
         json!({
             "mode": self.mode, "map": self.map, "difficulty": self.difficulty, "delay": self.delay,
-            "hp": self.hp,
+            "auto": self.auto, "hp": self.hp,
             "bots": self.bots.iter().map(bot).collect::<Vec<_>>(),
         })
     }
@@ -310,6 +322,14 @@ fn relay_text(original: &str) -> String {
     }
 }
 
+/// How long half of the round trips take at most, and how long 19 of 20.
+fn spread(trips: &VecDeque<u32>) -> Option<(u32, u32)> {
+    let mut sorted: Vec<u32> = trips.iter().copied().collect();
+    sorted.sort_unstable();
+    let within = |percent: usize| sorted.get((sorted.len() * percent).div_ceil(100).max(1) - 1);
+    Some((*within(50)?, *within(95)?))
+}
+
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut bits, mut count) = (0u32, 0);
@@ -395,7 +415,12 @@ pub struct RoomClient {
     replay_at: Option<f64>,
     loading_since: Option<f64>,
     escape_at: Option<f64>,
-    round_trip_ms: Option<u32>,
+    /// What the relay said when it gave the seat, see [`PACED_REV`].
+    rev: u64,
+    /// The last round trips of this computer.
+    trips: VecDeque<u32>,
+    /// The round trip that each player reported, by seat.
+    reported: Vec<Option<u32>>,
     notice: String,
     notice_is_error: bool,
     /// Gets ready without being asked, and starts the match as the host.
@@ -457,7 +482,9 @@ impl RoomClient {
             replay_at: None,
             loading_since: None,
             escape_at: None,
-            round_trip_ms: None,
+            rev: 1,
+            trips: VecDeque::new(),
+            reported: Vec::new(),
             notice: String::new(),
             notice_is_error: false,
             unattended: false,
@@ -513,7 +540,8 @@ impl RoomClient {
         self.open = false;
         self.retry_at = None;
         self.leave_until = None;
-        self.round_trip_ms = None;
+        self.trips.clear();
+        self.reported.clear();
         self.draft = Draft::default();
         (self.pings, self.pongs) = (0, 0);
     }
@@ -538,7 +566,11 @@ impl RoomClient {
     /// The relay answers in order: the pong tells that everything sent before is done with.
     fn ping(&mut self) {
         self.pings += 1;
-        self.send(json!({"type": "ping", "time": self.now_ms as u32}));
+        let mut ping = json!({"type": "ping", "time": self.now_ms as u32});
+        if let Some((_, most)) = spread(&self.trips) {
+            ping["rtt"] = most.min(LONGEST_TRIP_MS).into();
+        }
+        self.send(ping);
     }
 
     fn hello(&self, kind: &str) -> Value {
@@ -560,6 +592,7 @@ impl RoomClient {
                     map: self.catalog.first_place(0),
                     difficulty: 1,
                     delay: 3,
+                    auto: true,
                     hp: DEFAULT_HP,
                     bots: Vec::new(),
                 };
@@ -705,10 +738,15 @@ impl RoomClient {
                 }
             }
             RoomItem::Delay => {
-                let delay = (rules.delay + i64::from(step)).clamp(1, 8);
-                if delay != rules.delay {
+                // `Auto` comes before 1, where the relay can do it.
+                let first = i64::from(self.rev < PACED_REV);
+                let current = if rules.auto { 0 } else { rules.delay };
+                let chosen = (current + i64::from(step)).clamp(first, 8);
+                if chosen != current {
+                    let auto = chosen == 0;
                     self.change_rules(Rules {
-                        delay,
+                        auto,
+                        delay: if auto { rules.delay } else { chosen },
                         ..rules.clone()
                     });
                 }
@@ -807,6 +845,30 @@ impl RoomClient {
         Ok(result)
     }
 
+    /// Whether the frames are played evenly instead of as they arrive. Nobody watches an unattended
+    /// client.
+    fn set_pace(&mut self, app: &mut Lf2App) {
+        app.online_pace(self.rev >= PACED_REV && !self.unattended);
+    }
+
+    /// Plays the frames whose time has come. The state is compared right after the frame that it
+    /// belongs to.
+    fn play(&mut self, app: &mut Lf2App) -> Result<(), String> {
+        while self.in_match() && !self.finished {
+            match app.online_play(self.now_ms) {
+                0 => break,
+                result @ 1.. => {
+                    self.frame += 1;
+                    if result == 2 || self.frame.is_multiple_of(60) {
+                        self.check(app, result == 2);
+                    }
+                }
+                _ => return Err("The match cannot go on with these inputs.".into()),
+            }
+        }
+        Ok(())
+    }
+
     /// Catches up with the match, or tells the relay that this computer is ready for it.
     fn sync(&mut self, app: &mut Lf2App) {
         let target = self.game.as_ref().map_or(0, |game| game.target);
@@ -839,6 +901,9 @@ impl RoomClient {
         let target = int(m.get("frame")).ok_or_else(invalid)? as u32;
         let seed = int(m.get("seed")).ok_or_else(invalid)? as u32;
         let local = int(m.get("slot")).ok_or_else(invalid)? as i32;
+        // What is still waiting belongs to the time before the break.
+        app.online_pace(false);
+        self.play(app)?;
         let restart = self.finished
             || self.frame > target
             || self.game.as_ref().is_none_or(|game| game.id != id);
@@ -892,7 +957,16 @@ impl RoomClient {
         let number = |key: &str| m.get(key).and_then(Value::as_u64).unwrap_or_default() as u32;
         match text("type") {
             "pong" => {
-                self.round_trip_ms = Some((self.now_ms as u32).wrapping_sub(number("time")));
+                if self.trips.len() == WATCHED_TRIPS {
+                    self.trips.pop_front();
+                }
+                let trip = (self.now_ms as u32).wrapping_sub(number("time"));
+                self.trips.push_back(trip);
+                if let Some(trips) = m.get("rtts").and_then(Value::as_array) {
+                    let trip =
+                        |trip: &Value| Some(trip.as_u64()?.min(LONGEST_TRIP_MS.into()) as u32);
+                    self.reported = trips.iter().map(trip).collect();
+                }
                 self.pongs += 1;
                 if self.pongs == self.draft.until {
                     self.draft = Draft::default();
@@ -922,6 +996,9 @@ impl RoomClient {
             "seat" => {
                 eprintln!("[lf2-desktop] seated in room {}", drawable(text("code")));
                 self.ticket = Some(text("ticket").to_string());
+                self.rev = m.get("rev").and_then(Value::as_u64).unwrap_or(1);
+                // Summing up the build and the data for the relay held those answers up.
+                self.trips.clear();
                 self.resume_until = None;
                 self.say("", false);
             }
@@ -933,6 +1010,9 @@ impl RoomClient {
                     (self.room.as_ref()).is_some_and(|old| old.seats.len() < room.seats.len());
                 if grown {
                     self.say("", false);
+                }
+                if (self.room.as_ref()).is_none_or(|old| old.seats.len() != room.seats.len()) {
+                    self.reported.clear(); // The seats have moved up.
                 }
                 let phase = room.phase;
                 self.room = Some(room);
@@ -995,6 +1075,7 @@ impl RoomClient {
             }
             "go" if self.is_current(m) => {
                 self.say("", false);
+                self.set_pace(app);
                 let delay = self.game.as_ref().map_or(0, |game| game.delay);
                 for ahead in 1..=delay {
                     self.input(app, self.frame + ahead);
@@ -1006,14 +1087,16 @@ impl RoomClient {
                 for (key, sent) in keys.iter_mut().zip(sent.into_iter().flatten()) {
                     *key = sent.as_u64().unwrap_or_default() as u32;
                 }
-                if self.advance(app, number("frame"), keys)? == 2 {
-                    self.check(app, true);
-                } else {
-                    if self.frame.is_multiple_of(60) {
-                        self.check(app, false);
-                    }
+                let frame = number("frame");
+                if !app.online_receive(frame, keys, self.now_ms) {
+                    return Err("The frames of the match came out of order.".into());
+                }
+                self.play(app)?;
+                // The input does not wait for its frame to be played. That would make the way to
+                // the relay longer.
+                if !self.finished {
                     let delay = self.game.as_ref().map_or(0, |game| game.delay);
-                    self.input(app, self.frame + delay);
+                    self.input(app, frame + delay);
                 }
             }
             _ => {}
@@ -1066,23 +1149,33 @@ impl RoomClient {
                 LinkEvent::Closed => self.on_lost(app),
                 LinkEvent::Message(m) => {
                     self.last_message_ms = self.now_ms;
-                    if let Err(error) = self.receive(app, &m) {
-                        eprintln!("[lf2-desktop] room: {error}");
-                        if self.in_match() {
-                            self.post("abort", json!({}));
-                        } else {
-                            self.leave(app);
-                        }
-                        self.say(error, true);
-                    }
+                    let received = self.receive(app, &m);
+                    self.stop_on_error(app, received);
                 }
             }
         }
+        let played = self.play(app);
+        self.stop_on_error(app, played);
         self.run_timers(app);
         if self.end.is_none() {
             self.show(app);
         }
         self.end.is_none()
+    }
+
+    fn stop_on_error(&mut self, app: &mut Lf2App, outcome: Result<(), String>) {
+        let Err(error) = outcome else {
+            return;
+        };
+        eprintln!("[lf2-desktop] room: {error}");
+        if self.in_match() {
+            self.post("abort", json!({}));
+            // Nothing more of it is played until the relay has ended it.
+            self.finished = true;
+        } else {
+            self.leave(app);
+        }
+        self.say(error, true);
     }
 
     fn run_timers(&mut self, app: &mut Lf2App) {
@@ -1176,6 +1269,7 @@ impl RoomClient {
                 ..RoomSeat::default()
             }
         };
+        let reported = |seat: usize| self.reported.get(seat).copied().flatten();
         let players = room.seats.iter().enumerate().map(|(i, player)| {
             let state = match (player.connected, player.ready) {
                 (false, _) => RoomSeatState::Offline,
@@ -1183,6 +1277,7 @@ impl RoomClient {
                 (true, false) => RoomSeatState::NotReady,
             };
             RoomSeat {
+                round_trip_ms: reported(i),
                 is_host: i == 0,
                 is_mine: i == room.slot,
                 ..seat(&player.name, player.fighter, player.team, state)
@@ -1210,7 +1305,11 @@ impl RoomClient {
         let ready = if ready { "Yes" } else { "No" };
         let fighter = self.catalog.fighter_name(mine.fighter);
         let place_label = if versus { "Map" } else { "Stage" };
-        let delay = format!("{} frames", rules.delay);
+        let delay = if rules.auto {
+            format!("Auto ({} frames)", rules.delay)
+        } else {
+            format!("{} frames", rules.delay)
+        };
         let computers = rules.bots.len().to_string();
         let hp = rules.hp.to_string();
         let mut rows = vec![
@@ -1225,9 +1324,10 @@ impl RoomClient {
             },
             rule(RoomItem::Mode, "Mode", mode, true),
             rule(RoomItem::Map, place_label, &place, rules.mode != 2),
+            // One of the three with the most room. `Auto` is too long for the others.
+            rule(RoomItem::Delay, "Input delay", &delay, true),
             rule(RoomItem::Difficulty, "Difficulty", difficulty, true),
             rule(RoomItem::Hp, "Starting HP", &hp, true),
-            rule(RoomItem::Delay, "Input delay", &delay, true),
             rule(RoomItem::Computers, "Computers", &computers, true),
         ];
         rows.retain(|row| host || row.item != RoomItem::Start);
@@ -1251,9 +1351,11 @@ impl RoomClient {
         } else {
             "Waiting for the host to start.".into()
         };
-        let round_trip = self
-            .round_trip_ms
-            .map_or_else(String::new, |ms| format!("  {ms} ms"));
+        let round_trip = match spread(&self.trips) {
+            Some((middle, most)) if middle < most => format!("  {middle}-{most} ms"),
+            Some((middle, _)) => format!("  {middle} ms"),
+            None => String::new(),
+        };
         let (notice, notice_is_error) = if self.notice.is_empty() || !self.open {
             (hint, false)
         } else {
@@ -1498,6 +1600,7 @@ mod tests {
             team: 1,
             team_name: "Red team".into(),
             state: RoomSeatState::Ready,
+            round_trip_ms: None,
             is_host: true,
             is_mine: false,
         };
@@ -1508,6 +1611,7 @@ mod tests {
             team: 2,
             team_name: "Blue team".into(),
             state: RoomSeatState::NotReady,
+            round_trip_ms: None,
             is_host: false,
             is_mine: true,
         };
@@ -1529,6 +1633,7 @@ mod tests {
         assert_eq!(create["type"], "create");
         let mut config = rules();
         config["hp"] = 500.into();
+        config["auto"] = true.into();
         assert_eq!(create["config"], config);
         assert_eq!(
             (&create["build"], &create["fighter"]),
@@ -1602,10 +1707,11 @@ mod tests {
             (config, seated.row(item).value.clone())
         }
         // The relay of these tests is older than the choice of the health and names none. This
-        // client names the original's, which is what the relay meant.
+        // client names the original's, which is what the relay meant. Nor does it find a delay.
         let with = |key: &str, value: Value| {
             let mut config = rules();
             config["hp"] = 500.into();
+            config["auto"] = false.into();
             config[key] = value;
             Some(config)
         };
@@ -1729,9 +1835,9 @@ mod tests {
             RoomItem::Leave,
             RoomItem::Mode,
             RoomItem::Map,
+            RoomItem::Delay,
             RoomItem::Difficulty,
             RoomItem::Hp,
-            RoomItem::Delay,
             RoomItem::Computers,
         ];
         assert_eq!(open_items(seated.view()), host);
@@ -1868,6 +1974,203 @@ mod tests {
             said.iter().any(|text| text.contains("that much health")),
             "{said:?}"
         );
+    }
+
+    /// A seat of a relay that takes the comparison of a state later, so that frames can wait.
+    fn joined_paced() -> Seated {
+        let mut seated = Seated::joined();
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 2}));
+        seated
+    }
+
+    #[test]
+    fn a_match_is_played_evenly_and_the_buttons_do_not_wait_for_it() {
+        let mut seated = joined_paced();
+        seated.start_match(0, 1);
+        seated.relay(room("playing", DAVIS, true));
+        seated.relay(game("go", json!({"frame": 0})));
+        assert_eq!(seated.sent().len(), 3);
+        let frame = |frame: u32| game("frame", json!({"frame": frame, "keys": [0, 0x10]}));
+        let kinds = |sent: &[Value]| -> Vec<(String, u64)> {
+            let kind = |m: &Value| {
+                (
+                    m["type"].as_str().unwrap().into(),
+                    m["frame"].as_u64().unwrap(),
+                )
+            };
+            sent.iter().map(kind).collect()
+        };
+        let mut next = 0;
+        while next < 57 {
+            next += 1;
+            seated.relay(frame(next));
+            assert_eq!(seated.app.online.frame, next, "even frames do not wait");
+            seated.pass(33.0);
+        }
+        seated.sent();
+
+        // Four at once: one is played, and the last one waits for two frames. All are answered.
+        for next in 58..=61 {
+            let message = LinkEvent::Message(frame(next));
+            seated.wire.borrow_mut().down.push_back(message);
+        }
+        seated.pass(0.0);
+        assert_eq!(seated.app.online.frame, 59);
+        let answers = [61, 62, 63, 64].map(|frame| ("input".to_string(), frame));
+        assert_eq!(kinds(&seated.sent()), answers);
+        seated.pass(32.0);
+        assert_eq!(seated.app.online.frame, 59);
+        // The state is compared right after the frame that it belongs to.
+        seated.pass(1.0);
+        let hash = seated.app.online_hash();
+        let check = game("check", json!({"frame": 60, "hash": hash}));
+        assert_eq!(seated.sent(), [check]);
+
+        // Before a break is made up for, what was waiting is played.
+        assert_eq!(seated.app.online.frame, 60);
+        seated.relay(json!({
+            "type": "prepare", "game": "match", "epoch": 2, "seed": 77, "frame": 61,
+            "config": rules(), "slots": [7 | 1 << 16, DAVIS as u32 | 2 << 16], "slot": 1,
+        }));
+        assert_eq!(seated.app.online.frame, 61);
+        seated.pass(5.0);
+        let mut check = game(
+            "check",
+            json!({"frame": 61, "hash": seated.app.online_hash()}),
+        );
+        check["epoch"] = 2.into();
+        assert_eq!(seated.sent(), [check]);
+    }
+
+    #[test]
+    fn frames_do_not_wait_for_an_older_relay_or_without_a_player() {
+        for unattended in [false, true] {
+            let mut seated = if unattended {
+                joined_paced()
+            } else {
+                Seated::joined()
+            };
+            seated.start_match(0, 1);
+            seated.client.set_unattended(unattended);
+            seated.relay(game("go", json!({"frame": 0})));
+            for frame in 1..=10 {
+                seated.relay(game("frame", json!({"frame": frame, "keys": [0, 0]})));
+                assert_eq!(seated.app.online.frame, frame);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_or_played_after_the_result() {
+        let mut seated = joined_paced();
+        seated.start_match(0, 1);
+        seated.relay(game("go", json!({"frame": 0})));
+        seated.app.world.pool.slots[0].hp = 0;
+        let mut sent = Vec::new();
+        let mut frame = 0;
+        while seated.app.online.result == 0 {
+            assert!(frame < 2000, "the match does not end");
+            // Always two on the way, like behind a line that was slow once.
+            frame += 1;
+            seated.relay(game("frame", json!({"frame": frame, "keys": [0, 0]})));
+            if frame > 2 {
+                seated.pass(33.0);
+            }
+            sent.extend(seated.sent());
+        }
+        let last = seated.app.online.frame;
+        let hash = seated.app.online_hash();
+        let finish = json!({"frame": last, "hash": hash, "result": 2});
+        assert_eq!(sent.pop(), Some(game("finish", finish)));
+        for later in frame + 1..frame + 4 {
+            seated.relay(game("frame", json!({"frame": later, "keys": [0, 0]})));
+            seated.pass(33.0);
+        }
+        assert_eq!(seated.sent(), [] as [Value; 0]);
+        assert_eq!(seated.app.online.frame, last);
+    }
+
+    #[test]
+    fn the_players_tell_each_other_how_good_their_lines_are() {
+        let mut seated = joined_paced();
+        let pings = |seated: &mut Seated| {
+            let sent = std::mem::take(&mut seated.wire.borrow_mut().up);
+            let pings = sent.into_iter().filter(|m| m["type"] == "ping");
+            pings.collect::<Vec<_>>()
+        };
+        let trip = |seated: &Seated, seat: usize| seated.view().seats[seat].round_trip_ms;
+        pings(&mut seated);
+        seated.pass(PING_EVERY_MS);
+        assert_eq!(pings(&mut seated), [json!({"type": "ping", "time": 500})]);
+        assert_eq!(seated.view().detail, "vanilla");
+        seated.pass(35.0);
+        seated.relay(json!({"type": "pong", "time": 500, "rtts": [120, null]}));
+        assert_eq!(seated.view().detail, "vanilla  35 ms");
+        assert_eq!((trip(&seated, 0), trip(&seated, 1)), (Some(120), None));
+
+        // Of 40 round trips, 38 take no longer than what is reported. Older ones do not count.
+        for i in 0..60 {
+            seated.pass(PING_EVERY_MS);
+            let ping = pings(&mut seated).pop().unwrap();
+            let late = if i % 40 >= 37 { 200 + i } else { 40 };
+            let time = ping["time"].as_u64().unwrap();
+            let time = json!({"type": "pong", "time": time, "rtts": [15000, 7]});
+            seated.pass(f64::from(late));
+            seated.relay(time);
+        }
+        assert_eq!(seated.view().detail, "vanilla  40-237 ms");
+        assert_eq!((trip(&seated, 0), trip(&seated, 1)), (Some(9999), Some(7)));
+        seated.pass(PING_EVERY_MS);
+        assert_eq!(pings(&mut seated).pop().unwrap()["rtt"], 237);
+
+        // What was measured before there is a seat says nothing about the line.
+        seated.relay(json!({"type": "seat", "ticket": "second", "code": CODE, "rev": 2}));
+        assert_eq!(seated.view().detail, "vanilla");
+    }
+
+    #[test]
+    fn the_relay_can_find_the_input_delay_if_it_knows_how() {
+        let host = |rev: u64, config: Value| {
+            let mut seated = Seated::joined();
+            seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": rev}));
+            let mut room = room("lobby", DAVIS, false);
+            room["slot"] = 0.into();
+            room["config"] = config;
+            seated.relay(room);
+            seated.sent();
+            seated
+        };
+        let step = |seated: &mut Seated, item: RoomItem, step: i32| {
+            seated.client.command(&mut seated.app, item, step);
+            seated.pass(0.0);
+            let config = seated.sent().pop().map(|m| m["config"].clone());
+            let value = seated.row(RoomItem::Delay).value.clone();
+            let config = config.map(|config| (config["auto"].clone(), config["delay"].clone()));
+            (config, value)
+        };
+        let sent = |auto: bool, delay: i64| Some((json!(auto), json!(delay)));
+
+        let mut config = rules();
+        config["auto"] = true.into();
+        config["delay"] = 4.into();
+        let mut seated = host(2, config);
+        assert_eq!(seated.row(RoomItem::Delay).value, "Auto (4 frames)");
+        // Another rule leaves it as it is.
+        let kept = (sent(true, 4), "Auto (4 frames)".to_string());
+        assert_eq!(step(&mut seated, RoomItem::Difficulty, 1), kept);
+        let one = (sent(false, 1), "1 frames".to_string());
+        assert_eq!(step(&mut seated, RoomItem::Delay, 1), one);
+        let two = (sent(false, 2), "2 frames".to_string());
+        assert_eq!(step(&mut seated, RoomItem::Delay, 1), two);
+        assert_eq!(step(&mut seated, RoomItem::Delay, -1), one);
+        let auto = (sent(true, 1), "Auto (1 frames)".to_string());
+        assert_eq!(step(&mut seated, RoomItem::Delay, -1), auto);
+        assert_eq!(step(&mut seated, RoomItem::Delay, -1), (None, auto.1));
+
+        // An older relay would drop it. There the numbers are all there is.
+        let mut seated = host(1, rules());
+        assert_eq!(step(&mut seated, RoomItem::Delay, -2), one);
+        assert_eq!(step(&mut seated, RoomItem::Delay, -1), (None, one.1));
     }
 
     #[test]

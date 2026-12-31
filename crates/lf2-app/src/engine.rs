@@ -17,6 +17,7 @@ use crate::on_demand::OnDemand;
 use crate::online::{
     build_online_options_json, compute_online_hash, room_build, OnlineRoomState, ROOM_BOARD_WAIT,
 };
+use crate::playout::Playout;
 use crate::present::{active_background, PresentState};
 use crate::prewarm::{first_stage_background, BattlePrewarm};
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
@@ -1655,6 +1656,7 @@ impl Lf2App {
             held: 0,
             pressed: 0,
             inputs: [0; 4],
+            playout: Playout::default(),
             osd_ms: 0.0,
             next_start_hp: 500,
             saved_slots: self.router.char_select.slots,
@@ -1735,7 +1737,7 @@ impl Lf2App {
         let mut obs = NoopObserver;
         self.step_world_tick_inner(&frame_in, &mut obs, self.online.catching_up);
         self.finish_logic_tick();
-        // Lockstep ticks arrive from the network; `tick_with_dt_ms` measures the time since.
+        // `tick_with_dt_ms` measures the time since a tick that came from the network.
         self.accumulator_ms = 0.0;
         self.online.frame = frame;
 
@@ -1767,6 +1769,47 @@ impl Lf2App {
             2
         } else {
             1
+        }
+    }
+
+    /// Says whether the frames of [`Self::online_receive`] wait for their time, so that they are
+    /// played evenly, or are due as they arrive. A match begins with the latter. See [`Playout`].
+    pub fn online_pace(&mut self, paced: bool) {
+        self.online.playout.set_paced(paced);
+    }
+
+    /// Takes a frame of the relay that arrived just now, for [`Self::online_play`]. `false` if it
+    /// does not follow the last one.
+    ///
+    /// `now_ms` is the time of the host, from any beginning.
+    pub fn online_receive(&mut self, frame: u32, actions: [u32; 4], now_ms: f64) -> bool {
+        let online = &mut self.online;
+        let last = online.playout.newest().unwrap_or(online.frame);
+        if !online.active || frame != last.wrapping_add(1) {
+            return false;
+        }
+        online.playout.arrive(frame, actions, now_ms);
+        true
+    }
+
+    /// Plays the next frame of [`Self::online_receive`] if its time has come: `0` if not, `-1` if
+    /// it cannot be played, otherwise what [`Self::online_step`] says.
+    ///
+    /// A host calls it until nothing is due: whenever a frame arrives, and before it draws. One
+    /// call never plays more than one frame, so that the state of each can be compared.
+    pub fn online_play(&mut self, now_ms: f64) -> i32 {
+        let Some((frame, actions)) = self.online.playout.take_due(now_ms) else {
+            return 0;
+        };
+        let result = self.online_step(frame, actions);
+        if result != 1 {
+            // Nothing follows the end of a match, although the relay was ahead of it.
+            self.online.playout.clear();
+        }
+        if result == 0 {
+            -1
+        } else {
+            result
         }
     }
 
@@ -2594,7 +2637,9 @@ impl Lf2App {
         self.accumulator_ms += dt_ms.clamp(0.0, MAX_ACCUMULATOR_LAG_MS as f64);
         if self.online.active {
             // `online_step` runs the ticks and restarts this clock; it only drives interpolation.
-            self.accumulator_ms = self.accumulator_ms.min(step);
+            // A frame that waited for its time may be drawn a little after it.
+            let since_last = self.online.playout.since_last_ms();
+            self.accumulator_ms = since_last.unwrap_or(self.accumulator_ms).min(step);
             self.tick_online_osd(dt_ms);
         } else {
             let mut steps = 0u32;

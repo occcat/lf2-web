@@ -15,8 +15,9 @@ const BUILD = '0100aa63e35d0000beef'.padEnd(64, '0');
 const tick = () => new Promise(done => setImmediate(done));
 
 // As much of a page as the window needs. Its contents come from what the script writes into `netMain`.
-function pageOf(rooms, data = DATA, build = BUILD) {
+function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
   const elements = new Map();
+  const clock = {time: 0, now() { return this.time; }}; // The time of the page, in milliseconds.
   const element = (extra = {}) => Object.defineProperties({
     dataset: {}, textContent: '', value: '', classList: {toggle() {}, add() {}, remove() {}},
     querySelector: () => element(), focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
@@ -35,7 +36,7 @@ function pageOf(rooms, data = DATA, build = BUILD) {
         this.ids.push(id);
         if (!/ disabled$/.test(attributes)) this.selects.push(select);
       }
-      for (const [, attributes] of html.matchAll(/<(?:button|input) ([^>]*)>/g)) {
+      for (const [, attributes] of html.matchAll(/<(?:button|input|small) ([^>]*)>/g)) {
         const id = attributes.match(/id="([^"]+)"/)?.[1];
         if (!id) continue;
         elements.set(id, element({id, value: attributes.match(/value="([^"]*)"/)?.[1] ?? '', disabled: / disabled$/.test(attributes)}));
@@ -60,13 +61,16 @@ function pageOf(rooms, data = DATA, build = BUILD) {
     send(message) { line.up.push(message); }
     close() { this.readyState = 3; }
   }
-  const window = {addEventListener() {}};
+  const window = {addEventListener() {}}, listeners = {}, beats = [];
   const files = {slow: false, asked: []}; // What the room has asked for. It is here at once unless the page is slow.
   const context = vm.createContext({
-    window, WebSocket, URL, structuredClone, performance, TextEncoder, Date, JSON, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    window, WebSocket, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, setTimeout, clearTimeout, clearInterval() {},
+    setInterval(work, every) { assert.equal(every, 500); beats.push(work); },
     location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {},
-    document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [], addEventListener() {}},
+    document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [],
+      addEventListener(name, listener) { listeners[name] = listener; }},
     Module: {
+      _lf2_web_online_play: () => 0, ...engine,
       _lf2_web_online_options: () => 0, _lf2_web_online_build: () => 1,
       UTF8ToString: text => text ? build : JSON.stringify({fighters: FIGHTERS, maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10]}),
     },
@@ -86,7 +90,7 @@ function pageOf(rooms, data = DATA, build = BUILD) {
   });
   const get = id => elements.get(id) ?? assert.fail(`there is no ${id}`);
   return {
-    get, line, files, notice: () => elements.get('netNotice').textContent,
+    get, line, files, clock, context, listeners, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
     // Everything sent so far reaches the relay, or its answers this page. `count` holds the rest back.
     up(count = Infinity) { for (let i = 0; i < count && line.up.length; i++) line.socket.receive(line.up.shift()); },
     down(count = Infinity) { for (let i = 0; i < count && line.down.length; i++) line.socket.onmessage({data: line.down.shift()}); },
@@ -319,4 +323,207 @@ test('changing fighter oneself is not taken for the change of another', async ()
   guest.files.asked.at(-1).done();
   await guest.settle();
   assert.deepEqual([seats()[1], guest.get('netReady').textContent], [[6, 2, false], '准备']);
+});
+
+// An engine that plays a frame when a test says that its time has come. Frame `ending` ends the match.
+function engineOf(ending = Infinity) {
+  const engine = {
+    paced: false, due: 0, frame: 0, waiting: [], times: [],
+    hash: () => 1000 + engine.frame,
+    module: {
+      _lf2_web_online_start_hp: () => 1, _lf2_web_online_begin() { engine.frame = 0; return 1; }, _lf2_web_online_end() {},
+      _lf2_web_online_catchup() {}, _lf2_web_online_clear_input() {}, _lf2_web_online_input: () => 16,
+      _lf2_web_online_hash: () => engine.hash(),
+      _lf2_web_online_step(frame) { engine.frame = frame; return 1; },
+      _lf2_web_online_pace(paced) { engine.paced = Boolean(paced); },
+      _lf2_web_online_receive(time, frame, ...keys) {
+        engine.times.push(time);
+        return Number(frame === (engine.waiting.at(-1)?.frame ?? engine.frame) + 1 && !!engine.waiting.push({frame, keys}));
+      },
+      _lf2_web_online_play() {
+        if (!engine.waiting.length || engine.paced && engine.due < engine.waiting[0].frame) return 0;
+        engine.frame = engine.waiting.shift().frame;
+        return engine.frame === ending ? 2 : 1;
+      },
+    },
+  };
+  return engine;
+}
+
+// A page in a match as the second player, with a relay that says what the test says. `sent` is what the page answered.
+async function match({rev, ending} = {}) {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const rooms = new Rooms(), host = pageOf(rooms), engine = engineOf(ending), page = pageOf(rooms, DATA, BUILD, engine.module);
+  for (const [who, button] of [[host, 'netCreate'], [page, 'netJoin']]) {
+    who.get('onlineToggle').onclick();
+    if (who === page) who.get('netCode').value = [...rooms.rooms.keys()][0];
+    who.get(button).onclick();
+    while (!who.inside()) await who.settle();
+  }
+  page.up();
+  page.down();
+  const say = message => page.line.socket.onmessage({data: JSON.stringify(message)});
+  const sent = () => page.line.up.splice(0).map(text => JSON.parse(text)).filter(m => m.type !== 'ping')
+    .map(({type, frame, keys, hash}) => [type, frame, keys ?? hash]);
+  const game = {game: 'match', epoch: 1};
+  say({type: 'seat', ticket: 't', code: '123456', ...(rev && {rev})});
+  const prepare = (frame, epoch) => say({type: 'prepare', ...game, epoch, seed: 7, frame, slot: 1, slots: [1 | 1 << 16, 2 | 2 << 16],
+    config: {mode: 0, map: 2, difficulty: 1, delay: 3, hp: 500, bots: []}});
+  prepare(0, 1);
+  assert.deepEqual(sent(), [['check', 0, 1000]]);
+  const frames = (from, to = from) => { for (let frame = from; frame <= to; frame++) say({type: 'frame', ...game, frame, keys: [0, 16]}); };
+  const draw = due => { engine.due = due; page.context.Module.beforeFrame(page.clock.now()); };
+  return {page, engine, say, sent, game, prepare, frames, draw};
+}
+
+test('frames are played when their time has come, and the input does not wait for it', async () => {
+  const {page, engine, say, sent, game, prepare, frames, draw} = await match({rev: 2});
+  assert.equal(engine.paced, false);
+  say({type: 'go', ...game, frame: 0});
+  assert.equal(engine.paced, true);
+  assert.deepEqual(sent(), [['input', 1, 16], ['input', 2, 16], ['input', 3, 16]]);
+  page.clock.time = 1234.5;
+  frames(1, 2);
+  assert.deepEqual(engine.times, [1234.5, 1234.5]);
+  assert.deepEqual([engine.frame, sent()], [0, [['input', 4, 16], ['input', 5, 16]]]);
+  draw(1);
+  assert.equal(engine.frame, 1);
+  assert.deepEqual(sent(), []);
+
+  // Several can be due at once. The states are compared right after frame 60, whatever follows it.
+  frames(3, 62);
+  sent();
+  draw(62);
+  assert.equal(engine.frame, 62);
+  assert.deepEqual(sent(), [['check', 60, 1060]]);
+
+  // A page that is not drawn although it is not hidden plays them with the next ping.
+  frames(63);
+  sent();
+  engine.due = 63;
+  page.beat();
+  assert.equal(engine.frame, 63);
+
+  // After a break the match goes on from the last frame that arrived.
+  frames(64, 65);
+  sent();
+  prepare(65, 2);
+  assert.equal(engine.frame, 65);
+  assert.deepEqual(sent(), [['check', 65, 1065]]);
+});
+
+test('a hidden page plays the frames as they arrive', async () => {
+  const {page, engine, say, sent, game, frames} = await match({rev: 2});
+  const turn = hidden => { page.context.document.hidden = hidden; page.listeners.visibilitychange(); };
+  say({type: 'go', ...game, frame: 0});
+  frames(1, 3);
+  assert.equal(engine.frame, 0);
+  sent();
+  turn(true);
+  assert.equal(engine.frame, 3);
+  frames(4, 60);
+  assert.equal(engine.frame, 60);
+  assert.deepEqual(sent().slice(-3), [['input', 62, 0], ['check', 60, 1060], ['input', 63, 0]]);
+  turn(false);
+  frames(61);
+  assert.deepEqual([engine.frame, sent()], [60, [['input', 64, 16]]]);
+});
+
+test('a relay that waits for the comparison gets it as before', async () => {
+  const {engine, say, sent, game, frames} = await match();
+  say({type: 'go', ...game, frame: 0});
+  sent();
+  frames(1, 60);
+  assert.deepEqual([engine.paced, engine.frame], [false, 60]);
+  assert.deepEqual(sent().slice(-2), [['check', 60, 1060], ['input', 63, 16]]);
+});
+
+test('nothing is sent or played after the result, and a frame that cannot be played ends the match', async () => {
+  const {page, engine, say, sent, game, frames, draw} = await match({rev: 2, ending: 5});
+  say({type: 'go', ...game, frame: 0});
+  frames(1, 7);
+  sent();
+  draw(7);
+  assert.deepEqual([engine.frame, sent()], [5, [['finish', 5, 1005]]]);
+  frames(8, 9);
+  draw(9);
+  assert.deepEqual([engine.frame, sent()], [5, []]);
+
+  // The same if the last frame is played as soon as it is here.
+  const quick = await match({ending: 5});
+  quick.say({type: 'go', ...quick.game, frame: 0});
+  quick.frames(1, 5);
+  assert.deepEqual(quick.sent().slice(-2).map(([type, frame]) => [type, frame]), [['input', 7], ['finish', 5]]);
+
+  const other = await match({rev: 2});
+  other.say({type: 'go', ...other.game, frame: 0});
+  other.sent();
+  other.engine.module._lf2_web_online_play = other.page.context.Module._lf2_web_online_play = () => -1;
+  other.draw(0);
+  other.draw(0);
+  assert.deepEqual(other.sent().map(([type]) => type), ['abort'], 'once');
+  assert.match(other.page.notice(), /无法推进/);
+  assert.equal(page.notice(), '');
+});
+
+test('the players see how good all lines are', async () => {
+  const {host, guest} = await room();
+  const beat = (page, late, rtts) => {
+    page.line.up.length = 0;
+    page.beat();
+    const ping = JSON.parse(page.line.up.pop());
+    page.clock.time += late;
+    page.line.socket.onmessage({data: JSON.stringify({type: 'pong', time: ping.time, rtts})});
+    return ping;
+  };
+  const drawn = guest.get('netMain').html;
+  assert.match(drawn, /id="netTrip0".*id="netTrip1"/s, 'the lines are there before the first number is');
+  assert.equal(guest.get('netPing').textContent, '');
+  for (let i = 0; i < 40; i++) beat(guest, i < 37 ? 35 : 120 + i, [48, null]);
+  assert.equal(guest.get('netPing').textContent, '35–157 ms');
+  assert.deepEqual([0, 1].map(i => guest.get('netTrip' + i).textContent), ['48 ms', '']);
+  assert.equal(beat(guest, 20000, [48, 158]).rtt, 157);
+  assert.equal(guest.get('netTrip1').textContent, '158 ms');
+  assert.equal(guest.get('netMain').html, drawn, 'a list of choices that is open stays open');
+  for (let i = 0; i < 3; i++) beat(guest, 20000);
+  assert.equal(beat(guest, 0).rtt, 9999, 'the most that can be reported');
+  host.choose('net-map', 5);
+  await host.settle();
+  await guest.settle();
+  assert.equal(guest.get('netTrip1').textContent, '158 ms', 'also after the room was drawn anew');
+
+  // The answers from before the seat were late because the page was loading.
+  guest.line.socket.onmessage({data: JSON.stringify({type: 'seat', ticket: 't', code: '123456', rev: 2})});
+  assert.equal('rtt' in beat(guest, 35, [48, 158]), false);
+  assert.equal(guest.get('netPing').textContent, '35 ms');
+});
+
+test('the relay can find the input delay if it knows how', async () => {
+  const {host} = await room();
+  assert.match(host.get('netMain').html, /<option value="0" selected>自动（当前 3 帧）/, 'it does so in a new room');
+  const say = message => host.line.socket.onmessage({data: JSON.stringify(message)});
+  const configs = () => {
+    const sent = host.line.up.splice(0).map(text => JSON.parse(text));
+    for (const {type, time} of sent) if (type === 'ping') say({type: 'pong', time});
+    return sent.filter(m => m.type === 'config').map(m => [m.config.auto, m.config.delay]);
+  };
+  const config = {mode: 0, map: 2, difficulty: 1, delay: 4, hp: 500, bots: []};
+  const players = [1, 2].map(team => ({name: 'P' + team, team, fighter: 1, ready: false, connected: true}));
+  const enter = (rev, auto) => {
+    say({type: 'seat', ticket: 't', code: '123456', rev});
+    say({type: 'room', code: '123456', edition: 'vanilla', phase: 'lobby', slot: 0, players, config: {...config, ...(auto && {auto})}});
+  };
+  enter(1);
+  assert.doesNotMatch(host.get('netMain').html, /自动|netTrip/, 'an older relay does not pass the round trips on either');
+  enter(2, true);
+  assert.match(host.get('netMain').html, /<option value="0" selected>自动（当前 4 帧）/);
+  assert.equal(host.shown().delay, 0);
+  configs();
+  host.choose('net-difficulty', 0);
+  host.choose('net-delay', 6);
+  host.choose('net-difficulty', 2);
+  host.choose('net-delay', 0);
+  assert.deepEqual(configs(), [[true, 4], [false, 6], [false, 6], [true, 6]]);
+  enter(2);
+  assert.match(host.get('netMain').html, /<option value="0" >自动<.*<option value="4" selected>4 帧/);
 });

@@ -1691,7 +1691,7 @@ fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
             RoomItem::Ready | RoomItem::Start | RoomItem::Leave => (0, &mut actions),
             _ => (1, &mut rules),
         };
-        // The rules begin with the longest one, the name of the map.
+        // The first three rules are the long ones, such as the name of the map.
         let columns = [(ROOM_LEFT, 170), (216, 296), (518, 227)];
         let (x, w) = *columns.get(first + *line / 3)?;
         let y = 484 + 17 * (*line % 3) as i32;
@@ -1838,6 +1838,14 @@ fn render_room_seat(
         let strip = Rect::new(x, y + FACE - TAG_H - 2, FACE, TAG_H + 2);
         renderer.draw_rect(strip.x, strip.y, strip.w, strip.h, 0, 0, 0, 190, true);
         draw_centered(renderer, text, strip, color);
+    }
+    if let Some(ms) = seat.round_trip_ms {
+        // Like the tag of the seat, in the other corner.
+        let text = format!("{ms} ms");
+        let w = 8 * text.len() as i32 + 8;
+        let (left, top) = (x + FACE - w, y + FACE - 2 * TAG_H - 2);
+        renderer.draw_rect(left, top, w, TAG_H, 0, 0, 0, 190, true);
+        renderer.draw_text(&text, left + 5, top + 4, 180, 200, 235, 1, false);
     }
     let [r, g, b] = team;
     for edge in 0..2 {
@@ -2374,6 +2382,7 @@ mod tests {
                 6.. => RoomSeatState::Computer,
                 _ => RoomSeatState::Ready,
             },
+            round_trip_ms: (place < 6).then_some(9999),
             is_host: place == 0,
             is_mine: place == usize::from(!host),
         };
@@ -2392,13 +2401,19 @@ mod tests {
             row(RoomItem::Leave, "Leave the room", "", false, true),
             row(RoomItem::Mode, "Mode", "Survival", true, host),
             row(RoomItem::Map, "Map", &"m".repeat(24), true, host),
+            row(
+                RoomItem::Delay,
+                "Input delay",
+                "Auto (8 frames)",
+                true,
+                host,
+            ),
             row(RoomItem::Difficulty, "Difficulty", "Difficult", true, host),
-            row(RoomItem::Delay, "Input delay", "3 frames", true, host),
             row(RoomItem::Computers, "Computers", "6", true, host),
         ];
         RoomView {
             title: "ROOM 123456".into(),
-            detail: "vanilla  1234 ms".into(),
+            detail: "vanilla  1234-1234 ms".into(),
             seats: (0..ROOM_SEATS).map(seat).collect(),
             rows,
             cursor: Some(cursor),
@@ -2452,6 +2467,7 @@ mod tests {
         for text in ["P1 HOST YOU", "P2", "P3", "READY", "NOT READY", "OFFLINE"] {
             assert_eq!(count(text), 1, "{text}");
         }
+        assert_eq!(count("9999 ms"), 3, "how good the line of each player is");
         assert_eq!(count("Open"), 5);
 
         // The frame of a picture has the color of the team.

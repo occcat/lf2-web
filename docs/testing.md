@@ -441,7 +441,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 - 改动桌面端的主循环或系统相关的部分时，让一台有窗口的桌面端和另一台同房打回滚对局，把窗口隐藏或最小化至少两分钟，回来后结束这一局。另一台日志里 `rollback` 那行的 `stalledTicks` 不应当明显增加。macOS 约一分钟后才开始放慢看不见的程序，只看半分钟会漏掉。
 - 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
 
-- 改动回滚对局的开局、结算、数据报或 `Module.rollback` 时，跑 `node tests/qa_rollback.cjs`。它用 `web/lf2_loader.js` 和游戏数据开四个实例，四真人加两电脑经内存里的转发打到分出胜负，转发带延迟、抖动和 15% 的丢包。各端的结局要相同，再把同一串按键交给锁步，结束的帧、结果和每个角色的状态也要相同。五个版本约半分钟，不需要中继，全量检查的 `assets` 作业包含这一项。
+- 改动回滚对局的开局、结算、数据报或 `Module.rollback` 时，跑 `node tests/qa_rollback.cjs`。它用 `web/lf2_loader.js` 和游戏数据开四个实例，四真人加两电脑经内存里的转发打到分出胜负，转发带延迟、抖动和 15% 的丢包。各端的结局要相同，再把同一串按键交给锁步，结束的帧、结果和每个角色的状态也要相同。除了五个版本，还有凯特版 3 和火影版互为主客的两局，名字写成 `ver3+ntsd` 和 `ntsd+ver3`。全部约一分钟，不需要中继，全量检查的 `assets` 作业包含这一项。
 - 改动 `step_frame`、快照或网页引擎的编译选项后，用 `node tests/qa_rollback.cjs --bench vanilla ntsd` 量四真人加四电脑时一帧的耗时，分为不回滚、回滚 4 帧和回滚 8 帧。一帧是 33 毫秒，回滚 8 帧应在 12 毫秒以内。机器要空闲。
 
 ```bash

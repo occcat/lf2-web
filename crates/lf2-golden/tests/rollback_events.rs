@@ -190,13 +190,27 @@ fn arena(db: &AssetDb, mode: GameMode, second_team: u32) -> WorldState {
 fn the_end_of_a_versus_match_is_announced_once() {
     let db = Arc::new(synthetic_db(Edition::Vanilla));
     let mut world = arena(&db, GameMode::Vs, 2);
-    // The second player has lost already. Whoever presses a button leaves the results.
+    // The second player has lost already. Attack leaves the results. Jump and Defend let the
+    // match go on, where the second player stands still and may lose again.
     world.pool.slots[1].hp = 0;
     world.round_counter = 60;
+    let mut left = 0;
     for events in check(&world, &db, 130) {
         let end = WorldEvent::UiSound(lf2_core::UiSoundId::End);
-        assert_eq!(events, [end, WorldEvent::ReturnToMenu]);
+        assert_eq!(events.first(), Some(&end), "{events:?}");
+        let known = [end, WorldEvent::ReturnToMenu, WorldEvent::RoundRestarted];
+        assert!(
+            events.iter().all(|event| known.contains(event)),
+            "{events:?}"
+        );
+        // Nothing follows the leaving, and it is said once.
+        let leaving = |event: &WorldEvent| *event == WorldEvent::ReturnToMenu;
+        if let Some(at) = events.iter().position(leaving) {
+            assert_eq!(at + 1, events.len(), "{events:?}");
+            left += 1;
+        }
     }
+    assert!(left > 0, "nobody pressed Attack in any of the runs");
 }
 
 #[test]

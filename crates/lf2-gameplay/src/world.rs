@@ -1329,12 +1329,15 @@ impl WorldState {
         let players = self.pool.slots[..SEATS].iter().enumerate();
         let players = players.filter(|&(seat, _)| counts(seat));
         let mut choice = None;
-        for (_, player) in players {
+        for (seat, player) in players {
+            // A seat without its fighter can only leave. Of what is left in its slot, the hash
+            // covers the keys that the original looks at, and nothing is kept up to date.
+            let here = self.pool.exists[seat];
             let pressed = if player.click_attack {
                 VersusChoice::Leave
-            } else if player.click_defend && !player.holding_defend {
+            } else if here && player.click_defend && !player.holding_defend {
                 VersusChoice::Restart
-            } else if player.click_jump && !player.holding_jump {
+            } else if here && player.click_jump && !player.holding_jump {
                 VersusChoice::Revive
             } else {
                 continue;

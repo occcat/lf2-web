@@ -9,7 +9,7 @@
 
 use crate::object::Object;
 use lf2_core::{FileIdx, MAX_FRAMES, STATE_DRINKING, STATE_ICE};
-use lf2_data::{AssetDb, FileDef};
+use lf2_data::{AssetDb, FileDef, FrameDef};
 
 /// The first frame of ice in all editions but NTSD, where it is a drain of MP.
 pub(crate) const ICE: u32 = 200;
@@ -23,6 +23,10 @@ const STAGGER: u32 = 220;
 const OUT: u32 = 1000;
 /// As long as somebody of the original stays in the ice, with the frames before and after it.
 const ICE_TICKS: i32 = 96;
+/// For how much of that the ice forms and breaks. The original has a frame of its own for either. In the
+/// first a blow does the same as without ice, and in the last there is none that hits.
+const FORMING: i32 = 3;
+const BREAKING: i32 = 2;
 /// The counter of somebody who drinks as they stand. It is always lower than that of somebody frozen,
 /// so a blow that makes them stagger does not look like ice.
 const DRINKING_COUNT: i32 = -ICE_TICKS - 3;
@@ -108,7 +112,7 @@ impl Pose {
     }
 
     pub fn strike(self, victim: &mut Object) {
-        victim.frame_id1 = self.frame;
+        victim.put_into(self.frame);
         let loss = victim.mp.clamp(0, self.mp);
         victim.mp -= loss;
         victim.mp_used = victim.mp_used.wrapping_add(loss as u32);
@@ -151,6 +155,32 @@ impl Object {
     /// counter below zero, and it ends when that comes to zero.
     pub(crate) const fn is_frozen_in(&self, frame: u32) -> bool {
         frame == STAGGER && self.wait_counter < 0 && self.wait_counter >= -ICE_TICKS
+    }
+
+    /// The same once the ice is solid, when a blow breaks it and makes them fall.
+    pub(crate) const fn is_solid_in(&self, frame: u32) -> bool {
+        self.is_frozen_in(frame) && self.wait_counter >= FORMING - ICE_TICKS
+    }
+
+    /// Whether the ice breaks by itself, after which they fall. Nobody can hit them from then on.
+    pub(crate) const fn breaks_out(&self) -> bool {
+        self.is_frozen_in(self.frame_id1) && self.wait_counter >= -BREAKING
+    }
+
+    /// Goes to a frame that somebody else decides on. What a drink or the ice has left of a counter
+    /// below zero ends here, or else a short stagger would be ice.
+    pub(crate) fn put_into(&mut self, frame: u32) {
+        self.frame_id1 = frame;
+        if frame == STAGGER {
+            self.wait_counter = self.wait_counter.max(0);
+        }
+    }
+
+    /// The frame that says what their keys do and where it moves them. There is none in the ice: that for
+    /// a stagger lets most fighters of NTSD out by a key, which no ice of the original does.
+    pub(crate) fn frame_in_control<'a>(&self, file: &'a FileDef) -> Option<&'a FrameDef> {
+        let frame = file.frames.get(self.frame_id1 as usize);
+        frame.filter(|_| !self.is_frozen_in(self.frame_id1))
     }
 
     /// Whether they drink without a frame for it, which they do as they stand.

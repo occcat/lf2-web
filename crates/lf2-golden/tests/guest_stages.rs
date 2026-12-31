@@ -3,7 +3,7 @@
 //! fighters, and it can be rolled back at any time.
 
 use lf2_core::{
-    Edition, Lf2Prng, ObjSlot, CRIMINAL_DAT, FACING_RIGHT, MAX_OBJECTS, STAGE_HERO_IDS,
+    Edition, Lf2Prng, ObjSlot, VirtualKey, CRIMINAL_DAT, FACING_RIGHT, MAX_OBJECTS, STAGE_HERO_IDS,
     STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID,
     TYPE_CHARACTER,
 };
@@ -782,6 +782,53 @@ fn a_blow_ends_the_drink() {
         frames.last() < Some(&5),
         "they do not come round: {frames:?}"
     );
+}
+
+/// Once the bottle is broken they only stand there. A punch makes them stagger as it does with anybody,
+/// however much of the drink was still to come.
+#[test]
+fn a_blow_after_the_bottle_broke_is_only_a_blow() {
+    const DAVIS: u32 = 11;
+    const PUNCH: u32 = 61;
+    const STAGGERING: u32 = 11;
+    let db = synthetic_db_with_guests(Edition::Vanilla, &[Edition::Ntsd]);
+    let staggered = |drinks: bool, delay: usize| {
+        let mut world = thirsty(&db, guest_id(0, DAVIS), true, MILK);
+        let attack = InputState {
+            attack: drinks,
+            ..Default::default()
+        };
+        hold(&mut world, &db, attack, 20);
+        assert_eq!(world.pool.slots[0].wait_counter < 0, drinks);
+        let break_it = FrameInput {
+            fkeys: vec![VirtualKey::F9 as u8],
+            ..Default::default()
+        };
+        // The keys are only looked at in every other tick.
+        for _ in 0..2 {
+            world.step_frame(&db, &break_it);
+        }
+        hold(&mut world, &db, InputState::default(), delay);
+        assert!(!world.pool.exists[BOTTLE]);
+        world.pool.slots[0].fall = -10;
+        let puncher = &mut world.pool.slots[1];
+        (puncher.x, puncher.x_position, puncher.facing) = (340, 340.0, 1);
+        (puncher.frame_id1, puncher.frame_id2, puncher.wait_counter) = (PUNCH, PUNCH, 0);
+        let mut ticks = 0;
+        for _ in 0..130 {
+            world.step_frame(&db, &FrameInput::default());
+            let victim = &world.pool.slots[0];
+            let file = db.file(victim.file_idx).expect("a fighter");
+            let frame = file.frames.get(victim.frame_id1 as usize);
+            ticks += u32::from(frame.is_some_and(|frame| frame.state == STAGGERING));
+        }
+        ticks
+    };
+    let expected = staggered(false, 2);
+    assert!((1..30).contains(&expected), "{expected}");
+    for delay in 2..100 {
+        assert_eq!(staggered(true, delay), expected, "{delay} ticks later");
+    }
 }
 
 /// Computers know what a bottle is for. How soon they come to it depends on the draws.

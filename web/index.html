@@ -545,6 +545,9 @@
   }
   #netMain input, #netMain select { width: 100%; text-overflow: ellipsis; }
   #netMain input:focus-visible, #netMain select:focus-visible { outline-offset: 0; }
+  #netMain .check { grid-column: 1 / -1; justify-self: start; display: flex; align-items: center; gap: 8px; }
+  #netMain .check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+  #netMain .check input:enabled + span { color: var(--fg); }
   #netMain button:hover { background: var(--pill-hover); }
   #netMain button.primary { background: var(--accent); color: var(--accent-fg); }
   #netMain button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
@@ -846,8 +849,8 @@
 </dialog>
 <div id="toast" role="status"></div>
 
-<script src="assets.js?v=20261231a"></script>
-<script src="online.js?v=20261231a"></script>
+<script src="assets.js?v=20261231b"></script>
+<script src="online.js?v=20261231b"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -1592,6 +1595,7 @@
     if (!GUESTS_OF[editionKey]) return '此版本不支持';
     return Module._lf2_web_set_guests ? '' : '引擎尚未支持';
   }
+  const guestsFor = editionKey => interlinkProblem(editionKey) ? [] : GUESTS_OF[editionKey];
 
   function showInterlink() {
     const button = document.getElementById('btnInterlink');
@@ -2207,8 +2211,9 @@ function icon(name) {
     const downloads = new AbortController();
     try {
       activeEdition = editionKey;
-      interlink &&= !interlinkProblem();
-      const guests = Module.setGuests(interlink ? GUESTS_OF[editionKey] : []);
+      const wanted = interlink ? guestsFor(editionKey) : [], guests = Module.setGuests(wanted);
+      if (guests.length < wanted.length) toast('引擎不认识客方的版本，互联没有打开');
+      interlink = guests.length > 0;
       if (EDITION_FAMILY[editionKey] === 'kate') {
         lastKateEdition = editionKey;
       }
@@ -2731,6 +2736,7 @@ function updateDrawerScopeButtons() {
     isReady: () => engineStarted && bootOverlay.classList.contains('hidden'),
     getEdition: () => activeEdition,
     getGuests: () => guestEditions(),
+    guestsFor,
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
     getAssetCache: () => assets.stats(),
     // How much of the edition is here. The title is there long before the rest. `awaited` is what the match lacks.
@@ -2764,7 +2770,11 @@ function updateDrawerScopeButtons() {
     },
     unlockAudio,
     runFullSoundTest,
-    switchEdition: mountEdition,
+    // The guests are those of `guestsFor`, or none. The switch follows. Without them it stays as it is.
+    switchEdition(editionKey, guests) {
+      if (guests) interlink = guests.length > 0;
+      return mountEdition(editionKey);
+    },
     quickVs(p1, p2, bgId) {
       if (engineStarted && Module._lf2_web_quick_vs) Module._lf2_web_quick_vs(p1, p2, bgId);
     },
@@ -2883,7 +2893,7 @@ function updateDrawerScopeButtons() {
     return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
   }
 
-  const BUILD_VER = '20261231a';
+  const BUILD_VER = '20261231b';
   window.Module = {
     canvas,
     noInitialRun: true,
@@ -2910,11 +2920,10 @@ function updateDrawerScopeButtons() {
   };
   const network = window.installOnline({
     game: window.__lf2KateWeb, manifest: () => activeManifest, canvas, escapeText,
-    beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle,
-    closed: () => interlink ? '联机房间暂不支持互联。请先关闭左侧菜单里的“互联”，再创建或加入房间。' : '',
+    beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle, span: GUEST_ID_SPAN,
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261231a" onerror="Module.onAbort()"></script>
+<script src="lf2_kate.js?v=20261231b" onerror="Module.onAbort()"></script>
 </body>
 </html>

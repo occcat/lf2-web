@@ -455,6 +455,42 @@ fn scripts_join_after_the_guests() {
     assert_eq!(db.roster.last().unwrap().id, 10_000);
 }
 
+#[test]
+fn a_script_gets_none_of_the_numbers_of_guests() {
+    let vfs = three_editions();
+    let script = |id: u32| {
+        format!(
+            r#"lf2.register_character({{ id = {id}, name = "Newcomer",
+                 frames = {{ [0] = {{ pic = 0, state = 0, wait = 5, next = 0 }} }} }})"#
+        )
+    };
+    for guests in [&[][..], &[Edition::Ntsd]] {
+        let before = load(Edition::Kate3, &vfs, guests).unwrap();
+        // The first two would be numbers 1 and 7, the second of them that of a friend from abroad.
+        for id in [1, 7, GUEST_ID_SPAN].map(|id| GUEST_ID_SPAN + id) {
+            let mut sandbox = LuaSandbox::default();
+            sandbox.load_script("late.lua", &script(id)).unwrap();
+            let mut db = before.clone();
+            assert_eq!(db.sync_from_lua_sandbox(&sandbox), 0, "{id}");
+            assert_eq!(db.files, before.files);
+            assert_eq!(db.roster.len(), before.roster.len());
+            assert_eq!(db.lua_entity_ids, before.lua_entity_ids);
+            let guest = (id == GUEST_ID_SPAN + 7 && !guests.is_empty()).then_some(id);
+            assert_eq!(db.resolve_entity_numeric_id(&id.to_string()), guest);
+        }
+
+        // Below them it may still have any, also one that is taken.
+        for (id, more) in [(GUEST_ID_SPAN - 1, 1), (7, 0)] {
+            let mut sandbox = LuaSandbox::default();
+            sandbox.load_script("late.lua", &script(id)).unwrap();
+            let mut db = before.clone();
+            assert_eq!(db.sync_from_lua_sandbox(&sandbox), 1, "{id}");
+            assert_eq!(db.files.len(), before.files.len() + more);
+            assert_eq!(db.file_by_id(id).unwrap().1.name, "Newcomer");
+        }
+    }
+}
+
 /// `gameplay_digest` and `data_crc` of the editions before there were guests, at 82e6c34. Two
 /// builds with the same rules compare them before they play together.
 const WITHOUT_GUESTS: [(Edition, u32, i32); 5] = [

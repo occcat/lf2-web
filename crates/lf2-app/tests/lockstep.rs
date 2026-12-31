@@ -194,36 +194,48 @@ fn a_match_with_an_unknown_fighter_does_not_begin() {
     );
 }
 
-/// Kate's people and those of NTSD go through stages together, on two computers.
+/// Kate's people and those of NTSD go through stages together, on two computers. The stages are those
+/// of one edition or of the other.
 #[test]
 #[ignore = "requires dist/"]
 fn real_guests_and_hosts_play_stages_together() {
     let dist = DistDir::locate();
-    let mut clients = [(); 2].map(|()| {
-        let mut app = Lf2App::new(Edition::Kate3, true);
-        dist.load_into(Edition::Kate3, DATA_EXTENSIONS, &mut app.vfs);
-        dist.load_guest_into(Edition::Ntsd, DATA_EXTENSIONS, &mut app.vfs);
-        app.set_guests("ntsd");
-        assert!(app.load_edition_internal(Edition::Kate3, false) > 0);
-        app
+    std::thread::scope(|scope| {
+        for (host, guest) in [
+            (Edition::Kate3, Edition::Ntsd),
+            (Edition::Ntsd, Edition::Kate3),
+        ] {
+            let dist = &dist;
+            scope.spawn(move || {
+                let mut clients = [(); 2].map(|()| {
+                    let mut app = Lf2App::new(host, true);
+                    dist.load_into(host, DATA_EXTENSIONS, &mut app.vfs);
+                    dist.load_guest_into(guest, DATA_EXTENSIONS, &mut app.vfs);
+                    app.set_guests(guest.as_str());
+                    assert!(app.load_edition_internal(host, false) > 0);
+                    app
+                });
+                let team = |fighter: u32| fighter | 1 << 16;
+                let theirs: Vec<u32> = {
+                    let roster = &clients[0].db.as_ref().unwrap().roster;
+                    let guests = roster.iter().filter(|entry| entry.id != u32::MAX);
+                    let ids = guests.filter_map(|entry| entry.id.checked_sub(GUEST_ID_SPAN));
+                    ids.collect()
+                };
+                assert!(theirs.len() > 20);
+                // Two of them at a time, next to one of the host and a computer, so that everybody
+                // gets a turn.
+                let maps = [(1, 0), (1, 10), (1, 20), (2, 50)];
+                for (n, pair) in theirs.chunks(2).enumerate() {
+                    let first = team(pair[0]) | GUEST;
+                    let last = team(*pair.last().unwrap()) | GUEST | COMPUTER;
+                    let (mode, map) = maps[n % maps.len()];
+                    let slots = [first, team(6), last, 0, 0, 0, 0, 0];
+                    assert_in_step(&mut clients, mode, map, slots);
+                }
+            });
+        }
     });
-    let team = |fighter: u32| fighter | 1 << 16;
-    let theirs: Vec<u32> = {
-        let roster = &clients[0].db.as_ref().unwrap().roster;
-        let guests = roster.iter().filter(|entry| entry.id != u32::MAX);
-        let ids = guests.filter_map(|entry| entry.id.checked_sub(GUEST_ID_SPAN));
-        ids.collect()
-    };
-    assert!(theirs.len() > 30);
-    // Two of them at a time, next to Louis and a computer, so that everybody gets a turn.
-    let maps = [(1, 0), (1, 10), (1, 20), (2, 50)];
-    for (n, pair) in theirs.chunks(2).enumerate() {
-        let first = team(pair[0]) | GUEST;
-        let last = team(*pair.last().unwrap()) | GUEST | COMPUTER;
-        let (mode, map) = maps[n % maps.len()];
-        let slots = [first, team(6), last, 0, 0, 0, 0, 0];
-        assert_in_step(&mut clients, mode, map, slots);
-    }
 }
 
 /// Frames that wait for their time are the same frames. Each one can be compared, also when several

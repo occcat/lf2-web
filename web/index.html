@@ -554,7 +554,8 @@
   #netMain footer button:first-child:hover { color: var(--red); background: var(--red-soft); }
   #netMain .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   #netMain .rules { grid-template-columns: 1.3fr 1.7fr 1fr 1fr; }
-  #netMain .rules label:last-child { grid-column: span 2; } /* The input delay, which has the longest text. */
+  #netMain .rule-sync, #netMain .rule-delay { grid-column: span 2; }
+  #netMain .rules small { grid-column: 1 / -1; }
   #netMain .invite { background: none; padding: 0 5px; color: var(--muted); }
   #netMain .invite strong { font: 600 20px ui-monospace, monospace; letter-spacing: .1em; color: var(--fg); }
   #netMain .seats { display: grid; gap: 8px; }
@@ -576,6 +577,7 @@
   [inert].net-locked { opacity: .4; }
   @media (max-width: 540px) {
     #netMain .rules { grid-template-columns: 1fr 1fr; }
+    #netMain .rule-sync, #netMain .rule-delay { grid-column: auto; }
     #netMain .seat { grid-template-columns: 22px 1fr 1.2fr 64px 42px; gap: 4px; }
     #netMain select, #netMain button { padding: 0 5px; }
     #netMain { padding: 14px 12px; }

@@ -5,8 +5,8 @@
 //! (walking, attacks, grabbing, falling, ice, fire, ...) and use the object ids that the edition
 //! rules single out. Nothing is taken from the real game files.
 
-use lf2_core::{Edition, FileIdx, MemoryVfs, GUEST_ID_SPAN};
-use lf2_data::{encrypt_dat, AssetDb, EditionRuleset};
+use lf2_core::{Edition, MemoryVfs, GUEST_ID_SPAN};
+use lf2_data::{encrypt_dat, guest_path, AssetDb};
 use lf2_render::encode_bmp_24bpp_dims;
 use lf2_testkit::dist::edition_db_from_vfs;
 use std::fmt::Write as _;
@@ -139,19 +139,8 @@ pub fn synthetic_db(edition: Edition) -> AssetDb {
 /// Fighters bring their clones and swords on one frame later than in [`synthetic_db`], where they never
 /// do: a frame that keys lead to releases nothing. The golden files depend on that.
 pub fn synthetic_db_with_guests(edition: Edition, guests: &[Edition]) -> AssetDb {
-    let mut db = synthetic_db(edition);
-    for (guest, &home) in (0..).zip(guests) {
-        db.guests.push(EditionRuleset::for_edition(home));
-        let at_home = synthetic_db(home);
-        for (mut file, traits) in at_home.files.into_iter().zip(at_home.traits) {
-            file.guest = Some(guest);
-            file.id = guest_id(guest, file.original_id);
-            let index = FileIdx(db.files.len() as u16);
-            db.file_id_map.insert(file.id, index);
-            db.files.push(file);
-            db.traits.push(traits);
-        }
-    }
+    let vfs = synthetic_vfs();
+    let mut db = db_with_guests(edition, &vfs, guests.iter().map(|&guest| (guest, &vfs)));
     for file in &mut db.files {
         let brings = file.frames.get(270).map(|frame| frame.opoint.clone());
         if let (Some(brings), Some(next)) = (brings, file.frames.get_mut(271)) {
@@ -159,6 +148,26 @@ pub fn synthetic_db_with_guests(edition: Edition, guests: &[Edition]) -> AssetDb
         }
     }
     db
+}
+
+/// An edition with the objects of others, given the files that each of them has at home.
+pub fn db_with_guests<'a>(
+    edition: Edition,
+    own: &MemoryVfs,
+    guests: impl IntoIterator<Item = (Edition, &'a MemoryVfs)>,
+) -> AssetDb {
+    let mut vfs = own.clone();
+    let mut editions = Vec::new();
+    for (guest, files) in guests {
+        let data = files.iter().filter(|(path, _)| !path.ends_with(".bmp"));
+        for (path, bytes) in data {
+            vfs.write_file(&guest_path(guest, path), bytes);
+        }
+        editions.push(guest);
+    }
+    let stages = Some("data/stage.dat");
+    AssetDb::load_from_vfs_with_guests(edition, &vfs, "data/data.txt", stages, &editions)
+        .expect("an edition with guests")
 }
 
 /// The number of an object that takes part as a guest. `guest` is the place of its edition in

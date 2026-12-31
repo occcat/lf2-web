@@ -390,11 +390,14 @@ LF2_BLESS=1 cargo test -p lf2-golden --locked --test real_assets -- --ignored
 
 ## 跨版本对局
 
-别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/crossover.rs`，用合成数据，不需要游戏资源，也不生成黄金文件：
+别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/crossover.rs`，不生成黄金文件：
 
 ```bash
 cargo test -p lf2-golden --locked --test crossover
+cargo test -p lf2-golden --release --locked --test crossover --test rollback_state -- --ignored real_guests
 ```
+
+第一条用合成数据，不需要游戏资源。第二条用本机 `dist/` 的真实数据，把五个版本两两组合，核对下面主要的一项和最深的回滚，几秒内完成。
 
 主要的一项让同一局打两遍，一遍在角色自己的版本里，一遍全员到另一个版本作客，20 种组合逐帧比较音效、事件和随机数，每 10 帧比较对象的全部字段。两边必须相同，场上也不能出现主方的对象。从天而降的武器属于主方，比较前清掉。其余几项检查合体、冰球、变身、分身和电脑的判断在两个版本之间怎样处理。
 

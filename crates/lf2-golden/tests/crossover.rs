@@ -7,11 +7,12 @@ use lf2_core::{
 use lf2_data::AssetDb;
 use lf2_gameplay::{
     ai_control_object, attack_process, clicks_to_input_state, does_attack_success,
-    world_process_firzen_fusion, AiWorldParams, FrameInput, InputState, ObjectPool,
+    world_process_firzen_fusion, AiWorldParams, AudioEvent, FrameInput, InputState, ObjectPool,
     TournamentManager, TournamentMatchType, WorldState,
 };
-use lf2_golden::assets::{guest_id, synthetic_db_with_guests};
-use lf2_golden::battle::{Match, Scenario, AWAY_GAMES};
+use lf2_golden::assets::{db_with_guests, guest_id, synthetic_db_with_guests};
+use lf2_golden::battle::{Match, Scenario, AWAY_CLASSIC, AWAY_GAMES};
+use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 
 /// Whose weapons fall from the sky.
 const SKY: i32 = 99;
@@ -45,19 +46,31 @@ fn by_original_ids(world: &WorldState, db: &AssetDb) -> ObjectPool {
     pool
 }
 
-/// Plays a match between fighters of `home` there and as guests of `host`, side by side.
-fn play_away(scenario: &Scenario, home: Edition, host: Edition) -> Result<(), String> {
-    let at_home = synthetic_db_with_guests(home, &[]);
-    let away = synthetic_db_with_guests(host, &[home]);
-    let mut here = Match::new(scenario, &at_home);
-    let mut there = Match::between_guests(scenario, &away, 0);
+/// What was to be heard in the last frame, with the names that the sounds have at home.
+fn heard<'a>(world: &WorldState, db: &'a AssetDb) -> Vec<(i32, u32, &'a str)> {
+    let name = |id| {
+        db.sound_path(id)
+            .and_then(|path| path.rsplit(['/', '\\']).next())
+    };
+    let sounds = world.audio_events.iter().map(|event| match *event {
+        AudioEvent::ItemSound { world_x, sound_id } => (world_x, 0, name(sound_id).unwrap_or("")),
+        AudioEvent::FixedSound { world_x, fixed_id } => (world_x, fixed_id, "fixed"),
+    });
+    sounds.collect()
+}
+
+/// Plays a match between fighters of an edition there and as guests of another one, side by side.
+fn play_away(scenario: &Scenario, at_home: &AssetDb, away: &AssetDb) -> Result<(), String> {
+    let (home, host) = (at_home.edition, away.edition);
+    let mut here = Match::new(scenario, at_home);
+    let mut there = Match::between_guests(scenario, away, 0);
     while here.frame() < scenario.frames {
         for game in [&mut here, &mut there] {
             game.step();
             clear_sky(&mut game.world);
         }
         let same = here.world.rng == there.world.rng
-            && here.world.audio_events == there.world.audio_events
+            && heard(&here.world, at_home) == heard(&there.world, away)
             && here.world.world_events == there.world.world_events
             && here.world.pool.exists == there.world.pool.exists;
         let pool = &there.world.pool;
@@ -72,7 +85,7 @@ fn play_away(scenario: &Scenario, home: Edition, host: Edition) -> Result<(), St
                 "{home:?} in {host:?}, {}, frame {}: {} of {host:?} has turned up",
                 scenario.name,
                 there.frame(),
-                id_in(pool, &away, slot)
+                id_in(pool, away, slot)
             ));
         }
         // Whatever differs in between shows up later.
@@ -80,7 +93,7 @@ fn play_away(scenario: &Scenario, home: Edition, host: Edition) -> Result<(), St
             continue;
         }
         let [want, got] =
-            [(&here, &at_home), (&there, &away)].map(|(game, db)| by_original_ids(&game.world, db));
+            [(&here, at_home), (&there, away)].map(|(game, db)| by_original_ids(&game.world, db));
         let slot = (0..MAX_OBJECTS).find(|&slot| {
             want.exists[slot] != got.exists[slot] || want.slots[slot] != got.slots[slot]
         });
@@ -95,16 +108,24 @@ fn play_away(scenario: &Scenario, home: Edition, host: Edition) -> Result<(), St
     Ok(())
 }
 
-#[test]
-fn guests_fight_as_at_home() {
+/// Plays `scenarios` for every edition and every other one that it can be a guest of.
+fn play_all_away(
+    scenarios: &[Scenario],
+    load: impl Fn(Edition, Option<Edition>) -> AssetDb + Sync,
+) {
     let reports: Vec<String> = std::thread::scope(|scope| {
         let workers: Vec<_> = Edition::ALL
             .into_iter()
             .flat_map(|home| Edition::ALL.map(|host| (home, host)))
             .filter(|(home, host)| home != host)
             .map(|(home, host)| {
+                let load = &load;
                 scope.spawn(move || {
-                    let played = AWAY_GAMES.iter().map(|game| play_away(game, home, host));
+                    let (at_home, mut away) = (load(home, None), load(host, Some(home)));
+                    // The arena is up to the edition being played.
+                    away.backgrounds.clone_from(&at_home.backgrounds);
+                    let played = scenarios.iter();
+                    let played = played.map(|scenario| play_away(scenario, &at_home, &away));
                     played.filter_map(Result::err).collect::<Vec<_>>()
                 })
             })
@@ -115,6 +136,24 @@ fn guests_fight_as_at_home() {
         reports.flatten().collect()
     });
     assert!(reports.is_empty(), "\n{}", reports.join("\n"));
+}
+
+#[test]
+fn guests_fight_as_at_home() {
+    play_all_away(AWAY_GAMES, |edition, guest| {
+        synthetic_db_with_guests(edition, guest.as_slice())
+    });
+}
+
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_guests_fight_as_at_home() {
+    let dist = DistDir::locate();
+    play_all_away(&[AWAY_CLASSIC], |edition, guest| {
+        let [own, other] = [edition, guest.unwrap_or(edition)]
+            .map(|edition| dist.load_vfs(edition, DATA_EXTENSIONS));
+        db_with_guests(edition, &own, guest.map(|guest| (guest, &other)))
+    });
 }
 
 /// Puts an object into the pool, at 400 of 2400 in the middle of the arena.

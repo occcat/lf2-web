@@ -240,6 +240,40 @@ pub const AWAY_GAMES: &[Scenario] = &[
     },
 ];
 
+/// Another one for the real data, in which these numbers belong to a fighter in every edition.
+pub const AWAY_CLASSIC: Scenario = Scenario {
+    name: "away_classic",
+    frames: 1200,
+    entrants: &[
+        (11, 1, 700, 360, true),
+        (2, 1, 780, 400, true),
+        (6, 2, 1000, 360, true),
+        (4, 2, 1080, 400, true),
+        (1, 1, 640, 380, false),
+        (8, 1, 860, 430, false),
+        (9, 2, 1160, 430, false),
+        (10, 2, 1240, 380, false),
+    ],
+    ..DEFAULTS
+};
+
+/// The edition being played against its first guest, for the real data as well.
+pub const CROSSOVER_CLASSIC: Scenario = Scenario {
+    name: "crossover_classic",
+    frames: 1800,
+    entrants: &[
+        (11, 1, 700, 360, true),
+        (guest_id(0, 2), 1, 780, 400, true),
+        (6, 2, 1000, 360, true),
+        (guest_id(0, 11), 2, 1080, 400, true),
+        (guest_id(0, 1), 1, 640, 380, false),
+        (8, 1, 860, 430, false),
+        (guest_id(0, 9), 2, 1160, 430, false),
+        (10, 2, 1240, 380, false),
+    ],
+    ..DEFAULTS
+};
+
 /// Matches of an edition against guests from the four others, in the order of `Edition::ALL`.
 pub const CROSSOVERS: &[Scenario] = &[
     Scenario {

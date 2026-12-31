@@ -5,10 +5,11 @@ use lf2_core::{Edition, ObjSlot, VisualRng, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::digest::digest_outside_the_pool;
 use lf2_gameplay::{AudioEvent, HitSpark, Object, WorldRollbackSim, WorldState};
-use lf2_golden::assets::{synthetic_db, synthetic_db_with_guests};
-use lf2_golden::battle::{Match, Scenario, CROSSOVERS, SCENARIOS};
+use lf2_golden::assets::{db_with_guests, synthetic_db, synthetic_db_with_guests};
+use lf2_golden::battle::{Match, Scenario, CROSSOVERS, CROSSOVER_CLASSIC, SCENARIOS};
 use lf2_golden::digest::{world_differences, Hasher};
 use lf2_net::{AudioRollbackTracker, RollbackSim, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
+use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use std::sync::Arc;
 
 /// The assets of an edition with guests from all the others.
@@ -76,50 +77,52 @@ fn describe(want: &WorldState, got: &WorldState) -> String {
 /// Rolls back the deepest possible distance over and over, so that every frame of every scenario
 /// gets replayed. A restored world must equal a full clone in every field, the leftovers in
 /// unoccupied slots included, and the replay must reproduce the original timeline.
+fn replay_every_frame(scenario: &Scenario, db: &Arc<AssetDb>) -> Result<(), String> {
+    let mut game = Match::new(scenario, db);
+    // The first restore overwrites a world from an unrelated match, the later ones overwrite
+    // the abandoned timeline as in a real rollback.
+    let mut stranger = Match::new(&SCENARIOS[1], db);
+    for _ in 0..200 {
+        stranger.step();
+    }
+    let mut sim = WorldRollbackSim::new(stranger.world, Arc::clone(db));
+    let mut snapshot = sim.alloc_snapshot();
+    while game.frame() < scenario.frames {
+        let base = game.clone();
+        std::mem::swap(&mut sim.world, &mut game.world);
+        sim.capture_snapshot(&mut snapshot);
+        std::mem::swap(&mut sim.world, &mut game.world);
+
+        let traces: [u64; MAX_ROLLBACK_FRAMES] = std::array::from_fn(|_| {
+            game.step();
+            game.trace()
+        });
+
+        sim.restore_snapshot(&snapshot);
+        let mut replay = base.clone();
+        std::mem::swap(&mut replay.world, &mut sim.world);
+        if !identical(&replay.world, &base.world) {
+            let differences = describe(&base.world, &replay.world);
+            return Err(format!("restoring frame {}: {differences}", base.frame()));
+        }
+        for trace in traces {
+            replay.step();
+            if replay.trace() != trace {
+                return Err(format!(
+                    "replaying frame {} after restoring frame {}",
+                    replay.frame(),
+                    base.frame()
+                ));
+            }
+        }
+        sim.world = replay.world;
+    }
+    Ok(())
+}
+
 #[test]
 fn rolling_back_leaves_no_trace() {
-    check_all(|scenario, db| {
-        let mut game = Match::new(scenario, db);
-        // The first restore overwrites a world from an unrelated match, the later ones overwrite
-        // the abandoned timeline as in a real rollback.
-        let mut stranger = Match::new(&SCENARIOS[1], db);
-        for _ in 0..200 {
-            stranger.step();
-        }
-        let mut sim = WorldRollbackSim::new(stranger.world, Arc::clone(db));
-        let mut snapshot = sim.alloc_snapshot();
-        while game.frame() < scenario.frames {
-            let base = game.clone();
-            std::mem::swap(&mut sim.world, &mut game.world);
-            sim.capture_snapshot(&mut snapshot);
-            std::mem::swap(&mut sim.world, &mut game.world);
-
-            let traces: [u64; MAX_ROLLBACK_FRAMES] = std::array::from_fn(|_| {
-                game.step();
-                game.trace()
-            });
-
-            sim.restore_snapshot(&snapshot);
-            let mut replay = base.clone();
-            std::mem::swap(&mut replay.world, &mut sim.world);
-            if !identical(&replay.world, &base.world) {
-                let differences = describe(&base.world, &replay.world);
-                return Err(format!("restoring frame {}: {differences}", base.frame()));
-            }
-            for trace in traces {
-                replay.step();
-                if replay.trace() != trace {
-                    return Err(format!(
-                        "replaying frame {} after restoring frame {}",
-                        replay.frame(),
-                        base.frame()
-                    ));
-                }
-            }
-            sim.world = replay.world;
-        }
-        Ok(())
-    });
+    check_all(replay_every_frame);
 }
 
 /// Assigns noise to the listed fields.
@@ -229,36 +232,67 @@ fn scramble_unhashed_state(
 
 /// If the simulation read anything that the hash leaves out, two peers could drift apart without
 /// either of them noticing where it began.
+fn play_with_scrambled_state(scenario: &Scenario, db: &Arc<AssetDb>) -> Result<(), String> {
+    let mut game = Match::new(scenario, db);
+    let mut scrambled = game.clone();
+    let mut noise = VisualRng::new(1);
+    let mut was_occupied = [true; MAX_OBJECTS];
+    while game.frame() < scenario.frames {
+        scramble_unhashed_state(
+            &mut scrambled.world,
+            &was_occupied,
+            game.frame(),
+            &mut noise,
+        );
+        was_occupied = game.world.pool.exists;
+        if game.frame() % 16 == 0 && scrambled.world.state_hash64() != game.world.state_hash64() {
+            return Err(format!(
+                "the hash covers scrambled state, frame {}",
+                game.frame()
+            ));
+        }
+        game.step();
+        scrambled.step();
+        if scrambled.trace() != game.trace() {
+            return Err(format!("the match changes at frame {}", game.frame()));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn state_outside_the_hash_does_not_influence_the_match() {
-    check_all(|scenario, db| {
-        let mut game = Match::new(scenario, db);
-        let mut scrambled = game.clone();
-        let mut noise = VisualRng::new(1);
-        let mut was_occupied = [true; MAX_OBJECTS];
-        while game.frame() < scenario.frames {
-            scramble_unhashed_state(
-                &mut scrambled.world,
-                &was_occupied,
-                game.frame(),
-                &mut noise,
-            );
-            was_occupied = game.world.pool.exists;
-            if game.frame() % 16 == 0 && scrambled.world.state_hash64() != game.world.state_hash64()
-            {
-                return Err(format!(
-                    "the hash covers scrambled state, frame {}",
-                    game.frame()
-                ));
-            }
-            game.step();
-            scrambled.step();
-            if scrambled.trace() != game.trace() {
-                return Err(format!("the match changes at frame {}", game.frame()));
-            }
-        }
-        Ok(())
+    check_all(play_with_scrambled_state);
+}
+
+/// Both of the above for every edition with every other one as its guest.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_guests_can_be_rolled_back() {
+    let dist = DistDir::locate();
+    let vfs = Edition::ALL.map(|edition| (edition, dist.load_vfs(edition, DATA_EXTENSIONS)));
+    let pairs = vfs
+        .iter()
+        .flat_map(|host| vfs.iter().map(move |guest| (host, guest)));
+    let reports: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = pairs
+            .filter(|(host, guest)| host.0 != guest.0)
+            .map(|((host, own), (guest, other))| {
+                scope.spawn(move || {
+                    let db = Arc::new(db_with_guests(*host, own, [(*guest, other)]));
+                    let checks = [replay_every_frame, play_with_scrambled_state];
+                    let reports = checks.map(|check| check(&CROSSOVER_CLASSIC, &db).err());
+                    let reports = reports.into_iter().flatten();
+                    let named = reports.map(|report| format!("{guest:?} in {host:?}: {report}"));
+                    named.collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let reports = workers.into_iter();
+        let reports = reports.flat_map(|worker| worker.join().expect("a match"));
+        reports.collect()
     });
+    assert!(reports.is_empty(), "\n{}", reports.join("\n"));
 }
 
 /// Pressing defend, jump, defend, jump calls the whole team over. Only humans can do that.

@@ -34,10 +34,12 @@ function pageAt(address, {supported = true} = {}) {
     'let activeEdition, activeManifest;',
     ...['const GUESTS_OF = ', 'let interlink = ', 'function interlinkProblem(', 'function showInterlink(', 'function readInterlink(',
       'let addressFollows = ', 'function showInterlinkInAddress(', 'const GUEST_ID_SPAN = ', 'const guestEditions = ', 'const roster = ',
-      'const engineId = ', 'const keyOf = ', 'const homeOf = ', 'const plays = ', 'function visibleCharacter('].map(piece),
+      'const engineId = ', 'const keyOf = ', 'const homeOf = ', 'const plays = ', 'function visibleCharacter(',
+      "document.getElementById('btnInterlink').onclick = "].map(piece),
     // What mountEdition() does with them.
     `function mount(edition) { activeEdition = edition; interlink &&= !interlinkProblem(); showInterlink(); showInterlinkInAddress(); }
-     const flip = () => { interlink = !interlink; mount(activeEdition); };`,
+     const mountEdition = async edition => mount(edition);
+     const flip = () => { document.getElementById('btnInterlink').onclick(); };`,
   ].join('\n'), context);
   const run = code => vm.runInContext(code, context);
   return {
@@ -73,6 +75,14 @@ test('the address follows the switch, and the switch the address', () => {
   assert.deepEqual([again.shown()[0], again.address()], [false, '?seed=7&ed=ver3']);
   again.run('mount("ver2")'); // An address that names an edition has to name the right one.
   assert.equal(again.address(), '?seed=7&ed=ver2');
+});
+
+test('a page that could not start with guests can go on without them', () => {
+  const page = pageAt('?ed=ver3&guest=ntsd');
+  page.run('readInterlink("ntsd", "ver3"); activeEdition = "ver3"; showInterlink()'); // The game has not begun.
+  assert.deepEqual(page.shown(), [true, 'true', false, '火影角色']);
+  page.run('flip()');
+  assert.deepEqual([page.shown()[0], page.address()], [false, '?ed=ver3']);
 });
 
 test('where there are no guests the switch is greyed out and says why', () => {

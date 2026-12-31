@@ -2522,9 +2522,8 @@ function updateDrawerScopeButtons() {
     });
   });
 
-  // 与切换版本一样重新载入，回到标题画面。
+  // 与切换版本一样重新载入，回到标题画面。客方的文件取不到、游戏没能启动时，也要能关掉它再进入。
   document.getElementById('btnInterlink').onclick = async () => {
-    if (!engineStarted) return;
     interlink = !interlink;
     await mountEdition(activeEdition);
   };

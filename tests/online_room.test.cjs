@@ -7,7 +7,7 @@ const {pathToFileURL} = require('node:url');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
-const source = ['assets.js', 'online.js'].map(name => fs.readFileSync(path.join(root, 'web', name), 'utf8')).join('\n');
+const source = ['assets.js', 'direct.js', 'online.js'].map(name => fs.readFileSync(path.join(root, 'web', name), 'utf8')).join('\n');
 const FIGHTERS = [1, 2, 6, 7];
 const DATA = {characters: [], files: {}};
 // Fighters of another edition. One has the same number as one of the host's, and the engine moves them all by SPAN.
@@ -59,7 +59,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     static OPEN = 1;
     constructor() {
       this.readyState = 1;
-      this.peer = {send: message => line.down.push(JSON.stringify(message))};
+      this.peer = {send: message => { if (line.socket === this) line.down.push(JSON.stringify(message)); }};
       this.receive = message => rooms.receive(this.peer, JSON.parse(message));
       line.socket = this;
       setImmediate(() => this.onopen());
@@ -67,7 +67,8 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     send(message) { line.up.push(message); }
     close() { this.readyState = 3; }
   }
-  const window = {addEventListener() {}}, listeners = {}, beats = [];
+  const listeners = {}, beats = [], redial = [], ways = [];
+  const window = {addEventListener(name, listener) { listeners[name] = listener; }};
   // The timers of workers, which go on while the page is hidden. The page only gets to know that some time has passed.
   const workers = new Set();
   class Worker {
@@ -76,10 +77,15 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
   }
   const files = {slow: false, asked: []}; // What the room has asked for. It is here at once unless the page is slow.
   const context = vm.createContext({
-    window, WebSocket, Worker, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, atob, btoa, setTimeout, clearTimeout, clearInterval() {},
-    setInterval(work, every) { assert.equal(every, 500); beats.push(work); },
+    window, WebSocket, Worker, URL, structuredClone, performance: clock, TextEncoder, JSON, atob, btoa, clearTimeout,
+    // `late` is how much more time than usual has passed for the page.
+    Date: {now: () => Date.now() + (clock.late ?? 0)},
+    setTimeout(work, after) { return after === 1200 ? void redial.push(work) : setTimeout(work, after); },
+    setInterval(work, every) { assert.equal(every, 500); beats.push(work); return work; },
+    clearInterval(work) { if (beats.includes(work)) beats.splice(beats.indexOf(work), 1); },
     location: {protocol: 'http:', host: ''}, navigator: {},
     sessionStorage: {getItem: key => kept[key] ?? null, setItem(key, value) { kept[key] = value; }},
+    localStorage: {getItem: key => kept[key] ?? null, setItem(key, value) { kept[key] = value; }},
     document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [],
       addEventListener(name, listener) { listeners[name] = listener; }},
     Module: {
@@ -92,6 +98,19 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     },
   });
   vm.runInContext(source, context);
+  // What direct.js does has its own tests. Here a test says to whom there is a way.
+  window.openDirect = options => {
+    const way = {options, open: [], sent: [], heard: [], again: [], closed: false};
+    ways.push(way);
+    return {
+      isOpen: seat => way.open.includes(seat),
+      send(seat, bytes) { if (way.open.includes(seat)) way.sent.push([seat, bytes[0]]); },
+      hear(seat, text) { way.heard.push([seat, text]); },
+      again(seat) { way.again.push(seat); },
+      close() { way.closed = true; },
+    };
+  };
+  if (loaded.browser !== 'old') window.RTCPeerConnection = class {};
   const network = window.installOnline({
     game: {getEdition: () => loaded.edition, isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0}),
       getGuests: () => loaded.guests, guestsFor: edition => loaded.known[edition] ?? [],
@@ -111,8 +130,10 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     },
   });
   const get = id => elements.get(id) ?? assert.fail(`there is no ${id}`);
+  const badge = {textContent: ''};
+  elements.get('onlineToggle').querySelector = () => badge;
   return {
-    get, line, files, clock, context, listeners, workers, loaded, kept, network, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
+    get, ways, badge: () => badge.textContent, line, files, clock, context, listeners, workers, loaded, kept, network, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
     // Everything sent so far reaches the relay, or its answers this page. `count` holds the rest back.
     up(count = Infinity) { for (let i = 0; i < count && line.up.length; i++) line.socket.receive(line.up.shift()); },
     down(count = Infinity) { for (let i = 0; i < count && line.down.length; i++) line.socket.onmessage({data: line.down.shift()}); },
@@ -124,6 +145,14 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     async settle() {
       for (let i = 0; i < 20; i++) { await tick(); this.up(); this.down(); }
     },
+    // The line breaks with all that is on it. The relay may not notice, and the page calls again when it is told to.
+    cut(noticed = true) {
+      line.up.length = line.down.length = 0;
+      if (noticed) rooms.detach(line.socket.peer);
+      line.socket.onclose();
+    },
+    call: () => redial.pop()(),
+    async redial() { this.call(); await this.settle(); },
   };
 }
 
@@ -696,7 +725,7 @@ async function lobby({rules, rev = 3, slot = 1, config = {}, rb = [7, 7], names 
     return {value: all.find(option => option[2])?.[3], choices: all.map(option => option[3]), fixed: / disabled$/.test(attributes)};
   };
   const why = () => html().match(/<small id="netWhy">([^<]*)</)?.[1];
-  return {page, engine, lockstep, created, say, sent, room, html, row, why};
+  return {page, engine, lockstep, created, say, sent, room, html, row, why, state};
 }
 
 test('a new room asks for rollback, and everybody sees which way it will be', async () => {
@@ -1210,4 +1239,96 @@ test('a page that cannot have the guests of a room does not join it', async () =
   };
   assert.equal(await join({edition: 'ver3'}), '房间带着“火影 NTSD”的角色，当前网页不支持');
   assert.equal(await join({edition: 'ver3', known: KNOWN, old: true}), '引擎还不能带着别的版本的角色联机，请重新构建游戏');
+});
+
+test('pages can look for a direct way, unless the player does not want that', async () => {
+  const first = await lobby();
+  assert.equal(first.created.rtc, 1);
+  assert.equal('rtc' in (await lobby({rules: 0})).created, false, 'only a rollback match has a use for it');
+
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const created = async (page, choose = () => {}) => {
+    page.get('onlineToggle').onclick();
+    choose(page.get('netDirect'));
+    page.get('netCreate').onclick();
+    while (!page.line.up.some(text => text.includes('"create"'))) await tick();
+    return JSON.parse(page.line.up.at(-1)).rtc;
+  };
+  const open = (kept, loaded) => pageOf(new Rooms(), DATA, BUILD, rollbackOf().module, loaded, kept);
+  const kept = {};
+  assert.equal(await created(open(kept), box => {
+    assert.equal(box.checked, true);
+    box.checked = false;
+    box.onchange({target: box});
+  }), undefined);
+  const again = open(kept);
+  assert.equal(await created(again), undefined, 'that is not forgotten');
+  assert.equal(await created(open({}, {browser: 'old'})), undefined);
+  assert.match(again.kept.lf2_net_direct, /off/);
+});
+
+test('datagrams take the direct way as well as the one through the relay', async () => {
+  const player = (name, rtc, more) => ({name, team: 1, fighter: 1, ready: true, connected: true, rb: 7, ...(rtc && {rtc}), ...more});
+  const players = [player('甲', 1), player('乙', 1), player('丙'), player('丁', 2)];
+  const {page, engine, say, sent, room, prepare, game, draw, html, config} = await apart({go: false, rev: 5});
+  assert.equal(page.ways.length, 0, 'the relay has not said that the others can do it');
+  say({type: 'ended', reason: '测试'});
+  say({type: 'seat', ticket: 't', code: '123456', rev: 5, stun: 18768});
+  room({phase: 'sync', config, players});
+  prepare();
+  const [way] = page.ways;
+  assert.deepEqual([way.options.slot, [...way.options.seats], way.options.stun], [1, [0], 'stun:127.0.0.1:18768']);
+  room({phase: 'playing', config, players});
+  say({type: 'go', ...game, frame: 0});
+  sent();
+  engine.said();
+
+  // What the two tell each other goes through the relay.
+  way.options.signal(0, '0abc');
+  assert.deepEqual(sent(), [{type: 'signal', to: 0, data: '0abc', ...game}]);
+  say({type: 'signal', ...game, from: 0, data: '0def'});
+  say({type: 'signal', ...game, game: 'other', from: 0, data: '0def'});
+  assert.deepEqual(way.heard, [[0, '0def']]);
+
+  const names = () => [0, 1, 2, 3].map(i => page.context.document.getElementById('netWay' + i)?.textContent);
+  assert.deepEqual(names(), ['中继', undefined, '中继', '中继']);
+  way.open = [0];
+  engine.out = [packet(0, 5), packet(2, 6)];
+  draw();
+  assert.deepEqual([way.sent, sent().map(({out}) => out.map(([to]) => to))], [[[0, 5]], [[0, 2]]], 'both ways');
+  say({type: 'pong', time: 0});
+  assert.deepEqual(names(), ['直连', undefined, '中继', '中继']);
+  engine.said();
+  way.options.receive(0, Uint8Array.of(1, 2));
+  assert.deepEqual(engine.said(), [['receive', 0, [1, 2]]]);
+  page.context.document.hidden = true;
+  way.options.receive(0, Uint8Array.of(3));
+  assert.deepEqual(engine.said(), [['receive', 0, [3]], ['clear'], ['advance', 0]], 'it sets the pace of a hidden page, too');
+  page.context.document.hidden = false;
+
+  // The relay is not heard any more. What is sent then would arrive all at once.
+  page.clock.late = 2500;
+  engine.out = [packet(0, 7)];
+  draw();
+  assert.deepEqual([way.sent.at(-1), sent()], [[0, 7], []]);
+  say({type: 'pong', time: 0});
+  engine.out = [packet(0, 8)];
+  draw();
+  assert.deepEqual([way.sent.at(-1), sent().length], [[0, 8], 1]);
+
+  // It is for one match, also if this page has not heard that it is over.
+  prepare({game: 'next'});
+  assert.deepEqual([page.ways.length, way.closed, page.ways[1].closed], [2, true, false]);
+  say({type: 'ended', reason: '对局结束', result: 1});
+  assert.equal(page.ways[1].closed, true);
+  room();
+  assert.doesNotMatch(html(), /netWay/);
+  prepare({game: 'lockstep', rollback: undefined});
+  assert.equal(page.ways.length, 2);
+
+  // A relay that does not pass on what they tell each other.
+  const old = await apart({rev: 4});
+  old.room({phase: 'sync', config, players});
+  old.prepare({game: 'next'});
+  assert.equal(old.page.ways.length, 0);
 });

@@ -5,7 +5,7 @@
 use lf2_core::{
     Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, MAX_OBJECTS, TYPE_ATTACK,
 };
-use lf2_data::AssetDb;
+use lf2_data::{AssetDb, Itr};
 use lf2_gameplay::{
     attack_process, does_attack_success, is_broadphase_overlap, sweep_broadphase_pairs, FrameInput,
     InputState, Object, WorldState,
@@ -604,8 +604,9 @@ fn an_attack_of_ntsd_for_hidden_bodies_reaches_everybody() {
 
 #[test]
 fn a_hidden_body_comes_and_goes_with_what_somebody_does() {
-    // Standing, walking, running, an attack, a jump, a dash and a guard.
-    const WITH: [u32; 7] = [0, 5, 9, 60, 212, 213, 110];
+    // Standing, walking, running, an attack, a jump, a dash, a guard and drinking.
+    const WITH: [u32; 8] = [0, 5, 9, 60, 212, 213, 110, DRINKING];
+    const DRINKING: u32 = 55;
     // A broken guard, being hurt, falling, lying and on fire.
     const WITHOUT: [u32; 5] = [112, 220, 180, 230, 203];
     for db in all_together() {
@@ -614,6 +615,10 @@ fn a_hidden_body_comes_and_goes_with_what_somebody_does() {
             let about = format!("{victim:?} in {:?}", db.edition);
             for (frames, expected) in [(&WITH[..], true), (&WITHOUT[..], false)] {
                 for &frame in frames {
+                    // There is nothing to drink in NTSD.
+                    if frame == DRINKING && victim.is_ntsd() {
+                        continue;
+                    }
                     for facing in [0, 1] {
                         let mut world = face_off(db, ids[0], FAR_BLOW, ids[1]);
                         set_frame(&mut world.pool.slots[1], frame);
@@ -769,6 +774,28 @@ fn a_crowd_with_hidden_bodies_meets_as_every_two_of_them() {
         }
         assert!(pairs > 1000, "{pairs}");
     }
+}
+
+/// An attack that reaches both bodies of somebody does so once.
+#[test]
+fn both_bodies_of_somebody_are_hit_once() {
+    let mut db = synthetic_db_with_guests(Edition::Ntsd, &[Edition::Kate3]);
+    let victim = guest_id(0, DAVIS);
+    let (index, _) = db.file_by_id(DAVIS).expect("a fighter");
+    let frames = &mut db.files[index.as_usize()].frames;
+    let frame = frames.get(FAR_BLOW as usize).expect("a frame").clone();
+    let far = frame.itrs(frames)[0].clone();
+    let near = Itr {
+        y: 12,
+        ..far.clone()
+    };
+    frames.upsert_frame(FAR_BLOW as usize, frame, &[near, far], &[]);
+    let mut world = face_off(&db, DAVIS, FAR_BLOW, victim);
+    let mut found = Vec::new();
+    sweep_broadphase_pairs(&mut world.pool, &db, &mut found);
+    assert_eq!(found, [(ObjSlot(0), ObjSlot(1))]);
+    let world = strike(&db, DAVIS, FAR_BLOW, victim);
+    assert_eq!(world.pool.slots[1].hp, 460);
 }
 
 const LEFT: InputState = InputState {

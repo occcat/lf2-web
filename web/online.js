@@ -40,6 +40,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let rev = 0;
   let trips = [], reported = []; // The last round trips of this computer, and what each seat reported.
   let lineup = '', percent = null, eager = false; // See collect().
+  let redraw; // See render().
   const now = () => Math.floor(performance.now()) >>> 0;
   // Half of the round trips take no longer than the first number, and 19 of 20 no longer than the second.
   function spread() {
@@ -198,6 +199,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     return {rollback: true};
   }
   function render() {
+    clearTimeout(redraw);
+    // A button that is replaced while it is held down never gets its click, and neither does the new one. News from the
+    // room can come at any time, so they wait until it is let go.
+    if (room && !busy && main.querySelector('button:active')) {
+      redraw = setTimeout(render, 30);
+      return;
+    }
     if (busy) {
       main.innerHTML = '<footer><button id="netLeave">取消连接</button></footer>';
       byId('netLeave').onclick = leave;

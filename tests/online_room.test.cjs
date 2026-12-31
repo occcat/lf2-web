@@ -49,6 +49,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
       }
     },
     querySelectorAll(query) { return query === '[data-remove]' ? this.removes : this.selects; },
+    querySelector(query) { return query === 'button:active' ? this.held ?? null : assert.fail(query); },
   });
   elements.set('netMain', main);
   for (const id of ['onlineToggle', 'onlineModal', 'netPing', 'netNotice', 'netTitle', 'netClose']) elements.set(id, element());
@@ -186,6 +187,29 @@ test('every click on the computers counts, also on those that are not shown yet 
   assert.deepEqual(bots(), [[2, 2], [6, 4], [1, 2], [2, 2]]);
   assert.equal(state.config.difficulty, 0);
   assert.deepEqual([2, 3, 4, 5].map(i => host.shown()[`fighter-${i}`]), [2, 6, 1, 2]);
+});
+
+test('a button that is held down stays where it is until it is let go', async () => {
+  const {host, guest, bots} = await room(), panel = host.get('netMain');
+  const button = panel.held = host.get('netBot'), later = () => new Promise(done => setTimeout(done, 80));
+  guest.choose('net-team-1', 3);
+  await guest.settle();
+  await host.settle();
+  await later();
+  assert.equal(host.get('netBot'), button, 'or the click that follows would be lost');
+  assert.doesNotMatch(panel.html, /绿队<\/span>/);
+  panel.held = null;
+  button.onclick();
+  await later();
+  assert.notEqual(host.get('netBot'), button);
+  assert.match(panel.html, /绿队<\/span>/, 'what the guest has changed in the meantime');
+  await host.settle();
+  assert.equal(bots().length, 1);
+
+  // Nothing holds up the way out of the room.
+  panel.held = host.get('netBot');
+  host.line.socket.onmessage({data: JSON.stringify({type: 'left'})});
+  assert.ok(host.get('netCreate'));
 });
 
 test('the rules can be changed one right after the other', async () => {

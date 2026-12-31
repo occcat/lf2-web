@@ -3,7 +3,7 @@
 //! fighters, and it can be rolled back at any time.
 
 use lf2_core::{
-    Edition, Lf2Prng, ObjSlot, CRIMINAL_DAT, MAX_OBJECTS, STAGE_HERO_IDS,
+    Edition, Lf2Prng, ObjSlot, CRIMINAL_DAT, FACING_RIGHT, MAX_OBJECTS, STAGE_HERO_IDS,
     STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID,
     TYPE_CHARACTER,
 };
@@ -803,5 +803,138 @@ fn a_computer_without_a_frame_for_it_drinks_too() {
     for id in [DAVIS, guest_id(0, DAVIS)] {
         let finished = (0..40).filter(|n| empties_it(id, 7 * n)).count();
         assert!(finished >= 36, "{id} drinks in {finished} of 40 matches");
+    }
+}
+
+/// How much a weapon that has fallen from the sky hurts somebody who is struck with it, and somebody it
+/// is thrown at. Only light ones are to strike with. Some fly farther than others.
+fn wield(db: &AssetDb, id: u32, weapon: u32) -> Result<[i32; 2], String> {
+    let mut ways = [60, 90, 120, 150, 200, 250].into_iter();
+    wield_from(db, id, weapon, 30).or_else(|report| {
+        let hurt = ways.find_map(|way| wield_from(db, id, weapon, way).ok());
+        hurt.ok_or(report)
+    })
+}
+
+/// The same with somebody that far away for the throw.
+fn wield_from(db: &AssetDb, id: u32, weapon: u32, way: i32) -> Result<[i32; 2], String> {
+    const SLOT: usize = 60;
+    const LIGHT: u32 = 1;
+    const FIGHTER: u32 = 1;
+    let mut world = WorldState::new(db.edition);
+    world.set_background(&db.backgrounds[0], 0);
+    for (seat, id, x) in [(0, id, 200), (1, FIGHTER, 700)] {
+        assert!(world.spawn_fighter(db, seat, id, seat as u32 + 1, x, 400, true));
+    }
+    let (index, file) = db.file_by_id(weapon).expect("a weapon");
+    let object = &mut world.pool.slots[SLOT];
+    object.reset();
+    object.file_idx = index;
+    (object.weapon_hp, object.hp) = (500, 500);
+    (object.x, object.x_position) = (400, 400.0);
+    (object.y, object.y_position) = (-100, -100.0);
+    (object.z, object.z_position) = (400, 400.0);
+    world.pool.exists[SLOT] = true;
+    hold(&mut world, db, InputState::default(), 80);
+
+    let armed = |world: &WorldState| {
+        let [fighter, weapon] = [0, SLOT].map(|slot| &world.pool.slots[slot]);
+        fighter.weapon_type != 0 && fighter.weapon_id == SLOT as i32 && weapon.holder_id == 0
+    };
+    let move_to = |world: &mut WorldState, slot: usize, x: i32| {
+        let fighter = &mut world.pool.slots[slot];
+        (fighter.x, fighter.x_position) = (x, f64::from(x));
+    };
+    // Presses attack, and tells how much that hurts somebody who stands that far in front.
+    let attack = |world: &mut WorldState, way: i32, forward: bool| {
+        let x = world.pool.slots[0].x + way;
+        move_to(world, 1, x);
+        world.pool.slots[1].hp = 500;
+        world.pool.slots[1].blink_time = 0;
+        let mut hurt = 0;
+        for tick in 0..90 {
+            let keys = InputState {
+                attack: tick < 2,
+                right: tick < 2 && forward,
+                ..Default::default()
+            };
+            hold(world, db, keys, 1);
+            hurt = hurt.max(500 - world.pool.slots[1].hp);
+        }
+        hurt
+    };
+    // It may take more than one try to get hold of something that bounces.
+    for _ in 0..5 {
+        let x = world.pool.slots[SLOT].x;
+        move_to(&mut world, 0, x - 5);
+        world.pool.slots[0].facing = FACING_RIGHT;
+        attack(&mut world, 400, false);
+        if armed(&world) {
+            break;
+        }
+    }
+    if !armed(&world) {
+        return Err("is not picked up".into());
+    }
+    let mut hurt = [0; 2];
+    if file.obj_type == LIGHT {
+        hurt[0] = attack(&mut world, 50, false);
+        if hurt[0] == 0 || !armed(&world) {
+            return Err(format!("hurts for {} and is lost", hurt[0]));
+        }
+    }
+    hurt[1] = attack(&mut world, way, file.obj_type == LIGHT);
+    if hurt[1] == 0 || armed(&world) {
+        return Err(format!("is thrown for {}", hurt[1]));
+    }
+    Ok(hurt)
+}
+
+#[test]
+fn guests_fight_with_what_falls_from_the_sky() {
+    const DAVIS: u32 = 11;
+    all_hosts(|db| {
+        // A knife, a ball, a boomerang, a stone and a box. Whoever stands does not throw a stick.
+        for weapon in [120, 121, 124, 150, 151] {
+            let expected = wield(db, DAVIS, weapon)?;
+            for guest in 0..4 {
+                let got = wield(db, guest_id(guest, DAVIS), weapon);
+                if got.as_ref() != Ok(&expected) {
+                    return Err(format!(
+                        "{weapon} of guest {guest}: {got:?}, not {expected:?}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Whoever takes weapons at home does so in NTSD, whose weapons are others by the same numbers.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_guests_fight_with_the_weapons_of_ntsd() {
+    const KNIFE: u32 = 120;
+    let dist = DistDir::locate();
+    let own = dist.load_vfs(Edition::Ntsd, DATA_EXTENSIONS);
+    for guest in Edition::ALL.into_iter().filter(|guest| !guest.is_ntsd()) {
+        let files = dist.load_vfs(guest, DATA_EXTENSIONS);
+        let home = db_with_guests(guest, &files, []);
+        let db = db_with_guests(Edition::Ntsd, &own, [(guest, &files)]);
+        let armed_at_home = |id: &u32| {
+            home.file_by_id(*id).is_some()
+                && wield(&home, *id, KNIFE) != Err("is not picked up".into())
+        };
+        let roster = home.roster.iter().map(|entry| entry.id);
+        let fighters: Vec<_> = roster.filter(armed_at_home).collect();
+        assert!(fighters.len() > 20, "{guest:?}: {fighters:?}");
+        for id in fighters {
+            for weapon in [100, 101, KNIFE, 121, 124, 150, 151] {
+                let hurt = wield(&db, guest_id(0, id), weapon);
+                // One of them misses with a knife, at home too.
+                let fine = hurt.is_ok() || (weapon == KNIFE && hurt == wield(&home, id, weapon));
+                assert!(fine, "{weapon} of {id} from {guest:?}: {hurt:?}");
+            }
+        }
     }
 }

@@ -1,18 +1,32 @@
 //! An online room runs the same match on every client, one tick at a time.
 
 use lf2_app::Lf2App;
-use lf2_core::{Edition, VirtualKey};
-use lf2_data::encrypt_dat;
+use lf2_core::{Edition, VirtualKey, GUEST_ID_SPAN};
+use lf2_data::{encrypt_dat, guest_path};
+use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use lf2_testkit::synthetic::synthetic_vfs;
 
 const FIREN: u32 = 7;
 const FREEZE: u32 = 8;
 const DAVIS: u32 = 11;
 const COMPUTER: u32 = 1 << 24;
+/// A fighter of the first guest. The one of the second guest is twice that.
+const GUEST: u32 = 1 << 25;
 
 fn app() -> Lf2App {
+    app_with_guests("")
+}
+
+/// The guests are the same small edition again, so everybody is there once more.
+fn app_with_guests(guests: &str) -> Lf2App {
     let mut app = Lf2App::new(Edition::Vanilla, true);
     app.vfs = synthetic_vfs();
+    app.set_guests(guests);
+    for guest in guests.split(',').filter_map(Edition::from_key) {
+        for (path, bytes) in synthetic_vfs().iter() {
+            app.vfs.write_file(&guest_path(guest, path), bytes);
+        }
+    }
     let stages: String = [0, 50]
         .map(|id| {
             format!("<stage> id: {id}\n<phase> bound: 1200\n  id: 5 hp: 100 times: 3 ratio: 1\n<phase_end>\n<stage_end>\n")
@@ -106,6 +120,108 @@ fn a_match_is_the_same_whatever_the_players_did_before() {
     ];
     // Each match is also what the next one must not notice, but that is the same on both sides.
     for (mode, map, slots) in [(0, 0, versus), (1, 0, allies), (2, 50, allies)] {
+        assert_in_step(&mut clients, mode, map, slots);
+    }
+}
+
+/// The ids of those who are there, in the order of the slots.
+fn ids(app: &Lf2App) -> Vec<u32> {
+    let (db, pool) = (app.db.as_ref().unwrap(), &app.world.pool);
+    let there = (0..pool.exists.len()).filter(|&slot| pool.exists[slot]);
+    let files = there.map(|slot| db.file(pool.slots[slot].file_idx).unwrap());
+    files.map(|file| file.id).collect()
+}
+
+/// The number at a seat is that of the edition that the fighter comes from.
+#[test]
+fn a_seat_says_which_edition_its_fighter_comes_from() {
+    let mut clients = ["ntsd,ver3", "ntsd,ver3"].map(app_with_guests);
+    let slots = [
+        DAVIS | 1 << 16 | GUEST,
+        DAVIS | 1 << 16,
+        FREEZE | 1 << 16 | COMPUTER | (2 * GUEST),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let expected = [GUEST_ID_SPAN + DAVIS, DAVIS, 2 * GUEST_ID_SPAN + FREEZE];
+    // The stage and its enemies are those of the host.
+    for (mode, map) in [(1, 0), (2, 50)] {
+        assert_in_step(&mut clients, mode, map, slots);
+        for app in &clients {
+            assert_eq!(ids(app)[..3], expected);
+            assert!(ids(app)[3..].iter().all(|&id| id < GUEST_ID_SPAN));
+        }
+    }
+    let mut versus = slots;
+    versus[1] = DAVIS | 2 << 16;
+    assert_in_step(&mut clients, 0, 0, versus);
+
+    // The seat only has a number for the guest, so the relay keeps those apart who count the same
+    // guests another way around.
+    let build = clients[0].online_build();
+    assert_eq!(build, clients[1].online_build());
+    assert_ne!(build, app_with_guests("ver3,ntsd").online_build());
+    assert_ne!(build, app_with_guests("ntsd").online_build());
+}
+
+#[test]
+fn a_match_with_an_unknown_fighter_does_not_begin() {
+    let begins = |app: &mut Lf2App, fighter: u32| {
+        let slots = [DAVIS | 1 << 16, fighter | 1 << 16, 0, 0, 0, 0, 0, 0];
+        app.online_begin(1, 0, 1, 7, 0, slots)
+    };
+    let mut app = app_with_guests("ntsd");
+    let unknown = [
+        999,
+        999 | GUEST,
+        // There is no second guest, and nothing is known of the last four bits.
+        DAVIS | (2 * GUEST),
+        DAVIS | (7 * GUEST),
+        DAVIS | 1 << 28,
+        DAVIS | 1 << 31,
+    ];
+    for fighter in unknown {
+        assert!(!begins(&mut app, fighter), "{fighter:#x}");
+        assert!(!app.online.active && !app.in_battle());
+    }
+    assert!(begins(&mut app, DAVIS | GUEST));
+    assert!(
+        !begins(&mut self::app(), DAVIS | GUEST),
+        "without the guest"
+    );
+}
+
+/// Kate's people and those of NTSD go through stages together, on two computers.
+#[test]
+#[ignore = "requires dist/"]
+fn real_guests_and_hosts_play_stages_together() {
+    let dist = DistDir::locate();
+    let mut clients = [(); 2].map(|()| {
+        let mut app = Lf2App::new(Edition::Kate3, true);
+        dist.load_into(Edition::Kate3, DATA_EXTENSIONS, &mut app.vfs);
+        dist.load_guest_into(Edition::Ntsd, DATA_EXTENSIONS, &mut app.vfs);
+        app.set_guests("ntsd");
+        assert!(app.load_edition_internal(Edition::Kate3, false) > 0);
+        app
+    });
+    let team = |fighter: u32| fighter | 1 << 16;
+    let theirs: Vec<u32> = {
+        let roster = &clients[0].db.as_ref().unwrap().roster;
+        let guests = roster.iter().filter(|entry| entry.id != u32::MAX);
+        let ids = guests.filter_map(|entry| entry.id.checked_sub(GUEST_ID_SPAN));
+        ids.collect()
+    };
+    assert!(theirs.len() > 30);
+    // Two of them at a time, next to Louis and a computer, so that everybody gets a turn.
+    let maps = [(1, 0), (1, 10), (1, 20), (2, 50)];
+    for (n, pair) in theirs.chunks(2).enumerate() {
+        let first = team(pair[0]) | GUEST;
+        let last = team(*pair.last().unwrap()) | GUEST | COMPUTER;
+        let (mode, map) = maps[n % maps.len()];
+        let slots = [first, team(6), last, 0, 0, 0, 0, 0];
         assert_in_step(&mut clients, mode, map, slots);
     }
 }

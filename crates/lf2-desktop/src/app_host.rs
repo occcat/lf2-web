@@ -13,9 +13,10 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
-use lf2_app::{HostCallbackEvent, Lf2App, RecentServers};
+use lf2_app::{HostCallbackEvent, Lf2App, RecentServers, SceneId};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
+use lf2_core::ObjectKey;
 use lf2_data::guest_path;
 use lf2_net::MatchLobby;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,7 +44,7 @@ pub struct AppDesktopHost {
     /// Get ready in a room without being asked.
     pub(crate) room_unattended: bool,
     /// The fighter and the team that the command line named for the room it enters.
-    pub(crate) room_choice: Option<(Option<u32>, Option<u32>)>,
+    pub(crate) room_choice: Option<(Option<ObjectKey>, Option<u32>)>,
     /// The run is about one match in a room and ends with it.
     pub(crate) room_run: bool,
     pub(crate) room_over: bool,
@@ -53,6 +54,10 @@ pub struct AppDesktopHost {
     assets_dir: PathBuf,
     title: String,
     mounted_files: usize,
+    /// The guests that the player chose. A room may bring others for as long as it lasts.
+    own_guests: Vec<Edition>,
+    /// The guests whose files are all there.
+    pub(crate) mounted_guests: Vec<Edition>,
     pending_bgm: VecDeque<BgmCommand>,
     fullscreen_toggle: bool,
     /// Where the player's control settings are kept. Without a place they last for this run.
@@ -92,23 +97,43 @@ impl AppDesktopHost {
         }
     }
 
-    /// Why this game cannot be played online, for the lobby.
-    pub(crate) fn offline_only(&self) -> Option<&'static str> {
-        let has_guests = self.app.guests().next().is_some();
-        has_guests.then_some("Not with --guests. Start the game without it.")
+    /// Loads the edition again with the fighters of `guests`, for a room that plays with them. The
+    /// lobby stays as it is. The error says what is missing.
+    pub(crate) fn load_guests(&mut self, guests: &[Edition]) -> Result<(), String> {
+        for &guest in guests {
+            if !self.mounted_guests.contains(&guest) {
+                let files = mount_guest_into_vfs(&self.assets_dir, guest, &mut self.app.vfs)?;
+                self.mounted_files += files;
+                self.mounted_guests.push(guest);
+            }
+        }
+        let names: Vec<&str> = guests.iter().map(|guest| guest.as_str()).collect();
+        self.app.set_guests(&names.join(","));
+        let loaded = self.app.reload_edition_assets();
+        self.app.router.change_scene(SceneId::NetLobby, None);
+        self.title = window_title(&self.app);
+        match &self.app.load_error {
+            Some(err) if !loaded => Err(err.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Goes back to the guests that the player chose, once a room with others is over.
+    pub(crate) fn load_own_guests(&mut self) {
+        let has_own = self.app.guests().eq(self.own_guests.iter().copied());
+        if self.app.manifest_loaded && has_own {
+            return;
+        }
+        let own = self.own_guests.clone();
+        if let Err(err) = self.load_guests(&own) {
+            // They were there before.
+            eprintln!("[lf2-desktop] {err}");
+        }
     }
 
     pub(crate) fn new(app: Lf2App, assets_dir: PathBuf, mounted_files: usize) -> Self {
-        let guests: String = app.guests().map(|g| format!(" + {}", g.as_str())).collect();
-        let title = format!(
-            "LF2 · Pure Rust 64-Bit ({}{guests}{})",
-            app.edition().as_str(),
-            if app.manifest_loaded {
-                ""
-            } else {
-                " · No Assets"
-            }
-        );
+        let title = window_title(&app);
+        let guests: Vec<Edition> = app.guests().collect();
         let mut host = Self {
             app,
             lobby: None,
@@ -124,6 +149,8 @@ impl AppDesktopHost {
             assets_dir,
             title,
             mounted_files,
+            own_guests: guests.clone(),
+            mounted_guests: guests,
             pending_bgm: VecDeque::new(),
             fullscreen_toggle: false,
             controls_dir: None,
@@ -434,6 +461,19 @@ fn is_engine_asset_ext(lower_path: &str) -> bool {
         || lower_path.ends_with(".lua")
 }
 
+fn window_title(app: &Lf2App) -> String {
+    let guests: String = app.guests().map(|g| format!(" + {}", g.as_str())).collect();
+    format!(
+        "LF2 · Pure Rust 64-Bit ({}{guests}{})",
+        app.edition().as_str(),
+        if app.manifest_loaded {
+            ""
+        } else {
+            " · No Assets"
+        }
+    )
+}
+
 /// Mounts assets from either `dist/manifests/<edition>.json` -> `dist/cas/*` or a raw LF2
 /// directory tree (`data/`, `bg/`, `sprite/`, `sys/`) into `vfs`.
 pub fn mount_assets_into_vfs(
@@ -631,7 +671,7 @@ mod tests {
     use super::*;
     use crate::host::FB_BYTE_LEN;
     use lf2_app::scenes::options::{key_box, FULLSCREEN_BUTTON, SAVE_BUTTON};
-    use lf2_app::{NetLobbyState, SceneId};
+    use lf2_app::NetLobbyState;
     use lf2_core::constants::VirtualKey;
     use lf2_core::CtrlAction;
     use lf2_render::Rect;

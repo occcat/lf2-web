@@ -1104,6 +1104,7 @@ test('whoever comes back without the match ends it for all, before getting the s
       const back = fresh();
       back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game});
       assert.deepEqual(types(back), ['seat', 'room'], 'as from an older relay');
+      if (!noticed) assert.deepEqual(types(b).slice(-1), ['left'], 'nothing goes to the old line after that');
       assert.deepEqual([back.last('room').phase, back.last('room').slot], ['lobby', 1]);
       for (const p of [a, c]) {
         assert.equal(p.last('ended').reason, '有玩家断线，本局已结束');
@@ -1242,6 +1243,14 @@ test('nobody runs out of time while somebody is away, and then everybody has all
     lose(s, away);
     lasts(s, 90000);
   }
+  // After that it is again a matter of who was heard of last.
+  const later = holding(), game = later.begin();
+  lose(later, 10000);
+  for (let i = 0; i < 40; i++) {
+    later.tick(1000);
+    talk(later.team, game);
+  }
+  lasts(later, 20000);
   // Somebody is done, and the one who is away is not.
   const s = holding(), g = s.begin();
   s.team[0].post({...g, type: 'finish', frame: 500, hash: 1, result: 1});
@@ -1483,9 +1492,11 @@ test('a signal goes to one player of a rollback match, and only between those wh
   b.post({...next, ...hello, to: 0});
   assert(!heard().flat().some(e => e.type === 'signal'));
 
-  const other = apart([1, 1], {rollback: false}, {}, () => ({rtc: 1}));
-  other.team[0].post({...other.prepare(), ...hello});
-  assert.equal(other.team[1].last('signal'), undefined, 'the relay leads');
+  for (const [rollback, rtc] of [[false, 1], [true, undefined]]) {
+    const other = apart([1, 1], {rollback}, {}, () => ({rtc}));
+    other.team[0].post({...other.prepare(), ...hello});
+    assert.equal(other.team[1].last('signal'), undefined, rollback ? 'nobody can use it' : 'the relay leads');
+  }
 });
 
 test('the longest signal goes through every transport', {timeout: 10000}, async t => {

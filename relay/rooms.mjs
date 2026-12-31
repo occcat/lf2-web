@@ -179,7 +179,7 @@ export class Rooms {
     }
     publish(room);
     // Perhaps the match began while this player was away. Whoever has begun already pays no attention.
-    if (g?.rollback && room.game === g && room.phase === 'playing') peer.send(go(g));
+    if (g?.rollback && room.phase === 'playing') peer.send(go(g));
   }
 
   prepare(room) {

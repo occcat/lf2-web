@@ -5,12 +5,12 @@
 mod small_edition;
 
 use lf2_app::{Lf2App, SceneId};
-use lf2_core::{CtrlAction, Edition, GUEST_ID_SPAN, MAX_OBJECTS};
+use lf2_core::{CtrlAction, Edition, GameMode, GUEST_ID_SPAN, MAX_OBJECTS};
 use lf2_data::{guest_path, DataError};
 use lf2_render::encode_bmp_24bpp_dims;
 use serde_json::Value;
-use small_edition::files;
-use std::collections::BTreeSet;
+use small_edition::{files, play_to_next_stage};
+use std::collections::{BTreeMap, BTreeSet};
 
 const TICK_MS: f64 = 33.0;
 /// Davis of the guest. The host has one with the number 11 as well.
@@ -46,6 +46,30 @@ fn open_with(guests: &str, at_first: impl Fn(&str) -> bool) -> Lf2App {
 
 fn open(guests: &str) -> Lf2App {
     open_with(guests, |_| true)
+}
+
+/// The host with a guest on a page that has only loaded what the title screen needs.
+fn page() -> Lf2App {
+    let layers = json(&open("ntsd").asset_layers_json());
+    let (late, early) = (texts(&layers["late"]), texts(&layers["early"]));
+    let is_late = |path: &str| late.contains(&path) && !early.contains(&path);
+    let mut app = open_with("ntsd", |path| !is_late(path));
+    let server = server();
+    let names: Vec<&str> = server.iter().map(|(path, _)| path.as_str()).collect();
+    let taken = app.expect_files(&names.join("\n"));
+    assert_eq!(taken, late.len() - early.len());
+    app
+}
+
+fn missing(app: &Lf2App) -> Vec<String> {
+    app.missing_files().map(str::to_string).collect()
+}
+
+fn deliver(app: &mut Lf2App, paths: &[String]) {
+    let server: BTreeMap<_, _> = server().into_iter().collect();
+    for path in paths {
+        app.vfs.write_file(path, server[path].clone());
+    }
 }
 
 fn json(text: &str) -> Value {
@@ -119,13 +143,14 @@ fn guests_come_and_go_when_an_edition_is_loaded() {
 }
 
 /// Steps through the fighters of the first seat, up to "Random" again.
-fn choices(app: &mut Lf2App) -> Vec<i64> {
+fn choices(app: &mut Lf2App, mode: GameMode) -> Vec<i64> {
     let tap = |app: &mut Lf2App, action: CtrlAction| {
         let key = app.router.control_cfg.players[0].keys[action as usize] as u8;
         app.send_vk_down(key);
         app.send_vk_up(key);
         app.step_one_tick();
     };
+    app.router.char_select.selected_mode = mode;
     app.router.change_scene(SceneId::CharSelect, None);
     tap(app, CtrlAction::Attack);
     let mut ids = Vec::new();
@@ -148,15 +173,18 @@ fn choices(app: &mut Lf2App) -> Vec<i64> {
 #[test]
 fn the_selection_offers_the_heroes_of_both_editions() {
     let guest = i64::from(GUEST_ID_SPAN);
-    assert_eq!(choices(&mut open("")), [11, 10]);
-    let mut app = open("ntsd");
-    assert_eq!(choices(&mut app), [11, 10, guest + 11, guest + 10]);
-    // The others are as hidden as they are at home.
-    app.unlock_lf2net();
-    app.router.change_scene(SceneId::ModeSelect, None);
-    let everybody = [11, 10, 30, 36].map(|id| [id, guest + id]);
-    let everybody: BTreeSet<i64> = everybody.into_iter().flatten().collect();
-    assert_eq!(BTreeSet::from_iter(choices(&mut app)), everybody);
+    // Survival is one of the stages.
+    for mode in [GameMode::Vs, GameMode::Stage] {
+        assert_eq!(choices(&mut open(""), mode), [11, 10]);
+        let mut app = open("ntsd");
+        assert_eq!(choices(&mut app, mode), [11, 10, guest + 11, guest + 10]);
+        // The others are as hidden as they are at home.
+        app.unlock_lf2net();
+        app.router.change_scene(SceneId::ModeSelect, None);
+        let everybody = [11, 10, 30, 36].map(|id| [id, guest + id]);
+        let everybody: BTreeSet<i64> = everybody.into_iter().flatten().collect();
+        assert_eq!(BTreeSet::from_iter(choices(&mut app, mode)), everybody);
+    }
 }
 
 #[test]
@@ -200,16 +228,10 @@ fn the_files_of_a_guest_come_when_a_match_needs_them() {
     });
     assert_eq!(first, faces.as_flattened());
 
-    let is_late = |path: &str| late.contains(&path) && !early.contains(&path);
-    let mut app = open_with("ntsd", |path| !is_late(path));
-    let names: Vec<&str> = server.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(
-        app.expect_files(&names.join("\n")),
-        late.len() - early.len()
-    );
+    let mut app = page();
     app.quick_vs(GUEST_DAVIS, 10, 0);
     assert!(app.waits_for_files());
-    let missing: Vec<String> = app.missing_files().map(str::to_string).collect();
+    let missing = missing(&app);
     let theirs = [
         "sprite/davis.bmp",
         "sprite/davis_1.bmp",
@@ -222,12 +244,78 @@ fn the_files_of_a_guest_come_when_a_match_needs_them() {
         theirs.map(|path| guest_path(Edition::Ntsd, path))
     );
     assert!(missing[5..].iter().all(|path| !path.starts_with(&folder)));
-    for path in missing {
-        let (_, bytes) = server.iter().find(|(name, _)| *name == path).unwrap();
-        app.vfs.write_file(&path, bytes.clone());
+    deliver(&mut app, &missing);
+    load(&mut app);
+    assert!(app.in_battle() && shows_blue(&mut app));
+}
+
+/// The stage, its enemies and its arena are those of the host, and the player is a guest.
+#[test]
+fn a_guest_plays_the_stages_of_the_host() {
+    let theirs = |path: &String| path.starts_with(&guest_path(Edition::Ntsd, ""));
+    let mut app = page();
+    app.quick_stage(GUEST_DAVIS, 100);
+    assert!(app.waits_for_files());
+    let (guest, host): (Vec<_>, Vec<_>) = missing(&app).into_iter().partition(theirs);
+    let of_davis = [
+        "sprite/davis.bmp",
+        "sprite/davis_1.bmp",
+        "sprite/ball.bmp",
+        "data/davis.wav",
+        "data/ball.wav",
+    ];
+    assert_eq!(guest, of_davis.map(|path| guest_path(Edition::Ntsd, path)));
+    for path in ["bg/hall.bmp", "sprite/unused.bmp", "sprite/unused_1.bmp"] {
+        assert!(host.iter().any(|missing| missing == path), "{host:?}");
+    }
+    // Those of the player alone are not enough.
+    deliver(&mut app, &guest);
+    for _ in 0..50 {
+        app.tick_with_dt_ms(TICK_MS);
+    }
+    assert!(app.waits_for_files() && missing(&app) == host);
+    deliver(&mut app, &host);
+
+    // Two stages of the first chapter, then the next chapter in another arena.
+    for next in [1, 10] {
+        load(&mut app);
+        assert!(app.in_battle() && shows_blue(&mut app));
+        app.tick_with_dt_ms(TICK_MS);
+        assert!(app.world.stage_runtime.phase_spawned);
+        let db = app.db.clone().unwrap();
+        let there = (0..MAX_OBJECTS).filter(|&slot| app.world.pool.exists[slot]);
+        let ids = there.map(|slot| db.file(app.world.pool.slots[slot].file_idx).unwrap().id);
+        let (player, enemies): (Vec<_>, Vec<_>) = ids.partition(|&id| id >= GUEST_ID_SPAN);
+        assert_eq!(player, [GUEST_DAVIS as u32]);
+        assert!(
+            enemies.contains(&30) && enemies.contains(&36),
+            "{enemies:?}"
+        );
+
+        // As if the enemies of the next stage were not the ones of this one.
+        let late = ["sprite/unused.bmp", "sprite/unused_1.bmp"];
+        assert!(late.iter().all(|path| app.vfs.unlink(path)));
+        assert_eq!(play_to_next_stage(&mut app), next);
+        assert!(app.waits_for_files());
+        let missing = missing(&app);
+        assert!(late.iter().all(|path| missing.iter().any(|m| m == path)));
+        assert!(!missing.iter().any(theirs), "the player is there already");
+        deliver(&mut app, &missing);
     }
     load(&mut app);
     assert!(app.in_battle() && shows_blue(&mut app));
+}
+
+#[test]
+fn a_guest_survives_as_well() {
+    let mut app = page();
+    app.quick_stage(GUEST_DAVIS, 150);
+    let theirs = guest_path(Edition::Ntsd, "sprite/davis.bmp");
+    assert!(app.waits_for_files() && missing(&app).contains(&theirs));
+    let missing = missing(&app);
+    deliver(&mut app, &missing);
+    load(&mut app);
+    assert!(app.in_battle() && app.world.is_survival_stage && shows_blue(&mut app));
 }
 
 /// What a guest brings is read-only for the match, so going back and playing it again gives the same.

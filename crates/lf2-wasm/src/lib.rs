@@ -1623,6 +1623,25 @@ jump_distancez 3.0
         );
         assert_eq!(lf2_web_reload_edition(), 1);
         assert_eq!(fighters(), [true, true]);
+        with_host(|host| {
+            let options = host.app.online_options_json();
+            assert!(options.ends_with(r#","guests":["ntsd"]}"#), "{options}");
+        });
+
+        // In a room, the seat says which edition its fighter comes from.
+        let davis = |team: u32, edition: u32| 11 | team << 16 | edition << 25;
+        let begin = |theirs: u32| {
+            lf2_web_online_begin(0, 2, 1, 7, 0, davis(1, 0), theirs, 0, 0, 0, 0, 0, 0)
+        };
+        assert_eq!(begin(davis(2, 2)), 0, "there is only one guest");
+        assert_eq!(begin(davis(2, 1)), 1);
+        with_host(|host| {
+            let (world, db) = (&host.app.world, host.app.db.as_ref().unwrap());
+            let ids = [0, 1].map(|slot| db.file(world.pool.slots[slot].file_idx).unwrap().id);
+            assert_eq!(ids, [11, 100_011]);
+        });
+        lf2_web_online_end();
+        assert_eq!(lf2_web_rollback_rules(), 0, "such a room plays in lockstep");
 
         // One whose files are missing keeps the edition from loading.
         assert_eq!(invite("ntsd,ver1"), 2);

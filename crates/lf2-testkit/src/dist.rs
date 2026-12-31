@@ -9,6 +9,8 @@ use lf2_data::AssetDb;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::manifest::{EditionManifest, ManifestEntry};
 #[cfg(not(target_arch = "wasm32"))]
+use lf2_data::guest_path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -152,6 +154,15 @@ impl DistDir {
         for entry in &self.manifest(edition).entries {
             if entry.has_extension(extensions) {
                 vfs.write_file(&entry.logical_path, self.read(entry));
+            }
+        }
+    }
+
+    /// Like [`Self::load_into`], but to where the engine looks for the files of a guest.
+    pub fn load_guest_into(&self, guest: Edition, extensions: &[&str], vfs: &mut MemoryVfs) {
+        for entry in &self.manifest(guest).entries {
+            if entry.has_extension(extensions) {
+                vfs.write_file(&guest_path(guest, &entry.logical_path), self.read(entry));
             }
         }
     }

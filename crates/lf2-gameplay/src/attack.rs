@@ -4,7 +4,8 @@
 
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, HitSpark};
-use crate::object::{Object, ObjectPool};
+use crate::object::{Object, ObjectPool, OccupiedSlots};
+use crate::pose::{Pose, FIRE, ICE};
 use lf2_core::{
     clamp_spark_coord, is_itr_bdy_overlap, FileIdx, Lf2Prng, ObjSlot, VisualRng, BAT_CHASE_DAT,
     CRIMINAL_DAT, EFFECT_BLEED, EFFECT_FIRE, EFFECT_FIRE_EXPLODE, EFFECT_FIRE_EXPLODE_ALT,
@@ -248,6 +249,7 @@ pub fn does_attack_success(
         .unwrap_or(false);
 
     let (attacker, injured) = pool.pair_mut(attacker_slot, injured_slot).unwrap();
+    let i_frozen = injured.is_frozen_in(injured.frame_id1);
 
     for (itr_id, itr) in a_itrs.iter().enumerate() {
         for bdy in i_bdys {
@@ -274,7 +276,7 @@ pub fn does_attack_success(
                 {
                     break;
                 }
-                if itr.effect == EFFECT_FREEZE && (200..=202).contains(&i_fid1) {
+                if itr.effect == EFFECT_FREEZE && ((200..=202).contains(&i_fid1) || i_frozen) {
                     break;
                 }
                 if itr.effect == EFFECT_FIRE
@@ -300,6 +302,7 @@ pub fn does_attack_success(
                 || itr.kind == ITR_WHIRLWIND_ICE
                 || itr.kind == ITR_WHIRLWIND_WIND)
                 && i_f1.state != STATE_ICE
+                && !i_frozen
                 && i_f1.state != STATE_PICKED_CAUGHT
                 && (inj_file.original_id != FREEZE_COLUMN_DAT
                     || (att_file.original_id == FREEZE_COLUMN_DAT
@@ -336,6 +339,7 @@ pub fn does_attack_success(
                 if h_team == injured.team
                     && h_team != 0
                     && i_f1.state != STATE_ICE
+                    && !i_frozen
                     && !matches!(
                         inj_file.obj_type,
                         TYPE_LIGHT_WEAPON | TYPE_HEAVY_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK
@@ -682,6 +686,19 @@ pub fn attack_process(
             }
         }
 
+        // Somebody from another edition may have no frame to be held in. Then the grab is a mere hit.
+        let grabbed = if matches!(eff.kind, ITR_CATCH | ITR_CATCH_INJURED) {
+            let act = eff.caught_act_1;
+            let act = if (act as usize) < MAX_FRAMES { act } else { 0 };
+            let pose = Pose::of_victim(db, att_fidx, inj_fidx, act);
+            if pose.is_none() {
+                eff.kind = ITR_NORMAL_ATTACK;
+            }
+            pose
+        } else {
+            None
+        };
+
         // Pre-query injured's held weapon / catcher / credit owner before pair_mut
         let credit_slot = credit_owner_slot(pool, aid);
         let inj_held_weapon: Option<(usize, i32)> = {
@@ -742,21 +759,17 @@ pub fn attack_process(
 
         {
             let (attacker, injured) = pool.pair_mut(attacker_slot, ObjSlot(iid as u16)).unwrap();
+            let inj_s1 = injured.state_in(injured.frame_id1, inj_f1.state);
+            let inj_s4 = injured.state_in(injured.frame_id4, inj_f4.state);
 
             if eff.kind == ITR_NORMAL_ATTACK {
                 let mut is_bleed = 0i32;
                 let defended = inj_file.obj_type == TYPE_CHARACTER
                     && is_defended_hit(
-                        attacker,
-                        att_traits,
-                        injured,
-                        inj_traits,
-                        inj_f1.state,
-                        inj_f4.state,
-                        &eff,
+                        attacker, att_traits, injured, inj_traits, inj_s1, inj_s4, &eff,
                     );
 
-                if goes_on_at_chest(att_file, injured, inj_file, inj_f1.state, defended, &eff) {
+                if goes_on_at_chest(att_file, injured, inj_file, inj_s1, defended, &eff) {
                     // A blow that is warded off does a tenth, which leaves nothing of so little.
                     if !defended {
                         let dmg = injury_to(injured, &eff);
@@ -853,11 +866,15 @@ pub fn attack_process(
                     };
                     need_spark = Some((spark_owner_idx, spark));
                 }
+            } else if let Some(pose) = grabbed {
+                apply_catch_grab(
+                    attacker, aid as i32, att_file, injured, injured_id, inj_file, &eff, pose,
+                );
             } else {
                 apply_non_zero_itr(
+                    db,
                     attacker,
                     aid,
-                    att_file,
                     injured,
                     iid,
                     inj_file,
@@ -1056,6 +1073,7 @@ fn apply_plain_hit(
     out_is_bleed: &mut i32,
 ) -> bool {
     injured.bdefend = 45;
+    let was_frozen = injured.state_in(injured.frame_id3, inj_f3.state) == STATE_ICE;
 
     // Criminal hostage rescue. They belong to the stages of the edition being played, whose guests
     // have other numbers.
@@ -1104,7 +1122,7 @@ fn apply_plain_hit(
     // stagger, and takes that much more to be knocked down later.
     injured.fall += fall_of(eff);
 
-    if inj_f3.state == STATE_ICE
+    if was_frozen
         || inj_f4.state == STATE_FALLING
         || matches!(
             injured_type,
@@ -1409,10 +1427,11 @@ fn apply_plain_hit(
 
     if (eff.effect == EFFECT_ICE || eff.effect == EFFECT_FREEZE)
         && injured_type == TYPE_CHARACTER
-        && inj_f3.state != STATE_ICE
+        && !was_frozen
     {
-        injured.frame_id1 = 200;
-        injured.wait_counter = 0;
+        if let Some(pose) = Pose::of_victim(db, attacker.file_idx, injured.file_idx, ICE) {
+            pose.strike_afresh(injured);
+        }
         audio.push(AudioEvent::FixedSound {
             world_x: injured.x,
             fixed_id: 14,
@@ -1424,8 +1443,9 @@ fn apply_plain_hit(
         || (eff.effect == EFFECT_FIRE_NO_SOUND && inj_f3.state != STATE_BURNING))
         && injured_type == TYPE_CHARACTER
     {
-        injured.frame_id1 = 203;
-        injured.wait_counter = 0;
+        if let Some(pose) = Pose::of_victim(db, attacker.file_idx, injured.file_idx, FIRE) {
+            pose.strike_afresh(injured);
+        }
         audio.push(AudioEvent::FixedSound {
             world_x: injured.x,
             fixed_id: 16,
@@ -1726,9 +1746,9 @@ fn apply_defended_hit(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_non_zero_itr(
+    db: &AssetDb,
     attacker: &mut Object,
     aid: usize,
-    att_file: &lf2_data::FileDef,
     injured: &mut Object,
     iid: usize,
     inj_file: &lf2_data::FileDef,
@@ -1747,13 +1767,6 @@ fn apply_non_zero_itr(
 
     if kind == ITR_SUPER_PUNCH {
         injured.can_hit_flag = 3;
-        return;
-    }
-
-    if kind == ITR_CATCH_INJURED || kind == ITR_CATCH {
-        apply_catch_grab(
-            attacker, aid as i32, att_file, injured, iid as i32, inj_file, eff,
-        );
         return;
     }
 
@@ -1972,8 +1985,9 @@ fn apply_non_zero_itr(
                         dmg: dmg as u32,
                     });
                 }
-                injured.frame_id1 = 200;
-                injured.wait_counter = 0;
+                if let Some(pose) = Pose::of_victim(db, attacker.file_idx, injured.file_idx, ICE) {
+                    pose.strike_afresh(injured);
+                }
                 audio.push(AudioEvent::FixedSound {
                     world_x: injured.x,
                     fixed_id: 14,
@@ -2075,7 +2089,8 @@ fn apply_non_zero_itr(
 }
 
 /// Applies grab positioning including `a7a3cc7`/`99f52ba` `BAT_CHASE_DAT` facing preservation
-/// and single-truncation `half_shift` symmetry.
+/// and single-truncation `half_shift` symmetry. `pose` is what `eff` does to the injured.
+#[allow(clippy::too_many_arguments)]
 fn apply_catch_grab(
     attacker: &mut Object,
     attacker_id: i32,
@@ -2084,6 +2099,7 @@ fn apply_catch_grab(
     injured_id: i32,
     inj_file: &lf2_data::FileDef,
     eff: &Itr,
+    pose: Pose,
 ) {
     injured.x_velocity = 0.0;
     attacker.x_velocity = 0.0;
@@ -2102,13 +2118,9 @@ fn apply_catch_grab(
     } else {
         0
     };
-    let v_act = if (eff.caught_act_1 as usize) < MAX_FRAMES {
-        eff.caught_act_1
-    } else {
-        0
-    };
+    let v_act = pose.frame;
     attacker.frame_id1 = c_act;
-    injured.frame_id1 = v_act;
+    pose.strike(injured);
 
     let (af_cx, af_cy, att_cpx) = att_file
         .frames
@@ -2120,8 +2132,14 @@ fn apply_catch_grab(
         .get(v_act as usize)
         .map(|f| (f.centery, f.cpoint.x))
         .unwrap_or((0, 0));
-    // `0x0042E100` looks this one up in the file of whoever catches, for both kinds of catch.
-    let vf_cx = att_file.frames.get(v_act as usize).map_or(0, |f| f.centerx);
+    // `0x0042E100` looks this one up in the file of whoever catches, for both kinds of catch. Between
+    // two editions that would be a frame of something else.
+    let named_in = if att_file.guest == inj_file.guest {
+        att_file
+    } else {
+        inj_file
+    };
+    let vf_cx = (named_in.frames.get(v_act as usize)).map_or(0, |f| f.centerx);
 
     attacker.x_position = f64::from(attacker.x);
     attacker.y_position = f64::from(attacker.y);
@@ -2159,10 +2177,8 @@ pub fn process_all_attacks(
     mode: u32,
     counter_12: i32,
 ) {
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         let o = &mut pool.slots[i];
         o.successful_attacks = 0;
         o.attackable_distance = 1000;
@@ -2172,46 +2188,43 @@ pub fn process_all_attacks(
 
     crate::entity::world_step_collisions(pool, db, rng, mode);
 
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            if let Some(f) = db.file(pool.slots[i].file_idx) {
-                if f.obj_type == TYPE_CHARACTER {
-                    attack_process(
-                        pool,
-                        db,
-                        rng,
-                        visual_rng,
-                        audio,
-                        ObjSlot(i as u16),
-                        counter_12,
-                    );
-                }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        if let Some(f) = db.file(pool.slots[i].file_idx) {
+            if f.obj_type == TYPE_CHARACTER {
+                attack_process(
+                    pool,
+                    db,
+                    rng,
+                    visual_rng,
+                    audio,
+                    ObjSlot(i as u16),
+                    counter_12,
+                );
             }
         }
     }
 
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            if let Some(f) = db.file(pool.slots[i].file_idx) {
-                if f.obj_type > 0 {
-                    attack_process(
-                        pool,
-                        db,
-                        rng,
-                        visual_rng,
-                        audio,
-                        ObjSlot(i as u16),
-                        counter_12,
-                    );
-                }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        if let Some(f) = db.file(pool.slots[i].file_idx) {
+            if f.obj_type > 0 {
+                attack_process(
+                    pool,
+                    db,
+                    rng,
+                    visual_rng,
+                    audio,
+                    ObjSlot(i as u16),
+                    counter_12,
+                );
             }
         }
     }
 
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            pool.slots[i].successful_attacks = 0;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        pool.slots[i].successful_attacks = 0;
     }
 }
 

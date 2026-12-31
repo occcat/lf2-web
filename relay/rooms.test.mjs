@@ -548,7 +548,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.equal(b.events.length, seen);
   assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
   for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
-  assert.equal(b.last('seat').rev, 2);
+  assert.equal(b.last('seat').rev, 3);
 
   // It stays with the seat, over a lost line as well, and goes with the player.
   x.post({...base, type: 'join', code});
@@ -557,7 +557,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
   const back = fresh();
   back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
-  assert.equal(back.last('seat').rev, 2);
+  assert.equal(back.last('seat').rev, 3);
   assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
   back.post({type: 'leave'});
   assert.deepEqual(ping(x).rtts, [41, 80]);
@@ -854,4 +854,141 @@ test('datagrams go through every transport, and a long message does not cost a U
   assert.deepEqual(await collect(team[0], 14), back);
   team[3].send({type: 'ping', time: 9});
   assert.equal((await team[3].get('pong')).time, 9);
+});
+
+test('a rollback match has a result when everybody tells the same', () => {
+  const {team: [a, b, c], room, begin, tick} = apart([1, 1, 1]), g = begin();
+  const done = (p, more) => p.post({...g, type: 'finish', frame: 900, hash: 7, result: 2, ...more});
+  done(a);
+  done(a, {hash: 8}); // Only the first counts.
+  for (const wrong of [{frame: 0}, {frame: 216001}, {frame: 1.5}, {frame: undefined}, {hash: -1}, {hash: null}, {result: 5}, {result: -2},
+    {result: undefined}, {game: 'other'}, {epoch: 9}]) done(b, wrong);
+  b.post({...g, type: 'check', frame: 900, hash: 7});
+  done(b);
+  assert.equal(room.phase, 'playing');
+  // Those who are done help the last one to get there.
+  c.events.length = 0;
+  a.post({...g, type: 'dgram', out: [[2, 'AAAA']]});
+  assert.equal(c.last('dgram').from, 0);
+  tick(20000);
+  assert.equal(room.phase, 'playing');
+  done(c);
+  for (const p of [a, b, c]) assert.deepEqual([p.last('ended').reason, p.last('ended').result], ['对局结束', 2]);
+  assert.equal(room.phase, 'lobby');
+  assert.notEqual(begin().game, g.game);
+
+  for (const [frame, result] of [[1, -1], [216000, 0]]) {
+    const {team, begin} = apart([1, 1]), g = begin();
+    for (const p of team) p.post({...g, type: 'finish', frame, hash: 0, result});
+    assert.equal(team[0].last('ended').result, result);
+  }
+});
+
+test('results that differ in anything end a rollback match without one', () => {
+  for (const [other, frame] of [[{hash: 8}, 900], [{result: 1}, 900], [{frame: 899}, 899], [{frame: 901}, 900]]) {
+    for (const swap of [false, true]) {
+      const {team, room, begin} = apart([1, 1]), g = begin();
+      const votes = [{}, other];
+      if (swap) votes.reverse();
+      for (const [i, p] of team.entries()) p.post({...g, type: 'finish', frame: 900, hash: 7, result: 2, ...votes[i]});
+      assert.equal(room.phase, 'lobby');
+      assert.deepEqual([team[0].last('ended').reason, team[0].last('ended').result], [`第 ${frame} 帧状态不一致，本局已停止`, undefined]);
+    }
+  }
+});
+
+test('after the first result the others have 20 seconds, whether they talk or not', () => {
+  for (const talk of [false, true]) {
+    const {team: [a, b], room, begin, tick} = apart([1, 1]), g = begin();
+    for (let i = 0; i < 19; i++) {
+      tick(1000);
+      b.post({...g, type: 'dgram', out: [[0, 'AAAA']]});
+    }
+    a.post({...g, type: 'finish', frame: 500, hash: 1, result: 1});
+    // The first player has not sent a datagram for longer than that by now, and does not have to any more.
+    for (let i = 0; i < 20; i++) {
+      tick(1000);
+      if (talk) for (const [i, p] of [a, b].entries()) p.post({...g, type: 'dgram', out: [[1 - i, 'AAAA']]});
+    }
+    assert.equal(room.phase, 'playing', String(talk));
+    tick(1);
+    assert.match(b.last('ended').reason, /等待玩家超时/);
+  }
+});
+
+test('whoever finds the states apart stops the match', () => {
+  for (const ready of [true, false]) {
+    const {team: [a, b], room, begin, prepare} = apart([1, 1]), g = ready ? begin() : prepare(), phase = room.phase;
+    for (const wrong of [{frame: -1}, {frame: '60'}, {frame: undefined}, {frame: 60, game: 'other'}, {frame: 60, epoch: 9}])
+      b.post({...g, type: 'desync', ...wrong});
+    assert.equal(room.phase, phase);
+    b.post({...g, type: 'desync', frame: 60});
+    for (const p of [a, b]) assert.deepEqual([p.last('ended').reason, p.last('ended').result], ['第 60 帧状态不一致，本局已停止', undefined]);
+  }
+  // The relay compares the states by itself in the other matches.
+  const {team: [a], room, start} = players(2);
+  a.post({...start(), type: 'desync', frame: 60});
+  assert.equal(room.phase, 'playing');
+});
+
+test('a rollback match does not survive a lost line, and the player comes back to the lobby', () => {
+  for (const ready of [true, false]) {
+    const {team: [a, b, c], room, rooms, fresh, begin, prepare, tick} = apart([1, 1, 1]);
+    const g = ready ? begin() : prepare(), {ticket} = b.last('seat');
+    rooms.detach(b);
+    for (const p of [a, c]) {
+      assert.equal(p.last('ended').reason, '有玩家断线，本局已结束');
+      assert.deepEqual([p.last('room').phase, p.last('room').players.map(p => p.connected)], ['lobby', [true, false, true]]);
+      assert(p.events.indexOf(p.last('ended')) < p.events.indexOf(p.last('room')));
+    }
+    tick(44000);
+    const back = fresh();
+    back.post({...base, type: 'resume', ticket, rb: 1});
+    assert.deepEqual([back.last('room').phase, back.last('room').slot, back.all('prepare').length], ['lobby', 1, 0]);
+    // The next one can start.
+    for (const p of [a, back, c]) p.post({type: 'ready', ready: true});
+    a.post({type: 'start'});
+    assert.equal(back.last('prepare').rollback, 1);
+    assert.notEqual(back.last('prepare').game, g.game);
+    // Whoever does not come back loses the seat as before.
+    rooms.detach(c);
+    tick(45000);
+    assert.equal(room.members.length, 2);
+  }
+});
+
+test('a player who is back before the old line is known to be dead ends the match for the others as well', () => {
+  const {team: [a, b], room, fresh, begin} = apart([1, 1]);
+  begin();
+  const back = fresh();
+  back.post({...base, type: 'resume', ticket: b.last('seat').ticket, rb: 1});
+  assert.equal(b.last('left').type, 'left');
+  assert.equal(a.last('ended').reason, '有玩家断线，本局已结束');
+  assert.deepEqual(back.events.map(e => e.type), ['seat', 'room']);
+  assert.deepEqual([room.phase, a.last('room').players[1].connected], ['lobby', true]);
+});
+
+test('nobody is told to start a match that has ended while the news went round', () => {
+  const {team: [a, b, c], rooms, room, prepare} = apart([1, 1, 1]);
+  // The line of the second player turns out to be dead when the relay writes to it.
+  const {send} = b;
+  b.send = m => { send(m); if (m.type === 'prepare') rooms.detach(b); };
+  prepare();
+  assert.equal(room.phase, 'lobby');
+  assert.equal(c.all('prepare').length, 0);
+  assert(a.events.indexOf(a.last('ended')) > a.events.indexOf(a.last('prepare')));
+});
+
+test('cancelling and leaving end a rollback match as any other, and what comes late is ignored', () => {
+  for (const [end, reason] of [[{type: 'abort'}, /已取消/], [{type: 'leave'}, /已离开/], [{type: 'desync', frame: 5}, /不一致/]]) {
+    const {team: [a, b], room, begin} = apart([1, 1]), g = begin();
+    b.post({...g, ...end});
+    assert.equal(room.phase, 'lobby');
+    assert.match(a.last('ended').reason, reason);
+    const seen = a.events.length;
+    a.post({...g, type: 'dgram', out: [[1, 'AAAA']]});
+    a.post({...g, type: 'desync', frame: 9});
+    a.post({...g, type: 'finish', frame: 9, hash: 1, result: 1});
+    assert.equal(a.events.length, seen);
+  }
 });

@@ -2,10 +2,10 @@ import { randomBytes, randomInt } from 'node:crypto';
 
 export const PROTOCOL = 1;
 // What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
-// match up, and a result may come from a client that plays the frames later than it receives them.
-const REVISION = 2;
+// match up, and a result may come from a client that plays the frames later than it receives them. 3: rollback matches.
+const REVISION = 3;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
-const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram']);
+const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync']);
 const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
@@ -85,6 +85,9 @@ function reset(room, reason, result) {
   publish(room);
 }
 
+const diverged = (room, frame) => reset(room, `第 ` + frame + ' 帧状态不一致，本局已停止');
+const LOST = '有玩家断线，本局已结束';
+
 // The relay owns the input timeline, except in a rollback match, where every client has its own. World state and game
 // assets stay on the clients.
 export class Rooms {
@@ -104,6 +107,8 @@ export class Rooms {
     p.peer = null;
     p.until = this.now() + this.grace;
     const room = p.room;
+    // The relay has no record of a rollback match from which a client could catch up.
+    if (room.game?.rollback) return reset(room, LOST);
     if (room.game) room.phase = 'waiting';
     publish(room);
   }
@@ -126,6 +131,11 @@ export class Rooms {
     if (p.peer && p.peer !== peer) {
       p.peer.member = null;
       p.peer.send({type: 'left'});
+      if (p.room.game?.rollback) {
+        // The line had broken without the relay noticing. The match ends for the others as if it had.
+        p.peer = null;
+        reset(p.room, LOST);
+      }
     }
     p.ticket = token();
     this.tickets.set(p.ticket, p);
@@ -148,8 +158,10 @@ export class Rooms {
     g.activity = this.now();
     room.phase = 'sync';
     publish(room);
-    everybodyInRoom(room, {type: 'prepare', epoch: g.epoch, game: g.id, seed: g.seed,
-      frame: g.n, config: room.config, slots: g.slots, ...(g.rollback && {rollback: g.rollback})});
+    const message = {type: 'prepare', epoch: g.epoch, game: g.id, seed: g.seed,
+      frame: g.n, config: room.config, slots: g.slots, ...(g.rollback && {rollback: g.rollback})};
+    // A line that turns out to be dead ends a rollback match at once. Nobody may be told to start it after that.
+    room.members.forEach((member, slot) => { if (room.game === g) member.peer?.send({...message, slot}); });
   }
 
   // Two things are voted on. The `barrier` holds the match up: at the start, after a reconnection, and for the result.
@@ -176,7 +188,7 @@ export class Rooms {
     if (poll.votes.size < room.members.length) return;
     for (const v of poll.votes.values()) {
       if (v.hash !== vote.hash || v.result !== vote.result) {
-        return reset(room, `第 ` + poll.frame + ' 帧状态不一致，本局已停止');
+        return diverged(room, poll.frame);
       }
     }
     if (poll === g.audit) {
@@ -311,6 +323,21 @@ export class Rooms {
   apart(room, p, msg) {
     if (msg.type === 'check' && room.phase === 'sync') this.vote(room, p, msg);
     else if (msg.type === 'dgram') this.forward(room, p, msg.out);
+    else if (msg.type === 'finish') this.finish(room, p, msg);
+    else if (msg.type === 'desync' && uint(msg.frame)) diverged(room, msg.frame);
+  }
+
+  // Everybody tells the result once they know the input of all others up to there. Until then datagrams still pass.
+  finish(room, p, {frame, hash, result}) {
+    const g = room.game;
+    if (room.phase !== 'playing' || !integer(frame, 1, this.maxFrames) || !uint(hash) || !integer(result, -1, 4)) return;
+    g.result ??= {since: this.now(), votes: new Map()};
+    const {votes} = g.result;
+    if (!votes.has(p)) votes.set(p, {frame, hash, result});
+    if (votes.size < room.members.length) return;
+    const all = [...votes.values()];
+    if (all.every(v => v.frame === frame && v.hash === hash && v.result === result)) reset(room, '对局结束', result);
+    else diverged(room, Math.min(...all.map(v => v.frame)));
   }
 
   // `out` lists pairs of a seat and a datagram. All for the same seat go out together.
@@ -358,8 +385,9 @@ export class Rooms {
       for (const p of [...room.members]) if (!p.peer && now >= p.until) this.remove(p);
       const g = room.game;
       if (!g || room.phase === 'waiting') continue;
-      // In a rollback match everybody has to be heard of, elsewhere a frame tells that everybody is there.
-      const active = g.heard ? Math.min(...g.heard.values()) : g.activity;
+      // A frame tells that everybody is there. In a rollback match everybody has to be heard of. Whoever is done may be
+      // silent, and the others have to be done soon.
+      const active = g.result?.since ?? (g.heard ? Math.min(...g.heard.values()) : g.activity);
       if (now - active > (room.phase === 'sync' ? 90000 : SILENCE)) {
         reset(room, '等待玩家超时，请重新准备');
         continue;

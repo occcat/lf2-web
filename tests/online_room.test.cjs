@@ -478,7 +478,7 @@ test('the players see how good all lines are', async () => {
   };
   const drawn = guest.get('netMain').html;
   assert.match(drawn, /id="netTrip0".*id="netTrip1"/s, 'the lines are there before the first number is');
-  assert.equal(guest.get('netPing').textContent, '0 ms');
+  assert.equal(guest.get('netPing').textContent, '');
   for (let i = 0; i < 40; i++) beat(guest, i < 37 ? 35 : 120 + i, [48, null]);
   assert.equal(guest.get('netPing').textContent, '35–157 ms');
   assert.deepEqual([0, 1].map(i => guest.get('netTrip' + i).textContent), ['48 ms', '']);
@@ -491,6 +491,11 @@ test('the players see how good all lines are', async () => {
   await host.settle();
   await guest.settle();
   assert.equal(guest.get('netTrip1').textContent, '158 ms', 'also after the room was drawn anew');
+
+  // The answers from before the seat were late because the page was loading.
+  guest.line.socket.onmessage({data: JSON.stringify({type: 'seat', ticket: 't', code: '123456', rev: 2})});
+  assert.equal('rtt' in beat(guest, 35, [48, 158]), false);
+  assert.equal(guest.get('netPing').textContent, '35 ms');
 });
 
 test('the relay can find the input delay if it knows how', async () => {

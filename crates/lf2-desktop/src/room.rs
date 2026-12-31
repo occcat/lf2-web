@@ -997,6 +997,8 @@ impl RoomClient {
                 eprintln!("[lf2-desktop] seated in room {}", drawable(text("code")));
                 self.ticket = Some(text("ticket").to_string());
                 self.rev = m.get("rev").and_then(Value::as_u64).unwrap_or(1);
+                // Summing up the build and the data for the relay held those answers up.
+                self.trips.clear();
                 self.resume_until = None;
                 self.say("", false);
             }
@@ -2120,6 +2122,10 @@ mod tests {
         assert_eq!((trip(&seated, 0), trip(&seated, 1)), (Some(9999), Some(7)));
         seated.pass(PING_EVERY_MS);
         assert_eq!(pings(&mut seated).pop().unwrap()["rtt"], 237);
+
+        // What was measured before there is a seat says nothing about the line.
+        seated.relay(json!({"type": "seat", "ticket": "second", "code": CODE, "rev": 2}));
+        assert_eq!(seated.view().detail, "vanilla");
     }
 
     #[test]

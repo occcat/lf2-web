@@ -387,6 +387,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       resume = {ticket: m.ticket, edition: game.getEdition()};
       store('resume', JSON.stringify(resume));
       rev = m.rev ?? 1;
+      trips = []; // Until now this page was busy with loading the edition, which is not the fault of the line.
       deadline = 0;
       notice();
     } else if (m.type === 'left') {

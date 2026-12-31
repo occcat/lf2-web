@@ -2677,6 +2677,7 @@ impl Lf2App {
                         .or_else(|| self.rollback.as_ref().map(|r| r.local_slot)),
                     visual_overrides,
                     visual_camera_dx,
+                    host_decides: self.online.active,
                     ..Default::default()
                 };
                 render_battle_world(

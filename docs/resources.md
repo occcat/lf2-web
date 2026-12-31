@@ -50,9 +50,10 @@ Windows 命令提示符中用 `set "LF2_RESOURCES=D:\Games\lf2-resources"` 设�
 | 输出 | 用途 |
 | --- | --- |
 | `dist/manifests/*.json` | 每个版本一份清单，记录逻辑路径、资源地址、角色招式和音乐映射。 |
+| `dist/guests/*.json` | 每个版本一份，列出它的角色到别的版本里出场时要带哪些文件，见[借给别的版本的文件](#借给别的版本的文件)。 |
 | `dist/cas/` | 按内容摘要命名的共享文件，[大多已压缩](#压缩)。不同版本能引用同一份文件。 |
 | `dist/bgm/` | 按系列划分的 MP3。音频转换依赖 `imageio-ffmpeg`。 |
-| `dist/asset_report.json` | 汇总原版 UI 来源、压缩模式、转换类型、去重数量、音乐数量、垃圾清理、隔离项和各版压缩前后的容量。 |
+| `dist/asset_report.json` | 汇总原版 UI 来源、压缩模式、转换类型、去重数量、音乐数量、垃圾清理、隔离项、各版压缩前后的容量和借给别的版本的文件数。 |
 
 打包前会检查五份 `data/data.txt` 和各组界面位图（原版 UI 允许通过 `vanilla-ui/` 或 `vanilla/lf2.exe` 任一路径满足）。检查通过仅说明输入路径存在。保留原始资源，避免手动修改 `cas/` 下的内容。重新打包会移除不再引用的缓存。打包时会重新转换修改时间晚于已有 MP3 的 WMA。如果替换同名文件时保留了旧时间戳，先移出对应的旧 MP3 再打包。
 
@@ -66,7 +67,7 @@ python tools/build_assets.py --from-dist dist-old
 python tools/build_engine.py --release
 ```
 
-两条路径共用写 `cas/` 和清单的代码，同一份资源得到的 `cas/`、`manifests/` 和 `bgm/` 逐字节相同，[test_web.py](../tests/test_web.py) 用合成资源核对这一点。未压缩的 `cas/` 正是压缩前的那份内容，垃圾文件会按现在的规则去掉。脚本先核对每个文件与文件名里的摘要，缺失或损坏时什么都不写。
+两条路径共用写 `cas/` 和清单的代码，同一份资源得到的 `cas/`、`manifests/`、`guests/` 和 `bgm/` 逐字节相同，[test_web.py](../tests/test_web.py) 用合成资源核对这一点。未压缩的 `cas/` 正是压缩前的那份内容，垃圾文件会按现在的规则去掉。脚本先核对每个文件与文件名里的摘要，缺失或损坏时什么都不写。
 
 有两点限制。旧脚本打包时漏掉的文件无法补回，例如 2026 年 12 月 25 日之前打的包缺忍者版的 `mirror.bmp` 与 `mirror2.bmp`，要用原始资源重打才有。压缩过的 `dist/` 不能当来源，其中的 `.dat` 已经不是原来的密文，所以旧的 `dist-old` 确认不再需要后才删。
 
@@ -126,6 +127,35 @@ python tools/build_engine.py --release
 - 同一个文件名的内容永远不变，可以长期缓存。清单和 `bgm/` 里的音乐不是这样：音乐按曲名存放，清单只记录地址，没有大小和摘要。
 - 联机时双方要有相同的数据文件。引擎比较的是解密、解压之后的文本，与清单里的地址和大小无关，所以**资源压缩与未压缩的两方可以一起联机**，详见[版本不同时](online.md#版本不同时)。
 - 清单顶层的 `compression` 是 `zstd` 或 `none`，`compressedBytes` 和 `totalBytes` 是全部条目的 `compressedSize` 与 `size` 之和。多个路径可以指向同一个地址，这两个数按路径重复计算，按字节显示进度时要先按 `url` 去重。
+
+### 借给别的版本的文件
+
+`dist/guests/<版本>.json` 说明这个版本的角色去别的版本做客时需要什么，网页怎样用它见[别的版本的角色](loading.md#别的版本的角色)：
+
+```json
+{"edition": "ntsd", "family": "ntsd", "paths": ["data/data.txt", "chars/naruto.dat", "sprite/sys/naruto_f.bmp"]}
+```
+
+- `paths` 从 `data/data.txt` 的对象表得出：先是 `data.txt` 本身和表里全部对象的 `.dat`，然后按对象的顺序列出这些 `.dat` 提到的贴图和音效。对象包括角色、飞行物、召唤物和武器。
+- 场地、关卡和界面图不在内，它们属于正在玩的版本。凯特版由角色放出来的配乐 `data/m_*`、`data/mn*`、`data/mg*` 也不在内，菜单音效 `data/m_ok.wav` 等照常列出。
+- 数据里写着、这个版本却没有附带的文件不列。
+- 这里只有路径，地址、大小和角色信息都看这个版本自己的清单，所以改写链接、换头像、刷新招式表都不用动它。**不能放进 `manifests/`**，发布和刷新的脚本会把那里的每份 JSON 都当成清单。
+
+三种打包都会写它。手边的 `dist/` 是以前打的、没有这个目录时，补写一次就行，只要几秒。压缩过的也可以，别的文件都不动：
+
+```bash
+python tools/build_assets.py --guests-only
+```
+
+现有五个版本的数量如下，大小是压缩后的下载量。两个版本内容相同的文件只下载一次，所以实际多出来的更少，例如忍者版的角色到凯特版约 19 MB，凯特版的到忍者版约 12 MB。
+
+| 版本 | 文件 | 大小 |
+| --- | --- | --- |
+| `vanilla` | 346 个 | 8.6 MB |
+| `ver1` | 534 个 | 13.8 MB |
+| `ver2` | 549 个 | 14.1 MB |
+| `ver3` | 550 个 | 14.2 MB |
+| `ntsd` | 866 个 | 20.6 MB |
 
 ### 整个目录上传
 
@@ -192,7 +222,7 @@ python tools/publish_assets.py cors --origin https://game.example.com
    python tools/publish_assets.py check --origin https://game.example.com
    ```
 
-4. 把 `dist/` 部署到网站，其中的 `manifests/` 换成第 2 步得到的那一份。达到阈值的文件可以不放。
+4. 把 `dist/` 部署到网站，其中的 `manifests/` 换成第 2 步得到的那一份，`guests/` 原样部署。达到阈值的文件可以不放。
 
 脚本先核对清单引用的每个文件，缺失或损坏时什么都不上传。文件全部上传成功后才上传清单，最后写出 `--out`，中途失败时已经发布的版本不受影响，重新运行会接着传完。`cas/` 里已经有的文件不再上传；音乐的文件名不随内容变化，所以还要比较摘要，换过的会覆盖。`dist/` 始终不改，里面的清单一直是相对地址。
 
@@ -201,7 +231,7 @@ python tools/publish_assets.py cors --origin https://game.example.com
 | 内容 | `Cache-Control` | 原因 |
 | --- | --- | --- |
 | `cas/` | `public, max-age=31536000, immutable` | 文件名对应的内容永远不变 |
-| `bgm/`、`manifests/` | `no-cache` | 同名文件会更新，每次使用前向服务器确认，没有变化就不重新下载 |
+| `bgm/`、`manifests/`、`guests/` | `no-cache` | 同名文件会更新，每次使用前向服务器确认，没有变化就不重新下载 |
 
 ### 改写链接，还是由网站转向
 

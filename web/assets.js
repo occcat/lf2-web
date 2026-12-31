@@ -5,6 +5,29 @@
 // What a file is called, wherever it comes from. The rest of its link may change: another host, or a signature.
 window.assetName = url => url.split(/[?#]/)[0].split('/').pop();
 
+// The manifest of an edition. With `guests`, other editions whose fighters play along, their files are in it as well,
+// under guest/<edition>/. Everything that goes by `files` then brings, keeps and drops them like the edition's own.
+// `get(path)` brings a JSON file of the site.
+//
+// `guests` in the answer tells what each of them adds: its `files`, and its `characters` with the `key` they go by
+// outside the engine, such as "ntsd:38". The number alone is somebody else in another edition.
+window.loadManifest = async (edition, guests, get) => {
+  const manifestOf = key => get(`manifests/${key}.json`);
+  const [manifest, ...added] = await Promise.all([manifestOf(edition), ...guests.map(async key => {
+    const [{family, files, characters}, {paths}] = await Promise.all([manifestOf(key), get(`guests/${key}.json`)]);
+    const folder = `guest/${key}/`;
+    return {
+      edition: key, family,
+      files: Object.fromEntries(paths.filter(path => path in files).map(path => [folder + path, files[path]])),
+      characters: characters.map(character => ({
+        ...character, key: `${key}:${character.id}`, ...character.head && {head: folder + character.head},
+      })),
+    };
+  })]);
+  if (!added.length) return manifest;
+  return {...manifest, files: Object.assign({}, manifest.files, ...added.map(({files}) => files)), guests: added};
+};
+
 // Keeps the game files in IndexedDB, so that opening the game again takes nothing from the network. A file is known by
 // its name in cas/, which changes with the content, and is kept the way it came. The editions share their files.
 //
@@ -196,13 +219,19 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
       return coming.get(name);
     },
 
-    // An edition is about to be played, with these files.
-    async begin(edition, urls) {
+    // An edition is about to be played, with these files. What its `guests` from loadManifest() add is among them, and
+    // is listed on its own as well: they may leave and come back, or join another edition.
+    async begin(edition, urls, guests = []) {
       current = edition;
       await ready;
       if (!db) return;
-      const names = [...new Set(urls.map(assetName))];
-      await transact(['editions'], 'readwrite', store => { store.put({edition, names, used: Date.now()}); }).catch(() => {});
+      const lists = [
+        [edition, urls],
+        ...guests.map(({edition, files}) => ['guest/' + edition, Object.values(files).map(({url}) => url)]),
+      ];
+      await transact(['editions'], 'readwrite', store => {
+        for (const [edition, urls] of lists) store.put({edition, names: [...new Set(urls.map(assetName))], used: Date.now()});
+      }).catch(() => {});
     },
 
     // Everything is loaded: time to finish writing, and to drop what earlier versions of the editions have left.

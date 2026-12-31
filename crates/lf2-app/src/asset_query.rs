@@ -315,17 +315,22 @@ impl<'a> Plan<'a> {
         file.is_none_or(|file| file.obj_type == TYPE_CHARACTER)
     }
 
-    /// Two fighters who may merge into a third one do not have to come from the same spawn.
+    /// Two fighters who may merge into a third one do not have to come from the same spawn. They have
+    /// to come from the same edition, whose rules they go by.
     fn add_fusion(&mut self) {
-        let Some((a, b, result)) = self.db.ruleset.firzen_fusion else {
-            return;
-        };
-        let is_present = |id| {
-            let idx = self.db.file_idx_by_id(id);
-            idx.is_some_and(|idx| self.present.contains(&idx))
-        };
-        if is_present(a) && is_present(b) && !is_present(result) {
-            self.add_spawn(result, 0);
+        let db = self.db;
+        let guests = (0..).map(Some).zip(&db.guests);
+        for (guest, rules) in std::iter::once((None, &db.ruleset)).chain(guests) {
+            let Some((a, b, result)) = rules.firzen_fusion else {
+                continue;
+            };
+            let [a, b, result] = [a, b, result].map(|id| db.file_idx_in(guest, id));
+            let is_present = |idx: Option<FileIdx>| idx.is_some_and(|i| self.present.contains(&i));
+            if is_present(a) && is_present(b) && !is_present(result) {
+                if let Some(file) = result.and_then(|idx| db.file(idx)) {
+                    self.add_spawn(file.id, 0);
+                }
+            }
         }
     }
 

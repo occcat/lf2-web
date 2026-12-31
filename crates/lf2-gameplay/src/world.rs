@@ -198,6 +198,17 @@ const fn waits_for_landing(frame: u32, state: u32) -> bool {
     )
 }
 
+/// How long somebody who is brought back in a versus match cannot be hit, like at its start.
+const REVIVED_BLINK: i32 = 75;
+
+/// What the players can do with a versus match that is decided. The first wins over the others.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum VersusChoice {
+    Leave,
+    Restart,
+    Revive,
+}
+
 /// [`WorldState::round_counter`] when the music stops, a while after the last fighter fell.
 pub(crate) const MUSIC_STOPS_AT: i32 = 80;
 
@@ -238,6 +249,9 @@ pub struct FrameInput {
     pub eight_humans: bool,
     /// Optional 8-slot packed input bytes for replay playback or lockstep net sync.
     pub playback_inputs: Option<[u8; 8]>,
+    /// The seats whose keys count once a versus match is decided, one bit for each. `0` stands
+    /// for all of them. A room sets the bit of its host.
+    pub deciders: u8,
     /// Optional replay function/unlock flags applied in phase 0 during playback.
     pub playback_func_flags: u8,
     pub playback_unlock_flags: u8,
@@ -280,6 +294,8 @@ pub enum WorldEvent {
     NextDemo,
     /// The result is in `WorldState::tournament_mgr`.
     TournamentMatchFinished,
+    /// A versus match started over on the same ground. Everybody stands somewhere else now.
+    RoundRestarted,
 }
 
 /// Complete, self-contained deterministic LF2 simulation state (zero mutable statics).
@@ -865,6 +881,14 @@ impl WorldState {
             .filter(|&seat| seat < SEATS && self.slots[seat].joined && !self.slots[seat].is_human)
     }
 
+    /// The seat whose fighter started the match in `slot`: a human in the slot of the seat, a
+    /// computer ten slots further on.
+    fn starter_seat(&self, slot: usize) -> Option<usize> {
+        let seat = self.seat_in_slot(slot)?;
+        let config = &self.slots[seat];
+        (config.joined && config.is_human == (slot < SEATS)).then_some(seat)
+    }
+
     /// Same, but only if a human plays the seat.
     pub fn human_seat_in_slot(&self, slot: usize) -> Option<usize> {
         (slot < SEATS && self.slots[slot].joined && self.slots[slot].is_human).then_some(slot)
@@ -1131,7 +1155,16 @@ impl WorldState {
             return local_rec;
         }
 
-        if self.round_counter >= 144 {
+        if self.round_counter >= 144 && self.mode == GameMode::Vs {
+            // A versus match can go on. Attack leaves it as in the original, where Jump did so
+            // too. Here Jump brings everybody back where they are, and Defend starts over.
+            match self.versus_choice(input) {
+                Some(VersusChoice::Leave) => self.round_counter = 350,
+                Some(VersusChoice::Restart) => self.restart_versus(db),
+                Some(VersusChoice::Revive) => self.revive_everybody(),
+                None => {}
+            }
+        } else if self.round_counter >= 144 {
             let cleared = self.mode == GameMode::Stage && self.stage_runtime.cleared;
             // Without a player nobody would press the key that leads to the next chapter.
             let unattended = cleared && !self.slots.iter().any(|seat| seat.joined && seat.is_human);
@@ -1284,6 +1317,103 @@ impl WorldState {
                 self.winning_team = -1;
             }
         }
+    }
+
+    /// What the players ask for while the score board of a versus match waits. If they press
+    /// different keys in the same tick, leaving comes first and starting over second, so that
+    /// nobody is kept in a match against their will.
+    ///
+    /// A fresh press only: whoever still holds the key from the fight does not choose by it.
+    fn versus_choice(&self, input: &FrameInput) -> Option<VersusChoice> {
+        let counts = |seat: usize| input.deciders == 0 || input.deciders & (1 << seat) != 0;
+        let players = self.pool.slots[..SEATS].iter().enumerate();
+        let players = players.filter(|&(seat, _)| counts(seat));
+        let mut choice = None;
+        for (seat, player) in players {
+            // A seat without its fighter can only leave. Of what is left in its slot, the hash
+            // covers the keys that the original looks at, and nothing is kept up to date.
+            let here = self.pool.exists[seat];
+            let pressed = if player.click_attack {
+                VersusChoice::Leave
+            } else if here && player.click_defend && !player.holding_defend {
+                VersusChoice::Restart
+            } else if here && player.click_jump && !player.holding_jump {
+                VersusChoice::Revive
+            } else {
+                continue;
+            };
+            choice = Some(choice.map_or(pressed, |other: VersusChoice| other.min(pressed)));
+        }
+        choice
+    }
+
+    /// The match goes on where it stopped: whoever fell gets up, and everybody is as healthy as
+    /// at the start, with all their mana. Weapons, forms and the score stay as they are.
+    fn revive_everybody(&mut self) {
+        for slot in 0..MAX_OBJECTS {
+            if !self.pool.exists[slot] || self.starter_seat(slot).is_none() {
+                continue;
+            }
+            let fighter = &mut self.pool.slots[slot];
+            if fighter.hp <= 0 {
+                // Time to get up before the others are on them again.
+                fighter.blink_time = REVIVED_BLINK;
+            }
+            fighter.max_hp = fighter.max_hp.max(500);
+            fighter.dark_hp = fighter.max_hp;
+            fighter.hp = fighter.max_hp;
+            fighter.mp = 500;
+        }
+        self.round_counter = 0;
+        self.winning_team = -1;
+    }
+
+    /// Another round on the same ground: nothing lies around any more, everybody stands
+    /// somewhere else as themselves, healthy and with all their mana, and the score starts anew.
+    fn restart_versus(&mut self, db: &AssetDb) {
+        self.revert_forms(db);
+        for slot in 0..MAX_OBJECTS {
+            // Everything else goes, and so does a fighter that the data no longer has.
+            let config = self.starter_seat(slot).map(|seat| self.slots[seat]);
+            let found = config.and_then(|config| Some((config, db.file_by_id(config.char_id)?)));
+            let Some((config, (file_idx, file))) = found else {
+                self.pool.exists[slot] = false;
+                continue;
+            };
+            // The draws of the start of a match (`0x0042a240`).
+            let (draw_x, draw_z) = if config.is_human {
+                (0xdd, 0xde)
+            } else {
+                (0xdb, 0xdc)
+            };
+            let x = self.bg_width / 4 + self.rng.next(draw_x, self.bg_width / 2);
+            let z = self.bg_zmin + self.rng.next(draw_z, self.bg_zmax - self.bg_zmin);
+            let fighter = &mut self.pool.slots[slot];
+            let health = fighter.max_hp.max(500);
+            fighter.reset();
+            fighter.file_idx = file_idx;
+            fighter.weapon_hp = file.weapon_hp;
+            fighter.team = config.team;
+            fighter.owner = slot as i32;
+            (fighter.hp, fighter.dark_hp, fighter.max_hp) = (health, health, health);
+            fighter.mp = 500;
+            fighter.blink_time = 75;
+            (fighter.x, fighter.y, fighter.z) = (x, 0, z);
+            fighter.x_position = f64::from(x);
+            fighter.y_position = 0.0;
+            fighter.z_position = f64::from(z);
+            self.pool.exists[slot] = true;
+        }
+        self.round_counter = 0;
+        self.winning_team = -1;
+        self.world_events.push(WorldEvent::RoundRestarted);
+        self.battle_elapsed = 0;
+        self.camera_x = 0;
+        self.camera_vx = 0;
+        self.army_fallen = [false; MAX_OBJECTS];
+        self.corpse_timers = CorpseTimers::default();
+        self.pause_timers = PauseTimers::default();
+        self.computer_team = ComputerTeam::default();
     }
 
     /// Undoes transformations and fusions.

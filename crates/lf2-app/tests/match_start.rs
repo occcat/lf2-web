@@ -865,18 +865,15 @@ fn the_score_board_waits_for_a_player_and_not_for_a_computer() {
     app.step_one_tick();
     assert_left_for(&mut app, SceneId::CharSelect);
 
-    // So can those who only watch.
-    for (seat, action) in [
-        (1, CtrlAction::Attack),
-        (2, CtrlAction::Jump),
-        (3, CtrlAction::Attack),
-    ] {
+    // So can those who only watch. Their other keys have something else to say, see
+    // `a_decided_versus_match_can_go_on`.
+    for seat in [1, 2, 3] {
         let mut app = versus(&[0], 1);
-        press_action(&mut app, seat, action);
+        press_action(&mut app, seat, CtrlAction::Attack);
         wait_for_the_score_board(&mut app);
-        press_action(&mut app, seat, CtrlAction::Defend);
+        press_action(&mut app, seat, CtrlAction::Up);
         assert_eq!(app.router.scene, SceneId::Battle);
-        press_action(&mut app, seat, action);
+        press_action(&mut app, seat, CtrlAction::Attack);
         app.step_one_tick();
         assert_left_for(&mut app, SceneId::CharSelect);
     }
@@ -891,9 +888,195 @@ fn the_score_board_waits_for_a_player_and_not_for_a_computer() {
         app.step_one_tick();
     }
     assert_eq!(app.router.scene, SceneId::Battle);
-    press_action(&mut app, 1, CtrlAction::Jump);
+    press_action(&mut app, 1, CtrlAction::Attack);
     app.step_one_tick();
     assert_left_for(&mut app, SceneId::CharSelect);
+}
+
+/// What a fighter of a seat has: health, the most of it, mana, and the health lost so far.
+fn condition(app: &Lf2App, seat: usize) -> (i32, i32, i32, i32) {
+    let fighter = &app.world.pool.slots[slot_of_seat(app, seat)];
+    (
+        fighter.hp,
+        fighter.max_hp,
+        fighter.mp,
+        fighter.hp_lost as i32,
+    )
+}
+
+fn places(app: &Lf2App) -> Vec<(i32, i32)> {
+    let fighters = app.world.starters().map(|slot| &app.world.pool.slots[slot]);
+    fighters.map(|fighter| (fighter.x, fighter.z)).collect()
+}
+
+/// The score board of a versus match offers more than the original: Jump brings everybody back
+/// where they are, Defend starts over on the same ground.
+#[test]
+fn a_decided_versus_match_can_go_on() {
+    let mut app = versus(&[0, 1], 1);
+    app.router.char_select.start_hp = 500;
+    let loser = slot_of_seat(&app, 1);
+    for _ in 0..40 {
+        app.step_one_tick();
+    }
+    app.world.pool.slots[loser].hp_lost = 77;
+    wait_for_the_score_board(&mut app);
+    assert!(app.world.pool.slots[loser].hp <= 0);
+    let before = places(&app);
+
+    // Jump: on with the same match. Even the one who fell may ask for it.
+    press_action(&mut app, 1, CtrlAction::Jump);
+    assert_eq!(
+        (app.router.scene, app.world.round_counter),
+        (SceneId::Battle, 0)
+    );
+    assert_eq!(condition(&app, 1), (500, 500, 500, 77), "the score goes on");
+    assert_eq!(condition(&app, 0).0, 500);
+    assert_eq!(places(&app), before, "where they were");
+    // The fallen get up, and nobody has won by then.
+    for _ in 0..120 {
+        app.step_one_tick();
+    }
+    let risen = &app.world.pool.slots[loser];
+    assert!(risen.hp > 0 && risen.y == 0);
+    assert_eq!(app.world.round_counter, 0);
+    assert_eq!(app.world.winning_team, -1);
+
+    // Defend: another round. Nothing lies around, everybody stands somewhere else, the score
+    // starts anew.
+    let stray = (20..app.world.pool.exists.len())
+        .find(|&slot| !app.world.pool.exists[slot])
+        .unwrap();
+    app.world.pool.exists[stray] = true;
+    app.world.pool.slots[loser].mp = 3;
+    wait_for_the_score_board(&mut app);
+    let before = places(&app);
+    press_action(&mut app, 0, CtrlAction::Defend);
+    assert_eq!(
+        (app.router.scene, app.world.round_counter),
+        (SceneId::Battle, 0)
+    );
+    for seat in [0, 1] {
+        assert_eq!(condition(&app, seat), (500, 500, 500, 0));
+    }
+    assert!(!app.world.pool.exists[stray]);
+    assert_eq!(app.world.starters().count(), 3);
+    assert_ne!(places(&app), before);
+    let fighters: Vec<_> = app.world.starters().collect();
+    let fighters = fighters.iter().map(|&slot| &app.world.pool.slots[slot]);
+    assert!(fighters
+        .clone()
+        .all(|fighter| fighter.frame_id1 == 0 && fighter.y == 0 && fighter.blink_time > 0));
+
+    // A key that is still held from the fight chooses nothing, a new press does.
+    let defend = app.router.control_cfg.players[0].keys[CtrlAction::Defend as usize] as u8;
+    for _ in 0..40 {
+        app.step_one_tick();
+    }
+    app.send_vk_down(defend);
+    wait_for_the_score_board(&mut app);
+    for _ in 0..30 {
+        app.step_one_tick();
+    }
+    assert_eq!(app.world.round_counter, 144, "still asking");
+    app.send_vk_up(defend);
+    app.step_one_tick();
+    press(&mut app, defend);
+    assert_eq!(app.world.round_counter, 0);
+
+    // Whoever wants to leave comes first when two press in the same tick.
+    for _ in 0..40 {
+        app.step_one_tick();
+    }
+    wait_for_the_score_board(&mut app);
+    let key = |seat: usize, action: CtrlAction| {
+        app.router.control_cfg.players[seat].keys[action as usize] as u8
+    };
+    let (jump, attack) = (key(0, CtrlAction::Jump), key(1, CtrlAction::Attack));
+    app.send_vk_down(jump);
+    app.send_vk_down(attack);
+    app.step_one_tick();
+    app.send_vk_up(jump);
+    app.send_vk_up(attack);
+    app.step_one_tick();
+    assert_left_for(&mut app, SceneId::CharSelect);
+}
+
+/// In a room the host has the say, who sits in the first seat. If the host says nothing, the
+/// match ends after a while.
+#[test]
+fn the_host_of_a_room_decides_what_follows_a_versus_match() {
+    const ATTACK: u32 = 0x08;
+    const JUMP: u32 = 0x04;
+    const DEFEND: u32 = 0x02;
+    let seats: [u32; 8] = std::array::from_fn(|seat| match seat {
+        0 | 1 => DAVIS | (seat as u32 + 1) << 16,
+        _ => 0,
+    });
+    let mut app = app();
+    assert!(app.online_begin(0, 99, 1, 7, 0, seats));
+    let mut frame = 0;
+    let mut step = |app: &mut Lf2App, actions: [u32; 4]| {
+        frame += 1;
+        app.online_step(frame, actions)
+    };
+    // The second player falls. The board comes up and waits.
+    let fall = |app: &mut Lf2App| {
+        let loser = slot_of_seat(app, 1);
+        app.world.pool.slots[loser].hp = 0;
+    };
+    let wait = |app: &mut Lf2App, step: &mut dyn FnMut(&mut Lf2App, [u32; 4]) -> i32| {
+        while app.world.round_counter < 144 {
+            assert_eq!(step(app, [0; 4]), 1);
+        }
+    };
+    fall(&mut app);
+    wait(&mut app, &mut step);
+
+    // The guest has no say in it.
+    for keys in [ATTACK, JUMP, DEFEND] {
+        assert_eq!(step(&mut app, [0, keys, 0, 0]), 1);
+        assert_eq!(step(&mut app, [0; 4]), 1);
+        assert_eq!(app.world.round_counter, 144);
+    }
+    // The host lets it go on, twice.
+    assert_eq!(step(&mut app, [JUMP, 0, 0, 0]), 1);
+    assert_eq!(app.world.round_counter, 0);
+    assert_eq!(condition(&app, 1).0, 500);
+    for _ in 0..40 {
+        assert_eq!(step(&mut app, [0; 4]), 1);
+    }
+    fall(&mut app);
+    wait(&mut app, &mut step);
+    assert_eq!(step(&mut app, [DEFEND, 0, 0, 0]), 1);
+    assert_eq!((app.world.round_counter, app.online.result), (0, 0));
+
+    // The host is away: the match ends by itself, with the team that won.
+    for _ in 0..40 {
+        assert_eq!(step(&mut app, [0; 4]), 1);
+    }
+    fall(&mut app);
+    wait(&mut app, &mut step);
+    let mut waited = 0;
+    while step(&mut app, [0; 4]) == 1 {
+        waited += 1;
+        assert!(waited < 2000, "the board waits for ever");
+    }
+    assert_eq!(waited + 1, lf2_app::online::ROOM_BOARD_WAIT - 1);
+    assert_eq!(app.online.result, 1, "the team of the host");
+    app.online_end();
+
+    // And the host can end it at once.
+    assert!(app.online_begin(0, 99, 1, 7, 0, seats));
+    let mut frame = 0;
+    let mut step = |app: &mut Lf2App, actions: [u32; 4]| {
+        frame += 1;
+        app.online_step(frame, actions)
+    };
+    fall(&mut app);
+    wait(&mut app, &mut step);
+    assert_eq!(step(&mut app, [ATTACK, 0, 0, 0]), 2);
+    assert_eq!(app.online.result, 1);
 }
 
 /// Whoever fell gets up at the start of the next stage, and everyone still has their own keys. If all

@@ -17,6 +17,7 @@ mod option_label;
 pub mod present;
 pub mod prewarm;
 pub mod rollback;
+mod round_end_label;
 pub mod scenes;
 mod stage_hud;
 pub mod state_json;

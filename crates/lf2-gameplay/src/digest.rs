@@ -408,6 +408,7 @@ impl Digest for WorldEvent {
             Self::ReturnToMenu => sink.word(6),
             Self::NextDemo => sink.word(8),
             Self::TournamentMatchFinished => sink.word(7),
+            Self::RoundRestarted => sink.word(9),
         }
     }
 }

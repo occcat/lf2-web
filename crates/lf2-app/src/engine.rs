@@ -14,7 +14,9 @@ use crate::menu_render::{
     RecordingNotifyState,
 };
 use crate::on_demand::OnDemand;
-use crate::online::{build_online_options_json, compute_online_hash, room_build, OnlineRoomState};
+use crate::online::{
+    build_online_options_json, compute_online_hash, room_build, OnlineRoomState, ROOM_BOARD_WAIT,
+};
 use crate::present::{active_background, PresentState};
 use crate::prewarm::{first_stage_background, BattlePrewarm};
 use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
@@ -1648,6 +1650,7 @@ impl Lf2App {
             seed,
             frame: 0,
             result: 0,
+            board_ticks: 0,
             catching_up: false,
             held: 0,
             pressed: 0,
@@ -1721,6 +1724,9 @@ impl Lf2App {
 
         let frame_in = FrameInput {
             slot_inputs,
+            // What follows a versus match is for the host of the room to say, who has the first
+            // seat.
+            deciders: 1,
             ..Default::default()
         };
         if self.visual_interp.enabled {
@@ -1740,12 +1746,22 @@ impl Lf2App {
             } else if !self.world.stage_runtime.cleared && self.world.round_counter >= 80 {
                 self.online.result = -1;
             }
-        } else if self.world.mode == GameMode::Vs && self.world.round_counter >= 120 {
-            self.online.result = if self.world.winning_team > 0 {
-                self.world.winning_team
+        } else if self.world.mode == GameMode::Vs {
+            // The score board waits for the host, who can let the match go on. It is over when
+            // the host leaves it, or says nothing for too long.
+            let waiting = (144..350).contains(&self.world.round_counter);
+            self.online.board_ticks = if waiting {
+                self.online.board_ticks + 1
             } else {
-                -1
+                0
             };
+            if self.world.round_counter >= 350 || self.online.board_ticks >= ROOM_BOARD_WAIT {
+                self.online.result = if self.world.winning_team > 0 {
+                    self.world.winning_team
+                } else {
+                    -1
+                };
+            }
         }
         if self.online.result != 0 {
             2
@@ -2392,6 +2408,8 @@ impl Lf2App {
                 // The caller starts the next demo.
                 WorldEvent::NextDemo => {}
                 WorldEvent::TournamentMatchFinished => next_scene = Some(SceneId::Tournament),
+                // Nobody walked to where they stand now.
+                WorldEvent::RoundRestarted => self.visual_interp.reset(),
             }
         }
         if extra_sfx && !suppress_audio {
@@ -2659,6 +2677,7 @@ impl Lf2App {
                         .or_else(|| self.rollback.as_ref().map(|r| r.local_slot)),
                     visual_overrides,
                     visual_camera_dx,
+                    host_decides: self.online.active,
                     ..Default::default()
                 };
                 render_battle_world(

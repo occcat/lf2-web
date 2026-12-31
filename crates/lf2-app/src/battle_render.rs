@@ -22,9 +22,11 @@ use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{
     compute_opponent_hp, get_spark_subrect, EntityRenderView, HudPanelSlot, Lf2Renderer, Rect,
-    VisibleOpponent,
+    TextureId, VisibleOpponent,
 };
 
+use crate::option_label::draw_label;
+use crate::round_end_label::{AGAIN_LINE, HOST_LINE, LEAVE_LINE, REVIVE_LINE};
 use crate::stage_hud::draw_stage_hud;
 
 /// Whether a `picture` drawn over a fighter hides his HP bar as well.
@@ -36,6 +38,43 @@ fn is_behind_curtain(bar: &VisibleOpponent, picture: Rect) -> bool {
         && picture.h >= WINDOW_HEIGHT
         && picture.contains(bar.x, bar.y)
         && picture.contains(bar.x + 47, bar.y + 15)
+}
+
+/// How much taller the strip at the foot of the score board is after a versus match.
+const CHOICES_H: i32 = 14;
+
+/// The foot of the score board after a versus match (`SCORE_BOARD3.bmp`), with its upper edge at
+/// `y`. The sheet has one sentence about the keys, which no longer holds there: Attack leaves,
+/// Jump brings everybody back and Defend starts over. The strip is made taller for three lines,
+/// with the parts of the sheet that have nothing written on them.
+fn draw_versus_choices(renderer: &mut Lf2Renderer, sheet: TextureId, y: i32, host_decides: bool) {
+    const X: i32 = 0x96;
+    /// The colour of the sentence on the sheet.
+    const DIM: (u8, u8, u8) = (114, 134, 191);
+    // The upper rows of the strip once more. On their right, where the sheet says the time and
+    // has the dark field for it, comes a piece of them that has nothing on it.
+    let empty = |x, w, h| Rect::new(x, 0, w, h);
+    let (all, blank) = (empty(0, 490, CHOICES_H), empty(160, 154, CHOICES_H));
+    renderer.draw_sprite(sheet, Some(all), X, y, false, 255);
+    renderer.draw_sprite(sheet, Some(blank), X + 336, y, false, 255);
+    let strip = y + CHOICES_H;
+    renderer.draw_sprite(sheet, None, X, strip, false, 255);
+    // The sentence of the sheet goes under a piece of the strip above it.
+    renderer.draw_sprite(
+        sheet,
+        Some(empty(9, 322, 12)),
+        X + 9,
+        strip + 13,
+        false,
+        255,
+    );
+    for (line, dots) in [&LEAVE_LINE, &REVIVE_LINE, &AGAIN_LINE].iter().enumerate() {
+        draw_label(renderer, *dots, X + 9, y + 2 + 13 * line as i32, DIM);
+    }
+    if host_decides {
+        let x = X + 478 - HOST_LINE[0].len() as i32;
+        draw_label(renderer, &HOST_LINE, x, y + 2, DIM);
+    }
 }
 
 /// Optional host/overlay configuration passed to `render_battle_world`.
@@ -53,6 +92,8 @@ pub struct BattleRenderConfig {
     pub visual_overrides: Vec<(usize, i32, i32, i32)>,
     /// Presentation-only camera shift matching `visual_overrides` (`0` when not interpolating).
     pub visual_camera_dx: i32,
+    /// In a room: only its host chooses what follows a versus match, and the score board says so.
+    pub host_decides: bool,
 }
 
 impl BattleRenderConfig {
@@ -512,10 +553,16 @@ pub fn render_battle_world(
             }
         }
         let rows_h = row_count * 0x2d;
+        // A versus match says below the board what each key does, which takes more room.
+        let choices_h = if world.mode == GameMode::Vs {
+            CHOICES_H
+        } else {
+            0
+        };
         let total_h = if world.mode == GameMode::Battle {
             rows_h + 0x8a
         } else {
-            rows_h + 0x5d
+            rows_h + 0x5d + choices_h
         };
         let top_y = (0x212 - total_h) / 2;
 
@@ -613,6 +660,8 @@ pub fn render_battle_world(
             if let Some(t) = sb3 {
                 renderer.draw_sprite(t, None, 0x96, footer_y + 0x2d, false, 255);
             }
+        } else if let Some(t) = sb3.filter(|_| choices_h > 0) {
+            draw_versus_choices(renderer, t, footer_y, cfg.host_decides);
         } else if let Some(t) = sb3 {
             renderer.draw_sprite(t, None, 0x96, footer_y, false, 255);
         }
@@ -631,7 +680,7 @@ pub fn render_battle_world(
         let time_y = if world.mode == GameMode::Battle {
             top_y + 0x70 + rows_h
         } else {
-            top_y + 0x43 + rows_h
+            top_y + 0x43 + rows_h + choices_h
         };
         renderer.draw_text_opaque(&tbuf, 0x244, time_y, 0, 0x00FF_FFFF, 1);
     }

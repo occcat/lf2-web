@@ -75,6 +75,14 @@ pub const fn is_between(a: i32, b: i32, c: i32) -> bool {
     (a < b && b < c) || (c < b && b < a)
 }
 
+/// Whether an ally in a stage plays at their best, whatever the difficulty. Soldiers who changed sides
+/// do not. They all belong to the edition being played, so among guests everybody who can be chosen is a
+/// hero, by whatever number.
+fn is_hero(db: &AssetDb, file: &FileDef) -> bool {
+    file.original_id < 30
+        || (file.guest.is_some() && db.roster.iter().any(|entry| entry.id == file.id))
+}
+
 /// The number by which somebody of `observer` knows an object of `seen`, or [`UNKNOWN`].
 ///
 /// The rules of a computer player are written for the objects of 2.0a. NTSD gave most of their numbers to
@@ -1654,7 +1662,7 @@ pub fn ai_control_object(
 
     // 2. Skill calculation & waypoint navigation
     let skill = if params.random_game
-        || (mode == 1 && pool.slots[ai_id].team != 5 && (ai_id < 20 || self_file.original_id < 30))
+        || (mode == 1 && pool.slots[ai_id].team != 5 && (ai_id < 20 || is_hero(db, self_file)))
         || params.difficulty < 0
     {
         0

@@ -1875,7 +1875,7 @@ mod tests {
         let mut seated = Seated::joined();
         seated.start_match(0, 1);
         seated.sent();
-        let mut keys = |seated: &mut Seated, frame: u32| {
+        let keys = |seated: &mut Seated, frame: u32| {
             seated.client.input(&mut seated.app, frame);
             seated.sent().pop().unwrap()["keys"].as_i64().unwrap()
         };

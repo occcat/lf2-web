@@ -536,6 +536,23 @@ test('a comparison that was open when a player left is forgotten when the player
   assert(gaps(at).every(gap => gap === 33));
 });
 
+test('a result that a broken line held up counts after everybody is back', () => {
+  const match = players(2), {team: [a, b], room, rooms, fresh} = match, g = match.start();
+  run(match, g, 65, 6);
+  // The match was decided at frame 61. Only the first player could still say so.
+  a.post({...g, type: 'finish', frame: 61, hash: 9, result: 2});
+  rooms.detach(b);
+  const back = fresh();
+  back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
+  const again = {...g, epoch: g.epoch + 1};
+  for (const p of [a, back]) p.post({...again, type: 'finish', frame: 61, hash: 9, result: 2});
+  assert.equal(room.phase, 'sync', 'first everybody has to be there');
+  for (const p of [a, back]) p.post({...again, type: 'check', frame: 65, hash: 9});
+  assert.equal(room.phase, 'playing');
+  for (const p of [a, back]) p.post({...again, type: 'finish', frame: 61, hash: 9, result: 2});
+  for (const p of [a, back]) assert.deepEqual([p.last('ended').reason, p.last('ended').result], ['对局结束', 2]);
+});
+
 test('a pong tells the round trip of everybody in the room, and nobody else hears of it', () => {
   const {team: [a, b], room, rooms, fresh, code} = players(2);
   const ping = (p, rtt) => { p.post({type: 'ping', time: 7, rtt}); return p.last('pong'); };

@@ -100,8 +100,8 @@ pub struct TournamentContestant {
 impl TournamentContestant {
     pub fn set_character(&mut self, char_id: i32, name: &str) {
         self.char_id = char_id;
-        // The number in the edition that the character comes from. In the edition being played all are
-        // below the span, those of Lua mods too: `AssetDb::register_lua_entity` takes no others.
+        // The number in the edition that the character comes from. Nobody of a Lua mod has one from the
+        // span on, see `AssetDb::register_lua_entity`, and neither has anybody of the five editions.
         self.is_boss = char_id % GUEST_ID_SPAN as i32 / 10 == 5;
         self.name = name.to_string();
     }

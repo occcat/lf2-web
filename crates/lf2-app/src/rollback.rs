@@ -4,17 +4,17 @@
 
 use lf2_core::{CtrlAction, MAX_OBJECTS};
 use lf2_data::AssetDb;
-use lf2_gameplay::{RollbackAudioTrigger, WorldRollbackSim, WorldState};
+use lf2_gameplay::{RollbackAudioTrigger, WorldState};
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_net::UdpTransport;
 use lf2_net::{
     DesyncCause, GgpoSession, NetError, NetTransport, PeerId, SessionConfig, TickReport,
-    WasmDatagramQueue,
+    WasmDatagramQueue, DATAGRAM_BYTES,
 };
 
 use crate::battle_render::drawn_position;
-use crate::scenes::CharSlotUi;
-use lf2_core::GameMode;
+use crate::match_sim::{MatchSim, RoomOutcome};
+use crate::online::SavedSetup;
 
 /// Presentation-only sub-tick (`120/240Hz`) interpolation & 2-frame rollback smoothing state.
 ///
@@ -206,20 +206,42 @@ impl NetTransport for RollbackTransport {
     }
 }
 
+impl RollbackTransport {
+    /// Drops what was sent and has not been handed to a network yet.
+    fn forget_outgoing(&mut self) {
+        match self {
+            Self::Wasm(q) => q.clear_outgoing(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Udp(_) => {}
+        }
+    }
+}
+
 /// How long a finished match stays open for a peer that has not said that it got our last inputs.
 const CLOSING_TICKS: u32 = 30;
 
 /// Shorter waits (a third of a second) pass without a notice.
 const STALL_NOTICE_TICKS: u32 = 10;
 
+/// Where the rollback match of a room is, see [`crate::Lf2App::rollback_phase`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomPhase {
+    /// There is no match.
+    None = 0,
+    /// It is set up and waits for the room to start it.
+    Ready = 1,
+    Running = 2,
+    /// Its outcome is certain.
+    Over = 3,
+    /// The players no longer see the same match.
+    Desync = 4,
+}
+
 /// Active GGPO rollback match state embedded inside [`crate::Lf2App`].
 pub struct RollbackMatchSession {
-    pub session: GgpoSession<WorldRollbackSim, RollbackTransport>,
+    pub session: GgpoSession<MatchSim, RollbackTransport>,
     pub local_slot: usize,
     pub player_mask: u8,
-    pub mode: i32,
-    pub map: i32,
-    pub difficulty: i32,
     pub seed: u32,
     pub held: u8,
     pub pressed: u8,
@@ -228,54 +250,35 @@ pub struct RollbackMatchSession {
     pub(crate) held_tracks: Vec<RollbackAudioTrigger>,
     /// Ticks since the end of the match was confirmed.
     closing: Option<u32>,
-    pub saved_slots: [CharSlotUi; 8],
-    pub saved_mode: GameMode,
-    pub saved_bg_id: i32,
-    pub saved_stage_choice: i32,
-    pub saved_difficulty: i32,
-    /// The health for versus matches that the player had chosen, 500 until the engine notes it.
-    pub saved_start_hp: i32,
+    /// The match is set up, but the room has not started it.
+    held_back: bool,
+    pub saved: SavedSetup,
     pub saved_interp: bool,
 }
 
 impl RollbackMatchSession {
-    #[allow(clippy::too_many_arguments)]
+    /// `player_mask` has a bit for every seat of a human, `config` says which one is ours.
     pub fn new(
-        sim: WorldRollbackSim,
+        sim: MatchSim,
         transport: RollbackTransport,
         config: SessionConfig,
-        local_slot: usize,
         player_mask: u8,
-        mode: i32,
-        map: i32,
-        difficulty: i32,
         seed: u32,
-        saved_slots: [CharSlotUi; 8],
-        saved_mode: GameMode,
-        saved_bg_id: i32,
-        saved_stage_choice: i32,
-        saved_difficulty: i32,
+        saved: SavedSetup,
         saved_interp: bool,
     ) -> Self {
         Self {
+            held_back: sim.is_room(),
+            local_slot: usize::from(config.local_peer_id.0),
             session: GgpoSession::new(sim, transport, config),
-            local_slot,
             player_mask,
-            mode,
-            map,
-            difficulty,
             seed,
             held: 0,
             pressed: 0,
             last_report: TickReport::default(),
             held_tracks: Vec::new(),
             closing: None,
-            saved_slots,
-            saved_mode,
-            saved_bg_id,
-            saved_stage_choice,
-            saved_difficulty,
-            saved_start_hp: 500,
+            saved,
             saved_interp,
         }
     }
@@ -305,10 +308,53 @@ impl RollbackMatchSession {
         }
     }
 
+    /// Lets go of all keys of the player on this computer.
+    pub fn clear_input(&mut self) {
+        self.held = 0;
+        self.pressed = 0;
+    }
+
+    /// Whether the match belongs to a room, which starts and ends it.
+    pub fn is_room(&self) -> bool {
+        self.session.sim.is_room()
+    }
+
+    /// Whether the room still has to start the match.
+    pub fn is_held_back(&self) -> bool {
+        self.held_back
+    }
+
+    pub(crate) fn start(&mut self) {
+        self.held_back = false;
+        self.clear_input();
+    }
+
+    /// How the match of a room ended, once all the inputs that led there are known.
+    pub fn outcome(&self) -> Option<RoomOutcome> {
+        let outcome = self.session.sim.outcome()?;
+        (outcome.frame <= self.session.confirmed_tick()).then_some(outcome)
+    }
+
+    pub fn phase(&self) -> RoomPhase {
+        if self.session.last_desync.is_some() {
+            RoomPhase::Desync
+        } else if self.held_back {
+            RoomPhase::Ready
+        } else if self.outcome().is_some() {
+            RoomPhase::Over
+        } else {
+            RoomPhase::Running
+        }
+    }
+
     /// Tries to run one tick with the keys held now or tapped since the last tick that ran.
     ///
     /// While the session waits for a peer, taps are kept for the tick that ends the wait.
     pub fn advance_tick(&mut self) -> TickReport {
+        if self.is_room() {
+            // Whatever nobody has taken yet is contained in what follows.
+            self.session.transport.forget_outgoing();
+        }
         let bits = self.held | self.pressed;
         let report = self.session.advance_tick(&[(self.local_slot, bits)]);
         if report.stall.is_none() {
@@ -326,7 +372,7 @@ impl RollbackMatchSession {
     /// Whether the match has ended and the peers no longer need this session. Call once per tick.
     ///
     /// They need it until they have all our inputs: leaving earlier would have them wait forever
-    /// for the tick that ends the match on their side.
+    /// for the tick that ends the match on their side. In a room the relay knows when that is.
     pub(crate) fn may_close(&mut self) -> bool {
         let Some(waited) = self.closing.as_mut() else {
             return false;
@@ -368,6 +414,9 @@ impl RollbackMatchSession {
             };
             return Some((text, [255, 80, 80]));
         }
+        if self.is_room() && self.outcome().is_some() {
+            return None;
+        }
         let stall = self.last_report.stall?;
         (stall.waited_ticks >= STALL_NOTICE_TICKS).then(|| {
             let player = stall.peer_id.0 + 1;
@@ -391,7 +440,29 @@ impl RollbackMatchSession {
         }
     }
 
-    /// Pops the next outbound `48 B` datagram into `out`, returning byte length (`0` if none).
+    /// Takes in a datagram that a relay got from the player in seat `from`. `false` if it cannot be
+    /// a part of this match, or claims to come from somebody else.
+    pub fn receive_from(&mut self, from: PeerId, data: &[u8]) -> bool {
+        let named = data.get(1).map(|flags| PeerId(flags & 0x0F));
+        let is_peer = self.session.is_peer(from);
+        if data.len() != DATAGRAM_BYTES || named != Some(from) || !is_peer {
+            return false;
+        }
+        self.push_datagram(data)
+    }
+
+    /// Takes the next datagram to send, together with the seat of the player whom it is for. Nobody
+    /// else can use it: it says what has arrived from that player.
+    pub fn take_datagram(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        match &mut self.session.transport {
+            RollbackTransport::Wasm(q) => q.pop_outgoing(),
+            #[cfg(not(target_arch = "wasm32"))]
+            RollbackTransport::Udp(_) => None,
+        }
+    }
+
+    /// Pops the next outbound `48 B` datagram into `out`, returning byte length (`0` if none). It
+    /// does not say whom the datagram is for, which only a match between two players can do without.
     pub fn pop_datagram(&mut self, out: &mut [u8]) -> usize {
         match &mut self.session.transport {
             RollbackTransport::Wasm(q) => {
@@ -413,10 +484,12 @@ impl RollbackMatchSession {
     pub fn stats_json(&self, subtick_interp: bool) -> String {
         let r = &self.last_report;
         let h32 = self.session.sim.world.state_hash32();
-        let desync = self.session.last_desync.is_some();
+        let desync = self.session.last_desync;
+        let desync_frame = desync.map_or(-1, |desync| i64::from(desync.tick));
+        let desync = desync.is_some();
         let game = self.session.game();
         format!(
-            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"stalledTicks\":{},\"stateHash32\":{},\"engine\":\"{:08x}\",\"data\":\"{:08x}\",\"subtickInterp\":{}}}",
+            "{{\"active\":true,\"localSlot\":{},\"playerMask\":{},\"tick\":{},\"confirmedTick\":{},\"rollbackDepth\":{},\"totalRollbacks\":{},\"totalResimFrames\":{},\"clockAdvantage\":{},\"pacingUs\":{},\"audioPlayed\":{},\"audioSuppressed\":{},\"audioCancelled\":{},\"desync\":{},\"desyncFrame\":{},\"stalledTicks\":{},\"stateHash32\":{},\"engine\":\"{:08x}\",\"data\":\"{:08x}\",\"subtickInterp\":{}}}",
             self.local_slot,
             self.player_mask,
             self.session.sim.world.tick_count,
@@ -430,6 +503,7 @@ impl RollbackMatchSession {
             self.session.audio.suppressed_count,
             self.session.audio.cancelled_count,
             desync,
+            desync_frame,
             r.stall.map_or(0, |stall| stall.waited_ticks),
             h32,
             game.engine,

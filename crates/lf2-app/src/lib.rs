@@ -10,6 +10,7 @@ pub mod engine;
 pub mod gpu;
 pub mod input;
 mod late_files;
+pub mod match_sim;
 pub mod menu_render;
 pub mod on_demand;
 pub mod online;
@@ -28,10 +29,12 @@ pub use battle_render::{
     compute_world_visible_opponents, object_to_render_view, render_battle_world, BattleRenderConfig,
 };
 pub use engine::{HostCallbackEvent, Lf2App};
+pub use match_sim::{MatchSim, RoomOutcome};
 pub use online::{
-    build_online_options_json, compute_online_hash, room_build, OnlineRoomState, ROOM_RULES,
+    build_online_options_json, compute_online_hash, room_build, OnlineRoomState, RoomSetup,
+    ROLLBACK_RULES, ROOM_RULES,
 };
-pub use rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
+pub use rollback::{RollbackMatchSession, RollbackTransport, RoomPhase, VisualInterpState};
 
 pub use input::{
     CheatUnlockEvent, InputState, KeyDownOutcome, MenuTriggers, SlotKeyClick, KEY_DOWN, KEY_UP,

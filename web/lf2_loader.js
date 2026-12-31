@@ -500,7 +500,85 @@
     }
   }
 
+  // A datagram from lf2_web_rollback_take_datagrams: the seat of the player whom it is for, then
+  // what to send. Must match crates/lf2-wasm/src/lib.rs.
+  var DATAGRAM_BYTES = 48;
+  var ROLLBACK_PHASES = ['none', 'ready', 'running', 'over', 'desync'];
+
+  function hasRoomRollback() {
+    return Boolean(wasmExports) && typeof wasmExports.lf2_web_rollback_begin_room === 'function';
+  }
+
+  // Two pages that connect directly use begin, pushDatagram, popDatagram and the attach functions.
+  // In a room the relay carries the datagrams and says when the match starts and ends. online.js
+  // uses the functions from rules to outcome for that, see docs/online.md.
   Module.rollback = {
+    // The version of the rules for a room, or 0 if this page cannot play by rollback. It changes
+    // with the edition and with mods.
+    rules: function () {
+      return hasRoomRollback() ? wasmExports.lf2_web_rollback_rules() >>> 0 : 0;
+    },
+    // Sets the match up that the relay describes. False if this page cannot play it.
+    beginRoom: function (opts) {
+      if (!hasRoomRollback()) return false;
+      var s = opts.slots;
+      return Boolean(wasmExports.lf2_web_rollback_begin_room(
+        opts.mode | 0, opts.map | 0, opts.difficulty | 0, opts.hp | 0, opts.seed >>> 0, opts.slot | 0,
+        s[0] >>> 0, s[1] >>> 0, s[2] >>> 0, s[3] >>> 0, s[4] >>> 0, s[5] >>> 0, s[6] >>> 0, s[7] >>> 0
+      ));
+    },
+    // The hash of frame 0, which all players have to agree on before the match starts.
+    startHash: function () {
+      return hasRoomRollback() ? wasmExports.lf2_web_rollback_start_hash() >>> 0 : 0;
+    },
+    start: function () {
+      return hasRoomRollback() && Boolean(wasmExports.lf2_web_rollback_start());
+    },
+    // Runs the frames that are due at nowMs, on the clock of requestAnimationFrame, and draws
+    // nothing. False if there is no match.
+    advance: function (nowMs) {
+      return hasRoomRollback() && Boolean(wasmExports.lf2_web_rollback_advance(nowMs));
+    },
+    // Takes a datagram that came from the player in seat `from`. False if it cannot be from there.
+    receive: function (from, bytes) {
+      if (!hasRoomRollback()) return false;
+      return withTempBytes(bytes, function (ptr, len) {
+        return wasmExports.lf2_web_rollback_receive(from >>> 0, ptr, len);
+      }) === 1;
+    },
+    // What has to be sent now: [{ to: seat, data: Uint8Array }]. What the page does not fetch
+    // before the next frame is replaced by newer datagrams.
+    takeDatagrams: function () {
+      var datagrams = [];
+      if (!hasRoomRollback()) return datagrams;
+      var record = 1 + DATAGRAM_BYTES;
+      var cap = 16 * record;
+      var ptr = wasmExports.lf2_vfs_alloc(cap);
+      if (!ptr) return datagrams;
+      try {
+        for (var n = cap; n === cap;) {
+          n = wasmExports.lf2_web_rollback_take_datagrams(ptr, cap);
+          for (var at = ptr; at < ptr + n; at += record) {
+            datagrams.push({ to: memU8()[at], data: memU8().slice(at + 1, at + record) });
+          }
+        }
+      } finally {
+        wasmExports.lf2_vfs_free(ptr, cap);
+      }
+      return datagrams;
+    },
+    // Lets go of all keys, for a page that loses the focus.
+    clearInput: function () {
+      if (hasRoomRollback()) wasmExports.lf2_web_rollback_clear_input();
+    },
+    phase: function () {
+      return ROLLBACK_PHASES[hasRoomRollback() ? wasmExports.lf2_web_rollback_phase() : 0];
+    },
+    // { frame, hash, result } of the last match, or null. It stays after end().
+    outcome: function () {
+      if (!hasRoomRollback()) return null;
+      return JSON.parse(utf8ToString(wasmExports.lf2_web_rollback_outcome_json()));
+    },
     begin: function (opts) {
       if (!wasmExports || typeof wasmExports.lf2_web_rollback_begin !== 'function') {
         throw new Error('LF2 GGPO rollback exports are unavailable');

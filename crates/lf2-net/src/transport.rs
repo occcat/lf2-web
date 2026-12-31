@@ -74,6 +74,11 @@ impl WasmDatagramQueue {
         self.outbound.pop_front()
     }
 
+    /// Forgets the outbound datagrams that nobody has drained.
+    pub fn clear_outgoing(&mut self) {
+        self.outbound.clear();
+    }
+
     /// Number of queued outbound datagrams waiting to be drained.
     pub fn outbound_len(&self) -> usize {
         self.outbound.len()

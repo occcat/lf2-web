@@ -419,6 +419,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
   | `lf2-golden` 的 `rollback_events` | 事件去重。音效、配乐切换和返回菜单不重不漏，与没有回滚过的同一局相同 |
   | `lf2-golden` 的 `rollback_state` | 快照等价。每 8 帧做一次最深回滚后状态逐字段相同，不进状态哈希的内容不影响战局 |
   | `lf2-gameplay` 的 `engine_fingerprint` | 引擎指纹。同一份源码算两次相同，换行符和文件顺序不影响，只含决定战局的四个 crate |
+  | `lf2-app` 的 `room_rollback` | 房间里的回滚对局。2–4 人带电脑经有延迟、抖动、丢包和乱序的内存网络打完一局，每帧的哈希、结局的帧号和结果都与锁步相同。中断两秒后能补齐，三个人的确认互不影响，失步时报出帧号。另含结算规则、等通知再开始、清空按键、来源不符的数据报和装了 Lua 模组的情形 |
   | `lf2-app` 的 `rollback_integration` | 八席。八个实例互联，每席只听自己的按键，标签与席位对应，另含等待和失步提示 |
   | `lf2-app` 的 `lockstep` | 锁步联机。两端先各自玩过不同内容，再打同一局对战、闯关和生存，每帧的完整状态哈希相同。排队播放的一端与到达就推进的一端也相同，出结果后不再播放 |
   | `lf2-app` 的 `playout` | 帧的播放时刻。均匀、抖动、一次到达很多帧、延迟变小和中途切换时，等待不超过 66 毫秒，不漏帧也不提前。时间由用例给定，与机器快慢无关 |
@@ -438,6 +439,9 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面，改动桌面端的房间联机时再让一个[桌面端窗口](online.md#桌面端加入房间)进同一个房间。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 - 改动播放时机或同步方式时，按[量联机手感](#量联机手感)比较改动前后。
 - 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
+
+- 改动回滚对局的开局、结算、数据报或 `Module.rollback` 时，跑 `node tests/qa_rollback.cjs`。它用 `web/lf2_loader.js` 和游戏数据开四个实例，四真人加两电脑经内存里的转发打到分出胜负，转发带延迟、抖动和 15% 的丢包。各端的结局要相同，再把同一串按键交给锁步，结束的帧、结果和每个角色的状态也要相同。五个版本约半分钟，不需要中继，全量检查的 `assets` 作业包含这一项。
+- 改动 `step_frame`、快照或网页引擎的编译选项后，用 `node tests/qa_rollback.cjs --bench vanilla ntsd` 量四真人加四电脑时一帧的耗时，分为不回滚、回滚 4 帧和回滚 8 帧。一帧是 33 毫秒，回滚 8 帧应在 12 毫秒以内。机器要空闲。
 
 ```bash
 node tests/qa_online.cjs

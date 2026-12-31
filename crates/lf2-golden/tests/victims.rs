@@ -2,14 +2,17 @@
 //! numbers. It does what it does at home, in a frame of the victim, and nobody ends up in a frame that
 //! they do not have.
 
-use lf2_core::{Edition, Lf2Prng, ObjSlot, VisualRng};
+use lf2_core::{Edition, Lf2Prng, ObjSlot, VisualRng, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::{
     attack_process, does_attack_success, FrameInput, InputState, Object, WorldState,
 };
 use lf2_golden::assets::{
-    guest_id, synthetic_db_with_guests, BURNING_GRAB, DEADLY_GRAB, DRAINING_GRAB, HIDDEN_GRAB,
+    db_with_guests, guest_id, synthetic_db_with_guests, BURNING_GRAB, DEADLY_GRAB, DRAINING_GRAB,
+    HIDDEN_GRAB,
 };
+use lf2_golden::pad::Pad;
+use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use std::sync::OnceLock;
 
 const FREEZE: u32 = 8;
@@ -423,4 +426,87 @@ fn a_plain_blow_is_the_same_for_everybody() {
         wait(&mut world, db, 150);
         assert_free(&world, db, about);
     });
+}
+
+/// Everybody of two editions in turn, four of each at a time.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_fighters_stay_in_their_own_frames() {
+    let dist = DistDir::locate();
+    let files = Edition::ALL.map(|edition| (edition, dist.load_vfs(edition, DATA_EXTENSIONS)));
+    let reports: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (files.iter())
+            .flat_map(|host| files.iter().map(move |guest| (host, guest)))
+            .filter(|(host, guest)| host.0 != guest.0)
+            .map(|((host, own), (guest, other))| {
+                scope.spawn(move || {
+                    let db = db_with_guests(*host, own, [(*guest, other)]);
+                    let (grabs, strays) = play_everybody(&db);
+                    (format!("{guest:?} in {host:?}"), grabs, strays)
+                })
+            })
+            .collect();
+        let reports = workers.into_iter();
+        reports
+            .map(|worker| worker.join().expect("a match"))
+            .collect()
+    });
+    for (about, grabs, strays) in reports {
+        assert!(strays.is_empty(), "{about}:\n{}", strays.join("\n"));
+        assert!(
+            grabs > 0,
+            "{about}: nobody of the other edition is ever held"
+        );
+    }
+}
+
+/// How many ticks somebody has been held by another edition, and who ended up where they should not.
+fn play_everybody(db: &AssetDb) -> (u32, Vec<String>) {
+    const FIGHTER: u32 = 0;
+    let of = |guest: bool| {
+        let fighters = db.files.iter().filter(|file| file.obj_type == FIGHTER);
+        let fighters = fighters.filter(|file| file.guest.is_some() == guest);
+        fighters.map(|file| file.id).collect::<Vec<_>>()
+    };
+    let sides = [of(false), of(true)];
+    let (mut grabs, mut strays) = (0, Vec::new());
+    for round in 0..sides[0].len().max(sides[1].len()).div_ceil(4) {
+        let mut world = WorldState::new(db.edition);
+        world.set_background(&db.backgrounds[0], 0);
+        let mut pads: [Pad; 4] = std::array::from_fn(|seat| Pad::new((round * 8 + seat) as u64));
+        for seat in 0..8 {
+            let fighters = &sides[seat % 2];
+            let id = fighters[(round * 4 + seat / 2) % fighters.len()];
+            let (team, x) = (seat as u32 % 2 + 1, 600 + 60 * seat as i32);
+            assert!(world.spawn_fighter(db, seat, id, team, x, 400, seat < 4));
+        }
+        for _ in 0..1500 {
+            let mut input = FrameInput::default();
+            for (seat, pad) in pads.iter_mut().enumerate() {
+                let buttons = pad.next_buttons();
+                input.slot_inputs[seat] = Some(InputState::from_packed_byte(buttons));
+            }
+            world.step_frame(db, &input);
+            for slot in (0..MAX_OBJECTS).filter(|&slot| world.pool.exists[slot]) {
+                let object = &world.pool.slots[slot];
+                let Some(file) = db.file(object.file_idx) else {
+                    continue;
+                };
+                let catcher = usize::try_from(object.cpoint_caught).ok();
+                let catcher = catcher.and_then(|slot| db.file(world.pool.slots[slot].file_idx));
+                if file.obj_type != FIGHTER {
+                    continue;
+                }
+                let frame = object.frame_id1;
+                let held = catcher.is_some_and(|catcher| catcher.guest != file.guest);
+                grabs += u32::from(held);
+                if !file.frames.is_present(frame as i32) {
+                    strays.push(format!("{} on {frame}, held: {held}", file.id));
+                }
+            }
+        }
+    }
+    strays.sort();
+    strays.dedup();
+    (grabs, strays)
 }

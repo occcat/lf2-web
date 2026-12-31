@@ -438,6 +438,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面，改动桌面端的房间联机时再让一个[桌面端窗口](online.md#桌面端加入房间)进同一个房间。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
 - 改动播放时机或同步方式时，按[量联机手感](#量联机手感)比较改动前后。
+- 改动桌面端的主循环或系统相关的部分时，让一台有窗口的桌面端和另一台同房打回滚对局，把窗口隐藏或最小化至少两分钟，回来后结束这一局。另一台日志里 `rollback` 那行的 `stalledTicks` 不应当明显增加。macOS 约一分钟后才开始放慢看不见的程序，只看半分钟会漏掉。
 - 改动网页端的回滚联机时，用 `ego-browser` 开两个标签页，经 `RTCDataChannel` 接上 `Module.rollback` 打完一局。它没有界面，连接信息由测试脚本在两页之间转交。结束时两页 `stats()` 的最后一帧、`stateHash32` 要相同，`desync` 为 `false`。
 
 - 改动回滚对局的开局、结算、数据报或 `Module.rollback` 时，跑 `node tests/qa_rollback.cjs`。它用 `web/lf2_loader.js` 和游戏数据开四个实例，四真人加两电脑经内存里的转发打到分出胜负，转发带延迟、抖动和 15% 的丢包。各端的结局要相同，再把同一串按键交给锁步，结束的帧、结果和每个角色的状态也要相同。五个版本约半分钟，不需要中继，全量检查的 `assets` 作业包含这一项。

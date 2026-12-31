@@ -449,6 +449,12 @@ test('nothing is sent or played after the result, and a frame that cannot be pla
   draw(9);
   assert.deepEqual([engine.frame, sent()], [5, []]);
 
+  // The same if the last frame is played as soon as it is here.
+  const quick = await match({ending: 5});
+  quick.say({type: 'go', ...quick.game, frame: 0});
+  quick.frames(1, 5);
+  assert.deepEqual(quick.sent().slice(-2).map(([type, frame]) => [type, frame]), [['input', 7], ['finish', 5]]);
+
   const other = await match({rev: 2});
   other.say({type: 'go', ...other.game, frame: 0});
   other.sent();
@@ -489,6 +495,7 @@ test('the players see how good all lines are', async () => {
 
 test('the relay can find the input delay if it knows how', async () => {
   const {host} = await room();
+  assert.match(host.get('netMain').html, /<option value="0" selected>自动（当前 3 帧）/, 'it does so in a new room');
   const say = message => host.line.socket.onmessage({data: JSON.stringify(message)});
   const configs = () => {
     const sent = host.line.up.splice(0).map(text => JSON.parse(text));

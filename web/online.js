@@ -355,8 +355,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       post('finish', rollback.outcome());
     }
   }
-  // The others would soon have to wait for a page that stands still. A hidden one is not drawn, and its own timers come
-  // once a second or less, but those of a worker do not slow down.
+  // The others would soon have to wait for a page that stands still, and a hidden one is not drawn. What arrives from them
+  // sets its pace, see receive(). This is for the times when nothing does: the timers of a page come once a second or less
+  // while it is hidden, those of a worker several times.
   function wind(running) {
     clock?.terminate();
     clock = running ? new Worker('data:text/javascript,setInterval(() => postMessage(0), 16)') : null;

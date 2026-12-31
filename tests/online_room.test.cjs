@@ -763,8 +763,8 @@ test('a rollback match is played by its own engine, which talks to the others', 
   assert.deepEqual(engine.said(), [['advance', 500.25]]);
   const encode = first => Buffer.from(packet(0, first).data).toString('base64');
   assert.deepEqual(sent(), [{type: 'dgram', out: [[0, encode(200)], [0, encode(1)]], ...game}]);
-  draw();
-  assert.deepEqual(sent(), [], 'nothing to tell');
+  page.context.Module.beforeFrame(512.75); // The time of the picture, which is not that of the clock.
+  assert.deepEqual([engine.said(), sent()], [[['advance', 512.75]], []], 'nothing to tell');
 
   // What does not fit into one packet over UDP goes out as several messages.
   engine.out = Array.from({length: 16}, (_, i) => packet(0, i));
@@ -873,8 +873,16 @@ test('a room that asks for rollback still plays in lockstep if the relay says so
   lockstep.due = 1;
   draw();
   assert.deepEqual([lockstep.frame, engine.said(), page.workers.size], [1, [], 0]);
-  say({type: 'ended', reason: '本局已取消，回到准备区'});
-  assert.deepEqual(engine.said(), []);
+
+  // And back again, also for a page that has not heard how this one ended.
+  page.context.Module._lf2_web_online_play = () => -1;
+  draw();
+  assert.deepEqual(sent().map(({type}) => type), ['input', 'abort']);
+  prepare({game: 'third'});
+  say({type: 'go', ...game, game: 'third', frame: 0});
+  engine.said();
+  draw();
+  assert.deepEqual(engine.said(), [['advance', 0]]);
 });
 
 test('two pages play a rollback match through the relay, and lockstep if one of them cannot', async () => {

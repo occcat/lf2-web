@@ -395,7 +395,16 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 
 ## 联机回归
 
-- L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、桌面端与网页同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。
+- L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、桌面端与网页同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。中继的发帧节拍、状态核对、延迟上报和自动输入缓冲用假时钟测试，结果与机器快慢无关：
+
+  | 用例检查的内容 | 判据 |
+  | --- | --- |
+  | 长期节拍 | 定时器间隔不超过 6 毫秒时，1200 帧平均 33 毫秒，误差小于 0.1 |
+  | 停顿之后 | 相邻两帧至少隔 27 毫秒，不连发；最后一份输入到达时当场发帧 |
+  | 状态核对 | 核对期间帧间隔不变，两次重叠才停；不一致时报出核对的那一帧；与结算、重连交错时不会卡住 |
+  | 延迟与缓冲 | 非法的 `rtt` 不生效，数值跟着席位走；各种延迟换算出的帧数；无人上报时不变 |
+
+  真实网络下的手感和真实定时器的抖动不在其中。
 - 改动联机开局、回滚联机或模拟状态时，先跑下面三条。都不需要游戏资源，也不读时钟，`rollback_state` 约需半分钟，其余数秒内完成。
 
   ```bash

@@ -388,8 +388,9 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
             b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            // The relay passes on datagrams in either alphabet.
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             _ => return None,
         };
         bits = bits << 6 | u32::from(value);
@@ -1761,6 +1762,17 @@ mod tests {
             alive
         }
 
+        /// Plays on until the match is at `frame`. One frame of time may bring none of the match, as
+        /// the engine corrects its speed.
+        fn play_to(&mut self, frame: u64) {
+            for _ in 0..2 * frame {
+                if self.app.world.tick_count < frame {
+                    self.pass(33.0);
+                }
+            }
+            assert_eq!(self.app.world.tick_count, frame);
+        }
+
         /// What the client sent since the last call, without the pings.
         fn sent(&mut self) -> Vec<Value> {
             let sent = std::mem::take(&mut self.wire.borrow_mut().up);
@@ -2800,6 +2812,7 @@ mod tests {
             [0x20, 0, 0, 0, 0x20, 0, 0, 0]
         );
         assert_eq!(decode_base64("+/8=").unwrap(), [0xFB, 0xFF]);
+        assert_eq!(decode_base64("-_8").unwrap(), [0xFB, 0xFF]);
         assert_eq!(decode_base64("").unwrap(), [] as [u8; 0]);
         assert_eq!(decode_base64("a b"), None);
     }
@@ -2983,16 +2996,15 @@ mod tests {
         let mut pair = Pair::synced();
         let [host, guest] = &mut pair.0;
         host.relay(game("go", json!({"frame": 0})));
-        while host.app.world.tick_count < 3 {
-            host.pass(33.0);
-        }
+        host.play_to(3);
         let early = host.sent();
         assert_eq!(early.len(), 3);
-        for message in &early {
+        for message in &early[..2] {
             guest.relay(relayed(message, 0));
         }
         // Those of another match are not for this one, nor is what is no datagram at all.
-        let mut other = relayed(&early[2], 0);
+        let third = relayed(&early[2], 0);
+        let mut other = third.clone();
         other["epoch"] = 7.into();
         guest.relay(other);
         guest.relay(game("dgram", json!({"from": 0, "data": ["%", "AAAA", 5]})));
@@ -3002,6 +3014,12 @@ mod tests {
         let confirmed = |s: &Seated| s.app.rollback.as_ref().unwrap().session.confirmed_tick();
         assert_eq!(confirmed(guest), 1, "the input of the host was here first");
         assert_eq!(guest.sent().len(), 1);
+        guest.play_to(4);
+        assert_eq!(confirmed(guest), 2, "the third was for another match");
+        guest.relay(third);
+        guest.pass(33.0);
+        guest.pass(33.0);
+        assert_eq!(confirmed(guest), 3);
     }
 
     #[test]

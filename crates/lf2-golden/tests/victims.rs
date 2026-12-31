@@ -2,7 +2,7 @@
 //! numbers. It does what it does at home, in a frame of the victim, and nobody ends up in a frame that
 //! they do not have.
 
-use lf2_core::{Edition, Lf2Prng, ObjSlot, VisualRng, MAX_OBJECTS};
+use lf2_core::{Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::{
     attack_process, does_attack_success, FrameInput, InputState, Object, WorldState,
@@ -225,18 +225,27 @@ fn whoever_is_held_stays_in_their_own_frames() {
     const UNKNOWN: i32 = 399;
     let mut db = synthetic_db_with_guests(Edition::Ntsd, &[Edition::Vanilla]);
     let (index, _) = db.file_by_id(guest_id(0, FREEZE)).expect("a fighter");
-    // Holds somebody, then throws them.
-    for (frame, throwvx) in [(120, 0), (121, 0), (232, 0), (233, 10)] {
-        let frame = db.files[index.as_usize()].frames.get_mut(frame);
-        let cpoint = &mut frame.expect("a frame").cpoint;
-        assert_eq!(cpoint.throwvx.max(0), throwvx);
-        cpoint.vaction = UNKNOWN;
+    let frames = &mut db.files[index.as_usize()].frames;
+    // Holds somebody, hits them with attack, and throws them.
+    for (frame, throwvx) in [(120, 0), (121, 0), (122, 0), (232, 0), (233, 10)] {
+        let frame = frames.get_mut(frame).expect("a frame");
+        assert_eq!(frame.cpoint.throwvx.max(0), throwvx);
+        frame.cpoint.vaction = UNKNOWN;
     }
+    // Some of these are no frames of holding. Then the victim is only moved on by the key itself.
+    frames.get_mut(122).expect("a frame").state = ATTACKING;
     let mut world = face_off(&db, guest_id(0, FREEZE), PLAIN_GRAB, DAVIS);
-    for _ in 0..20 {
-        wait(&mut world, &db, 1);
-        assert_eq!(world.pool.slots[1].frame_id1, 130);
+    let mut hits = 0;
+    for tick in 0..23 {
+        let keys = InputState {
+            attack: tick == 20,
+            ..InputState::default()
+        };
+        step(&mut world, &db, [keys, InputState::default()]);
+        assert_eq!(world.pool.slots[1].frame_id1, 130, "tick {tick}");
+        hits += u32::from(world.pool.slots[0].frame_id1 == 122);
     }
+    assert!(hits > 0);
     set_frame(&mut world.pool.slots[0], 233);
     let mut states = Vec::new();
     for _ in 0..200 {
@@ -377,10 +386,26 @@ fn frozen_ninja(db: &AssetDb) -> WorldState {
     world
 }
 
+/// Puts a stick into the hand of player 1.
+fn give_stick(world: &mut WorldState, db: &AssetDb) {
+    const STICK: u32 = 100;
+    const SLOT: usize = 60;
+    let (file_idx, _) = db.file_by_id(STICK).expect("a stick");
+    let holder = &mut world.pool.slots[0];
+    (holder.weapon_type, holder.weapon_id) = (1, SLOT as i32);
+    let team = holder.team;
+    let stick = &mut world.pool.slots[SLOT];
+    stick.reset();
+    (stick.file_idx, stick.weapon_hp, stick.team) = (file_idx, 100, team);
+    (stick.weapon_type, stick.holder_id) = (-1, 0);
+    world.pool.exists[SLOT] = true;
+}
+
 #[test]
 fn a_blow_breaks_the_ice() {
     /// A light blow, which only staggers somebody who is not frozen.
     const PUNCH: u32 = 61;
+    const SWING: u32 = 20;
     let db = vanilla_with_ntsd();
     let shards = |world: &WorldState| {
         let objects = world.pool.slots[50..].iter().zip(&world.pool.exists[50..]);
@@ -388,15 +413,19 @@ fn a_blow_breaks_the_ice() {
         let objects = objects.filter(|(object, exists)| **exists && broken(object));
         objects.count()
     };
-    // Somebody of the own team can help like this too.
-    for team in [1, 2] {
+    // Somebody of the own team can help like this too, with bare hands or with a stick.
+    for (team, frame) in [(1, PUNCH), (2, PUNCH), (1, SWING), (2, SWING)] {
         let mut world = frozen_ninja(&db);
         assert_eq!(shards(&world), 0);
         world.pool.slots[1].team = team;
-        set_frame(&mut world.pool.slots[0], PUNCH);
+        if frame == SWING {
+            give_stick(&mut world, &db);
+        }
+        set_frame(&mut world.pool.slots[0], frame);
         wait(&mut world, &db, 1);
-        assert_eq!(state(&db, &world.pool.slots[1]), FALLING, "team {team}");
-        assert!(shards(&world) > 5, "team {team}");
+        let about = format!("team {team}, frame {frame}");
+        assert_eq!(state(&db, &world.pool.slots[1]), FALLING, "{about}");
+        assert!(shards(&world) > 5, "{about}");
         wait(&mut world, &db, 100);
         assert_free(&world, &db, "freed");
     }
@@ -412,6 +441,24 @@ fn nobody_is_frozen_twice() {
     set_frame(&mut world.pool.slots[0], FREEZING_BLOW);
     wait(&mut world, &db, 1);
     assert_eq!(state(&db, &world.pool.slots[1]), FALLING);
+}
+
+/// The kind of ice that leaves frozen people alone does so with everybody.
+#[test]
+fn an_ice_column_passes_by_whoever_is_frozen() {
+    let mut db = vanilla_with_ntsd();
+    let (index, _) = db.file_by_id(FREEZE).expect("a fighter");
+    for itr in &mut db.files[index.as_usize()].frames.itrs {
+        if itr.effect == EFFECT_ICE {
+            itr.effect = EFFECT_FREEZE;
+        }
+    }
+    let mut world = frozen_ninja(&db);
+    let hp = world.pool.slots[1].hp;
+    set_frame(&mut world.pool.slots[0], FREEZING_BLOW);
+    wait(&mut world, &db, 10);
+    assert_eq!(world.pool.slots[1].frame_id1, 220);
+    assert!(world.pool.slots[1].hp >= hp);
 }
 
 /// A stagger is a stagger, whoever it comes from.

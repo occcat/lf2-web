@@ -524,10 +524,11 @@
 
 #onlineToggle { color: var(--fg-2); padding: 0 9px; gap: 6px; height: 28px; font-size: 12px; }
   #onlineToggle.in-room { color: var(--green); background: var(--green-soft); }
+  #onlineToggle.waiting { color: var(--red); background: var(--red-soft); font-variant-numeric: tabular-nums; }
   #canvasFrame.expanded #onlineToggle { position: absolute; right: 16px; bottom: 14px; background: rgba(21, 21, 27, .8); z-index: 5; }
   @container (max-width: 680px) {
     #onlineToggle { padding: 0 6px; }
-    #onlineToggle span { display: none; }
+    #onlineToggle:not(.waiting) span { display: none; }
   }
   #onlineModal { width: min(564px, 95vw); padding: 0; }
   #onlineModal .net-head, #onlineModal footer { padding: 14px 20px; display: flex; gap: 10px; align-items: center; }
@@ -553,6 +554,7 @@
   #netMain button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
   #netMain details { border-bottom: 0; }
   #netMain details input { margin-top: 9px; }
+  #netMain details .check { margin: 11px 0 5px; }
   #netMain details summary { padding: 0; }
   #netMain details summary:hover, #netMain details[open] summary { background: none; }
   #netMain footer { border-top: 1px solid var(--line-2); margin: 0 -20px -18px; }
@@ -850,7 +852,8 @@
 <div id="toast" role="status"></div>
 
 <script src="assets.js?v=20270101"></script>
-<script src="online.js?v=20270101"></script>
+<script src="direct.js?v=20270101"></script>
+<script src="online.js?v=20270101a"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output

@@ -762,18 +762,28 @@ async function netplay({page, album, url, browser}) {
     await over(90000);
     await told('two lose to six', /获胜/);
 
-    // With rollback every page has its own clock, and a match does not outlive a connection.
+    // With rollback every page has its own clock, and nobody leaves the match while somebody has lost the connection.
     speed = 1;
+    const going = async (name, texts) => {
+      for (const [i, [, who]] of both.entries()) {
+        await who.until(`${texts[i]}.test(document.querySelector("#onlineToggle span").textContent)`, name, 30000);
+      }
+      for (const [side, who] of both) {
+        const phase = await who.run('document.getElementById("onlineModal").open ? "hidden by the panel" : Module.rollback.phase()');
+        await pageShot(who, album, `${name}, ${side}`, [phase !== 'running' && `the rollback match is ${phase}`]);
+      }
+    };
     await choose(page, 'net-sync', 1);
     await begin();
     await sleep(4000); // The fighters flicker for the first 75 frames.
-    for (const [side, who] of both) {
-      const phase = await who.run('Module.rollback.phase()');
-      await pageShot(who, album, `rollback, ${side}`, [phase !== 'running' && `the state of the rollback match is ${phase}`]);
-    }
+    await going('rollback', [/房间/, /房间/]);
     relay.rooms.rooms.values().next().value.members[1].peer.close();
-    for (const [, who] of both) await who.until('/本局已结束/.test(document.getElementById("netNotice").textContent)', 'the end of the match', 15000);
-    await told('connection lost with rollback', /本局已结束/);
+    await slowLine(guest, 4000); // Time enough to look at both.
+    await going('connection lost with rollback', [/P2 掉线/, /重连中/]);
+    await slowLine(guest, 0);
+    await going('connection back with rollback', [/房间/, /房间/]);
+    await over(120000);
+    await told('rollback decided', /获胜/);
     await choose(page, 'net-sync', 0);
     speed = 3;
 

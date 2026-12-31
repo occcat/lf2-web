@@ -30,6 +30,7 @@ python -m unittest discover -s tests -v
 node --test tests/*.test.cjs
 node --check web/lf2_loader.js
 node --check web/assets.js
+node --check web/direct.js
 node --check web/online.js
 for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
 npm ci --prefix relay --ignore-scripts --no-audit --no-fund
@@ -54,6 +55,7 @@ Python 脚本读写文本、与子进程交换文本时都要显式指定 `encod
 python tools/build_engine.py --release --qa --desktop-check
 cmp web/index.html dist/index.html
 cmp web/assets.js dist/assets.js
+cmp web/direct.js dist/direct.js
 cmp web/online.js dist/online.js
 cmp web/lf2_loader.js dist/lf2_kate.js
 node --check dist/lf2_kate.js
@@ -230,7 +232,7 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 | `layout`、`panels`、`controls` | 桌面到手机的窗口尺寸、真实像素比、各个面板、快速开始、功能键和三套键位 |
 | `paths`、`accidents` | 三条渲染路径互相比较，开关来回切换、显卡重置、切换标签页和改变窗口大小 |
 | `online` | 联机窗口、从一人到满员的房间、没下载完就点准备、版本不同、断线，自动在本机启动一个联机服务 |
-| `netplay` | 连接慢时在准备区紧接着改两次，联机对局的结算、掉线后恢复、中途退出，两端各自控制自己的角色，对局停在同一帧时比较两端的画面。这些都用锁步，另有一局回滚，有人掉线时两端都回到准备区 |
+| `netplay` | 连接慢时在准备区紧接着改两次，联机对局的结算、掉线后恢复、中途退出，两端各自控制自己的角色，对局停在同一帧时比较两端的画面。这些都用锁步。另有一局回滚，客人掉线时两端都留在对局里，连回来以后打到出结果 |
 | `fights` | 每名角色的头像与血条，2 至 8 人的对局和结算榜，对局中的全部功能键 |
 | `seats` | 每个人的按键只控制自己选的角色：对战、重赛、闯关、混战各一到四人，淘汰赛的左右两侧与晋级之后，快速开始的每个按钮。晋级之后需要 `--qa` |
 | `matches` | 从标题画面用按键一直打到结算之后：对战赢与输、四人对战、四人闯关、生存、混战。检查按键归属、队伍、场上兵力，以及离开结算榜后到哪一页。用 `--qa` 时才保证赢得了「对战赢」 |
@@ -433,7 +435,8 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
   | `lf2-desktop` 的 `room_link` | TCP 线路。逐行收发、默认端口、连不上和断开 |
   | `lf2-app` 的 `net_lobby` | 大厅里填中继地址和房间号，房间画面的光标与按键 |
 
-- 改动网页的房间面板、延迟显示或播放时，跑 `node --test tests/online_room.test.cjs tests/lf2_loader.test.cjs`，数秒完成。它用假的引擎、时钟和中继消息运行 `web/online.js`，覆盖均匀播放时的核对与输入、隐藏页面、旧中继、出结果之后、延迟显示不重画面板和自动输入缓冲。回滚对局另有：同步方式一行与退回锁步的原因、数据报的收发和分条、结果只报一次、失步和断线、后台时钟，以及两页经真实中继走完一局。假引擎只核对调用次序，不证明各端状态相同，那由 `qa-wasm.mjs --rollback` 检查。
+- 改动网页的房间面板、延迟显示、播放、直连或重连时，跑 `node --test tests/online_room.test.cjs tests/direct.test.cjs tests/lf2_loader.test.cjs`，数秒完成。它用假的引擎、时钟和中继消息运行 `web/online.js`，覆盖均匀播放时的核对与输入、隐藏页面、旧中继、出结果之后、延迟显示不重画面板和自动输入缓冲。回滚对局另有：同步方式一行与退回锁步的原因、数据报的收发和分条、结果只报一次、失步和断线、后台时钟，以及两页经真实中继走完一局。掉线后接着打也用真实中继的房间逻辑：对局和直连不停、重连后补发没送到的结论、开打之前断线、回来时本局已经结束、等到超时、关闭页面，以及旧中继上仍然立即结束。假引擎只核对调用次序，不证明各端状态相同，那由 `qa-wasm.mjs --rollback` 检查。
+- `tests/direct.test.cjs` 用假的 `RTCPeerConnection` 检查 [web/direct.js](../web/direct.js)：地址先于描述到达、长描述分片、信令丢失后重试、断开后重建、上一局的连接不留下任何消息，以及没有 WebRTC 的浏览器。它不证明真实的浏览器和网络能连上。改动这个文件后，在两个标签页里打一局回滚对局，面板在对方的席位上应显示“直连”，再用 `kill -STOP` 暂停中继十几秒（之后 `kill -CONT` 恢复），对局应当不停。直接结束中继进程会连房间一起丢掉，不能这样试。
 - 新旧版本不能互相回滚联机。模拟规则或 `state_hash64` 的算法变了，引擎指纹随之改变，双方开局时就会得到[版本不同的提示](online.md#版本不同时)，不需要递增协议版本。验证时各端使用同一次构建。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。
 - L3 按[联机指南](online.md)用 `ego-browser` 分别开 2–4 个页面，改动桌面端的房间联机时再让一个[桌面端窗口](online.md#桌面端加入房间)进同一个房间。检查双方输入、敌我血条、选角、地图、电脑补位、闯关、波次、结算和再开。对局期间刷新一个页面，核对其余页面暂停、恢复后帧号继续以及原席位仍能移动。离开后检查 `/healthz`。跨设备与真实公网延迟另记。
@@ -671,7 +674,7 @@ PR 或 MR 中按级别注明执行环境、步骤、实际结果、失败原因�
 | 手机 | 真手机。没有触屏操作，目前只能看 | 在 Chrome 里模拟手机的窗口尺寸与触摸，检查排版 |
 | 桌面端 | Linux 的窗口、画面和声音，macOS 的逐场景画面，Windows 100% 与 150% 的系统缩放 | Windows 200% 缩放下的逐场景画面。macOS 打开过，Linux 只由用户触发 CI 时编译并运行测试 |
 | 联机人数 | 各端的画面没有逐帧比较。五名以上真人只用合成数据检查过按键归属 | 两到四名真人在网页里开局，加电脑最多八人，打过对战、闯关和生存。每人都控制自己的角色，断线重连之后也是，隔一段比较一次各端的状态，都一致。断线由脚本造成 |
-| 联机线路 | 两台真实电脑之间、公网延迟、浏览器经公网的 WebRTC。网页的回滚联机只有[供脚本调用的接口](online.md#确定性回滚联机lf2-net)，页面没有入口 | 同一台机器上的中继与回滚，两个标签页之间经 WebRTC 打完整局。断网、丢包、乱序由合成用例模拟 |
+| 联机线路 | 网页直连：经公网、不同运营商、手机网络，Safari 和 Firefox，手机切到后台，三人以上分别在不同的电脑上 | 同一台机器上的中继与回滚，三个标签页两两直连。同一局域网里 macOS 与 Windows 的两台电脑直连打完整局，中途断开中继 8 秒后接着打，两端结果相同。断线由脚本造成，丢包、乱序由合成用例模拟 |
 | 闯关 | 第一章以后，没有不改血量、用按键打过。ver3 和 ntsd 的第一章也没有这样打通：ver3 的 1-1 最后会击倒所有人；ntsd 由脚本削过 1-4 首领的体力，仍输在 1-5。脚本只会走近和出拳，输了说明不了能不能打过 | 不改血量，脚本按真实按键操作一名玩家，带三名电脑，在 vanilla、ver1 和 ver2 打通了第一章。改了血量后，除 ver3 外都用按键打过前两章。引擎 AI 带辅助打完了除生存外的全部关卡。不带辅助的队伍由普查运行 |
 | 结算 | 闯关和混战打成平局 | 胜、负、通关、挑战结束、中途退出。对战的平局榜五个版本都拍过，由脚本把双方体力同时清零。淘汰赛遇到过平局，会重打 |
 | 长时间运行 | 连续运行超过 20 分钟 | 在一个标签页里连续运行 20 分钟，打 35 局、换 11 次版本，画面和内存正常 |

@@ -133,12 +133,12 @@ def test_node(run: "Runner") -> None:
 
 def check_node_syntax(run: "Runner") -> None:
     scripts = matching("relay/*.mjs", "tests/qa_*.cjs", "tools/*.cjs", "crates/*/*.cjs")
-    for script in ["web/lf2_loader.js", "web/assets.js", "web/online.js", *scripts]:
+    for script in ["web/lf2_loader.js", "web/assets.js", "web/direct.js", "web/online.js", *scripts]:
         run.command("node", "--check", script)
 
 
 def check_artifacts(run: "Runner") -> None:
-    for source, built in (*((name, name) for name in ("index.html", "assets.js", "online.js")), ("lf2_loader.js", "lf2_kate.js")):
+    for source, built in (*((name, name) for name in ("index.html", "assets.js", "direct.js", "online.js")), ("lf2_loader.js", "lf2_kate.js")):
         if not filecmp.cmp(ROOT / "web" / source, ROOT / "dist" / built, shallow=False):
             raise StepFailed(f"dist/{built} 与 web/{source} 不同")
     for script in ("dist/lf2_kate.js", "target/qa/qa.cjs", "target/qa/qa_skills.cjs"):

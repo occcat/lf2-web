@@ -241,7 +241,7 @@ class WebTests(unittest.TestCase):
         self.run_build_engine("--qa")
         record = self.root / "target/builds.json"
         builds = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "online.js", "qa.wasm"})
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "direct.js", "online.js", "qa.wasm"})
         self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
         self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
 

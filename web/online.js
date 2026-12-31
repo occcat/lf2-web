@@ -23,6 +23,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let server = read('server', address);
   let name = read('name', '玩家' + Math.floor(100 + Math.random() * 900));
   let code = '';
+  // Whether the datagrams of a rollback match may take the direct way as well, see direct.js. The others then learn the
+  // address of this computer, so who does not want that is not asked again.
+  let direct = true;
+  try { direct = localStorage.getItem('lf2_net_direct') !== 'off'; } catch {}
   let room, catalog, fighters, socket, resume, retry, heartbeat;
   let guests = []; // Of the room, and of the engine as long as there is a room.
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
@@ -32,14 +36,20 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // `match.rollback` is played by Module.rollback, which counts the frames itself. All others are in lockstep.
   let match = null, frame = 0, over = false, finished = false;
   let clock; // See wind().
+  // A rollback match goes on while the line to the relay is broken: `adrift` until this page is back in the room. What the
+  // relay has to know about the match may then be lost, so the last of it is `told` again. `gone` has the seats of others
+  // whose line is broken, and until when the relay waits for them.
+  let adrift = false, told = null, links = null, stun;
+  const gone = new Map();
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
   // later than they arrive, and it finds an input delay by itself from the round trips that the players report. From 3
   // on it can run a match with rollback, in which everybody plays on without waiting for the input of the others. From 4
-  // on a room can have guests.
+  // on a room can have guests. From 5 on a rollback match outlives a broken line, and it helps pages to find a direct way.
   let rev = 0;
   let trips = [], reported = []; // The last round trips of this computer, and what each seat reported.
   let lineup = '', percent = null, eager = false; // See collect().
+  let redraw; // See render().
   const now = () => Math.floor(performance.now()) >>> 0;
   // Half of the round trips take no longer than the first number, and 19 of 20 no longer than the second.
   function spread() {
@@ -56,7 +66,15 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       node.classList.toggle('net-locked', active);
     }
     toggle.classList.toggle('in-room', !!room);
-    toggle.querySelector('span').textContent = room ? '房间 ' + room.code : '联机';
+    label();
+  }
+  // The button is what the player sees of the room during a match.
+  function label() {
+    const left = until => Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const away = [...gone.keys()].sort().map(seat => 'P' + (seat + 1)).join('、');
+    toggle.classList.toggle('waiting', adrift || !!away);
+    toggle.querySelector('span').textContent = adrift ? `重连中 · ${left(deadline)} 秒`
+      : away ? `${away} 掉线 · ${left(Math.min(...gone.values()))} 秒` : room ? '房间 ' + room.code : '联机';
   }
   const clearInput = () => {
     if (match) match.rollback ? Module.rollback.clearInput() : Module._lf2_web_online_clear_input();
@@ -106,7 +124,16 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       <button id="netJoin">加入房间</button>
     </div>
     <small>支持 2–4 人对战、合作闯关和生存挑战。加入时自动切换到房间的版本，带不带别的版本的角色也跟着房间。双方需使用同一服务和相同的游戏数据。</small>
-    <details><summary>联机服务</summary><input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}"></details>`;
+    <details><summary>联机服务</summary>
+      <input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}">
+      <label class="check"><input id="netDirect" type="checkbox"><span>尽量直连</span></label>
+      <small>回滚对局中同时与队友、对手的网页直接收发，延迟通常更低。他们能看到你的网络地址。关掉后只经过联机服务。</small>
+    </details>`;
+    byId('netDirect').checked = direct;
+    byId('netDirect').onchange = ({target}) => {
+      direct = target.checked;
+      try { localStorage.setItem('lf2_net_direct', direct ? 'on' : 'off'); } catch {}
+    };
     // As the switch of the page says, until the player says something else. Not every edition can have guests.
     const edition = byId('net-edition'), along = byId('netGuests');
     let wish = game.getGuests().length > 0;
@@ -144,6 +171,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     for (let i = 0; i < 4; i++) {
       const place = byId('netTrip' + i);
       if (place) place.textContent = Number.isInteger(reported[i]) ? reported[i] + ' ms' : '';
+      const way = byId('netWay' + i), short = links?.isOpen(i);
+      if (!way) continue;
+      way.textContent = short ? '直连' : '中继';
+      way.className = short ? 'ready' : '';
     }
   }
   const view = () => ({...room, config: draft.config ?? structuredClone(room.config),
@@ -198,6 +229,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     return {rollback: true};
   }
   function render() {
+    clearTimeout(redraw);
+    // A button that is replaced while it is held down never gets its click, and neither does the new one. News from the
+    // room can come at any time, so they wait until it is let go.
+    if (room && !busy && main.querySelector('button:active')) {
+      redraw = setTimeout(render, 30);
+      return;
+    }
     if (busy) {
       main.innerHTML = '<footer><button id="netLeave">取消连接</button></footer>';
       byId('netLeave').onclick = leave;
@@ -220,7 +258,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       const num = i - players.length;
       const tag = bot ? '电脑' : esc(player.name) + (own ? ' <small>我</small>' : '');
       const state = bot ? (editable ? `<button class="remove" data-remove="${num}">移除</button>` : '<small>电脑</small>')
-        : '<span>' + (!player.connected ? '<small>掉线</small>' : player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>') +
+        : '<span>' + (!player.connected ? '<small>掉线</small>' : links && !own ? `<small id="netWay${i}"></small>` :
+            player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>') +
           (rev >= 2 ? `<small class="trip" id="netTrip${i}" title="往返延迟，20 次里有 19 次不超过"></small>` : '') + '</span>';
       const team = c.mode ? '同队' : teams[player.team];
       return `<div class="seat">
@@ -230,7 +269,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         ${state}</div>`;
     });
     const ready = players.length >= 2 && players.every(p => p.ready && p.connected);
-    const status = lobby ? (eager ? '对局文件到齐后自动准备' : players.length < 2 ? '点击房间号复制，邀请朋友加入' :
+    const away = esc(players.filter(p => !p.connected).map(p => p.name).join('、'));
+    const status = match?.rollback && away ? `${away} 掉线了，对局最多再等 45 秒` :
+      lobby ? (eager ? '对局文件到齐后自动准备' : players.length < 2 ? '点击房间号复制，邀请朋友加入' :
       ready ? (host ? '全员已准备' : '等待房主开始') : '选好角色后请准备，修改规则需重新准备') :
       phase === 'waiting' ? '对局已暂停，掉线席位保留 45 秒' : '每位玩家使用自己的 1P 键位。打开面板时停止本机输入。';
     main.innerHTML = `<div class="row">
@@ -324,14 +365,19 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     }));
     const build = Module.UTF8ToString(Module._lf2_web_online_build());
     const rb = Module.rollback?.rules?.(); // The version of its rollback, if it has any that a room can use.
-    return {v: 1, edition, build, name, fighter: catalog.fighters[0], ...(rb && {rb})};
+    return {v: 1, edition, build, name, fighter: catalog.fighters[0], hold: 1, ...(rb && {rb}),
+      ...(rb && direct && window.RTCPeerConnection && {rtc: 1})};
   }
 
   function send(data) {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
   }
   function post(type, data = {}) {
-    send({type, ...data, game: match.game, epoch: match.epoch});
+    if (!adrift) send({type, ...data, game: match.game, epoch: match.epoch});
+  }
+  function tell(type, data) {
+    if (match.rollback) told = {type, data};
+    post(type, data);
   }
   function check(at = frame) {
     post('check', {frame: at, hash: Module._lf2_web_online_hash() >>> 0});
@@ -375,20 +421,26 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   // Plays the frames of a rollback match whose time has come, and passes on what the others have to know. That goes on
   // after the result, because somebody may still miss the last input of this computer, until the relay ends the match.
+  // Datagrams take every way there is. A relay that has not been heard for a while gets none: they would pile up on the
+  // way and arrive all at once, which is more than it allows.
   function drive(time) {
     const {rollback} = Module;
     if (modal.open || document.hidden) rollback.clearInput();
     rollback.advance(time);
-    const out = rollback.takeDatagrams().map(({to, data}) => [to, btoa(String.fromCharCode(...data))]);
-    // So many fit into one packet, if a bridge on this computer sends them on over UDP.
-    while (out.length) post('dgram', {out: out.splice(0, 12)});
+    const datagrams = rollback.takeDatagrams();
+    for (const {to, data} of datagrams) links?.send(to, data);
+    if (Date.now() - lastMessage < 2000) {
+      const out = datagrams.map(({to, data}) => [to, btoa(String.fromCharCode(...data))]);
+      // So many fit into one packet, if a bridge on this computer sends them on over UDP.
+      while (out.length) post('dgram', {out: out.splice(0, 12)});
+    }
     const phase = rollback.phase();
     if (phase === 'desync') {
       finished = true;
-      post('desync', {frame: rollback.stats().desyncFrame});
+      tell('desync', {frame: rollback.stats().desyncFrame});
     } else if (phase === 'over' && !over) {
       over = true;
-      post('finish', rollback.outcome());
+      tell('finish', rollback.outcome());
     }
   }
   // The others would soon have to wait for a page that stands still, and a hidden one is not drawn. What arrives from them
@@ -425,7 +477,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } catch (err) {
       if (match) {
         broken = err.message;
-        post('abort');
+        tell('abort');
         finished = true; // Nothing more of it is played until the relay has ended it.
       } else leave();
       notice(err.message, true);
@@ -467,7 +519,23 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     over = finished = false;
     if (!rollback.beginRoom({mode, map, difficulty, hp, seed, slot, slots})) throw new Error(refusal(msg));
     clearInput();
-    whenLoaded(() => post('check', {frame: 0, hash: rollback.startHash()}));
+    connectDirectly();
+    whenLoaded(() => tell('check', {frame: 0, hash: rollback.startHash()}));
+  }
+  function connectDirectly() {
+    const {players, slot} = room, {rtc} = players[slot];
+    if (rev < 5 || !rtc) return;
+    links = window.openDirect({
+      RTCPeerConnection: window.RTCPeerConnection, slot,
+      stun: Number.isInteger(stun) && `stun:${new URL(server).hostname}:${stun}`,
+      seats: players.flatMap((player, seat) => seat !== slot && player.rtc === rtc ? [seat] : []),
+      signal: (to, data) => post('signal', {to, data}),
+      receive: (from, bytes) => attempt(() => takeIn(from, bytes)),
+    });
+  }
+  function takeIn(from, bytes) {
+    Module.rollback.receive(from, bytes);
+    if (document.hidden) play();
   }
   function advance(n, keys) {
     if (n !== frame + 1) throw new Error('对局帧顺序异常');
@@ -477,6 +545,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     over = result === 2;
   }
   function stopMatch() {
+    links?.close();
+    links = told = null;
+    gone.clear();
     if (match) match.rollback ? Module.rollback.end() : Module._lf2_web_online_end();
     wind(false);
     match = null;
@@ -495,13 +566,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         if (JSON.stringify(view()) !== before) render(); // The relay has turned something down.
       }
     } else if (m.type === 'error') {
-      if (busy) return reset(m.error);
+      if (busy || adrift) return reset(m.error);
       notice(m.error, true);
       show();
     } else if (m.type === 'seat') {
       resume = {ticket: m.ticket, edition: game.getEdition(), ...(guests.length && {guests})};
       store('resume', JSON.stringify(resume));
       rev = m.rev ?? 1;
+      stun = m.stun;
       trips = []; // Until now this page was busy with loading the edition, which is not the fault of the line.
       deadline = 0;
       notice();
@@ -516,15 +588,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         return depart();
       }
       m = {...m, players: m.players.map(inward), config: {...m.config, bots: m.config.bots.map(inward)}};
-      const entering = busy;
+      const entering = busy || adrift, before = room;
       if (room && m.players.length > room.players.length) notice();
       if (room?.players.length !== m.players.length) reported = []; // The seats have moved up.
       // Everybody has to look at new rules or players before being ready. The host has seen the rules already.
       if (room?.players.length !== m.players.length ||
           m.slot && JSON.stringify(room.config) !== JSON.stringify(m.config)) eager = false;
       room = m;
-      busy = false;
-      lock(true);
+      busy = adrift = false;
       if (m.phase === 'lobby') {
         collect();
         // Another player has changed fighter after this one was ready. A change of one's own is on the way until the relay
@@ -539,12 +610,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         if (match?.rollback) notice('连接断开过，本局已结束', true);
         stopMatch();
       }
+      if (match?.rollback) catchUp(before, entering);
+      lock(true);
       if (m.phase === 'waiting') {
         notice('等待队友重新连接');
         clearInput();
       }
       render();
-      if (m.phase === 'waiting' || entering) show();
+      if (m.phase === 'waiting' || entering && !match?.rollback) show();
     } else if (m.type === 'prepare') {
       prepare(m);
     } else if (m.type === 'ended') {
@@ -562,6 +635,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         for (let i = 0; i < bytes.length && !over; i += 4) advance(frame + 1, bytes.subarray(i,i+4));
         sync();
       } else if (m.type === 'go') {
+        if (clock) return; // Said again for a page that was away. The match has begun already.
         notice();
         hide();
         if (match.rollback) {
@@ -582,8 +656,20 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           Module.rollback.receive(m.from, Uint8Array.from(text, ch => ch.charCodeAt(0)));
         }
         if (document.hidden) play();
+      } else if (m.type === 'signal') {
+        links?.hear(m.from, m.data);
       }
     }
+  }
+
+  // Somebody has come back to a rollback match, which may be this page, or has lost the line to the relay.
+  function catchUp(before, back) {
+    room.players.forEach(({connected}, seat) => {
+      if (!connected) return gone.set(seat, gone.get(seat) ?? Date.now() + 45000);
+      gone.delete(seat);
+      if (back || !before.players[seat]?.connected) links?.again(seat);
+    });
+    if (back && told) post(told.type, told.data);
   }
 
   function disconnect() {
@@ -601,8 +687,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     pings = pongs = 0;
   }
   function reset(error) {
+    const unseen = adrift; // The match was still on the screen.
     disconnect();
     stopMatch();
+    adrift = false;
     resume = room = null;
     farewell = broken = undefined;
     lineup = '';
@@ -613,6 +701,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     lock(false);
     render();
     notice(error, !!error);
+    if (unseen) show();
   }
   function leave() {
     if (!room || socket?.readyState !== WebSocket.OPEN) return reset();
@@ -628,14 +717,20 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   function reconnect() {
     disconnect();
-    clearInput();
     if (!resume) return reset('无法连接联机服务，请检查服务地址和端口');
     if (!deadline) deadline = Date.now() + 45000;
     if (Date.now() >= deadline) return reset('重连超时，请重新加入房间');
-    busy = true;
     notice('连接断开，正在重试 · 剩余 ' + Math.ceil((deadline - Date.now()) / 1000) + ' 秒');
-    render();
-    show();
+    if (match?.rollback && rev >= 5) {
+      adrift = true;
+      label();
+      heartbeat = setInterval(keepUp, 500);
+    } else {
+      clearInput();
+      busy = true;
+      render();
+      show();
+    }
     retry = setTimeout(() => connect('resume', resume.edition, resume.guests), 1200);
   }
   function connect(type, edition, along = []) {
@@ -653,7 +748,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         notice('正在校验 ' + editions[key] + ' 的游戏数据…');
         const base = await load(key, along);
         if (socket !== ws) return;
-        if (action === 'resume') send({...base, type: action, ticket: resume.ticket});
+        if (action === 'resume') send({...base, type: action, ticket: resume.ticket, ...(match?.rollback && {game: match.game})});
         else if (action === 'join') send({...base, type: action, code});
         else send({...base, type:'create', ...(guests.length && {guests}), config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[], rollback:true}});
       } catch (err) {
@@ -683,8 +778,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     heartbeat = setInterval(() => {
       if (Date.now() - lastMessage > 9000) return reconnect();
       beat();
-      attempt(play); // For a page that is not hidden and is not drawn either, or the last frames would never be played.
+      keepUp();
     }, 500);
+  }
+  // For a page that is not hidden and is not drawn either, or the last frames would never be played.
+  function keepUp() {
+    if (adrift || gone.size) label();
+    attempt(play);
   }
   function enter(type) {
     if (busy || room) return;
@@ -716,7 +816,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   window.addEventListener('blur', clearInput);
   document.addEventListener('visibilitychange', () => { clearInput(); attempt(pace); });
   Module.beforeFrame = time => attempt(() => play(time));
-  window.addEventListener('pagehide', disconnect);
+  window.addEventListener('pagehide', () => {
+    // This page cannot come back to a rollback match, so the others need not wait for it. Its result still counts.
+    if (match?.rollback && rev >= 5 && !over && !finished) {
+      finished = true;
+      tell('abort');
+    }
+    disconnect();
+  });
   window.addEventListener('pageshow', e => { if (e.persisted && resume) reconnect(); });
   return {
     localSlot: () => match?.slot,

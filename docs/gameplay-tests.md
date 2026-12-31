@@ -430,6 +430,8 @@ cargo test -p lf2-golden --release --locked --test crossover --test victims --te
 
 火影角色没有冰冻帧，冰冻用 220 帧加一个负的 `wait_counter` 表示，数到 0 就解冻。同版本对局里它从不为负，所以不用另加字段，快照和摘要也已经包含它。判断一个人是否冻住要用 `Object::state_in` 或 `is_frozen_in`，不能只看帧的 `state`。
 
+画面上的冰由 [ice.rs](../crates/lf2-app/src/ice.rs) 画，取自原版或凯特版里强盗和丹尼斯的冰冻贴图：两人都没挡住的地方颜色相同，只挡住一个的地方用另一个的。它按同样的 220 帧和负的 `wait_counter` 认人，头 3 拍和最后 2 拍画四散的冰片，其余画冰块。改这个约定时两边一起改，`cargo test -p lf2-app --release --test ice -- --ignored` 让每个火影角色各挨一发冰球，核对画冰的拍数。
+
 ### 客方角色闯关和打生存
 
 关卡、敌人、Boss、招募兵和天降物都是主方的，客方角色只当玩家和电脑队友。`guest_stages.rs` 让两名真人和两名电脑从开局打到通关，四个人来自不同的版本：

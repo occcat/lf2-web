@@ -4,6 +4,7 @@
 //! Needs `dist/`; run with `cargo test -p lf2-app --release -- --ignored`.
 
 use lf2_app::Lf2App;
+use lf2_audio::is_kate_music_track_path;
 use lf2_audio::{FIXED_SOUND_BASE, NUM_FIXED_SOUNDS};
 use lf2_core::{CtrlAction, Edition, GUEST_ID_SPAN};
 use lf2_data::guest_path;
@@ -72,7 +73,9 @@ fn sounds(app: &Lf2App) -> Vec<u32> {
 /// What had to be decoded since `serial` and `known` because it was drawn or played.
 fn late(app: &Lf2App, serial: u64, known: &[u32]) -> Vec<String> {
     let textures = app.renderer.cache.ready_since(serial);
-    let mut late: Vec<String> = textures.iter().map(|(_, t)| t.path.clone()).collect();
+    let paths = textures.iter().map(|(_, texture)| texture.path.clone());
+    // Those in ice are put together from what is there already.
+    let mut late: Vec<String> = paths.filter(|path| !path.starts_with("ice/")).collect();
     for id in sounds(app).into_iter().filter(|id| !known.contains(id)) {
         let path = app.audio.sound_path(id).unwrap_or_default();
         // The music of the next chapter becomes ready in the background, before it plays.
@@ -166,49 +169,69 @@ fn ntsd_battles_decode_nothing() {
     check(Edition::Ntsd, &battles);
 }
 
-/// Kate's people and those of NTSD against each other, with no more files of NTSD than the page has.
-#[test]
-#[ignore = "requires dist/"]
-fn guests_from_ntsd_decode_nothing_either() {
+/// A host with guests, who have no more of their files than the page has.
+fn with_guests(host: Edition, guest: Edition) -> Lf2App {
     let dist = DistDir::locate();
-    let mut app = Lf2App::new(Edition::Kate3, true);
-    dist.load_into(Edition::Kate3, &["bmp", "dat", "txt", "wav"], &mut app.vfs);
-    let list = dist.root().join("guests/ntsd.json");
+    let mut app = Lf2App::new(host, true);
+    dist.load_into(host, &["bmp", "dat", "txt", "wav"], &mut app.vfs);
+    let list = dist.root().join(format!("guests/{}.json", guest.as_str()));
     let list = std::fs::read_to_string(&list).unwrap_or_else(|err| {
         let make = "python tools/build_assets.py --guests-only";
         panic!("read {}: {err}. Make it with {make}", list.display())
     });
     let list: Value = serde_json::from_str(&list).unwrap();
-    let home = dist.manifest(Edition::Ntsd);
+    let home = dist.manifest(guest);
     for path in list["paths"].as_array().unwrap() {
         let path = path.as_str().unwrap();
         let bytes = dist.read(home.find(path).unwrap());
-        app.vfs.write_file(&guest_path(Edition::Ntsd, path), bytes);
+        app.vfs.write_file(&guest_path(guest, path), bytes);
     }
-    app.set_guests("ntsd");
-    assert!(app.load_edition_internal(Edition::Kate3, true) > 0);
+    app.set_guests(guest.as_str());
+    assert!(app.load_edition_internal(host, true) > 0);
 
-    // A few files that its data names do not exist in NTSD either.
+    // A few files that their data names do not exist at home either, and their music stays there.
     let layers: Value = serde_json::from_str(&app.asset_layers_json()).unwrap();
     let late = layers["late"].as_array().unwrap().iter();
-    let folder = guest_path(Edition::Ntsd, "");
+    let folder = guest_path(guest, "");
     let theirs = late.filter_map(|path| path.as_str()?.strip_prefix(&folder));
     let theirs: Vec<&str> = theirs.collect();
-    assert!(theirs.len() > 500);
+    assert!(theirs.len() > 300, "{}", theirs.len());
     for path in theirs {
-        let is_there = app.vfs.exists(&guest_path(Edition::Ntsd, path));
-        assert!(
-            is_there || home.find(path).is_none(),
-            "{path} is not listed"
-        );
+        let is_there = app.vfs.exists(&guest_path(guest, path));
+        let is_left_out = home.find(path).is_none() || is_kate_music_track_path(path);
+        assert!(is_there || is_left_out, "{path} is not listed");
     }
+    app
+}
 
-    let guest = |id: i32| GUEST_ID_SPAN as i32 + id;
+const fn guest(id: i32) -> i32 {
+    GUEST_ID_SPAN as i32 + id
+}
+
+#[test]
+#[ignore = "requires dist/"]
+fn guests_from_ntsd_decode_nothing_either() {
+    let mut app = with_guests(Edition::Kate3, Edition::Ntsd);
     let battles = [
         ("vs", guest(2), 7, 2),
         ("vs", 34, guest(9), 2),
         ("vs", guest(38), guest(52), 5),
         ("stage", guest(11), 0, 100),
+    ];
+    fight(&mut app, &battles);
+}
+
+/// Freeze against somebody who needs his ice, the two who fuse, and guests on the road.
+#[test]
+#[ignore = "requires dist/"]
+fn guests_of_ntsd_decode_nothing_either() {
+    let mut app = with_guests(Edition::Ntsd, Edition::Kate3);
+    let battles = [
+        ("vs", guest(8), 2, 14),
+        ("vs", 9, guest(34), 5),
+        ("vs", guest(3), guest(8), 14),
+        ("stage", guest(11), 0, 0),
+        ("stage", guest(8), 0, 10),
     ];
     fight(&mut app, &battles);
 }

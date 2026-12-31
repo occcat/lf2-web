@@ -2076,7 +2076,8 @@ pub fn ai_control_object(
                 tgt_facing,
             )) = tgt_info
             {
-                let self_state = self_frame.state as i32;
+                let self_slot = &pool.slots[ai_id];
+                let self_state = self_slot.state_in(self_slot.frame_id1, self_frame.state) as i32;
                 let cid = self_file.original_id;
 
                 // Obstacle breaker attack

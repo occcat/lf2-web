@@ -8,7 +8,7 @@
 //! comes to the same end.
 
 use crate::object::Object;
-use lf2_core::{FileIdx, MAX_FRAMES, STATE_ICE};
+use lf2_core::{FileIdx, MAX_FRAMES, STATE_DRINKING, STATE_ICE, TYPE_DRINK};
 use lf2_data::{AssetDb, FileDef};
 
 /// The first frame of ice in all editions but NTSD, where it is a drain of MP.
@@ -135,10 +135,33 @@ impl Object {
         frame == STAGGER && self.wait_counter < 0
     }
 
-    /// The state of one of their frames, which is ice for somebody who is frozen without one.
+    /// Whether they drink without a frame for it: they stand with a bottle in their hand, and the
+    /// counter is below zero.
+    pub(crate) const fn drinks_in(&self, frame: u32) -> bool {
+        frame == 0 && self.wait_counter < 0 && self.weapon_type == TYPE_DRINK as i32
+    }
+
+    /// Begins to drink, unless they are in the air.
+    pub(crate) fn drink_without_frame(&mut self) {
+        self.frame_id1 = 0;
+        if self.y == 0 {
+            (self.frame_id2, self.wait_counter) = (0, -1);
+        }
+    }
+
+    /// Keeps the counter below zero for another tick. Without a bottle it ends by itself.
+    pub(crate) fn go_on_drinking(&mut self) {
+        if self.drinks_in(self.frame_id1) {
+            self.wait_counter = -2;
+        }
+    }
+
+    /// The state of one of their frames, or of what they do without a frame for it.
     pub(crate) const fn state_in(&self, frame: u32, state: u32) -> u32 {
         if self.is_frozen_in(frame) {
             STATE_ICE
+        } else if self.drinks_in(frame) {
+            STATE_DRINKING
         } else {
             state
         }

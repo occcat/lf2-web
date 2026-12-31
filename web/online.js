@@ -24,7 +24,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let code = '';
   let room, catalog, fighters, socket, resume, retry, heartbeat;
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
-  let match = null, frame = 0, finished = false;
+  // `over`: the engine has the result and stays at that frame. `finished`: nothing more is sent or played.
+  let match = null, frame = 0, over = false, finished = false;
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
   // later than they arrive, and it finds an input delay by itself from the round trips that the players report.
@@ -268,19 +269,21 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   function post(type, data = {}) {
     send({type, ...data, game: match.game, epoch: match.epoch});
   }
-  function check(type = 'check') {
-    const hash = Module._lf2_web_online_hash() >>> 0;
-    if (type === 'finish') {
-      finished = true;
-      post(type, {frame, hash, result: game.getState().onlineResult});
-    } else post(type, {frame, hash});
+  function check(at = frame) {
+    post('check', {frame: at, hash: Module._lf2_web_online_hash() >>> 0});
+  }
+  function finish() {
+    finished = true;
+    post('finish', {frame, hash: Module._lf2_web_online_hash() >>> 0, result: game.getState().onlineResult});
   }
   function input(n) {
     const keys = modal.open || document.hidden ? 0 : Module._lf2_web_online_input();
     post('input', {frame:n, keys});
   }
+  // The relay may have been ahead of the result when the line broke. Nothing can be played after it, so the state there
+  // is what everybody has in common, and the result is told again once the match goes on.
   function sync() {
-    if (frame < match.frame) {
+    if (frame < match.frame && !over) {
       notice('正在恢复对局 · ' + frame + ' / ' + match.frame + ' 帧');
       // Bound the request rate even on loopback, including the smaller UDP batches.
       const current = match;
@@ -290,7 +293,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } else {
       Module._lf2_web_online_catchup(0);
       clearInput();
-      whenLoaded(check);
+      whenLoaded(() => check(match.frame));
     }
   }
   // The match goes on once everybody has checked in, so do that with the battle loaded.
@@ -320,7 +323,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (!result) return;
       if (result < 0) throw new Error('引擎无法推进对局');
       frame++;
-      if (result === 2) check('finish');
+      over = result === 2;
+      if (over) finish();
       else if (frame % 60 === 0) check();
     }
   }
@@ -342,10 +346,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         !Array.isArray(msg.slots) || msg.slots.length < 2 || msg.slots.length > 8)
       throw new Error('服务返回的对局设置无效');
     pace(false); // What is still waiting belongs to the time before the break.
-    const restart = !match || match.game !== msg.game || frame > msg.frame || finished;
+    const restart = !match || match.game !== msg.game || frame > msg.frame || finished && !over;
     match = msg;
     if (restart) {
-      finished = false;
+      over = finished = false;
       frame = 0;
       // The health is named for one match. An engine without the choice only knows 500.
       if (!(Module._lf2_web_online_start_hp ? Module._lf2_web_online_start_hp(hp) : hp === 500))
@@ -353,7 +357,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (!Module._lf2_web_online_begin(mode, map, difficulty, msg.seed, msg.slot, ...msg.slots))
         throw new Error('当前版本不支持该地图、关卡或角色');
     }
-    if (frame < msg.frame) Module._lf2_web_online_catchup(1);
+    if (frame < msg.frame && !over) Module._lf2_web_online_catchup(1);
     sync();
   }
   function advance(n, keys) {
@@ -361,13 +365,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const result = Module._lf2_web_online_step(n, ...keys);
     if (!result) throw new Error('引擎无法推进对局');
     frame = n;
-    return result;
+    over = result === 2;
   }
   function stopMatch() {
     if (match) Module._lf2_web_online_end();
     match = null;
     frame = 0;
-    finished = false;
+    over = finished = false;
   }
   function receive(m) {
     if (m.type === 'pong') {
@@ -433,13 +437,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         const bytes = Uint8Array.from(atob(m.data), ch => ch.charCodeAt(0));
         if (!bytes.length || bytes.length % 4 || m.from !== frame + 1 || frame + bytes.length / 4 > match.frame)
           throw new Error('恢复记录不完整');
-        for (let i = 0; i < bytes.length; i += 4) advance(frame + 1, bytes.subarray(i,i+4));
+        for (let i = 0; i < bytes.length && !over; i += 4) advance(frame + 1, bytes.subarray(i,i+4));
         sync();
       } else if (m.type === 'go') {
         notice();
         hide();
         pace();
-        for (let i = 1; i <= match.config.delay; i++) input(frame + i);
+        if (over) finish();
+        else for (let i = 1; i <= match.config.delay; i++) input(frame + i);
       } else if (m.type === 'frame' && !finished) {
         if (!Module._lf2_web_online_receive(performance.now(), m.frame, ...m.keys)) throw new Error('对局帧顺序异常');
         play();

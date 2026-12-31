@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -19,7 +20,7 @@ except ImportError:
     zstandard = None
 
 from console import use_utf8_output
-from move_guide import build_characters, dat_to_pack
+from move_guide import build_characters, dat_to_pack, read_asset
 from music import silent_tracks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -665,8 +666,50 @@ class Cas:
         return removed
 
 
+COMMENT = re.compile(r"(?m)(?<!\S)#.*")
+OBJECT_FILE = re.compile(r"\bfile:\s*(\S+)")
+MEDIA_FILE = re.compile(r"[^\s:#<>]+\.(?:bmp|wav)\b", re.I)
+# The tracks that objects of the Kate editions play, as in `is_kate_music_track_path` of `lf2-audio`.
+MUSIC_TRACK = re.compile(r"data/(?:m_(?!(?:none|join|ok|cancel|pass|end)\.wav$)|mn|mg)")
+
+
+def guest_paths(files: dict, family: str, dist_root: Path) -> list[str]:
+    """What another edition needs to borrow the objects of this one, out of `files`.
+
+    That is `data.txt`, the data of all objects in its table, and the pictures and sounds that they
+    name, one object after the other. Arenas, stages and the pictures of the menus belong to the
+    edition that is played, and so does the music. Data may name files that an edition never had.
+    """
+    def read(path):
+        return COMMENT.sub("", read_asset(files, dist_root, path, family))
+
+    def known(names):
+        paths = (name.replace("\\", "/").lower() for name in names)
+        return [path for path in paths if path in files]
+
+    table = "data/data.txt"
+    objects = read(table).partition("<object>")[2].partition("<object_end>")[0]
+    data = known(OBJECT_FILE.findall(objects))
+    media = (path for name in data for path in known(MEDIA_FILE.findall(read(name))))
+    return list(dict.fromkeys((*known([table]), *data, *(path for path in media if not MUSIC_TRACK.match(path)))))
+
+
+def write_guest_list(dist_root: Path, edition: str, family: str, files: dict) -> dict:
+    """Writes what `edition` lends to others and returns its part of the report.
+
+    It only names paths. Where the files are is up to the manifest, which has to be there as well.
+    """
+    paths = guest_paths(files, family, dist_root)
+    folder = dist_root / "guests"
+    folder.mkdir(exist_ok=True)
+    text = json.dumps({"edition": edition, "family": family, "paths": paths}, ensure_ascii=False)
+    (folder / f"{edition}.json").write_text(text, encoding="utf-8")
+    size = sum(files[path]["compressedSize"] for path in paths)
+    return {"guestFileCount": len(paths), "guestCompressedMB": round(size / (1024 * 1024), 2)}
+
+
 def write_manifest(dist_root: Path, cas: Cas, edition: str, family: str, files: dict, bgm: dict, silent: dict) -> dict:
-    """Writes the manifest of one edition and returns its part of the report."""
+    """Writes the manifest and the guest list of one edition and returns its part of the report."""
     cas.finish()
     characters = build_characters(files, family, dist_root)
     manifest = {
@@ -689,6 +732,7 @@ def write_manifest(dist_root: Path, cas: Cas, edition: str, family: str, files: 
         "totalMB": round(manifest["totalBytes"] / (1024 * 1024), 2),
         "compressedMB": round(manifest["compressedBytes"] / (1024 * 1024), 2),
         "characterCount": len([c for c in characters if c["id"] != 0 and c["id"] != 99]),
+        **write_guest_list(dist_root, edition, family, files),
     }
 
 
@@ -710,18 +754,31 @@ def write_report(dist_root: Path, cas: Cas, started: float, details: dict, editi
     print(json.dumps(report, ensure_ascii=True))
 
 
-def override_in_place(dist_root: Path, overrides: Path, started: float):
-    """Replaces pictures in the `dist/` that is there, whether it is compressed or not.
-
-    For those who have neither the original files nor an uncompressed build. Everything else stays
-    as it is, apart from the characters in the manifests, which are read from the files again.
-    """
+def read_manifests(dist_root: Path) -> dict[str, dict]:
+    """The manifests of a `dist/` that is there already."""
     manifests = {}
     for edition in EDITION_FAMILIES:
         path = dist_root / "manifests" / f"{edition}.json"
         if not path.is_file():
             sys.exit(f"缺少清单 {path}，请先完整打包一次。")
         manifests[edition] = json.loads(path.read_text(encoding="utf-8"))
+    return manifests
+
+
+def list_guests_in_place(dist_root: Path):
+    """Writes the guest lists of the `dist/` that is there, and leaves everything else as it is."""
+    for edition, manifest in read_manifests(dist_root).items():
+        counts = write_guest_list(dist_root, edition, manifest["family"], manifest["files"])
+        print(f"guests/{edition}.json：{counts['guestFileCount']} 个文件，{counts['guestCompressedMB']} MB")
+
+
+def override_in_place(dist_root: Path, overrides: Path, started: float):
+    """Replaces pictures in the `dist/` that is there, whether it is compressed or not.
+
+    For those who have neither the original files nor an uncompressed build. Everything else stays
+    as it is, apart from the characters in the manifests, which are read from the files again.
+    """
+    manifests = read_manifests(dist_root)
     modes = {manifest.get("compression", "none") for manifest in manifests.values()}
     if len(modes) != 1:
         sys.exit("五份清单的压缩方式不一致，请重新完整打包。")
@@ -841,7 +898,15 @@ def main(argv=None):
         "--overrides-only", action="store_true",
         help="only replace pictures in the dist/ that is there by those in resources/overrides/",
     )
+    parser.add_argument(
+        "--guests-only", action="store_true",
+        help="only list what each edition of the dist/ that is there lends to others, in guests/",
+    )
     options = parser.parse_args(argv)
+    if options.guests_only:
+        if options.from_dist or options.overrides_only:
+            parser.error("--guests-only only adds to the dist/ that is there, without other actions")
+        return list_guests_in_place(ROOT / "dist")
     resources = Path(os.environ.get("LF2_RESOURCES", ROOT / "resources")).expanduser().resolve()
     overrides = resources / "overrides"
     if options.overrides_only:

@@ -32,8 +32,27 @@ function players(count, options = {}) {
     for (const p of team) p.post({...g,type:'check',frame:0,hash:42});
     return g;
   };
-  return {rooms, team, room, code, fresh, start, tick: ms => { time += ms; rooms.tick(); }};
+  return {rooms, team, room, code, fresh, start, now: () => time, tick: ms => { time += ms; rooms.tick(); }};
 }
+
+// Players whose input for a frame is there `delay` frames early, and who agree on every check. `input` and `check` may hold
+// one back. Returns when each frame went out.
+function run({team, room, now, tick}, g, frames, step, input = () => true, check = () => true) {
+  const at = [], sent = team.map(() => room.game.n), checked = team.map(() => room.game.n);
+  const first = room.game.n;
+  while (at.length < frames) {
+    team.forEach((p, i) => {
+      const {n} = room.game;
+      if (n % 60 === 0 && checked[i] < n && check(i, n)) p.post({...g, type: 'check', frame: checked[i] = n, hash: n});
+      while (sent[i] < n + room.config.delay && input(i, sent[i] + 1)) p.post({...g, type: 'input', frame: ++sent[i], keys: 0});
+    });
+    if (room.game.n === first + at.length) tick(typeof step === 'function' ? step() : step);
+    assert(room.game && room.game.n - first <= at.length + 1, 'two frames at once');
+    if (room.game.n > first + at.length) at.push(now());
+  }
+  return at;
+}
+const gaps = at => at.slice(1).map((time, i) => time - at[i]);
 
 test('version/host/slot guards, ordered inputs, checkpoints and replay after reconnect', () => {
   const {team:[a,b],start,room,rooms,code,fresh,tick} = players(2);
@@ -255,9 +274,9 @@ test('a desktop program on TCP and a web page on WS share a room from the lookup
   assert.equal(room.phase, 'lobby');
 });
 
-test('different round trips keep the input stream ordered through checkpoint barriers', () => {
+test('different round trips keep the input stream ordered, and a check does not hold it up', () => {
   for (const rtt of [20, 50, 100, 150, 250]) {
-    const {team, start, room, tick} = players(2);
+    const {team, start, room, now, tick} = players(2);
     team[0].post({type:'config', config:{...config, delay:Math.ceil(rtt/33)}});
     const g = start();
     const queue = new Map();
@@ -269,12 +288,15 @@ test('different round trips keep the input stream ordered through checkpoint bar
       queue.set(at, jobs);
     });
     for (let i = 1; i <= room.config.delay; ++i) schedule(i);
-    let seen = 0;
+    let seen = 0, last;
     while (seen < 180 && ++time < 12000) {
       for (const job of queue.get(time) || []) job();
       tick(1);
       if (room.game.n === seen) continue;
       const frame = ++seen;
+      // The buffer covers the round trip. Once the first input is here every frame is on time, also after a check.
+      if (frame > 2) assert.equal(now() - last, 33, `${rtt} ms, frame ${frame}`);
+      last = now();
       assert.equal(room.game.n, frame);
       for (const p of team) assert.deepEqual(p.last('frame').keys, [frame%128*2, (frame+1)%128*2]);
       if (frame % 60 === 0) {
@@ -365,4 +387,214 @@ test('the host names the health of a versus match, and 500 stands for none', () 
   }
   start();
   for (const member of [a, b]) assert.equal(member.last('prepare').config.hp, 2000);
+});
+
+test('the timer that sends the frames does not slow the match down', () => {
+  let turn = 0;
+  for (const step of [1, 4, 5, 6, () => 1 + turn++ * 7 % 6]) {
+    const match = players(2), g = match.start();
+    const at = run(match, g, 1200, step);
+    const mean = (at.at(-1) - at[0]) / (at.length - 1);
+    assert(Math.abs(mean - 33) < .1, `${step}: ${mean} ms`);
+    assert(Math.min(...gaps(at)) >= 27, String(step));
+  }
+});
+
+test('after a pause the frames go on at their usual pace, without a burst', () => {
+  for (const step of [1, 6]) {
+    const match = players(2), g = match.start(), {now} = match;
+    run(match, g, 20, step);
+    // The second player is silent for a while, then sends all that is missing together.
+    const back = now() + 500;
+    const at = run(match, g, 40, step, i => i === 0 || now() >= back);
+    const pause = gaps(at).findIndex(gap => gap > 100);
+    assert(pause >= 0 && at[pause + 1] >= back && at[pause + 1] < back + step);
+    const after = gaps(at.slice(pause + 1));
+    assert(after.length > 30);
+    assert(Math.min(...after) >= 27 && Math.max(...after) <= 39, after.join());
+  }
+});
+
+test('a frame that is due goes out with the last input, not with the next look at the clock', () => {
+  const {team: [a, b], room, start, tick} = players(2);
+  const g = start();
+  tick(33);
+  a.post({...g, type: 'input', frame: 1, keys: 2});
+  assert.equal(room.game.n, 0);
+  b.post({...g, type: 'input', frame: 1, keys: 4});
+  assert.deepEqual(a.last('frame').keys, [2, 4]);
+  // Both are early with the next one. It waits for its time.
+  for (const p of [a, b]) p.post({...g, type: 'input', frame: 2, keys: 0});
+  tick(32);
+  assert.equal(room.game.n, 1);
+  tick(1);
+  assert.equal(room.game.n, 2);
+});
+
+test('the match goes on while the states are compared, until the next comparison is due', () => {
+  const match = players(3), {team: [a, b, c], room, tick} = match, g = match.start();
+  const at = run(match, g, 119, 1, undefined, () => false);
+  assert(gaps(at).every(gap => gap === 33));
+  // Nobody has said anything about frame 60 yet, so frame 120 has to wait.
+  for (const p of [a, b, c]) for (const frame of [120, 121]) p.post({...g, type: 'input', frame, keys: 0});
+  tick(500);
+  assert.equal(room.game.n, 119);
+  for (const p of [a, b]) p.post({...g, type: 'check', frame: 60, hash: 6});
+  tick(33);
+  assert.equal(room.game.n, 119);
+  c.post({...g, type: 'check', frame: 60, hash: 6});
+  assert.equal(room.game.n, 120, 'at once');
+  tick(33);
+  assert.equal(room.game.n, 121);
+  // The one for frame 120 is a new comparison.
+  for (const [hash, p] of [a, b, c].entries()) p.post({...g, type: 'check', frame: 120, hash});
+  assert.match(a.last('ended').reason, /^第 120 帧状态不一致/);
+});
+
+test('states that differ end the match and name the frame that was compared', () => {
+  const match = players(2), {team: [a, b], room} = match, g = match.start();
+  run(match, g, 90, 6, undefined, () => false);
+  a.post({...g, type: 'check', frame: 60, hash: 1});
+  a.post({...g, type: 'check', frame: 60, hash: 2}); // Only the first counts.
+  b.post({...g, type: 'check', frame: 61, hash: 1}); // There is nothing to compare here.
+  assert.equal(room.phase, 'playing');
+  b.post({...g, type: 'check', frame: 60, hash: 2});
+  assert.equal(room.phase, 'lobby');
+  for (const p of [a, b]) assert.deepEqual([p.last('ended').reason, p.last('ended').result], ['第 60 帧状态不一致，本局已停止', undefined]);
+});
+
+test('a result counts while a comparison is still open', () => {
+  const open = () => {
+    const match = players(2), g = match.start();
+    run(match, g, 62, 6, undefined, () => false);
+    const [a, b] = match.team;
+    return {...match, a, b, check: (p, frame, hash = 5) => p.post({...g, type: 'check', frame, hash}),
+      finish: (p, frame, hash = 5) => p.post({...g, type: 'finish', frame, hash, result: 1})};
+  };
+  // The first player is done before the second one has even checked frame 60.
+  let m = open();
+  m.check(m.a, 60);
+  m.finish(m.a, 62);
+  m.tick(200);
+  assert.deepEqual([m.room.phase, m.room.game.n], ['playing', 62], 'no more frames after a result');
+  m.check(m.b, 60);
+  assert.equal(m.room.phase, 'playing');
+  m.finish(m.b, 62);
+  assert.deepEqual([m.a.last('ended').reason, m.a.last('ended').result], ['对局结束', 1]);
+
+  // The match ends on the very frame that is compared. A client then sends the result only.
+  m = open();
+  m.finish(m.a, 60);
+  m.finish(m.b, 60);
+  assert.deepEqual([m.b.last('ended').reason, m.b.last('ended').result], ['对局结束', 1]);
+
+  // One sees the end there and the other does not. That must not leave them waiting for each other.
+  for (const order of [['check', 'finish'], ['finish', 'check']]) {
+    m = open();
+    m[order[0]](m.a, 60);
+    m[order[1]](m.b, 60);
+    assert.match(m.a.last('ended').reason, /^第 60 帧状态不一致/, order.join());
+  }
+
+  // An open comparison still tells that the states had come apart before the end.
+  m = open();
+  m.check(m.a, 60, 1);
+  m.finish(m.a, 62);
+  m.check(m.b, 60, 2);
+  assert.match(m.a.last('ended').reason, /^第 60 帧状态不一致/);
+});
+
+test('a client that plays the frames later than they arrive can still tell the result', () => {
+  for (const [behind, accepted] of [[0, true], [3 + 16, true], [3 + 17, false], [-1, false]]) {
+    const match = players(2), {team, room} = match, g = match.start();
+    run(match, g, 40, 6);
+    for (const p of team) p.post({...g, type: 'finish', frame: 40 - behind, hash: 1, result: 2});
+    assert.equal(room.phase, accepted ? 'lobby' : 'playing', String(behind));
+    if (accepted) assert.equal(team[0].last('ended').result, 2);
+  }
+});
+
+test('a comparison that was open when a player left is forgotten when the player is back', () => {
+  const match = players(2), {team: [a, b], room, rooms, fresh} = match, g = match.start();
+  run(match, g, 65, 6, undefined, () => false);
+  a.post({...g, type: 'check', frame: 60, hash: 1});
+  rooms.detach(b);
+  a.post({...g, type: 'check', frame: 60, hash: 1});
+  const back = fresh();
+  back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
+  const again = {...g, epoch: g.epoch + 1};
+  assert.equal(back.last('prepare').frame, 65);
+  match.team[1] = back;
+  // The first check is about frame 65 now, and nobody goes on before that.
+  a.post({...again, type: 'check', frame: 60, hash: 1});
+  back.post({...again, type: 'check', frame: 60, hash: 2});
+  assert.equal(room.phase, 'sync');
+  for (const p of [a, back]) p.post({...again, type: 'check', frame: 65, hash: 3});
+  assert.equal(room.phase, 'playing');
+  const at = run(match, again, 70, 1);
+  assert.equal(room.game.n, 135);
+  assert(gaps(at).every(gap => gap === 33));
+});
+
+test('a pong tells the round trip of everybody in the room, and nobody else hears of it', () => {
+  const {team: [a, b], room, rooms, fresh, code} = players(2);
+  const ping = (p, rtt) => { p.post({type: 'ping', time: 7, rtt}); return p.last('pong'); };
+  const x = fresh();
+  assert.deepEqual(ping(x, 40), {type: 'pong', time: 7}, 'no seat yet');
+  assert.deepEqual(ping(a), {type: 'pong', time: 7, rtts: [null, null]}, 'an older client');
+  const seen = b.events.length;
+  assert.deepEqual(ping(a, 0).rtts, [0, null]);
+  assert.deepEqual(ping(a, 41).rtts, [41, null]);
+  assert.equal(b.events.length, seen);
+  assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
+  for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
+  assert.equal(b.last('seat').rev, 2);
+
+  // It stays with the seat, over a lost line as well, and goes with the player.
+  x.post({...base, type: 'join', code});
+  assert.deepEqual(ping(x, 80).rtts, [41, 9999, 80]);
+  rooms.detach(b);
+  assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
+  const back = fresh();
+  back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
+  assert.equal(back.last('seat').rev, 2);
+  assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
+  back.post({type: 'leave'});
+  assert.deepEqual(ping(x).rtts, [41, 80]);
+  assert.equal(room.members.length, 2);
+});
+
+test('an automatic buffer covers the slowest player when the match starts', () => {
+  const start = (rtts, auto = true, delay = 5) => {
+    const {team, room} = players(3);
+    team[0].post({type: 'config', config: {...config, delay, auto}});
+    team.forEach((p, i) => p.post({type: 'ping', time: 0, rtt: rtts[i]}));
+    for (const p of team) p.post({type: 'ready', ready: true});
+    team[0].post({type: 'start'});
+    for (const p of team) for (const type of ['prepare', 'room']) assert.deepEqual(p.last(type).config, room.config);
+    assert.equal(room.phase, 'sync');
+    return room.config.delay;
+  };
+  for (const [worst, delay] of [[0, 2], [51, 2], [52, 3], [84, 3], [85, 4], [100, 4], [150, 5], [249, 8], [250, 8], [9999, 8]]) {
+    assert.equal(start([worst, 0, 0]), delay, worst + ' ms');
+    assert.equal(start([undefined, worst]), delay, worst + ' ms, only one tells');
+  }
+  assert.equal(start([]), 5, 'nobody tells');
+  assert.equal(start([250, 250, 250], false), 5, 'chosen by hand');
+  assert.equal(start([250, 250, 250], undefined, 1), 8);
+});
+
+test('the choice of an automatic buffer is part of the rules, and an older client leaves it out', () => {
+  const {team: [a, b], room} = players(2);
+  assert.equal(room.config.auto, false);
+  a.post({type: 'config', config: {...config, auto: true}});
+  assert.equal(b.last('room').config.auto, true);
+  for (const auto of [1, 'true', {}]) {
+    a.events.length = 0;
+    a.post({type: 'config', config: {...config, auto}});
+    assert(a.last('error'), String(auto));
+    assert.equal(room.config.auto, true);
+  }
+  a.post({type: 'config', config});
+  assert.equal(room.config.auto, false);
 });

@@ -98,7 +98,8 @@ async function match(edition, mode, lost, long = false) {
     }
     game = {game: id, epoch};
     for (const [slot, p] of prep.entries()) {
-      assert.deepEqual(p, {type: 'prepare', ...game, slot, frame, seed, config, slots});
+      // The relay fills in the rules that a client leaves out.
+      assert.deepEqual(p, {type: 'prepare', ...game, slot, frame, seed, config: {...config, auto: false, hp: 500}, slots});
       if (frame && slot !== lost) continue;
       const m = engines[slot];
       assert.equal(m._lf2_web_online_begin(mode, config.map, config.difficulty, seed, slot,

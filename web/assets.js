@@ -271,7 +271,7 @@ window.createAssetCache = ({indexedDB, storage, subtle, timeout = 3000}) => {
 // What has to be there before a match begins, of all that `lf2_web_battle_assets` lists for it: the fighters, the arena
 // and the first enemies. Music starts whenever it comes.
 window.openingFiles = groups => {
-  const music = /^data\/(m_|mn|mg)/;
+  const music = /^(guest\/\w+\/)?data\/(m_|mn|mg)/;
   const lists = groups.map(({kind, paths}) => ({kind, paths: paths.filter(path => !music.test(path))}));
   const first = [lists.find(({kind}) => kind === 'arena'), lists.find(({kind, paths}) => kind === 'wave' && paths.length)];
   return lists.filter(list => list.kind === 'object' || first.includes(list)).flatMap(({paths}) => paths);

@@ -14,8 +14,8 @@ use crate::ruleset::{EditionRuleset, FileTraits};
 use crate::stage_dat::{parse_stage_dat_bytes, StageCatalog};
 use crate::DataError;
 use lf2_core::{
-    Edition, FileIdx, Fnv1a64, MemoryVfs, ObjectKey, GUEST_ID_SPAN, MAX_FILES, RANDOM_ROSTER_ID,
-    TYPE_CHARACTER,
+    normalize_posix_path, Edition, FileIdx, Fnv1a64, MemoryVfs, ObjectKey, GUEST_ID_SPAN,
+    MAX_FILES, MAX_SOUND_SLOTS, RANDOM_ROSTER_ID, TYPE_CHARACTER,
 };
 use lf2_lua::{EntityKind, EntityScriptDef, LuaSandbox, SandboxError, StageScriptDef};
 use std::collections::HashMap;
@@ -71,101 +71,93 @@ impl AssetDb {
         manifest_path: &str,
         stage_dat_path: Option<&str>,
     ) -> Result<Self, DataError> {
-        let raw_manifest = vfs
-            .read_file(manifest_path)
-            .ok_or_else(|| DataError::NotFound(manifest_path.to_string()))?;
-        let manifest_bytes = decode_plaintext_or_compressed(raw_manifest)?;
-        let manifest_str = String::from_utf8_lossy(&manifest_bytes);
+        Self::load_from_vfs_with_guests(edition, vfs, manifest_path, stage_dat_path, &[])
+    }
 
-        let mut digest = Fnv1a64::new();
-        digest.write_i32(edition.as_index());
-        let mut count = |plain: &[u8]| {
-            digest.write_u32(plain.len() as u32);
-            digest.write(plain);
-        };
-        count(&manifest_bytes);
-
-        let mut total_crc = 0i32;
-        let manifest = DataTxt::parse(&manifest_str, Some(&mut total_crc))?;
-        let ruleset = EditionRuleset::for_edition(edition);
-        let mut sound_cache = SoundPathCache::new();
-
-        let mut files = Vec::with_capacity(manifest.objects.len().min(MAX_FILES));
-        let mut traits = Vec::with_capacity(manifest.objects.len().min(MAX_FILES));
-        let mut file_id_map = HashMap::with_capacity(manifest.objects.len());
-
-        for entry in &manifest.objects {
-            if files.len() >= MAX_FILES {
-                break;
+    /// [`Self::load_from_vfs`] with the objects of other editions, whose files are where
+    /// [`guest_path`] says. A guest brings neither arenas nor stages.
+    ///
+    /// Its objects come after those of the edition being played, in the order of `guests`. They keep
+    /// the rules and corrections of their own edition. Everything that belongs to the edition being
+    /// played is the same as without them, except for `data_crc` and `gameplay_digest`: those count
+    /// the guests as well.
+    pub fn load_from_vfs_with_guests(
+        edition: Edition,
+        vfs: &MemoryVfs,
+        manifest_path: &str,
+        stage_dat_path: Option<&str>,
+        guests: &[Edition],
+    ) -> Result<Self, DataError> {
+        for (n, guest) in guests.iter().enumerate() {
+            if *guest == edition || guests[..n].contains(guest) {
+                let guest = guest.as_str();
+                return Err(DataError::Guest(format!("{guest} takes part already")));
             }
-            let Some(raw) = vfs.read_file(&entry.file) else {
-                continue;
-            };
-            let is_dat = has_dat_extension(&entry.file);
-            let plain = decode_dat_blob(raw, is_dat)?;
-            count(&plain);
-            let mut file_def = parse_dat_content_with_sounds(
-                &plain,
-                entry.id as u32,
-                entry.obj_type as u32,
-                Some(&mut sound_cache),
-                Some(&mut total_crc),
-            );
-            file_def.source_path = entry.file.clone();
-            repair_missing_skill_links(edition, &mut file_def);
-            correct_pictures(edition, &mut file_def);
-            let file_traits = ruleset.derive_traits(&file_def);
-
-            let idx = FileIdx(files.len() as u16);
-            file_id_map.insert(file_def.id, idx);
-            files.push(file_def);
-            traits.push(file_traits);
         }
+
+        let ruleset = EditionRuleset::for_edition(edition);
+        let mut loader = Loader::new(vfs);
+        loader.digest.write_i32(edition.as_index());
+        let manifest = loader.manifest(manifest_path)?;
+        loader.objects(&manifest, &ruleset, None)?;
 
         let mut backgrounds = Vec::with_capacity(manifest.backgrounds.len());
         for bg_entry in &manifest.backgrounds {
-            let Some(raw) = vfs.read_file(&bg_entry.file) else {
+            let Some(plain) = loader.dat(&bg_entry.file)? else {
                 continue;
             };
-            let is_dat = has_dat_extension(&bg_entry.file);
-            let plain = decode_dat_blob(raw, is_dat)?;
-            count(&plain);
             let text = String::from_utf8_lossy(&plain);
-            let mut bg = BackgroundDef::parse_content(&text, Some(&mut total_crc));
+            let mut bg = BackgroundDef::parse_content(&text, Some(&mut loader.data_crc));
             bg.id = bg_entry.id;
             backgrounds.push(bg);
         }
 
-        let stages = if let Some(sp) = stage_dat_path {
-            if let Some(raw_stage) = vfs.read_file(sp) {
-                let is_dat = has_dat_extension(sp);
-                let plain = decode_dat_blob(raw_stage, is_dat)?;
-                count(&plain);
-                parse_stage_dat_bytes(&plain)
-            } else {
-                StageCatalog::default()
-            }
-        } else {
-            StageCatalog::default()
+        let stages = match stage_dat_path.map(|path| loader.dat(path)).transpose()? {
+            Some(Some(plain)) => parse_stage_dat_bytes(&plain),
+            _ => StageCatalog::default(),
         };
 
-        let roster = build_dynamic_roster(edition, &ruleset, &manifest, &files);
+        let mut roster = build_dynamic_roster(edition, &ruleset, &manifest, &loader.files);
+
+        if !guests.is_empty() && loader.files.iter().any(|file| file.id >= GUEST_ID_SPAN) {
+            let edition = edition.as_str();
+            return Err(DataError::Guest(format!(
+                "{edition} has an object with a number from {GUEST_ID_SPAN} on, which are for guests"
+            )));
+        }
+        let guests = guests
+            .iter()
+            .map(|&guest| EditionRuleset::for_edition(guest));
+        let guests: Vec<EditionRuleset> = guests.collect();
+        for (n, guest) in guests.iter().enumerate() {
+            loader.digest.write(b"guest");
+            loader.digest.write_i32(guest.edition.as_index());
+            loader.sounds.enter_guest(&guest_path(guest.edition, ""));
+            let manifest = loader.manifest(&guest_path(guest.edition, GUEST_MANIFEST))?;
+            loader.objects(&manifest, guest, Some(n as u8))?;
+        }
+        for (n, guest) in guests.iter().enumerate() {
+            let files = loader.files.iter();
+            let files = files.filter(|file| file.guest == Some(n as u8));
+            let fighters = playable_characters(guest, files);
+            roster.extend(fighters.map(|file| roster_entry(file, file.source_path.clone())));
+        }
 
         Ok(Self {
             edition,
             ruleset,
-            guests: Vec::new(),
+            guests,
             manifest,
-            files,
-            traits,
-            file_id_map,
+            files: loader.files,
+            traits: loader.traits,
+            file_id_map: loader.file_id_map,
             backgrounds,
             default_arena: default_arena_99(),
             stages,
-            sound_paths: sound_cache.paths().to_vec(),
+            sound_paths: loader.sounds.paths().to_vec(),
             roster,
-            data_crc: total_crc,
-            gameplay_digest: digest.finish32(),
+            data_crc: loader.data_crc,
+            gameplay_digest: loader.digest.finish32(),
             lua_entity_ids: HashMap::new(),
             lua_name_to_id: HashMap::new(),
             lua_stage_ids: HashMap::new(),
@@ -212,13 +204,13 @@ impl AssetDb {
         position.map(|pos| pos as i32)
     }
 
-    /// Interns a sound path into `self.sound_paths`, returning its slot index (`0..511`).
+    /// Interns a sound path into `self.sound_paths`, returning its slot index, or -1 if all are taken.
     pub fn intern_sound_path(&mut self, raw_path: &str) -> i32 {
         if let Some(sound_id) = self.sound_id_by_path(raw_path) {
             return sound_id;
         }
         let norm = lf2_core::to_lower_posix_path(raw_path);
-        if self.sound_paths.len() >= lf2_core::MAX_SOUND_SLOTS {
+        if self.sound_paths.len() >= MAX_SOUND_SLOTS * (1 + self.guests.len()) {
             return -1;
         }
         let idx = self.sound_paths.len() as i32;
@@ -267,10 +259,7 @@ impl AssetDb {
             id
         };
 
-        let mut sound_cache = SoundPathCache::new();
-        for existing in &self.sound_paths {
-            sound_cache.intern(existing);
-        }
+        let mut sound_cache = SoundPathCache::resume(self.sound_paths.clone(), self.guests.len());
         let lookup = self.lua_name_to_id.clone();
         let file_id_map = self.file_id_map.clone();
         let file_def = entity_script_to_file_def(def, numeric_id, &mut sound_cache, &|oid| {
@@ -289,7 +278,7 @@ impl AssetDb {
             self.traits[slot] = file_traits;
             existing_idx
         } else {
-            if self.files.len() >= MAX_FILES {
+            if self.files.len() >= MAX_FILES * (1 + self.guests.len()) {
                 return None;
             }
             let new_idx = FileIdx(self.files.len() as u16);
@@ -459,7 +448,7 @@ impl AssetDb {
             let mut guests = self.guests.iter();
             Some(guests.position(|guest| guest.edition == key.edition)? as u8)
         };
-        self.file_idx_by_id(id_of(guest, key.id)?)
+        self.file_idx_in(guest, key.id)
     }
 
     /// Whom the file `from` means by an id: always an object of the same edition. Without such a
@@ -471,6 +460,12 @@ impl AssetDb {
     #[inline]
     pub fn resolve_ref(&self, from: FileIdx, original_id: u32) -> Option<FileIdx> {
         let guest = self.file(from).and_then(|file| file.guest);
+        self.file_idx_in(guest, original_id)
+    }
+
+    /// The object that the edition being played or a guest calls `original_id`.
+    #[inline]
+    pub(crate) fn file_idx_in(&self, guest: Option<u8>, original_id: u32) -> Option<FileIdx> {
         self.file_idx_by_id(id_of(guest, original_id)?)
     }
 
@@ -520,12 +515,25 @@ impl AssetDb {
         self.sound_paths.get(sound_id as usize).map(String::as_str)
     }
 
+    /// The name of a fighter of the roster that stays the same whatever else is loaded. "Random" has
+    /// none, and neither has a fighter without a file.
+    pub fn roster_key(&self, entry: &RosterEntry) -> Option<ObjectKey> {
+        self.object_key(self.file_idx_by_id(entry.id)?)
+    }
+
     /// Returns playable roster candidates eligible for Tournament random fill
     /// (excludes `RANDOM_ROSTER_ID`, `id == 99`, and hidden NTSD helper summons).
     pub fn tournament_candidates(&self) -> Vec<&RosterEntry> {
+        let excluded = |id: u32| match self.file_by_id(id) {
+            Some((idx, file)) => {
+                let ruleset = self.home_ruleset(idx);
+                ruleset.is_tournament_excluded(file.original_id)
+            }
+            None => self.ruleset.is_tournament_excluded(id),
+        };
         self.roster
             .iter()
-            .filter(|r| r.id != RANDOM_ROSTER_ID && !self.ruleset.is_tournament_excluded(r.id))
+            .filter(|r| r.id != RANDOM_ROSTER_ID && !excluded(r.id))
             .collect()
     }
 }
@@ -533,7 +541,7 @@ impl AssetDb {
 /// The `FileDef::id` of the object that an edition calls `original_id`. A guest edition has none
 /// from [`GUEST_ID_SPAN`] on, where those of the next one begin.
 #[inline]
-fn id_of(guest: Option<u8>, original_id: u32) -> Option<u32> {
+pub(crate) fn id_of(guest: Option<u8>, original_id: u32) -> Option<u32> {
     match guest {
         None => Some(original_id),
         Some(_) if original_id >= GUEST_ID_SPAN => None,
@@ -541,11 +549,117 @@ fn id_of(guest: Option<u8>, original_id: u32) -> Option<u32> {
     }
 }
 
-/// Builds the dynamic character roster matching `app.cpp:587-625`:
-/// 1. Leading `RANDOM_ROSTER_ID` ("Random") entry
-/// 2. Base playable heroes (`type == 0`, `id in 1..=29`)
-/// 3. Unlockable/enemy characters (`type == 0`, `id >= 30` and `frame[0].next != 1000`),
-///    excluding NTSD summon helpers `{33, 39, 55}`.
+/// Where a file of a guest edition is in the VFS, given its path in that edition.
+pub fn guest_path(edition: Edition, path: &str) -> String {
+    format!("guest/{}/{}", edition.as_str(), normalize_posix_path(path))
+}
+
+/// `data.txt` of a guest edition, by its path there.
+const GUEST_MANIFEST: &str = "data/data.txt";
+
+/// What the editions of an [`AssetDb`] load into one after the other.
+struct Loader<'a> {
+    vfs: &'a MemoryVfs,
+    digest: Fnv1a64,
+    data_crc: i32,
+    sounds: SoundPathCache,
+    files: Vec<FileDef>,
+    traits: Vec<FileTraits>,
+    file_id_map: HashMap<u32, FileIdx>,
+}
+
+impl<'a> Loader<'a> {
+    fn new(vfs: &'a MemoryVfs) -> Self {
+        Self {
+            vfs,
+            digest: Fnv1a64::new(),
+            data_crc: 0,
+            sounds: SoundPathCache::new(),
+            files: Vec::new(),
+            traits: Vec::new(),
+            file_id_map: HashMap::new(),
+        }
+    }
+
+    fn count(&mut self, plain: &[u8]) {
+        self.digest.write_u32(plain.len() as u32);
+        self.digest.write(plain);
+    }
+
+    fn manifest(&mut self, path: &str) -> Result<DataTxt, DataError> {
+        let raw = self.vfs.read_file(path);
+        let raw = raw.ok_or_else(|| DataError::NotFound(path.to_string()))?;
+        let plain = decode_plaintext_or_compressed(raw)?;
+        self.count(&plain);
+        DataTxt::parse(&String::from_utf8_lossy(&plain), Some(&mut self.data_crc))
+    }
+
+    /// An object, an arena or the stages once decrypted, or `None` without such a file.
+    fn dat(&mut self, path: &str) -> Result<Option<Vec<u8>>, DataError> {
+        let Some(raw) = self.vfs.read_file(path) else {
+            return Ok(None);
+        };
+        let plain = decode_dat_blob(raw, has_dat_extension(path))?;
+        self.count(&plain);
+        Ok(Some(plain))
+    }
+
+    /// Loads the objects of the edition being played, or of a guest given its position in
+    /// [`AssetDb::guests`].
+    fn objects(
+        &mut self,
+        manifest: &DataTxt,
+        ruleset: &EditionRuleset,
+        guest: Option<u8>,
+    ) -> Result<(), DataError> {
+        let edition = ruleset.edition;
+        let others = self.files.len();
+        for entry in &manifest.objects {
+            if self.files.len() - others >= MAX_FILES {
+                break;
+            }
+            let path = match guest {
+                None => entry.file.clone(),
+                Some(_) => guest_path(edition, &entry.file),
+            };
+            let Some(plain) = self.dat(&path)? else {
+                continue;
+            };
+            let mut file = parse_dat_content_with_sounds(
+                &plain,
+                entry.id as u32,
+                entry.obj_type as u32,
+                Some(&mut self.sounds),
+                Some(&mut self.data_crc),
+            );
+            file.source_path = path;
+            repair_missing_skill_links(edition, &mut file);
+            correct_pictures(edition, &mut file);
+            let traits = ruleset.derive_traits(&file);
+            if guest.is_some() {
+                let (path, id) = (&file.source_path, entry.id);
+                file.id = id_of(guest, file.original_id)
+                    .ok_or_else(|| DataError::Guest(format!("{path} has the number {id}")))?;
+                file.guest = guest;
+                let sheets = file.sheets.iter_mut().map(|sheet| &mut sheet.path);
+                for picture in sheets.chain([&mut file.head, &mut file.small]) {
+                    if !picture.is_empty() && picture != "none" {
+                        *picture = guest_path(edition, picture);
+                    }
+                }
+            }
+
+            let idx = FileIdx(self.files.len() as u16);
+            self.file_id_map.insert(file.id, idx);
+            self.files.push(file);
+            self.traits.push(traits);
+        }
+        Ok(())
+    }
+}
+
+/// Builds the dynamic character roster matching `app.cpp:587-625`: a leading `RANDOM_ROSTER_ID`
+/// ("Random") entry and the [`playable_characters`]. Guests go after it.
 pub fn build_dynamic_roster(
     _edition: Edition,
     ruleset: &EditionRuleset,
@@ -560,48 +674,51 @@ pub fn build_dynamic_roster(
         head_s: "sprite/sys/davis_s.bmp".into(),
     }];
 
-    let make_entry = |f: &FileDef| -> RosterEntry {
+    roster.extend(playable_characters(ruleset, files.iter()).map(|file| {
         let dat_file = manifest
-            .find_object(f.id as i32)
+            .find_object(file.id as i32)
             .map(|e| e.file.clone())
             .unwrap_or_else(|| "data/davis.dat".into());
-        let name = if !f.name.is_empty() && f.name != "none" {
-            f.name.clone()
-        } else {
-            format!("ID_{}", f.id)
-        };
-        RosterEntry {
-            id: f.id,
-            name,
-            dat_file,
-            head_f: f.head.clone(),
-            head_s: f.small.clone(),
-        }
-    };
-
-    for f in files {
-        if f.obj_type == TYPE_CHARACTER && (1..=29).contains(&f.id) {
-            roster.push(make_entry(f));
-        }
-    }
-
-    for f in files {
-        if f.obj_type == TYPE_CHARACTER && f.id >= 30 {
-            let f0_next = f.frames.get(0).map(|fr| fr.next).unwrap_or(0);
-            if f0_next == 1000 {
-                continue;
-            }
-            if ruleset.is_roster_hidden(f.id) {
-                continue;
-            }
-            roster.push(make_entry(f));
-        }
-    }
+        roster_entry(file, dat_file)
+    }));
 
     if roster.len() <= 1 {
         return fallback_classic_roster();
     }
     roster
+}
+
+/// The characters of one edition that can be chosen, by the rules of that edition:
+/// 1. Base playable heroes (`type == 0`, `id in 1..=29`)
+/// 2. Unlockable/enemy characters (`type == 0`, `id >= 30` and `frame[0].next != 1000`),
+///    excluding NTSD summon helpers `{33, 39, 55}`.
+fn playable_characters<'a>(
+    ruleset: &'a EditionRuleset,
+    files: impl Iterator<Item = &'a FileDef> + Clone,
+) -> impl Iterator<Item = &'a FileDef> {
+    let characters = files.filter(|file| file.obj_type == TYPE_CHARACTER);
+    let heroes = characters.clone();
+    let heroes = heroes.filter(|file| (1..=29).contains(&file.original_id));
+    let others = characters.filter(|file| {
+        let unfinished = file.frames.get(0).is_some_and(|frame| frame.next == 1000);
+        file.original_id >= 30 && !unfinished && !ruleset.is_roster_hidden(file.original_id)
+    });
+    heroes.chain(others)
+}
+
+fn roster_entry(file: &FileDef, dat_file: String) -> RosterEntry {
+    let name = if !file.name.is_empty() && file.name != "none" {
+        file.name.clone()
+    } else {
+        format!("ID_{}", file.original_id)
+    };
+    RosterEntry {
+        id: file.id,
+        name,
+        dat_file,
+        head_f: file.head.clone(),
+        head_s: file.small.clone(),
+    }
 }
 
 /// Authentic 24-entry fallback roster from `app/menu.cpp` when no characters were loaded.

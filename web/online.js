@@ -1,6 +1,6 @@
 'use strict';
 
-window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather}) => {
+window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather, closed = () => ''}) => {
   const byId = id => document.getElementById(id);
   const toggle = byId('onlineToggle');
   const modal = byId('onlineModal');
@@ -46,7 +46,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     message.textContent = text;
   }
   function lock(active) {
-    for (const node of document.querySelectorAll('#familyPills,#modePills,#quickActionGroup,#functionGrid button:nth-child(-n+9),#btnUnlock,#btnRefillMp')) {
+    for (const node of document.querySelectorAll('#familyPills,#modePills,#quickActionGroup,#functionGrid button:nth-child(-n+9),#btnUnlock,#btnRefillMp,#btnInterlink')) {
       node.inert = active;
       node.classList.toggle('net-locked', active);
     }
@@ -277,6 +277,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // same way in a browser and on a desktop, so that the two can share a room. It reads the game data themselves:
   // where the files come from and how they were packed makes no difference. The relay only compares it.
   async function load(edition) {
+    if (closed()) throw new Error(closed()); // The page has loaded something that a room cannot have.
     if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
     if (game.getEdition() !== edition || !game.isReady()) await game.switchEdition(edition);
     if (!Module._lf2_web_online_play) throw new Error('引擎未更新，请重新构建游戏');
@@ -632,6 +633,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   function enter(type) {
     if (busy || room) return;
+    if (closed()) return notice(closed(), true);
     const edition = byId('net-edition').value;
     name = byId('netName').value.trim();
     code = byId('netCode').value.trim();
@@ -648,7 +650,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   toggle.onclick = window.__lf2OpenOnline = () => {
     if (!game.isReady()) return;
-    if (!room && !busy) { notice(); home(); }
+    if (!room && !busy) { notice(closed(), !!closed()); home(); }
     show();
   };
   byId('netClose').onclick = hide;

@@ -10,16 +10,13 @@
 //! can follow it count. That matters: one object often holds the voices, the music or the effects
 //! of the whole roster and a battle uses a few of them.
 
-use crate::asset_db::AssetDb;
+use crate::asset_db::{id_of, AssetDb};
 use crate::dat_loader::{FileDef, FrameDef};
 use crate::stage_dat::{PhaseIr, StageCatalog};
 use lf2_core::{
-    FileIdx, BANDIT_DAT, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, ETC_DAT, FIREN_FLAME_DAT,
-    FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT, FREEZE_COLUMN_DAT, HUNTER_DAT, ITR_CATCH,
-    ITR_CATCH_INJURED, ITR_HEAL, JAN_CHASEH_DAT, JAN_CHASE_DAT, JULIAN_BALL_DAT, LOUISE_EX_DAT,
-    LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MARK_DAT, STAGE_HERO_IDS,
-    STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID, STAGE_META_MARK_BANDIT_HUNTER_ID, TYPE_ATTACK,
-    TYPE_CHARACTER, TYPE_CRIMINAL,
+    FileIdx, BANDIT_DAT, BROKEN_WEAPON_DAT, ETC_DAT, HUNTER_DAT, ITR_CATCH, ITR_CATCH_INJURED,
+    ITR_HEAL, MARK_DAT, STAGE_HERO_IDS, STAGE_META_BANDIT_HUNTER_ID, STAGE_META_HERO_ID,
+    STAGE_META_MARK_BANDIT_HUNTER_ID, TYPE_ATTACK, TYPE_CRIMINAL,
 };
 use std::collections::{BTreeSet, VecDeque};
 
@@ -46,7 +43,8 @@ pub struct PrewarmSet {
     pub sheets: Vec<(FileIdx, usize)>,
     /// Item sound ids (indices into [`AssetDb::sound_paths`]).
     pub sounds: Vec<u32>,
-    /// Ids the data refers to but the edition does not ship.
+    /// Ids the data refers to but the edition does not ship. For a guest they are what
+    /// [`FileDef::id`] would be.
     pub missing_ids: Vec<u32>,
 }
 
@@ -69,11 +67,12 @@ impl PrewarmSet {
             }
         }
         // Hit effects, weapon shards and random weapon drops can show up in any battle.
-        walk.add_id(ETC_DAT);
-        walk.add_id(BROKEN_WEAPON_DAT);
+        // They are those of the edition being played, whoever fights.
+        walk.add_id(None, ETC_DAT);
+        walk.add_id(None, BROKEN_WEAPON_DAT);
         for file in &db.files {
             if db.ruleset.is_sky_drop_allowed(file.id) {
-                walk.add_id(file.id);
+                walk.add_id(None, file.id);
             }
         }
         walk.close(scripted);
@@ -183,40 +182,46 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn enter_id(&mut self, id: u32, frame: u32) {
-        match self.db.file_idx_by_id(id) {
-            Some(idx) => self.enter(idx, frame),
-            None => {
-                self.missing.insert(id);
-            }
+    /// The object that the edition being played or a guest calls `id`.
+    fn look_up(&mut self, guest: Option<u8>, id: u32) -> Option<FileIdx> {
+        let found = self.db.file_idx_in(guest, id);
+        if found.is_none() {
+            self.missing.insert(id_of(guest, id).unwrap_or(id));
+        }
+        found
+    }
+
+    fn enter_id(&mut self, guest: Option<u8>, id: u32, frame: u32) {
+        if let Some(idx) = self.look_up(guest, id) {
+            self.enter(idx, frame);
         }
     }
 
-    fn add_id(&mut self, id: u32) {
-        match self.db.file_idx_by_id(id) {
-            Some(idx) => self.add_file(idx),
-            None => {
-                self.missing.insert(id);
-            }
+    fn add_id(&mut self, guest: Option<u8>, id: u32) {
+        if let Some(idx) = self.look_up(guest, id) {
+            self.add_file(idx);
         }
     }
 
     /// Adds a stage spawn id, expanding the meta ids that pick a unit at random.
     fn add_spawn_id(&mut self, id: u32, frame: u32) {
         match id {
-            STAGE_META_HERO_ID => STAGE_HERO_IDS.iter().for_each(|&hero| self.add_id(hero)),
+            STAGE_META_HERO_ID => {
+                let heroes = STAGE_HERO_IDS.iter();
+                heroes.for_each(|&hero| self.add_id(None, hero));
+            }
             STAGE_META_BANDIT_HUNTER_ID | STAGE_META_MARK_BANDIT_HUNTER_ID => {
-                self.add_id(BANDIT_DAT);
-                self.add_id(HUNTER_DAT);
+                self.add_id(None, BANDIT_DAT);
+                self.add_id(None, HUNTER_DAT);
                 if id == STAGE_META_MARK_BANDIT_HUNTER_ID {
-                    self.add_id(MARK_DAT);
+                    self.add_id(None, MARK_DAT);
                 }
             }
             _ => {
                 // `act` only applies to fighters and hostages, see `StageRuntime::spawn_unit`.
                 let file = self.db.file_by_id(id);
                 let projectile = file.is_some_and(|(_, file)| file.obj_type == TYPE_ATTACK);
-                self.enter_id(id, if projectile { 0 } else { frame });
+                self.enter_id(None, id, if projectile { 0 } else { frame });
             }
         }
     }
@@ -232,11 +237,11 @@ impl<'a> Walk<'a> {
             self.add_fusions();
             // Scripts spawn by name at run time, so any of them may bring in any other.
             let lua = &self.db.lua_entity_ids;
-            scripted |= !lua.is_empty() && lua.keys().any(|&id| self.has_id(id));
+            scripted |= !lua.is_empty() && lua.keys().any(|&id| self.has_id(None, id));
             if scripted && !scripts_added {
                 scripts_added = true;
                 let ids: BTreeSet<u32> = lua.keys().copied().collect();
-                ids.into_iter().for_each(|id| self.add_id(id));
+                ids.into_iter().for_each(|id| self.add_id(None, id));
             }
             if self.queue.is_empty() {
                 break;
@@ -246,56 +251,30 @@ impl<'a> Walk<'a> {
 
     /// Objects that come with the file, whatever frame it is in.
     fn visit_file(&mut self, idx: FileIdx, file: &FileDef) {
-        if file.id == LOUISE_EX_DAT && self.db.ruleset.revert_louis_ex_round_end {
-            self.add_id(LOUIS_DAT);
-        }
         if let Some(traits) = self.db.traits.get(idx.as_usize()) {
             if let Some((id, _)) = traits.energy_convert.converts_energy_balls_to {
-                self.add_id(id);
+                self.add_id(file.guest, id);
             }
             if let Some(debris) = &traits.shatter_debris {
-                self.add_id(debris.debris_file_id);
+                self.add_id(file.guest, debris.debris_file_id);
             }
             if let Some(id) = traits.transform_policy.revert_on_round_end_to {
-                self.add_id(id);
+                self.add_id(file.guest, id);
             }
         }
     }
 
     fn visit_frame(&mut self, idx: FileIdx, file: &FileDef, frame: &FrameDef) {
-        let is_char = file.obj_type == TYPE_CHARACTER;
-        let spawn = &frame.opoint;
-        if spawn.kind > 0 && spawn.oid > 0 {
-            if spawn.kind == OPOINT_HELD {
+        if let Some(id) = frame.opoint_id() {
+            if frame.opoint.kind == OPOINT_HELD {
                 // Its frames are picked by whoever holds it, see `weaponact`.
-                self.add_id(spawn.oid);
+                self.add_id(file.guest, id);
             } else {
-                self.enter_id(spawn.oid, spawn.action);
+                self.enter_id(file.guest, id, frame.opoint.action);
             }
         }
-        // `hit_Fa` is an input combo on characters and a homing opcode on everything else.
-        if !is_char {
-            let spawned: &[u32] = match frame.hit_fa {
-                5 => &[JAN_CHASEH_DAT],
-                6 => &[JAN_CHASE_DAT],
-                8 => &[BAT_CHASE_DAT],
-                9 => &[FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT],
-                11 => &[FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT],
-                13 => &[JULIAN_BALL_DAT],
-                _ => &[],
-            };
-            spawned.iter().for_each(|&id| self.add_id(id));
-        }
-        match frame.state {
-            4000..=4999 => self.add_id(frame.state - 4000),
-            8000..=8999 => self.add_id(frame.state - 8000),
-            9995 if is_char => self.add_id(LOUISE_EX_DAT),
-            9996 if is_char => {
-                self.add_id(LOUIS_ARMOUR_DAT);
-                self.add_id(LOUIS_WRISTER_DAT);
-            }
-            _ => {}
-        }
+        let by_rule = frame.ids_by_rule(file.obj_type);
+        by_rule.for_each(|id| self.add_id(file.guest, id));
         if !self.reach[idx.as_usize()].whole {
             following_frames(file, frame, |next| self.enter(idx, next));
         }
@@ -303,16 +282,21 @@ impl<'a> Walk<'a> {
 
     /// A fusion result can only appear once both partners are around.
     fn add_fusions(&mut self) {
-        if let Some((a, b, result)) = self.db.ruleset.firzen_fusion {
-            if self.has_id(a) && self.has_id(b) {
-                self.add_id(result);
+        let db = self.db;
+        let guests = db.guests.iter().enumerate();
+        let guests = guests.map(|(n, ruleset)| (Some(n as u8), ruleset));
+        for (guest, ruleset) in [(None, &db.ruleset)].into_iter().chain(guests) {
+            if let Some((a, b, result)) = ruleset.firzen_fusion {
+                if self.has_id(guest, a) && self.has_id(guest, b) {
+                    self.add_id(guest, result);
+                }
             }
         }
     }
 
-    fn has_id(&self, id: u32) -> bool {
+    fn has_id(&self, guest: Option<u8>, id: u32) -> bool {
         self.db
-            .file_idx_by_id(id)
+            .file_idx_in(guest, id)
             .and_then(|idx| self.reach.get(idx.as_usize()))
             .is_some_and(|reach| reach.file)
     }
@@ -420,21 +404,37 @@ fn sheet_of(file: &FileDef, pic: u32) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::dat_loader::FrameDef;
+    use crate::ruleset::EditionRuleset;
     use crate::stage_dat::{EnemySpawnIr, StageIr};
-    use lf2_core::{Edition, FIREN_DAT, FIRZEN_DAT, FREEZE_BALL_DAT, FREEZE_DAT};
+    use lf2_core::{
+        Edition, BAT_CHASE_DAT, FIREN_DAT, FIRZEN_DAT, FREEZE_BALL_DAT, FREEZE_DAT, LOUISE_EX_DAT,
+        LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, TYPE_CHARACTER,
+    };
 
     const OBJECT: u32 = 3;
 
     fn add(db: &mut AssetDb, id: u32, obj_type: u32, frames: Vec<FrameDef>) -> FileIdx {
+        add_of(db, None, id, obj_type, frames)
+    }
+
+    fn add_of(
+        db: &mut AssetDb,
+        guest: Option<u8>,
+        id: u32,
+        obj_type: u32,
+        frames: Vec<FrameDef>,
+    ) -> FileIdx {
         let mut file = FileDef::new(id, obj_type);
+        (file.guest, file.id) = (guest, id_of(guest, id).unwrap());
         for (n, mut frame) in frames.into_iter().enumerate() {
             frame.frame_id = n as u16;
             file.frames.lut[n] = n as u16;
             file.frames.frames.push(frame);
         }
         let idx = FileIdx(db.files.len() as u16);
-        db.traits.push(db.ruleset.derive_traits(&file));
-        db.file_id_map.insert(id, idx);
+        let ruleset = guest.map_or(db.ruleset, |guest| db.guests[usize::from(guest)]);
+        db.traits.push(ruleset.derive_traits(&file));
+        db.file_id_map.insert(file.id, idx);
         db.files.push(file);
         idx
     }
@@ -555,6 +555,47 @@ mod tests {
         };
         let both = ids(&db, &PrewarmSet::compute(&db, &seeds));
         assert!(both.contains(&FIRZEN_DAT) && both.contains(&300));
+    }
+
+    #[test]
+    fn a_guest_brings_what_its_own_edition_says() {
+        let mut db = AssetDb::empty(Edition::Ntsd);
+        db.guests = vec![EditionRuleset::for_edition(Edition::Kate3)];
+        let guest = Some(0);
+        let (fire, ice, both) = db.guests[0].firzen_fusion.unwrap();
+        for id in [LOUIS_DAT, LOUISE_EX_DAT, fire, ice, both] {
+            add(&mut db, id, TYPE_CHARACTER, vec![]);
+        }
+        for id in [300, BAT_CHASE_DAT, ETC_DAT, BROKEN_WEAPON_DAT] {
+            add(&mut db, id, OBJECT, vec![]);
+            add_of(&mut db, guest, id, OBJECT, vec![opcode(8)]);
+        }
+        add_of(&mut db, guest, LOUIS_DAT, TYPE_CHARACTER, vec![]);
+        let louis = add_of(&mut db, guest, LOUISE_EX_DAT, TYPE_CHARACTER, vec![]);
+        let frames = vec![spawns(300), spawns(777), state(8000 + LOUIS_DAT)];
+        let hero = add_of(&mut db, guest, 1, TYPE_CHARACTER, frames);
+        let [fire, ice, _] =
+            [fire, ice, both].map(|id| add_of(&mut db, guest, id, TYPE_CHARACTER, vec![]));
+
+        // Whoever fights, hits and broken weapons look as in the edition being played.
+        let with_effects = |ids: &[u32]| {
+            let ids = ids.iter().map(|id| lf2_core::GUEST_ID_SPAN + id);
+            ids.chain([ETC_DAT, BROKEN_WEAPON_DAT])
+                .collect::<BTreeSet<u32>>()
+        };
+        let set = from_file(&db, hero);
+        let want = with_effects(&[1, 300, BAT_CHASE_DAT, LOUIS_DAT]);
+        assert_eq!(ids(&db, &set), want);
+        assert_eq!(set.missing_ids, [100_777]);
+        // NTSD does not turn anybody back into Louis and fuses nobody.
+        let want = with_effects(&[LOUIS_DAT, LOUISE_EX_DAT]);
+        assert_eq!(ids(&db, &from_file(&db, louis)), want);
+        let seeds = PrewarmSeeds {
+            objects: vec![(fire, 0), (ice, 0)],
+            ..Default::default()
+        };
+        let set = PrewarmSet::compute(&db, &seeds);
+        assert!(ids(&db, &set).contains(&(lf2_core::GUEST_ID_SPAN + both)));
     }
 
     #[test]

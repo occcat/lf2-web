@@ -23,6 +23,8 @@ pub enum DataError {
     NotFound(String),
     Decompression(String),
     Parse(String),
+    /// A guest edition cannot take part.
+    Guest(String),
 }
 
 impl fmt::Display for DataError {
@@ -31,13 +33,14 @@ impl fmt::Display for DataError {
             Self::NotFound(p) => write!(f, "asset not found in VFS: {p}"),
             Self::Decompression(msg) => write!(f, "asset decompression failed: {msg}"),
             Self::Parse(msg) => write!(f, "asset parse failed: {msg}"),
+            Self::Guest(msg) => write!(f, "guest edition refused: {msg}"),
         }
     }
 }
 
 impl std::error::Error for DataError {}
 
-pub use asset_db::{AssetDb, RosterEntry};
+pub use asset_db::{guest_path, AssetDb, RosterEntry};
 pub use background::{convert_rect16_to_rgb24, default_arena_99, BackgroundDef, BgLayer};
 pub use cipher::{
     decode_dat_blob, decode_plaintext_or_compressed, decompress_zlib, decompress_zstd, decrypt_dat,

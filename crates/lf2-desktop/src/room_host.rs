@@ -317,4 +317,48 @@ mod tests {
             "only a run without a window ends with it"
         );
     }
+
+    #[test]
+    fn the_host_passes_on_a_match_with_rollback_and_lets_go_of_the_keys() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let mut host = computer();
+        assert!(!host.others_wait());
+        let cfg = ["--room-create", "--room-relay", &address];
+        host.start_room(&CliConfig::parse_args(cfg).unwrap())
+            .unwrap();
+        let mut relay = Relay::accept(&listener);
+        assert_eq!(relay.hears(&mut host)["config"]["rollback"], true);
+        relay.says(json!({"type": "seat", "ticket": "t", "code": "246810", "rev": 3}));
+        relay.says(json!({
+            "type": "prepare", "game": "match", "epoch": 1, "seed": 77, "frame": 0,
+            "config": room("246810")["config"], "slots": [1 | 1 << 16, 7 | 2 << 16], "slot": 0,
+            "rollback": lf2_app::ROLLBACK_RULES,
+        }));
+        assert_eq!(relay.hears(&mut host)["type"], "check");
+        relay.says(json!({"type": "go", "game": "match", "epoch": 1, "frame": 0}));
+
+        // Nobody draws a picture here, and the match runs all the same.
+        let ticks = |host: &AppDesktopHost| host.app.world.tick_count;
+        for _ in 0..3 {
+            let before = ticks(&host);
+            let sent = relay.hears(&mut host);
+            assert_eq!(
+                (&sent["type"], &sent["out"][0][0]),
+                (&json!("dgram"), &json!(1))
+            );
+            assert_eq!(ticks(&host), before + 1);
+        }
+
+        let right = host.app.router.control_cfg.players[0].keys[4] as u8;
+        host.on_key(right, true);
+        let keys = |host: &AppDesktopHost| {
+            let rollback = host.app.rollback.as_ref().unwrap();
+            (rollback.held, rollback.pressed)
+        };
+        assert_eq!(keys(&host), (0x10, 0x10));
+        host.on_focus_lost();
+        assert_eq!(keys(&host), (0, 0), "the window has lost the keyboard");
+        assert!(host.others_wait(), "or nobody could rely on its timers");
+    }
 }

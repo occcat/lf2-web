@@ -1295,10 +1295,12 @@ pub fn object_frame_advance(
     if !(entered && obj.frame_id1 == walk_frame) {
         obj.wait_counter += 1;
     }
-    // Whoever has frames for ice comes out of it like this: they fall, and cannot be hit for a while.
+    // Whoever has frames for ice comes out of it like this: they cannot be hit for a while, and fall.
+    if obj.breaks_out() {
+        obj.blink_time = 20;
+    }
     if frozen && obj.wait_counter == 0 {
         obj.frame_id1 = 182;
-        obj.blink_time = 20;
         obj.y_velocity = -3.0;
         obj.y_position = obj.y_position.min(-2.0);
     }

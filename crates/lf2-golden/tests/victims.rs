@@ -539,7 +539,8 @@ fn outcome(world: &WorldState) -> &'static str {
 }
 
 /// A second blow does the same to a ninja in the ice as to a fighter of the original. While the ice still
-/// forms it is a blow like any other, and more ice is only ice. Later it breaks the ice.
+/// forms it is a blow like any other, and more ice is only ice. Later it breaks the ice, until that breaks
+/// by itself.
 #[test]
 fn a_second_blow_finds_the_same_ice_on_everybody() {
     let mut db = vanilla_with_ntsd();
@@ -561,16 +562,19 @@ fn a_second_blow_finds_the_same_ice_on_everybody() {
         place(&mut world.pool.slots[2], x + 40);
         set_frame(&mut world.pool.slots[2], blow);
         wait(&mut world, &db, 1);
-        let lost = hp - world.pool.slots[1].hp;
-        assert!(lost > 0, "the second blow has to land");
-        (outcome(&world), lost)
+        let victim = &world.pool.slots[1];
+        if victim.hp < hp {
+            (outcome(&world), hp - victim.hp, victim.blink_time)
+        } else {
+            ("is not hit", 0, victim.blink_time)
+        }
     };
     let mut seen = Vec::new();
     for blow in [FREEZING_BLOW, PUNCH] {
         for from in [0, 220] {
             for fall in [None, Some(-10)] {
-                // In the last tick nothing hits a fighter of the original any more.
-                for late in 0..97 {
+                // They fall in the last two ticks.
+                for late in 0..101 {
                     let [own, ninja] = [DAVIS, guest_id(0, DAVIS)]
                         .map(|victim| hit(victim, from, blow, fall, late));
                     let about = format!("{blow} from {from} after {late} ticks, {fall:?}");
@@ -580,7 +584,7 @@ fn a_second_blow_finds_the_same_ice_on_everybody() {
             }
         }
     }
-    for expected in ["is frozen", "staggers", "falls"] {
+    for expected in ["is frozen", "staggers", "falls", "is not hit"] {
         assert!(seen.contains(&expected), "nobody {expected}");
     }
 }

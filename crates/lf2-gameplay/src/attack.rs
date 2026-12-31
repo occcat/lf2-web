@@ -4,7 +4,7 @@
 
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, HitSpark};
-use crate::object::{Object, ObjectPool};
+use crate::object::{Object, ObjectPool, OccupiedSlots};
 use crate::pose::{Pose, FIRE, ICE};
 use lf2_core::{
     clamp_spark_coord, is_itr_bdy_overlap, FileIdx, Lf2Prng, ObjSlot, VisualRng, BAT_CHASE_DAT,
@@ -2177,10 +2177,8 @@ pub fn process_all_attacks(
     mode: u32,
     counter_12: i32,
 ) {
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         let o = &mut pool.slots[i];
         o.successful_attacks = 0;
         o.attackable_distance = 1000;
@@ -2190,46 +2188,43 @@ pub fn process_all_attacks(
 
     crate::entity::world_step_collisions(pool, db, rng, mode);
 
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            if let Some(f) = db.file(pool.slots[i].file_idx) {
-                if f.obj_type == TYPE_CHARACTER {
-                    attack_process(
-                        pool,
-                        db,
-                        rng,
-                        visual_rng,
-                        audio,
-                        ObjSlot(i as u16),
-                        counter_12,
-                    );
-                }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        if let Some(f) = db.file(pool.slots[i].file_idx) {
+            if f.obj_type == TYPE_CHARACTER {
+                attack_process(
+                    pool,
+                    db,
+                    rng,
+                    visual_rng,
+                    audio,
+                    ObjSlot(i as u16),
+                    counter_12,
+                );
             }
         }
     }
 
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            if let Some(f) = db.file(pool.slots[i].file_idx) {
-                if f.obj_type > 0 {
-                    attack_process(
-                        pool,
-                        db,
-                        rng,
-                        visual_rng,
-                        audio,
-                        ObjSlot(i as u16),
-                        counter_12,
-                    );
-                }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        if let Some(f) = db.file(pool.slots[i].file_idx) {
+            if f.obj_type > 0 {
+                attack_process(
+                    pool,
+                    db,
+                    rng,
+                    visual_rng,
+                    audio,
+                    ObjSlot(i as u16),
+                    counter_12,
+                );
             }
         }
     }
 
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            pool.slots[i].successful_attacks = 0;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        pool.slots[i].successful_attacks = 0;
     }
 }
 

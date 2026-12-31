@@ -7,7 +7,7 @@ use crate::attack::does_attack_success;
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::world_process_firzen_fusion;
-use crate::object::{Object, ObjectPool, NEWBORN_SPEED};
+use crate::object::{Object, ObjectPool, OccupiedSlots, NEWBORN_SPEED};
 use lf2_core::{
     Edition, FileIdx, Lf2Prng, ObjSlot, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, FACING_LEFT,
     FACING_RIGHT, FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT,
@@ -2771,10 +2771,8 @@ pub fn object_handle_input_observed<O: SimObserver>(
 /// active-slot X-sweep broadphase -> `does_attack_success`, and internal `world_process_firzen_fusion`.
 pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng, mode: u32) {
     let mut live_indices = Vec::with_capacity(64);
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         live_indices.push(i);
         let fidx = pool.slots[i].file_idx;
         let Some(file) = db.file(fidx) else {
@@ -2826,10 +2824,8 @@ pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2P
 
 /// 1:1 Lift of `0x004196f0`: Averages accumulated combat impulse velocities across active slots.
 pub fn world_average_velocities(pool: &mut ObjectPool) {
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         let obj = &mut pool.slots[i];
         if obj.shaking == 0 {
             if obj.attacks != 0 {

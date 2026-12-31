@@ -2,7 +2,7 @@
 //! transform (`throwinjury == -1`), and Firzen partner fusion (`0x004064d0`).
 
 use crate::events::{NoopObserver, SimObserver};
-use crate::object::ObjectPool;
+use crate::object::{ObjectPool, OccupiedSlots};
 use crate::pose::Pose;
 use lf2_core::{
     ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, STATE_CATCHING, STATE_LYING,
@@ -35,14 +35,16 @@ pub fn world_process_cpoint_chain_observed<O: SimObserver>(
     db: &AssetDb,
     observer: &mut O,
 ) {
-    for i in 0..MAX_OBJECTS {
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         cpoint_chain_single_observed(pool, db, ObjSlot(i as u16), observer);
     }
 }
 
 /// 1:1 Lift of `0x004187b0` (`world_process_cpoint_sync`).
 pub fn world_process_cpoint_sync(pool: &mut ObjectPool, db: &AssetDb) {
-    for i in 0..MAX_OBJECTS {
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         cpoint_sync_single(pool, db, ObjSlot(i as u16));
     }
 }

@@ -527,7 +527,67 @@ impl Default for ObjectPool {
     }
 }
 
+/// Goes through the occupied slots of a pool in order, like a loop over all 400 of them that skips the
+/// others. It looks at a slot only when it gets there, so whatever comes and goes meanwhile counts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OccupiedSlots {
+    next: usize,
+}
+
+impl OccupiedSlots {
+    pub const fn from(first: usize) -> Self {
+        Self { next: first }
+    }
+
+    /// Always inlined, although the web build is made for size: a crowd fills many slots in a row, and
+    /// a call for each of them takes longer than to pass over the empty ones.
+    #[inline(always)]
+    pub fn next(&mut self, pool: &ObjectPool) -> Option<usize> {
+        let mut slot = self.next;
+        if slot < MAX_OBJECTS && !pool.exists[slot] {
+            slot = pass_vacant(&pool.exists, slot);
+        }
+        self.next = slot + 1;
+        (slot < MAX_OBJECTS).then_some(slot)
+    }
+}
+
+/// The first occupied slot from `slot` on, or [`MAX_OBJECTS`].
+#[inline(never)]
+fn pass_vacant(exists: &[bool; MAX_OBJECTS], mut slot: usize) -> usize {
+    const STEP: usize = 8;
+    while slot < MAX_OBJECTS && !exists[slot] {
+        let vacant = (exists.get(slot..slot + STEP)).is_some_and(|slots| slots == [false; STEP]);
+        slot += if vacant { STEP } else { 1 };
+    }
+    slot
+}
+
+/// [`OccupiedSlots`] of a pool that does not change in the meantime.
+pub(crate) struct Occupied<'a> {
+    pool: &'a ObjectPool,
+    slots: OccupiedSlots,
+}
+
+impl Iterator for Occupied<'_> {
+    type Item = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<usize> {
+        self.slots.next(self.pool)
+    }
+}
+
 impl ObjectPool {
+    /// The occupied slots from `first` on.
+    #[inline(always)]
+    pub(crate) fn occupied_from(&self, first: usize) -> Occupied<'_> {
+        Occupied {
+            pool: self,
+            slots: OccupiedSlots::from(first),
+        }
+    }
+
     pub fn new() -> Self {
         let vec: Vec<Object> = (0..MAX_OBJECTS).map(|_| Object::new()).collect();
         let slots: Box<[Object; MAX_OBJECTS]> = vec
@@ -638,5 +698,46 @@ impl ObjectPool {
     #[inline]
     pub fn active_count(&self) -> usize {
         self.exists.iter().filter(|&&e| e).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf2_core::VisualRng;
+
+    /// Objects come and go in the course of a loop, behind it and ahead of it.
+    #[test]
+    fn occupied_slots_are_those_that_a_loop_over_all_would_find() {
+        let mut noise = VisualRng::new(1);
+        for occupied in [0, 1, 8, 40, 200, 400] {
+            for first in [0, 3, 10, 20, 399, 400] {
+                let mut pool = ObjectPool::new();
+                for exists in &mut pool.exists {
+                    *exists = noise.next_range(400) < occupied;
+                }
+                let all = (first..MAX_OBJECTS).filter(|&slot| pool.exists[slot]);
+                assert!(pool.occupied_from(first).eq(all));
+
+                let changes: Vec<usize> = (0..MAX_OBJECTS)
+                    .map(|_| noise.next_range(400) as usize)
+                    .collect();
+                let mut expected = Vec::new();
+                let mut plain = pool.clone();
+                for slot in first..MAX_OBJECTS {
+                    if plain.exists[slot] {
+                        expected.push(slot);
+                        plain.exists[changes[slot]] ^= true;
+                    }
+                }
+                let mut found = Vec::new();
+                let mut slots = OccupiedSlots::from(first);
+                while let Some(slot) = slots.next(&pool) {
+                    found.push(slot);
+                    pool.exists[changes[slot]] ^= true;
+                }
+                assert_eq!(found, expected);
+            }
+        }
     }
 }

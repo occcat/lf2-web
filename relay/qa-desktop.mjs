@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
 import {existsSync} from 'node:fs';
+import net from 'node:net';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {WebSocket} from 'ws';
@@ -76,6 +77,41 @@ function page(server, kind = 'ws', take = () => false) {
       while (!this.room || !test(this.room)) this.room = await this.get('room');
       return this.room;
     },
+  };
+}
+
+// Stands between the desktop program and the relay, to break its line. `cut` closes the line, and closes every new one
+// for `ms` milliseconds. With `silent` it stays open on both ends, but nothing gets through any more, nor through a new
+// one for so long: neither end knows until it has waited in vain.
+async function weakLine(port) {
+  const sockets = new Set(), pairs = new Set();
+  let refused = false, quiet = Promise.resolve();
+  const keep = socket => { sockets.add(socket.on('error', () => {}).on('close', () => sockets.delete(socket))); };
+  const server = net.createServer(async near => {
+    keep(near);
+    await quiet;
+    if (refused || near.destroyed) return void near.destroy();
+    const far = net.connect(port, '127.0.0.1'), pair = {ends: [near, far], silent: false};
+    keep(far);
+    pairs.add(pair);
+    for (const [from, to] of [[near, far], [far, near]]) {
+      from.setNoDelay().on('data', data => pair.silent || to.write(data));
+      from.on('close', () => { pairs.delete(pair); if (!pair.silent) to.destroy(); });
+    }
+  });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  return {
+    tcpPort: server.address().port,
+    cut(ms) {
+      refused = true;
+      setTimeout(() => { refused = false; }, ms);
+      for (const {ends} of pairs) ends.forEach(end => end.destroy());
+    },
+    silent(ms) {
+      quiet = new Promise(done => setTimeout(done, ms));
+      for (const pair of pairs) pair.silent = true;
+    },
+    close() { server.close(); sockets.forEach(socket => socket.destroy()); },
   };
 }
 
@@ -246,17 +282,22 @@ async function desktopHosts(edition) {
 }
 
 // Both can play with rollback, and do so until somebody has won. The page is on a line of `kind`, on which everything
-// takes `trip` milliseconds there and back.
-async function apart(edition, kind, host, trip) {
+// takes `trip` milliseconds there and back. `trouble` names what happens to the line of the desktop program two seconds
+// after the start, and for how many milliseconds, see `weakLine`. Then it comes back, and the match goes on.
+async function apart(edition, kind, host, trip, trouble) {
   const server = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  const line = trouble ? await weakLine(server.tcpPort) : server;
   const {Module: m} = await openPage(edition);
   m._lf2_web_set_master_volume(0);
   const engine = m.rollback, slot = host === 'page' ? 0 : 1, build = m.UTF8ToString(m._lf2_web_online_build());
   const {fighters, maps} = JSON.parse(m.UTF8ToString(m._lf2_web_online_options()));
   const hello = {v: PROTOCOL, edition, build, rb: engine.rules(), name: '网页', fighter: fighters[1]};
   const late = act => setTimeout(act, trip / 2);
-  let ended, game, turn, told, native, clock, sent = 0, received = 0;
+  let ended, game, turn, told, native, clock, breaks, sent = 0, received = 0;
+  // Whether the desktop program was there, each time the relay told of the room during the match.
+  const there = [];
   const web = page(server, kind, msg => {
+    if (msg.type === 'room' && msg.phase === 'playing') there.push(msg.players[1 - slot].connected);
     if (msg.type === 'ended') late(() => { ended = msg; });
     else if (msg.type === 'dgram') late(() => {
       received += msg.data.length;
@@ -274,10 +315,10 @@ async function apart(edition, kind, host, trip) {
       const config = {mode: 0, map: maps[0].id, difficulty: -1, delay: 3, auto: true, hp: 500, bots, rollback: true};
       web.send({...hello, type: 'create', config});
       ({code} = await web.get('seat'));
-      native = desktop(server, edition, '--room-join', code, '--room-team', '4');
+      native = desktop(line, edition, '--room-join', code, '--room-team', '4');
       assert.deepEqual(await native.said(), {room: code, seated: true});
     } else {
-      native = desktop(server, edition, '--room-create', '--room-team', '4');
+      native = desktop(line, edition, '--room-create', '--room-team', '4');
       ({room: code} = await native.said());
       web.send({...hello, type: 'join', code});
       await web.get('seat');
@@ -298,6 +339,7 @@ async function apart(edition, kind, host, trip) {
     web.send({...game, type: 'check', frame: 0, hash: engine.startHash()});
     await web.get('go');
     engine.start();
+    if (trouble) breaks = setTimeout(() => line[trouble[0]](trouble[1]), 2000);
 
     // The longest match takes about a minute. One that is stuck does not get any further.
     const until = performance.now() + 180000;
@@ -339,13 +381,20 @@ async function apart(edition, kind, host, trip) {
     assert.equal(await native.exited(), 0);
     const theirs = JSON.parse(native.log().match(/^\[lf2-desktop\] rollback (\{.*\})$/m)[1]), ours = engine.stats();
     assert.ok(theirs.totalRollbacks > 0, 'the desktop side had nothing to correct');
-    console.log(JSON.stringify({edition, rollback: kind, host, trip, frames: told.frame, result: told.result, hash: told.hash,
+    const seats = native.log().match(/^\[lf2-desktop\] seated in room/mg).length;
+    assert.equal(seats, trouble ? 2 : 1, native.log());
+    // A line that has fallen silent still counts as open when the new one comes, so nobody was missing.
+    assert.deepEqual(there, trouble?.[0] === 'cut' ? [true, false, true] : trouble ? [true, true] : [true]);
+    console.log(JSON.stringify({edition, rollback: kind, host, trip, ...(trouble && {[trouble[0]]: trouble[1]}),
+      frames: told.frame, result: told.result, hash: told.hash,
       again: [theirs, ours].map(s => +(s.totalResimFrames / told.frame).toFixed(2)), waited: [theirs, ours].map(s => s.stalledTicks),
       sent, received}));
   } finally {
     clearInterval(clock);
+    clearTimeout(breaks);
     native?.kill();
     web.close();
+    if (trouble) line.close();
     engine.end();
     await server.close();
   }
@@ -383,10 +432,13 @@ async function refused(edition) {
 }
 
 const editions = process.argv.slice(2);
-for (const edition of editions.length ? editions : ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']) {
+if (!editions.length) editions.push('vanilla', 'ver1', 'ver2', 'ver3', 'ntsd');
+for (const edition of editions) {
   await pageHosts(edition);
   await desktopHosts(edition);
   // These run in real time, most of which passes in waiting.
   await Promise.all([apart(edition, 'tcp', 'page', 60), apart(edition, 'udp', 'desktop', 120)]);
 }
-await refused(editions[0] || 'vanilla');
+// The line has nothing to do with the edition.
+await Promise.all([apart(editions[0], 'ws', 'page', 60, ['cut', 3000]), apart(editions[0], 'ws', 'desktop', 60, ['silent', 12000])]);
+await refused(editions[0]);

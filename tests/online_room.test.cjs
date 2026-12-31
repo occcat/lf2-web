@@ -1243,7 +1243,7 @@ test('a page that cannot have the guests of a room does not join it', async () =
 
 test('pages can look for a direct way, unless the player does not want that', async () => {
   const first = await lobby();
-  assert.equal(first.created.rtc, 1);
+  assert.deepEqual([first.created.rtc, first.created.hold], [1, 1]);
   assert.equal('rtc' in (await lobby({rules: 0})).created, false, 'only a rollback match has a use for it');
 
   const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
@@ -1331,4 +1331,241 @@ test('datagrams take the direct way as well as the one through the relay', async
   old.room({phase: 'sync', config, players});
   old.prepare({game: 'next'});
   assert.equal(old.page.ways.length, 0);
+});
+
+// Two pages in the middle of a rollback match, with the real relay. `begin` is false to stop before it begins.
+async function fight({begin = true} = {}) {
+  const engines = [rollbackOf(), rollbackOf()], seated = await room(...engines.map(({module}) => module)), {host, guest} = seated;
+  const settle = async () => { for (let i = 0; i < 3; i++) await both(host, guest); };
+  await settle();
+  for (const page of [host, guest]) page.get('netReady').onclick();
+  await settle();
+  host.get('netStart').onclick();
+  if (begin) await settle();
+  const draw = () => { for (const page of [host, guest]) page.context.Module.beforeFrame(page.clock.now()); };
+  const said = () => engines.map(engine => engine.said());
+  said();
+  return {...seated, engines, settle, draw, said};
+}
+const kinds = calls => calls.map(([kind]) => kind);
+
+test('a rollback match goes on while a player has no line to the relay', async () => {
+  const {host, guest, state, engines, settle, draw, said} = await fight();
+  const {game} = state, [, way] = [host, guest].map(page => page.ways[0]);
+  for (const seat of [0, 1]) [host, guest][seat].ways[0].open = [1 - seat];
+  assert.deepEqual([host.badge(), guest.badge()], ['房间 ' + state.code, '房间 ' + state.code]);
+
+  guest.cut();
+  await host.settle();
+  assert.deepEqual([host.badge(), guest.badge()], ['P2 掉线 · 45 秒', '重连中 · 45 秒']);
+  assert.deepEqual([host, guest].map(page => page.get('onlineModal').open), [false, false], 'nothing is in the way');
+  assert.match(host.get('netMain').html, /<small>客人 掉线了，对局最多再等 45 秒<\/small>/);
+  engines[1].out = [packet(0, 9)];
+  draw();
+  assert.deepEqual(said(), [[['advance', 0]], [['advance', 0]]], 'the keys stay down');
+  assert.deepEqual([way.sent, guest.line.up], [[[0, 9]], []]);
+  for (const page of [host, guest]) {
+    page.clock.late = 3000;
+    page.beat();
+  }
+  assert.deepEqual([host.badge(), guest.badge()], ['P2 掉线 · 42 秒', '重连中 · 42 秒']);
+  assert.deepEqual(said().map(kinds), [['advance'], ['advance']], 'also if nothing is drawn');
+
+  // The first attempt fails, and the second one gets through.
+  guest.call();
+  guest.line.socket.readyState = 3;
+  guest.line.socket.onclose();
+  assert.equal(guest.badge(), '重连中 · 42 秒');
+  guest.call();
+  await tick();
+  engines[1].out = [packet(0, 9)];
+  draw();
+  guest.beat();
+  assert.deepEqual(guest.line.up.map(text => JSON.parse(text).type).filter(type => type !== 'ping'), ['resume'], 'nothing else before it');
+  said();
+  await settle();
+  assert.equal(state.game, game);
+  assert.deepEqual([host.badge(), guest.badge()], ['房间 ' + state.code, '房间 ' + state.code]);
+  assert.deepEqual([host, guest].map(page => page.get('onlineModal').open), [false, false]);
+  assert.deepEqual(said(), [[], []], 'the match does not begin again');
+  assert.deepEqual([host, guest].map(page => page.ways.map(({again, closed}) => [again, closed])), [[[[1], false]], [[[0, 1], false]]],
+    'and the two look for the direct way again');
+  engines[1].out = [packet(0, 4)];
+  draw();
+  await settle();
+  assert.deepEqual(said()[0].at(-1).slice(0, 2), ['receive', 1]);
+
+  // The relay has not noticed that the line was broken.
+  guest.cut(false);
+  await guest.redial();
+  await settle();
+  assert.deepEqual([state.game, state.phase, guest.badge()], [game, 'playing', '房间 ' + state.code]);
+  engines[0].now = engines[1].now = 'over';
+  draw();
+  await settle();
+  assert.deepEqual([state.phase, host.notice(), guest.notice()], ['lobby', '蓝队获胜', '蓝队获胜']);
+});
+
+test('the time that is left counts from when the line of a player broke', async () => {
+  const {page, room, config} = await apart({rev: 5});
+  const news = (...lost) => room({phase: 'playing', config, players: ['甲', '乙', '丙<', '丁'].map((name, i) =>
+    ({name, team: 1, fighter: 1, ready: true, connected: !lost.includes(i), rb: 7}))});
+  news(2);
+  page.clock.late = 5000;
+  news(0, 2);
+  assert.equal(page.badge(), 'P1、P3 掉线 · 40 秒');
+  news(0);
+  assert.equal(page.badge(), 'P1 掉线 · 45 秒');
+  news();
+  assert.equal(page.badge(), '房间 123456');
+});
+
+test('what the relay did not hear of a rollback match is told again', async () => {
+  // Each of them happens while the line is broken, or is on it when it breaks.
+  for (const early of [false, true]) {
+    const over = await fight();
+    if (!early) over.guest.cut();
+    for (const engine of over.engines) engine.now = 'over';
+    over.draw();
+    if (early) over.guest.cut();
+    await over.host.settle();
+    assert.equal(over.state.phase, 'playing');
+    await over.guest.redial();
+    await over.settle();
+    assert.deepEqual([over.host.notice(), over.guest.notice(), over.guest.get('onlineModal').open], ['蓝队获胜', '蓝队获胜', true]);
+
+    const apart = await fight();
+    if (!early) apart.guest.cut();
+    apart.engines[1].now = 'desync';
+    apart.draw();
+    if (early) apart.guest.cut();
+    await apart.guest.redial();
+    await apart.settle();
+    const differ = '第 240 帧状态不一致，本局已停止';
+    assert.deepEqual([apart.host.notice(), apart.guest.notice()], [differ, differ]);
+
+    const broken = await fight();
+    if (!early) broken.guest.cut();
+    broken.guest.context.Module.rollback.advance = () => { throw new Error('引擎坏了'); };
+    broken.draw();
+    if (early) broken.guest.cut();
+    await broken.guest.redial();
+    await broken.settle();
+    assert.deepEqual([broken.host.notice(), broken.guest.notice(), broken.state.phase], ['本局已取消，回到准备区', '引擎坏了', 'lobby']);
+  }
+});
+
+test('the line can break before a rollback match has begun', async () => {
+  // The comparison of the first states is lost.
+  const first = await fight({begin: false});
+  first.host.up();
+  await tick();
+  first.guest.down();
+  assert.deepEqual(kinds(first.said()[1]), ['begin', 'clear']);
+  first.guest.cut();
+  await first.host.settle();
+  assert.equal(first.state.phase, 'sync');
+  await first.guest.redial();
+  await first.settle();
+  assert.equal(first.state.phase, 'playing');
+  assert.deepEqual(first.said().map(calls => kinds(calls).at(-1)), ['start', 'start']);
+
+  // It has arrived, and what is lost is that the match begins.
+  const second = await fight({begin: false});
+  second.host.up();
+  second.guest.down();
+  second.guest.up();
+  second.guest.cut();
+  await second.host.settle();
+  assert.equal(second.state.phase, 'playing');
+  second.guest.context.Module.beforeFrame(5);
+  assert.deepEqual(kinds(second.said()[1]), ['begin', 'clear', 'clear', 'advance'], 'the room is still on top of it');
+  await second.guest.redial();
+  assert.deepEqual([kinds(second.said()[1]), second.guest.get('onlineModal').open], [['clear', 'start'], false]);
+
+  // This page has not even heard of it, so it is over for everybody.
+  const third = await fight({begin: false});
+  third.host.up();
+  third.guest.cut();
+  await third.host.settle();
+  await third.guest.redial();
+  await third.settle();
+  assert.deepEqual([third.state.phase, third.host.notice(), third.guest.get('onlineModal').open], ['lobby', '有玩家断线，本局已结束', true]);
+});
+
+test('a page that comes back too late learns how the match ended', async () => {
+  const {host, guest, state, engines, said, settle, draw} = await fight();
+  for (const engine of engines) engine.now = 'over';
+  draw();
+  guest.up(); // It has told the result, and does not hear the answer.
+  guest.cut();
+  await host.settle();
+  assert.deepEqual([state.phase, host.notice()], ['lobby', '蓝队获胜']);
+  assert.equal(guest.badge(), '重连中 · 45 秒');
+  said();
+  await guest.redial();
+  await settle();
+  assert.deepEqual([guest.notice(), guest.get('netNotice').dataset.error, guest.get('onlineModal').open], ['蓝队获胜', 'false', true]);
+  assert.deepEqual([kinds(said()[1]), guest.ways[0].closed, guest.get('netReady').textContent], [['end'], true, '准备']);
+
+  // Nobody could wait any longer.
+  const late = await fight();
+  late.guest.cut();
+  late.guest.clock.late = 46000;
+  late.guest.call();
+  late.guest.line.socket.onclose();
+  assert.deepEqual([late.guest.notice(), late.guest.badge(), late.guest.get('onlineModal').open], ['重连超时，请重新加入房间', '联机', true]);
+  assert.deepEqual([kinds(late.said()[1]), late.guest.workers.size, late.guest.ways[0].closed], [['end'], 0, true]);
+
+  // The seat is gone. The relay says so, and the match does not stay on the screen.
+  const gone = await fight();
+  gone.guest.cut();
+  gone.rooms.remove(gone.state.members[1]);
+  await gone.guest.redial();
+  await gone.host.settle();
+  assert.equal(gone.host.badge(), '房间 ' + gone.state.code, 'nobody waits any more');
+  assert.deepEqual([gone.guest.notice(), gone.guest.badge(), gone.guest.get('onlineModal').open], ['房间已过期，或当前游戏版本不一致', '联机', true]);
+});
+
+test('a page that is closed does not let the others wait', async () => {
+  const {host, guest, state} = await fight();
+  guest.listeners.pagehide();
+  guest.up();
+  await host.settle();
+  assert.deepEqual([state.phase, host.notice()], ['lobby', '本局已取消，回到准备区']);
+
+  // Unless it has the result, which the others may find as well.
+  const done = await fight();
+  done.engines[1].now = 'over';
+  done.draw();
+  done.guest.listeners.pagehide();
+  done.guest.up();
+  done.rooms.detach(done.guest.line.socket.peer);
+  await done.host.settle();
+  assert.equal(done.state.phase, 'playing');
+  done.engines[0].now = 'over';
+  done.draw();
+  await done.host.settle();
+  assert.deepEqual([done.state.phase, done.host.notice()], ['lobby', '蓝队获胜']);
+
+  // A match in lockstep waits for a page that is loaded again.
+  const {page, say, sent, prepare, game} = await apart({rev: 5});
+  prepare({game: 'next', rollback: undefined});
+  say({type: 'go', ...game, game: 'next', frame: 0});
+  sent();
+  page.listeners.pagehide();
+  assert.deepEqual(sent(), []);
+});
+
+test('with an older relay a broken line still ends a rollback match', async () => {
+  const {page, engine, say, room} = await apart({rev: 4});
+  page.cut();
+  assert.deepEqual([engine.said(), page.get('onlineModal').open, page.badge()], [[['clear'], ['clear']], true, '房间 123456']);
+  assert.match(page.notice(), /连接断开，正在重试 · 剩余 45 秒/);
+  assert.match(page.get('netMain').html, /取消连接/);
+  page.call();
+  while (!page.line.up.some(text => text.includes('"resume"'))) await tick();
+  say({type: 'seat', ticket: 't', code: '123456', rev: 4});
+  room();
+  assert.deepEqual([kinds(engine.said()).at(-1), page.notice(), page.get('onlineModal').open], ['end', '连接断开过，本局已结束', true]);
 });

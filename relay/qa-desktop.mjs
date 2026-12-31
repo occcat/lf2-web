@@ -11,7 +11,8 @@ import {existsSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {WebSocket} from 'ws';
-import {open} from '../tools/qa_runtime.cjs';
+import {open, openPage} from '../tools/qa_runtime.cjs';
+import {openLink} from './link.mjs';
 import {PROTOCOL} from './rooms.mjs';
 import {listen} from './server.mjs';
 
@@ -26,19 +27,29 @@ const SPEED = 4;
 const state = m => JSON.parse(m.UTF8ToString(m._lf2_web_get_state_json()));
 const hash = m => m._lf2_web_online_hash() >>> 0;
 
-// The page's side of a room: a WebSocket, as in the browser.
-function page(server) {
-  const link = new WebSocket('ws://127.0.0.1:' + server.port + '/ws');
+// The page's side of a room: a WebSocket, as in the browser, or the line of another program. `take` gets every message
+// first, and says whether it was for it.
+function page(server, kind = 'ws', take = () => false) {
+  const web = kind === 'ws';
+  const link = web ? new WebSocket('ws://127.0.0.1:' + server.port + '/ws')
+    : openLink(kind, '127.0.0.1', {tcp: server.tcpPort, udp: server.udpPort}[kind]);
   const queue = [], events = new EventEmitter();
   let closed = false;
-  link.on('message', data => { queue.push(JSON.parse(data)); events.emit('wake'); });
+  link.on('message', data => {
+    const msg = web ? JSON.parse(data) : data;
+    if (take(msg)) return;
+    queue.push(msg);
+    events.emit('wake');
+  });
   const stop = () => { closed = true; events.emit('wake'); };
   link.on('close', stop).on('error', stop);
-  const beat = setInterval(() => link.readyState === 1 && link.send('{"type":"ping","time":0}'), 2000);
+  const send = data => link.send(web ? JSON.stringify(data) : data);
+  let beat;
   return {
-    ready: once(link, 'open', {signal: AbortSignal.timeout(8000)}),
-    close() { clearInterval(beat); link.terminate(); },
-    send: data => link.send(JSON.stringify(data)),
+    ready: once(link, 'open', {signal: AbortSignal.timeout(8000)})
+      .then(() => { beat = setInterval(() => closed || send({type: 'ping', time: 0}), 2000); }),
+    close() { clearInterval(beat); web ? link.terminate() : link.close(); },
+    send,
     // The next message of one of `types`. What the room says in between is kept in `room`.
     async get(...types) {
       const signal = AbortSignal.timeout(20000);
@@ -118,6 +129,7 @@ async function play(web, m, slot, frames = Infinity) {
   const game = {game: prep.game, epoch: prep.epoch};
   const {mode, map, difficulty, delay} = prep.config;
   assert.equal(prep.slot, slot);
+  assert.equal(prep.rollback, undefined, 'the page cannot do that');
   assert.equal(m._lf2_web_online_begin(mode, map, difficulty, prep.seed, slot,
     ...prep.slots, ...Array(8 - prep.slots.length).fill(0)), 1);
   web.send({...game, type: 'check', frame: 0, hash: hash(m)});
@@ -169,7 +181,9 @@ async function pageHosts(edition) {
     native = desktop(server, edition, '--room-join', code, '--room-fighter', String(fighters[3]), '--room-team', '4');
     assert.deepEqual(await native.said(), {room: code, seated: true});
     const room = await web.until(r => r.players.length === 2 && r.players[1].ready);
-    assert.deepEqual(room.players[1], {name: 'Desktop', team: 4, fighter: fighters[3], ready: true, connected: true});
+    const {rb, ...seat} = room.players[1];
+    assert.deepEqual(seat, {name: 'Desktop', team: 4, fighter: fighters[3], ready: true, connected: true});
+    assert.ok(rb > 0, 'it can do rollback, but the page has not asked for it');
     web.send({type: 'ready', ready: true});
     await web.until(r => r.players.every(p => p.ready));
     web.send({type: 'start'});
@@ -192,8 +206,8 @@ async function pageHosts(edition) {
   }
 }
 
-// The desktop program opens the room, the page joins as the web page does, and both run a
-// part of a match.
+// The desktop program opens the room, the page joins as the web page did before it had rollback, and both run a part of
+// a match in lockstep.
 async function desktopHosts(edition) {
   const server = await listen({port: 0, tcpPort: 0, udpPort: 0, now: () => Date.now() * SPEED});
   const {Module: m} = await open(edition);
@@ -209,6 +223,8 @@ async function desktopHosts(edition) {
     assert.deepEqual(await web.get('found'), {type: 'found', edition, code});
     web.send({v: PROTOCOL, type: 'join', code, edition, build, name: '网页', fighter: fighters[1]});
     await web.get('seat');
+    const {config, players} = await web.until(r => r.players.length === 2);
+    assert.deepEqual([config.rollback, players[0].rb > 0, players[1].rb], [true, true, undefined]);
     web.send({type: 'ready', ready: true});
 
     // The host starts by itself once everybody is ready.
@@ -225,6 +241,112 @@ async function desktopHosts(edition) {
     native.kill();
     web.close();
     m._lf2_web_online_end();
+    await server.close();
+  }
+}
+
+// Both can play with rollback, and do so until somebody has won. The page is on a line of `kind`, on which everything
+// takes `trip` milliseconds there and back.
+async function apart(edition, kind, host, trip) {
+  const server = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  const {Module: m} = await openPage(edition);
+  m._lf2_web_set_master_volume(0);
+  const engine = m.rollback, slot = host === 'page' ? 0 : 1, build = m.UTF8ToString(m._lf2_web_online_build());
+  const {fighters, maps} = JSON.parse(m.UTF8ToString(m._lf2_web_online_options()));
+  const hello = {v: PROTOCOL, edition, build, rb: engine.rules(), name: '网页', fighter: fighters[1]};
+  const late = act => setTimeout(act, trip / 2);
+  let ended, game, turn, told, native, clock, sent = 0, received = 0;
+  const web = page(server, kind, msg => {
+    if (msg.type === 'ended') late(() => { ended = msg; });
+    else if (msg.type === 'dgram') late(() => {
+      received += msg.data.length;
+      for (const data of msg.data) assert.ok(engine.receive(msg.from, Buffer.from(data, 'base64')), 'refused by the page');
+    });
+    else return false;
+    return true;
+  });
+  try {
+    await web.ready;
+    // The computers are on the side of the page, so that the match does not take long.
+    const bots = [{fighter: fighters[2], team: 2}, {fighter: fighters[3], team: 2}];
+    let code;
+    if (host === 'page') {
+      const config = {mode: 0, map: maps[0].id, difficulty: -1, delay: 3, auto: true, hp: 500, bots, rollback: true};
+      web.send({...hello, type: 'create', config});
+      ({code} = await web.get('seat'));
+      native = desktop(server, edition, '--room-join', code, '--room-team', '4');
+      assert.deepEqual(await native.said(), {room: code, seated: true});
+    } else {
+      native = desktop(server, edition, '--room-create', '--room-team', '4');
+      ({room: code} = await native.said());
+      web.send({...hello, type: 'join', code});
+      await web.get('seat');
+    }
+    const room = await web.until(r => r.players.length === 2 && r.players[1 - slot].ready && r.players[1 - slot].team === 4);
+    assert.deepEqual([room.config.rollback, ...room.players.map(p => p.rb)], [true, hello.rb, hello.rb]);
+    web.send({type: 'ready', ready: true});
+    if (host === 'page') {
+      await web.until(r => r.players.every(p => p.ready));
+      web.send({type: 'start'});
+    }
+
+    const prep = await web.get('prepare');
+    assert.deepEqual([prep.rollback, prep.slot], [hello.rb, slot]);
+    game = {game: prep.game, epoch: prep.epoch};
+    const {mode, map, difficulty, hp} = prep.config;
+    assert.ok(engine.beginRoom({mode, map, difficulty, hp, seed: prep.seed, slot, slots: prep.slots}));
+    web.send({...game, type: 'check', frame: 0, hash: engine.startHash()});
+    await web.get('go');
+    engine.start();
+
+    // The longest match takes about a minute. One that is stuck does not get any further.
+    const until = performance.now() + 180000;
+    const drive = () => {
+      const now = performance.now();
+      if (turn !== Math.floor(now / 130)) {
+        // The player of the page walks up to the other one and hits. Once that one has fallen, this leaves the score board.
+        turn = Math.floor(now / 130);
+        const all = state(m).fighters, me = all.find(f => f.slot === slot), goal = all.find(f => f.slot === 1 - slot);
+        const chase = goal?.hp > 0 && me?.hp > 0, beside = chase && Math.abs(goal.x - me.x) < 60;
+        const level = chase && Math.abs(goal.z - me.z) < 10, hit = turn % 2 ? 8 : 0;
+        const keys = !chase ? hit : (level ? 0 : goal.z > me.z ? 64 : 128) | (beside && level && hit || (goal.x > me.x ? 16 : 32));
+        for (const [i, key] of [...'WSADJKL'].entries()) m._lf2_web_send_vk(key.charCodeAt(0), keys & (128 >> i) ? 1 : 0);
+      }
+      engine.advance(now);
+      const out = engine.takeDatagrams().map(({to, data}) => [to, Buffer.from(data).toString('base64')]);
+      while (out.length) {
+        const message = {...game, type: 'dgram', out: out.splice(0, 12)};
+        late(() => ended || web.send(message));
+        sent++;
+      }
+      const {tick, desyncFrame, stalledTicks} = engine.stats(), where = `at frame ${tick} after ${stalledTicks} waits`;
+      assert.notEqual(engine.phase(), 'desync', 'out of step since frame ' + desyncFrame);
+      assert.ok(now < until, 'nobody has won ' + where + ': ' + state(m).fighters.map(f => f.team + ':' + f.hp));
+      if (engine.phase() === 'over' && !told) {
+        told = {...engine.outcome()};
+        web.send({...game, type: 'finish', ...told});
+      }
+    };
+    await new Promise((done, fail) => {
+      clock = setInterval(() => {
+        try { ended ? done() : drive(); } catch (err) { fail(err); }
+      }, 4);
+    });
+    assert.ok(told, ended.reason);
+    assert.deepEqual([ended.reason, ended.result], ['对局结束', told.result]);
+    const over = await native.said();
+    assert.deepEqual({room: over.room, frame: over.frame, hash: over.hash, result: over.result}, {room: code, ...told});
+    assert.equal(await native.exited(), 0);
+    const theirs = JSON.parse(native.log().match(/^\[lf2-desktop\] rollback (\{.*\})$/m)[1]), ours = engine.stats();
+    assert.ok(theirs.totalRollbacks > 0, 'the desktop side had nothing to correct');
+    console.log(JSON.stringify({edition, rollback: kind, host, trip, frames: told.frame, result: told.result, hash: told.hash,
+      again: [theirs, ours].map(s => +(s.totalResimFrames / told.frame).toFixed(2)), waited: [theirs, ours].map(s => s.stalledTicks),
+      sent, received}));
+  } finally {
+    clearInterval(clock);
+    native?.kill();
+    web.close();
+    engine.end();
     await server.close();
   }
 }
@@ -264,5 +386,7 @@ const editions = process.argv.slice(2);
 for (const edition of editions.length ? editions : ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']) {
   await pageHosts(edition);
   await desktopHosts(edition);
+  // These run in real time, most of which passes in waiting.
+  await Promise.all([apart(edition, 'tcp', 'page', 60), apart(edition, 'udp', 'desktop', 120)]);
 }
 await refused(editions[0] || 'vanilla');

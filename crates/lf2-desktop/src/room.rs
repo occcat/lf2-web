@@ -2486,6 +2486,16 @@ mod tests {
         );
         assert_eq!(seated.app.online.frame, 60);
 
+        // The match pauses for a player who is gone.
+        let mut waiting = room("waiting", DAVIS, true);
+        waiting["players"][0]["connected"] = false.into();
+        seated.relay(waiting);
+        let notice = seated.app.room_notice.clone().unwrap().0;
+        assert_eq!(
+            notice,
+            "A player lost the connection. Waiting up to 45 s..."
+        );
+
         seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 2}));
         seated.relay(room("lobby", DAVIS, false));
         assert!(!seated.app.online.active);

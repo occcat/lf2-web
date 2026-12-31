@@ -8,6 +8,7 @@ use lf2_app::{Lf2App, SceneId};
 use lf2_core::{CtrlAction, Edition, GameMode, GUEST_ID_SPAN, MAX_OBJECTS};
 use lf2_data::{guest_path, DataError};
 use lf2_render::encode_bmp_24bpp_dims;
+use lf2_testkit::dist::DistDir;
 use serde_json::Value;
 use small_edition::{files, play_to_next_stage};
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +145,19 @@ fn guests_come_and_go_when_an_edition_is_loaded() {
 
 /// Steps through the fighters of the first seat, up to "Random" again.
 fn choices(app: &mut Lf2App, mode: GameMode) -> Vec<i64> {
+    step_through(app, mode, |app, id| {
+        // One of them has no portrait.
+        if id % i64::from(GUEST_ID_SPAN) != 36 {
+            assert_eq!(shows_blue(app), id >= i64::from(GUEST_ID_SPAN), "{id}");
+        }
+    })
+}
+
+fn step_through(
+    app: &mut Lf2App,
+    mode: GameMode,
+    mut look: impl FnMut(&mut Lf2App, i64),
+) -> Vec<i64> {
     let tap = |app: &mut Lf2App, action: CtrlAction| {
         let key = app.router.control_cfg.players[0].keys[action as usize] as u8;
         app.send_vk_down(key);
@@ -154,17 +168,14 @@ fn choices(app: &mut Lf2App, mode: GameMode) -> Vec<i64> {
     app.router.change_scene(SceneId::CharSelect, None);
     tap(app, CtrlAction::Attack);
     let mut ids = Vec::new();
-    for _ in 0..20 {
+    for _ in 0..100 {
         tap(app, CtrlAction::Right);
         let player = &state(app)["humanPlayers"][0];
         if player["isRandom"] == true {
             return ids;
         }
         let id = player["charId"].as_i64().unwrap();
-        // One of them has no portrait.
-        if id % i64::from(GUEST_ID_SPAN) != 36 {
-            assert_eq!(shows_blue(app), id >= i64::from(GUEST_ID_SPAN), "{id}");
-        }
+        look(app, id);
         ids.push(id);
     }
     panic!("never back to the start: {ids:?}");
@@ -370,5 +381,65 @@ fn a_match_with_a_guest_survives_rollbacks() {
         assert!(session.confirmed_tick() > 200);
         // What a guest throws is his own as well.
         assert_eq!(seen, [11, 207, GUEST_ID_SPAN + 10, BALL].into());
+    }
+}
+
+/// Guests are offered in the order they have at home, with the names, the faces and everything else
+/// that tells heroes, hidden fighters and bosses apart.
+#[test]
+#[ignore = "requires dist/"]
+fn real_guests_are_chosen_as_they_are_at_home() {
+    let dist = DistDir::locate();
+    let load = |host: Edition, guest: Option<Edition>| {
+        let mut app = Lf2App::new(host, true);
+        dist.load_into(host, &["bmp", "dat", "txt"], &mut app.vfs);
+        if let Some(guest) = guest {
+            dist.load_guest_into(guest, &["bmp", "dat", "txt"], &mut app.vfs);
+            app.set_guests(guest.as_str());
+        }
+        assert!(app.load_edition_internal(host, false) > 0);
+        app
+    };
+    let everybody = |app: &mut Lf2App| {
+        app.unlock_lf2net();
+        app.router.change_scene(SceneId::ModeSelect, None);
+        step_through(app, GameMode::Vs, |_, _| {})
+    };
+    for (host, guest) in [
+        (Edition::Ntsd, Edition::Kate3),
+        (Edition::Kate3, Edition::Ntsd),
+    ] {
+        let mut together = load(host, Some(guest));
+        let mut homes = [load(host, None), load(guest, None)];
+        let (db, home) = (together.db.clone().unwrap(), homes[1].db.as_ref().unwrap());
+        let of_guests = |entry: &&lf2_data::RosterEntry| entry.id / GUEST_ID_SPAN == 1;
+        let guests: Vec<_> = db.roster.iter().filter(of_guests).collect();
+        assert_eq!(guests.len(), home.roster.len() - 1);
+        for (entry, original) in guests.into_iter().zip(&home.roster[1..]) {
+            let name = &original.name;
+            assert_eq!((entry.original_id(), &entry.name), (original.id, name));
+            let traits = db.traits(db.file_idx_by_id(entry.id).unwrap());
+            let at_home = home.traits(home.file_idx_by_id(original.id).unwrap());
+            assert_eq!(traits, at_home, "{name}");
+            for (face, original) in [
+                (&entry.head_f, &original.head_f),
+                (&entry.head_s, &original.head_s),
+            ] {
+                let is_there = homes[1].vfs.exists(original);
+                assert_eq!(together.vfs.exists(face), is_there, "{face} of {name}");
+            }
+        }
+
+        // First those that anybody may pick, and then the hidden ones as well.
+        let shifted = |ids: Vec<i64>| ids.into_iter().map(|id| id + i64::from(GUEST_ID_SPAN));
+        for pick in [
+            |app: &mut Lf2App| step_through(app, GameMode::Vs, |_, _| {}),
+            everybody,
+        ] {
+            let [ours, theirs] = homes.each_mut().map(pick);
+            assert!(ours.len() > 9 && theirs.len() > 9);
+            let all: Vec<i64> = ours.into_iter().chain(shifted(theirs)).collect();
+            assert_eq!(pick(&mut together), all, "{host:?}");
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! [`WorldState::tournament_mgr`](crate::WorldState) is the only bracket there is. The ladder on
 //! screen shows and advances it, and the end of a match enters the result.
 
-use lf2_core::Lf2Prng;
+use lf2_core::{Lf2Prng, GUEST_ID_SPAN};
 use lf2_data::RosterEntry;
 
 const SEATS: usize = 8;
@@ -100,7 +100,8 @@ pub struct TournamentContestant {
 impl TournamentContestant {
     pub fn set_character(&mut self, char_id: i32, name: &str) {
         self.char_id = char_id;
-        self.is_boss = char_id / 10 == 5;
+        // The number in the edition that the character comes from.
+        self.is_boss = char_id % GUEST_ID_SPAN as i32 / 10 == 5;
         self.name = name.to_string();
     }
 }

@@ -1283,14 +1283,24 @@ pub fn object_frame_advance(
     // A frame set from outside (a command, a hit, a catch, an opoint) counts this tick towards its
     // `wait`, unlike one reached through `next` below. Its own opoint therefore never fires.
     let entered = obj.frame_id1 != obj.frame_id2 && (obj.frame_id1 as usize) < MAX_FRAMES;
+    let frozen = obj.is_frozen_in(obj.frame_id1);
     if entered {
         trigger_frame_sound(audio, obj, file, obj.frame_id1);
-        obj.wait_counter = 0;
+        if !frozen {
+            obj.wait_counter = 0;
+        }
     }
     // Deliberate exception, see `docs/original-parity.md`: a step of the walking cycle does not count,
     // or fighters whose walking frames have a short `wait` would keep falling back to standing.
     if !(entered && obj.frame_id1 == walk_frame) {
         obj.wait_counter += 1;
+    }
+    // Whoever has frames for ice comes out of it like this: they fall, and cannot be hit for a while.
+    if frozen && obj.wait_counter == 0 {
+        obj.frame_id1 = 182;
+        obj.blink_time = 20;
+        obj.y_velocity = -3.0;
+        obj.y_position = obj.y_position.min(-2.0);
     }
 
     let cur_state = file
@@ -1621,7 +1631,8 @@ pub fn object_physics_tick(
         if cur_fr.cpoint.kind != 2 {
             let ftype = file.obj_type;
             if ftype == TYPE_CHARACTER {
-                if 0.0001 < new_y && 0.0001 < obj.y_velocity && cur_fr.state == STATE_ICE {
+                let state = obj.state_in(obj.frame_id1, cur_fr.state);
+                if 0.0001 < new_y && 0.0001 < obj.y_velocity && state == STATE_ICE {
                     if 17.0 < obj.y_velocity || 9.0 < obj.x_velocity || obj.x_velocity < -9.0 {
                         if obj.armor_multiplier == 0 {
                             obj.hp -= 10;

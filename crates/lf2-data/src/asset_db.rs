@@ -13,7 +13,10 @@ use crate::lua_bridge::{
 use crate::ruleset::{EditionRuleset, FileTraits};
 use crate::stage_dat::{parse_stage_dat_bytes, StageCatalog};
 use crate::DataError;
-use lf2_core::{Edition, FileIdx, Fnv1a64, MemoryVfs, MAX_FILES, RANDOM_ROSTER_ID, TYPE_CHARACTER};
+use lf2_core::{
+    Edition, FileIdx, Fnv1a64, MemoryVfs, ObjectKey, GUEST_ID_SPAN, MAX_FILES, RANDOM_ROSTER_ID,
+    TYPE_CHARACTER,
+};
 use lf2_lua::{EntityKind, EntityScriptDef, LuaSandbox, SandboxError, StageScriptDef};
 use std::collections::HashMap;
 
@@ -30,8 +33,11 @@ pub struct RosterEntry {
 /// Immutable asset database built once per edition load (or atomically swapped on hot-reload).
 #[derive(Clone, Debug)]
 pub struct AssetDb {
+    /// The edition being played. It decides everything that does not belong to a single object.
     pub edition: Edition,
     pub ruleset: EditionRuleset,
+    /// The editions whose objects take part as guests. `FileDef::guest` says which one it is.
+    pub guests: Vec<EditionRuleset>,
     pub manifest: DataTxt,
     pub files: Vec<FileDef>,
     pub traits: Vec<FileTraits>,
@@ -148,6 +154,7 @@ impl AssetDb {
         Ok(Self {
             edition,
             ruleset,
+            guests: Vec::new(),
             manifest,
             files,
             traits,
@@ -179,6 +186,7 @@ impl AssetDb {
         Self {
             edition,
             ruleset,
+            guests: Vec::new(),
             manifest: DataTxt::default(),
             files: Vec::new(),
             traits: Vec::new(),
@@ -413,6 +421,66 @@ impl AssetDb {
         Some((idx, &self.files[idx.as_usize()]))
     }
 
+    /// Rules of the edition an object comes from: the one being played, unless it is a guest or
+    /// there is no such file.
+    #[inline]
+    pub fn home_ruleset(&self, idx: FileIdx) -> &EditionRuleset {
+        let guest = self.file(idx).and_then(|file| file.guest);
+        guest
+            .and_then(|guest| self.guests.get(usize::from(guest)))
+            .unwrap_or(&self.ruleset)
+    }
+
+    /// The edition an object comes from, by the same rule as [`Self::home_ruleset`].
+    #[inline]
+    pub fn home_edition(&self, idx: FileIdx) -> Edition {
+        self.home_ruleset(idx).edition
+    }
+
+    /// What the edition an object comes from calls it.
+    #[inline]
+    pub fn original_id(&self, idx: FileIdx) -> Option<u32> {
+        self.file(idx).map(|file| file.original_id)
+    }
+
+    /// The name of an object that stays the same whatever else is loaded.
+    pub fn object_key(&self, idx: FileIdx) -> Option<ObjectKey> {
+        Some(ObjectKey {
+            id: self.original_id(idx)?,
+            edition: self.home_edition(idx),
+        })
+    }
+
+    /// The object a key names, if its edition takes part.
+    pub fn file_idx_by_key(&self, key: ObjectKey) -> Option<FileIdx> {
+        let guest = if key.edition == self.edition {
+            None
+        } else {
+            let mut guests = self.guests.iter();
+            Some(guests.position(|guest| guest.edition == key.edition)? as u8)
+        };
+        self.file_idx_by_id(id_of(guest, key.id)?)
+    }
+
+    /// Whom the file `from` means by an id: always an object of the same edition. Without such a
+    /// file it is one of the edition being played.
+    ///
+    /// Everything a `.dat` says goes through here, `oid:` and `state: 8000` with an id added for
+    /// example, and so do ids that the rules of an edition name. [`Self::file_idx_by_id`] takes the
+    /// `FileDef::id` of an object that is loaded, whatever its edition.
+    #[inline]
+    pub fn resolve_ref(&self, from: FileIdx, original_id: u32) -> Option<FileIdx> {
+        let guest = self.file(from).and_then(|file| file.guest);
+        self.file_idx_by_id(id_of(guest, original_id)?)
+    }
+
+    /// [`Self::resolve_ref`] with the file it leads to.
+    #[inline]
+    pub fn file_by_ref(&self, from: FileIdx, original_id: u32) -> Option<(FileIdx, &FileDef)> {
+        let idx = self.resolve_ref(from, original_id)?;
+        Some((idx, self.file(idx)?))
+    }
+
     #[inline]
     pub fn traits(&self, idx: FileIdx) -> Option<&FileTraits> {
         self.traits.get(idx.as_usize())
@@ -459,6 +527,17 @@ impl AssetDb {
             .iter()
             .filter(|r| r.id != RANDOM_ROSTER_ID && !self.ruleset.is_tournament_excluded(r.id))
             .collect()
+    }
+}
+
+/// The `FileDef::id` of the object that an edition calls `original_id`. A guest edition has none
+/// from [`GUEST_ID_SPAN`] on, where those of the next one begin.
+#[inline]
+fn id_of(guest: Option<u8>, original_id: u32) -> Option<u32> {
+    match guest {
+        None => Some(original_id),
+        Some(_) if original_id >= GUEST_ID_SPAN => None,
+        Some(guest) => Some(GUEST_ID_SPAN * (u32::from(guest) + 1) + original_id),
     }
 }
 
@@ -781,6 +860,98 @@ id: 4 file: bg\hkc.dat
         // Tournament candidates exclude RANDOM_ROSTER_ID and id==99
         let tourney_ids: Vec<u32> = db.tournament_candidates().iter().map(|r| r.id).collect();
         assert_eq!(tourney_ids, vec![11]);
+    }
+
+    /// Adds an object the way loading does.
+    fn add(db: &mut AssetDb, guest: Option<u8>, original_id: u32) -> FileIdx {
+        let mut file = FileDef::new(original_id, TYPE_CHARACTER);
+        file.guest = guest;
+        file.id = id_of(guest, original_id).expect("an id below the span");
+        let idx = FileIdx(db.files.len() as u16);
+        db.file_id_map.insert(file.id, idx);
+        db.files.push(file);
+        let traits = db
+            .home_ruleset(idx)
+            .derive_traits(&db.files[idx.as_usize()]);
+        db.traits.push(traits);
+        idx
+    }
+
+    #[test]
+    fn without_guests_an_id_means_the_same_everywhere() {
+        for edition in Edition::ALL {
+            let mut db = AssetDb::empty(edition);
+            // Lua mods may choose any number.
+            let ids = [1, 38, 200, 10_000, GUEST_ID_SPAN, GUEST_ID_SPAN + 38];
+            for id in ids {
+                add(&mut db, None, id);
+            }
+            for from in (0..ids.len() as u16).map(FileIdx).chain([FileIdx::NONE]) {
+                assert_eq!(db.home_edition(from), edition);
+                assert_eq!(db.home_ruleset(from), &db.ruleset);
+                assert_eq!(db.original_id(from), db.file(from).map(|file| file.id));
+                for id in ids.into_iter().chain([0, 2, 999, u32::MAX]) {
+                    assert_eq!(db.resolve_ref(from, id), db.file_idx_by_id(id), "{id}");
+                    assert_eq!(db.file_by_ref(from, id), db.file_by_id(id), "{id}");
+                }
+            }
+            for (idx, id) in ids.into_iter().enumerate() {
+                let key = ObjectKey { edition, id };
+                assert_eq!(db.object_key(FileIdx(idx as u16)), Some(key));
+                assert_eq!(db.file_idx_by_key(key), Some(FileIdx(idx as u16)));
+            }
+            assert_eq!(db.object_key(FileIdx::NONE), None);
+        }
+    }
+
+    #[test]
+    fn an_id_means_an_object_of_the_edition_that_wrote_it() {
+        let mut db = AssetDb::empty(Edition::Kate3);
+        let guests = [Edition::Ntsd, Edition::Vanilla];
+        db.guests = guests.map(EditionRuleset::for_edition).to_vec();
+        let host = [1, 6, 300].map(|id| add(&mut db, None, id));
+        let ntsd = [1, 6, 200].map(|id| add(&mut db, Some(0), id));
+        let vanilla = [1, 6].map(|id| add(&mut db, Some(1), id));
+        let ids = |files: &[FileIdx]| files.iter().map(|&i| db.files[i.as_usize()].id).collect();
+        let ids: [Vec<u32>; 3] = [ids(&host), ids(&ntsd), ids(&vanilla)];
+        assert_eq!(ids[0], [1, 6, 300]);
+        assert_eq!(ids[1], [100_001, 100_006, 100_200]);
+        assert_eq!(ids[2], [200_001, 200_006]);
+
+        for (edition, files) in [
+            (Edition::Kate3, &host[..]),
+            (Edition::Ntsd, &ntsd[..]),
+            (Edition::Vanilla, &vanilla[..]),
+        ] {
+            for &from in files {
+                assert_eq!(db.home_edition(from), edition);
+                assert_eq!(db.home_ruleset(from), &EditionRuleset::for_edition(edition));
+                for &to in files {
+                    let id = db.original_id(to).unwrap();
+                    assert_eq!(db.resolve_ref(from, id), Some(to), "{edition:?} {id}");
+                    assert_eq!(db.file_idx_by_key(ObjectKey { edition, id }), Some(to));
+                }
+            }
+        }
+        // Each edition lacks something that another one has.
+        assert_eq!(db.resolve_ref(host[0], 200), None);
+        assert_eq!(db.resolve_ref(ntsd[0], 300), None);
+        assert_eq!(db.resolve_ref(vanilla[0], 200), None);
+        // A guest cannot reach the objects of the next one or leave the range of numbers.
+        assert_eq!(db.resolve_ref(ntsd[0], GUEST_ID_SPAN + 1), None);
+        assert_eq!(db.resolve_ref(ntsd[0], u32::MAX), None);
+        // An empty slot of the object pool belongs to nobody.
+        assert_eq!(db.resolve_ref(FileIdx::NONE, 6), Some(host[1]));
+
+        let key = db.object_key(ntsd[1]).unwrap();
+        assert_eq!(key.to_string(), "ntsd:6");
+        assert_eq!(db.file_idx_by_key("ver1:6".parse().unwrap()), None);
+
+        // Number 6 is Louis in two of them. The rules for him do not hold for the third.
+        let gate = |idx| db.traits(idx).unwrap().transform_policy.dja_hp_gate;
+        assert_eq!(gate(host[1]), Some((300, 178)));
+        assert_eq!(gate(ntsd[1]), None);
+        assert_eq!(gate(vanilla[1]), Some((300, 178)));
     }
 
     #[test]

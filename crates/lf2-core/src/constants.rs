@@ -50,6 +50,13 @@ impl Edition {
         }
     }
 
+    /// The edition [`Self::as_str`] names.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|edition| edition.as_str() == key)
+    }
+
     #[inline]
     pub const fn is_vanilla(self) -> bool {
         matches!(self, Edition::Vanilla)
@@ -116,6 +123,9 @@ pub const MAX_SOUND_SLOTS: usize = 512;
 pub const MAX_CONTROL_PLAYERS: usize = 4;
 pub const KEYS_PER_PLAYER: usize = 11;
 pub const RANDOM_ROSTER_ID: u32 = 0xFFFF_FFFF;
+/// Objects of the first guest edition have their original id plus this, those of the second guest
+/// plus twice this. Original ids are below it.
+pub const GUEST_ID_SPAN: u32 = 100_000;
 
 pub const WINDOW_WIDTH: i32 = 794;
 pub const WINDOW_HEIGHT: i32 = 550;
@@ -734,7 +744,9 @@ mod tests {
     fn edition_roundtrip_and_predicates() {
         for ed in Edition::ALL {
             assert_eq!(Edition::from_index(ed.as_index()), ed);
+            assert_eq!(Edition::from_key(ed.as_str()), Some(ed));
         }
+        assert_eq!(Edition::from_key("kate1"), None);
         assert!(Edition::Vanilla.is_vanilla());
         assert!(Edition::Kate1.is_kate() && Edition::Kate2.is_kate() && Edition::Kate3.is_kate());
         assert!(Edition::Ntsd.is_ntsd());

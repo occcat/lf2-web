@@ -8,6 +8,7 @@ pub mod constants;
 pub mod control;
 pub mod geometry;
 pub mod hash;
+pub mod object_key;
 pub mod prng;
 pub mod replay;
 pub mod vfs;
@@ -16,6 +17,7 @@ pub use constants::*;
 pub use control::{ControlConfig, ControlParseError, PlayerControl};
 pub use geometry::{clamp_spark_coord, is_itr_bdy_overlap, Aabb64};
 pub use hash::{accumulate_token_crc, fnv1a64, Fnv1a64};
+pub use object_key::{ObjectKey, ObjectKeyError};
 pub use prng::{lf2_abs, Lf2Prng, VisualRng, RANDOM_TABLE, RANDOM_TABLE_LEN};
 pub use replay::{
     compress_replay_stream, compute_active_hp_sum, decode_lfr_v2, decompress_replay_stream,

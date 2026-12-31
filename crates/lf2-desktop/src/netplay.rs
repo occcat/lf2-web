@@ -59,6 +59,9 @@ impl AppDesktopHost {
 
     /// "Host Game" in the lobby.
     pub(crate) fn host_from_menu(&mut self, port: u16) {
+        if self.refuse_online() {
+            return;
+        }
         let bind_addr = SocketAddr::new(self.host_ip, port).to_string();
         match MatchLobby::host(&bind_addr, self.app.game_identity(), clock_seed()) {
             Ok(lobby) => self.wait_in(lobby),
@@ -71,6 +74,9 @@ impl AppDesktopHost {
 
     /// "Connect to Opponent" in the lobby, with the address as it was typed.
     pub(crate) fn join_from_menu(&mut self, ip: &str, port: u16) {
+        if self.refuse_online() {
+            return;
+        }
         let Ok(ip) = ip.parse::<IpAddr>() else {
             let text = "Not an IP address. Example: 192.168.1.20:12345";
             self.fail_lobby(text.into(), &ip);
@@ -184,6 +190,15 @@ impl AppDesktopHost {
         self.lobby = Some(lobby);
     }
 
+    /// Says so in the lobby if this game can only be played offline.
+    pub(crate) fn refuse_online(&mut self) -> bool {
+        let reason = self.offline_only();
+        if let Some(text) = reason {
+            self.fail_lobby(text.into(), &"the others would need the same guests");
+        }
+        reason.is_some()
+    }
+
     /// Goes back to the choices of the lobby, with `text` below them.
     pub(crate) fn fail_lobby(&mut self, text: String, detail: &dyn std::fmt::Display) {
         eprintln!("[lf2-desktop] {text} ({detail})");
@@ -234,8 +249,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use lf2_app::{Lf2App, NetLobbyState};
+    use lf2_app::{Lf2App, NetLobbyState, RoomCommand};
     use lf2_core::constants::VirtualKey;
+    use lf2_data::guest_path;
     use lf2_golden::assets::synthetic_vfs;
     use lf2_net::JOIN_TIMEOUT_MS;
     use lf2_testkit::wait::poll_until;
@@ -252,6 +268,39 @@ mod tests {
         let mut host = AppDesktopHost::new(app, PathBuf::new(), 0);
         host.host_ip = Ipv4Addr::LOCALHOST.into();
         host
+    }
+
+    /// Both players would need the same guests, and nothing makes sure of that yet.
+    #[test]
+    fn with_guests_the_lobby_says_that_this_is_for_one_computer() {
+        let mut app = Lf2App::new(Edition::Vanilla, false);
+        app.vfs = synthetic_vfs();
+        for (path, bytes) in synthetic_vfs().iter() {
+            app.vfs.write_file(&guest_path(Edition::Ntsd, path), bytes);
+        }
+        app.set_guests("ntsd");
+        assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
+        app.set_gpu_drawing(true);
+        let mut host = AppDesktopHost::new(app, PathBuf::new(), 0);
+        host.host_ip = Ipv4Addr::LOCALHOST.into();
+        assert!(host.window_title().contains("vanilla + ntsd"));
+
+        let refused = |host: &mut AppDesktopHost| {
+            assert!(host.lobby.is_none() && host.room.is_none());
+            let lobby = &mut host.app.router.net_lobby;
+            assert_eq!(lobby.state, NetLobbyState::Error);
+            assert!(lobby.status_msg.contains("--guests"));
+            assert!(lobby.status_msg.len() <= 50, "{}", lobby.status_msg);
+            lobby.status_msg.clear();
+        };
+        open_lobby(&mut host, 0);
+        tap_key(&mut host, VirtualKey::Return);
+        refused(&mut host);
+        connect(&mut host, "127.0.0.1");
+        refused(&mut host);
+        let (server, code) = ("127.0.0.1".to_string(), String::new());
+        host.room_command(RoomCommand::Enter { server, code });
+        refused(&mut host);
     }
 
     fn tap(host: &mut AppDesktopHost, vk: u8) {

@@ -4,7 +4,9 @@
 //! comes back when the simulation has entered the result of one.
 
 use crate::input::InputState;
-use crate::scenes::{cycle_difficulty_value, step_roster_index, CharSlotUi, HostAction, SceneId};
+use crate::scenes::{
+    cycle_difficulty_value, is_standard_hero, step_roster_index, CharSlotUi, HostAction, SceneId,
+};
 use lf2_core::{ControlConfig, CtrlAction, GameMode, UiSoundId, VirtualKey};
 use lf2_data::RosterEntry;
 use lf2_gameplay::{
@@ -84,7 +86,7 @@ impl TournamentScene {
         if self.ticks >= DRAW_TICKS {
             self.ticks = 0;
             let candidates: Vec<&RosterEntry> =
-                roster.iter().filter(|e| (1..30).contains(&e.id)).collect();
+                roster.iter().filter(|e| is_standard_hero(e)).collect();
             mgr.autofill_randoms(&candidates, &mut world.rng);
             mgr.state = TournamentState::Ladder;
         }

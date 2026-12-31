@@ -2,8 +2,8 @@
 //! (`0x00401a30`). So a sound never plays over itself, whoever asks for it.
 
 use lf2_audio::{
-    AudioMixer, AudioRollbackAction, AudioRollbackTracker, PcmSample, TrackedSound, UiSoundId,
-    FIXED_SOUND_BASE, MICRO_FADE_FRAMES, MIX_MAX_VOLUME, TARGET_SAMPLE_RATE,
+    ui_sound_id, AudioMixer, AudioRollbackAction, AudioRollbackTracker, PcmSample, TrackedSound,
+    UiSoundId, FIXED_SOUND_BASE, MICRO_FADE_FRAMES, MIX_MAX_VOLUME, TARGET_SAMPLE_RATE,
 };
 
 const TICK: usize = TARGET_SAMPLE_RATE as usize / 30;
@@ -23,7 +23,7 @@ fn mixer() -> AudioMixer {
     let mut m = AudioMixer::new();
     m.register_sound_path(THEME, "data/m_1.wav");
     m.register_sound_path(BOSS_THEME, "data/mg1.wav");
-    for id in [PUNCH, FIXED_SOUND_BASE, UiSoundId::Pass as u32, THEME] {
+    for id in [PUNCH, FIXED_SOUND_BASE, ui_sound_id(UiSoundId::Pass), THEME] {
         m.insert_sample(id, ramp(20, 1));
     }
     m.insert_sample(KICK, ramp(20, 2));
@@ -43,7 +43,7 @@ fn play(m: &mut AudioMixer, id: u32) {
 
 #[test]
 fn a_sound_starts_again_instead_of_playing_over_itself() {
-    for id in [PUNCH, FIXED_SOUND_BASE, UiSoundId::Pass as u32, THEME] {
+    for id in [PUNCH, FIXED_SOUND_BASE, ui_sound_id(UiSoundId::Pass), THEME] {
         let (mut m, mut fresh) = (mixer(), mixer());
         // "GO" blinks three times, 20 ticks apart. The sound lasts longer in the Kate editions.
         for _ in 0..3 {

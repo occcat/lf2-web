@@ -12,7 +12,8 @@
 //! back to local mixing at any moment.
 
 use crate::mixer::{
-    get_fixed_sound_path, AudioMixer, FIXED_SOUND_BASE, MAX_CHANNELS, UI_SOUND_BASE, UI_SOUND_PATHS,
+    get_fixed_sound_path, ui_sound_id, AudioMixer, FIXED_SOUND_BASE, MAX_CHANNELS, UI_SOUND_BASE,
+    UI_SOUND_PATHS,
 };
 use crate::sample::PcmSample;
 use std::collections::HashMap;
@@ -341,7 +342,7 @@ impl AudioMixer {
         if sound_id >= UI_SOUND_BASE {
             return UI_SOUND_PATHS
                 .iter()
-                .find(|(id, _)| *id as u32 == sound_id)
+                .find(|&&(id, _)| ui_sound_id(id) == sound_id)
                 .map(|(_, path)| (*path).to_string());
         }
         if sound_id >= FIXED_SOUND_BASE {

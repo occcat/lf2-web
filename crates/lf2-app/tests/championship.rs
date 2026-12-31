@@ -1,7 +1,7 @@
 //! The championships, played from the title screen with the keys of the players.
 
 use lf2_app::{difficulty_name, Lf2App, SceneId, VISIBLE_MODES};
-use lf2_audio::{AudioCommand, PcmSample};
+use lf2_audio::{ui_sound_id, AudioCommand, PcmSample};
 use lf2_core::{CtrlAction, Edition, GameMode, UiSoundId, VirtualKey};
 use lf2_gameplay::{TournamentController, TournamentRound, TournamentState};
 use lf2_render::RenderCommand;
@@ -88,7 +88,7 @@ fn step(app: &mut Lf2App) -> (Vec<u32>, bool) {
 fn record(app: &mut Lf2App) {
     for id in [UiSoundId::Ok, UiSoundId::Pass] {
         let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
-        app.audio.insert_sample(id as u32, sample);
+        app.audio.insert_sample(ui_sound_id(id), sample);
     }
     app.audio.begin_stream();
 }
@@ -293,7 +293,7 @@ fn the_fanfare_is_for_the_champions() {
                 finish(&mut app, |c| if wins(c) { (300, 300) } else { (0, 0) });
             }
             // Nobody hears it before.
-            let pass = UiSoundId::Pass as u32;
+            let pass = ui_sound_id(UiSoundId::Pass);
             let (mut ticks, mut heard) = (0, Vec::new());
             while !shows(&mut app) {
                 let (sounds, music) = step(&mut app);
@@ -337,7 +337,7 @@ fn the_draw_can_be_seen_and_heard() {
             }
             let ok = matches!(tick, 1 | 5 | 10);
             let expected = if ok {
-                vec![UiSoundId::Ok as u32]
+                vec![ui_sound_id(UiSoundId::Ok)]
             } else {
                 vec![]
             };

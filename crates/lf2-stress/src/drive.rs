@@ -280,10 +280,8 @@ impl Player {
 }
 
 fn played_sounds(audio: &AudioMixer) -> Vec<String> {
-    let items = (0..lf2_audio::MAX_ITEM_SOUNDS as i32)
-        .filter(|&id| audio.item_play_count(id) > 0)
-        .filter_map(|id| audio.sound_path(id as u32))
-        .map(str::to_string);
+    let items = audio.played_items();
+    let items = items.filter_map(|id| audio.sound_path(id).map(str::to_string));
     let fixed = (0..NUM_FIXED_SOUNDS)
         .filter(|&id| audio.fixed_play_count(id as i32) > 0)
         .filter_map(get_fixed_sound_path)

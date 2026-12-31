@@ -3,7 +3,7 @@
 //! Parity: `0x00429730`.
 
 use lf2_app::{CharSelectPhase, Lf2App, MatchOption, SceneId, SeatStep, VISIBLE_MODES};
-use lf2_audio::{AudioCommand, PcmSample, UI_SOUND_PATHS};
+use lf2_audio::{ui_sound_id, AudioCommand, PcmSample, UI_SOUND_PATHS};
 use lf2_core::{CtrlAction, Edition, GameMode, UiSoundId, VirtualKey};
 use lf2_data::encrypt_dat;
 use lf2_render::RenderCommand;
@@ -112,7 +112,7 @@ fn fight(app: &mut Lf2App) {
 fn listen(app: &mut Lf2App) {
     for (id, _) in UI_SOUND_PATHS {
         let sample = PcmSample::new(44_100, 2, vec![1; 2_000]);
-        app.audio.insert_sample(id as u32, sample);
+        app.audio.insert_sample(ui_sound_id(id), sample);
     }
     app.audio.begin_stream();
 }
@@ -124,7 +124,11 @@ fn heard(app: &mut Lf2App) -> Vec<UiSoundId> {
         AudioCommand::Play(start) => Some(start.sound_id),
         _ => None,
     });
-    let of = |sound| UI_SOUND_PATHS.iter().find(|(id, _)| *id as u32 == sound);
+    let of = |sound| {
+        UI_SOUND_PATHS
+            .iter()
+            .find(|&&(id, _)| ui_sound_id(id) == sound)
+    };
     sounds.filter_map(of).map(|(id, _)| *id).collect()
 }
 

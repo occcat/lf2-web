@@ -829,7 +829,8 @@ test('a rollback match takes two hours at most', () => {
   assert.equal(team[0].last('ended').reason, '达到本局时长上限');
 });
 
-test('datagrams go through every transport, and a long message does not cost a UDP player the seat', {timeout: 10000}, async t => {
+// A rollback match of four players, each on another transport.
+async function mixed(t) {
   const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
   t.after(s.close);
   const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
@@ -845,6 +846,11 @@ test('datagrams go through every transport, and a long message does not cost a U
   team[0].send({type: 'start'});
   const {game, epoch, rollback} = await team[0].get('prepare');
   assert.equal(rollback, 1);
+  return {s, team, game, epoch, room: s.rooms.rooms.get(code)};
+}
+
+test('datagrams go through every transport, and a long message does not cost a UDP player the seat', {timeout: 10000}, async t => {
+  const {team, game, epoch} = await mixed(t);
   // What a frame takes: 48 bytes for everybody else.
   for (const [i, c] of team.entries())
     c.send({game, epoch, type: 'dgram', out: [0, 1, 2, 3].filter(to => to !== i).map(to => [to, letters(64, 'abcd'[i])])});
@@ -1025,6 +1031,26 @@ test('datagrams are left out for a line that falls behind, and everything else i
   behind = true;
   c.post({...g, type: 'abort'});
   assert.match(b.last('ended').reason, /已取消/);
+});
+
+test('a line that falls behind misses datagrams but keeps the seat, and gets the later ones again', {timeout: 20000}, async t => {
+  const {s, team, game, epoch, room} = await mixed(t);
+  const peers = room.members.map(m => m.peer);
+  for (const [to, c] of team.entries()) {
+    const from = (to + 1) % 4, message = data => ({game, epoch, type: 'dgram', out: data.map(d => [to, d])});
+    // Nothing can be taken in while this runs. What comes after the line is behind would be more than it is given.
+    let sent = 0;
+    const flood = () => { s.rooms.receive(peers[from], message(Array(9).fill(letters(400)))); sent += 9; };
+    while (!peers[to].behind() && sent < 50000) flood();
+    assert(peers[to].behind(), String(to));
+    for (let n = 0; n < 250; n++) flood();
+    while (peers[to].behind()) await new Promise(done => setTimeout(done, 5));
+    team[from].send(message(['last']));
+    const got = [];
+    while (got.at(-1) !== 'last') got.push(...(await c.get('dgram')).data);
+    assert(got.length > 9 && got.length <= sent - 9 * 250 + 1, `${to} got ${got.length} of ${sent}`);
+  }
+  assert(room.game?.id === game && room.members.every((m, i) => m.peer === peers[i]));
 });
 
 test('every transport knows that it is behind well before it gives the line up', {timeout: 20000}, async t => {

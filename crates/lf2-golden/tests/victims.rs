@@ -526,6 +526,65 @@ fn nothing_in_the_frame_of_a_stagger_helps_against_the_ice() {
     assert!((210..=212).contains(&world.pool.slots[1].frame_id1));
 }
 
+/// What a blow has done to player 2 in the tick that just ended.
+fn outcome(world: &WorldState) -> &'static str {
+    let victim = &world.pool.slots[1];
+    match victim.frame_id1 {
+        200 => "is frozen",
+        220 if victim.wait_counter < 0 => "is frozen",
+        220..=229 => "staggers",
+        180..=191 => "falls",
+        frame => panic!("nothing happens in {frame}"),
+    }
+}
+
+/// A second blow does the same to a ninja in the ice as to a fighter of the original. While the ice still
+/// forms it is a blow like any other, and more ice is only ice. Later it breaks the ice.
+#[test]
+fn a_second_blow_finds_the_same_ice_on_everybody() {
+    let mut db = vanilla_with_ntsd();
+    let own = db.file_idx_by_id(DAVIS).expect("a fighter").as_usize();
+    // As long as in the original.
+    db.files[own].frames.get_mut(201).expect("ice").wait = 90;
+    let hit = |id: u32, from: u32, blow: u32, fall: Option<i32>, late: usize| {
+        let mut world = face_off(&db, FREEZE, FREEZING_BLOW, id);
+        assert!(world.spawn_fighter(&db, 2, FREEZE, 1, 680, 400, true));
+        world.pool.slots[2].facing = 1;
+        set_frame(&mut world.pool.slots[1], from);
+        for _ in 0..late {
+            wait(&mut world, &db, 1);
+            set_frame(&mut world.pool.slots[0], 0);
+        }
+        let victim = &mut world.pool.slots[1];
+        victim.fall = fall.unwrap_or(victim.fall);
+        let (x, hp) = (victim.x, victim.hp);
+        place(&mut world.pool.slots[2], x + 40);
+        set_frame(&mut world.pool.slots[2], blow);
+        wait(&mut world, &db, 1);
+        let lost = hp - world.pool.slots[1].hp;
+        assert!(lost > 0, "the second blow has to land");
+        (outcome(&world), lost)
+    };
+    let mut seen = Vec::new();
+    for blow in [FREEZING_BLOW, PUNCH] {
+        for from in [0, 220] {
+            for fall in [None, Some(-10)] {
+                // In the last tick nothing hits a fighter of the original any more.
+                for late in 0..97 {
+                    let [own, ninja] = [DAVIS, guest_id(0, DAVIS)]
+                        .map(|victim| hit(victim, from, blow, fall, late));
+                    let about = format!("{blow} from {from} after {late} ticks, {fall:?}");
+                    assert_eq!(ninja, own, "{about}");
+                    seen.push(own.0);
+                }
+            }
+        }
+    }
+    for expected in ["is frozen", "staggers", "falls"] {
+        assert!(seen.contains(&expected), "nobody {expected}");
+    }
+}
+
 /// Somebody who is held keeps the counter of the ice they were taken out of. It must not freeze them
 /// again when a third one hits them.
 #[test]

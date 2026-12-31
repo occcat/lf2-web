@@ -23,6 +23,10 @@ const STAGGER: u32 = 220;
 const OUT: u32 = 1000;
 /// As long as somebody of the original stays in the ice, with the frames before and after it.
 const ICE_TICKS: i32 = 96;
+/// For how much of that the ice forms and breaks. The original has a frame of its own for either, in which
+/// a blow does the same as without ice.
+const FORMING: i32 = 3;
+const BREAKING: i32 = 2;
 /// The counter of somebody who drinks as they stand. It is always lower than that of somebody frozen,
 /// so a blow that makes them stagger does not look like ice.
 const DRINKING_COUNT: i32 = -ICE_TICKS - 3;
@@ -151,6 +155,12 @@ impl Object {
     /// counter below zero, and it ends when that comes to zero.
     pub(crate) const fn is_frozen_in(&self, frame: u32) -> bool {
         frame == STAGGER && self.wait_counter < 0 && self.wait_counter >= -ICE_TICKS
+    }
+
+    /// The same once the ice is solid, when a blow breaks it and makes them fall.
+    pub(crate) const fn is_solid_in(&self, frame: u32) -> bool {
+        let left = -self.wait_counter;
+        self.is_frozen_in(frame) && left > BREAKING && left <= ICE_TICKS - FORMING
     }
 
     /// Goes to a frame that somebody else decides on. What a drink or the ice has left of a counter

@@ -1083,7 +1083,7 @@ fn apply_plain_hit(
     out_is_bleed: &mut i32,
 ) -> bool {
     injured.bdefend = 45;
-    let was_frozen = injured.state_in(injured.frame_id3, inj_f3.state) == STATE_ICE;
+    let was_frozen = inj_f3.state == STATE_ICE || injured.is_solid_in(injured.frame_id3);
 
     // Criminal hostage rescue. They belong to the stages of the edition being played, whose guests
     // have other numbers.

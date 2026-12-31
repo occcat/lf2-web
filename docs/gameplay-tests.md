@@ -435,9 +435,10 @@ cargo test -p lf2-golden --release --locked --test crossover --test victims --te
 借来的只有姿势，结果要和别的版本的冰冻一样：
 
 - 冻住就是不能动。火影角色的 220 帧大多写着按键出招，用来从硬直里脱身，有的还写着速度，51 号会被它一直推走。别的版本的冰冻帧两样都没有，所以冻住时当前帧的按键、连招和速度都不算。要读这几项就用 `Object::frame_in_control`。
+- 冰结成之前的 3 拍和碎开的 2 拍，再挨一击与没冻住时相同，中间那段挨一击就碎冰倒地，见 `is_solid_in`。原版这三段各有一帧，只有中间一帧的状态是 13。所以同一拍挨两记冰冻仍是冻住，不会倒地。
 - 别人把他放进 220 帧时要用 `put_into`，它会清掉负的计数器。喝东西时瓶子碎了，或者冻住后被抓走，计数器都还是负的，不清掉的话一记轻拳就会变成冰冻。
 
-`victims.rs` 的 `real_ninjas_cannot_leave_the_ice` 把每个能冻住的火影角色冻住，逐一试单键、方向键和全部连招，每一拍都要与什么也不按时相同。
+`victims.rs` 的 `real_ninjas_cannot_leave_the_ice` 把每个能冻住的火影角色冻住，逐一试单键、方向键和全部连招，每一拍都要与什么也不按时相同。合成数据的 `a_second_blow_finds_the_same_ice_on_everybody` 在冻住后的每一拍补一击，拿原版角色对照。
 
 画面上的冰由 [ice.rs](../crates/lf2-app/src/ice.rs) 画，取自原版或凯特版里强盗和丹尼斯的冰冻贴图：两人都没挡住的地方颜色相同，只挡住一个的地方用另一个的。它按同样的 220 帧和负的 `wait_counter` 认人，头 3 拍和最后 2 拍画四散的冰片，其余画冰块。改这个约定时两边一起改，`cargo test -p lf2-app --release --test ice -- --ignored` 让每个火影角色各挨一发冰球，核对画冰的拍数。
 

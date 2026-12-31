@@ -2048,7 +2048,7 @@ pub fn ai_control_object(
                         (
                             number_known_to(db, self_fidx, tgt_fidx),
                             tf.obj_type,
-                            tfr.state as i32,
+                            pool.slots[tidx].state_in(pool.slots[tidx].frame_id1, tfr.state) as i32,
                             pool.slots[tidx].x,
                             pool.slots[tidx].z,
                             pool.slots[tidx].x_velocity,

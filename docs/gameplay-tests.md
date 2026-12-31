@@ -390,14 +390,14 @@ LF2_BLESS=1 cargo test -p lf2-golden --locked --test real_assets -- --ignored
 
 ## 跨版本对局
 
-别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/crossover.rs`，不生成黄金文件：
+别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/` 的 `crossover.rs` 和 `victims.rs`，不生成黄金文件：
 
 ```bash
-cargo test -p lf2-golden --locked --test crossover
-cargo test -p lf2-golden --release --locked --test crossover --test rollback_state -- --ignored real_guests
+cargo test -p lf2-golden --locked --test crossover --test victims
+cargo test -p lf2-golden --release --locked --test crossover --test victims --test rollback_state -- --ignored real_
 ```
 
-第一条用合成数据，不需要游戏资源。第二条用本机 `dist/` 的真实数据，把五个版本两两组合，核对下面主要的一项和最深的回滚，几秒内完成。
+第一条用合成数据，不需要游戏资源。第二条用本机 `dist/` 的真实数据，把五个版本两两组合，核对下面主要的一项、最深的回滚，以及两边的全部角色轮流交手时没有人停在自己没有的帧里。
 
 主要的一项让同一局打两遍，一遍在角色自己的版本里，一遍全员到另一个版本作客，20 种组合逐帧比较音效、事件和随机数，每 10 帧比较对象的全部字段。两边必须相同，场上也不能出现主方的对象。从天而降的武器属于主方，比较前清掉。其余几项检查合体、冰球、变身、分身和电脑的判断在两个版本之间怎样处理。
 
@@ -410,3 +410,21 @@ cargo test -p lf2-golden --release --locked --test crossover --test rollback_sta
 | 所有版本通用、按编号识别的对象 | `original_id` |
 | 属于这一场的规则，例如天降武器、关卡、混战兵种 | `db.edition` 和 `id`，客方的 `id` 不会与它们相同 |
 | 存进状态的编号，例如 `uid`、`transformed_to_id` | `id`，用 `file_by_id` 取回 |
+
+### 打中别的版本的角色
+
+攻击会按编号指定受害者的帧，同一个编号在两个版本里却常常是两回事：396 在火影版是被抓住，在凯特版是着火。凡是由别人决定的帧，都要经过 `crates/lf2-gameplay/src/pose.rs` 的 `Pose`，不要直接写 `frame_id1`。它按攻击方的版本理解这个编号，再在受害者自己的帧里找意思相同的一个。双方版本相同时，帧号总是原样使用。
+
+| 攻击方版本里的帧 | 意思 | 别的版本的受害者 |
+| --- | --- | --- |
+| 130–144、180–191、203–206、212、215、219–231 | 被抓、倒下、着火、硬直等，各版本都一样 | 同一帧 |
+| 原版和凯特版的 200–202 | 冰冻 | 有冰冻帧的用 200；火影角色在 220 停 96 拍，期间算作冰冻 |
+| 凯特版的 393–398 | 另一种着火 | 凯特角色用同一帧，其余用 203 |
+| 火影版的 200、201 | 抽走 45 点蓝 | 220，直接扣蓝 |
+| 火影版的 390、391 | 点穴，抽走 500 点蓝 | 220，直接扣蓝 |
+| 火影版的 396 | 被抓 | 130 |
+| 火影版的 397–399 | 消失 | 离场；有玩家的角色留下，与原来的规则相同 |
+
+表里没有的编号，或者受害者没有对应的帧，抓取就按普通命中处理；已经被抓住的人保持原来的帧，被投掷时用 180。
+
+火影角色没有冰冻帧，冰冻用 220 帧加一个负的 `wait_counter` 表示，数到 0 就解冻。同版本对局里它从不为负，所以不用另加字段，快照和摘要也已经包含它。判断一个人是否冻住要用 `Object::state_in` 或 `is_frozen_in`，不能只看帧的 `state`。

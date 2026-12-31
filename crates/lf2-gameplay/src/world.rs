@@ -2372,6 +2372,10 @@ impl WorldState {
                 }
             }
 
+            let was_frozen = {
+                let obj = &self.pool.slots[i];
+                obj.is_frozen_in(obj.frame_id3)
+            };
             object_frame_advance(
                 &mut self.pool.slots[i],
                 file,
@@ -2916,7 +2920,10 @@ impl WorldState {
                     )
                 };
 
-                if (pstate == STATE_ICE || pf == 200) && cstate != STATE_ICE && cf_id != 200 {
+                let thawed = was_frozen && !self.pool.slots[i].is_frozen_in(cf_id as u32);
+                if ((pstate == STATE_ICE || pf == 200) && cstate != STATE_ICE && cf_id != 200)
+                    || thawed
+                {
                     self.audio_events.push(AudioEvent::FixedSound {
                         world_x: ox,
                         fixed_id: 15,

@@ -11,6 +11,24 @@ const LIMIT = 4096;
 const read = text => { try { return JSON.parse(text); } catch { return null; } };
 const access = () => randomBytes(24).toString('base64url');
 
+// The answer to a binding request of STUN (RFC 5389), or nothing if `packet` is not one. It tells a client at which address
+// it is seen from outside, which two clients have to know to send to each other directly.
+const STUN_COOKIE = 0x2112a442;
+function binding(packet, {address, port}) {
+  if (packet.length < 20 || packet.length > 548 || packet.length % 4 || packet.readUInt16BE(0) !== 0x0001 ||
+      packet.readUInt16BE(2) !== packet.length - 20 || packet.readUInt32BE(4) !== STUN_COOKIE) return;
+  const answer = Buffer.alloc(32);
+  answer.writeUInt16BE(0x0101, 0);
+  answer.writeUInt16BE(12, 2);
+  packet.copy(answer, 4, 4, 20); // The cookie and the number of the request.
+  answer.writeUInt16BE(0x0020, 20); // XOR-MAPPED-ADDRESS
+  answer.writeUInt16BE(8, 22);
+  answer.writeUInt16BE(0x0001, 24); // IPv4
+  answer.writeUInt16BE(port ^ STUN_COOKIE >>> 16, 26);
+  answer.writeUInt32BE((Buffer.from(address.split('.')).readUInt32BE() ^ STUN_COOKIE) >>> 0, 28);
+  return answer;
+}
+
 export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767, udpPort = 18768,
   origins = [], maxPeers = 512, timeout = 15000, ...options} = {}) {
   const rooms = new Rooms(options);
@@ -138,10 +156,15 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
   udp.on('message', (packet, remote) => {
     // Nothing can be sent back to port 0, and trying to would throw.
     if (packet.length > MAX_DATAGRAM || !remote.port) return;
+    const write = data => udp.send(data, remote.port, remote.address, () => {});
+    // No JSON begins with a zero, and every request of STUN does.
+    if (packet[0] === 0) {
+      const answer = binding(packet, remote);
+      return answer && write(answer);
+    }
     const msg = read(packet);
     if (!msg) return;
     const key = remote.address + ':' + remote.port;
-    const write = text => udp.send(text, remote.port, remote.address, () => {});
     const minute = Math.floor(Date.now() / 60000);
     // Prove return routability before allocating a peer. No response amplification.
     if (typeof msg.hello === 'string' && /^[\w-]{24}$/.test(msg.hello) && packet.length >= 80) {
@@ -188,6 +211,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
     await bind(api, ok => api.listen(port, host, ok));
     await bind(tcp, ok => tcp.listen(tcpPort, host, ok));
     await bind(udp, ok => udp.bind(udpPort, host, ok));
+    rooms.stun = udp.address().port;
   } catch (err) { await close(); throw err; }
 
   timer = setInterval(() => {

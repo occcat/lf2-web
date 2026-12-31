@@ -8,10 +8,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+      # The relay tells pages this port, so it has to be the same inside the container and outside.
+      UDP_PORT: "${UDP_PORT:-18768}"
     ports:
       - "${BIND_IP:-127.0.0.1}:${WEB_PORT:-18766}:18766/tcp"
       - "${BIND_IP:-127.0.0.1}:${TCP_PORT:-18767}:18767/tcp"
-      - "${BIND_IP:-127.0.0.1}:${UDP_PORT:-18768}:18768/udp"
+      - "${BIND_IP:-127.0.0.1}:${UDP_PORT:-18768}:${UDP_PORT:-18768}/udp"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18766/healthz').then(r=>process.exit(r.ok?0:1))"]
       interval: 15s

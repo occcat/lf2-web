@@ -3,17 +3,18 @@ import { randomBytes, randomInt } from 'node:crypto';
 export const PROTOCOL = 1;
 // What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
 // match up, and a result may come from a client that plays the frames later than it receives them. 3: rollback matches.
-// 4: fighters of other editions. 5: a rollback match goes on while somebody is away.
+// 4: fighters of other editions. 5: a rollback match goes on while somebody is away, and clients can find a direct way to
+// each other.
 const REVISION = 5;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
-const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync']);
+const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync', 'signal']);
 const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
 // What a client says it can do, each as the version of the rules for it, or 0 if it cannot: play on its own and correct
-// itself, and keep a rollback match in memory when its line is lost, to go on with it later.
+// itself, send to others directly, and keep a rollback match in memory when its line is lost, to go on with it later.
 const version = n => integer(n, 1, 255) ? n : 0;
-const abilities = ({rb, hold}) => ({rb: version(rb), hold: version(hold)});
+const abilities = ({rb, rtc, hold}) => ({rb: version(rb), rtc: version(rtc), hold: version(hold)});
 const input = n => integer(n, 0, 254) && !(n & 1);
 // Who plays: the number of a fighter in the edition it comes from. `home` names that edition if it is not the one of the
 // room but one of its guests. Which fighters there are only the clients know.
@@ -31,8 +32,8 @@ const everyone = (room, message) => room.members.forEach(p => p.peer?.send(messa
 function publish(room) {
   const news = room.news = {
     type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
-    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb}) =>
-      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb})})),
+    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb, rtc}) =>
+      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb}), ...(rtc && {rtc})})),
   };
   // A line can turn out to be dead when it is written to. By then everybody has been told, and this is old.
   room.members.forEach((member, slot) => { if (room.news === news) member.peer?.send({...news, slot}); });
@@ -48,6 +49,8 @@ const AUDIT = 60, BEHIND = 16;
 const SILENCE = 20000, LONGEST = 2 * 60 * 60 * 1000;
 // A datagram that is passed on, in base64. Its content is up to the clients. These letters take one byte each in JSON.
 const DATAGRAM = /^[\w+/=-]{1,400}$/;
+// The same for what two clients tell each other to find a direct way. It fits in a packet as well.
+const SIGNAL = /^[\w+/=-]{1,900}$/;
 // How many bytes of datagrams go into one message over UDP, where it has to fit in a packet with all that is around them.
 const PACKET = 1050;
 function packets(data) {
@@ -110,6 +113,7 @@ export class Rooms {
   rooms = new Map();
   tickets = new Map();
   spares = new Map(); // Tickets that have been replaced but are still good for a while, see seat().
+  stun = 0; // The port at which clients learn their own address, see server.mjs.
   constructor({now = Date.now, grace = 45000, maxRooms = 128, maxFrames = 216000} = {}) {
     this.now = now;
     this.grace = grace;
@@ -164,7 +168,7 @@ export class Rooms {
     if (used) this.spares.set(used, {member: p, until: this.now() + this.grace});
     p.peer = peer;
     peer.member = p;
-    peer.send({type: 'seat', ticket: p.ticket, code: room.code, rev: REVISION});
+    peer.send({type: 'seat', ticket: p.ticket, code: room.code, rev: REVISION, ...(this.stun && {stun: this.stun})});
     const g = room.game;
     if (g && !g.rollback && room.members.every(m => m.peer)) return this.prepare(room);
     if (g?.rollback) g.resumed = this.now();
@@ -367,6 +371,7 @@ export class Rooms {
   apart(room, p, msg) {
     if (msg.type === 'check') this.vote(room, p, msg); // There is only the start to vote on.
     else if (msg.type === 'dgram') this.forward(room, p, msg.out);
+    else if (msg.type === 'signal') this.signal(room, p, msg);
     else if (msg.type === 'finish') this.finish(room, p, msg);
     else if (msg.type === 'desync' && uint(msg.frame)) diverged(room, msg.frame);
   }
@@ -402,6 +407,16 @@ export class Rooms {
       if (!peer || !all.length || peer.behind?.()) continue;
       for (const data of peer.channel ? packets(all) : [all]) peer.send({type: 'dgram', game: g.id, epoch: g.epoch, from, data});
     }
+  }
+
+  // Helps two clients to find a direct way to each other. It may be lost like a datagram, so clients have to ask again.
+  // Unlike a datagram it does not tell that somebody is playing.
+  signal(room, p, {to, data}) {
+    const {members, game: g} = room, from = members.indexOf(p);
+    if (!integer(to, 0, members.length - 1) || to === from || typeof data !== 'string' || !SIGNAL.test(data)) return;
+    const {peer, rtc} = members[to];
+    if (!p.rtc || rtc !== p.rtc || !peer || peer.behind?.()) return;
+    peer.send({type: 'signal', game: g.id, epoch: g.epoch, from, data});
   }
 
   // Sends the next frame if it is due and everybody's input for it is here.

@@ -344,7 +344,7 @@ test('a missing input pauses immediately and expires cleanly', () => {
 // Whatever throws while a message is dealt with takes the relay down, and all rooms with it.
 test('no message of a match can stop the relay, whatever is wrong or missing in it', () => {
   const kinds = {check: {frame: 0, hash: 42}, finish: {frame: 60, hash: 42, result: 1}, input: {frame: 61, keys: 0},
-    replay: {from: 1}, dgram: {out: [[0, 'AAAA']]}, desync: {frame: 60}};
+    replay: {from: 1}, dgram: {out: [[0, 'AAAA']]}, desync: {frame: 60}, signal: {to: 0, data: 'AAAA'}};
   // How to get from `prepare` to each phase of a match.
   const agree = ({team, g}) => { for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 42}); };
   const phases = {
@@ -888,7 +888,7 @@ async function mixed(t) {
   const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
   let code;
   for (const [i, c] of team.entries()) {
-    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, config: {...config, bots: [], rollback: true}});
+    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, rtc: 1, config: {...config, bots: [], rollback: true}});
     const seat = await c.get('seat');
     code ??= seat.code;
   }
@@ -1271,7 +1271,7 @@ test('nobody runs out of time while somebody is away, and then everybody has all
 });
 
 test('a match that the relay leads waits for a lost player as before, whatever the client could keep', () => {
-  const {team: [a, b, c], rooms, room, fresh, prepare, tick} = apart([1, 1, 1], {rollback: false}, {}, () => ({hold: 1}));
+  const {team: [a, b, c], rooms, room, fresh, prepare, tick} = apart([1, 1, 1], {rollback: false}, {}, () => ({hold: 1, rtc: 1}));
   const g = prepare(), {ticket} = b.last('seat');
   for (const p of [a, b, c]) p.post({...g, type: 'check', frame: 0, hash: 42});
   rooms.detach(b);
@@ -1419,6 +1419,137 @@ test('every transport knows that it is behind well before it gives the line up',
   assert(s.rooms.rooms.get(code).members.every((m, i) => m.peer === peers[i]));
 });
 
+test('the room tells who can send to others directly, and in which way', () => {
+  const {team: [a, b, c], room, fresh} = apart([1, 1, 1], {}, {}, i => ({rtc: [1, 255, undefined][i]}));
+  assert.deepEqual(a.last('room').players.map(p => p.rtc), [1, 255, undefined]);
+  assert.deepEqual(Object.keys(a.last('room').players[2]), ['name', 'team', 'fighter', 'ready', 'connected', 'rb']);
+  const again = rtc => {
+    fresh().post({...base, type: 'resume', ticket: room.members[1].ticket, rb: 1, rtc});
+    return a.last('room').players[1].rtc;
+  };
+  assert.equal(again(2), 2);
+  for (const wrong of [0, 256, -1, 1.5, '1', true, null, undefined]) {
+    assert.equal(again(wrong), undefined, String(wrong));
+    assert(!('rtc' in a.last('room').players[1]));
+    again(1);
+  }
+  assert(c.last('room'));
+});
+
+test('a signal goes to one player of a rollback match, and only between those who can use it', () => {
+  const ways = [1, 1, 2, undefined];
+  const {team, rooms, prepare, tick, now} = apart([1, 1, 1, 1], {}, {}, i => ({hold: 1, rtc: ways[i]}));
+  const heard = () => team.map(p => p.events.splice(0).filter(e => e.type === 'signal' || e.type === 'error'));
+  const [a, b, c, d] = team, hello = {type: 'signal', to: 1, data: 'AAAA'};
+  a.post({...hello, game: 'none', epoch: 1});
+  assert.deepEqual(heard(), [[], [], [], []], 'before the match');
+  const g = prepare();
+  for (const start of [false, true]) {
+    if (start) for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 1});
+    heard();
+    a.post({...g, ...hello, from: 3});
+    b.post({...g, ...hello, to: 0, data: letters(900, '_')});
+    assert.deepEqual(heard(), [[{type: 'signal', ...g, from: 1, data: letters(900, '_')}], [{type: 'signal', ...g, from: 0, data: 'AAAA'}], [], []]);
+    for (const wrong of [{to: 0}, {to: 2}, {to: 3}, {to: 4}, {to: -1}, {to: '1'}, {to: 0.5}, {to: undefined}, {to: null}, {data: ''}, {data: letters(901)},
+      {data: 'a b'}, {data: 'AAAA\n'}, {data: '霧'}, {data: 5}, {data: ['AAAA']}, {data: undefined}, {game: 'other'}, {epoch: 2}])
+      a.post({...g, ...hello, ...wrong});
+    for (const to of [0, 1, 2]) d.post({...g, ...hello, to});
+    c.post({...g, ...hello, to: 3});
+    assert.deepEqual(heard(), [[], [], [], []]);
+  }
+  // It does not pile up either.
+  let behind = true;
+  b.behind = () => behind;
+  a.post({...g, ...hello});
+  behind = false;
+  a.post({...g, ...hello, data: 'BBBB'});
+  assert.deepEqual(heard()[1].map(m => m.data), ['BBBB']);
+  // Nobody is taken for a player because of it.
+  const began = now();
+  while (now() < began + 20000) {
+    tick(1000);
+    a.post({...g, ...hello});
+    for (const [i, p] of [b, c, d].entries()) p.post({...g, type: 'dgram', out: [[0, 'AAAA']]});
+  }
+  tick(1);
+  assert.match(a.last('ended').reason, /等待玩家超时/);
+  heard();
+  a.post({...g, ...hello});
+  assert.deepEqual(heard(), [[], [], [], []], 'after the match');
+
+  const next = prepare();
+  rooms.detach(b);
+  a.post({...next, ...hello});
+  b.post({...next, ...hello, to: 0});
+  assert(!heard().flat().some(e => e.type === 'signal'));
+
+  const other = apart([1, 1], {rollback: false}, {}, () => ({rtc: 1}));
+  other.team[0].post({...other.prepare(), ...hello});
+  assert.equal(other.team[1].last('signal'), undefined, 'the relay leads');
+});
+
+test('the longest signal goes through every transport', {timeout: 10000}, async t => {
+  const {team, game, epoch} = await mixed(t);
+  for (const [from, c] of team.entries()) {
+    const to = (from + 1) % 4, data = letters(900, 'abcd'[from]);
+    c.send({type: 'signal', game, epoch, to, data});
+    assert.deepEqual(await team[to].get('signal'), {type: 'signal', game, epoch, from, data});
+  }
+});
+
+// Sends a packet and returns the answer, or null if there is none until another request is answered.
+async function binding(socket, port, packet) {
+  const ask = id => Buffer.concat([Buffer.from('000100002112a442', 'hex'), Buffer.alloc(12, id)]);
+  const got = [];
+  const done = new Promise(resolve => socket.on('message', function take(m) {
+    if (!m.subarray(8, 20).equals(Buffer.alloc(12, 0xee))) return void got.push(m);
+    socket.off('message', take);
+    resolve();
+  }));
+  socket.send(packet ?? ask(0x5a), port, '127.0.0.1');
+  socket.send(ask(0xee), port, '127.0.0.1');
+  await done;
+  assert(got.length < 2);
+  return got[0] ?? null;
+}
+
+test('the UDP port tells everybody who asks by STUN the own address', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const sockets = [dgram.createSocket('udp4'), dgram.createSocket('udp4')], [socket] = sockets;
+  for (const one of sockets) {
+    t.after(() => one.close());
+    await new Promise(done => one.bind(0, '127.0.0.1', done));
+    const answer = await binding(one, s.udpPort);
+    assert.equal(answer.subarray(0, 20).toString('hex'), '0101000c2112a442' + '5a'.repeat(12));
+    assert.equal(answer.subarray(20, 26).toString('hex'), '002000080001');
+    assert.equal(answer.readUInt16BE(26) ^ 0x2112, one.address().port);
+    assert.deepEqual([...answer.subarray(28)].map((byte, i) => byte ^ [0x21, 0x12, 0xa4, 0x42][i]), [127, 0, 0, 1]);
+    assert.equal(answer.length, 32);
+  }
+  const request = (length, edit = () => {}) => {
+    const packet = Buffer.alloc(length);
+    packet.write('0001', 0, 'hex');
+    if (length >= 4) packet.writeUInt16BE(Math.max(0, length - 20), 2);
+    if (length >= 8) packet.write('2112a442', 4, 'hex');
+    edit(packet);
+    return packet;
+  };
+  for (const length of [20, 24, 548]) assert.equal((await binding(socket, s.udpPort, request(length)))?.length, 32, String(length));
+  for (const [what, packet] of Object.entries({
+    'cut short': request(16), 'one byte': request(1).fill(0), 'odd length': request(22), 'too long': request(552),
+    'an answer': request(20, p => p.write('0101', 0, 'hex')), 'an indication': request(20, p => p.write('0011', 0, 'hex')),
+    'other cookie': request(20, p => p.write('2112a443', 4, 'hex')), 'other length': request(24, p => p.writeUInt16BE(0, 2)),
+  })) assert.equal(await binding(socket, s.udpPort, packet), null, what);
+
+  // Players use the same port, and everybody is told which it is.
+  for (const [transport, port] of [['udp', s.udpPort], ['tcp', s.tcpPort], ['http', s.port], ['ws', s.port]]) {
+    const c = await client(t, transport, port);
+    c.send({...base, type: 'create', config});
+    assert.equal((await c.get('seat')).stun, s.udpPort);
+  }
+});
+
 // A room of ver3 in which the fighters of `guests` play along. The first player has a fighter of the edition itself.
 function hosting(count, guests = ['ntsd'], rules = {bots: []}) {
   const {rooms, fresh, tick} = players(1), team = Array.from({length: count}, fresh), mine = {...base, edition: 'ver3'};
@@ -1548,12 +1679,12 @@ test('a full room with guests fits into one packet over UDP', () => {
     const {team, room, mine, fresh, ready} = hosting(1, guests, {map: 999, hp: 5000, auto: true, rollback: true});
     while (team.length < people) {
       team.push(fresh());
-      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255});
+      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255, rtc: 255});
     }
     room.members[0].name = room.members[1].name;
     team[0].post({type: 'select', fighter: 65535, home: guests[0], team: 1});
     for (const p of team.slice(1)) p.post({type: 'select', fighter: 65535, home: guests[0], team: 4});
-    room.members[0].rb = 255;
+    room.members[0].rb = room.members[0].rtc = 255;
     room.config.bots = Array.from({length: computers}, () => ({fighter: 65535, home: guests[0], team: 4}));
     ready();
     team[0].post({type: 'start'});

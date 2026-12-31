@@ -335,6 +335,11 @@ impl<S: RollbackSim, T: NetTransport> GgpoSession<S, T> {
         self.config.game
     }
 
+    /// Whether `peer` takes part in this match on another computer.
+    pub fn is_peer(&self, peer: PeerId) -> bool {
+        self.peers.iter().any(|other| other.peer_id == peer)
+    }
+
     /// Highest tick confirmed across all peers.
     #[inline]
     pub fn confirmed_tick(&self) -> u32 {

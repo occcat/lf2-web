@@ -18,6 +18,12 @@ use std::fmt::Write as _;
 /// to agree on. The rules of the battle itself are covered by `ENGINE_FINGERPRINT`.
 pub const ROOM_RULES: u8 = 3;
 
+/// Stands for how this crate runs a room match with rollback, beyond what [`ROOM_RULES`] covers.
+/// Raise it when `rollback_begin_room` or `MatchSim` change in a way that two clients have to agree
+/// on. The relay lets a room use rollback if everybody names the same number, and `0` means that a
+/// client cannot take part, see `Lf2App::rollback_rules`.
+pub const ROLLBACK_RULES: u8 = 1;
+
 /// How long the score board of a versus match waits for the host of a room, about ten seconds.
 /// After that the match is over, so that a host who is away does not keep the others there.
 pub const ROOM_BOARD_WAIT: u32 = 300;
@@ -37,6 +43,83 @@ pub fn room_build(identity: GameIdentity) -> String {
         "{ROOM_RULES:02x}{edition:02x}{engine:08x}{data:08x}{:0<44}",
         ""
     )
+}
+
+/// A match as the relay describes it to everybody in a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomSetup {
+    /// 0 for a versus match, 1 for a stage, 2 for survival.
+    pub mode: i32,
+    /// The arena of a versus match, otherwise the stage.
+    pub map: i32,
+    pub difficulty: i32,
+    pub seed: u32,
+    /// The seat of this machine.
+    pub local: i32,
+    /// For every seat: the id of the fighter, the team from bit 16 on, and bit 24 for a computer.
+    /// 0 stands for an empty seat.
+    pub slots: [u32; 8],
+    /// The health that the fighters of a versus match start with.
+    pub start_hp: i32,
+}
+
+/// What the player had chosen before a match with others, to go back to afterwards.
+#[derive(Clone, Copy, Debug)]
+pub struct SavedSetup {
+    pub slots: [CharSlotUi; 8],
+    pub mode: GameMode,
+    pub bg_id: i32,
+    pub stage_choice: i32,
+    pub difficulty: i32,
+    pub start_hp: i32,
+    pub unlock: bool,
+    pub helpers: bool,
+    pub debug: bool,
+}
+
+impl Default for SavedSetup {
+    fn default() -> Self {
+        Self {
+            slots: [CharSlotUi::default(); 8],
+            mode: GameMode::Vs,
+            bg_id: 99,
+            stage_choice: 0,
+            difficulty: 1,
+            start_hp: 500,
+            unlock: false,
+            helpers: false,
+            debug: false,
+        }
+    }
+}
+
+/// What the tick that `world` has just run means for a room: `0` while the match goes on. A versus
+/// match ends with the team that won or -1, a stage with 1 or -1.
+///
+/// `board_ticks` counts how long the score board has been waiting. It is part of the match: whoever
+/// goes back to an earlier tick has to go back with it.
+pub fn room_result(world: &WorldState, board_ticks: &mut u32) -> i32 {
+    if world.mode == GameMode::Stage {
+        // A chapter that was cleared leads to the next one. Only the ending ends the match.
+        if world.curtain_active {
+            return 1;
+        } else if !world.stage_runtime.cleared && world.round_counter >= 80 {
+            return -1;
+        }
+    } else if world.mode == GameMode::Vs {
+        // The score board waits for the host, who can let the match go on. It is over when
+        // the host leaves it, or says nothing for too long.
+        let waiting = (144..350).contains(&world.round_counter);
+        *board_ticks = if waiting { *board_ticks + 1 } else { 0 };
+        if world.round_counter >= 350 || *board_ticks >= ROOM_BOARD_WAIT {
+            return if world.winning_team > 0 {
+                world.winning_team
+            } else {
+                -1
+            };
+        }
+    }
+    0
 }
 
 /// Online room match state and saved local pre-match session backup.
@@ -61,16 +144,8 @@ pub struct OnlineRoomState {
     /// names it before every match, see `Lf2App::set_online_start_hp`.
     pub next_start_hp: i32,
 
-    // Saved local state restored cleanly on `online_end()`
-    pub saved_slots: [CharSlotUi; 8],
-    pub saved_mode: GameMode,
-    pub saved_bg_id: i32,
-    pub saved_stage_choice: i32,
-    pub saved_difficulty: i32,
-    pub saved_start_hp: i32,
-    pub saved_unlock: bool,
-    pub saved_helpers: bool,
-    pub saved_debug: bool,
+    /// Restored on `online_end()`.
+    pub saved: SavedSetup,
 }
 
 impl Default for OnlineRoomState {
@@ -89,15 +164,7 @@ impl Default for OnlineRoomState {
             playout: Playout::default(),
             osd_ms: 0.0,
             next_start_hp: 500,
-            saved_slots: [CharSlotUi::default(); 8],
-            saved_mode: GameMode::Vs,
-            saved_bg_id: 99,
-            saved_stage_choice: 0,
-            saved_difficulty: 1,
-            saved_start_hp: 500,
-            saved_unlock: false,
-            saved_helpers: false,
-            saved_debug: false,
+            saved: SavedSetup::default(),
         }
     }
 }

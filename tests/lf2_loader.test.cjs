@@ -704,6 +704,32 @@ test('the game stands still while the page holds it', async () => {
   assert.deepEqual([page.frame(), page.ticks()], [1, 2]);
 });
 
+test('a page with an engine that has no rollback for rooms says so', async () => {
+  const sandbox = {
+    console, TextEncoder, TextDecoder, WebAssembly, addEventListener() {},
+    document: { currentScript: { src: 'http://127.0.0.1/lf2_kate.js' }, getElementById: () => null, addEventListener() {} },
+    Module: { noInitialRun: true, wasmBinary: buildTestWasm() },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(LOADER_SRC, sandbox, { filename: 'web/lf2_loader.js' });
+  const { rollback } = sandbox.Module;
+  const check = () => {
+    assert.equal(rollback.rules(), 0);
+    assert.equal(rollback.beginRoom({ mode: 0, map: 0, difficulty: 1, hp: 500, seed: 1, slot: 0, slots: Array(8).fill(0) }), false);
+    assert.equal(rollback.startHash(), 0);
+    assert.equal(rollback.start(), false);
+    assert.equal(rollback.advance(16), false);
+    assert.equal(rollback.receive(0, new Uint8Array(48)), false);
+    assert.equal(rollback.takeDatagrams().length, 0);
+    assert.equal(rollback.phase(), 'none');
+    assert.equal(rollback.outcome(), null);
+    rollback.clearInput();
+  };
+  check(); // Before the engine is there.
+  await sandbox.Module.ready;
+  check();
+});
+
 test('what a page does before each frame is in the picture of that frame', async () => {
   const page = await startFrameLoop({ frameSerial: false });
   const seen = [];

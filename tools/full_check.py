@@ -162,7 +162,8 @@ def test_online_rules(run: "Runner") -> None:
         raise NothingToRun
     # 只构建 QA 引擎。单独运行 assets 作业时，既不用旧的产物，也不改写 dist/。
     run.command(sys.executable, "tools/build_engine.py", "--release", "--qa", "--no-web")
-    run.command("node", "tests/qa_online.cjs", env={"LF2_DIST_DIR": str(dist.resolve())})
+    for script in ("tests/qa_online.cjs", "tests/qa_rollback.cjs"):
+        run.command("node", script, env={"LF2_DIST_DIR": str(dist.resolve())})
 
 
 def test_real_assets(run: "Runner") -> None:

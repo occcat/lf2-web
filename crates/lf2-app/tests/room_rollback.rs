@@ -1,0 +1,900 @@
+//! Rollback matches of a room: everybody plays the match that the relay describes, over a network
+//! that is as bad as the test asks for, and gets the result that lockstep would have had.
+
+use std::ops::Range;
+
+use lf2_app::{Lf2App, RollbackMatchSession, RoomOutcome, RoomPhase, RoomSetup, SceneId};
+use lf2_core::{Edition, VirtualKey};
+use lf2_data::encrypt_dat;
+use lf2_gameplay::starting_slot;
+use lf2_net::{InputDatagram, RollbackSim, SpectatorFrame, MAX_ROLLBACK_FRAMES};
+use lf2_testkit::synthetic::synthetic_vfs;
+
+const FIREN: u32 = 7;
+const FREEZE: u32 = 8;
+const DAVIS: u32 = 11;
+const COMPUTER: u32 = 1 << 24;
+
+const LEFT: u8 = 0x20;
+const RIGHT: u8 = 0x10;
+const UP: u8 = 0x80;
+const DOWN: u8 = 0x40;
+const ATTACK: u8 = 0x08;
+const JUMP: u8 = 0x04;
+const DEFEND: u8 = 0x02;
+
+/// The round counter when the score board of a versus match begins to wait for the host.
+const BOARD: i32 = 144;
+
+const fn fighter(character: u32, team: u32) -> u32 {
+    character | team << 16
+}
+
+/// A fighter who can walk, punch, get hurt, fall and get up again. Those of the synthetic edition
+/// lack most of that, and a fight between them is never decided.
+fn fighter_dat() -> Vec<u8> {
+    const PUNCH: &str =
+        "  itr: kind: 0 x: 35 y: 15 w: 45 h: 50 dvx: 6 fall: 25 bdefend: 16 injury: 90 itr_end:\n";
+    // Frames, their state, how long each lasts, and which one follows: 0 for the same one, and 999
+    // for standing up.
+    let moves = [
+        (0..=3, 0, 5, 0),
+        (5..=8, 1, 4, 5),
+        (9..=11, 2, 3, 9),
+        (60..=69, 3, 2, 999),
+        (110..=111, 7, 5, 999),
+        (112..=114, 8, 3, 999),
+        (180..=191, 12, 4, 0),
+        (210..=210, 4, 1, 211),
+        (211..=211, 4, 1, 212),
+        (212..=214, 4, 1, 0),
+        (215..=219, 15, 2, 999),
+        (220..=229, 11, 3, 999),
+        (230..=231, 14, 12, 219),
+    ];
+    let mut text = String::from(
+        "<bmp_begin>\nname: Fighter\nwalking_frame_rate 3\nwalking_speed 4.0\nwalking_speedz 2.0\n\
+         running_frame_rate 3\nrunning_speed 8.0\nrunning_speedz 2.0\njump_height -16.0\n\
+         jump_distance 8.0\njump_distancez 3.0\n<bmp_end>\n",
+    );
+    for (numbers, state, wait, next) in moves {
+        for number in numbers {
+            let hits = if state == 3 { PUNCH } else { "" };
+            let body = match state {
+                14 => "",
+                _ => "  bdy: kind: 0 x: 20 y: 10 w: 40 h: 65 bdy_end:\n",
+            };
+            text += &format!(
+                "<frame> {number} move\n  pic: {number} state: {state} wait: {wait} next: {next} \
+                 centerx: 40 centery: 79\n{hits}{body}<frame_end>\n"
+            );
+        }
+    }
+    encrypt_dat(text.as_bytes())
+}
+
+fn app() -> Lf2App {
+    let mut app = Lf2App::new(Edition::Vanilla, true);
+    app.vfs = synthetic_vfs();
+    for name in ["rudolf", "firen", "freeze", "davis", "firzen", "julian"] {
+        app.vfs
+            .write_file(&format!("data/{name}.dat"), fighter_dat());
+    }
+    assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
+    app
+}
+
+fn versus(slots: [u32; 8], start_hp: i32) -> RoomSetup {
+    RoomSetup {
+        mode: 0,
+        map: 0,
+        difficulty: 1,
+        seed: 0xF00D,
+        local: 0,
+        slots,
+        start_hp,
+    }
+}
+
+const DUEL: [u32; 8] = [fighter(DAVIS, 1), fighter(FREEZE, 2), 0, 0, 0, 0, 0, 0];
+
+/// What a player does while the score board waits. `ticks` counts from when it came up.
+type BoardKeys = fn(seat: usize, ticks: i32) -> u8;
+
+fn nobody_says_anything(_: usize, _: i32) -> u8 {
+    0
+}
+
+/// Walks up to the nearest enemy and hits it. Goes by what this player sees, predictions included.
+fn fight(app: &Lf2App, seat: usize) -> u8 {
+    let world = &app.world;
+    let me = &world.pool.slots[seat];
+    let fighters = (0..8)
+        .filter(|&seat| world.slots[seat].joined)
+        .map(|seat| starting_slot(seat, world.slots[seat].is_human));
+    let enemies = fighters.filter(|&slot| {
+        let other = &world.pool.slots[slot];
+        world.pool.exists[slot] && other.hp > 0 && other.team != me.team
+    });
+    let distance = |slot: &usize| {
+        let other = &world.pool.slots[*slot];
+        (other.x - me.x).abs() + 3 * (other.z - me.z).abs()
+    };
+    let Some(enemy) = enemies.min_by_key(distance) else {
+        return 0;
+    };
+    let enemy = &world.pool.slots[enemy];
+    let (dx, dz) = (enemy.x - me.x, enemy.z - me.z);
+    let mut keys = 0;
+    if dz.abs() > 6 {
+        keys |= if dz < 0 { UP } else { DOWN };
+    }
+    if dx.abs() > 40 || world.tick_count % 16 < 2 {
+        keys |= if dx < 0 { LEFT } else { RIGHT };
+    }
+    // Not all at the same pace, or they would all fall at the same time.
+    if dx.abs() < 70 && dz.abs() < 12 && world.tick_count % (5 + seat as u64) < 2 {
+        keys |= ATTACK;
+    }
+    keys
+}
+
+/// How the datagrams travel. All of it counts in ticks.
+#[derive(Clone, Default)]
+struct Weather {
+    latency: u32,
+    /// Up to this much on top, for each datagram anew. They overtake each other.
+    jitter: u32,
+    loss_percent: u32,
+    /// Nothing from the first to the second seat arrives during these rounds.
+    outages: Vec<(usize, usize, Range<u32>)>,
+}
+
+struct Room {
+    /// The seat of the player for each client.
+    clients: Vec<(usize, Lf2App)>,
+    weather: Weather,
+    board_keys: BoardKeys,
+    /// Whether anybody touches the keys before the score board comes up.
+    fighting: bool,
+    round: u32,
+    random: u32,
+    /// When it arrives, from whom, for whom, and what.
+    wire: Vec<(u32, usize, usize, Vec<u8>)>,
+}
+
+impl Room {
+    /// Everybody has prepared the match. Nobody has started it.
+    fn prepared(setup: RoomSetup) -> Self {
+        let is_human = |raw: u32| raw != 0 && raw & COMPUTER == 0;
+        let seats = (0..8).filter(|&seat| is_human(setup.slots[seat]));
+        let clients = seats.map(|seat| {
+            let mut app = app();
+            let local = seat as i32;
+            assert!(app.rollback_begin_room(&RoomSetup { local, ..setup }));
+            (seat, app)
+        });
+        Self {
+            clients: clients.collect(),
+            weather: Weather::default(),
+            board_keys: nobody_says_anything,
+            fighting: true,
+            round: 0,
+            random: 0x2545_F491,
+            wire: Vec::new(),
+        }
+    }
+
+    fn started(setup: RoomSetup) -> Self {
+        let mut room = Self::prepared(setup);
+        for (_, app) in &mut room.clients {
+            assert!(app.rollback_start());
+        }
+        room
+    }
+
+    fn below(&mut self, end: u32) -> u32 {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 17;
+        self.random ^= self.random << 5;
+        self.random % end
+    }
+
+    fn deliver(&mut self) {
+        let (arrived, waiting): (Vec<_>, Vec<_>) =
+            (self.wire.drain(..)).partition(|&(due, ..)| due <= self.round);
+        self.wire = waiting;
+        for (_, from, to, data) in arrived {
+            let (_, app) = self
+                .clients
+                .iter_mut()
+                .find(|(seat, _)| *seat == to)
+                .unwrap();
+            assert!(app.rollback_receive(from as u32, &data));
+        }
+    }
+
+    /// Sends what the clients have to say. Returns it as well.
+    fn send(&mut self) -> Vec<(usize, usize, InputDatagram)> {
+        let mut sent = Vec::new();
+        for client in 0..self.clients.len() {
+            let from = self.clients[client].0;
+            while let Some((to, data)) = self.clients[client].1.rollback_take_datagram() {
+                let to = usize::from(to);
+                sent.push((from, to, InputDatagram::decode(&data).unwrap()));
+                let round = self.round;
+                let cut = |(a, b, when): &(usize, usize, Range<u32>)| {
+                    (*a, *b) == (from, to) && when.contains(&round)
+                };
+                let lost = self.weather.outages.iter().any(cut);
+                if lost || self.below(100) < self.weather.loss_percent {
+                    continue;
+                }
+                let jitter = self.weather.jitter;
+                let due = round + 1 + self.weather.latency + self.below(jitter + 1);
+                self.wire.push((due, from, to, data));
+            }
+        }
+        sent
+    }
+
+    fn round(&mut self) -> Vec<(usize, usize, InputDatagram)> {
+        self.round += 1;
+        self.deliver();
+        for (seat, app) in &mut self.clients {
+            let board = app.world.round_counter;
+            let keys = if board >= BOARD {
+                // The counter stays where it is, so this counts by itself.
+                let waited = app.rollback.as_ref().unwrap().last_report.tick;
+                (self.board_keys)(*seat, waited as i32)
+            } else if self.fighting {
+                fight(app, *seat)
+            } else {
+                0
+            };
+            app.rollback.as_mut().unwrap().held = keys;
+            app.step_one_tick();
+        }
+        self.send()
+    }
+
+    /// Plays until everybody knows how the match ended.
+    fn play(&mut self) -> RoomOutcome {
+        while self
+            .clients
+            .iter()
+            .any(|(_, app)| app.rollback_phase() != RoomPhase::Over)
+        {
+            assert!(self.round < 8000, "no result: {}", self.describe());
+            self.round();
+        }
+        let outcomes = self.clients.iter().map(|(_, app)| app.rollback_outcome());
+        let outcomes: Vec<_> = outcomes.collect();
+        assert!(outcomes.iter().all(|o| *o == outcomes[0]), "{outcomes:?}");
+        outcomes[0].unwrap()
+    }
+
+    /// Where the fighters are for the first client, to see why a match does not end.
+    fn describe(&self) -> String {
+        let world = &self.clients[0].1.world;
+        let here = (0..world.pool.slots.len()).filter(|&slot| world.pool.exists[slot]);
+        let of = |slot: usize| {
+            let o = &world.pool.slots[slot];
+            let place = (o.x, o.y, o.z);
+            format!(
+                "{slot}: team {} hp {} frame {} {place:?}",
+                o.team, o.hp, o.frame_id1
+            )
+        };
+        here.map(of).collect::<Vec<_>>().join(", ")
+    }
+
+    fn stats(&self) -> Vec<String> {
+        let stats = self
+            .clients
+            .iter()
+            .map(|(_, app)| app.rollback_stats_json());
+        stats.collect()
+    }
+
+    fn stat(&self, client: usize, name: &str) -> i64 {
+        let stats: serde_json::Value = serde_json::from_str(&self.stats()[client]).unwrap();
+        stats[name].as_i64().unwrap()
+    }
+
+    fn session(&mut self, client: usize) -> &mut RollbackMatchSession {
+        self.clients[client].1.rollback.as_mut().unwrap()
+    }
+
+    /// The inputs and the state of every tick, once they are certain.
+    fn certain_ticks(&mut self, client: usize) -> Vec<SpectatorFrame> {
+        let feed = &mut self.session(client).session.spectator;
+        std::iter::from_fn(|| feed.pop_ready(u32::MAX)).collect()
+    }
+
+    /// Compares every tick of all clients, and of lockstep with the same inputs.
+    fn assert_as_in_lockstep(&mut self, setup: RoomSetup, outcome: RoomOutcome) {
+        let ticks = self.certain_ticks(0);
+        for client in 1..self.clients.len() {
+            let theirs = self.certain_ticks(client);
+            let until = outcome.frame as usize;
+            assert_eq!(theirs[..until], ticks[..until], "client {client}");
+        }
+
+        let mut lockstep = app();
+        assert!(lockstep.set_online_start_hp(setup.start_hp));
+        assert!(lockstep.online_begin(
+            setup.mode,
+            setup.map,
+            setup.difficulty,
+            setup.seed,
+            setup.local,
+            setup.slots
+        ));
+        let mut prepared = app();
+        assert!(prepared.rollback_begin_room(&setup));
+        let start = lockstep.world.state_hash32();
+        assert_eq!(prepared.rollback_start_hash(), start);
+        for (expected, tick) in (1..).zip(&ticks) {
+            assert_eq!(tick.tick, expected);
+            let actions = std::array::from_fn(|seat| u32::from(tick.inputs[seat]));
+            let result = lockstep.online_step(tick.tick, actions);
+            assert_eq!(result, if tick.tick == outcome.frame { 2 } else { 1 });
+            let hash = lockstep.world.state_hash32();
+            assert_eq!(hash, tick.state_hash32, "tick {expected}");
+            if result == 2 {
+                assert_eq!(lockstep.online.result, outcome.result);
+                assert_eq!(hash, outcome.hash);
+                return;
+            }
+        }
+        panic!("lockstep has no result by tick {}", ticks.len());
+    }
+}
+
+/// Plays a match to its end and checks all that must hold for any of them.
+fn play_and_compare(setup: RoomSetup, weather: Weather, board_keys: BoardKeys) -> RoomOutcome {
+    let mut room = Room::started(setup);
+    room.weather = weather;
+    room.board_keys = board_keys;
+    let outcome = room.play();
+    let latency = room.weather.latency;
+    for client in 0..room.clients.len() {
+        let went_back = room.stat(client, "totalRollbacks");
+        assert!(
+            latency == 0 || went_back > 50,
+            "client {client}: {went_back}"
+        );
+    }
+    room.assert_as_in_lockstep(setup, outcome);
+    outcome
+}
+
+fn bad_weather() -> Weather {
+    Weather {
+        latency: 2,
+        jitter: 3,
+        loss_percent: 20,
+        outages: Vec::new(),
+    }
+}
+
+/// The host leaves the score board soon, with a key that was not held before.
+fn host_leaves(seat: usize, tick: i32) -> u8 {
+    if seat == 0 && tick % 40 < 3 {
+        ATTACK
+    } else {
+        0
+    }
+}
+
+#[test]
+fn two_players_get_the_result_of_lockstep() {
+    let outcome = play_and_compare(versus(DUEL, 500), bad_weather(), host_leaves);
+    assert!([1, 2].contains(&outcome.result), "{outcome:?}");
+}
+
+/// Seats with a gap, teams, computers on both sides, and more health than usual.
+#[test]
+fn three_players_and_computers_get_the_result_of_lockstep() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FIREN, 2),
+        0,
+        fighter(FREEZE, 1),
+        fighter(DAVIS, 2) | COMPUTER,
+        0,
+        fighter(FIREN, 3) | COMPUTER,
+        0,
+    ];
+    let outcome = play_and_compare(versus(slots, 1000), bad_weather(), host_leaves);
+    assert!((1..=3).contains(&outcome.result), "{outcome:?}");
+}
+
+#[test]
+fn four_players_and_four_computers_get_the_result_of_lockstep() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 1),
+        fighter(DAVIS, 2),
+        fighter(FIREN, 1) | COMPUTER,
+        fighter(DAVIS, 2) | COMPUTER,
+        fighter(FREEZE, 1) | COMPUTER,
+        fighter(FIREN, 2) | COMPUTER,
+    ];
+    let outcome = play_and_compare(versus(slots, 500), bad_weather(), host_leaves);
+    assert!([1, 2].contains(&outcome.result), "{outcome:?}");
+}
+
+/// The others press every key at the score board. It waits for the host all the same, and for ten
+/// seconds at most.
+#[test]
+fn only_the_host_decides_and_the_board_does_not_wait_forever() {
+    fn guests_mash(seat: usize, tick: i32) -> u8 {
+        let taps = [ATTACK, 0, JUMP, 0, DEFEND, 0];
+        if seat == 0 {
+            0
+        } else {
+            taps[tick as usize % taps.len()]
+        }
+    }
+    let mut room = Room::started(versus(DUEL, 500));
+    room.weather.latency = 2;
+    room.board_keys = guests_mash;
+    let mut board_since = None;
+    let outcome = loop {
+        room.round();
+        let (_, app) = &room.clients[0];
+        if app.world.round_counter == BOARD && board_since.is_none() {
+            board_since = Some(app.rollback.as_ref().unwrap().last_report.tick);
+        }
+        if let Some(outcome) = app.rollback_outcome() {
+            break outcome;
+        }
+        assert!(room.round < 8000);
+    };
+    assert_eq!(outcome.frame, board_since.unwrap() + 299);
+    assert_eq!(outcome, room.play());
+    room.assert_as_in_lockstep(versus(DUEL, 500), outcome);
+}
+
+/// A match that goes on after the score board, twice in different ways, is still the same match.
+#[test]
+fn the_host_lets_the_match_go_on() {
+    fn revive(seat: usize, tick: i32) -> u8 {
+        if seat == 0 && tick < 1200 && tick % 30 < 3 {
+            JUMP
+        } else {
+            host_leaves(seat, tick)
+        }
+    }
+    fn restart(seat: usize, tick: i32) -> u8 {
+        if seat == 0 && tick < 1200 && tick % 30 < 3 {
+            DEFEND
+        } else {
+            host_leaves(seat, tick)
+        }
+    }
+    let once = play_and_compare(versus(DUEL, 500), Weather::default(), host_leaves);
+    assert!(once.frame < 1200, "{once:?}");
+    for goes_on in [revive as BoardKeys, restart] {
+        let longer = play_and_compare(versus(DUEL, 500), bad_weather(), goes_on);
+        assert!(longer.frame > once.frame + 100, "{longer:?}");
+    }
+}
+
+/// Nothing from one player to another arrives for up to two seconds, also just when somebody sees
+/// how the match ends and the others do not know yet.
+#[test]
+fn a_match_goes_on_after_two_seconds_without_a_datagram() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 1),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let setup = versus(slots, 500);
+    let everybody = |when: Range<u32>| {
+        let pairs = (0..3).flat_map(|from| (0..3).map(move |to| (from, to)));
+        pairs.map(move |(from, to)| (from, to, when.clone()))
+    };
+    let mut room = Room::started(setup);
+    room.weather = bad_weather();
+    room.board_keys = host_leaves;
+    // Everything to one player, then one direction only, then everything to everybody.
+    room.weather.outages = vec![(0, 1, 60..120), (2, 1, 60..120), (1, 2, 200..235)];
+    room.weather.outages.extend(everybody(300..360));
+    let sees_the_end = |(_, app): &(usize, Lf2App)| {
+        let rb = app.rollback.as_ref().unwrap();
+        rb.session.sim.is_over()
+    };
+    while !room.clients.iter().any(sees_the_end) {
+        assert!(room.round < 8000, "no result: {}", room.describe());
+        room.round();
+    }
+    assert!(!room.clients.iter().all(sees_the_end));
+    let ends = room.round;
+    room.weather.outages.extend(everybody(ends..ends + 60));
+    let outcome = room.play();
+    assert!(room.round > ends + 60, "the others could not know before");
+    room.assert_as_in_lockstep(setup, outcome);
+}
+
+/// Somebody has run past the end before they hear of it, and the others have acknowledged that. They
+/// still get the last inputs of the third player.
+#[test]
+fn a_player_who_ran_past_the_end_still_hears_from_everybody() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 1),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let setup = versus(slots, 500);
+    let play_until_the_host_sees_the_end = |outages: Vec<_>| {
+        let mut room = Room::started(setup);
+        room.weather.latency = 3;
+        room.weather.outages = outages;
+        room.board_keys = host_leaves;
+        while !room.session(0).session.sim.is_over() {
+            assert!(room.round < 8000, "no result: {}", room.describe());
+            room.round();
+        }
+        room
+    };
+    let ends = play_until_the_host_sees_the_end(Vec::new()).round;
+    let mut room = play_until_the_host_sees_the_end(vec![(2, 1, ends - 4..ends + 10)]);
+    assert_eq!(room.round, ends);
+    let outcome = room.play();
+    let ran = room.session(1).session.sim.tick();
+    assert!(ran > outcome.frame, "{ran} / {outcome:?}");
+    room.assert_as_in_lockstep(setup, outcome);
+}
+
+/// What the players still need is different for each of them.
+#[test]
+fn an_acknowledgement_counts_for_the_player_who_sent_it() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 3),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut room = Room::started(versus(slots, 5000));
+    for _ in 0..20 {
+        room.round();
+    }
+    let known = room.stat(1, "confirmedTick") as u32;
+    room.weather.outages = vec![(0, 1, 0..41)];
+    let mut last = Vec::new();
+    for _ in 0..20 {
+        last = room.round();
+    }
+    let ticks_for = |seat: usize| {
+        let to_them = last
+            .iter()
+            .filter(|(from, to, _)| (*from, *to) == (0, seat));
+        let ticks = to_them.flat_map(|(.., sent)| {
+            sent.current_tick
+                .saturating_sub(MAX_ROLLBACK_FRAMES as u32 - 1)..=sent.current_tick
+        });
+        let mut ticks: Vec<u32> = ticks.collect();
+        ticks.sort_unstable();
+        ticks.dedup();
+        ticks
+    };
+    let now = room.stat(0, "tick") as u32;
+    let (one, two) = (ticks_for(1), ticks_for(2));
+    assert!(now >= known + MAX_ROLLBACK_FRAMES as u32, "{now} / {known}");
+    assert!((known + 2..=now).all(|tick| one.contains(&tick)), "{one:?}");
+    assert!(two[0] > one[0], "the other one has got these: {two:?}");
+    // Each datagram says what has arrived from the one who gets it.
+    let acks: Vec<_> = (last.iter().filter(|(from, ..)| *from == 0))
+        .map(|(_, to, sent)| (*to, sent.ack_tick))
+        .collect();
+    assert!(acks.iter().any(|&(to, _)| to == 1) && acks.iter().any(|&(to, _)| to == 2));
+
+    for _ in 0..40 {
+        room.round();
+    }
+    assert!(room.stat(1, "tick") as u32 > now + 20, "{:?}", room.stats());
+    for client in 0..3 {
+        assert_eq!(room.stat(client, "desyncFrame"), -1);
+    }
+}
+
+/// A page that is slow to fetch gets what is still needed, not everything since the last time.
+#[test]
+fn datagrams_that_nobody_fetched_do_not_pile_up() {
+    let mut room = Room::started(versus(DUEL, 5000));
+    let (_, app) = &mut room.clients[0];
+    for _ in 0..100 {
+        app.step_one_tick();
+    }
+    let waiting = std::iter::from_fn(|| app.rollback_take_datagram());
+    let sent: Vec<_> = waiting
+        .map(|(to, data)| (to, InputDatagram::decode(&data).unwrap().current_tick))
+        .collect();
+    // It waits for the other one after eight ticks, and all of them are in here.
+    assert_eq!(sent, [(1, MAX_ROLLBACK_FRAMES as u32)]);
+}
+
+/// One of three sees another match. All three get to know, and which tick it was.
+#[test]
+fn a_player_who_sees_another_match_is_noticed() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 3),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut room = Room::started(versus(slots, 5000));
+    // Whoever has to go back in time would undo the change below.
+    room.fighting = false;
+    for _ in 0..30 {
+        room.round();
+    }
+    let sim = &mut room.session(1).session.sim;
+    sim.world.pool.slots[0].hp -= 1;
+    let changed_after = sim.world.tick_count as i64;
+    for _ in 0..30 {
+        room.round();
+    }
+    for client in 0..3 {
+        assert_eq!(room.clients[client].1.rollback_phase(), RoomPhase::Desync);
+        assert!(room.stat(client, "desyncFrame") > changed_after);
+        assert_eq!(room.clients[client].1.rollback_outcome(), None);
+    }
+}
+
+/// Everybody has the same match before it starts, and it waits for the room.
+#[test]
+fn a_prepared_match_waits_for_the_start() {
+    let mut room = Room::prepared(versus(DUEL, 2000));
+    let hashes: Vec<u32> = (room.clients.iter())
+        .map(|(_, app)| app.rollback_start_hash())
+        .collect();
+    assert_ne!(hashes[0], 0);
+    assert_eq!(hashes[0], hashes[1]);
+    assert_eq!(room.clients[0].1.world.pool.slots[1].hp, 2000);
+    for (_, app) in &mut room.clients {
+        for now in 0..50 {
+            assert!(app.rollback_advance(f64::from(now) * 33.0));
+        }
+        assert_eq!(app.rollback_phase(), RoomPhase::Ready);
+        assert_eq!(app.world.tick_count, 0);
+        assert_eq!(app.rollback_take_datagram(), None);
+    }
+
+    // One of them hears of the start first. What it sends must not get lost.
+    let (_, early) = &mut room.clients[0];
+    assert!(early.rollback_start());
+    assert!(!early.rollback_start(), "only once");
+    assert_eq!(early.rollback_start_hash(), 0);
+    for _ in 0..5 {
+        room.round();
+    }
+    assert_eq!(room.clients[1].1.world.tick_count, 0);
+    assert!(room.clients[1].1.rollback_start());
+    room.round();
+    assert!(room.stat(1, "confirmedTick") >= 1);
+
+    // Another seed is another match.
+    let mut other = app();
+    let mut setup = versus(DUEL, 2000);
+    setup.seed += 1;
+    assert!(other.rollback_begin_room(&setup));
+    assert_ne!(other.rollback_start_hash(), hashes[0]);
+}
+
+#[test]
+fn the_outcome_outlives_the_match_and_the_player_is_back_in_the_menu() {
+    let mut room = Room::started(versus(DUEL, 500));
+    room.board_keys = host_leaves;
+    let (_, app) = &mut room.clients[1];
+    assert_eq!(app.rollback_outcome(), None);
+    let outcome = room.play();
+    // The others may still need this one, however long the relay takes.
+    for _ in 0..100 {
+        room.round();
+    }
+    let (_, app) = &mut room.clients[1];
+    assert!(app.in_battle());
+    assert_eq!(app.rollback_phase(), RoomPhase::Over);
+    assert_eq!(app.rollback.as_ref().unwrap().notice(), None);
+    app.rollback_end();
+    assert_eq!(app.router.scene, SceneId::Title);
+    assert_eq!(app.rollback_phase(), RoomPhase::None);
+    assert_eq!(app.rollback_outcome(), Some(outcome));
+    assert_eq!(app.router.char_select.start_hp, 500);
+    assert!(app.router.char_select.slots.iter().all(|slot| !slot.joined));
+
+    let mut next = versus(DUEL, 5000);
+    next.local = 1;
+    assert!(app.rollback_begin_room(&next));
+    assert_eq!(app.rollback_outcome(), None);
+}
+
+/// One player against a computer needs nobody else, which leaves only the clock.
+fn alone() -> Lf2App {
+    let slots = [
+        fighter(DAVIS, 1),
+        0,
+        0,
+        0,
+        fighter(FREEZE, 2) | COMPUTER,
+        0,
+        0,
+        0,
+    ];
+    let mut app = app();
+    assert!(app.rollback_begin_room(&versus(slots, 5000)));
+    app
+}
+
+/// A page that nobody looks at gets no pictures, only a timer.
+#[test]
+fn a_match_goes_on_without_pictures() {
+    let mut app = alone();
+    app.frame_tick(1000.0);
+    assert!(app.rollback_start());
+    let pictures = app.frame_serial();
+    for step in 1..=66 {
+        assert!(app.rollback_advance(1000.0 + f64::from(step) * 50.0));
+    }
+    assert_eq!(app.world.tick_count, 100, "3300 ms are 100 ticks");
+    assert_eq!(app.frame_serial(), pictures);
+
+    // The time stamp of the next picture may be older than the last call.
+    app.frame_tick(4290.0);
+    assert_eq!(app.world.tick_count, 100);
+    assert_ne!(app.frame_serial(), pictures);
+    app.frame_tick(4300.0);
+    app.frame_tick(4332.0);
+    assert_eq!(app.world.tick_count, 100);
+    app.frame_tick(4334.0);
+    assert_eq!(app.world.tick_count, 101);
+
+    app.rollback_end();
+    assert!(!app.rollback_advance(4400.0));
+}
+
+#[test]
+fn letting_go_of_all_keys_covers_what_was_tapped() {
+    let mut app = alone();
+    app.send_vk_down(b'J');
+    assert!(app.rollback_start());
+    app.step_one_tick();
+    app.send_vk_down(b'D');
+    app.step_one_tick();
+    app.send_vk_down(b'J');
+    app.rollback_clear_input();
+    app.step_one_tick();
+    let feed = &mut app.rollback.as_mut().unwrap().session.spectator;
+    let inputs: Vec<u8> = std::iter::from_fn(|| feed.pop_ready(u32::MAX))
+        .map(|tick| tick.inputs[0])
+        .collect();
+    assert_eq!(inputs, [0, RIGHT, 0]);
+}
+
+#[test]
+fn a_datagram_has_to_come_from_whom_it_names() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 3),
+        0,
+        fighter(FIREN, 3) | COMPUTER,
+        0,
+        0,
+        0,
+    ];
+    let mut room = Room::started(versus(slots, 500));
+    let sent = room.round();
+    let (_, _, from_one) = sent
+        .iter()
+        .find(|(from, to, _)| (*from, *to) == (1, 0))
+        .unwrap();
+    let data = from_one.to_bytes();
+    let (_, app) = &mut room.clients[0];
+    assert!(app.rollback_receive(1, &data));
+    assert!(!app.rollback_receive(2, &data), "somebody else");
+    assert!(!app.rollback_receive(1, &data[..47]));
+    assert!(!app.rollback_receive(1, &[]));
+    assert!(!app.rollback_receive(1 << 8 | 1, &data));
+    for (seat, what) in [(0, "itself"), (3, "nobody"), (4, "a computer")] {
+        let mut data = data;
+        data[1] = data[1] & 0xF0 | seat;
+        assert!(!app.rollback_receive(u32::from(seat), &data), "{what}");
+    }
+}
+
+/// Nothing on this computer may change a match that others play as well.
+#[test]
+fn a_match_is_closed_to_everything_but_the_keys_of_the_player() {
+    let mut app = alone();
+    assert!(app.rollback_start());
+    app.set_edition_index(Edition::Ntsd.as_index());
+    assert!(!app.reload_edition_assets());
+    assert!(app.eval_lua_mod("x.lua", "").is_err());
+    app.quick_vs(DAVIS as i32, FREEZE as i32, 0);
+    app.refill_mp();
+    for key in VirtualKey::F1.as_u8()..=VirtualKey::F9.as_u8() {
+        app.send_vk_down(key);
+        app.send_vk_up(key);
+    }
+    app.send_vk_down(VirtualKey::Escape.as_u8());
+    for _ in 0..10 {
+        app.step_one_tick();
+    }
+    let mut untouched = alone();
+    assert!(untouched.rollback_start());
+    for _ in 0..10 {
+        untouched.step_one_tick();
+    }
+    assert_eq!(app.world.state_hash64(), untouched.world.state_hash64());
+    assert_eq!(app.rollback_phase(), RoomPhase::Running);
+}
+
+/// Hooks of a mod have state of their own that does not go back with the match.
+#[test]
+fn mods_leave_only_lockstep() {
+    let mut app = app();
+    assert_eq!(app.rollback_rules(), u32::from(lf2_app::ROLLBACK_RULES));
+    let item = r#"lf2.register_item({ id = "blade", name = "Blade", kind = "light_weapon",
+        frames = { [0] = { pic = 0, state = 1004, wait = 5, next = 0 } },
+        hooks = { on_tick = function(ctx, self) self.vars.age = 1 end } })"#;
+    app.eval_lua_mod("blade.lua", item).unwrap();
+    assert_eq!(app.rollback_rules(), 0);
+    assert!(!app.rollback_begin_room(&versus(DUEL, 500)));
+    assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
+}
+
+#[test]
+fn a_match_that_cannot_be_played_does_not_begin() {
+    let good = versus(DUEL, 500);
+    let bad = [
+        RoomSetup { local: 2, ..good },
+        RoomSetup { map: 5, ..good },
+        RoomSetup {
+            start_hp: 750,
+            ..good
+        },
+        RoomSetup {
+            slots: [fighter(DAVIS, 1), fighter(FREEZE, 1), 0, 0, 0, 0, 0, 0],
+            ..good
+        },
+        RoomSetup {
+            slots: [fighter(DAVIS, 1), fighter(999, 2), 0, 0, 0, 0, 0, 0],
+            ..good
+        },
+    ];
+    let mut app = app();
+    for setup in bad {
+        assert!(!app.rollback_begin_room(&setup), "{setup:?}");
+        assert_eq!(app.rollback_phase(), RoomPhase::None);
+    }
+    // Neither kind of match gets in the way of the other.
+    assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
+    assert!(app.rollback_begin_room(&good));
+    assert!(!app.online.active);
+    assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
+    assert!(app.rollback.is_none());
+}

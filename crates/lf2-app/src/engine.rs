@@ -9,18 +9,19 @@ use crate::battle_render::{
 };
 use crate::gpu::GpuState;
 use crate::late_files::LateFiles;
+use crate::match_sim::{MatchSim, RoomOutcome};
 use crate::menu_render::{
     render_non_battle_scene, render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext,
     RecordingNotifyState,
 };
 use crate::on_demand::OnDemand;
 use crate::online::{
-    build_online_options_json, compute_online_hash, room_build, OnlineRoomState, ROOM_BOARD_WAIT,
+    build_online_options_json, compute_online_hash, room_build, room_result, OnlineRoomState,
+    RoomSetup, SavedSetup, ROLLBACK_RULES,
 };
-use crate::playout::Playout;
 use crate::present::{active_background, PresentState};
 use crate::prewarm::{first_stage_background, BattlePrewarm};
-use crate::rollback::{RollbackMatchSession, RollbackTransport, VisualInterpState};
+use crate::rollback::{RollbackMatchSession, RollbackTransport, RoomPhase, VisualInterpState};
 use crate::scenes::{
     battle_setup::format_battle_formation,
     char_select::START_HP_CHOICES,
@@ -46,7 +47,7 @@ use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
 use lf2_gameplay::{
     starting_slot, step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot,
     NoopObserver, PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
-    WorldRollbackSim, WorldState, ENGINE_FINGERPRINT,
+    WorldState, ENGINE_FINGERPRINT,
 };
 use lf2_lua::{HotReloadManager, HotReloadReport, LuaSandbox, SandboxConfig, SandboxError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -133,6 +134,8 @@ pub struct Lf2App {
     /// (red, green, blue). Drawn where a rollback match reports its connection.
     pub room_notice: Option<(String, [u8; 3])>,
     pub rollback: Option<RollbackMatchSession>,
+    /// How the last rollback match of a room ended, until the next one begins.
+    room_outcome: Option<RoomOutcome>,
     pub visual_interp: VisualInterpState,
     pub render_subtick_alpha: f32,
     pub(crate) present: PresentState,
@@ -201,6 +204,7 @@ impl Lf2App {
             online: OnlineRoomState::default(),
             room_notice: None,
             rollback: None,
+            room_outcome: None,
             visual_interp: VisualInterpState::new(false),
             render_subtick_alpha: 1.0,
             present: PresentState::new(),
@@ -249,6 +253,20 @@ impl Lf2App {
     #[inline]
     pub fn is_online(&self) -> bool {
         self.online.active || self.rollback.is_some()
+    }
+
+    /// The seat of this computer during a match of a room, whichever way it stays in step.
+    fn room_seat(&self) -> Option<usize> {
+        if self.online.active {
+            return Some(self.online.local as usize);
+        }
+        let match_of_room = self.rollback.as_ref().filter(|rb| rb.is_room());
+        match_of_room.map(|rb| rb.local_slot)
+    }
+
+    /// Whether a match of a room is going on, which nothing on this computer may change.
+    fn in_room_match(&self) -> bool {
+        self.room_seat().is_some()
     }
 
     /// Makes the random players, maps and menu pictures of this run depend on `seed`. Without it
@@ -339,7 +357,7 @@ impl Lf2App {
     ///
     /// Blocked while an online room match is active (`qa_online.cjs`).
     pub fn reload_edition_assets(&mut self) -> bool {
-        if self.online.active {
+        if self.in_room_match() {
             return false;
         }
         self.load_edition_internal(self.next_edition, true) > 0
@@ -543,7 +561,7 @@ impl Lf2App {
 
     /// Evaluates and immediately hot-reloads a Lua mod script into the live engine.
     pub fn eval_lua_mod(&mut self, name: &str, source: &str) -> Result<Vec<String>, SandboxError> {
-        if self.online.active {
+        if self.in_room_match() {
             return Err(SandboxError::Runtime(
                 "hot-reload disabled while online room match is active".into(),
             ));
@@ -584,7 +602,7 @@ impl Lf2App {
             }
             return Ok(1);
         }
-        if (lower.ends_with(".dat") || lower.ends_with(".txt")) && !self.online.active {
+        if (lower.ends_with(".dat") || lower.ends_with(".txt")) && !self.in_room_match() {
             return Ok(usize::from(self.reload_edition_assets()));
         }
         Ok(0)
@@ -603,7 +621,7 @@ impl Lf2App {
     /// Begins a progressive pack mount session (`lf2_web_pack_begin`), validating
     /// `pack.json` schema, canonical `manifest_root_sha256`, and all VFS paths.
     pub fn pack_begin(&mut self, manifest_json: &[u8]) -> Result<usize, StreamError> {
-        if self.online.active {
+        if self.in_room_match() {
             return Err(StreamError::Io(
                 "pack mounting disabled while online room match is active".into(),
             ));
@@ -741,13 +759,13 @@ impl Lf2App {
     /// Chooses the edition for the next [`Self::startup`] or [`Self::reload_edition_assets`]. Until
     /// then the loaded one stays in use.
     pub fn set_edition_index(&mut self, idx: i32) {
-        if !self.online.active {
+        if !self.in_room_match() {
             self.next_edition = Edition::from_index(idx);
         }
     }
 
     pub fn apply_p1_preset(&mut self, preset_id: i32) {
-        if self.online.active {
+        if self.in_room_match() {
             return;
         }
         self.router.apply_p1_key_preset(preset_id, Some(&self.vfs));
@@ -818,7 +836,7 @@ impl Lf2App {
     }
 
     pub fn unlock_lf2net(&mut self) {
-        if self.online.active {
+        if self.in_room_match() {
             return;
         }
         self.router.input.cheat_lf2net = true;
@@ -839,7 +857,7 @@ impl Lf2App {
     }
 
     pub fn refill_mp(&mut self) {
-        if self.online.active {
+        if self.in_room_match() {
             return;
         }
         let fighters: Vec<usize> = self.world.starters().collect();
@@ -860,7 +878,7 @@ impl Lf2App {
     /// Safe validated P1 frame trigger (`main_web.cpp::lf2_web_trigger_p1_frame`). If the first
     /// player does not take part, it is the next one who does.
     pub fn trigger_p1_frame(&mut self, frame_id: i32, facing: i32) -> i32 {
-        if self.online.active {
+        if self.in_room_match() {
             return 0;
         }
         let Some(db) = self.db.as_ref() else {
@@ -1041,7 +1059,7 @@ impl Lf2App {
     }
 
     pub fn set_mouse(&mut self, x: i32, y: i32, buttons: u32) {
-        if self.online.active {
+        if self.in_room_match() {
             return;
         }
         let (x, y) = (x as i16, y as i16);
@@ -1093,7 +1111,7 @@ impl Lf2App {
     }
 
     pub fn quick_vs(&mut self, p1_char_id: i32, p2_char_id: i32, bg_id: i32) {
-        if self.online.active || self.db.is_none() {
+        if self.in_room_match() || self.db.is_none() {
             return;
         }
         self.ensure_ui_sounds_loaded();
@@ -1124,7 +1142,7 @@ impl Lf2App {
     }
 
     pub fn quick_stage(&mut self, p1_char_id: i32, stage_choice: i32) {
-        if self.online.active || self.db.is_none() {
+        if self.in_room_match() || self.db.is_none() {
             return;
         }
         self.ensure_ui_sounds_loaded();
@@ -1152,7 +1170,7 @@ impl Lf2App {
             && self.world.round_counter > 0
             && self.world.round_counter < 350
             && matches!(self.world.mode, GameMode::Vs | GameMode::Stage)
-            && !self.online.active
+            && !self.in_room_match()
             && self.world.can_use_battle_helpers()
             && self.world.fkey_state < 2
     }
@@ -1562,33 +1580,65 @@ impl Lf2App {
         local: i32,
         slots: [u32; 8],
     ) -> bool {
+        let mut setup = RoomSetup {
+            mode,
+            map,
+            difficulty,
+            seed,
+            local,
+            slots,
+            start_hp: START_HP_CHOICES[0],
+        };
+        let Some(seats) = self.room_seats(&setup) else {
+            return false;
+        };
+        self.leave_every_match();
+
+        // What the room named for this match. The next one has to name it again.
+        setup.start_hp = self.online.next_start_hp;
+        self.online = OnlineRoomState {
+            active: true,
+            local,
+            seed,
+            saved: self.current_setup(),
+            ..OnlineRoomState::default()
+        };
+        self.enter_room_battle(&setup, seats);
+        true
+    }
+
+    /// The seats of a match as a room describes it, or `None` if this edition cannot play it.
+    fn room_seats(&self, setup: &RoomSetup) -> Option<[CharSlotUi; 8]> {
+        let &RoomSetup {
+            mode,
+            map,
+            difficulty,
+            local,
+            slots,
+            ..
+        } = setup;
         if !self.manifest_loaded
             || !(0..=2).contains(&mode)
             || !(-1..=2).contains(&difficulty)
             || !(0..4).contains(&local)
         {
-            return false;
+            return None;
         }
-        let Some(db) = self.db.as_ref() else {
-            return false;
-        };
+        let db = self.db.as_ref()?;
 
-        if mode == 0 && map != 99 && db.background_by_id(map).is_none() {
-            return false;
+        if mode == 0 && map != 99 {
+            db.background_by_id(map)?;
         }
         if mode == 1 {
             if !(0..50).contains(&map) {
-                return false;
+                return None;
             }
-            let Some(st) = db.stages.get(map as u32) else {
-                return false;
-            };
-            if st.phases.is_empty() {
-                return false;
+            if db.stages.get(map as u32)?.phases.is_empty() {
+                return None;
             }
         }
         if mode == 2 && map != 50 {
-            return false;
+            return None;
         }
 
         let mut players = [CharSlotUi::default(); 8];
@@ -1606,21 +1656,12 @@ impl Lf2App {
                 || (!ai && i >= 4)
                 || (ai && i as i32 == local)
             {
-                return false;
+                return None;
             }
-            let Some(r_idx) = db
-                .roster
-                .iter()
-                .enumerate()
+            let (r_idx, _) = (db.roster.iter().enumerate())
                 .skip(1)
-                .find(|(_, e)| e.id == id)
-                .map(|(idx, _)| idx)
-            else {
-                return false;
-            };
-            if db.file_by_id(id).is_none() {
-                return false;
-            }
+                .find(|(_, e)| e.id == id)?;
+            db.file_by_id(id)?;
             players[i] = CharSlotUi {
                 joined: true,
                 is_human: !ai,
@@ -1631,46 +1672,40 @@ impl Lf2App {
             teams |= 1u32 << team;
         }
 
-        if !players[local as usize].joined || (mode == 0 && (teams & teams.wrapping_sub(1)) == 0) {
-            return false;
-        }
+        let two_sides = mode != 0 || (teams & teams.wrapping_sub(1)) != 0;
+        (players[local as usize].joined && two_sides).then_some(players)
+    }
 
-        // Replace any active online or local match cleanly
-        if self.online.active {
-            self.online_end();
-        }
+    /// Makes way for a match of a room.
+    fn leave_every_match(&mut self) {
+        self.online_end();
+        self.rollback_end();
         if self.in_battle() || self.is_prewarming() {
             self.return_to_menu();
         }
+    }
 
-        // What the room named for this match. The next one has to name it again.
-        let start_hp = self.online.next_start_hp;
-        self.online = OnlineRoomState {
-            active: true,
-            local,
-            seed,
-            frame: 0,
-            result: 0,
-            board_ticks: 0,
-            catching_up: false,
-            held: 0,
-            pressed: 0,
-            inputs: [0; 4],
-            playout: Playout::default(),
-            osd_ms: 0.0,
-            next_start_hp: 500,
-            saved_slots: self.router.char_select.slots,
-            saved_mode: self.router.char_select.selected_mode,
-            saved_bg_id: self.router.char_select.selected_bg_id,
-            saved_stage_choice: self.router.char_select.selected_stage_choice,
-            saved_difficulty: self.router.char_select.difficulty,
-            saved_start_hp: self.router.char_select.start_hp,
-            saved_unlock: self.router.input.cheat_lf2net,
-            saved_helpers: self.router.input.cheat_herofighter,
-            saved_debug: self.router.input.frame_debugger_active,
-        };
+    /// What [`Self::enter_room_battle`] is about to replace.
+    fn current_setup(&self) -> SavedSetup {
+        SavedSetup {
+            slots: self.router.char_select.slots,
+            mode: self.router.char_select.selected_mode,
+            bg_id: self.router.char_select.selected_bg_id,
+            stage_choice: self.router.char_select.selected_stage_choice,
+            difficulty: self.router.char_select.difficulty,
+            start_hp: self.router.char_select.start_hp,
+            unlock: self.router.input.cheat_lf2net,
+            helpers: self.router.input.cheat_herofighter,
+            debug: self.router.input.frame_debugger_active,
+        }
+    }
 
-        self.router.char_select.slots = players;
+    /// Sets a match of a room up. Every computer in the room gets the same one from this.
+    fn enter_room_battle(&mut self, setup: &RoomSetup, seats: [CharSlotUi; 8]) {
+        let &RoomSetup {
+            mode, map, seed, ..
+        } = setup;
+        self.router.char_select.slots = seats;
         self.router.input.frame_debugger_active = false;
         self.renderer.set_hitbox_debug(false);
         self.router.input.cheat_lf2net = true;
@@ -1682,8 +1717,8 @@ impl Lf2App {
         };
         self.router.char_select.selected_bg_id = if mode == 0 { map } else { 99 };
         self.router.char_select.selected_stage_choice = if mode == 0 { 0 } else { map + 100 };
-        self.router.char_select.difficulty = difficulty;
-        self.router.char_select.start_hp = start_hp;
+        self.router.char_select.difficulty = setup.difficulty;
+        self.router.char_select.start_hp = setup.start_hp;
         self.router.input.reset();
 
         self.create_shared_world(seed);
@@ -1696,7 +1731,34 @@ impl Lf2App {
         self.accumulator_ms = 0.0;
 
         self.enter_battle_from_loading(false);
-        true
+    }
+
+    /// Leaves a match of a room. The player finds everything as it was before.
+    fn leave_room_battle(&mut self, saved: SavedSetup) {
+        self.accumulator_ms = 0.0;
+
+        self.return_to_menu();
+        self.router.char_select.slots = saved.slots;
+        self.router.char_select.selected_mode = saved.mode;
+        self.router.char_select.selected_bg_id = saved.bg_id;
+        self.router.char_select.selected_stage_choice = saved.stage_choice;
+        self.router.char_select.difficulty = saved.difficulty;
+        self.router.char_select.start_hp = saved.start_hp;
+        self.router.input.cheat_lf2net = saved.unlock;
+        self.router.input.cheat_herofighter = saved.helpers;
+        self.router.input.frame_debugger_active = saved.debug;
+        self.world.cheat_lf2net = saved.unlock;
+        self.world.cheat_herofighter = saved.helpers;
+        self.renderer.set_hitbox_debug(saved.debug);
+        self.router.input.reset();
+        self.world.rng.reset();
+        self.refill_random_table();
+        self.world.stage_runtime.reset_hero_bag();
+        self.world.stage_runtime.current_stage_id = 0;
+        self.world.stage_runtime.current_phase = 0;
+        self.world.survival_runtime.reset();
+        self.router.change_scene(SceneId::Title, Some(&self.vfs));
+        self.render();
     }
 
     pub fn online_step(&mut self, frame: u32, actions: [u32; 4]) -> i32 {
@@ -1741,30 +1803,7 @@ impl Lf2App {
         self.accumulator_ms = 0.0;
         self.online.frame = frame;
 
-        if self.world.mode == GameMode::Stage {
-            // A chapter that was cleared leads to the next one. Only the ending ends the match.
-            if self.world.curtain_active {
-                self.online.result = 1;
-            } else if !self.world.stage_runtime.cleared && self.world.round_counter >= 80 {
-                self.online.result = -1;
-            }
-        } else if self.world.mode == GameMode::Vs {
-            // The score board waits for the host, who can let the match go on. It is over when
-            // the host leaves it, or says nothing for too long.
-            let waiting = (144..350).contains(&self.world.round_counter);
-            self.online.board_ticks = if waiting {
-                self.online.board_ticks + 1
-            } else {
-                0
-            };
-            if self.world.round_counter >= 350 || self.online.board_ticks >= ROOM_BOARD_WAIT {
-                self.online.result = if self.world.winning_team > 0 {
-                    self.world.winning_team
-                } else {
-                    -1
-                };
-            }
-        }
+        self.online.result = room_result(&self.world, &mut self.online.board_ticks);
         if self.online.result != 0 {
             2
         } else {
@@ -1855,32 +1894,9 @@ impl Lf2App {
             return;
         }
         self.online_catchup(false);
-        let saved = self.online.clone();
+        let saved = self.online.saved;
         self.online = OnlineRoomState::default();
-        self.accumulator_ms = 0.0;
-
-        self.return_to_menu();
-        self.router.char_select.slots = saved.saved_slots;
-        self.router.char_select.selected_mode = saved.saved_mode;
-        self.router.char_select.selected_bg_id = saved.saved_bg_id;
-        self.router.char_select.selected_stage_choice = saved.saved_stage_choice;
-        self.router.char_select.difficulty = saved.saved_difficulty;
-        self.router.char_select.start_hp = saved.saved_start_hp;
-        self.router.input.cheat_lf2net = saved.saved_unlock;
-        self.router.input.cheat_herofighter = saved.saved_helpers;
-        self.router.input.frame_debugger_active = saved.saved_debug;
-        self.world.cheat_lf2net = saved.saved_unlock;
-        self.world.cheat_herofighter = saved.saved_helpers;
-        self.renderer.set_hitbox_debug(saved.saved_debug);
-        self.router.input.reset();
-        self.world.rng.reset();
-        self.refill_random_table();
-        self.world.stage_runtime.reset_hero_bag();
-        self.world.stage_runtime.current_stage_id = 0;
-        self.world.stage_runtime.current_phase = 0;
-        self.world.survival_runtime.reset();
-        self.router.change_scene(SceneId::Title, Some(&self.vfs));
-        self.render();
+        self.leave_room_battle(saved);
     }
 
     // =========================================================================
@@ -1932,16 +1948,9 @@ impl Lf2App {
             self.rollback_end();
         }
 
-        let saved_slots = self.router.char_select.slots;
-        let saved_mode = self.router.char_select.selected_mode;
-        let saved_bg_id = self.router.char_select.selected_bg_id;
-        let saved_stage_choice = self.router.char_select.selected_stage_choice;
-        let saved_difficulty = self.router.char_select.difficulty;
-        let saved_start_hp = self.router.char_select.start_hp;
-        let saved_interp = self.visual_interp.enabled;
+        let saved = self.current_setup();
 
         let mut players = [CharSlotUi::default(); 8];
-        let mut remote_peers = Vec::new();
         let playable_count = db.roster.len() - 1;
         for (slot, ui) in players.iter_mut().enumerate() {
             if (mask & (1u8 << (slot as u8))) == 0 {
@@ -1956,12 +1965,6 @@ impl Lf2App {
                 roster_idx: r_idx,
                 team,
             };
-            if slot != local_slot as usize {
-                remote_peers.push(RemotePeerConfig {
-                    peer_id: PeerId(slot as u8),
-                    player_slots: vec![slot],
-                });
-            }
         }
 
         self.router.char_select.slots = players;
@@ -1985,17 +1988,38 @@ impl Lf2App {
         self.world.cheat_lf2net = true;
         self.world.cheat_herofighter = false;
 
-        let sim_world = self.world.clone();
-        let sim = WorldRollbackSim::new(sim_world, db);
+        let sim = MatchSim::direct(self.world.clone(), db);
+        self.open_rollback_session(sim, transport, local_slot as usize, mask, seed, saved);
+        true
+    }
+
+    /// Runs the battle that was just set up as a rollback match from here on. `mask` has a bit for
+    /// every seat of a human. The number of the seat stands for the computer of that player.
+    fn open_rollback_session(
+        &mut self,
+        sim: MatchSim,
+        transport: RollbackTransport,
+        local_slot: usize,
+        mask: u8,
+        seed: u32,
+        saved: SavedSetup,
+    ) {
+        let others = (0..8).filter(|&slot| mask & 1 << slot != 0 && slot != local_slot);
         let cfg = SessionConfig {
             local_peer_id: PeerId(local_slot as u8),
             player_count: mask.count_ones() as usize,
-            local_players: vec![local_slot as usize],
-            remote_peers,
+            local_players: vec![local_slot],
+            remote_peers: others
+                .map(|slot| RemotePeerConfig {
+                    peer_id: PeerId(slot as u8),
+                    player_slots: vec![slot],
+                })
+                .collect(),
             spectator_delay_frames: 2,
             game: self.game_identity(),
         };
 
+        let saved_interp = self.visual_interp.enabled;
         self.visual_interp.enabled = true;
         self.visual_interp.reset();
         self.capture_drawn_places();
@@ -2004,25 +2028,121 @@ impl Lf2App {
             sim,
             transport,
             cfg,
-            local_slot as usize,
             mask,
-            mode,
-            map,
-            difficulty,
             seed,
-            saved_slots,
-            saved_mode,
-            saved_bg_id,
-            saved_stage_choice,
-            saved_difficulty,
+            saved,
             saved_interp,
         ));
-        if let Some(rb) = self.rollback.as_mut() {
-            rb.saved_start_hp = saved_start_hp;
-        }
         // Again, now that the match counts as online and must not stop for a Loading scene later.
         self.begin_battle_prewarm();
+    }
+
+    /// The version of the rules by which this client plays rollback matches in a room, or 0 if it
+    /// cannot do so at the moment. The room uses rollback if everybody names the same number.
+    ///
+    /// In lockstep Lua runs after a tick and keeps state of its own, which would not go back with
+    /// the world. It does so as soon as a mod brings a fighter, an item or a hook of a stage along,
+    /// and then only lockstep is safe.
+    pub fn rollback_rules(&self) -> u32 {
+        if self.lua.has_any_hooks() {
+            0
+        } else {
+            u32::from(ROLLBACK_RULES)
+        }
+    }
+
+    /// Sets a match of a room up that stays in step by rollback. It waits for
+    /// [`Self::rollback_start`]. `false` if this client cannot play it.
+    ///
+    /// Whoever calls this carries the datagrams between the players: [`Self::rollback_receive`]
+    /// and [`Self::rollback_take_datagram`].
+    pub fn rollback_begin_room(&mut self, setup: &RoomSetup) -> bool {
+        if self.rollback_rules() == 0 || !START_HP_CHOICES.contains(&setup.start_hp) {
+            return false;
+        }
+        let Some(seats) = self.room_seats(setup) else {
+            return false;
+        };
+        let Some(db) = self.db.clone() else {
+            return false;
+        };
+        self.leave_every_match();
+        self.room_outcome = None;
+
+        let saved = self.current_setup();
+        self.enter_room_battle(setup, seats);
+        let humans = (0..seats.len()).filter(|&seat| seats[seat].joined && seats[seat].is_human);
+        let mask = humans.fold(0, |mask, seat| mask | 1 << seat);
+        let sim = MatchSim::room(self.world.clone(), db);
+        let transport = RollbackTransport::Wasm(WasmDatagramQueue::new());
+        let local_slot = setup.local as usize;
+        self.open_rollback_session(sim, transport, local_slot, mask, setup.seed, saved);
         true
+    }
+
+    /// The match of the room, if it stays in step by rollback.
+    fn room_rollback(&mut self) -> Option<&mut RollbackMatchSession> {
+        self.rollback.as_mut().filter(|rb| rb.is_room())
+    }
+
+    /// Stands for the state at the beginning of a rollback match of a room. The players compare it
+    /// before they start.
+    pub fn rollback_start_hash(&self) -> u32 {
+        let rb = self.rollback.as_ref().filter(|rb| rb.is_held_back());
+        rb.map_or(0, |rb| rb.session.sim.world.state_hash32())
+    }
+
+    /// Lets the match of [`Self::rollback_begin_room`] begin.
+    pub fn rollback_start(&mut self) -> bool {
+        let Some(rb) = self.rollback.as_mut().filter(|rb| rb.is_held_back()) else {
+            return false;
+        };
+        rb.start();
+        self.accumulator_ms = 0.0;
+        true
+    }
+
+    /// Runs the ticks that are due at `now_ms` without drawing anything, for a host that shows no
+    /// pictures at the moment. `false` if there is no rollback match.
+    ///
+    /// The time is that of [`Self::frame_tick`]. Both can be mixed at will.
+    pub fn rollback_advance(&mut self, now_ms: f64) -> bool {
+        if self.rollback.is_some() {
+            let dt_ms = self.ms_since_last_frame(now_ms);
+            self.run_logic(dt_ms);
+        }
+        self.rollback.is_some()
+    }
+
+    /// Takes in a datagram that the relay got from the player in seat `from`.
+    pub fn rollback_receive(&mut self, from: u32, data: &[u8]) -> bool {
+        let from = u8::try_from(from).map(PeerId);
+        let rb = self.room_rollback();
+        rb.is_some_and(|rb| from.is_ok_and(|from| rb.receive_from(from, data)))
+    }
+
+    /// The next datagram to send, with the seat of the player whom it is for.
+    pub fn rollback_take_datagram(&mut self) -> Option<(u8, Vec<u8>)> {
+        let (to, data) = self.rollback.as_mut()?.take_datagram()?;
+        Some((to.0, data))
+    }
+
+    pub fn rollback_clear_input(&mut self) {
+        if let Some(rb) = self.rollback.as_mut() {
+            rb.clear_input();
+        }
+    }
+
+    /// Where the rollback match of the room is.
+    pub fn rollback_phase(&self) -> RoomPhase {
+        let rb = self.rollback.as_ref().filter(|rb| rb.is_room());
+        rb.map_or(RoomPhase::None, RollbackMatchSession::phase)
+    }
+
+    /// How the last rollback match of a room ended, also after [`Self::rollback_end`]. `None`
+    /// until that is certain.
+    pub fn rollback_outcome(&self) -> Option<RoomOutcome> {
+        self.room_outcome
     }
 
     /// Starts a zero-local-delay GGPO rollback session over `WasmDatagramQueue`
@@ -2107,8 +2227,14 @@ impl Lf2App {
     /// un-see (music, jingles, the return to the menu) waits until its tick is confirmed. After a
     /// match has ended, the call that would run the next tick closes the session and returns
     /// `None`.
+    ///
+    /// A match of a room begins and ends when the room says so, never in here.
     pub fn rollback_step_local_tick(&mut self) -> Option<TickReport> {
-        if self.rollback.as_mut()?.may_close() {
+        let rb = self.rollback.as_mut()?;
+        if rb.is_held_back() {
+            return Some(rb.last_report.clone());
+        }
+        if rb.may_close() {
             self.rollback_end();
             return None;
         }
@@ -2197,6 +2323,9 @@ impl Lf2App {
                 rb.finish();
             }
         }
+        if let Some(rb) = self.room_rollback() {
+            self.room_outcome = rb.outcome();
+        }
         Some(report)
     }
 
@@ -2251,15 +2380,18 @@ impl Lf2App {
         let Some(rb) = self.rollback.take() else {
             return;
         };
-        self.return_to_menu();
-        self.router.char_select.slots = rb.saved_slots;
-        self.router.char_select.selected_mode = rb.saved_mode;
-        self.router.char_select.selected_bg_id = rb.saved_bg_id;
-        self.router.char_select.selected_stage_choice = rb.saved_stage_choice;
-        self.router.char_select.difficulty = rb.saved_difficulty;
-        self.router.char_select.start_hp = rb.saved_start_hp;
         self.visual_interp.enabled = rb.saved_interp;
         self.visual_interp.reset();
+        if rb.is_room() {
+            return self.leave_room_battle(rb.saved);
+        }
+        self.return_to_menu();
+        self.router.char_select.slots = rb.saved.slots;
+        self.router.char_select.selected_mode = rb.saved.mode;
+        self.router.char_select.selected_bg_id = rb.saved.bg_id;
+        self.router.char_select.selected_stage_choice = rb.saved.stage_choice;
+        self.router.char_select.difficulty = rb.saved.difficulty;
+        self.router.char_select.start_hp = rb.saved.start_hp;
         self.router.input.reset();
         self.world.cheat_lf2net = self.router.input.cheat_lf2net;
         self.world.cheat_herofighter = self.router.input.cheat_herofighter;
@@ -2439,7 +2571,7 @@ impl Lf2App {
                     }
                 }
                 WorldEvent::ReturnToMenu => {
-                    if !self.online.active {
+                    if !self.in_room_match() {
                         let ended = self.world.survival_runtime.is_curtain_finished();
                         next_scene = Some(match self.world.mode {
                             GameMode::Battle => SceneId::BattleSetup,
@@ -2623,14 +2755,20 @@ impl Lf2App {
     /// Advances the fixed-timestep accumulator (`33ms` normal / `3ms` fast-forward), renders
     /// the picture if [`Self::needs_render`], and returns `false` if a clean exit was requested.
     pub fn tick_with_dt_ms(&mut self, dt_ms: f64) -> bool {
+        let goes_on = self.run_logic(dt_ms);
+        if goes_on && self.needs_render() {
+            self.render();
+        }
+        goes_on
+    }
+
+    /// All of [`Self::tick_with_dt_ms`] but the picture.
+    fn run_logic(&mut self, dt_ms: f64) -> bool {
         if self.quit_requested {
             return false;
         }
         self.notice_late_files();
         if self.prewarm.is_waiting() && self.tick_loading(dt_ms) {
-            if self.needs_render() {
-                self.render();
-            }
             return true;
         }
         let step = self.logic_step_ms();
@@ -2660,9 +2798,6 @@ impl Lf2App {
         } else {
             1.0
         };
-        if self.needs_render() {
-            self.render();
-        }
         !self.quit_requested
     }
 
@@ -2684,12 +2819,22 @@ impl Lf2App {
 
     /// Browser `requestAnimationFrame` tick driven by `lf2_frame_tick(now_ms)`.
     pub fn frame_tick(&mut self, now_ms: f64) {
-        let dt = match self.last_frame_time_ms {
-            Some(prev) if now_ms >= prev => now_ms - prev,
-            _ => TICK_STEP_BATTLE_MS as f64,
-        };
-        self.last_frame_time_ms = Some(now_ms);
+        let dt = self.ms_since_last_frame(now_ms);
         let _ = self.tick_with_dt_ms(dt);
+    }
+
+    fn ms_since_last_frame(&mut self, now_ms: f64) -> f64 {
+        match self.last_frame_time_ms {
+            // The time stamp of a picture may be older than the last `rollback_advance`. That must
+            // not count as another tick.
+            Some(prev) if now_ms < prev && self.in_room_match() => return 0.0,
+            Some(prev) if now_ms >= prev => {
+                self.last_frame_time_ms = Some(now_ms);
+                return now_ms - prev;
+            }
+            _ => self.last_frame_time_ms = Some(now_ms),
+        }
+        TICK_STEP_BATTLE_MS as f64
     }
 
     /// Draws the current scene (either Battle compositor or one of the 9 non-battle scenes)
@@ -2716,13 +2861,11 @@ impl Lf2App {
                 let cfg = BattleRenderConfig {
                     hitbox_debug: self.router.input.frame_debugger_active,
                     local_slot: self
-                        .online
-                        .active
-                        .then_some(self.online.local as usize)
+                        .room_seat()
                         .or_else(|| self.rollback.as_ref().map(|r| r.local_slot)),
                     visual_overrides,
                     visual_camera_dx,
-                    host_decides: self.online.active,
+                    host_decides: self.in_room_match(),
                     ..Default::default()
                 };
                 render_battle_world(
@@ -2746,7 +2889,7 @@ impl Lf2App {
                     .rollback
                     .as_ref()
                     .and_then(RollbackMatchSession::notice)
-                    .or_else(|| self.room_notice.clone().filter(|_| self.online.active));
+                    .or_else(|| self.room_notice.clone().filter(|_| self.in_room_match()));
                 if let Some((text, [r, g, b])) = &online_notice {
                     // Just above the volume bar.
                     self.renderer.draw_text(text, 4, 0x1FC, *r, *g, *b, 1, true);
@@ -2797,20 +2940,22 @@ impl Lf2App {
             snap.edition_idx = db.edition.as_index();
         }
 
-        snap.online = self.online.active;
-        snap.local_slot = if self.online.active {
-            self.online.local
-        } else {
-            -1
+        let seat = self.room_seat();
+        snap.online = seat.is_some();
+        snap.local_slot = seat.map_or(-1, |seat| seat as i32);
+        (snap.online_frame, snap.online_result) = match self.rollback.as_ref() {
+            Some(rb) if rb.is_room() => {
+                let result = rb.outcome().map_or(0, |outcome| outcome.result);
+                (rb.last_report.tick, result)
+            }
+            _ => (self.online.frame, self.online.result),
         };
-        snap.online_frame = self.online.frame;
-        snap.online_result = self.online.result;
         snap.in_battle = self.in_battle();
         snap.paused = self.world.battle_paused;
         snap.fast_forward = self.world.fast_forward;
         snap.unlimited_mp = self.world.unlimited_mp;
         snap.function_locked = self.world.fkey_state == 2;
-        snap.function_unlocked = !self.online.active && self.world.can_use_battle_helpers();
+        snap.function_unlocked = !self.in_room_match() && self.world.can_use_battle_helpers();
         snap.stage_mode = self.world.mode == GameMode::Stage;
         snap.round_ending = self.world.round_counter != 0;
         snap.can_rematch = self.can_rematch();
@@ -2889,11 +3034,7 @@ impl Lf2App {
                 &snap.fighters,
             );
 
-            let opps = compute_world_visible_opponents(
-                &self.world,
-                db,
-                self.online.active.then_some(self.online.local as usize),
-            );
+            let opps = compute_world_visible_opponents(&self.world, db, seat);
             snap.opponents = opps
                 .into_iter()
                 .map(|e| OpponentJson {

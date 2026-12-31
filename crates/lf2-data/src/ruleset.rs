@@ -398,8 +398,11 @@ impl EditionRuleset {
     }
 
     /// Derives the complete 14-trait `FileTraits` bundle for a loaded `FileDef`.
+    ///
+    /// This has to be the ruleset of the edition the file comes from. Ids in the result are those of
+    /// that edition as well, so look them up with `AssetDb::resolve_ref`.
     pub fn derive_traits(&self, file: &FileDef) -> FileTraits {
-        let id = file.id;
+        let id = file.original_id;
 
         // 1. SuperArmor
         let super_armor = if self.super_armor_boss_ids.contains(&id) {

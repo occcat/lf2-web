@@ -446,7 +446,13 @@ impl SoundPathCache {
 /// Immutable parsed representation of a single `.dat` entity/weapon/projectile file (`file_t`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileDef {
+    /// Unique among all loaded objects, see [`lf2_core::GUEST_ID_SPAN`].
     pub id: u32,
+    /// What the edition it comes from calls it. The same as `id` for everything but guests. Rules
+    /// about certain objects compare this one, and so does what the `.dat` files say.
+    pub original_id: u32,
+    /// Position of its edition in `AssetDb::guests`, or `None` for the edition being played.
+    pub guest: Option<u8>,
     pub obj_type: u32,
     pub source_path: String,
     pub name: String,
@@ -491,6 +497,8 @@ impl FileDef {
     pub fn new(id: u32, obj_type: u32) -> Self {
         Self {
             id,
+            original_id: id,
+            guest: None,
             obj_type,
             source_path: String::new(),
             name: "none".into(),

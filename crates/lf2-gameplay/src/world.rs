@@ -26,17 +26,49 @@ use crate::teleport::teleport_entity;
 use crate::tournament::{TournamentManager, TournamentMatch};
 use crate::weapon::{world_process_weapons, world_validate_weapon_holders};
 use lf2_core::{
-    Edition, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
-    UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BAT_BALL_DAT, BEER_DAT, BOOMERANG_DAT,
-    BROKEN_WEAPON_DAT, CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT,
-    FIRZEN_BALL_DAT, FIRZEN_DAT, HENRY_ARROW1_DAT, HOE_DAT, ICE_SWORD_DAT, ITR_HEAL, JULIAN_DAT,
-    KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_DAT, LOUIS_WRISTER_DAT, MAX_OBJECTS,
-    MILK_DAT, RUDOLF_DAT, STATE_BURNING, STATE_DRINKING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE,
+    Edition, FileIdx, GameMode, Lf2Prng, ObjSlot, ReplayFrame10, ReplayFuncBits, ReplayUnlockBits,
+    UiSoundId, VirtualKey, VisualRng, BASEBALL_DAT, BEER_DAT, BOOMERANG_DAT, BROKEN_WEAPON_DAT,
+    CRIMINAL_DAT, ETC_DAT, FACING_LEFT, FACING_RIGHT, FIREN_FLAME_DAT, HENRY_ARROW1_DAT, HOE_DAT,
+    ICE_SWORD_DAT, ITR_HEAL, KNIFE_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_WRISTER_DAT,
+    MAX_OBJECTS, MILK_DAT, STATE_BURNING, STATE_DRINKING, STATE_FALLING, STATE_FIRE_RUN, STATE_ICE,
     STATE_LYING, STATE_ROWING, STATE_SELF_DESPAWN, STATE_SELF_HEAL, STICK_DAT, STONE_DAT,
     TELEPORT_TO_ENEMY, TELEPORT_TO_TEAM, TYPE_ATTACK, TYPE_CHARACTER, TYPE_DRINK,
     TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON, TYPE_THROW_WEAPON, WOODEN_BOX_DAT,
 };
 use lf2_data::{AssetDb, BackgroundDef, FileDef};
+
+/// What a state makes of the object that is in it when its tick begins. The numbers mean objects of the
+/// edition that the object comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FormChange {
+    /// State 9995: a character turns into LouisEX.
+    LouisEx,
+    /// States 4000 to 4999. Not part of 2.0a. Going by the data of NTSD, which is the only one to use
+    /// it, the object goes on with the same frame of the other one.
+    SameFrame(u32),
+    /// States 8000 to 8999: the object starts over as the other one.
+    Afresh(u32),
+    /// State 9996: a character bursts out of the armour of Louis.
+    ShedArmour,
+}
+
+impl FormChange {
+    const fn of_state(state: u32) -> Option<Self> {
+        match state {
+            4000..=4999 => Some(Self::SameFrame(state - 4000)),
+            8000..=8999 => Some(Self::Afresh(state - 8000)),
+            9995 => Some(Self::LouisEx),
+            9996 => Some(Self::ShedArmour),
+            _ => None,
+        }
+    }
+}
+
+/// The file 998 or 999, with the effects that all objects share, for something that happens to an
+/// object of `from`. That is the one of its own edition, or without it the one being played.
+fn effect_file(db: &AssetDb, from: FileIdx, id: u32) -> Option<(FileIdx, &FileDef)> {
+    db.file_by_ref(from, id).or_else(|| db.file_by_id(id))
+}
 
 /// Secret cheat virtual-key codes matching `app.cpp::dispatch_fkey_action`.
 pub const FKEY_SECRET_LF2NET: u8 = 0xFE;
@@ -716,7 +748,11 @@ impl WorldState {
         let Some(file) = db.file(obj.file_idx) else {
             return false;
         };
-        if obj.weapon_type < 0 || obj.blink_time <= -70 || file.id == 0xdf || file.id == 0xe0 {
+        let without = db.traits(obj.file_idx);
+        if obj.weapon_type < 0
+            || obj.blink_time <= -70
+            || without.is_some_and(|traits| traits.roster_meta.hide_shadow)
+        {
             return false;
         }
         if let Some(fr) = file.frames.get(obj.frame_id1 as usize) {
@@ -1418,30 +1454,33 @@ impl WorldState {
 
     /// Undoes transformations and fusions.
     pub(crate) fn revert_forms(&mut self, db: &AssetDb) {
-        let louis_fidx = db.file_idx_by_id(LOUIS_DAT);
         for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
                 continue;
             }
-            let (uid, fid_opt, fusion_state, fusion_partner, fusion_self_id, fusion_partner_id) = {
+            let (uid, fidx, fusion_state, fusion_partner, fusion_self_id, fusion_partner_id) = {
                 let obj = &self.pool.slots[i];
                 (
                     obj.uid,
-                    db.file(obj.file_idx).map(|f| f.id),
+                    obj.file_idx,
                     obj.fusion_state,
                     obj.fusion_partner,
                     obj.fusion_self_id,
                     obj.fusion_partner_id,
                 )
             };
-            let Some(file_id) = fid_opt else {
+            if db.file(fidx).is_none() {
                 continue;
-            };
+            }
             if uid < 0 {
-                // ntsd_pein_no_louis_revert_p5
-                if db.edition != Edition::Ntsd && file_id == LOUISE_EX_DAT && !self.cheat_lf2net {
-                    if let Some(lf) = louis_fidx {
-                        self.pool.slots[i].file_idx = lf;
+                // LouisEX, who is somebody else in NTSD.
+                let was = db
+                    .traits(fidx)
+                    .and_then(|traits| traits.transform_policy.revert_on_round_end_to)
+                    .filter(|_| !self.cheat_lf2net);
+                if let Some(id) = was {
+                    if let Some(louis) = db.resolve_ref(fidx, id) {
+                        self.pool.slots[i].file_idx = louis;
                     }
                 } else if fusion_state >= 0 {
                     self.pool.slots[i].fusion_state = -1;
@@ -1559,7 +1598,8 @@ impl WorldState {
         ai_control_object(&mut self.pool, db, &mut self.rng, id, params);
         let object = &mut self.pool.slots[slot];
         if let Some(file) = db.file(object.file_idx) {
-            ai_end_endless_move(object, db.edition, file, &mut self.rng);
+            let edition = db.home_edition(object.file_idx);
+            ai_end_endless_move(object, edition, file, &mut self.rng);
         }
     }
 
@@ -1628,8 +1668,6 @@ impl WorldState {
     }
 
     fn step_loop_2(&mut self, db: &AssetDb) {
-        let etc_entry = db.file_by_id(ETC_DAT);
-
         for i in 0..MAX_OBJECTS {
             if !self.pool.exists[i] {
                 self.corpse_timers.0[i] = 0;
@@ -1650,7 +1688,7 @@ impl WorldState {
                 &mut self.pool.slots[i],
                 file,
                 traits,
-                db.edition,
+                db.home_edition(fidx),
                 &mut self.audio_events,
                 self.counter_12,
             );
@@ -1685,6 +1723,7 @@ impl WorldState {
                         obj.hp = obj.join_hp;
                         obj.join_hp = 0;
                         obj.mp = 0;
+                        // Soldiers of the edition being played, whose guests have other numbers.
                         if (30..=36).contains(&file.id) {
                             obj.pic_no_gain = 140;
                         }
@@ -1692,7 +1731,8 @@ impl WorldState {
                         obj.shaking = 10;
                         (obj.x, obj.y, obj.z, obj.exact_place(), obj.team)
                     };
-                    let marker_entry = etc_entry.filter(|(_, f)| f.frames.is_present(6));
+                    let marker_entry =
+                        effect_file(db, fidx, ETC_DAT).filter(|(_, f)| f.frames.is_present(6));
                     if let (Some(ms), Some((ef_idx, ef_def))) =
                         (self.pool.find_free_slot(50), marker_entry)
                     {
@@ -2034,19 +2074,19 @@ impl WorldState {
 
     /// Whether the character in `slot` is a clone that falls because its master has fallen or left.
     ///
-    /// The original has no such rule, and neither have the other editions here. In NTSD some clones
+    /// The original has no such rule, and only clones from NTSD go by it. There some clones
     /// call on more clones, Naruto's above all. With full MP each, they would fill the arena long
     /// after whoever started it has fallen. See `docs/original-parity.md`.
     ///
     /// The master may be an object that brought the character on, such as the wind (204) that brings
     /// some of Naruto's clones. Leaving those out would let the arena fill all the same. Such an
     /// object is gone within a few ticks, and its slot soon belongs to something else.
-    fn falls_with_master(&self, edition: Edition, slot: usize) -> bool {
+    fn falls_with_master(&self, db: &AssetDb, slot: usize) -> bool {
         let clone = &self.pool.slots[slot];
         let Ok(master) = usize::try_from(clone.clone) else {
             return false;
         };
-        edition == Edition::Ntsd
+        db.home_edition(clone.file_idx) == Edition::Ntsd
             && clone.hp > 0
             && !(self.pool.exists[master]
                 && self.pool.slots[master].births == clone.master_births
@@ -2105,7 +2145,8 @@ impl WorldState {
             }
         }
 
-        // Random sky weapon drop (weapon_count < 4 && rng(0, 200) == 0)
+        // Random sky weapon drop (weapon_count < 4 && rng(0, 200) == 0). Only weapons of the edition
+        // being played, whose guests have other numbers.
         if weapon_count < 4 && self.rng.next(0, 200) == 0 {
             let mut cands = Vec::new();
             for (idx, fp) in db.files.iter().enumerate() {
@@ -2123,7 +2164,7 @@ impl WorldState {
                             )))
                     && fp.frames.is_present(0)
                 {
-                    cands.push(lf2_core::FileIdx(idx as u16));
+                    cands.push(FileIdx(idx as u16));
                 }
             }
             if !cands.is_empty() {
@@ -2182,57 +2223,52 @@ impl WorldState {
     }
 
     fn step_loop_3<O: SimObserver>(&mut self, db: &AssetDb, input: &FrameInput, observer: &mut O) {
-        let broken_entry = db.file_by_id(BROKEN_WEAPON_DAT);
-        let etc_entry = db.file_by_id(ETC_DAT);
-        let lex_fidx = db.file_idx_by_id(LOUISE_EX_DAT);
-        let armour_entry = db.file_by_id(LOUIS_ARMOUR_DAT);
-        let wrister_entry = db.file_by_id(LOUIS_WRISTER_DAT);
-
         for i in 0..MAX_OBJECTS {
             // Objects released earlier in this loop are among them if their slot comes later.
             if !self.pool.exists[i] {
                 continue;
             }
-            let Some(pre_file) = db.file(self.pool.slots[i].file_idx) else {
+            let pre_fidx = self.pool.slots[i].file_idx;
+            let Some(pre_file) = db.file(pre_fidx) else {
                 continue;
             };
 
-            if pre_file.obj_type == TYPE_CHARACTER && self.falls_with_master(db.edition, i) {
+            if pre_file.obj_type == TYPE_CHARACTER && self.falls_with_master(db, i) {
                 let clone = &mut self.pool.slots[i];
                 (clone.hp, clone.dark_hp) = (0, 0);
             }
 
-            if let Some(pre_fr) = pre_file.frames.get(self.pool.slots[i].frame_id1 as usize) {
-                let pre_state = pre_fr.state;
-                if pre_file.obj_type == TYPE_CHARACTER && pre_state == 9995 {
-                    if let Some(lex) = lex_fidx {
+            let is_character = pre_file.obj_type == TYPE_CHARACTER;
+            let pre_frame = pre_file.frames.get(self.pool.slots[i].frame_id1 as usize);
+            match pre_frame.and_then(|frame| FormChange::of_state(frame.state)) {
+                Some(FormChange::LouisEx) if is_character => {
+                    if let Some(lex) = db.resolve_ref(pre_fidx, LOUISE_EX_DAT) {
                         self.pool.slots[i].file_idx = lex;
                     }
                     self.pool.slots[i].frame_id1 = 0;
-                } else if (4000..5000).contains(&pre_state) {
-                    // Not part of 2.0a. Going by the data of NTSD, which is the only one to use it, the
-                    // object goes on with the same frame of the other one.
-                    if let Some(tf) = db.file_idx_by_id(pre_state - 4000) {
+                }
+                Some(FormChange::SameFrame(id)) => {
+                    if let Some((form, file)) = db.file_by_ref(pre_fidx, id) {
                         let obj = &mut self.pool.slots[i];
-                        obj.file_idx = tf;
-                        if !db
-                            .file(tf)
-                            .is_some_and(|f| f.frames.is_present(obj.frame_id1 as i32))
-                        {
+                        obj.file_idx = form;
+                        if !file.frames.is_present(obj.frame_id1 as i32) {
                             obj.frame_id1 = 0;
                         }
                         obj.pic_no_gain = 0;
                     }
-                } else if pre_state > 7999 && pre_state < 9000 {
-                    if let Some(tf) = db.file_idx_by_id(pre_state - 8000) {
-                        self.pool.slots[i].file_idx = tf;
+                }
+                Some(FormChange::Afresh(id)) => {
+                    if let Some(form) = db.resolve_ref(pre_fidx, id) {
+                        self.pool.slots[i].file_idx = form;
                     }
                     self.pool.slots[i].frame_id1 = 0;
                     self.pool.slots[i].pic_no_gain = 140;
-                } else if pre_file.obj_type == TYPE_CHARACTER
-                    && pre_state == 9996
-                    && self.pool.slots[i].wait_counter == 1
+                }
+                Some(FormChange::ShedArmour)
+                    if is_character && self.pool.slots[i].wait_counter == 1 =>
                 {
+                    let wrister = db.file_by_ref(pre_fidx, LOUIS_WRISTER_DAT);
+                    let armour = db.file_by_ref(pre_fidx, LOUIS_ARMOUR_DAT);
                     let (ox, oy, oz) = (
                         self.pool.slots[i].x,
                         self.pool.slots[i].y,
@@ -2242,9 +2278,7 @@ impl WorldState {
                         let Some(s) = self.pool.find_free_slot(50) else {
                             break;
                         };
-                        let Some((pf_idx, pf_def)) =
-                            (if p == 4 { armour_entry } else { wrister_entry })
-                        else {
+                        let Some((pf_idx, pf_def)) = (if p == 4 { armour } else { wrister }) else {
                             continue;
                         };
                         let sx = ox + self.rng.next(0x9b, 7) - 3;
@@ -2290,6 +2324,7 @@ impl WorldState {
                         self.pool.exists[s.as_usize()] = true;
                     }
                 }
+                _ => {}
             }
 
             // Re-fetch active file after potential 9995/4xxx/8xxx transform
@@ -2326,14 +2361,10 @@ impl WorldState {
                     } else {
                         obj.hp.min(500)
                     };
-                    // edition_boss_mp_regen_and_old_kind2_frame0_p5
-                    if (db.edition == Edition::Vanilla
-                        && (file.id == FIRZEN_DAT || file.id == JULIAN_DAT))
-                        || (db.edition.is_kate()
-                            && (file.id == 38 || file.id == FIRZEN_DAT || file.id == JULIAN_DAT))
-                    {
-                        eff_hp /= 2;
-                    }
+                    // Bosses recover it as if they had half as much.
+                    eff_hp /= db
+                        .traits(fidx)
+                        .map_or(1, |traits| traits.mp_regen.hp_divisor);
                     obj.mp += (500 - eff_hp) / 100 + 1;
                 }
                 if self.unlimited_mp && obj.mp < 500 {
@@ -2425,7 +2456,7 @@ impl WorldState {
                         && self.pool.slots[i].wait_counter == 0
                         && !(self.pool.slots[i].shaking != 0 && file.obj_type == TYPE_CHARACTER)
                 })
-                .map(|cf| (cf.centerx, cf.centery, cf.state, cf.opoint.clone()));
+                .map(|cf| (cf.centerx, cf.centery, cf.state, &cf.opoint));
 
             if let Some((cf_cx, cf_cy, cf_state, op)) = opoint_opt {
                 let mut count = 1usize;
@@ -2434,8 +2465,9 @@ impl WorldState {
                     count = (face_mode / 10) as usize;
                     face_mode %= 10;
                 }
-                let mut spawned_slots = [0usize; MAX_OBJECTS];
-                let mut spawned_count = 0usize;
+                let spawned = db.file_by_ref(fidx, op.oid);
+                // Those of a volley do not hit each other. Most spawn a single object.
+                let mut volley = Vec::new();
 
                 let (
                     obj_owner,
@@ -2466,13 +2498,14 @@ impl WorldState {
 
                 for k in 0..count {
                     let (Some(ns_slot), Some((of_idx, of))) =
-                        (self.pool.find_free_slot(50), db.file_by_id(op.oid))
+                        (self.pool.find_free_slot(50), spawned)
                     else {
                         break;
                     };
                     let ns = ns_slot.as_usize();
-                    spawned_slots[spawned_count] = ns;
-                    spawned_count += 1;
+                    if count > 1 {
+                        volley.push(ns);
+                    }
 
                     let no = &mut self.pool.slots[ns];
                     no.reset_newborn();
@@ -2506,16 +2539,16 @@ impl WorldState {
 
                     if let Some(nfr) = of.frames.get(no.frame_id1 as usize) {
                         let nstate = nfr.state;
+                        let traits = db.traits(of_idx);
                         if (nstate == 3000 || nstate == 1002 || nstate == 3006)
-                            && of.id != FIRZEN_BALL_DAT
-                            && of.id != BAT_BALL_DAT
+                            && !traits.is_some_and(|traits| traits.roster_meta.exclude_z_aim)
                         {
                             if obj_click_up && !obj_click_down {
                                 no.z_velocity = -2.5;
                             } else if obj_click_down {
                                 no.z_velocity = 2.5;
                             }
-                            if of.id == FIREN_FLAME_DAT {
+                            if of.original_id == FIREN_FLAME_DAT {
                                 no.z_velocity *= 0.25;
                             }
                         }
@@ -2529,10 +2562,10 @@ impl WorldState {
                     // ntsd_shadow_clone_master: wind relays (id=204) only survive a few ticks;
                     // owner is a player seat, not necessarily the packed world slot index.
                     if of.obj_type == TYPE_CHARACTER
-                        && db.edition == Edition::Ntsd
-                        && of.id == 33
+                        && db.home_edition(fidx) == Edition::Ntsd
+                        && of.original_id == 33
                         && file.obj_type == TYPE_ATTACK
-                        && file.id == 204
+                        && file.original_id == 204
                     {
                         for k_slot in 0..MAX_OBJECTS {
                             if !self.pool.exists[k_slot] || k_slot == ns {
@@ -2585,14 +2618,14 @@ impl WorldState {
 
                     // clone_hp_and_opoint_kind2_old_weapon_p4
                     if of.obj_type == TYPE_CHARACTER {
-                        let is_illusion_self_clone = db.edition != Edition::Ntsd
-                            && file.id == of.id
-                            && (of.id == RUDOLF_DAT || of.id == JULIAN_DAT);
-                        if is_illusion_self_clone {
-                            no.hp = 10;
-                            no.max_hp = 10;
-                            no.dark_hp = 10;
-                            no.mp = 5;
+                        let policy = db.traits(of_idx).map(|traits| traits.clone_policy);
+                        let illusion = policy
+                            .filter(|policy| of_idx == fidx && policy.is_illusion_on_self_spawn);
+                        if let Some(policy) = illusion {
+                            no.hp = policy.clone_hp;
+                            no.max_hp = policy.clone_hp;
+                            no.dark_hp = policy.clone_hp;
+                            no.mp = policy.clone_mp;
                         }
                     }
 
@@ -2613,8 +2646,8 @@ impl WorldState {
                             if let Some(ow_file) = db.file(ow_fidx) {
                                 let next_oob =
                                     ow_file.frames.get(0).is_some_and(|f0| f0.next >= 1000);
-                                let ntsd_token = db.edition == Edition::Ntsd
-                                    && (ow_file.id == BEER_DAT || ow_file.id == MILK_DAT);
+                                let ntsd_token = db.home_edition(ow_fidx) == Edition::Ntsd
+                                    && matches!(ow_file.original_id, BEER_DAT | MILK_DAT);
                                 if next_oob || ntsd_token {
                                     self.pool.exists[ow_idx] = false;
                                 }
@@ -2628,9 +2661,10 @@ impl WorldState {
                     }
                 }
 
+                let spawned_count = volley.len();
                 if spawned_count > 1 {
                     for a in 0..spawned_count {
-                        let sid = spawned_slots[a];
+                        let sid = volley[a];
                         if (spawned_count & 1) == 0 {
                             if a + 1 < spawned_count / 2 {
                                 self.pool.slots[sid].arest =
@@ -2643,7 +2677,7 @@ impl WorldState {
                         } else if a > spawned_count / 2 {
                             self.pool.slots[sid].arest = ((a - spawned_count / 2) * 2) as i32;
                         }
-                        for &prev_sid in &spawned_slots[..a] {
+                        for &prev_sid in &volley[..a] {
                             self.pool.slots[sid].vrest_of_objects[prev_sid] = 40;
                             self.pool.slots[prev_sid].vrest_of_objects[sid] = 40;
                         }
@@ -2655,7 +2689,7 @@ impl WorldState {
             ) && self.pool.slots[i].weapon_hp < 0
             {
                 self.pool.slots[i].weapon_hp = 0;
-                let wid = file.id;
+                let wid = file.original_id;
                 let pieces = match wid {
                     HOE_DAT | LOUIS_ARMOUR_DAT => 7,
                     STICK_DAT | ICE_SWORD_DAT | LOUIS_WRISTER_DAT => 5,
@@ -2677,7 +2711,7 @@ impl WorldState {
                     self.pool.slots[i].y,
                     self.pool.slots[i].z,
                 );
-                if let Some((bw_idx, bw_def)) = broken_entry {
+                if let Some((bw_idx, bw_def)) = effect_file(db, fidx, BROKEN_WEAPON_DAT) {
                     for p in 0..pieces {
                         let Some(s) = self.pool.find_free_slot(50) else {
                             break;
@@ -2816,7 +2850,7 @@ impl WorldState {
                         self.pool.slots[i].team,
                     );
                     if let (Some(ms), Some((ef_idx, ef_def))) =
-                        (self.pool.find_free_slot(50), etc_entry)
+                        (self.pool.find_free_slot(50), effect_file(db, fidx, ETC_DAT))
                     {
                         let marker = cmd - 100;
                         if ef_def.frames.is_present(marker) {
@@ -2887,7 +2921,7 @@ impl WorldState {
                         world_x: ox,
                         fixed_id: 15,
                     });
-                    if let Some((bw_idx, bw_def)) = broken_entry {
+                    if let Some((bw_idx, bw_def)) = effect_file(db, fidx, BROKEN_WEAPON_DAT) {
                         for k in 0..15i32 {
                             let Some(s) = self.pool.find_free_slot(50) else {
                                 break;
@@ -2938,7 +2972,7 @@ impl WorldState {
                         7
                     };
                     if puffs > 0 {
-                        if let Some((bw_idx, bw_def)) = broken_entry {
+                        if let Some((bw_idx, bw_def)) = effect_file(db, fidx, BROKEN_WEAPON_DAT) {
                             for _ in 0..puffs {
                                 let Some(s) = self.pool.find_free_slot(50) else {
                                     break;
@@ -2985,6 +3019,7 @@ impl WorldState {
             60
         };
         for (idx, wf) in db.files.iter().enumerate() {
+            // As above, no weapons of guests.
             // f8_rain_skip_ntsd_chakra_tokens_p5
             if wf.id >= 100
                 && wf.id < 200
@@ -3004,7 +3039,7 @@ impl WorldState {
                     + self.rng.next(0xd3, 30) * (zw / 30);
                 let w = &mut self.pool.slots[s.as_usize()];
                 w.reset();
-                w.file_idx = lf2_core::FileIdx(idx as u16);
+                w.file_idx = FileIdx(idx as u16);
                 w.weapon_hp = wf.weapon_hp;
                 w.x = sx;
                 w.y = -500;
@@ -3163,7 +3198,7 @@ impl WorldState {
                 {
                     obj.x_position = f64::from(self.stage_player_x_bound);
                 }
-            } else if (file.id == MILK_DAT || file.id == BEER_DAT)
+            } else if matches!(file.original_id, MILK_DAT | BEER_DAT)
                 && (obj.player_index > 0
                     || (self.mode == GameMode::Stage && self.is_survival_stage))
             {

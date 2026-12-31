@@ -5,8 +5,8 @@
 //! (walking, attacks, grabbing, falling, ice, fire, ...) and use the object ids that the edition
 //! rules single out. Nothing is taken from the real game files.
 
-use lf2_core::{Edition, MemoryVfs};
-use lf2_data::{encrypt_dat, AssetDb};
+use lf2_core::{Edition, MemoryVfs, GUEST_ID_SPAN};
+use lf2_data::{encrypt_dat, guest_path, AssetDb};
 use lf2_render::encode_bmp_24bpp_dims;
 use lf2_testkit::dist::edition_db_from_vfs;
 use std::fmt::Write as _;
@@ -131,6 +131,49 @@ pub fn synthetic_vfs() -> MemoryVfs {
 /// The synthetic asset database under one edition's rules.
 pub fn synthetic_db(edition: Edition) -> AssetDb {
     edition_db_from_vfs(edition, &synthetic_vfs())
+}
+
+/// The synthetic asset database under the rules of `edition`, with the same objects once more for each
+/// of `guests` under the rules of that edition.
+///
+/// Fighters bring their clones and swords on one frame later than in [`synthetic_db`], where they never
+/// do: a frame that keys lead to releases nothing. The golden files depend on that.
+pub fn synthetic_db_with_guests(edition: Edition, guests: &[Edition]) -> AssetDb {
+    let vfs = synthetic_vfs();
+    let mut db = db_with_guests(edition, &vfs, guests.iter().map(|&guest| (guest, &vfs)));
+    for file in &mut db.files {
+        let brings = file.frames.get(270).map(|frame| frame.opoint.clone());
+        if let (Some(brings), Some(next)) = (brings, file.frames.get_mut(271)) {
+            next.opoint = brings;
+        }
+    }
+    db
+}
+
+/// An edition with the objects of others, given the files that each of them has at home.
+pub fn db_with_guests<'a>(
+    edition: Edition,
+    own: &MemoryVfs,
+    guests: impl IntoIterator<Item = (Edition, &'a MemoryVfs)>,
+) -> AssetDb {
+    let mut vfs = own.clone();
+    let mut editions = Vec::new();
+    for (guest, files) in guests {
+        let data = files.iter().filter(|(path, _)| !path.ends_with(".bmp"));
+        for (path, bytes) in data {
+            vfs.write_file(&guest_path(guest, path), bytes);
+        }
+        editions.push(guest);
+    }
+    let stages = Some("data/stage.dat");
+    AssetDb::load_from_vfs_with_guests(edition, &vfs, "data/data.txt", stages, &editions)
+        .expect("an edition with guests")
+}
+
+/// The number of an object that takes part as a guest. `guest` is the place of its edition in
+/// [`AssetDb::guests`].
+pub const fn guest_id(guest: u8, original_id: u32) -> u32 {
+    GUEST_ID_SPAN * (guest as u32 + 1) + original_id
 }
 
 const STAGES: &str = "

@@ -242,6 +242,7 @@ pub fn does_attack_success(
     let att_is_convertible_ball = att_traits
         .map(|t| t.energy_convert.convertible_to_freeze_ball)
         .unwrap_or(false);
+    let inj_is_freeze_ball = is_freeze_ball(inj_file, db.traits(inj_fidx));
     let att_can_rescue_weapon = att_traits
         .map(|t| t.weapon_physics.allow_stage_rescue)
         .unwrap_or(false);
@@ -250,10 +251,7 @@ pub fn does_attack_success(
 
     for (itr_id, itr) in a_itrs.iter().enumerate() {
         for bdy in i_bdys {
-            if att_is_convertible_ball
-                && inj_file.id == FREEZE_BALL_DAT
-                && itr.kind != ITR_FORCEFIELD
-            {
+            if att_is_convertible_ball && inj_is_freeze_ball && itr.kind != ITR_FORCEFIELD {
                 break;
             }
             if itr.kind == ITR_CATCH && inj_file.obj_type != TYPE_CHARACTER {
@@ -303,8 +301,8 @@ pub fn does_attack_success(
                 || itr.kind == ITR_WHIRLWIND_WIND)
                 && i_f1.state != STATE_ICE
                 && i_f1.state != STATE_PICKED_CAUGHT
-                && (inj_file.id != FREEZE_COLUMN_DAT
-                    || (att_file.id == FREEZE_COLUMN_DAT
+                && (inj_file.original_id != FREEZE_COLUMN_DAT
+                    || (att_file.original_id == FREEZE_COLUMN_DAT
                         && (i_fid1 % 10 != 5 || !a_fid1.is_multiple_of(10))))
                 && attacker.team == injured.team
                 && attacker.team != 0
@@ -342,8 +340,8 @@ pub fn does_attack_success(
                         inj_file.obj_type,
                         TYPE_LIGHT_WEAPON | TYPE_HEAVY_WEAPON | TYPE_THROW_WEAPON | TYPE_DRINK
                     )
-                    && (inj_file.id != FREEZE_COLUMN_DAT
-                        || (att_file.id == FREEZE_COLUMN_DAT
+                    && (inj_file.original_id != FREEZE_COLUMN_DAT
+                        || (att_file.original_id == FREEZE_COLUMN_DAT
                             && (i_fid1 % 10 != 5 || h_fid1 % 10 != 0)))
                 {
                     break;
@@ -738,7 +736,6 @@ pub fn attack_process(
 
         let a_fid1 = pool.slots[aid].frame_id1 as usize;
         let att_f1 = att_file.frames.get_or_blank(a_fid1).unwrap_or(a_f4);
-        let freeze_ball_fidx = db.file_idx_by_id(FREEZE_BALL_DAT);
 
         let mut early_return = false;
         let mut need_spark: Option<(usize, HitSpark)> = None;
@@ -789,6 +786,7 @@ pub fn attack_process(
                     );
                 } else {
                     let ok = apply_plain_hit(
+                        db,
                         attacker,
                         aid,
                         att_file,
@@ -806,7 +804,6 @@ pub fn attack_process(
                         att_holder_team_owner,
                         inj_held_weapon,
                         inj_catcher_matches,
-                        freeze_ball_fidx,
                         rng,
                         audio,
                         &mut effects,
@@ -954,6 +951,13 @@ fn is_defended_hit(
         && injured.hp > 0
 }
 
+/// Whether an object is a ball that turns other balls into its like. In NTSD the number belongs to
+/// something else.
+fn is_freeze_ball(file: &lf2_data::FileDef, traits: Option<&lf2_data::FileTraits>) -> bool {
+    file.original_id == FREEZE_BALL_DAT
+        && traits.is_some_and(|t| t.energy_convert.converts_energy_balls_to.is_some())
+}
+
 /// The injury of an attack to somebody with this much armour. Below zero it heals.
 fn injury_to(injured: &Object, eff: &Itr) -> i32 {
     if injured.armor_multiplier > 0 {
@@ -1028,6 +1032,7 @@ fn goes_on_at_chest(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_plain_hit(
+    db: &AssetDb,
     attacker: &mut Object,
     aid: usize,
     att_file: &lf2_data::FileDef,
@@ -1045,7 +1050,6 @@ fn apply_plain_hit(
     att_holder: Option<(usize, u32, i32)>,
     inj_held_weapon: Option<(usize, i32)>,
     inj_catcher_matches: bool,
-    freeze_ball_fidx: Option<FileIdx>,
     rng: &mut Lf2Prng,
     audio: &mut Vec<AudioEvent>,
     effects: &mut CombatEffectBuf,
@@ -1053,7 +1057,8 @@ fn apply_plain_hit(
 ) -> bool {
     injured.bdefend = 45;
 
-    // Criminal hostage rescue
+    // Criminal hostage rescue. They belong to the stages of the edition being played, whose guests
+    // have other numbers.
     if inj_file.id == CRIMINAL_DAT {
         let bdys = inj_f1.bdys(&inj_file.frames);
         if bdys.is_empty() || bdys[0].kind < 1001 {
@@ -1233,12 +1238,15 @@ fn apply_plain_hit(
         .map(|t| t.energy_convert.convertible_to_freeze_ball)
         .unwrap_or(false);
 
-    // Flying projectile hitting target (state 3000 -> frame 10)
-    if att_f1.state == 3000
-        && (injured_type == TYPE_CHARACTER
-            || att_file.id != FREEZE_BALL_DAT
-            || !(inj_is_convertible || (inj_file.id == FREEZE_BALL_DAT && injured.frame_id1 != 40)))
-    {
+    // Flying projectile hitting target (state 3000 -> frame 10). A freeze ball goes on through those
+    // that it freezes, and so do two of the same edition. NTSD has something else by that number,
+    // which goes by the second half of the rule only.
+    let goes_through = att_file.original_id == FREEZE_BALL_DAT
+        && ((inj_is_convertible && is_freeze_ball(att_file, att_traits))
+            || (inj_file.original_id == FREEZE_BALL_DAT
+                && inj_file.guest == att_file.guest
+                && injured.frame_id1 != 40));
+    if att_f1.state == 3000 && (injured_type == TYPE_CHARACTER || !goes_through) {
         attacker.frame_id1 = 10;
         attacker.wait_counter = 0;
         attacker.x_velocity = 0.0;
@@ -1384,6 +1392,7 @@ fn apply_plain_hit(
             inj_f1.state
         };
         apply_struck_projectile_reaction(
+            db,
             attacker,
             aid,
             att_file,
@@ -1394,7 +1403,6 @@ fn apply_plain_hit(
             struck_state,
             inj_is_convertible,
             att_holder,
-            freeze_ball_fidx,
             effects,
         );
     }
@@ -1440,6 +1448,7 @@ fn apply_plain_hit(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_struck_projectile_reaction(
+    db: &AssetDb,
     attacker: &mut Object,
     aid: usize,
     att_file: &lf2_data::FileDef,
@@ -1450,11 +1459,12 @@ fn apply_struck_projectile_reaction(
     inj_state: u32,
     inj_is_convertible: bool,
     att_holder: Option<(usize, u32, i32)>,
-    freeze_ball_fidx: Option<FileIdx>,
     effects: &mut CombatEffectBuf,
 ) {
     let att_state = att_f1.state;
     let att_conv = att_traits.and_then(|t| t.energy_convert.converts_energy_balls_to);
+    // Whoever freezes a ball makes it one of their own edition.
+    let frozen = |by: FileIdx| att_conv.and_then(|(ball, _)| db.resolve_ref(by, ball));
 
     if inj_state != 3005 && (inj_state != 3006 || att_state == 3005) {
         if let Some((_, h_team, h_owner)) = att_holder {
@@ -1470,7 +1480,7 @@ fn apply_struck_projectile_reaction(
         injured.pic_x_gain = 0.0;
         injured.z_accl = 0.0;
 
-        if att_file.id == FREEZE_BALL_DAT && inj_is_convertible {
+        if is_freeze_ball(att_file, att_traits) && inj_is_convertible {
             injured.team = attacker.team;
             injured.owner = attacker.owner;
             injured.file_idx = attacker.file_idx;
@@ -1486,7 +1496,7 @@ fn apply_struck_projectile_reaction(
             {
                 injured.frame_id1 = 30;
                 if att_conv.is_some() && att_file.obj_type == TYPE_CHARACTER && inj_is_convertible {
-                    if let Some(fb_idx) = freeze_ball_fidx {
+                    if let Some(fb_idx) = frozen(attacker.file_idx) {
                         injured.file_idx = fb_idx;
                         injured.frame_id2 = injured.frame_id1;
                         injured.frame_id3 = injured.frame_id1;
@@ -1499,7 +1509,7 @@ fn apply_struck_projectile_reaction(
             if let Some((h_slot, h_team, h_owner)) = att_holder {
                 injured.move_counter = h_slot as u32;
                 if att_conv.is_some() && inj_is_convertible {
-                    if let Some(fb_idx) = freeze_ball_fidx {
+                    if let Some(fb_idx) = frozen(attacker.file_idx) {
                         injured.file_idx = fb_idx;
                         injured.frame_id2 = injured.frame_id1;
                         injured.frame_id3 = injured.frame_id1;
@@ -2078,7 +2088,7 @@ fn apply_catch_grab(
     injured.x_velocity = 0.0;
     attacker.x_velocity = 0.0;
     // preserve_bat_grab_facing (99f52ba): keep incoming heading when bat is already on target x
-    if att_file.id != BAT_CHASE_DAT || injured.x != attacker.x {
+    if att_file.original_id != BAT_CHASE_DAT || injured.x != attacker.x {
         attacker.facing = if injured.x < attacker.x {
             FACING_LEFT
         } else {
@@ -2125,7 +2135,7 @@ fn apply_catch_grab(
 
     let mut half_shift = (f64::from(injured.x) - injured.x_position) * 0.5;
     // symmetric_bat_grab_shift (99f52ba): truncate relative shift once for symmetrical chained catches
-    if att_file.id == BAT_CHASE_DAT {
+    if att_file.original_id == BAT_CHASE_DAT {
         half_shift = f64::from(half_shift as i32);
     }
     injured.x_position += half_shift;

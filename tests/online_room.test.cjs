@@ -64,7 +64,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
   const window = {addEventListener() {}}, listeners = {}, beats = [];
   const files = {slow: false, asked: []}; // What the room has asked for. It is here at once unless the page is slow.
   const context = vm.createContext({
-    window, WebSocket, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, setTimeout, clearTimeout, clearInterval() {},
+    window, WebSocket, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, atob, setTimeout, clearTimeout, clearInterval() {},
     setInterval(work, every) { assert.equal(every, 500); beats.push(work); },
     location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {},
     document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [],
@@ -328,13 +328,17 @@ test('changing fighter oneself is not taken for the change of another', async ()
 // An engine that plays a frame when a test says that its time has come. Frame `ending` ends the match.
 function engineOf(ending = Infinity) {
   const engine = {
-    paced: false, due: 0, frame: 0, waiting: [], times: [],
+    paced: false, due: 0, frame: 0, waiting: [], times: [], begun: 0, rushed: 0,
     hash: () => 1000 + engine.frame,
     module: {
-      _lf2_web_online_start_hp: () => 1, _lf2_web_online_begin() { engine.frame = 0; return 1; }, _lf2_web_online_end() {},
-      _lf2_web_online_catchup() {}, _lf2_web_online_clear_input() {}, _lf2_web_online_input: () => 16,
+      _lf2_web_online_start_hp: () => 1, _lf2_web_online_begin() { engine.begun++; engine.frame = 0; return 1; }, _lf2_web_online_end() {},
+      _lf2_web_online_catchup(on) { engine.rushed += on; }, _lf2_web_online_clear_input() {}, _lf2_web_online_input: () => 16,
       _lf2_web_online_hash: () => engine.hash(),
-      _lf2_web_online_step(frame) { engine.frame = frame; return 1; },
+      _lf2_web_online_step(frame) {
+        if (engine.frame === ending) return 0; // Nothing follows the result.
+        engine.frame = frame;
+        return frame === ending ? 2 : 1;
+      },
       _lf2_web_online_pace(paced) { engine.paced = Boolean(paced); },
       _lf2_web_online_receive(time, frame, ...keys) {
         engine.times.push(time);
@@ -342,8 +346,9 @@ function engineOf(ending = Infinity) {
       },
       _lf2_web_online_play() {
         if (!engine.waiting.length || engine.paced && engine.due < engine.waiting[0].frame) return 0;
-        engine.frame = engine.waiting.shift().frame;
-        return engine.frame === ending ? 2 : 1;
+        const result = engine.module._lf2_web_online_step(engine.waiting.shift().frame);
+        if (result !== 1) engine.waiting = [];
+        return result || -1;
       },
     },
   };
@@ -464,6 +469,71 @@ test('nothing is sent or played after the result, and a frame that cannot be pla
   assert.deepEqual(other.sent().map(([type]) => type), ['abort'], 'once');
   assert.match(other.page.notice(), /无法推进/);
   assert.equal(page.notice(), '');
+});
+
+test('a line that breaks around the last frame does not cost the result', async () => {
+  // The relay was ahead of the result, which was at frame 5, when the line broke.
+  const record = (from, to) => ({type: 'history', from, data: Buffer.alloc(4 * (to - from + 1)).toString('base64')});
+  const resume = async ({engine, say, sent, game, prepare}, missing) => {
+    prepare(8, 2);
+    const now = {...game, epoch: 2};
+    if (missing) {
+      await new Promise(done => setTimeout(done, 30));
+      assert.deepEqual(sent().map(([type]) => type), []);
+      say({type: 'room', code: '123456', edition: 'vanilla', phase: 'sync', slot: 1, players: [1, 2].map(team =>
+        ({name: 'P' + team, team, fighter: 1, ready: true, connected: true})), config: {mode: 0, map: 2, difficulty: 1, delay: 3, hp: 500, bots: []}});
+      say({...now, ...record(missing, 6)});
+    }
+    // Everybody is where the relay is, as far as there is anything to play.
+    assert.deepEqual([engine.frame, sent()], [5, [['check', 8, 1005]]]);
+    say({type: 'go', ...now, frame: 8});
+    assert.deepEqual(sent(), [['finish', 5, 1005]], 'and no input');
+    await new Promise(done => setTimeout(done, 30));
+    assert.deepEqual(sent(), [], 'what is left of the record is not asked for');
+  };
+
+  // This page had told the result already.
+  const first = await match({rev: 2, ending: 5});
+  first.say({type: 'go', ...first.game, frame: 0});
+  first.frames(1, 7);
+  first.draw(7);
+  assert.deepEqual(first.sent().at(-1), ['finish', 5, 1005]);
+  await resume(first);
+  assert.deepEqual([first.engine.begun, first.engine.rushed], [1, 0], 'it does not play the match again');
+  // The line can break again before everybody has told it.
+  first.prepare(8, 3);
+  assert.deepEqual(first.sent(), [['check', 8, 1005]]);
+  first.say({type: 'go', ...first.game, epoch: 3, frame: 8});
+  assert.deepEqual(first.sent(), [['finish', 5, 1005]]);
+
+  // This one still had some frames waiting for their time, and finds the result among them.
+  const second = await match({rev: 2, ending: 5});
+  second.say({type: 'go', ...second.game, frame: 0});
+  second.frames(1, 7);
+  second.draw(3);
+  second.sent();
+  second.prepare(8, 2);
+  assert.deepEqual(second.sent(), [['finish', 5, 1005], ['check', 8, 1005]], 'the first belongs to the time before');
+  second.say({type: 'go', ...second.game, epoch: 2, frame: 8});
+  assert.deepEqual(second.sent(), [['finish', 5, 1005]]);
+
+  // These have to catch up, one from the middle and one from the beginning.
+  const third = await match({rev: 2, ending: 5});
+  third.say({type: 'go', ...third.game, frame: 0});
+  third.frames(1, 2);
+  third.draw(2);
+  third.sent();
+  await resume(third, 3);
+  assert.deepEqual([third.engine.begun, third.engine.rushed], [1, 1]);
+  await resume(await match({rev: 2, ending: 5}), 1);
+
+  // The next match is a new one, also for a page that has not heard how the last one ended.
+  first.say({type: 'ended', reason: '对局结束', result: 2});
+  for (const page of [first, second]) {
+    page.prepare(0, 4);
+    page.say({type: 'go', ...page.game, epoch: 4, frame: 0});
+    assert.deepEqual(page.sent().map(([type, frame]) => [type, frame]), [['check', 0], ['input', 1], ['input', 2], ['input', 3]]);
+  }
 });
 
 test('the players see how good all lines are', async () => {

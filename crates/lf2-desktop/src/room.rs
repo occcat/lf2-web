@@ -404,6 +404,9 @@ pub struct RoomClient {
     game: Option<Game>,
     /// The last frame of the match that ran here.
     frame: u32,
+    /// The engine has the result and stays at that frame.
+    over: bool,
+    /// Nothing more is sent or played.
     finished: bool,
     last_hash: u32,
     now_ms: f64,
@@ -471,6 +474,7 @@ impl RoomClient {
             pongs: 0,
             game: None,
             frame: 0,
+            over: false,
             finished: false,
             last_hash: 0,
             now_ms: 0.0,
@@ -806,19 +810,25 @@ impl RoomClient {
             app.request_redraw();
         }
         self.frame = 0;
-        self.finished = false;
+        (self.over, self.finished) = (false, false);
         (self.replay_at, self.loading_since, self.escape_at) = (None, None, None);
     }
 
-    /// Sends the state of this computer for comparison with the others.
-    fn check(&mut self, app: &Lf2App, finish: bool) {
+    /// Sends the state of this computer for comparison with the others, who are at `frame`.
+    fn check(&mut self, app: &Lf2App, frame: u32) {
         self.last_hash = app.online_hash();
-        let mut vote = json!({"frame": self.frame, "hash": self.last_hash});
-        if finish {
-            self.finished = true;
-            vote["result"] = app.online.result.into();
-        }
-        self.post(if finish { "finish" } else { "check" }, vote);
+        self.post("check", json!({"frame": frame, "hash": self.last_hash}));
+    }
+
+    /// Sends the result, and the state that belongs to it.
+    fn finish(&mut self, app: &Lf2App) {
+        self.finished = true;
+        self.last_hash = app.online_hash();
+        let result = app.online.result;
+        self.post(
+            "finish",
+            json!({"frame": self.frame, "hash": self.last_hash, "result": result}),
+        );
     }
 
     /// Sends the buttons that this player holds for `frame`.
@@ -833,7 +843,7 @@ impl RoomClient {
         self.post("input", json!({"frame": frame, "keys": keys}));
     }
 
-    fn advance(&mut self, app: &mut Lf2App, frame: u32, keys: [u32; 4]) -> Result<i32, String> {
+    fn advance(&mut self, app: &mut Lf2App, frame: u32, keys: [u32; 4]) -> Result<(), String> {
         if frame != self.frame + 1 {
             return Err("The frames of the match came out of order.".into());
         }
@@ -842,7 +852,8 @@ impl RoomClient {
             return Err("The match cannot go on with these inputs.".into());
         }
         self.frame = frame;
-        Ok(result)
+        self.over = result == 2;
+        Ok(())
     }
 
     /// Whether the frames are played evenly instead of as they arrive. Nobody watches an unattended
@@ -859,8 +870,11 @@ impl RoomClient {
                 0 => break,
                 result @ 1.. => {
                     self.frame += 1;
-                    if result == 2 || self.frame.is_multiple_of(60) {
-                        self.check(app, result == 2);
+                    self.over = result == 2;
+                    if self.over {
+                        self.finish(app);
+                    } else if self.frame.is_multiple_of(60) {
+                        self.check(app, self.frame);
                     }
                 }
                 _ => return Err("The match cannot go on with these inputs.".into()),
@@ -869,10 +883,19 @@ impl RoomClient {
         Ok(())
     }
 
+    /// How far the match has to be caught up with, if it has to.
+    ///
+    /// The relay may have been ahead of the result when the line broke. Nothing can be played after
+    /// it, so the state there is what everybody has in common, and the result is told again once
+    /// the match goes on.
+    fn missing(&self) -> Option<u32> {
+        let target = self.game.as_ref()?.target;
+        (self.frame < target && !self.over).then_some(target)
+    }
+
     /// Catches up with the match, or tells the relay that this computer is ready for it.
     fn sync(&mut self, app: &mut Lf2App) {
-        let target = self.game.as_ref().map_or(0, |game| game.target);
-        if self.frame < target {
+        if self.missing().is_some() {
             self.replay_at = Some(self.now_ms + REPLAY_AFTER_MS);
         } else {
             app.online_catchup(false);
@@ -904,7 +927,7 @@ impl RoomClient {
         // What is still waiting belongs to the time before the break.
         app.online_pace(false);
         self.play(app)?;
-        let restart = self.finished
+        let restart = (self.finished && !self.over)
             || self.frame > target
             || self.game.as_ref().is_none_or(|game| game.id != id);
         self.game = Some(Game {
@@ -915,7 +938,7 @@ impl RoomClient {
         });
         self.escape_at = None;
         if restart {
-            self.finished = false;
+            (self.over, self.finished) = (false, false);
             self.frame = 0;
             let (mode, map, difficulty) = (rules.mode, rules.map, rules.difficulty);
             // The room names the health for every match. The engine knows the same choices.
@@ -937,7 +960,7 @@ impl RoomClient {
                 local + 1
             );
         }
-        if self.frame < target {
+        if self.missing().is_some() {
             app.online_catchup(true);
         }
         self.sync(app);
@@ -1068,6 +1091,9 @@ impl RoomClient {
                     return Err("The record of the match is incomplete.".into());
                 }
                 for keys in inputs.chunks_exact(4) {
+                    if self.over {
+                        break;
+                    }
                     let keys = [keys[0], keys[1], keys[2], keys[3]].map(u32::from);
                     self.advance(app, self.frame + 1, keys)?;
                 }
@@ -1076,9 +1102,13 @@ impl RoomClient {
             "go" if self.is_current(m) => {
                 self.say("", false);
                 self.set_pace(app);
-                let delay = self.game.as_ref().map_or(0, |game| game.delay);
-                for ahead in 1..=delay {
-                    self.input(app, self.frame + ahead);
+                if self.over {
+                    self.finish(app);
+                } else {
+                    let delay = self.game.as_ref().map_or(0, |game| game.delay);
+                    for ahead in 1..=delay {
+                        self.input(app, self.frame + ahead);
+                    }
                 }
             }
             "frame" if self.is_current(m) && !self.finished => {
@@ -1204,7 +1234,8 @@ impl RoomClient {
         if let Some(since) = self.loading_since {
             if !app.is_prewarming() || now - since > LOAD_WITHIN_MS {
                 self.loading_since = None;
-                self.check(app, false);
+                let target = self.game.as_ref().map_or(0, |game| game.target);
+                self.check(app, target);
             }
         }
         if self.escape_at.is_some_and(|at| now - at > ESCAPE_TWICE_MS) {
@@ -1216,7 +1247,9 @@ impl RoomClient {
 
     /// What the player has to know during a match, above the battle.
     fn match_notice(&self) -> Option<(String, [u8; 3])> {
-        let game = self.game.as_ref()?;
+        if !self.in_match() {
+            return None;
+        }
         let phase = self.room.as_ref().map(|room| room.phase);
         let left = |until: Option<f64>| {
             until
@@ -1234,8 +1267,8 @@ impl RoomClient {
             )
         } else if phase == Some(Phase::Waiting) {
             "A player lost the connection. Waiting up to 45 s...".into()
-        } else if self.frame < game.target {
-            format!("Catching up: frame {} of {}", self.frame, game.target)
+        } else if let Some(target) = self.missing() {
+            format!("Catching up: frame {} of {target}", self.frame)
         } else if phase == Some(Phase::Sync) {
             "Waiting for the other players...".into()
         } else {
@@ -2088,6 +2121,85 @@ mod tests {
         }
         assert_eq!(seated.sent(), [] as [Value; 0]);
         assert_eq!(seated.app.online.frame, last);
+    }
+
+    #[test]
+    fn a_line_that_breaks_around_the_last_frame_does_not_cost_the_result() {
+        // `epoch` counts how often the match was put together.
+        let of = |epoch: i64, kind: &str, fields: Value| {
+            let mut message = game(kind, fields);
+            message["epoch"] = epoch.into();
+            message
+        };
+        let begin = || {
+            let mut seated = joined_paced();
+            seated.start_match(0, 1);
+            seated.relay(game("go", json!({"frame": 0})));
+            // The first player is beaten, and nobody answers the score board.
+            seated.app.world.pool.slots[0].hp = 0;
+            seated
+        };
+        let mut first = begin();
+        let mut frame = 0;
+        while first.app.online.result == 0 {
+            assert!(frame < 2000, "the match does not end");
+            frame += 1;
+            first.relay(game("frame", json!({"frame": frame, "keys": [0, 0]})));
+            first.pass(33.0);
+        }
+        let last = first.app.online.frame;
+        let hash = first.app.online_hash();
+        let result = json!({"frame": last, "hash": hash, "result": 2});
+        assert_eq!(first.sent().pop(), Some(game("finish", result.clone())));
+
+        // The relay had been a few frames ahead when the line of the other one broke. Everybody is
+        // where the relay is, as far as there is anything to play. This can happen again.
+        let ahead = last + 5;
+        for epoch in 2..4 {
+            let check = first.start_match(ahead, epoch);
+            let expected = json!({"frame": ahead, "hash": hash});
+            assert_eq!(check, of(epoch, "check", expected));
+            assert_eq!(first.app.online.frame, last, "it is not played again");
+            first.relay(of(epoch, "go", json!({"frame": ahead})));
+            assert_eq!(first.sent(), [of(epoch, "finish", result.clone())]);
+        }
+
+        // Another computer has to catch up, and finds the result in the record.
+        let mut second = begin();
+        for frame in 1..=10 {
+            second.relay(game("frame", json!({"frame": frame, "keys": [0, 0]})));
+            second.pass(33.0);
+        }
+        second.sent();
+        let ahead = 10 + (last - 10).next_multiple_of(3) + 3;
+        second.relay(room("sync", DAVIS, true));
+        second.relay(json!({
+            "type": "prepare", "game": "match", "epoch": 2, "seed": 77, "frame": ahead,
+            "config": rules(), "slots": [7 | 1 << 16, DAVIS as u32 | 2 << 16], "slot": 1,
+        }));
+        second.pass(REPLAY_AFTER_MS);
+        assert_eq!(second.sent(), [of(2, "replay", json!({"from": 11}))]);
+        // Three frames without a button are 16 letters.
+        let data = "A".repeat((ahead - 10) as usize / 3 * 16);
+        second.relay(of(2, "history", json!({"from": 11, "data": data})));
+        second.pass(5.0);
+        let check = json!({"frame": ahead, "hash": hash});
+        assert_eq!(second.sent(), [of(2, "check", check)]);
+        assert!(!second.app.online.catching_up);
+        let notice = second.app.room_notice.clone().unwrap().0;
+        assert_eq!(notice, "Waiting for the other players...");
+        second.relay(of(2, "go", json!({"frame": ahead})));
+        assert_eq!(second.sent(), [of(2, "finish", result)]);
+
+        // The next match is a new one, also for a player who has not heard how the last one ended.
+        second.relay(json!({"type": "ended", "reason": "对局结束", "result": 2}));
+        for mut seated in [first, second] {
+            let check = seated.start_match(0, 4);
+            assert_eq!(check["frame"], 0);
+            seated.relay(of(4, "go", json!({"frame": 0})));
+            let kinds: Vec<_> = seated.sent().iter().map(|m| m["type"].clone()).collect();
+            assert_eq!(kinds, ["input", "input", "input"]);
+        }
     }
 
     #[test]

@@ -611,7 +611,7 @@ test('the relay can find the input delay if it knows how', async () => {
 function rollbackOf(rules = 7) {
   const calls = [];
   const engine = {
-    calls, out: [], now: 'ready', takes: true,
+    calls, out: [], now: 'ready', takes: true, end: {frame: 321, hash: 99, result: 2},
     // What the page has called since the last time, without the questions that change nothing.
     said: () => calls.splice(0),
     module: {rollback: {
@@ -624,7 +624,7 @@ function rollbackOf(rules = 7) {
       takeDatagrams: () => engine.out.splice(0),
       clearInput() { calls.push(['clear']); },
       phase: () => engine.now,
-      outcome: () => ({frame: 321, hash: 99, result: 2}),
+      outcome: () => engine.end,
       stats: () => ({desyncFrame: 240, rollbackDepth: 3}),
       end() { calls.push(['end']); },
     }},
@@ -914,6 +914,17 @@ test('two pages play a rollback match through the relay, and lockstep if one of 
   await settle();
   assert.deepEqual([state.phase, host.notice(), guest.notice()], ['lobby', '蓝队获胜', '蓝队获胜']);
   assert.deepEqual(others.map(({begun}) => begun), [0, 0]);
+
+  // Both have played to an end, but not to the same one. Four engines that are out of step two by two may find that out
+  // no sooner.
+  await begin();
+  engines.forEach((engine, i) => { engine.now = 'over'; engine.end = {frame: 400 + i, hash: 5 + i, result: 1 + i}; });
+  for (const page of [host, guest]) page.context.Module.beforeFrame(300);
+  await settle();
+  const differ = '第 400 帧状态不一致，本局已停止';
+  assert.deepEqual([state.phase, host.notice(), guest.notice()], ['lobby', differ, differ]);
+  assert.deepEqual([host, guest].map(page => [page.get('netNotice').dataset.error, page.get('netReady').textContent]), Array(2).fill(['true', '准备']));
+  assert.deepEqual(engines.map(engine => engine.said().at(-1)), [['end'], ['end']]);
 
   // The host takes lockstep, and the other engine plays.
   engines.forEach(engine => engine.said());

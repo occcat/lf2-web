@@ -2885,11 +2885,10 @@ impl Lf2App {
                         &self.recording_notify,
                     );
                 }
-                let online_notice = self
-                    .rollback
-                    .as_ref()
-                    .and_then(RollbackMatchSession::notice)
-                    .or_else(|| self.room_notice.clone().filter(|_| self.in_room_match()));
+                // Whoever keeps the room knows more about the line than the match does.
+                let room_notice = self.room_notice.clone().filter(|_| self.in_room_match());
+                let online_notice =
+                    room_notice.or_else(|| self.rollback.as_ref().and_then(|rb| rb.notice()));
                 if let Some((text, [r, g, b])) = &online_notice {
                     // Just above the volume bar.
                     self.renderer.draw_text(text, 4, 0x1FC, *r, *g, *b, 1, true);

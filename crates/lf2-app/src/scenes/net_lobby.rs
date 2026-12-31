@@ -165,6 +165,8 @@ pub enum RoomItem {
     /// The health that the fighters of a versus match start with.
     Hp,
     Delay,
+    /// How the players of a match stay in step: rollback or lockstep.
+    Sync,
     Computers,
     Ready,
     Start,
@@ -228,8 +230,8 @@ pub struct RoomSeat {
 /// How many seats a room has, the computers among them.
 pub const ROOM_SEATS: usize = 8;
 
-/// A room as it is shown between matches. The host of the game keeps it up to date; only printable
-/// ASCII can be drawn.
+/// A room as it is shown between matches. The host of the game keeps it up to date. Only printable
+/// ASCII can be drawn, and in the rows also `同步方式`, `回滾` and `鎖步`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RoomView {
     pub title: String,
@@ -241,6 +243,9 @@ pub struct RoomView {
     pub rows: Vec<RoomRow>,
     /// The row the player went to. The first one that is not locked if it is gone.
     pub cursor: Option<RoomItem>,
+    /// Next to [`RoomItem::Sync`]: why the next match cannot do what that row says, or why there is
+    /// no choice.
+    pub sync_note: String,
     pub notice: String,
     pub notice_is_error: bool,
 }

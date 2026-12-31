@@ -1,15 +1,22 @@
 //! A seat in an online room of the relay, next to the players of the web page.
 //!
 //! This is the desktop side of `web/online.js` and speaks the same messages, over the relay's TCP
-//! port. The relay orders the inputs of all players into frames. Every client steps the same match
-//! with them through the `online_*` functions of [`Lf2App`], and compares its state with the others
-//! every 60 frames and at the end.
+//! port. There are two ways to play the same match on every computer, and the relay says at its
+//! start which one it is:
+//!
+//! - In lockstep the relay orders the inputs of all players into frames. Every client steps the
+//!   match with them through the `online_*` functions of [`Lf2App`], and compares its state with
+//!   the others every 60 frames and at the end.
+//! - With rollback every client runs ahead on its own clock and corrects itself when the inputs of
+//!   the others arrive. The relay passes the datagrams of the `rollback_*` functions on.
 
 use std::collections::VecDeque;
 
 use lf2_app::{
-    Lf2App, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SceneId, START_HP_CHOICES,
+    Lf2App, RoomItem, RoomPhase, RoomRow, RoomSeat, RoomSeatState, RoomSetup, RoomView, SceneId,
+    START_HP_CHOICES,
 };
+use lf2_core::constants::Edition;
 use lf2_core::GameMode;
 use serde_json::{json, Value};
 
@@ -25,6 +32,11 @@ const LONGEST_TRIP_MS: u32 = 9999;
 /// From this one on, the relay does not wait for the comparison of the states, so that frames can
 /// be played later than they arrive. It also finds an input delay by itself.
 const PACED_REV: u64 = 2;
+/// From this one on, the relay can run a match with rollback.
+const ROLLBACK_REV: u64 = 3;
+/// So many datagrams go into one message, as on the web page. The relay takes 16, in up to 4096
+/// bytes, and 14 of them fit into the 1232 bytes that a relayed UDP packet may have.
+const MOST_DATAGRAMS: usize = 12;
 /// Without any message for this long, the line counts as lost.
 const SILENCE_MS: f64 = 9000.0;
 /// How long the relay keeps the seat of a player who lost the connection.
@@ -42,7 +54,7 @@ const DIFFICULTIES: [(i64, &str); 4] =
     [(2, "Easy"), (1, "Normal"), (0, "Difficult"), (-1, "Crazy")];
 const TEAMS: [&str; 5] = ["", "Red", "Blue", "Green", "Yellow"];
 /// The bit of Attack in the buttons that a client sends for a frame.
-const ATTACK_KEY: i32 = 0x08;
+const ATTACK_KEY: u8 = 0x08;
 /// What the fighters of a versus match start with unless the host of the room says otherwise.
 const DEFAULT_HP: i64 = START_HP_CHOICES[0] as i64;
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -91,6 +103,9 @@ struct Rules {
     /// The health that the fighters of a versus match start with. A relay older than the choice
     /// names none, which means the original's 500.
     hp: i64,
+    /// Whether a versus match uses rollback, if everybody in the room can. A relay that knows
+    /// nothing of it does not say so.
+    rollback: bool,
     bots: Vec<Bot>,
 }
 
@@ -112,17 +127,23 @@ impl Rules {
                 Some(hp) => hp.as_i64()?,
                 None => DEFAULT_HP,
             },
+            rollback: value.get("rollback").and_then(Value::as_bool) == Some(true),
             bots: bots.collect::<Option<_>>()?,
         })
     }
 
     fn write(&self) -> Value {
         let bot = |bot: &Bot| json!({"fighter": bot.fighter, "team": bot.team});
-        json!({
+        let mut rules = json!({
             "mode": self.mode, "map": self.map, "difficulty": self.difficulty, "delay": self.delay,
             "auto": self.auto, "hp": self.hp,
             "bots": self.bots.iter().map(bot).collect::<Vec<_>>(),
-        })
+        });
+        if self.rollback {
+            // The relay does not name it either when it is off.
+            rules["rollback"] = true.into();
+        }
+        rules
     }
 }
 
@@ -133,6 +154,8 @@ struct Seat {
     fighter: i64,
     ready: bool,
     connected: bool,
+    /// The version of the rules by which this player's game does rollback, 0 for none.
+    rollback: u64,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -164,6 +187,7 @@ impl Room {
                 fighter: seat.get("fighter")?.as_i64()?,
                 ready: seat.get("ready")?.as_bool()?,
                 connected: seat.get("connected")?.as_bool()?,
+                rollback: seat.get("rb").and_then(Value::as_u64).unwrap_or(0),
             })
         });
         let room = Self {
@@ -180,6 +204,31 @@ impl Room {
             slot: m.get("slot")?.as_u64()? as usize,
         };
         (room.slot < room.seats.len()).then_some(room)
+    }
+
+    /// Whether the next match uses rollback, or else why not if somebody may wonder. The relay
+    /// decides when the match begins, by the same rules. `rev` is what it said of itself. A player
+    /// is called by the number at the seat, and the text fits next to the rule, 27 letters.
+    fn way_of_syncing(&self, rev: u64) -> Result<(), String> {
+        let mine = self.seats[self.slot].rollback;
+        let without = self.seats.iter().enumerate();
+        let without = without.filter(|(_, seat)| seat.rollback == 0);
+        let without: Vec<_> = without.map(|(i, _)| format!("P{}", i + 1)).collect();
+        Err(if self.rules.mode != 0 {
+            "Rollback: Versus only".into()
+        } else if rev < ROLLBACK_REV {
+            "Lockstep: old room service".into()
+        } else if !self.rules.rollback {
+            String::new()
+        } else if let [one] = without.as_slice() {
+            format!("Lockstep: {one} lacks Rollback")
+        } else if !without.is_empty() {
+            format!("Lockstep: {} lack it", without.join(" "))
+        } else if self.seats.iter().any(|seat| seat.rollback != mine) {
+            "Lockstep: versions differ".into()
+        } else {
+            return Ok(());
+        })
     }
 }
 
@@ -301,6 +350,7 @@ fn relay_text(original: &str) -> String {
             "A player left. Get ready for the next match."
         }
         "对局结束" => "The match is over.",
+        "有玩家断线，本局已结束" => "A player lost the connection. The match is over.",
         "本局已取消，回到准备区" => "The match was called off.",
         "等待玩家超时，请重新准备" => "Waited too long for a player. Get ready again.",
         "达到本局时长上限" => "The match reached its time limit.",
@@ -338,8 +388,9 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
             b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            // The relay passes on datagrams in either alphabet.
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             _ => return None,
         };
         bits = bits << 6 | u32::from(value);
@@ -352,6 +403,30 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn encode_base64(data: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for part in data.chunks(3) {
+        let byte = |i: usize| u32::from(part.get(i).copied().unwrap_or(0));
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..4 {
+            let letter = LETTERS[(bits >> (18 - 6 * i)) as usize & 63];
+            out.push(if i <= part.len() { letter } else { b'=' } as char);
+        }
+    }
+    out
+}
+
+/// What the relay is asked to pass on, for datagrams together with the seats that they are for.
+fn dgram_messages(datagrams: Vec<(u8, Vec<u8>)>) -> impl Iterator<Item = Value> {
+    let item = |(to, data): (u8, Vec<u8>)| json!([to, encode_base64(&data)]);
+    let mut items = datagrams.into_iter().map(item);
+    std::iter::from_fn(move || {
+        let out: Vec<Value> = items.by_ref().take(MOST_DATAGRAMS).collect();
+        (!out.is_empty()).then(|| json!({"out": out}))
+    })
+}
+
 /// The match that the relay is running, as far as this computer has to know.
 #[derive(Clone, Debug)]
 struct Game {
@@ -362,6 +437,8 @@ struct Game {
     target: u32,
     /// How many frames ahead the players send their buttons.
     delay: u32,
+    /// The players stay in step by rollback instead of lockstep.
+    rollback: bool,
 }
 
 /// What the player changed and the relay has not answered yet. It goes before what the room says,
@@ -404,7 +481,8 @@ pub struct RoomClient {
     game: Option<Game>,
     /// The last frame of the match that ran here.
     frame: u32,
-    /// The engine has the result and stays at that frame.
+    /// The engine has the result and stays at that frame. With rollback others may still miss the
+    /// last inputs of this computer, so the datagrams go on.
     over: bool,
     /// Nothing more is sent or played.
     finished: bool,
@@ -577,14 +655,20 @@ impl RoomClient {
         self.send(ping);
     }
 
-    fn hello(&self, kind: &str) -> Value {
-        json!({
+    fn hello(&self, app: &Lf2App, kind: &str) -> Value {
+        let mut hello = json!({
             "v": PROTOCOL, "type": kind, "edition": self.edition, "build": self.build,
             "name": self.name, "fighter": self.catalog.fighters[0].0,
-        })
+        });
+        // A mod can take the ability away while the game runs, so it is asked every time.
+        let rollback = app.rollback_rules();
+        if rollback != 0 {
+            hello["rb"] = rollback.into();
+        }
+        hello
     }
 
-    fn on_open(&mut self) {
+    fn on_open(&mut self, app: &Lf2App) {
         self.open = true;
         self.ping();
         match &self.goal {
@@ -598,14 +682,16 @@ impl RoomClient {
                     delay: 3,
                     auto: true,
                     hp: DEFAULT_HP,
+                    // An older relay drops it.
+                    rollback: true,
                     bots: Vec::new(),
                 };
-                let mut create = self.hello("create");
+                let mut create = self.hello(app, "create");
                 create["config"] = rules.write();
                 self.send(create);
             }
             Goal::Resume => {
-                let mut resume = self.hello("resume");
+                let mut resume = self.hello(app, "resume");
                 resume["ticket"] = self.ticket.clone().into();
                 self.send(resume);
             }
@@ -615,7 +701,7 @@ impl RoomClient {
     /// The line is gone without the player asking for it.
     fn on_lost(&mut self, app: &mut Lf2App) {
         self.hang_up();
-        app.online_clear_input();
+        self.clear_input(app);
         if self.ticket.is_none() {
             let text = format!("No room service answers at {}.", drawable(&self.server));
             return self.close(app, RoomEnd::Failed(text));
@@ -755,6 +841,12 @@ impl RoomClient {
                     });
                 }
             }
+            RoomItem::Sync if rules.mode == 0 && self.rev >= ROLLBACK_REV => {
+                self.change_rules(Rules {
+                    rollback: !rules.rollback,
+                    ..rules.clone()
+                });
+            }
             RoomItem::Computers => {
                 let mut bots = rules.bots.clone();
                 if step > 0 && seats < 8 && bots.len() < 6 {
@@ -770,7 +862,7 @@ impl RoomClient {
                     ..rules.clone()
                 });
             }
-            RoomItem::Team | RoomItem::Start => {}
+            RoomItem::Team | RoomItem::Start | RoomItem::Sync => {}
         }
     }
 
@@ -801,9 +893,25 @@ impl RoomClient {
 
     // --- the match ---
 
+    /// Whether the running match stays in step by rollback.
+    fn uses_rollback(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| game.rollback)
+    }
+
+    /// Lets go of all keys of the player, because nobody is at them.
+    pub fn clear_input(&self, app: &mut Lf2App) {
+        app.online_clear_input();
+        app.rollback_clear_input();
+    }
+
     fn stop_match(&mut self, app: &mut Lf2App) {
-        if self.game.take().is_some() {
-            app.online_end();
+        if let Some(game) = self.game.take() {
+            if game.rollback {
+                eprintln!("[lf2-desktop] rollback {}", app.rollback_stats_json());
+                app.rollback_end();
+            } else {
+                app.online_end();
+            }
             // The lobby of the room instead of the title screen.
             app.router.change_scene(SceneId::NetLobby, None);
             app.router.net_lobby.show_room();
@@ -816,7 +924,11 @@ impl RoomClient {
 
     /// Sends the state of this computer for comparison with the others, who are at `frame`.
     fn check(&mut self, app: &Lf2App, frame: u32) {
-        self.last_hash = app.online_hash();
+        self.last_hash = if self.uses_rollback() {
+            app.rollback_start_hash()
+        } else {
+            app.online_hash()
+        };
         self.post("check", json!({"frame": frame, "hash": self.last_hash}));
     }
 
@@ -831,14 +943,17 @@ impl RoomClient {
         );
     }
 
+    /// The score board of a versus match waits for its host to say what follows. Nobody sits at an
+    /// unattended client, so it leaves, which ends the match if it is the host.
+    fn leaves_score_board(&self, app: &Lf2App) -> bool {
+        self.unattended && app.world.mode == GameMode::Vs && app.world.round_counter >= 144
+    }
+
     /// Sends the buttons that this player holds for `frame`.
     fn input(&mut self, app: &mut Lf2App, frame: u32) {
         let mut keys = app.online_input();
-        // The score board of a versus match waits for its host to say what follows. Nobody sits
-        // at an unattended client, so it leaves, which ends the match if it is the host.
-        let decided = app.world.mode == GameMode::Vs && app.world.round_counter >= 144;
-        if self.unattended && decided {
-            keys |= ATTACK_KEY;
+        if self.leaves_score_board(app) {
+            keys |= i32::from(ATTACK_KEY);
         }
         self.post("input", json!({"frame": frame, "keys": keys}));
     }
@@ -865,7 +980,7 @@ impl RoomClient {
     /// Plays the frames whose time has come. The state is compared right after the frame that it
     /// belongs to.
     fn play(&mut self, app: &mut Lf2App) -> Result<(), String> {
-        while self.in_match() && !self.finished {
+        while self.in_match() && !self.uses_rollback() && !self.finished {
             match app.online_play(self.now_ms) {
                 0 => break,
                 result @ 1.. => {
@@ -881,6 +996,42 @@ impl RoomClient {
             }
         }
         Ok(())
+    }
+
+    /// Passes on what the others have to know of a match with rollback, right after the engine has
+    /// run the frames whose time had come. The relay is told once how the match went. Even then the
+    /// others may still miss the last inputs of this computer, so this goes on until the relay ends
+    /// the match.
+    pub fn exchange(&mut self, app: &mut Lf2App) {
+        if !self.uses_rollback() || self.finished {
+            return;
+        }
+        let datagrams = std::iter::from_fn(|| app.rollback_take_datagram());
+        for message in dgram_messages(datagrams.collect()) {
+            self.post("dgram", message);
+        }
+        match app.rollback_phase() {
+            RoomPhase::Desync => {
+                self.finished = true;
+                let stats: Value =
+                    serde_json::from_str(&app.rollback_stats_json()).unwrap_or_default();
+                self.post("desync", json!({"frame": stats["desyncFrame"]}));
+            }
+            RoomPhase::Over if !self.over => {
+                let Some(outcome) = app.rollback_outcome() else {
+                    return;
+                };
+                self.over = true;
+                (self.frame, self.last_hash) = (outcome.frame, outcome.hash);
+                let (frame, hash, result) = (outcome.frame, outcome.hash, outcome.result);
+                self.post(
+                    "finish",
+                    json!({"frame": frame, "hash": hash, "result": result}),
+                );
+            }
+            _ if !self.over => self.frame = app.world.tick_count as u32,
+            _ => {}
+        }
     }
 
     /// How far the match has to be caught up with, if it has to.
@@ -924,6 +1075,11 @@ impl RoomClient {
         let target = int(m.get("frame")).ok_or_else(invalid)? as u32;
         let seed = int(m.get("seed")).ok_or_else(invalid)? as u32;
         let local = int(m.get("slot")).ok_or_else(invalid)? as i32;
+        // The relay decides, not the rules of the room: somebody may not be able to do it.
+        let rollback = m.get("rollback").and_then(Value::as_u64).unwrap_or(0);
+        if self.uses_rollback() {
+            self.stop_match(app);
+        }
         // What is still waiting belongs to the time before the break.
         app.online_pace(false);
         self.play(app)?;
@@ -935,28 +1091,56 @@ impl RoomClient {
             epoch: int(m.get("epoch")).ok_or_else(invalid)?,
             target,
             delay: rules.delay as u32,
+            rollback: rollback != 0,
         });
         self.escape_at = None;
-        if restart {
+        if restart || rollback != 0 {
             (self.over, self.finished) = (false, false);
             self.frame = 0;
             let (mode, map, difficulty) = (rules.mode, rules.map, rules.difficulty);
             // The room names the health for every match. The engine knows the same choices.
-            if !i32::try_from(rules.hp).is_ok_and(|hp| app.set_online_start_hp(hp)) {
+            let hp = i32::try_from(rules.hp).unwrap_or(0);
+            let known = if rollback != 0 {
+                START_HP_CHOICES.contains(&hp)
+            } else {
+                app.set_online_start_hp(hp)
+            };
+            if !known {
                 return Err("This build cannot start with that much health.".into());
             }
-            if !app.online_begin(
-                mode as i32,
-                map as i32,
-                difficulty as i32,
-                seed,
-                local,
-                slots,
-            ) {
+            let begun = if rollback != 0 {
+                if rollback != u64::from(app.rollback_rules()) {
+                    return Err("This game cannot play with Rollback now.".into());
+                }
+                app.rollback_begin_room(&RoomSetup {
+                    mode: mode as i32,
+                    map: map as i32,
+                    difficulty: difficulty as i32,
+                    seed,
+                    local,
+                    slots,
+                    start_hp: hp,
+                })
+            } else {
+                app.online_begin(
+                    mode as i32,
+                    map as i32,
+                    difficulty as i32,
+                    seed,
+                    local,
+                    slots,
+                )
+            };
+            if !begun {
                 return Err("This version cannot play that map, stage or fighter.".into());
             }
+            let way = if rollback != 0 {
+                "rollback"
+            } else {
+                "lockstep"
+            };
             eprintln!(
-                "[lf2-desktop] room match started as player {} (seed {seed:#x})",
+                "[lf2-desktop] room match started as player {} (seed {seed:#x}, {way})",
                 local + 1
             );
         }
@@ -1011,7 +1195,7 @@ impl RoomClient {
                     let error = format!("The room plays edition {theirs}, this is {ours}.");
                     self.close(app, RoomEnd::Failed(error));
                 } else {
-                    let mut join = self.hello("join");
+                    let mut join = self.hello(app, "join");
                     join["code"] = text("code").into();
                     self.send(join);
                 }
@@ -1044,10 +1228,14 @@ impl RoomClient {
                 }
                 // A match may have ended while this computer was away.
                 if phase == Phase::Lobby {
+                    if self.uses_rollback() {
+                        // The relay has no record of it to go on from.
+                        self.say("The connection was lost. The match is over.", true);
+                    }
                     self.stop_match(app);
                     self.attend_unasked();
                 } else if phase == Phase::Waiting {
-                    app.online_clear_input();
+                    self.clear_input(app);
                 }
             }
             "prepare" => self.prepare(app, m)?,
@@ -1098,6 +1286,19 @@ impl RoomClient {
                     self.advance(app, self.frame + 1, keys)?;
                 }
                 self.sync(app);
+            }
+            "go" if self.is_current(m) && self.uses_rollback() => {
+                self.say("", false);
+                app.rollback_start();
+            }
+            // Also before the match goes on: somebody else may have been told a little earlier.
+            "dgram" if self.is_current(m) && self.uses_rollback() => {
+                let data = m.get("data").and_then(Value::as_array);
+                for datagram in data.into_iter().flatten().filter_map(Value::as_str) {
+                    // The engine leaves out what is not for this match.
+                    let datagram = decode_base64(datagram).unwrap_or_default();
+                    app.rollback_receive(number("from"), &datagram);
+                }
             }
             "go" if self.is_current(m) => {
                 self.say("", false);
@@ -1166,7 +1367,8 @@ impl RoomClient {
     }
 
     /// Lets `dt_ms` pass: takes what the relay sent, steps the match with it and answers. Returns
-    /// whether there is still something to do, see [`Self::end`].
+    /// whether there is still something to do, see [`Self::end`]. Once the game has had the same
+    /// time, [`Self::exchange`] is due.
     pub fn tick(&mut self, app: &mut Lf2App, dt_ms: f64) -> bool {
         self.now_ms += dt_ms.max(0.0);
         while self.end.is_none() {
@@ -1174,7 +1376,7 @@ impl RoomClient {
                 break;
             };
             match event {
-                LinkEvent::Open => self.on_open(),
+                LinkEvent::Open => self.on_open(app),
                 LinkEvent::Closed if self.leave_until.is_some() => self.close(app, RoomEnd::Left),
                 LinkEvent::Closed => self.on_lost(app),
                 LinkEvent::Message(m) => {
@@ -1186,6 +1388,11 @@ impl RoomClient {
         }
         let played = self.play(app);
         self.stop_on_error(app, played);
+        if self.leaves_score_board(app) {
+            if let Some(rollback) = app.rollback.as_mut() {
+                rollback.pressed |= ATTACK_KEY;
+            }
+        }
         self.run_timers(app);
         if self.end.is_none() {
             self.show(app);
@@ -1338,11 +1545,31 @@ impl RoomClient {
         let ready = if ready { "Yes" } else { "No" };
         let fighter = self.catalog.fighter_name(mine.fighter);
         let place_label = if versus { "Map" } else { "Stage" };
-        let delay = if rules.auto {
+        let way = room.way_of_syncing(self.rev);
+        let rollback = way.is_ok();
+        let delay = if rollback {
+            // Everybody sees their own keys at once.
+            "not used".into()
+        } else if rules.auto {
             format!("Auto ({} frames)", rules.delay)
         } else {
             format!("{} frames", rules.delay)
         };
+        // In both languages, as on the page above, unless the sheets of the edition are English.
+        let both = |english: &str, chinese: &str| {
+            if self.edition == Edition::Ntsd.as_str() {
+                english.to_string()
+            } else {
+                format!("{english} ({chinese})")
+            }
+        };
+        let may_choose = versus && self.rev >= ROLLBACK_REV;
+        let sync = if rules.rollback && may_choose {
+            both("Rollback", "回滾")
+        } else {
+            both("Lockstep", "鎖步")
+        };
+        let sync_label = both("Sync", "同步方式");
         let computers = rules.bots.len().to_string();
         let hp = rules.hp.to_string();
         let mut rows = vec![
@@ -1357,8 +1584,10 @@ impl RoomClient {
             },
             rule(RoomItem::Mode, "Mode", mode, true),
             rule(RoomItem::Map, place_label, &place, rules.mode != 2),
-            // One of the three with the most room. `Auto` is too long for the others.
-            rule(RoomItem::Delay, "Input delay", &delay, true),
+            // The first four have the most room, which `Auto` needs.
+            rule(RoomItem::Delay, "Input delay", &delay, !rollback),
+            // On the last line of its column, next to which `sync_note` is.
+            rule(RoomItem::Sync, &sync_label, &sync, may_choose),
             rule(RoomItem::Difficulty, "Difficulty", difficulty, true),
             rule(RoomItem::Hp, "Starting HP", &hp, true),
             rule(RoomItem::Computers, "Computers", &computers, true),
@@ -1400,6 +1629,7 @@ impl RoomClient {
             seats,
             rows,
             cursor: old.cursor,
+            sync_note: way.err().unwrap_or_default(),
             notice,
             notice_is_error,
         })
@@ -1440,6 +1670,7 @@ mod tests {
     use lf2_app::NetLobbyState;
     use lf2_core::constants::Edition;
     use lf2_golden::assets::synthetic_vfs;
+    use lf2_render::RenderCommand;
 
     use super::*;
 
@@ -1527,7 +1758,19 @@ mod tests {
         fn pass(&mut self, ms: f64) -> bool {
             let alive = self.client.tick(&mut self.app, ms);
             self.app.tick_with_dt_ms(ms);
+            self.client.exchange(&mut self.app);
             alive
+        }
+
+        /// Plays on until the match is at `frame`. One frame of time may bring none of the match, as
+        /// the engine corrects its speed.
+        fn play_to(&mut self, frame: u64) {
+            for _ in 0..2 * frame {
+                if self.app.world.tick_count < frame {
+                    self.pass(33.0);
+                }
+            }
+            assert_eq!(self.app.world.tick_count, frame);
         }
 
         /// What the client sent since the last call, without the pings.
@@ -1609,7 +1852,7 @@ mod tests {
         assert_eq!(build.len(), 64);
         let join = json!({
             "v": 1, "type": "join", "code": CODE, "edition": "vanilla", "build": build,
-            "name": "Tester", "fighter": 1,
+            "name": "Tester", "fighter": 1, "rb": lf2_app::ROLLBACK_RULES,
         });
         assert_eq!(seated.sent(), [join]);
         assert_eq!(
@@ -1667,7 +1910,9 @@ mod tests {
         let mut config = rules();
         config["hp"] = 500.into();
         config["auto"] = true.into();
+        config["rollback"] = true.into();
         assert_eq!(create["config"], config);
+        assert_eq!(create["rb"], lf2_app::ROLLBACK_RULES);
         assert_eq!(
             (&create["build"], &create["fighter"]),
             (&json!(build), &json!(1))
@@ -2009,11 +2254,16 @@ mod tests {
         );
     }
 
+    /// A seat of a relay that says this of itself.
+    fn joined_with(rev: u64) -> Seated {
+        let mut seated = Seated::joined();
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": rev}));
+        seated
+    }
+
     /// A seat of a relay that takes the comparison of a state later, so that frames can wait.
     fn joined_paced() -> Seated {
-        let mut seated = Seated::joined();
-        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 2}));
-        seated
+        joined_with(2)
     }
 
     #[test]
@@ -2562,7 +2812,516 @@ mod tests {
             [0x20, 0, 0, 0, 0x20, 0, 0, 0]
         );
         assert_eq!(decode_base64("+/8=").unwrap(), [0xFB, 0xFF]);
+        assert_eq!(decode_base64("-_8").unwrap(), [0xFB, 0xFF]);
         assert_eq!(decode_base64("").unwrap(), [] as [u8; 0]);
         assert_eq!(decode_base64("a b"), None);
+    }
+
+    /// A room in which everybody can do rollback, as seat `slot` hears of it.
+    fn rollback_room(phase: &str, slot: usize) -> Value {
+        let mut state = room(phase, DAVIS, phase != "lobby");
+        state["slot"] = slot.into();
+        state["config"]["rollback"] = true.into();
+        for player in state["players"].as_array_mut().unwrap() {
+            player["rb"] = lf2_app::ROLLBACK_RULES.into();
+        }
+        state
+    }
+
+    /// Two computers in a room with rollback, and what the relay does for them.
+    struct Pair([Seated; 2]);
+
+    impl Pair {
+        /// Both have checked in for a match, and the relay has not let it begin yet.
+        fn synced() -> Self {
+            let mut pair = Self([0, 1].map(|slot| {
+                let mut seated = joined_with(3);
+                seated.relay(rollback_room("sync", slot));
+                seated.relay(json!({
+                    "type": "prepare", "game": "match", "epoch": 1, "seed": 77, "frame": 0,
+                    "config": rules(), "slots": [7 | 1 << 16, DAVIS as u32 | 2 << 16], "slot": slot,
+                    "rollback": lf2_app::ROLLBACK_RULES,
+                }));
+                seated
+            }));
+            let [host, guest] = pair.0.each_mut().map(|seated| {
+                let check = (0..2000).find_map(|_| {
+                    seated.pass(5.0);
+                    seated.sent().pop()
+                });
+                check.expect("a check before the match begins")
+            });
+            assert_eq!(host, guest, "both have the same match");
+            assert_eq!(
+                (&host["type"], &host["frame"]),
+                (&json!("check"), &json!(0))
+            );
+            assert_ne!(host["hash"], 0);
+            pair
+        }
+
+        fn go(&mut self) {
+            for (slot, seated) in self.0.iter_mut().enumerate() {
+                seated.relay(rollback_room("playing", slot));
+                seated.relay(game("go", json!({"frame": 0})));
+                assert_eq!(seated.app.room_notice, None);
+            }
+        }
+
+        /// Gives both of them a frame of time and passes their datagrams on. Returns what else they
+        /// told the relay.
+        fn frame(&mut self) -> [Vec<Value>; 2] {
+            let mut told = [Vec::new(), Vec::new()];
+            for (slot, told) in told.iter_mut().enumerate() {
+                self.0[slot].pass(33.0);
+                for message in self.0[slot].sent() {
+                    if message["type"] != "dgram" {
+                        told.push(message);
+                        continue;
+                    }
+                    self.0[1 - slot].relay(relayed(&message, slot));
+                }
+            }
+            told
+        }
+
+        /// The seat `slot` is knocked out in the match of both, who are at the same frame. Whoever
+        /// has to go back to that frame would undo it, so nobody may press anything in the next one.
+        fn beat(&mut self, slot: usize) {
+            for seated in &mut self.0 {
+                let rollback = seated.app.rollback.as_mut().unwrap();
+                rollback.session.sim.world.pool.slots[slot].hp = 0;
+            }
+        }
+    }
+
+    /// The datagrams that seat `from` sent, as the only other player gets them.
+    fn relayed(message: &Value, from: usize) -> Value {
+        let out = message["out"].as_array().unwrap().iter();
+        let data: Vec<_> = out
+            .map(|item| {
+                assert_eq!(item[0], 1 - from, "nobody else is there");
+                item[1].clone()
+            })
+            .collect();
+        game("dgram", json!({"from": from, "data": data}))
+    }
+
+    #[test]
+    fn a_match_with_rollback_is_played_until_the_relay_ends_it() {
+        let mut pair = Pair::synced();
+        for seated in &pair.0 {
+            assert!(seated.app.rollback.is_some() && !seated.app.online.active);
+            assert_ne!(seated.app.router.scene, SceneId::NetLobby);
+            let notice = seated.app.room_notice.as_ref().unwrap();
+            assert_eq!(notice.0, "Waiting for the other players...");
+        }
+        pair.0[0].pass(500.0);
+        assert_eq!(pair.0[0].app.world.tick_count, 0, "nobody starts early");
+        pair.0[0].sent();
+        // The first player is beaten, which decides the match once the score board is up.
+        pair.beat(0);
+        pair.go();
+        for _ in 0..3 {
+            pair.frame();
+        }
+
+        // The keys of the first player on this computer move the fighter of its seat, on both.
+        let right = pair.0[1].app.router.control_cfg.players[0].keys[4] as u8;
+        let x = |pair: &Pair| pair.0.each_ref().map(|s| s.app.world.pool.slots[1].x);
+        let before = x(&pair);
+        pair.0[1].app.send_vk_down(right);
+        for _ in 0..40 {
+            assert_eq!(pair.frame().concat(), [] as [Value; 0], "only datagrams");
+        }
+        pair.0[1].app.send_vk_up(right);
+        let after = x(&pair);
+        assert!(
+            after[0] > before[0] && after[1] > before[1],
+            "{before:?} {after:?}"
+        );
+        assert!(pair.0[0].app.world.tick_count >= 38);
+
+        // The host is unattended, and leaves the score board. Both find the same result.
+        pair.0[0].client.set_unattended(true);
+        let mut told = [Vec::new(), Vec::new()];
+        let mut frames = 0;
+        while told.iter().any(Vec::is_empty) {
+            frames += 1;
+            assert!(frames < 2000, "the match does not end");
+            for (told, more) in told.iter_mut().zip(pair.frame()) {
+                told.extend(more);
+            }
+        }
+        // The others may still miss something, so the datagrams go on. The result is told once.
+        for seated in &mut pair.0 {
+            for _ in 0..5 {
+                seated.pass(33.0);
+            }
+            let sent = seated.sent();
+            assert!(sent.len() >= 4, "{sent:?}");
+            assert!(sent.iter().all(|message| message["type"] == "dgram"));
+        }
+        let [host, guest] = &told;
+        assert_eq!(host.len(), 1);
+        assert_eq!(host, guest);
+        let finish = &host[0];
+        assert_eq!(
+            (&finish["type"], &finish["result"]),
+            (&json!("finish"), &json!(2))
+        );
+        assert!(finish["frame"].as_u64().unwrap() > 100);
+
+        for (slot, seated) in pair.0.iter_mut().enumerate() {
+            seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 2}));
+            seated.relay(rollback_room("lobby", slot));
+            assert!(seated.app.rollback.is_none());
+            assert_eq!(seated.app.router.scene, SceneId::NetLobby);
+            assert_eq!(seated.app.router.net_lobby.state, NetLobbyState::Room);
+            assert_eq!(seated.view().notice, "Blue team wins.");
+            assert!(!seated.view().notice_is_error);
+            let over = seated.client.last_match().unwrap();
+            assert_eq!(json!(over.frame), finish["frame"]);
+            assert_eq!(json!(over.hash), finish["hash"]);
+            assert_eq!(over.result, Some(2));
+            // What is still on the way does no harm.
+            seated.relay(game("dgram", json!({"from": 1 - slot, "data": ["AAAA"]})));
+            seated.pass(33.0);
+            seated.sent();
+        }
+    }
+
+    #[test]
+    fn datagrams_that_come_before_the_start_are_not_lost() {
+        let mut pair = Pair::synced();
+        let [host, guest] = &mut pair.0;
+        host.relay(game("go", json!({"frame": 0})));
+        host.play_to(3);
+        let early = host.sent();
+        assert_eq!(early.len(), 3);
+        for message in &early[..2] {
+            guest.relay(relayed(message, 0));
+        }
+        // Those of another match are not for this one, nor is what is no datagram at all.
+        let third = relayed(&early[2], 0);
+        let mut other = third.clone();
+        other["epoch"] = 7.into();
+        guest.relay(other);
+        guest.relay(game("dgram", json!({"from": 0, "data": ["%", "AAAA", 5]})));
+        guest.relay(game("dgram", json!({"from": 300})));
+        guest.relay(game("go", json!({"frame": 0})));
+        guest.pass(33.0);
+        let confirmed = |s: &Seated| s.app.rollback.as_ref().unwrap().session.confirmed_tick();
+        assert_eq!(confirmed(guest), 1, "the input of the host was here first");
+        assert_eq!(guest.sent().len(), 1);
+        guest.play_to(4);
+        assert_eq!(confirmed(guest), 2, "the third was for another match");
+        guest.relay(third);
+        guest.pass(33.0);
+        guest.pass(33.0);
+        assert_eq!(confirmed(guest), 3);
+    }
+
+    #[test]
+    fn the_relay_alone_says_whether_a_match_uses_rollback() {
+        // The rules ask for it, but somebody in the room cannot do it.
+        let mut seated = joined_with(3);
+        seated.relay(rollback_room("lobby", 1));
+        let check = seated.start_match(0, 1);
+        assert!(seated.app.online.active && seated.app.rollback.is_none());
+        assert_eq!(check["hash"], seated.app.online_hash());
+        seated.relay(game("go", json!({"frame": 0})));
+        let kinds: Vec<_> = seated.sent().iter().map(|m| m["type"].clone()).collect();
+        assert_eq!(kinds, ["input", "input", "input"]);
+        seated.relay(game("dgram", json!({"from": 0, "data": ["AAAA"]})));
+        seated.relay(game("frame", json!({"frame": 1, "keys": [0, 0]})));
+        assert_eq!(seated.app.online.frame, 1);
+
+        // The next one does, and the one after that does not again.
+        let mut prepare = json!({
+            "type": "prepare", "game": "second", "epoch": 1, "seed": 5, "frame": 0,
+            "config": rules(), "slots": [7 | 1 << 16, DAVIS as u32 | 2 << 16], "slot": 1,
+            "rollback": lf2_app::ROLLBACK_RULES,
+        });
+        seated.relay(prepare.clone());
+        assert!(!seated.app.online.active && seated.app.rollback.is_some());
+        prepare["game"] = "third".into();
+        prepare.as_object_mut().unwrap().remove("rollback");
+        seated.relay(prepare.clone());
+        assert!(seated.app.online.active && seated.app.rollback.is_none());
+
+        // Rules of rollback that this build does not have.
+        prepare["game"] = "fourth".into();
+        prepare["rollback"] = 200.into();
+        seated.sent();
+        seated.relay(prepare);
+        assert!(seated.app.rollback.is_none());
+        assert_eq!(seated.sent().pop().unwrap()["type"], "abort");
+        assert_eq!(
+            seated.view().notice,
+            "This game cannot play with Rollback now."
+        );
+    }
+
+    #[test]
+    fn players_who_no_longer_see_the_same_match_say_so_once() {
+        let mut pair = Pair::synced();
+        pair.go();
+        for _ in 0..5 {
+            pair.frame();
+        }
+        let rollback = pair.0[1].app.rollback.as_mut().unwrap();
+        rollback.session.sim.world.pool.slots[0].hp -= 1;
+        let mut told = Vec::new();
+        for _ in 0..200 {
+            told.extend(pair.frame().concat());
+        }
+        assert!(!told.is_empty(), "nobody noticed");
+        for message in &told {
+            assert_eq!(message["type"], "desync");
+            assert!(
+                (1..60).contains(&message["frame"].as_u64().unwrap()),
+                "{message}"
+            );
+        }
+        assert!(told.len() <= 2, "each of them once");
+        for seated in &mut pair.0 {
+            seated.relay(json!({"type": "ended", "reason": "第 9 帧状态不一致，本局已停止"}));
+            assert!(seated.app.rollback.is_none());
+            let view = seated.view();
+            assert_eq!(
+                view.notice,
+                "Out of sync at frame 9. The match was stopped."
+            );
+            assert!(view.notice_is_error);
+            assert_eq!(seated.client.last_match().unwrap().result, None);
+        }
+    }
+
+    #[test]
+    fn a_match_with_rollback_does_not_outlive_a_line() {
+        let mut pair = Pair::synced();
+        pair.go();
+        for _ in 0..10 {
+            pair.frame();
+        }
+        let [away, there] = &mut pair.0;
+        away.event(LinkEvent::Closed);
+        let notice = |seated: &Seated| seated.app.room_notice.clone().unwrap().0;
+        assert_eq!(notice(away), "Connection lost. Trying again for 45 s...");
+        // The other one is told at once, and waits for nobody.
+        there.relay(json!({"type": "ended", "reason": "有玩家断线，本局已结束"}));
+        assert!(there.app.rollback.is_none());
+        assert_eq!(
+            there.view().notice,
+            "A player lost the connection. The match is over."
+        );
+
+        // The engine waits for the other player as well, but it is the line that matters.
+        for _ in 0..40 {
+            away.pass(33.0);
+        }
+        let shown = |seated: &Seated, wanted: &str| {
+            let commands = seated.app.renderer.commands().iter();
+            let mut texts = commands.filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            });
+            texts.any(|text| text.starts_with(wanted))
+        };
+        assert!(away.app.rollback.as_ref().unwrap().notice().is_some());
+        assert!(shown(away, "Connection lost."));
+        assert!(!shown(away, "Waiting for player"));
+        assert_eq!(away.wire.borrow().calls, 2);
+        away.event(LinkEvent::Open);
+        let resume = away.sent().remove(0);
+        assert_eq!(
+            (&resume["type"], &resume["rb"]),
+            (&json!("resume"), &json!(1))
+        );
+        away.relay(json!({"type": "seat", "ticket": "second", "code": CODE, "rev": 3}));
+        away.relay(rollback_room("lobby", 0));
+        assert!(away.app.rollback.is_none());
+        assert_eq!(away.app.router.scene, SceneId::NetLobby);
+        assert_eq!(
+            away.view().notice,
+            "The connection was lost. The match is over."
+        );
+        assert!(away.view().notice_is_error);
+    }
+
+    #[test]
+    fn nothing_is_pressed_while_nobody_is_at_the_keys() {
+        let mut pair = Pair::synced();
+        pair.go();
+        let seated = &mut pair.0[0];
+        let keys = &seated.app.router.control_cfg.players[0].keys;
+        let (right, attack) = (keys[4] as u8, keys[5] as u8);
+        let pressed = |seated: &Seated| {
+            let rollback = seated.app.rollback.as_ref().unwrap();
+            rollback.held | rollback.pressed
+        };
+        seated.app.send_vk_down(right);
+        seated.app.send_vk_down(attack);
+        assert_eq!(pressed(seated), 0x18);
+        seated.client.clear_input(&mut seated.app);
+        assert_eq!(pressed(seated), 0);
+
+        // An unattended player does not press anything either, until there is a score board.
+        seated.client.set_unattended(true);
+        seated.client.tick(&mut seated.app, 1.0);
+        assert_eq!(pressed(seated), 0);
+        seated.app.world.round_counter = 144;
+        seated.client.tick(&mut seated.app, 1.0);
+        assert_eq!(pressed(seated), ATTACK_KEY);
+    }
+
+    #[test]
+    fn datagrams_go_out_in_messages_that_fit_into_a_packet() {
+        let data: Vec<u8> = (0..lf2_net::DATAGRAM_BYTES)
+            .map(|i| (i * 37 + 200) as u8)
+            .collect();
+        for len in 0..=data.len() {
+            let text = encode_base64(&data[..len]);
+            assert_eq!(text.len(), len.div_ceil(3) * 4);
+            assert_eq!(decode_base64(&text).unwrap(), data[..len]);
+        }
+        assert_eq!(
+            encode_base64(b"any carnal pleas"),
+            "YW55IGNhcm5hbCBwbGVhcw=="
+        );
+
+        let out = |count: usize| vec![(3, data.clone()); count];
+        assert_eq!(dgram_messages(out(0)).count(), 0);
+        let messages: Vec<_> = dgram_messages(out(30)).collect();
+        let sizes = messages.iter().map(|m| m["out"].as_array().unwrap().len());
+        assert_eq!(sizes.collect::<Vec<_>>(), [12, 12, 6]);
+        assert_eq!(messages[2]["out"][5], json!([3, encode_base64(&data)]));
+        // The relay sends what it gets on in packets of 1232 bytes, of which its frame of a
+        // message takes some. The names of matches have 12 letters.
+        let mut whole = messages[0].clone();
+        whole["type"] = "dgram".into();
+        whole["game"] = "ABCDEFGHIJKL".into();
+        whole["epoch"] = 999.into();
+        assert!(
+            whole.to_string().len() < 1232 - 100,
+            "{}",
+            whole.to_string().len()
+        );
+    }
+
+    #[test]
+    fn the_room_says_how_the_next_match_stays_in_step() {
+        let mut seated = joined_with(3);
+        type Expected<'a> = (&'a str, &'a str, &'a str);
+        let mut shows = |rev: u64, change: &dyn Fn(&mut Value), expected: Expected| {
+            seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": rev}));
+            let mut state = rollback_room("lobby", 0);
+            let two = state["players"][1].clone();
+            state["players"].as_array_mut().unwrap().push(two);
+            change(&mut state);
+            seated.relay(state);
+            let (sync, delay) = (seated.row(RoomItem::Sync), seated.row(RoomItem::Delay));
+            let note = seated.view().sync_note.as_str();
+            assert_eq!((sync.value.as_str(), delay.value.as_str(), note), expected);
+            assert!(note.len() <= 27, "{note} runs over the edge");
+            assert_eq!(sync.label, "Sync (同步方式)");
+            // The delay is grey and out of reach where it does nothing.
+            assert_eq!(delay.locked, delay.value == "not used");
+            sync.locked
+        };
+        let (rollback, lockstep) = ("Rollback (回滾)", "Lockstep (鎖步)");
+        let without = |seats: &'static [usize]| {
+            move |state: &mut Value| {
+                for &seat in seats {
+                    state["players"][seat].as_object_mut().unwrap().remove("rb");
+                }
+            }
+        };
+        assert!(!shows(3, &|_| (), (rollback, "not used", "")));
+        assert!(!shows(9, &|_| (), (rollback, "not used", "")));
+        let one = "Lockstep: P2 lacks Rollback";
+        assert!(!shows(3, &without(&[1]), (rollback, "3 frames", one)));
+        let two = "Lockstep: P1 P3 lack it";
+        assert!(!shows(3, &without(&[0, 2]), (rollback, "3 frames", two)));
+        let other = |state: &mut Value| state["players"][2]["rb"] = 2.into();
+        let differ = "Lockstep: versions differ";
+        assert!(!shows(3, &other, (rollback, "3 frames", differ)));
+        let chosen = |state: &mut Value| state["config"]["rollback"] = Value::Null;
+        assert!(!shows(3, &chosen, (lockstep, "3 frames", "")));
+        // There is nothing to choose with an old relay, and in the modes against the computer.
+        let old = "Lockstep: old room service";
+        assert!(shows(2, &chosen, (lockstep, "3 frames", old)));
+        for mode in [1, 2] {
+            let alone = |state: &mut Value| state["config"]["mode"] = mode.into();
+            assert!(shows(
+                3,
+                &alone,
+                (lockstep, "3 frames", "Rollback: Versus only")
+            ));
+        }
+    }
+
+    #[test]
+    fn the_host_chooses_between_rollback_and_lockstep() {
+        let mut seated = joined_with(3);
+        seated.relay(rollback_room("lobby", 0));
+        let step = |seated: &mut Seated, item: RoomItem| {
+            seated.client.command(&mut seated.app, item, 1);
+            seated.pass(0.0);
+            seated
+                .sent()
+                .pop()
+                .map(|sent| sent["config"]["rollback"].clone())
+        };
+        assert!(open_items(seated.view()).contains(&RoomItem::Sync));
+        assert_eq!(
+            step(&mut seated, RoomItem::Difficulty),
+            Some(json!(true)),
+            "kept"
+        );
+        assert_eq!(step(&mut seated, RoomItem::Sync), Some(Value::Null));
+        assert!(!seated.row(RoomItem::Delay).locked);
+        assert_eq!(step(&mut seated, RoomItem::Sync), Some(json!(true)));
+        // Another mode has no choice, but what was chosen is still there afterwards.
+        assert_eq!(step(&mut seated, RoomItem::Mode), Some(json!(true)));
+        assert!(!open_items(seated.view()).contains(&RoomItem::Sync));
+        assert_eq!(step(&mut seated, RoomItem::Sync), None);
+
+        // A guest sees it. An older relay would not know what is meant.
+        seated.relay(json!({"type": "pong", "time": 0}));
+        let mut guest = joined_with(3);
+        guest.relay(rollback_room("lobby", 1));
+        assert!(guest.row(RoomItem::Sync).locked);
+        assert_eq!(step(&mut guest, RoomItem::Sync), None);
+        let mut old = joined_with(2);
+        old.relay(rollback_room("lobby", 0));
+        assert_eq!(step(&mut old, RoomItem::Sync), None);
+    }
+
+    #[test]
+    fn a_mod_that_rollback_cannot_take_back_is_told_to_the_room() {
+        let mut seated = Seated::asking(CODE);
+        let item = r#"lf2.register_item({ id = 100, name = "Blade", type = 1,
+            hooks = { on_tick = function(ctx, self) self.vars.age = 1 end } })"#;
+        seated.app.eval_lua_mod("blade.lua", item).unwrap();
+        assert_eq!(seated.app.rollback_rules(), 0);
+        seated.sent();
+        seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
+        let join = seated.sent().remove(0);
+        assert_eq!(join["type"], "join");
+        assert!(join.get("rb").is_none());
+    }
+
+    #[test]
+    fn ntsd_has_no_chinese_words_in_a_room() {
+        let mut seated = joined_with(3);
+        seated.client.edition = Edition::Ntsd.as_str();
+        seated.relay(rollback_room("lobby", 0));
+        let sync = seated.row(RoomItem::Sync);
+        assert_eq!(
+            (sync.label.as_str(), sync.value.as_str()),
+            ("Sync", "Rollback")
+        );
     }
 }

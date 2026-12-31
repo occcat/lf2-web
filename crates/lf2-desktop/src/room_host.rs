@@ -48,6 +48,9 @@ impl AppDesktopHost {
 
     /// What the player asked of the room in the lobby.
     pub(crate) fn room_command(&mut self, command: RoomCommand) {
+        if matches!(command, RoomCommand::Enter { .. }) && self.refuse_online() {
+            return;
+        }
         match (command, self.room.as_mut()) {
             (RoomCommand::Enter { server, code }, _) => {
                 if self.room_name.is_empty() {

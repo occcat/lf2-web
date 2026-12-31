@@ -9,6 +9,10 @@
 //!   the others every 60 frames and at the end.
 //! - With rollback every client runs ahead on its own clock and corrects itself when the inputs of
 //!   the others arrive. The relay passes the datagrams of the `rollback_*` functions on.
+//!
+//! A match outlives a broken line for as long as the relay keeps the seat. In lockstep the relay
+//! hands out the frames that were missed. With rollback the engine keeps the match and sends again
+//! what the others have not got, so there is only the last thing to repeat that the relay was told.
 
 use std::collections::VecDeque;
 
@@ -23,6 +27,9 @@ use serde_json::{json, Value};
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
 
 const PROTOCOL: u32 = 1;
+/// How this client comes back to a match with rollback after the line was gone: it still has the
+/// match and names it. The relay ends the match at once if it loses a player who says no such thing.
+const HOLD: u32 = 1;
 /// Often enough to see how even the line is. The relay drops one that was silent for 15 seconds.
 const PING_EVERY_MS: f64 = 500.0;
 /// How many round trips say how good the line is, about 20 seconds.
@@ -41,6 +48,9 @@ const GUESTS_REV: u64 = 4;
 const MOST_DATAGRAMS: usize = 12;
 /// Without any message for this long, the line counts as lost.
 const SILENCE_MS: f64 = 9000.0;
+/// Without any message for this long, datagrams are not sent either. They would pile up and arrive
+/// all at once, which is more than the relay takes, and the next one contains what they said.
+const QUIET_MS: f64 = 2000.0;
 /// How long the relay keeps the seat of a player who lost the connection.
 const RESUME_FOR_MS: f64 = 45_000.0;
 const RETRY_AFTER_MS: f64 = 1200.0;
@@ -550,6 +560,9 @@ pub struct RoomClient {
     over: bool,
     /// Nothing more is sent or played.
     finished: bool,
+    /// What the relay was last told about the running match with rollback, other than datagrams. It
+    /// may have been lost with the line, so it is told again after that.
+    told: Option<Value>,
     last_hash: u32,
     now_ms: f64,
     last_message_ms: f64,
@@ -624,6 +637,7 @@ impl RoomClient {
             frame: 0,
             over: false,
             finished: false,
+            told: None,
             last_hash: 0,
             now_ms: 0.0,
             last_message_ms: 0.0,
@@ -747,6 +761,9 @@ impl RoomClient {
         fields["type"] = kind.into();
         fields["game"] = game.id.as_str().into();
         fields["epoch"] = game.epoch.into();
+        if game.rollback && kind != "dgram" {
+            self.told = Some(fields.clone());
+        }
         self.send(fields);
     }
 
@@ -763,7 +780,7 @@ impl RoomClient {
     fn hello(&self, app: &Lf2App, kind: &str) -> Value {
         let mut hello = json!({
             "v": PROTOCOL, "type": kind, "edition": self.edition.as_str(), "build": self.build,
-            "name": self.name, "fighter": self.catalog.fighters[0].key.id,
+            "name": self.name, "fighter": self.catalog.fighters[0].key.id, "hold": HOLD,
         });
         // A mod can take the ability away while the game runs, so it is asked every time.
         let rollback = app.rollback_rules();
@@ -811,6 +828,9 @@ impl RoomClient {
             Goal::Resume => {
                 let mut resume = self.hello(app, "resume");
                 resume["ticket"] = self.ticket.clone().into();
+                if let Some(game) = self.game.as_ref().filter(|game| game.rollback) {
+                    resume["game"] = game.id.as_str().into();
+                }
                 self.send(resume);
             }
         }
@@ -819,7 +839,10 @@ impl RoomClient {
     /// The line is gone without the player asking for it.
     fn on_lost(&mut self, app: &mut Lf2App) {
         self.hang_up();
-        self.clear_input(app);
+        if !self.uses_rollback() {
+            // With rollback the match goes on by itself, and so does what the player is doing.
+            self.clear_input(app);
+        }
         if self.ticket.is_none() {
             let text = format!("No room service answers at {}.", drawable(&self.server));
             return self.close(app, RoomEnd::Failed(text));
@@ -1040,6 +1063,7 @@ impl RoomClient {
         }
         self.frame = 0;
         (self.over, self.finished) = (false, false);
+        self.told = None;
         (self.replay_at, self.loading_since, self.escape_at) = (None, None, None);
     }
 
@@ -1127,9 +1151,11 @@ impl RoomClient {
         if !self.uses_rollback() || self.finished {
             return;
         }
-        let datagrams = std::iter::from_fn(|| app.rollback_take_datagram());
-        for message in dgram_messages(datagrams.collect()) {
-            self.post("dgram", message);
+        let datagrams = std::iter::from_fn(|| app.rollback_take_datagram()).collect();
+        if self.now_ms - self.last_message_ms < QUIET_MS {
+            for message in dgram_messages(datagrams) {
+                self.post("dgram", message);
+            }
         }
         match app.rollback_phase() {
             RoomPhase::Desync => {
@@ -1382,19 +1408,23 @@ impl RoomClient {
                 }
                 let phase = room.phase;
                 self.room = Some(room);
-                if std::mem::take(&mut self.entering) && !self.in_match() {
+                let entered = std::mem::take(&mut self.entering);
+                if entered && !self.in_match() {
                     app.router.net_lobby.show_room();
                 }
                 // A match may have ended while this computer was away.
                 if phase == Phase::Lobby {
                     if self.uses_rollback() {
-                        // The relay has no record of it to go on from.
+                        // An older relay ends it at once, and does not say how it went.
                         self.say("The connection was lost. The match is over.", true);
                     }
                     self.stop_match(app);
                     self.attend_unasked();
                 } else if phase == Phase::Waiting {
                     self.clear_input(app);
+                }
+                if let Some(told) = self.told.clone().filter(|_| entered) {
+                    self.send(told); // The relay counts it only once.
                 }
             }
             "prepare" => self.prepare(app, m)?,
@@ -1450,8 +1480,11 @@ impl RoomClient {
                 self.sync(app);
             }
             "go" if self.is_current(m) && self.uses_rollback() => {
-                self.say("", false);
-                app.rollback_start();
+                // Whoever comes back hears it again, and has gone on playing.
+                if app.rollback_start() {
+                    self.say("", false);
+                    self.told = None;
+                }
             }
             // Also before the match goes on: somebody else may have been told a little earlier.
             "dgram" if self.is_current(m) && self.uses_rollback() => {
@@ -1615,6 +1648,18 @@ impl RoomClient {
 
     // --- the screen ---
 
+    /// The others who have lost the connection, by the numbers at their seats.
+    fn away(&self) -> Option<String> {
+        let seats = self.room.iter().flat_map(|room| &room.seats).enumerate();
+        let away = seats.filter(|(_, seat)| !seat.connected);
+        let away: Vec<_> = away.map(|(i, _)| (i + 1).to_string()).collect();
+        match away.as_slice() {
+            [] => None,
+            [one] => Some(format!("Player {one}")),
+            [others @ .., last] => Some(format!("Players {} and {last}", others.join(", "))),
+        }
+    }
+
     /// What the player has to know during a match, above the battle.
     fn match_notice(&self) -> Option<(String, [u8; 3])> {
         if !self.in_match() {
@@ -1630,11 +1675,13 @@ impl RoomClient {
             "Press Esc again to leave the room. This ends the match.".to_string()
         } else if self.leave_until.is_some() {
             "Leaving the room...".into()
-        } else if !self.open {
+        } else if self.resume_until.is_some() {
             format!(
                 "Connection lost. Trying again for {} s...",
                 left(self.resume_until)
             )
+        } else if let Some(away) = self.away().filter(|_| self.uses_rollback()) {
+            format!("{away} lost the connection. Waiting up to 45 s...")
         } else if phase == Some(Phase::Waiting) {
             "A player lost the connection. Waiting up to 45 s...".into()
         } else if let Some(target) = self.missing() {
@@ -1955,6 +2002,35 @@ mod tests {
             alive
         }
 
+        /// The line breaks and is made again. Returns how the client asks for its seat.
+        fn lose_line(&mut self) -> Value {
+            self.event(LinkEvent::Closed);
+            self.call_again()
+        }
+
+        fn call_again(&mut self) -> Value {
+            self.pass(RETRY_AFTER_MS);
+            assert_eq!(self.sent(), [] as [Value; 0], "nobody is there to hear it");
+            self.event(LinkEvent::Open);
+            self.sent().remove(0)
+        }
+
+        /// The relay gives the seat back while the match is in `phase`.
+        fn take_seat_again(&mut self, phase: &str, slot: usize) {
+            self.relay(json!({"type": "seat", "ticket": "second", "code": CODE, "rev": 5}));
+            self.relay(rollback_room(phase, slot));
+            if phase == "playing" {
+                self.relay(game("go", json!({"frame": 0})));
+            }
+        }
+
+        /// What the client told the relay since the last call, other than datagrams.
+        fn told(&mut self) -> Vec<Value> {
+            let mut told = self.sent();
+            told.retain(|message| message["type"] != "dgram");
+            told
+        }
+
         /// Plays on until the match is at `frame`. One frame of time may bring none of the match, as
         /// the engine corrects its speed.
         fn play_to(&mut self, frame: u64) {
@@ -2045,7 +2121,7 @@ mod tests {
         assert_eq!(build.len(), 64);
         let join = json!({
             "v": 1, "type": "join", "code": CODE, "edition": "vanilla", "build": build,
-            "name": "Tester", "fighter": 1, "rb": lf2_app::ROLLBACK_RULES,
+            "name": "Tester", "fighter": 1, "rb": lf2_app::ROLLBACK_RULES, "hold": 1,
         });
         assert_eq!(seated.sent(), [join]);
         assert_eq!(
@@ -2409,6 +2485,16 @@ mod tests {
             json!({"type": "frame", "game": "match", "epoch": 0, "frame": 61, "keys": [0, 0]}),
         );
         assert_eq!(seated.app.online.frame, 60);
+
+        // The match pauses for a player who is gone.
+        let mut waiting = room("waiting", DAVIS, true);
+        waiting["players"][0]["connected"] = false.into();
+        seated.relay(waiting);
+        let notice = seated.app.room_notice.clone().unwrap().0;
+        assert_eq!(
+            notice,
+            "A player lost the connection. Waiting up to 45 s..."
+        );
 
         seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 2}));
         seated.relay(room("lobby", DAVIS, false));
@@ -2791,6 +2877,7 @@ mod tests {
             (&json!("resume"), &json!("first"))
         );
         assert_eq!(resume["build"], seated.app.online_build());
+        assert_eq!(resume.get("game"), None, "the relay has the record");
 
         // The others went on to frame 8 meanwhile. The relay hands the inputs out in parts.
         seated.relay(json!({"type": "seat", "ticket": "second", "code": CODE}));
@@ -3107,6 +3194,25 @@ mod tests {
             told
         }
 
+        /// Plays on until both have told the relay the result. The host is unattended and leaves the
+        /// score board.
+        fn finish(&mut self) -> [Value; 2] {
+            self.0[0].client.set_unattended(true);
+            let mut told = [Vec::new(), Vec::new()];
+            let mut frames = 0;
+            while told.iter().any(Vec::is_empty) {
+                frames += 1;
+                assert!(frames < 2000, "the match does not end");
+                for (told, more) in told.iter_mut().zip(self.frame()) {
+                    told.extend(more);
+                }
+            }
+            told.map(|told| {
+                assert_eq!(told.len(), 1, "{told:?}");
+                told[0].clone()
+            })
+        }
+
         /// The seat `slot` is knocked out in the match of both, who are at the same frame. Whoever
         /// has to go back to that frame would undo it, so nobody may press anything in the next one.
         fn beat(&mut self, slot: usize) {
@@ -3164,17 +3270,8 @@ mod tests {
         );
         assert!(pair.0[0].app.world.tick_count >= 38);
 
-        // The host is unattended, and leaves the score board. Both find the same result.
-        pair.0[0].client.set_unattended(true);
-        let mut told = [Vec::new(), Vec::new()];
-        let mut frames = 0;
-        while told.iter().any(Vec::is_empty) {
-            frames += 1;
-            assert!(frames < 2000, "the match does not end");
-            for (told, more) in told.iter_mut().zip(pair.frame()) {
-                told.extend(more);
-            }
-        }
+        // Both find the same result.
+        let [host, guest] = pair.finish();
         // The others may still miss something, so the datagrams go on. The result is told once.
         for seated in &mut pair.0 {
             for _ in 0..5 {
@@ -3184,10 +3281,8 @@ mod tests {
             assert!(sent.len() >= 4, "{sent:?}");
             assert!(sent.iter().all(|message| message["type"] == "dgram"));
         }
-        let [host, guest] = &told;
-        assert_eq!(host.len(), 1);
         assert_eq!(host, guest);
-        let finish = &host[0];
+        let finish = &host;
         assert_eq!(
             (&finish["type"], &finish["result"]),
             (&json!("finish"), &json!(2))
@@ -3321,7 +3416,229 @@ mod tests {
     }
 
     #[test]
-    fn a_match_with_rollback_does_not_outlive_a_line() {
+    fn a_match_with_rollback_goes_on_once_the_line_is_back() {
+        let mut pair = Pair::synced();
+        // The first player is beaten, which decides the match once somebody leaves the score board.
+        pair.beat(0);
+        pair.go();
+        for _ in 0..10 {
+            pair.frame();
+        }
+        let notice = |seated: &Seated| seated.app.room_notice.clone().unwrap().0;
+        let ticks = |pair: &Pair| pair.0.each_ref().map(|s| s.app.world.tick_count);
+        let held = |seated: &Seated| seated.app.rollback.as_ref().unwrap().held;
+        let right = pair.0[0].app.router.control_cfg.players[0].keys[4] as u8;
+        pair.0[0].app.send_vk_down(right);
+        let before = ticks(&pair);
+
+        let [away, there] = &mut pair.0;
+        away.event(LinkEvent::Closed);
+        assert_eq!(notice(away), "Connection lost. Trying again for 45 s...");
+        let mut state = rollback_room("playing", 1);
+        state["players"][0]["connected"] = false.into();
+        there.relay(state);
+        let lost = "Player 1 lost the connection. Waiting up to 45 s...";
+        assert_eq!(notice(there), lost);
+        // Both run ahead as far as they can, and wait there for three seconds.
+        for _ in 0..90 {
+            there.pass(33.0);
+            away.pass(33.0);
+        }
+        let waiting = ticks(&pair);
+        for (before, waiting) in before.iter().zip(waiting) {
+            assert!((before + 5..=before + 9).contains(&waiting), "{waiting}");
+        }
+
+        let [away, there] = &mut pair.0;
+        assert_eq!(away.told(), [] as [Value; 0]);
+        away.event(LinkEvent::Open);
+        let resume = &away.sent()[0];
+        assert_eq!(
+            [&resume["type"], &resume["ticket"], &resume["game"]],
+            ["resume", "first", "match"]
+        );
+        assert_eq!((&resume["hold"], &resume["rb"]), (&json!(1), &json!(1)));
+        assert_eq!(notice(away), "Connection lost. Trying again for 43 s...");
+        away.take_seat_again("playing", 0);
+        there.sent();
+        there.relay(rollback_room("playing", 1));
+        assert_eq!(ticks(&pair), waiting, "nobody starts anew");
+        for seated in &mut pair.0 {
+            assert_eq!(seated.app.room_notice, None);
+            assert_eq!(seated.told(), [] as [Value; 0]);
+        }
+        assert_eq!(held(&pair.0[0]), 0x10, "the key was not let go of");
+        for _ in 0..20 {
+            pair.frame();
+        }
+        assert!(ticks(&pair).iter().all(|&tick| tick >= waiting[0] + 15));
+        pair.0[0].app.send_vk_up(right);
+
+        let [first, second] = pair.finish();
+        assert_eq!(first["type"], "finish");
+        assert_eq!(first, second, "both have played the same match");
+    }
+
+    #[test]
+    fn what_the_relay_was_told_last_is_told_again_after_a_line_broke() {
+        // The relay may not have heard that this computer is ready.
+        let mut pair = Pair::synced();
+        let away = &mut pair.0[0];
+        let hash = away.app.rollback_start_hash();
+        let check = game("check", json!({"frame": 0, "hash": hash}));
+        for _ in 0..2 {
+            assert_eq!(away.lose_line()["game"], "match");
+            away.take_seat_again("sync", 0);
+            assert_eq!(away.told(), std::slice::from_ref(&check));
+        }
+        pair.beat(0);
+        pair.go();
+        let away = &mut pair.0[0];
+        away.lose_line();
+        away.take_seat_again("playing", 0);
+        assert_eq!(away.told(), [] as [Value; 0], "that is over");
+
+        // The second player knows the result, which the first one gets to know without a line.
+        pair.0[0].client.set_unattended(true);
+        let mut told = pair.frame();
+        while told[1].is_empty() {
+            told = pair.frame();
+        }
+        let [away, there] = &mut pair.0;
+        assert_eq!(told[0], [] as [Value; 0]);
+        away.event(LinkEvent::Closed);
+        assert!(!away.client.over);
+        away.pass(33.0);
+        assert!(away.client.over);
+        away.call_again();
+        for _ in 0..2 {
+            away.take_seat_again("playing", 0);
+            assert_eq!(away.told(), told[1], "once, and whenever it is needed");
+            away.lose_line();
+        }
+        // The other one had told it before its line broke, and still has inputs for the others.
+        there.lose_line();
+        there.take_seat_again("playing", 1);
+        assert_eq!(there.told(), told[1]);
+        there.pass(33.0);
+        assert_eq!(there.sent().pop().unwrap()["type"], "dgram");
+
+        // Somebody who sees another match says so again.
+        let mut pair = Pair::synced();
+        pair.go();
+        for _ in 0..5 {
+            pair.frame();
+        }
+        let rollback = pair.0[1].app.rollback.as_mut().unwrap();
+        rollback.session.sim.world.pool.slots[0].hp -= 1;
+        let (slot, desync) = (0..200)
+            .find_map(|_| {
+                let told = pair.frame();
+                let slot = told.iter().position(|told| !told.is_empty())?;
+                Some((slot, told[slot][0].clone()))
+            })
+            .expect("nobody noticed");
+        assert_eq!(desync["type"], "desync");
+        let away = &mut pair.0[slot];
+        away.lose_line();
+        away.take_seat_again("playing", slot);
+        assert_eq!(away.told(), [desync]);
+
+        // So does somebody who cannot play the match at all.
+        let mut seated = joined_with(5);
+        seated.relay(rollback_room("sync", 1));
+        seated.relay(json!({
+            "type": "prepare", "game": "match", "epoch": 1, "seed": 5, "frame": 0,
+            "config": rules(), "slots": [7 | 1 << 16, DAVIS as u32 | 2 << 16], "slot": 1,
+            "rollback": 200,
+        }));
+        let abort = [game("abort", json!({}))];
+        assert_eq!(seated.told(), abort);
+        seated.lose_line();
+        seated.take_seat_again("sync", 1);
+        assert_eq!(seated.told(), abort);
+    }
+
+    #[test]
+    fn a_match_that_ended_without_this_player_is_shown_with_its_result() {
+        let mut pair = Pair::synced();
+        pair.beat(0);
+        pair.go();
+        let [_, finish] = pair.finish();
+        for (slot, seated) in pair.0.iter_mut().enumerate() {
+            // The relay had heard the result from everybody, and nobody got its answer.
+            seated.client.set_unattended(true);
+            assert_eq!(seated.lose_line()["game"], "match");
+            seated.relay(json!({"type": "seat", "ticket": "second", "code": CODE, "rev": 5}));
+            seated.relay(json!({"type": "ended", "reason": "对局结束", "result": 2}));
+            seated.relay(rollback_room("lobby", slot));
+            assert_eq!(seated.sent(), [] as [Value; 0], "it does not get ready");
+            assert!(seated.app.rollback.is_none());
+            assert_eq!(seated.app.router.scene, SceneId::NetLobby);
+            assert_eq!(seated.view().notice, "Blue team wins.");
+            assert!(!seated.view().notice_is_error);
+            let over = seated.client.last_match().unwrap();
+            assert_eq!(json!(over.frame), finish["frame"]);
+            assert_eq!(json!(over.hash), finish["hash"]);
+            assert_eq!(over.result, Some(2));
+            // There is no match to come back to any more.
+            assert_eq!(seated.lose_line().get("game"), None);
+        }
+    }
+
+    #[test]
+    fn datagrams_do_not_pile_up_on_a_line_that_has_gone_quiet() {
+        let mut pair = Pair::synced();
+        pair.go();
+        let seated = &mut pair.0[0];
+        let datagrams = |seated: &mut Seated| {
+            seated.sent();
+            (0..10).for_each(|_| assert!(seated.pass(33.0)));
+            seated.sent().len()
+        };
+        // They go on while the engine waits for the other player, and stop when the relay is gone.
+        // Now and then the engine leaves a frame out to correct its speed.
+        for _ in 0..5 {
+            assert!(datagrams(seated) >= 9);
+        }
+        seated.pass(QUIET_MS - 1650.0);
+        assert_eq!(datagrams(seated), 0);
+        assert!(seated.client.open, "it may still come back");
+        seated.relay(json!({"type": "pong", "time": 0}));
+        assert!(datagrams(seated) >= 9);
+    }
+
+    #[test]
+    fn everybody_who_lost_the_connection_is_named() {
+        let mut pair = Pair::synced();
+        let four = |phase: &str, away: &[usize]| {
+            let mut state = rollback_room(phase, 0);
+            let players = state["players"].as_array_mut().unwrap();
+            players.extend_from_within(..);
+            for &seat in away {
+                players[seat]["connected"] = false.into();
+            }
+            state
+        };
+        let seated = &mut pair.0[0];
+        let notice = |seated: &Seated| seated.app.room_notice.clone().map(|notice| notice.0);
+        for (away, who) in [
+            (&[2][..], "Player 3"),
+            (&[1, 3], "Players 2 and 4"),
+            (&[1, 2, 3], "Players 2, 3 and 4"),
+        ] {
+            let text = format!("{who} lost the connection. Waiting up to 45 s...");
+            for phase in ["sync", "playing"] {
+                seated.relay(four(phase, away));
+                assert_eq!(notice(seated).as_ref(), Some(&text));
+            }
+        }
+        seated.relay(four("playing", &[]));
+        assert_eq!(notice(seated), None);
+    }
+
+    #[test]
+    fn an_older_relay_ends_a_match_with_rollback_when_a_line_breaks() {
         let mut pair = Pair::synced();
         pair.go();
         for _ in 0..10 {

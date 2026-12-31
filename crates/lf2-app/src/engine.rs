@@ -1676,10 +1676,10 @@ impl Lf2App {
             if raw == 0 {
                 continue;
             }
-            let id = raw & 0xFFFF;
             let team = (raw >> 16) & 0xFF;
             let ai = (raw & 0x0100_0000) != 0;
-            if (raw >> 25) != 0
+            let edition = ((raw >> 25) & 7) as u8;
+            if (raw >> 28) != 0
                 || !(1..=4).contains(&team)
                 || (mode != 0 && team != 1)
                 || (!ai && i >= 4)
@@ -1687,10 +1687,11 @@ impl Lf2App {
             {
                 return None;
             }
+            let fighter = db.file_idx_in(edition.checked_sub(1), raw & 0xFFFF)?;
+            let id = db.file(fighter)?.id;
             let (r_idx, _) = (db.roster.iter().enumerate())
                 .skip(1)
                 .find(|(_, e)| e.id == id)?;
-            db.file_by_id(id)?;
             players[i] = CharSlotUi {
                 joined: true,
                 is_human: !ai,
@@ -2071,9 +2072,9 @@ impl Lf2App {
     ///
     /// In lockstep Lua runs after a tick and keeps state of its own, which would not go back with
     /// the world. It does so as soon as a mod brings a fighter, an item or a hook of a stage along,
-    /// and then only lockstep is safe.
+    /// and then only lockstep is safe. With guests a room stays with lockstep as well for now.
     pub fn rollback_rules(&self) -> u32 {
-        if self.lua.has_any_hooks() {
+        if self.lua.has_any_hooks() || self.guests().next().is_some() {
             0
         } else {
             u32::from(ROLLBACK_RULES)

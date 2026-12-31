@@ -472,9 +472,10 @@ impl AssetDb {
         self.file_idx_in(guest, original_id)
     }
 
-    /// The object that the edition being played or a guest calls `original_id`.
+    /// The object that the edition being played or a guest calls `original_id`. The guests are
+    /// counted from 0, in the order of [`Self::guests`].
     #[inline]
-    pub(crate) fn file_idx_in(&self, guest: Option<u8>, original_id: u32) -> Option<FileIdx> {
+    pub fn file_idx_in(&self, guest: Option<u8>, original_id: u32) -> Option<FileIdx> {
         self.file_idx_by_id(id_of(guest, original_id)?)
     }
 

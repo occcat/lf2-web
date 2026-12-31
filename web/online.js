@@ -552,7 +552,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (m.result != null) text = room.config.mode ? (m.result === 1 ? '合作通关' : '挑战结束') :
         (teams[m.result] ? teams[m.result] + '获胜' : '平局');
       stopMatch();
-      notice(broken ?? text, m.result == null);
+      notice(m.result == null && broken || text, m.result == null);
       show();
     } else if (match && match.game === m.game && match.epoch === m.epoch) {
       if (m.type === 'history') {

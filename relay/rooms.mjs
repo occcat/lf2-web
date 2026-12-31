@@ -3,15 +3,18 @@ import { randomBytes, randomInt } from 'node:crypto';
 export const PROTOCOL = 1;
 // What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
 // match up, and a result may come from a client that plays the frames later than it receives them. 3: rollback matches.
-// 4: fighters of other editions.
-const REVISION = 4;
+// 4: fighters of other editions. 5: a rollback match goes on while somebody is away, and clients can find a direct way to
+// each other.
+const REVISION = 5;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
-const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync']);
+const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync', 'signal']);
 const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
-// The version of the rules by which a client plays on its own and corrects itself. 0 if it cannot.
-const rollbackVersion = n => integer(n, 1, 255) ? n : 0;
+// What a client says it can do, each as the version of the rules for it, or 0 if it cannot: play on its own and correct
+// itself, send to others directly, and keep a rollback match in memory when its line is lost, to go on with it later.
+const version = n => integer(n, 1, 255) ? n : 0;
+const abilities = ({rb, rtc, hold}) => ({rb: version(rb), rtc: version(rtc), hold: version(hold)});
 const input = n => integer(n, 0, 254) && !(n & 1);
 // Who plays: the number of a fighter in the edition it comes from. `home` names that edition if it is not the one of the
 // room but one of its guests. Which fighters there are only the clients know.
@@ -26,14 +29,16 @@ const validName = s => typeof s === 'string' && s.trim().length && s.length <= 1
 const validBuild = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const reject = (peer, error) => peer.send({type: 'error', error});
 const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
-const publish = room => everybodyInRoom(room, {
-  type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
-  phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb}) =>
-    ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb})})),
-});
-function everybodyInRoom(room, message) {
-  room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
+function publish(room) {
+  const news = room.news = {
+    type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
+    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb, rtc}) =>
+      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb}), ...(rtc && {rtc})})),
+  };
+  // A line can turn out to be dead when it is written to. By then everybody has been told, and this is old.
+  room.members.forEach((member, slot) => { if (room.news === news) member.peer?.send({...news, slot}); });
 }
+const go = g => ({type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
 
 // In milliseconds: how long a frame lasts, and how often server.mjs calls `tick`.
 const FRAME = 33, TICK = 6;
@@ -44,6 +49,8 @@ const AUDIT = 60, BEHIND = 16;
 const SILENCE = 20000, LONGEST = 2 * 60 * 60 * 1000;
 // A datagram that is passed on, in base64. Its content is up to the clients. These letters take one byte each in JSON.
 const DATAGRAM = /^[\w+/=-]{1,400}$/;
+// The same for what two clients tell each other to find a direct way. It fits in a packet as well.
+const SIGNAL = /^[\w+/=-]{1,900}$/;
 // How many bytes of datagrams go into one message over UDP, where it has to fit in a packet with all that is around them.
 const PACKET = 1050;
 function packets(data) {
@@ -88,6 +95,8 @@ function buffer(room) {
 }
 
 function reset(room, reason, result) {
+  // For somebody who is away and still has the match in memory.
+  if (room.game) room.past = {id: room.game.id, reason, result};
   room.game = null;
   room.phase = 'lobby';
   for (const member of room.members) member.ready = false;
@@ -103,6 +112,8 @@ const LOST = '有玩家断线，本局已结束';
 export class Rooms {
   rooms = new Map();
   tickets = new Map();
+  spares = new Map(); // Tickets that have been replaced but are still good for a while, see seat().
+  stun = 0; // The port at which clients learn their own address, see server.mjs.
   constructor({now = Date.now, grace = 45000, maxRooms = 128, maxFrames = 216000} = {}) {
     this.now = now;
     this.grace = grace;
@@ -117,15 +128,16 @@ export class Rooms {
     p.peer = null;
     p.until = this.now() + this.grace;
     const room = p.room;
-    // The relay has no record of a rollback match from which a client could catch up.
-    if (room.game?.rollback) return reset(room, LOST);
-    if (room.game) room.phase = 'waiting';
+    // The relay has no record of a rollback match from which a client could catch up. It takes one that has kept the match.
+    if (room.game?.rollback && !p.hold) return reset(room, LOST);
+    if (room.game && !room.game.rollback) room.phase = 'waiting';
     publish(room);
   }
 
   remove(p) {
     const room = p.room;
     this.tickets.delete(p.ticket);
+    this.spares.delete(p.spare);
     if (p.peer) {
       p.peer.member = null;
       p.peer.send({type: 'left'});
@@ -135,25 +147,39 @@ export class Rooms {
     reset(room, '玩家已离开，重新准备后可开局');
   }
 
-  seat(peer, p) {
+  // `used` is the ticket of somebody who comes back, and `game` the rollback match that the client still has in memory.
+  seat(peer, p, used, game) {
+    const {room} = p;
     // A reconnect always rotates the private credential, including on a stale socket.
     this.tickets.delete(p.ticket);
-    if (p.peer && p.peer !== peer) {
+    if (p.peer) {
+      // The line had broken without the relay noticing.
       p.peer.member = null;
       p.peer.send({type: 'left'});
-      if (p.room.game?.rollback) {
-        // The line had broken without the relay noticing. The match ends for the others as if it had.
-        p.peer = null;
-        reset(p.room, LOST);
-      }
+      p.peer = null;
     }
+    // Whoever comes back without the match cannot go on with it, so it ends for the others as well.
+    if (room.game?.rollback && room.game.id !== game) reset(room, LOST);
     p.ticket = token();
     this.tickets.set(p.ticket, p);
+    // The line can break again before the new ticket has arrived. Then the client only has the one that it has just used.
+    this.spares.delete(p.spare);
+    p.spare = used;
+    if (used) this.spares.set(used, {member: p, until: this.now() + this.grace});
     p.peer = peer;
     peer.member = p;
-    peer.send({type: 'seat', ticket: p.ticket, code: p.room.code, rev: REVISION});
-    if (p.room.game && p.room.members.every(m => m.peer)) this.prepare(p.room);
-    else publish(p.room);
+    peer.send({type: 'seat', ticket: p.ticket, code: room.code, rev: REVISION, ...(this.stun && {stun: this.stun})});
+    const g = room.game;
+    if (g && !g.rollback && room.members.every(m => m.peer)) return this.prepare(room);
+    if (g?.rollback) g.resumed = this.now();
+    else if (!g && game && room.past?.id === game) {
+      // It ended in the meantime.
+      const {reason, result} = room.past;
+      peer.send({type: 'ended', reason, result});
+    }
+    publish(room);
+    // Perhaps the match began while this player was away. Whoever has begun already pays no attention.
+    if (g?.rollback && room.phase === 'playing') peer.send(go(g));
   }
 
   prepare(room) {
@@ -170,7 +196,7 @@ export class Rooms {
     publish(room);
     const message = {type: 'prepare', epoch: g.epoch, game: g.id, seed: g.seed,
       frame: g.n, ...company(room), config: room.config, slots: g.slots, ...(g.rollback && {rollback: g.rollback})};
-    // A line that turns out to be dead ends a rollback match at once. Nobody may be told to start it after that.
+    // A line that turns out to be dead can end a rollback match at once. Nobody may be told to start it after that.
     room.members.forEach((member, slot) => { if (room.game === g) member.peer?.send({...message, slot}); });
   }
 
@@ -216,7 +242,7 @@ export class Rooms {
         g.heard = new Map(room.members.map(m => [m, g.began]));
       }
       publish(room);
-      everyone(room, {type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
+      everyone(room, go(g));
     }
     g.next = this.now() + FRAME;
   }
@@ -236,11 +262,12 @@ export class Rooms {
     if (!p) {
       if (msg.v !== PROTOCOL) return reject(peer, '联机协议不匹配，请更新游戏');
       if (msg.type === 'resume') {
-        const old = this.tickets.get(msg.ticket);
+        const spare = this.spares.get(msg.ticket);
+        const old = this.tickets.get(msg.ticket) ?? (spare?.until > this.now() ? spare.member : null);
         if (!old || (!old.peer && old.until <= this.now()) || old.room.build !== msg.build)
           return reject(peer, '房间已过期，或当前游戏版本不一致');
-        old.rb = rollbackVersion(msg.rb);
-        return this.seat(peer, old);
+        Object.assign(old, abilities(msg));
+        return this.seat(peer, old, msg.ticket, msg.game);
       }
       let room = this.rooms.get(msg.code);
       if (msg.type === 'lookup') {
@@ -268,7 +295,7 @@ export class Rooms {
       if (room.members.length >= 4 || room.members.length + room.config.bots.length >= 8)
         return reject(peer, '房间没有空位');
       // Half of a character that takes two would go out as six letters, and sixteen of them would not fit in a packet.
-      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, rb: rollbackVersion(msg.rb),
+      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, ...abilities(msg),
         team: room.config.mode ? 1 : room.members.length + 1};
       for (const m of room.members) m.ready = false;
       room.members.push(member);
@@ -344,6 +371,7 @@ export class Rooms {
   apart(room, p, msg) {
     if (msg.type === 'check') this.vote(room, p, msg); // There is only the start to vote on.
     else if (msg.type === 'dgram') this.forward(room, p, msg.out);
+    else if (msg.type === 'signal') this.signal(room, p, msg);
     else if (msg.type === 'finish') this.finish(room, p, msg);
     else if (msg.type === 'desync' && uint(msg.frame)) diverged(room, msg.frame);
   }
@@ -381,6 +409,16 @@ export class Rooms {
     }
   }
 
+  // Helps two clients to find a direct way to each other. It may be lost like a datagram, so clients have to ask again.
+  // Unlike a datagram it does not tell that somebody is playing.
+  signal(room, p, {to, data}) {
+    const {members, game: g} = room, from = members.indexOf(p);
+    if (!integer(to, 0, members.length - 1) || to === from || typeof data !== 'string' || !SIGNAL.test(data)) return;
+    const {peer, rtc} = members[to];
+    if (!p.rtc || rtc !== p.rtc || !peer || peer.behind?.()) return;
+    peer.send({type: 'signal', game: g.id, epoch: g.epoch, from, data});
+  }
+
   // Sends the next frame if it is due and everybody's input for it is here.
   advance(room) {
     const g = room.game, now = this.now();
@@ -407,9 +445,11 @@ export class Rooms {
       for (const p of [...room.members]) if (!p.peer && now >= p.until) this.remove(p);
       const g = room.game;
       if (!g || room.phase === 'waiting') continue;
+      // While somebody is away from a rollback match, nobody runs out of time. Then everybody has all of it again.
+      if (g.rollback && room.members.some(m => !m.peer)) g.resumed = now;
       // A frame tells that everybody is there. In a rollback match everybody has to be heard of. Whoever is done may be
       // silent, and the others have to be done soon.
-      const active = g.result?.since ?? (g.heard ? Math.min(...g.heard.values()) : g.activity);
+      const active = Math.max(g.resumed ?? 0, g.result?.since ?? (g.heard ? Math.min(...g.heard.values()) : g.activity));
       if (now - active > (room.phase === 'sync' ? 90000 : SILENCE)) {
         reset(room, '等待玩家超时，请重新准备');
         continue;

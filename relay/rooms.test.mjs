@@ -344,7 +344,7 @@ test('a missing input pauses immediately and expires cleanly', () => {
 // Whatever throws while a message is dealt with takes the relay down, and all rooms with it.
 test('no message of a match can stop the relay, whatever is wrong or missing in it', () => {
   const kinds = {check: {frame: 0, hash: 42}, finish: {frame: 60, hash: 42, result: 1}, input: {frame: 61, keys: 0},
-    replay: {from: 1}, dgram: {out: [[0, 'AAAA']]}, desync: {frame: 60}};
+    replay: {from: 1}, dgram: {out: [[0, 'AAAA']]}, desync: {frame: 60}, signal: {to: 0, data: 'AAAA'}};
   // How to get from `prepare` to each phase of a match.
   const agree = ({team, g}) => { for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 42}); };
   const phases = {
@@ -616,7 +616,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.equal(b.events.length, seen);
   assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
   for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
-  assert.equal(b.last('seat').rev, 4);
+  assert.equal(b.last('seat').rev, 5);
 
   // It stays with the seat, over a lost line as well, and goes with the player.
   x.post({...base, type: 'join', code});
@@ -625,7 +625,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
   const back = fresh();
   back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
-  assert.equal(back.last('seat').rev, 4);
+  assert.equal(back.last('seat').rev, 5);
   assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
   back.post({type: 'leave'});
   assert.deepEqual(ping(x).rtts, [41, 80]);
@@ -667,8 +667,9 @@ test('the choice of an automatic buffer is part of the rules, and an older clien
   assert.equal(room.config.auto, false);
 });
 
-// A room of players who can all play by rollback, in the versus mode unless `rules` says otherwise. `versions` are theirs.
-function apart(versions, rules = {}, options = {}) {
+// A room of players who can all play by rollback, in the versus mode unless `rules` says otherwise. `versions` are theirs,
+// and `more` is what else each of them says of itself.
+function apart(versions, rules = {}, options = {}, more = () => ({})) {
   let time = 0;
   const rooms = new Rooms({now: () => time, ...options});
   const fresh = () => {
@@ -680,7 +681,7 @@ function apart(versions, rules = {}, options = {}) {
   const team = versions.map(fresh);
   let code;
   for (const [i, p] of team.entries()) {
-    p.post({...base, type: i ? 'join' : 'create', code, rb: versions[i], config: {...config, bots: [], rollback: true, ...rules}});
+    p.post({...base, type: i ? 'join' : 'create', code, rb: versions[i], config: {...config, bots: [], rollback: true, ...rules}, ...more(i)});
     code ??= p.last('seat').code;
   }
   const room = rooms.rooms.get(code);
@@ -887,7 +888,7 @@ async function mixed(t) {
   const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
   let code;
   for (const [i, c] of team.entries()) {
-    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, config: {...config, bots: [], rollback: true}});
+    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, rtc: 1, config: {...config, bots: [], rollback: true}});
     const seat = await c.get('seat');
     code ??= seat.code;
   }
@@ -1055,6 +1056,290 @@ test('nobody is told to start a match that has ended while the news went round',
   assert(a.events.indexOf(a.last('ended')) > a.events.indexOf(a.last('prepare')));
 });
 
+// Three players in a rollback match who keep it when their line is lost, unless `more` says otherwise.
+const holding = (more = () => ({}), options = {}) => apart([1, 1, 1], {}, options, i => ({hold: 1, ...more(i)}));
+const types = ({events}) => events.map(e => e.type);
+
+test('whoever still has the match goes on with it after a lost line, and the others are not held up', () => {
+  for (const ready of [true, false]) {
+    for (const noticed of [true, false]) {
+      const {team: [a, b, c], rooms, room, fresh, begin, prepare, tick} = holding();
+      const g = ready ? begin() : prepare(), {phase} = room, {ticket} = b.last('seat');
+      for (const p of [a, b, c]) p.events.length = 0;
+      if (noticed) {
+        rooms.detach(b);
+        assert.deepEqual([types(a), types(c)], [['room'], ['room']]);
+        assert.deepEqual([a.last('room').phase, a.last('room').players.map(p => p.connected)], [phase, [true, false, true]]);
+        a.post({...g, type: 'dgram', out: [[1, 'AAAA'], [2, 'BBBB']]});
+        assert.deepEqual(c.last('dgram').data, ['BBBB']);
+        tick(44000);
+      }
+      const back = fresh();
+      back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game: g.game});
+      // The room comes first: a page shows it on the way in, and `go` puts it away again.
+      assert.deepEqual(types(back), ready ? ['seat', 'room', 'go'] : ['seat', 'room']);
+      if (ready) assert.deepEqual(back.last('go'), {type: 'go', ...g, frame: 0});
+      assert.deepEqual(types(b), noticed ? [] : ['left']);
+      const {phase: now, slot, players} = back.last('room');
+      assert.deepEqual([now, slot, players.map(p => p.connected)], [phase, 1, [true, true, true]]);
+      for (const p of [a, c]) for (const type of ['ended', 'prepare', 'go']) assert.equal(p.last(type), undefined, type);
+
+      if (!ready) for (const p of [a, back, c]) p.post({...g, type: 'check', frame: 0, hash: 42});
+      for (const p of [a, back, c]) assert.equal(p.all('go').length, p === back || !ready ? 1 : 0);
+      back.post({...g, type: 'dgram', out: [[0, 'CCCC']]});
+      a.post({...g, type: 'dgram', out: [[1, 'DDDD']]});
+      assert.deepEqual([a.last('dgram').from, a.last('dgram').data, back.last('dgram').data], [1, ['CCCC'], ['DDDD']]);
+      b.post({...g, type: 'abort'}); // The old line has no part in it any more.
+      for (const p of [a, back, c]) p.post({...g, type: 'finish', frame: 900, hash: 7, result: 2});
+      for (const p of [a, back, c]) assert.equal(p.last('ended').result, 2);
+    }
+  }
+});
+
+test('whoever comes back without the match ends it for all, before getting the seat', () => {
+  for (const noticed of [true, false]) {
+    for (const game of [undefined, 'other', null, 5]) {
+      const {team: [a, b, c], rooms, room, fresh, begin} = holding(), g = begin(), {ticket} = b.last('seat');
+      if (noticed) rooms.detach(b);
+      const back = fresh();
+      back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game});
+      assert.deepEqual(types(back), ['seat', 'room'], 'as from an older relay');
+      if (!noticed) assert.deepEqual(types(b).slice(-1), ['left'], 'nothing goes to the old line after that');
+      assert.deepEqual([back.last('room').phase, back.last('room').slot], ['lobby', 1]);
+      for (const p of [a, c]) {
+        assert.equal(p.last('ended').reason, '有玩家断线，本局已结束');
+        assert.deepEqual(p.last('room').players.map(p => p.connected), [true, true, true]);
+      }
+      for (const p of [a, back, c]) p.post({type: 'ready', ready: true});
+      a.post({type: 'start'});
+      assert.equal(room.phase, 'sync');
+      assert.notEqual(back.last('prepare').game, g.game);
+    }
+  }
+});
+
+test('a client that does not keep a match ends it at once when its line is lost', () => {
+  for (const hold of [undefined, 0, 256, -1, 1.5, '1', true, null]) {
+    const {team: [a, b, c], rooms, room, begin} = holding(i => i === 1 ? {hold} : {});
+    begin();
+    rooms.detach(c);
+    assert.equal(room.phase, 'playing');
+    rooms.detach(b);
+    assert.equal(a.last('ended')?.reason, '有玩家断线，本局已结束', String(hold));
+    assert.equal(room.phase, 'lobby');
+    // The others have no use for it.
+    assert.deepEqual(Object.keys(a.last('room').players[0]), ['name', 'team', 'fighter', 'ready', 'connected', 'rb']);
+  }
+  // What counts is what the client has said last.
+  const {team: [, b], rooms, room, fresh, begin} = holding(), g = begin(), back = fresh();
+  back.post({...base, type: 'resume', ticket: b.last('seat').ticket, rb: 1, game: g.game});
+  assert.equal(room.phase, 'playing');
+  rooms.detach(back);
+  assert.equal(room.phase, 'lobby');
+});
+
+test('a match can begin without somebody who has agreed and is away, but not without the agreement', () => {
+  for (const agreed of [true, false]) {
+    const {team: [a, b, c], rooms, room, fresh, prepare} = holding(), g = prepare(), {ticket} = b.last('seat');
+    const check = p => p.post({...g, type: 'check', frame: 0, hash: 42});
+    if (agreed) check(b);
+    rooms.detach(b);
+    check(a);
+    check(c);
+    assert.equal(room.phase, agreed ? 'playing' : 'sync');
+    assert.equal(a.all('go').length, agreed ? 1 : 0);
+    const back = fresh();
+    back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game: g.game});
+    assert.equal(back.all('go').length, agreed ? 1 : 0);
+    check(back); // Clients do so in any case, because they cannot know whether the first one has arrived.
+    for (const p of [a, back, c]) assert.equal(p.all('go').length, 1);
+    assert.equal(room.phase, 'playing');
+  }
+});
+
+test('a result that was told before the line was lost counts, and telling it again does no harm', () => {
+  const done = {type: 'finish', frame: 900, hash: 7, result: 2};
+  for (const arrived of [true, false]) {
+    const {team: [a, b, c], rooms, room, fresh, begin} = holding(), g = begin(), {ticket} = b.last('seat');
+    if (arrived) b.post({...g, ...done});
+    rooms.detach(b);
+    a.post({...g, ...done});
+    const back = fresh();
+    back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game: g.game});
+    back.post({...g, ...done, hash: arrived ? 8 : 7});
+    assert.equal(room.phase, 'playing');
+    c.post({...g, ...done});
+    for (const p of [a, back, c]) assert.deepEqual([p.last('ended').reason, p.last('ended').result], ['对局结束', 2]);
+  }
+});
+
+test('whoever was away when the match ended hears how, before the room', () => {
+  const done = {type: 'finish', frame: 900, hash: 7, result: 2};
+  const ends = {
+    '对局结束': (g, [a, c]) => { for (const p of [a, c]) p.post({...g, ...done}); },
+    '本局已取消，回到准备区': (g, [a]) => a.post({...g, type: 'abort'}),
+    '第 60 帧状态不一致，本局已停止': (g, [a]) => a.post({...g, type: 'desync', frame: 60}),
+  };
+  for (const [reason, end] of Object.entries(ends)) {
+    const {team: [a, b, c], rooms, room, fresh, begin} = holding(), g = begin();
+    b.post({...g, ...done});
+    let {ticket} = b.last('seat');
+    rooms.detach(b);
+    end(g, [a, c]);
+    assert.equal(room.phase, 'lobby');
+    const again = game => {
+      const back = fresh();
+      back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game});
+      ({ticket} = back.last('seat'));
+      return back;
+    };
+    const back = again(g.game);
+    assert.deepEqual(types(back), ['seat', 'ended', 'room']);
+    assert.deepEqual(back.last('ended'), {type: 'ended', reason, result: reason === '对局结束' ? 2 : undefined});
+    assert.deepEqual(back.last('ended'), a.last('ended'));
+    assert.equal(back.last('room').phase, 'lobby');
+    // Only whoever still has that match has to know.
+    for (const game of [undefined, 'other', null]) assert.deepEqual(types(again(game)), ['seat', 'room']);
+
+    const last = again(g.game);
+    for (const p of [a, last, c]) p.post({type: 'ready', ready: true});
+    a.post({type: 'start'});
+    a.post({game: a.last('prepare').game, epoch: 1, type: 'abort'});
+    assert.deepEqual(types(again(g.game)), ['seat', 'room'], 'the one before is forgotten');
+  }
+});
+
+test('nobody runs out of time while somebody is away, and then everybody has all of it again', () => {
+  const talk = (team, g) => { for (const [i, p] of team.entries()) p.post({...g, type: 'dgram', out: [[(i + 1) % 3, 'AAAA']]}); };
+  const lose = ({team, rooms, room, fresh, tick}, ms) => {
+    const {ticket} = room.members[1], {game} = room;
+    if (ms) {
+      rooms.detach(team[1]);
+      tick(ms);
+      assert.equal(room.game, game, 'nothing has ended');
+    }
+    team[1] = fresh();
+    team[1].post({...base, type: 'resume', ticket, rb: 1, hold: 1, game: game.id});
+  };
+  const lasts = ({room, tick, team}, ms) => {
+    tick(ms);
+    assert(room.game, `${ms} ms are allowed`);
+    tick(1);
+    assert.match(team[0].last('ended').reason, /等待玩家超时/);
+  };
+  // Nobody says anything, neither before nor after. The relay does not always notice that a line is gone.
+  for (const [before, away] of [[19000, 44000], [0, 44000], [15000, 0]]) {
+    const s = holding();
+    s.begin();
+    s.tick(before);
+    lose(s, away);
+    lasts(s, 20000);
+  }
+  // Whoever is still loading has more of it.
+  for (const away of [44000, 0]) {
+    const s = holding();
+    s.prepare();
+    s.tick(80000);
+    lose(s, away);
+    lasts(s, 90000);
+  }
+  // After that it is again a matter of who was heard of last.
+  const later = holding(), game = later.begin();
+  lose(later, 10000);
+  for (let i = 0; i < 40; i++) {
+    later.tick(1000);
+    talk(later.team, game);
+  }
+  lasts(later, 20000);
+  // Somebody is done, and the one who is away is not.
+  const s = holding(), g = s.begin();
+  s.team[0].post({...g, type: 'finish', frame: 500, hash: 1, result: 1});
+  s.tick(19000);
+  lose(s, 44000);
+  talk(s.team, g);
+  lasts(s, 20000);
+
+  // Whoever does not come back loses the seat, and that ends the match.
+  const {team: [a, b], room, rooms, begin, tick} = holding();
+  begin();
+  rooms.detach(b);
+  tick(44999);
+  assert.equal(room.phase, 'playing');
+  tick(1);
+  assert.equal(a.last('ended').reason, '玩家已离开，重新准备后可开局');
+  assert.equal(room.members.length, 2);
+
+  // The match takes two hours at most, whoever is away.
+  const long = holding(undefined, {grace: 3 * 3600 * 1000});
+  long.begin();
+  long.rooms.detach(long.team[1]);
+  long.tick(7200000);
+  assert.equal(long.room.phase, 'playing');
+  long.tick(1);
+  assert.equal(long.team[0].last('ended').reason, '达到本局时长上限');
+});
+
+test('a match that the relay leads waits for a lost player as before, whatever the client could keep', () => {
+  const {team: [a, b, c], rooms, room, fresh, prepare, tick} = apart([1, 1, 1], {rollback: false}, {}, () => ({hold: 1, rtc: 1}));
+  const g = prepare(), {ticket} = b.last('seat');
+  for (const p of [a, b, c]) p.post({...g, type: 'check', frame: 0, hash: 42});
+  rooms.detach(b);
+  assert.equal(room.phase, 'waiting');
+  tick(44000);
+  const back = fresh();
+  back.post({...base, type: 'resume', ticket, rb: 1, hold: 1, game: g.game});
+  assert.deepEqual(types(back), ['seat', 'room', 'prepare']);
+  assert.equal(back.last('prepare').epoch, g.epoch + 1);
+  tick(90000);
+  assert.equal(room.phase, 'sync');
+  tick(1);
+  assert.equal(room.phase, 'lobby');
+});
+
+test('a ticket is good for a while after it was used, in case the new one has not arrived', () => {
+  const {team: [a, b], rooms, room, fresh, tick} = apart([1, 1]);
+  const first = b.last('seat').ticket;
+  const resume = ticket => {
+    const p = fresh();
+    p.post({...base, type: 'resume', ticket});
+    return p.last('seat')?.ticket ?? p.last('error').error;
+  };
+  const refused = '房间已过期，或当前游戏版本不一致';
+  rooms.detach(b);
+  const second = resume(first); // It breaks again before this arrives.
+  rooms.detach(room.members[1].peer);
+  tick(44000);
+  const third = resume(first);
+  assert.notEqual(third, second);
+  assert.equal(resume(second), refused, 'nobody has ever got it');
+  tick(44999);
+  const fourth = resume(first); // On top of a line that is not known to be dead.
+  assert(rooms.tickets.has(fourth) && !rooms.tickets.has(third));
+  tick(45000);
+  assert.equal(resume(first), refused);
+  assert.equal(room.members[1].ticket, fourth);
+  const fifth = resume(fourth);
+  assert.equal(resume(first), refused);
+  assert(rooms.tickets.has(fifth));
+  // Whoever has left is not let in again with any of them.
+  rooms.receive(room.members[1].peer, {type: 'leave'});
+  for (const ticket of [fourth, fifth]) assert.equal(resume(ticket), refused);
+  assert.equal(rooms.spares.size, 0);
+  a.post({type: 'leave'});
+  assert.deepEqual([rooms.tickets.size, rooms.rooms.size], [0, 0]);
+});
+
+test('nobody is left with old news when a line breaks while the news goes round', () => {
+  const {team: [a, b, c, d], rooms} = apart([1, 1, 1, 1]);
+  const {send} = b;
+  b.send = m => { b.send = send; rooms.detach(b); };
+  a.post({type: 'ready', ready: true});
+  for (const [slot, p] of [[0, a], [2, c], [3, d]]) {
+    assert.deepEqual([p.last('room').slot, p.last('room').players.map(p => p.connected)], [slot, [true, false, true, true]]);
+    assert.equal(p.last('room').players[0].ready, true);
+  }
+});
+
 test('cancelling and leaving end a rollback match as any other, and what comes late is ignored', () => {
   for (const [end, reason] of [[{type: 'abort'}, /已取消/], [{type: 'leave'}, /已离开/], [{type: 'desync', frame: 5}, /不一致/]]) {
     const {team: [a, b], room, begin} = apart([1, 1]), g = begin();
@@ -1141,6 +1426,139 @@ test('every transport knows that it is behind well before it gives the line up',
     assert.equal((await c.get('pong')).time, i);
   }
   assert(s.rooms.rooms.get(code).members.every((m, i) => m.peer === peers[i]));
+});
+
+test('the room tells who can send to others directly, and in which way', () => {
+  const {team: [a, b, c], room, fresh} = apart([1, 1, 1], {}, {}, i => ({rtc: [1, 255, undefined][i]}));
+  assert.deepEqual(a.last('room').players.map(p => p.rtc), [1, 255, undefined]);
+  assert.deepEqual(Object.keys(a.last('room').players[2]), ['name', 'team', 'fighter', 'ready', 'connected', 'rb']);
+  const again = rtc => {
+    fresh().post({...base, type: 'resume', ticket: room.members[1].ticket, rb: 1, rtc});
+    return a.last('room').players[1].rtc;
+  };
+  assert.equal(again(2), 2);
+  for (const wrong of [0, 256, -1, 1.5, '1', true, null, undefined]) {
+    assert.equal(again(wrong), undefined, String(wrong));
+    assert(!('rtc' in a.last('room').players[1]));
+    again(1);
+  }
+  assert(c.last('room'));
+});
+
+test('a signal goes to one player of a rollback match, and only between those who can use it', () => {
+  const ways = [1, 1, 2, undefined];
+  const {team, rooms, prepare, tick, now} = apart([1, 1, 1, 1], {}, {}, i => ({hold: 1, rtc: ways[i]}));
+  const heard = () => team.map(p => p.events.splice(0).filter(e => e.type === 'signal' || e.type === 'error'));
+  const [a, b, c, d] = team, hello = {type: 'signal', to: 1, data: 'AAAA'};
+  a.post({...hello, game: 'none', epoch: 1});
+  assert.deepEqual(heard(), [[], [], [], []], 'before the match');
+  const g = prepare();
+  for (const start of [false, true]) {
+    if (start) for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 1});
+    heard();
+    a.post({...g, ...hello, from: 3});
+    b.post({...g, ...hello, to: 0, data: letters(900, '_')});
+    assert.deepEqual(heard(), [[{type: 'signal', ...g, from: 1, data: letters(900, '_')}], [{type: 'signal', ...g, from: 0, data: 'AAAA'}], [], []]);
+    for (const wrong of [{to: 0}, {to: 2}, {to: 3}, {to: 4}, {to: -1}, {to: '1'}, {to: 0.5}, {to: undefined}, {to: null}, {data: ''}, {data: letters(901)},
+      {data: 'a b'}, {data: 'AAAA\n'}, {data: '霧'}, {data: 5}, {data: ['AAAA']}, {data: undefined}, {game: 'other'}, {epoch: 2}])
+      a.post({...g, ...hello, ...wrong});
+    for (const to of [0, 1, 2]) d.post({...g, ...hello, to});
+    c.post({...g, ...hello, to: 3});
+    assert.deepEqual(heard(), [[], [], [], []]);
+  }
+  // It does not pile up either.
+  let behind = true;
+  b.behind = () => behind;
+  a.post({...g, ...hello});
+  behind = false;
+  a.post({...g, ...hello, data: 'BBBB'});
+  assert.deepEqual(heard()[1].map(m => m.data), ['BBBB']);
+  // Nobody is taken for a player because of it.
+  const began = now();
+  while (now() < began + 20000) {
+    tick(1000);
+    a.post({...g, ...hello});
+    for (const [i, p] of [b, c, d].entries()) p.post({...g, type: 'dgram', out: [[0, 'AAAA']]});
+  }
+  tick(1);
+  assert.match(a.last('ended').reason, /等待玩家超时/);
+  heard();
+  a.post({...g, ...hello});
+  assert.deepEqual(heard(), [[], [], [], []], 'after the match');
+
+  const next = prepare();
+  rooms.detach(b);
+  a.post({...next, ...hello});
+  b.post({...next, ...hello, to: 0});
+  assert(!heard().flat().some(e => e.type === 'signal'));
+
+  for (const [rollback, rtc] of [[false, 1], [true, undefined]]) {
+    const other = apart([1, 1], {rollback}, {}, () => ({rtc}));
+    other.team[0].post({...other.prepare(), ...hello});
+    assert.equal(other.team[1].last('signal'), undefined, rollback ? 'nobody can use it' : 'the relay leads');
+  }
+});
+
+test('the longest signal goes through every transport', {timeout: 10000}, async t => {
+  const {team, game, epoch} = await mixed(t);
+  for (const [from, c] of team.entries()) {
+    const to = (from + 1) % 4, data = letters(900, 'abcd'[from]);
+    c.send({type: 'signal', game, epoch, to, data});
+    assert.deepEqual(await team[to].get('signal'), {type: 'signal', game, epoch, from, data});
+  }
+});
+
+// Sends a packet and returns the answer, or null if there is none until another request is answered.
+async function binding(socket, port, packet) {
+  const ask = id => Buffer.concat([Buffer.from('000100002112a442', 'hex'), Buffer.alloc(12, id)]);
+  const got = [];
+  const done = new Promise(resolve => socket.on('message', function take(m) {
+    if (!m.subarray(8, 20).equals(Buffer.alloc(12, 0xee))) return void got.push(m);
+    socket.off('message', take);
+    resolve();
+  }));
+  socket.send(packet ?? ask(0x5a), port, '127.0.0.1');
+  socket.send(ask(0xee), port, '127.0.0.1');
+  await done;
+  assert(got.length < 2);
+  return got[0] ?? null;
+}
+
+test('the UDP port tells everybody who asks by STUN the own address', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const sockets = [dgram.createSocket('udp4'), dgram.createSocket('udp4')], [socket] = sockets;
+  for (const one of sockets) {
+    t.after(() => one.close());
+    await new Promise(done => one.bind(0, '127.0.0.1', done));
+    const answer = await binding(one, s.udpPort);
+    assert.equal(answer.subarray(0, 20).toString('hex'), '0101000c2112a442' + '5a'.repeat(12));
+    assert.equal(answer.subarray(20, 26).toString('hex'), '002000080001');
+    assert.equal(answer.readUInt16BE(26) ^ 0x2112, one.address().port);
+    assert.deepEqual([...answer.subarray(28)].map((byte, i) => byte ^ [0x21, 0x12, 0xa4, 0x42][i]), [127, 0, 0, 1]);
+    assert.equal(answer.length, 32);
+  }
+  const request = (length, edit = () => {}) => {
+    const packet = Buffer.alloc(length);
+    packet.write('0001', 0, 'hex');
+    if (length >= 4) packet.writeUInt16BE(Math.max(0, length - 20), 2);
+    if (length >= 8) packet.write('2112a442', 4, 'hex');
+    edit(packet);
+    return packet;
+  };
+  for (const length of [20, 24, 548]) assert.equal((await binding(socket, s.udpPort, request(length)))?.length, 32, String(length));
+  for (const [what, packet] of Object.entries({
+    'cut short': request(16), 'one byte': request(1).fill(0), 'odd length': request(22), 'too long': request(552),
+    'an answer': request(20, p => p.write('0101', 0, 'hex')), 'an indication': request(20, p => p.write('0011', 0, 'hex')),
+    'other cookie': request(20, p => p.write('2112a443', 4, 'hex')), 'other length': request(24, p => p.writeUInt16BE(0, 2)),
+  })) assert.equal(await binding(socket, s.udpPort, packet), null, what);
+
+  // Players use the same port, and everybody is told which it is.
+  for (const [transport, port] of [['udp', s.udpPort], ['tcp', s.tcpPort], ['http', s.port], ['ws', s.port]]) {
+    const c = await client(t, transport, port);
+    c.send({...base, type: 'create', config});
+    assert.equal((await c.get('seat')).stun, s.udpPort);
+  }
 });
 
 // A room of ver3 in which the fighters of `guests` play along. The first player has a fighter of the edition itself.
@@ -1272,12 +1690,12 @@ test('a full room with guests fits into one packet over UDP', () => {
     const {team, room, mine, fresh, ready} = hosting(1, guests, {map: 999, hp: 5000, auto: true, rollback: true});
     while (team.length < people) {
       team.push(fresh());
-      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255});
+      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255, rtc: 255});
     }
     room.members[0].name = room.members[1].name;
     team[0].post({type: 'select', fighter: 65535, home: guests[0], team: 1});
     for (const p of team.slice(1)) p.post({type: 'select', fighter: 65535, home: guests[0], team: 4});
-    room.members[0].rb = 255;
+    room.members[0].rb = room.members[0].rtc = 255;
     room.config.bots = Array.from({length: computers}, () => ({fighter: 65535, home: guests[0], team: 4}));
     ready();
     team[0].post({type: 'start'});

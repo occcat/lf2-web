@@ -2,7 +2,9 @@
 //! 512-slot `SoundPathCache` (`0x0040bd90`), and `repair_missing_skill_links`.
 
 use lf2_core::{
-    accumulate_token_crc, to_lower_posix_path, Edition, Fnv1a64, MAX_BDYS_PER_FRAME,
+    accumulate_token_crc, to_lower_posix_path, Edition, Fnv1a64, BAT_CHASE_DAT, FIREN_FLAME_DAT,
+    FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT, JAN_CHASE_DAT,
+    JULIAN_BALL_DAT, LOUISE_EX_DAT, LOUIS_ARMOUR_DAT, LOUIS_WRISTER_DAT, MAX_BDYS_PER_FRAME,
     MAX_BMP_SHEETS, MAX_FRAMES, MAX_ITRS_PER_FRAME, MAX_SOUND_SLOTS, TYPE_CHARACTER,
 };
 use std::ops::Range;
@@ -217,6 +219,41 @@ impl FrameDef {
     pub fn bdys<'a>(&self, table: &'a SparseFrameTable) -> &'a [Bdy] {
         &table.bdys[self.bdy_range.start as usize..self.bdy_range.end as usize]
     }
+
+    /// The object its `opoint` spawns, if it has one.
+    #[inline]
+    pub fn opoint_id(&self) -> Option<u32> {
+        (self.opoint.kind > 0 && self.opoint.oid > 0).then_some(self.opoint.oid)
+    }
+
+    /// The other objects it involves: what its `state` turns an object of type `obj_type` into, and
+    /// what the rules spawn for its `state` or `hit_Fa`.
+    ///
+    /// With [`Self::opoint_id`] these are all the ids a frame can name. They are those of the
+    /// edition its file comes from, so look them up with `AssetDb::resolve_ref`.
+    pub fn ids_by_rule(&self, obj_type: u32) -> impl Iterator<Item = u32> {
+        let is_char = obj_type == TYPE_CHARACTER;
+        // `hit_Fa` is an input combo on characters and a homing opcode on everything else.
+        let spawned: &[u32] = match self.hit_fa {
+            _ if is_char => &[],
+            5 => &[JAN_CHASEH_DAT],
+            6 => &[JAN_CHASE_DAT],
+            8 => &[BAT_CHASE_DAT],
+            9 => &[FIRZEN_CHASEF_DAT, FIRZEN_CHASEI_DAT],
+            11 => &[FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT],
+            13 => &[JULIAN_BALL_DAT],
+            _ => &[],
+        };
+        let (other, fixed): (Option<u32>, &[u32]) = match self.state {
+            4000..=4999 => (Some(self.state - 4000), &[]),
+            8000..=8999 => (Some(self.state - 8000), &[]),
+            9995 if is_char => (None, &[LOUISE_EX_DAT]),
+            9996 if is_char => (None, &[LOUIS_ARMOUR_DAT, LOUIS_WRISTER_DAT]),
+            _ => (None, &[]),
+        };
+        let fixed = spawned.iter().chain(fixed).copied();
+        fixed.chain(other)
+    }
 }
 
 /// What the original reads from a frame the `.dat` never defines: its loader (`0x0040bbf0`) zeroes
@@ -378,13 +415,18 @@ impl SparseFrameTable {
     }
 }
 
-/// Deduplicated 512-slot `.dat` sound path cache (replaces C++ global `s_sound_path_cache`).
+/// Deduplicated `.dat` sound path cache (replaces C++ global `s_sound_path_cache`) with 512 slots
+/// for each edition.
 ///
 /// Parity: `0x0040bd90` (`dat_loader_t::load_dat_sound_slot`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SoundPathCache {
     paths: Vec<String>,
     total_assigned: i32,
+    /// What the paths of a guest edition start with. Empty for the edition being played.
+    root: String,
+    /// Slots that belong to the other editions.
+    others: usize,
 }
 
 impl SoundPathCache {
@@ -392,23 +434,41 @@ impl SoundPathCache {
         Self::default()
     }
 
+    /// Goes on after `paths`, of which `guests` guest editions have a share, with the edition being
+    /// played.
+    pub(crate) fn resume(paths: Vec<String>, guests: usize) -> Self {
+        Self {
+            total_assigned: paths.len() as i32,
+            paths,
+            root: String::new(),
+            others: MAX_SOUND_SLOTS * guests,
+        }
+    }
+
+    /// Goes on with a guest edition, whose files are all below `root`.
+    pub(crate) fn enter_guest(&mut self, root: &str) {
+        // Those without a slot have a number all the same.
+        let assigned = self.total_assigned as usize;
+        self.paths.resize(assigned, String::new());
+        self.root = root.to_owned();
+        self.others = assigned;
+    }
+
     pub fn intern(&mut self, raw_sound_path: &str) -> i32 {
-        let norm = to_lower_posix_path(raw_sound_path);
-        if norm.len() < 64 {
-            for (idx, existing) in self.paths.iter().enumerate() {
-                if existing == &norm {
-                    return idx as i32;
-                }
+        let mut path = to_lower_posix_path(raw_sound_path);
+        let fits = path.len() < 64;
+        if !fits {
+            path = path[..63].to_string();
+        }
+        path.insert_str(0, &self.root);
+        if fits {
+            if let Some(idx) = self.paths.iter().position(|known| *known == path) {
+                return idx as i32;
             }
         }
         let slot = self.total_assigned;
-        if self.paths.len() < MAX_SOUND_SLOTS {
-            let truncated = if norm.len() >= 64 {
-                norm[..63].to_string()
-            } else {
-                norm
-            };
-            self.paths.push(truncated);
+        if self.paths.len() < self.others + MAX_SOUND_SLOTS {
+            self.paths.push(path);
         }
         self.total_assigned += 1;
         slot
@@ -1651,12 +1711,12 @@ pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
         }
     };
 
-    if edition.is_kate() && file_def.id == 5 {
+    if edition.is_kate() && file_def.original_id == 5 {
         resume(&mut file_def.frames, 360, 361, 362);
     }
 
     // One input completes Itachi's Amaterasu. Defend during startup still casts early.
-    if edition == Edition::Ntsd && file_def.id == 9 {
+    if edition == Edition::Ntsd && file_def.original_id == 9 {
         let should_amaterasu = file_def
             .frames
             .get(293)
@@ -1670,12 +1730,12 @@ pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
         }
     }
 
-    if edition == Edition::Ntsd && file_def.id == 15 {
+    if edition == Edition::Ntsd && file_def.original_id == 15 {
         resume(&mut file_def.frames, 124, 297, 999);
         resume(&mut file_def.frames, 125, 297, 999);
     }
 
-    if edition == Edition::Ntsd && (file_def.id == 24 || file_def.id == 56) {
+    if edition == Edition::Ntsd && (file_def.original_id == 24 || file_def.original_id == 56) {
         let should_patch = !file_def.frames.is_present(29)
             && file_def.frames.is_present(294)
             && file_def
@@ -1695,11 +1755,11 @@ pub fn repair_missing_skill_links(edition: Edition, file_def: &mut FileDef) {
         }
     }
 
-    if edition == Edition::Ntsd && file_def.id == 33 {
+    if edition == Edition::Ntsd && file_def.original_id == 33 {
         resume(&mut file_def.frames, 128, 260, 999);
     }
 
-    if matches!(edition, Edition::Kate2 | Edition::Kate3) && file_def.id == 30 {
+    if matches!(edition, Edition::Kate2 | Edition::Kate3) && file_def.original_id == 30 {
         let has_bandit_chain = |frames: &SparseFrameTable| -> bool {
             let mut next = 351i32;
             for _ in 0..MAX_FRAMES {

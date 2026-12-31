@@ -127,7 +127,7 @@ pub fn correct_pictures(edition: Edition, file: &mut FileDef) {
     if edition != Edition::Ntsd {
         return;
     }
-    for patch in NTSD.iter().filter(|patch| patch.object == file.id) {
+    for patch in NTSD.iter().filter(|patch| patch.object == file.original_id) {
         let frames = &mut file.frames;
         let still_wrong = frames
             .get(patch.frame)
@@ -138,7 +138,7 @@ pub fn correct_pictures(edition: Edition, file: &mut FileDef) {
             }
         }
     }
-    if file.id == TAG && !file.frames.is_present(TAG_HELD_BACKWARDS as i32) {
+    if file.original_id == TAG && !file.frames.is_present(TAG_HELD_BACKWARDS as i32) {
         let frames = &mut file.frames;
         let held = frames.get(TAG_HELD).cloned();
         if let Some(held) = held.filter(|held| TAG_PICTURE.applies(held, frames)) {
@@ -347,7 +347,7 @@ mod tests {
                 assert_eq!(file, shipped, "{edition:?}");
             }
             let mut other = shipped;
-            other.id = 9999;
+            (other.id, other.original_id) = (9999, 9999);
             assert_eq!(corrected(other.clone()), other);
         }
     }

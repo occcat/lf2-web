@@ -223,10 +223,10 @@ mod tests {
             (total / waits.len() as f64, longest(waits))
         };
         assert!(waits(200..250).0 > 35.0, "still careful for two seconds");
-        assert!(waits(300..500).1 <= SPARE_MS + 1.0, "{:?}", waits(300..500));
-        // The frames in between were at most two milliseconds shorter, apart from the polling.
+        // In milliseconds, one of them for the polling. A frame lasts 33, and no less than 31.
+        assert!(waits(300..500).1 <= 11.0, "{:?}", waits(300..500));
         let hurried = &gaps(&seen)[200..];
-        assert!(hurried.iter().all(|&gap| gap > STEP_MS - HURRY_MS - 1.01));
+        assert!(hurried.iter().all(|&gap| gap > 29.99));
         assert!(longest(hurried.iter().copied()) < STEP_MS + 1.01);
     }
 

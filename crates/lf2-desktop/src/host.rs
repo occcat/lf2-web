@@ -37,6 +37,9 @@ pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
 
+    /// The window no longer gets the keys. Those that were down have been let go of.
+    fn on_focus_lost(&mut self) {}
+
     /// Whether the keys of a paste mean one right now. Otherwise they are keys of the game.
     fn takes_text(&self) -> bool {
         false

@@ -256,6 +256,12 @@ impl DesktopEngineHost for AppDesktopHost {
         self.drain_app_events();
     }
 
+    fn on_focus_lost(&mut self) {
+        if let Some(room) = self.room.as_ref() {
+            room.clear_input(&mut self.app);
+        }
+    }
+
     fn takes_text(&self) -> bool {
         self.app.takes_text()
     }

@@ -429,7 +429,10 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => self.release_all_keys(),
+            WindowEvent::Focused(false) => {
+                self.release_all_keys();
+                self.host.on_focus_lost();
+            }
             WindowEvent::Resized(new_size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(new_size.width, new_size.height);

@@ -3,7 +3,8 @@
 //! they do not have.
 
 use lf2_core::{
-    Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, MAX_OBJECTS, TYPE_ATTACK,
+    Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, GUEST_ID_SPAN, MAX_OBJECTS,
+    TYPE_ATTACK,
 };
 use lf2_data::{AssetDb, Itr};
 use lf2_gameplay::{
@@ -24,6 +25,8 @@ const DAVIS: u32 = 11;
 const FREEZING_BLOW: u32 = 240;
 /// An uppercut of somebody who only hits.
 const PLAIN_BLOW: u32 = 241;
+/// A light blow, which only staggers somebody who is not frozen.
+const PUNCH: u32 = 61;
 /// Holds somebody in frame 130 and up.
 const PLAIN_GRAB: u32 = 9;
 
@@ -406,8 +409,6 @@ fn give_stick(world: &mut WorldState, db: &AssetDb) {
 
 #[test]
 fn a_blow_breaks_the_ice() {
-    /// A light blow, which only staggers somebody who is not frozen.
-    const PUNCH: u32 = 61;
     const SWING: u32 = 20;
     let db = vanilla_with_ntsd();
     let shards = |world: &WorldState| {
@@ -444,6 +445,85 @@ fn nobody_is_frozen_twice() {
     set_frame(&mut world.pool.slots[0], FREEZING_BLOW);
     wait(&mut world, &db, 1);
     assert_eq!(state(&db, &world.pool.slots[1]), FALLING);
+}
+
+/// What somebody presses in turn, for three ticks each. The bits are those of [`InputState`].
+fn everything_to_press() -> Vec<Vec<u8>> {
+    let [up, down, left, right] = [0x80, 0x40, 0x20, 0x10];
+    let [attack, jump, defend] = [8, 4, 2];
+    let mut all = Vec::new();
+    for key in [attack, jump, defend, up, down, left, right] {
+        all.push(vec![key, 0]);
+    }
+    for way in [up, down, left, right] {
+        all.push(vec![way | attack, 0]);
+        all.push(vec![defend, way, attack, 0]);
+        all.push(vec![defend, way, jump, 0]);
+    }
+    all.push(vec![defend, jump, attack, 0]);
+    all
+}
+
+/// Every tick of player 2 until they come out of the ice, while they press that. The last one is the
+/// first of the fall.
+fn in_the_ice(db: &AssetDb, mut world: WorldState, keys: &[u8]) -> Vec<Object> {
+    let mut seen: Vec<Object> = Vec::new();
+    while seen.last().is_none_or(|ninja| ninja.wait_counter < 0) {
+        assert!(seen.len() < 200, "it takes too long");
+        let pressed = InputState::from_packed_byte(keys[seen.len() / 3 % keys.len()]);
+        step(&mut world, db, [NO_KEYS, pressed]);
+        seen.push(world.pool.slots[1]);
+    }
+    seen
+}
+
+/// Where somebody is and what they do, without what their keys leave behind.
+fn posture(object: &Object) -> impl PartialEq + std::fmt::Debug {
+    let place = [object.x_position, object.y_position, object.z_position];
+    let life = [object.hp, object.mp, object.wait_counter, object.shaking];
+    (object.frame_id1, object.facing, place, life)
+}
+
+/// Compares everything that somebody can press with doing nothing, which `quiet` has seen.
+fn assert_helpless(db: &AssetDb, world: &WorldState, quiet: &[Object], about: &str) {
+    for keys in everything_to_press() {
+        let seen = in_the_ice(db, world.clone(), &keys);
+        for (tick, (ninja, quiet)) in seen.iter().zip(quiet).enumerate() {
+            let about = format!("{about} presses {keys:x?}, tick {tick}");
+            assert_eq!(posture(ninja), posture(quiet), "{about}");
+        }
+        assert_eq!(seen.len(), quiet.len(), "{about} presses {keys:x?}");
+    }
+}
+
+/// A stagger is what the ice of a ninja looks like. Many of them have a way out of it by a key, and some
+/// are thrown about by it. Neither works in the ice, whose own frames do nothing in the other editions.
+#[test]
+fn nothing_in_the_frame_of_a_stagger_helps_against_the_ice() {
+    let mut db = vanilla_with_ntsd();
+    let ninja = guest_id(0, DAVIS);
+    let freeze = |db: &AssetDb| strike(db, FREEZE, FREEZING_BLOW, ninja);
+    let quiet = in_the_ice(&db, freeze(&db), &[0]);
+    assert_eq!(quiet.len(), 98);
+    let index = db.file_idx_by_id(ninja).expect("a fighter").as_usize();
+    let frame = db.files[index].frames.get_mut(220).expect("a stagger");
+    (frame.hit_a, frame.hit_d, frame.hit_j) = (60, 110, 210);
+    (frame.hit_fa, frame.hit_fj, frame.hit_ja) = (235, 255, 300);
+    (frame.hit_ua, frame.hit_uj) = (240, 265);
+    (frame.hit_da, frame.hit_dj) = (250, 270);
+    (frame.dvx, frame.dvy, frame.dvz) = (55, -5, 5);
+    assert_helpless(&db, &freeze(&db), &quiet, "a ninja");
+    // The same keys do lead out of a stagger.
+    let mut world = strike(&db, DAVIS, PUNCH, ninja);
+    assert_eq!(world.pool.slots[1].frame_id1, 220);
+    let jump = InputState {
+        jump: true,
+        ..NO_KEYS
+    };
+    for _ in 0..4 {
+        step(&mut world, &db, [NO_KEYS, jump]);
+    }
+    assert!((210..=212).contains(&world.pool.slots[1].frame_id1));
 }
 
 /// The kind of ice that leaves frozen people alone does so with everybody.
@@ -1017,4 +1097,65 @@ fn real_walls_stop_everybody_and_trees_let_go() {
             }
         }
     }
+}
+
+/// The real frames for a stagger let most fighters of NTSD out by jumping, some by defending or by an
+/// attack, and throw one of them through the air. The ice holds all of them for as long as the original
+/// holds its own.
+#[test]
+#[ignore = "needs the real game data in dist/"]
+fn real_ninjas_cannot_leave_the_ice() {
+    const FREEZE_BALL: u32 = 209;
+    const ICE_TICKS: usize = 96;
+    let dist = DistDir::locate();
+    let load = |edition| (edition, dist.load_vfs(edition, DATA_EXTENSIONS));
+    let (ntsd, vanilla, kate) = (
+        load(Edition::Ntsd),
+        load(Edition::Vanilla),
+        load(Edition::Kate3),
+    );
+    std::thread::scope(|scope| {
+        for (host, guest) in [(&vanilla, &ntsd), (&kate, &ntsd), (&ntsd, &kate)] {
+            scope.spawn(move || {
+                let db = db_with_guests(host.0, &host.1, [(guest.0, &guest.1)]);
+                let ninjas = db
+                    .roster
+                    .iter()
+                    .filter_map(|entry| db.file_idx_by_id(entry.id));
+                let ninjas = ninjas.filter(|&index| db.home_edition(index).is_ntsd());
+                let ids: Vec<u32> = ninjas.map(|index| db.files[index.as_usize()].id).collect();
+                let by = if host.0.is_ntsd() { guest.0 } else { host.0 };
+                let ball = number(&db, by, FREEZE_BALL);
+                let mut never = Vec::new();
+                for &id in &ids {
+                    let about = format!("{id} in {:?}", host.0);
+                    // No ball gets through to number 52 as he stands.
+                    let world = [0, 222].into_iter().find_map(|from| {
+                        let mut world = send(&db, ball, 0, 60, id);
+                        set_frame(&mut world.pool.slots[1], from);
+                        let hit = (0..40).any(|_| {
+                            wait(&mut world, &db, 1);
+                            let ninja = &world.pool.slots[1];
+                            (ninja.frame_id1, ninja.wait_counter) == (220, -96)
+                        });
+                        hit.then_some(world)
+                    });
+                    let Some(world) = world else {
+                        never.push(id % GUEST_ID_SPAN);
+                        continue;
+                    };
+                    let quiet = in_the_ice(&db, world.clone(), &[0]);
+                    let frozen = quiet.iter().filter(|ninja| ninja.wait_counter > -96);
+                    let frozen: Vec<&Object> = frozen.collect();
+                    assert_eq!(frozen.len(), ICE_TICKS, "{about}");
+                    let is_near = |ninja: &Object| (ninja.x - 640).abs() < 40 && ninja.y > -10;
+                    assert!(quiet.iter().all(is_near), "{about} is thrown about");
+                    assert_helpless(&db, &world, &quiet, &about);
+                }
+                println!("{:?}: {} fighters", host.0, ids.len());
+                // Deidara's bird is the only one with frames for ice.
+                assert_eq!(never, [58], "in {:?}", host.0);
+            });
+        }
+    });
 }

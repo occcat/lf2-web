@@ -9,7 +9,7 @@
 
 use crate::object::Object;
 use lf2_core::{FileIdx, MAX_FRAMES, STATE_DRINKING, STATE_ICE};
-use lf2_data::{AssetDb, FileDef};
+use lf2_data::{AssetDb, FileDef, FrameDef};
 
 /// The first frame of ice in all editions but NTSD, where it is a drain of MP.
 pub(crate) const ICE: u32 = 200;
@@ -151,6 +151,13 @@ impl Object {
     /// counter below zero, and it ends when that comes to zero.
     pub(crate) const fn is_frozen_in(&self, frame: u32) -> bool {
         frame == STAGGER && self.wait_counter < 0 && self.wait_counter >= -ICE_TICKS
+    }
+
+    /// The frame that says what their keys do and where it moves them. There is none in the ice, whose
+    /// own frames do neither in the other editions. Most fighters of NTSD can leave a stagger by a key.
+    pub(crate) fn frame_in_control<'a>(&self, file: &'a FileDef) -> Option<&'a FrameDef> {
+        let frame = file.frames.get(self.frame_id1 as usize);
+        frame.filter(|_| !self.is_frozen_in(self.frame_id1))
     }
 
     /// Whether they drink without a frame for it, which they do as they stand.

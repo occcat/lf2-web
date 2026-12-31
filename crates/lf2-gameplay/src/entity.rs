@@ -1074,7 +1074,7 @@ fn run_standard_combo<F, O: SimObserver>(
         }
     }
     if stage == 3 {
-        if let Some(cur) = file.frames.get(obj.frame_id1 as usize) {
+        if let Some(cur) = obj.frame_in_control(file) {
             let target = target_getter(cur) as i32;
             if target != 0 && obj.weapon_type != HEAVY_WEAPON_TYPE {
                 object_frame_transition_observed(obj, slot, file, target, match_running, observer);
@@ -1143,10 +1143,10 @@ pub fn object_combo_dja_observed<O: SimObserver>(
         }
     }
     if obj.click_dja == 3 {
-        let Some(cur) = file.frames.get_or_blank(obj.frame_id1 as usize) else {
+        if file.frames.get_or_blank(obj.frame_id1 as usize).is_none() {
             return;
-        };
-        let target = cur.hit_ja as i32;
+        }
+        let target = (obj.frame_in_control(file)).map_or(0, |cur| cur.hit_ja as i32);
         let gate_passed = match traits.and_then(|t| t.transform_policy.dja_hp_gate) {
             Some((gate_frame, hp_thresh)) => {
                 target != gate_frame as i32 || obj.hp < hp_thresh || unlock_chars != 0
@@ -2125,7 +2125,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
         observer,
     );
 
-    if let Some(cur) = file.frames.get(obj.frame_id1 as usize) {
+    if let Some(cur) = obj.frame_in_control(file) {
         // Whoever owes MP cannot even go to a frame that costs nothing. Here that would be for good.
         let debt = if runs_in_circles_without_mp(file, obj.frame_id1) {
             obj.mp.min(0)
@@ -2667,7 +2667,7 @@ pub fn object_input_tick_observed<O: SimObserver>(
         }
     }
 
-    if let Some(f) = file.frames.get(obj.frame_id1 as usize) {
+    if let Some(f) = obj.frame_in_control(file) {
         if f.dvx < 501 {
             let dvx = f64::from(f.dvx);
             if f.dvx > 0 && obj.x_velocity < dvx && obj.facing == FACING_RIGHT {

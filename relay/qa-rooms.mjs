@@ -23,6 +23,7 @@ const {values: args, positionals} = parseArgs({allowPositionals: true, options: 
 }});
 const [role, ...wanted] = positionals;
 const editions = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
+const SPAN = 100000; // How far the page moves the numbers of fighters for each guest, like GUEST_ID_SPAN.
 const say = data => console.log(JSON.stringify(data));
 const fail = why => { throw new Error(why); };
 
@@ -127,15 +128,17 @@ async function between({via, rules, lockstep}, checked) {
 }
 
 // Plays one game with the desktop program of this computer and tells `lead` what the program says about it.
-async function join({id, edition, code, fighter, team, via, rules, lockstep}, tell) {
+async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep}, tell) {
   // Whatever comes in, nothing but these goes to the program.
-  assert.ok(editions.includes(edition) && (code === undefined || /^\d{6}$/.test(code)));
+  assert.ok([edition, ...guests ?? [], home ?? edition].every(e => editions.includes(e)));
+  assert.ok(code === undefined || /^\d{6}$/.test(code));
   assert.ok(Number.isInteger(fighter) && Number.isInteger(team) && [undefined, 'tcp', 'udp', 'http'].includes(via));
   const checks = [];
   const middle = via && await between({via, rules, lockstep}, m => checks.push([m.frame, m.hash]));
   const child = spawn(args.program, ['--headless', '--no-audio', '--assets', args.assets, '--edition', edition,
     '--room-relay', middle?.address ?? args.relay + ':' + args.tcp, '--room-name', args.name, '--room-ready',
-    '--room-fighter', String(fighter), '--room-team', String(team),
+    '--room-fighter', home ? `${home}:${fighter}` : String(fighter), '--room-team', String(team),
+    ...(guests ? ['--guests', guests.join()] : []),
     ...(code ? ['--room-join', code] : ['--room-create'])], {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
   let last = '';
   createInterface({input: child.stdout}).on('line', line => {
@@ -263,46 +266,49 @@ const openPage = (page, url) => (async () => {
 })();
 
 // What there is to choose from in an edition, and what the page has to say to get into a room with others.
-const about = (page, edition) => page.evaluate(async edition => {
-  await window.__lf2KateWeb.switchEdition(edition);
+const about = (page, cast) => page.evaluate(async ({edition, guests = []}) => {
+  await window.__lf2KateWeb.switchEdition(edition, guests);
   const {fighters, maps, stages} = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
   return {fighters, maps: maps.map(m => m.id), stages, build: Module.UTF8ToString(Module._lf2_web_online_build())};
-}, edition);
+}, cast);
 
 // Takes a seat with the panel of the page, in a new room if there is no `code`. Returns the number of the room.
-const enter = async (page, {name, edition, code, server}) => {
+const enter = async (page, {name, edition, guests, code, server}) => {
   if (!await page.evaluate(() => document.getElementById('onlineModal').open)) await page.click('#onlineToggle');
   await page.waitForSelector('#netCreate');
   await page.evaluate(() => { document.querySelector('#netMain details').open = true; });
   await page.fill('#netName', name);
   await page.fill('#netServer', server);
   if (code) await page.fill('#netCode', code);
-  else await page.selectOption('#net-edition', edition);
+  else {
+    await page.selectOption('#net-edition', edition);
+    if (await page.evaluate(() => document.getElementById('netGuests').checked) !== !!guests) await page.click('#netGuests');
+  }
   await page.click(code ? '#netJoin' : '#netCreate');
   await page.waitForSelector('.invite strong', {timeout: 60000});
-  return page.evaluate(() => window.qa.room.code);
+  return page.evaluate(() => window.qa.room);
 };
 
 // What the host and every player choose in the room.
-const choose = async (page, {rules, fighter, lockstep}) => {
-  const same = expected => page.waitForFunction(({rules, fighter, lockstep}) => {
-    const {config, players, slot} = window.qa.room;
-    return players[slot].fighter === fighter && !(lockstep && config.rollback) && Object.entries(rules).every(([key, value]) =>
-      JSON.stringify(config[key]) === JSON.stringify(value));
+const choose = async (page, {rules, seat, lockstep, span}) => {
+  const same = expected => page.waitForFunction(({rules, seat, lockstep}) => {
+    const {config, players, slot} = window.qa.room, {fighter, home} = players[slot];
+    return fighter === seat.fighter && home === seat.home && !(lockstep && config.rollback) &&
+      Object.entries(rules).every(([key, value]) => JSON.stringify(config[key]) === JSON.stringify(value));
   }, expected, {timeout: 20000});
-  const slot = await page.evaluate(() => window.qa.room.slot);
+  const {slot, players: {length}, guests = []} = await page.evaluate(() => window.qa.room);
+  const listed = ({fighter, home}) => String(fighter + span * (guests.indexOf(home) + 1));
   if (rules) {
     for (const key of ['mode', 'map', 'difficulty']) await page.selectOption('#net-' + key, String(rules[key]));
     if (lockstep && !rules.mode) await page.selectOption('#net-sync', '0');
-    const {length} = await page.evaluate(() => window.qa.room.players);
     for (const [i, bot] of rules.bots.entries()) {
       await page.click('#netBot');
-      await page.selectOption('#net-fighter-' + (length + i), String(bot.fighter));
+      await page.selectOption('#net-fighter-' + (length + i), listed(bot));
       if (!rules.mode) await page.selectOption('#net-team-' + (length + i), String(bot.team));
     }
   }
-  await page.selectOption('#net-fighter-' + slot, String(fighter));
-  await same({rules: rules ?? {}, fighter, lockstep: lockstep && rules?.mode === 0});
+  await page.selectOption('#net-fighter-' + slot, listed(seat));
+  await same({rules: rules ?? {}, seat, lockstep: lockstep && rules?.mode === 0});
 };
 
 const everybodyHere = (page, count) => page.waitForFunction(count => window.qa.room.players.length === count, count,
@@ -346,45 +352,66 @@ for (const [i, edition] of editions.entries()) {
     {edition, players: all, mode: 0, bots: 3, via: {web: i % 2 ? 'udp' : 'http', win: i % 2 ? 'tcp' : 'udp', mac: i % 2 ? 'udp' : 'tcp'}},
   );
 }
+// The fighters of two editions in one match. Only whoever opens the room starts with the guests. The others hear of them
+// there. The stage is 1-1, because 3-1 and the last one only go on when somebody happens to jump up and hit an enemy who
+// cannot be seen.
+games.push(...[{players: ['web', 'win', 'mac'], mode: 0, bots: 3}, {players: ['web', 'win', 'mac'], mode: 1, stage: 0, bots: 1},
+  {players: ['win', 'web', 'mac']}, {players: ['mac', 'win', 'web'], mode: 1, stage: 0, bots: 1}]
+  .map(game => ({edition: 'ver3', guests: ['ntsd'], ...game})));
+const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
-  const {edition, players, mode, via} = game;
-  Object.assign(game, {n, name: [edition, players.join('+'), ['versus', 'stage', 'survival'][mode] ?? 'plain',
+  const {players, mode, via} = game;
+  Object.assign(game, {n, name: [castOf(game), players.join('+'), ['versus', 'stage', 'survival'][mode] ?? 'plain',
     ...(via ? [players.map(p => via[p]).join('+')] : [])].join('/')});
 }
 
-function rulesOf({n, mode, bots}, {fighters, maps, stages}) {
+const some = (list, k) => list[k % list.length];
+// The fighter for a seat, the way the relay names it. With guests, every other seat gets one of them.
+function pick({n, guests}, {fighters}, seat, k) {
+  if (!guests) return {fighter: some(fighters, k)};
+  const number = some(fighters.filter(id => id >= SPAN === (n + seat) % 2 > 0), k);
+  return {fighter: number % SPAN, ...(number >= SPAN && {home: guests[Math.floor(number / SPAN) - 1]})};
+}
+
+function rulesOf(game, known) {
+  const {n, mode, bots, players, stage} = game, {maps, stages} = known;
   if (mode === undefined) return;
-  const some = (list, k) => list[k % list.length];
   // Behind the last stage comes the ending, so that a match which is not lost does not go on for an hour.
-  return {mode, map: mode === 2 ? 50 : mode ? stages.at(-1) : some(maps, n), difficulty: -1,
-    bots: Array.from({length: bots}, (_, i) => ({fighter: some(fighters, 7 * n + 3 * i + 5), team: mode ? 1 : i % 4 + 1}))};
+  return {mode, map: mode === 2 ? 50 : mode ? stage ?? stages.at(-1) : some(maps, n), difficulty: -1,
+    bots: Array.from({length: bots}, (_, i) =>
+      ({...pick(game, known, players.length + i, 7 * n + 3 * i + 5), team: mode ? 1 : i % 4 + 1}))};
 }
 
 async function play(game, line, known) {
-  const {n, edition, players, mode, via = {}} = game, others = players.filter(p => p !== 'web');
-  const {fighters, build} = known[edition], rules = rulesOf(game, known[edition]);
+  const {n, edition, guests, players, mode, via = {}} = game, others = players.filter(p => p !== 'web');
+  const here = known[castOf(game)], rules = rulesOf(game, here);
   const {lockstep} = args;
   // Somebody has to give the rules to a desktop program that opens the room. And a stage may never end while a player
   // stands still where no enemy comes.
   for (const player of others) if (mode || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
-  const fighter = player => fighters[(n + 11 * players.indexOf(player)) % fighters.length];
+  const seatOf = player => pick(game, here, players.indexOf(player), n + 11 * players.indexOf(player));
   const from = player => m => m.id === n && m.from === line.players.indexOf(player);
   const hears = (player, test, what, seconds) => line.mail.take(m => from(player)(m) && (test(m) || m.exit !== undefined),
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
   const sit = async (player, code) => {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1;
-    line.send(line.players.indexOf(player), {id: n, edition, code, fighter: fighter(player), team,
-      via: via[player], ...(!code && {rules, lockstep})});
-    const told = await hears(player, m => m.build, 'its build', 60);
-    assert.equal(told.build, build, player + ' has another build than the page');
+    line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), team,
+      via: via[player], ...(!code && {guests, rules, lockstep})});
+    // Those who join start without guests, and load the game again once the room has told them.
+    for (const {build} of code && guests ? [known[edition], here] : [here]) {
+      const told = await hears(player, m => m.build, 'its build', 60);
+      assert.equal(told.build, build, player + ' has another build than the page');
+    }
     return (await hears(player, m => m.seated, 'a seat', 60)).room;
   };
-  const came = (code, rules) => browse(enter, {name: 'web', edition, code, server: via.web
-    ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`}).then(async code => {
-    await browse(choose, {rules, lockstep, fighter: fighter('web')});
-    return code;
-  });
+  const came = async (code, rules) => {
+    const room = await browse(enter, {name: 'web', edition, guests, code, server: via.web
+      ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`});
+    assert.deepEqual(room.guests, guests, 'the guests of the room');
+    await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
+    return room.code;
+  };
   const began = Date.now(), web = players.includes('web');
   const code = players[0] === 'web' ? await came(undefined, rules) : await sit(players[0]);
   // A desktop program that is the host starts as soon as all who are there are ready, so the page has to be there first.
@@ -433,9 +460,11 @@ async function lead() {
   try {
     say(await browse(openPage, args.page));
     const known = {};
-    for (const edition of editions) {
-      known[edition] = await browse(about, edition);
-      say({edition, build: known[edition].build});
+    for (const game of games) {
+      const cast = castOf(game);
+      if (known[cast]) continue;
+      known[cast] = await browse(about, {edition: game.edition, guests: game.guests});
+      say({edition: cast, build: known[cast].build});
     }
     for (const via of ['http', 'tcp', 'udp']) {
       const probe = net.createServer().listen(0, '127.0.0.1');

@@ -30,6 +30,15 @@ pub struct RosterEntry {
     pub head_s: String,
 }
 
+impl RosterEntry {
+    /// What the edition that a fighter comes from calls it. The number says what kind of fighter it
+    /// is, such as a hero or somebody hidden, and means the same in every edition.
+    #[inline]
+    pub const fn original_id(&self) -> u32 {
+        self.id % GUEST_ID_SPAN
+    }
+}
+
 /// Immutable asset database built once per edition load (or atomically swapped on hot-reload).
 #[derive(Clone, Debug)]
 pub struct AssetDb {

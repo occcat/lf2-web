@@ -121,17 +121,25 @@ pub enum HostAction {
     Room(net_lobby::RoomCommand),
 }
 
-/// Authentic LF2 roster visibility gating (`1..=29` standard heroes unless `lf2.net` unlocked).
+/// The heroes that everybody may pick from the start. Guests follow the numbers of their own edition.
 #[inline]
-pub const fn is_roster_entry_selectable(char_id: u32, lf2net_unlocked: bool) -> bool {
-    char_id == RANDOM_ROSTER_ID || lf2net_unlocked || (char_id >= 1 && char_id <= 29)
+pub const fn is_standard_hero(entry: &RosterEntry) -> bool {
+    let id = entry.original_id();
+    entry.id != RANDOM_ROSTER_ID && id >= 1 && id <= 29
 }
 
-/// Roster indices of the heroes that "Random" and demo matches choose from.
+/// Authentic LF2 roster visibility gating (standard heroes unless `lf2.net` unlocked).
+#[inline]
+pub const fn is_roster_entry_selectable(entry: &RosterEntry, lf2net_unlocked: bool) -> bool {
+    entry.id == RANDOM_ROSTER_ID || lf2net_unlocked || is_standard_hero(entry)
+}
+
+/// Roster indices of the heroes that "Random" and demo matches choose from, those of guests
+/// included.
 pub fn standard_heroes(roster: &[RosterEntry]) -> Vec<usize> {
     let heroes = roster.iter().enumerate().skip(1);
     heroes
-        .filter(|(_, entry)| entry.id > 0 && entry.id < 30)
+        .filter(|(_, entry)| is_standard_hero(entry))
         .map(|(idx, _)| idx)
         .collect()
 }
@@ -194,7 +202,7 @@ pub fn step_roster_index(
     let dir = if delta >= 0 { 1 } else { -1 };
     for _ in 0..roster.len() {
         idx = (idx + dir).rem_euclid(count);
-        if is_roster_entry_selectable(roster[idx as usize].id, lf2net_unlocked) {
+        if is_roster_entry_selectable(&roster[idx as usize], lf2net_unlocked) {
             return idx as usize;
         }
     }

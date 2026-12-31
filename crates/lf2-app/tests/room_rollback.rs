@@ -525,6 +525,41 @@ fn a_match_goes_on_after_two_seconds_without_a_datagram() {
     room.assert_as_in_lockstep(setup, outcome);
 }
 
+/// Somebody has run past the end before they hear of it, and the others have acknowledged that. They
+/// still get the last inputs of the third player.
+#[test]
+fn a_player_who_ran_past_the_end_still_hears_from_everybody() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(FREEZE, 2),
+        fighter(FIREN, 1),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let setup = versus(slots, 500);
+    let play_until_the_host_sees_the_end = |outages: Vec<_>| {
+        let mut room = Room::started(setup);
+        room.weather.latency = 3;
+        room.weather.outages = outages;
+        room.board_keys = host_leaves;
+        while !room.session(0).session.sim.is_over() {
+            assert!(room.round < 8000, "no result: {}", room.describe());
+            room.round();
+        }
+        room
+    };
+    let ends = play_until_the_host_sees_the_end(Vec::new()).round;
+    let mut room = play_until_the_host_sees_the_end(vec![(2, 1, ends - 4..ends + 10)]);
+    assert_eq!(room.round, ends);
+    let outcome = room.play();
+    let ran = room.session(1).session.sim.tick();
+    assert!(ran > outcome.frame, "{ran} / {outcome:?}");
+    room.assert_as_in_lockstep(setup, outcome);
+}
+
 /// What the players still need is different for each of them.
 #[test]
 fn an_acknowledgement_counts_for_the_player_who_sent_it() {

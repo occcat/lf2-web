@@ -15,7 +15,11 @@ use std::fmt::Write as _;
 /// Stands for how this crate sets a room match up, steps it and sums it up. Raise it when
 /// `online_begin`, `online_step` or [`compute_online_hash`] change in a way that two clients have
 /// to agree on. The rules of the battle itself are covered by `ENGINE_FINGERPRINT`.
-pub const ROOM_RULES: u8 = 2;
+pub const ROOM_RULES: u8 = 3;
+
+/// How long the score board of a versus match waits for the host of a room, about ten seconds.
+/// After that the match is over, so that a host who is away does not keep the others there.
+pub const ROOM_BOARD_WAIT: u32 = 300;
 
 /// What everybody in a room has to have in common, in the form the relay asks for: 64 hex digits.
 ///
@@ -42,6 +46,8 @@ pub struct OnlineRoomState {
     pub seed: u32,
     pub frame: u32,
     pub result: i32,
+    /// Ticks that the score board of a versus match has waited for the host of the room.
+    pub board_ticks: u32,
     pub catching_up: bool,
     pub held: u8,
     pub pressed: u8,
@@ -72,6 +78,7 @@ impl Default for OnlineRoomState {
             seed: 0,
             frame: 0,
             result: 0,
+            board_ticks: 0,
             catching_up: false,
             held: 0,
             pressed: 0,
@@ -347,7 +354,7 @@ mod tests {
         };
         let build = room_build(identity);
         assert_eq!(build.len(), 64);
-        assert!(build.starts_with("0204aa63e35d0000beef"));
+        assert!(build.starts_with("0304aa63e35d0000beef"));
         assert!(build
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));

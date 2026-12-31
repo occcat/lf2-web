@@ -2072,9 +2072,9 @@ impl Lf2App {
     ///
     /// In lockstep Lua runs after a tick and keeps state of its own, which would not go back with
     /// the world. It does so as soon as a mod brings a fighter, an item or a hook of a stage along,
-    /// and then only lockstep is safe. With guests a room stays with lockstep as well for now.
+    /// and then only lockstep is safe.
     pub fn rollback_rules(&self) -> u32 {
-        if self.lua.has_any_hooks() || self.guests().next().is_some() {
+        if self.lua.has_any_hooks() {
             0
         } else {
             u32::from(ROLLBACK_RULES)

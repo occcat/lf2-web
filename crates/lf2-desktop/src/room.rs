@@ -251,8 +251,6 @@ impl Room {
             "Lockstep: old room service".into()
         } else if !self.rules.rollback {
             String::new()
-        } else if !self.guests.is_empty() {
-            "Lockstep: mixed editions".into()
         } else if let [one] = without.as_slice() {
             format!("Lockstep: {one} lacks Rollback")
         } else if !without.is_empty() {
@@ -3023,22 +3021,34 @@ mod tests {
         state
     }
 
+    /// What the relay tells a room in a phase, as a seat hears of it.
+    type RoomState = fn(&str, usize) -> Value;
+
     /// Two computers in a room with rollback, and what the relay does for them.
-    struct Pair([Seated; 2]);
+    struct Pair([Seated; 2], RoomState);
 
     impl Pair {
         /// Both have checked in for a match, and the relay has not let it begin yet.
         fn synced() -> Self {
-            let mut pair = Self([0, 1].map(|slot| {
-                let mut seated = joined_with(3);
-                seated.relay(rollback_room("sync", slot));
-                seated.relay(json!({
+            let slots = [7 | 1 << 16, DAVIS as u32 | 2 << 16];
+            Self::synced_in(rollback_room, [0, 1].map(|_| joined_with(3)), &slots)
+        }
+
+        fn synced_in(room: RoomState, mut computers: [Seated; 2], slots: &[u32]) -> Self {
+            for (slot, seated) in computers.iter_mut().enumerate() {
+                let state = room("sync", slot);
+                let mut prepare = json!({
                     "type": "prepare", "game": "match", "epoch": 1, "seed": 77, "frame": 0,
-                    "config": rules(), "slots": [7 | 1 << 16, DAVIS as u32 | 2 << 16], "slot": slot,
+                    "config": state["config"], "slots": slots, "slot": slot,
                     "rollback": lf2_app::ROLLBACK_RULES,
-                }));
-                seated
-            }));
+                });
+                if let Some(guests) = state.get("guests") {
+                    prepare["guests"] = guests.clone();
+                }
+                seated.relay(state);
+                seated.relay(prepare);
+            }
+            let mut pair = Self(computers, room);
             let [host, guest] = pair.0.each_mut().map(|seated| {
                 let check = (0..2000).find_map(|_| {
                     seated.pass(5.0);
@@ -3057,7 +3067,7 @@ mod tests {
 
         fn go(&mut self) {
             for (slot, seated) in self.0.iter_mut().enumerate() {
-                seated.relay(rollback_room("playing", slot));
+                seated.relay(self.1("playing", slot));
                 seated.relay(game("go", json!({"frame": 0})));
                 assert_eq!(seated.app.room_notice, None);
             }
@@ -3500,9 +3510,6 @@ mod tests {
         state["guests"] = json!(["ntsd"]);
         state["players"][0]["home"] = "ntsd".into();
         state["config"]["bots"] = json!([{"fighter": 8, "team": 2, "home": "ntsd"}]);
-        for player in state["players"].as_array_mut().unwrap() {
-            player.as_object_mut().unwrap().remove("rb");
-        }
         state
     }
 
@@ -3536,13 +3543,12 @@ mod tests {
         let mut host = Seated::asking_with("", "ntsd,ver3");
         let create = &host.sent()[0];
         assert_eq!(create["guests"], json!(["ntsd", "ver3"]));
-        assert!(create.get("rb").is_none(), "no rollback with guests yet");
+        assert_eq!(create["rb"], lf2_app::ROLLBACK_RULES);
 
         let mut seated = in_mixed_room(0);
         let view = seated.view();
         assert_eq!(view.detail, "vanilla + ntsd");
-        assert_eq!(view.sync_note, "Lockstep: mixed editions");
-        assert!(view.sync_note.len() <= 27);
+        assert_eq!(view.sync_note, "", "the next match uses rollback");
         let shown = view
             .seats
             .iter()
@@ -3660,7 +3666,7 @@ mod tests {
     }
 
     #[test]
-    fn a_match_of_a_room_with_guests_runs_in_lockstep() {
+    fn a_match_of_a_room_with_guests_runs_in_lockstep_if_the_relay_says_so() {
         let mut computers = [0, 1].map(in_mixed_room);
         let home = 1 << 25;
         let slots = [
@@ -3707,6 +3713,46 @@ mod tests {
                 seated.sent();
             }
         }
+    }
+
+    #[test]
+    fn a_match_of_a_room_with_guests_runs_with_rollback() {
+        let home = 1 << 25;
+        let slots = [
+            7 | 1 << 16 | home,
+            DAVIS as u32 | 2 << 16,
+            8 | 2 << 16 | 1 << 24 | home,
+        ];
+        let mut pair = Pair::synced_in(mixed_room, [0, 1].map(in_mixed_room), &slots);
+        for seated in &pair.0 {
+            assert!(seated.app.rollback.is_some() && !seated.app.online.active);
+            let (db, pool) = (seated.app.db.as_ref().unwrap(), &seated.app.world.pool);
+            // Those at the keys come first, and the computers have places of their own.
+            let there = (0..pool.exists.len()).filter(|&slot| pool.exists[slot]);
+            let ids = there.map(|slot| db.file(pool.slots[slot].file_idx).unwrap().id);
+            assert_eq!(ids.collect::<Vec<_>>(), [100_007, 11, 100_008]);
+        }
+        pair.go();
+        for frame in 0..120 {
+            // Each of them walks at times of their own, so both have to guess wrong now and then.
+            for (slot, seated) in pair.0.iter_mut().enumerate() {
+                let key = seated.app.router.control_cfg.players[0].keys[3 + slot] as u8;
+                match (frame + 5 * slot) % 20 {
+                    0 => seated.app.send_vk_down(key),
+                    10 => seated.app.send_vk_up(key),
+                    _ => {}
+                }
+            }
+            assert_eq!(pair.frame().concat(), [] as [Value; 0], "only datagrams");
+        }
+        let [first, second] = pair.0.each_mut().map(|seated| {
+            let session = &mut seated.app.rollback.as_mut().unwrap().session;
+            assert!(session.confirmed_tick() > 100);
+            let certain = std::iter::from_fn(|| session.spectator.pop_ready(100));
+            certain.map(|tick| tick.state_hash32).collect::<Vec<_>>()
+        });
+        assert!(first.len() > 90);
+        assert_eq!(first, second);
     }
 
     /// The relay does not know the fighters, so it starts matches that nobody can play.

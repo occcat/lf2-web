@@ -1641,7 +1641,18 @@ jump_distancez 3.0
             assert_eq!(ids, [11, 100_011]);
         });
         lf2_web_online_end();
-        assert_eq!(lf2_web_rollback_rules(), 0, "such a room plays in lockstep");
+        assert_eq!(lf2_web_rollback_rules(), 1);
+        let begin = |theirs: u32| {
+            lf2_web_rollback_begin_room(0, 2, 1, 500, 7, 0, davis(1, 0), theirs, 0, 0, 0, 0, 0, 0)
+        };
+        assert_eq!(begin(davis(2, 2)), 0, "there is only one guest");
+        assert_eq!(begin(davis(2, 1)), 1);
+        with_host(|host| {
+            let (world, db) = (&host.app.world, host.app.db.as_ref().unwrap());
+            let guest = db.file(world.pool.slots[1].file_idx).unwrap();
+            assert_eq!(guest.id, 100_011);
+        });
+        lf2_web_rollback_end();
 
         // One whose files are missing keeps the edition from loading.
         assert_eq!(invite("ntsd,ver1"), 2);

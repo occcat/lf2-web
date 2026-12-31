@@ -82,6 +82,43 @@
 
 实现分在两处：[web/assets.js](../web/assets.js) 的 `createAssetQueue` 管排队、抢先和重试，不知道文件是什么；[web/index.html](../web/index.html) 的 `mountEdition`、`laterFiles`、`steerLoading` 决定先后，`expectFiles` 告诉引擎哪些文件还会来。房间里的部分是 [web/online.js](../web/online.js) 的 `collect`。
 
+## 别的版本的角色
+
+一个版本的角色可以作为客方，到正在玩的版本里出场。网页这边的加载已经准备好，**页面上还没有开关，引擎的接口也还没有实现**，所以现在加载任何版本都与上文完全相同。这一节是接上时的约定。
+
+主方是正在玩的版本，客方只带对象：角色和他们的飞行物、召唤物、武器，也就是 `.dat`、贴图和音效。场地、关卡、界面和配乐都用主方的。哪些版本做主方、哪些做客方没有限制，也可以同时有几个客方。
+
+### 文件放在哪里
+
+客方的文件在引擎的文件系统里都加上前缀 `guest/<版本>/`，例如 `guest/ntsd/data/data.txt`、`guest/ntsd/sprite/sys/naruto_0.bmp`。两个版本常有同名而内容不同的文件，这样互不相干。需要哪些文件由[打包脚本列出](resources.md#借给别的版本的文件)。
+
+[web/assets.js](../web/assets.js) 的 `loadManifest(edition, guests, get)` 把它们并进主方的清单。`get(path)` 负责取回网站上的一份 JSON：
+
+```js
+const guests = Module.setGuests(['ntsd']);
+const manifest = await loadManifest('ver1', guests, path => fetchJson(path));
+```
+
+- `guests` 为空时只取 `manifests/ver1.json`，原样返回。
+- 有客方时，同时取主方的清单，以及每个客方的 `manifests/<版本>.json` 和 `guests/<版本>.json`。缺了哪一份都算清单取不到，按[失败的规则](#失败与切换版本)处理。
+- 返回的 `files` 多了带前缀的客方文件，`characters`、`bgm` 等其余字段都是主方的。
+- 客方的情况在 `guests` 里，每个客方一项：`edition`、`family`、它带来的 `files`，以及 `characters`。
+
+页面的加载、切换和缓存都照着 `files` 做，合并之后不用另写一套：客方的 `.dat` 和 `data.txt` 随主方的[游戏数据](#加载顺序)先到，贴图和音效在后台或按需下载，换版本或去掉客方时从引擎里删掉，告诉引擎的名单也有它们。主方和客方内容相同的文件只下载一次，写到两个路径。
+
+### 角色怎样称呼
+
+同一个编号在两个版本里是不同的角色。对外一律用 `<版本>:<原编号>`，例如 `ntsd:38`，在客方角色的 `key` 里，不要把客方的 `id` 单独拿出来用。招式和中文名与客方自己的清单相同，`head` 已经加上前缀，可以直接在 `files` 里查到。
+
+### 接入页面时
+
+1. 取清单之前调用 `Module.setGuests(版本列表)`，它返回真正会参加的客方。引擎不支持时返回空列表，这样不会白下载。**关掉时也要用空列表调用一次**，否则引擎还记着上一次的。
+2. 用 `loadManifest` 代替直接取清单。`renewLinks` 换新链接时也要用它，不然客方的文件换不到。
+3. `assets.begin(edition, urls, manifest.guests)`，见[写入与清理](#写入与清理)。
+4. 招式表用 `<img>` 显示头像，认头像的 `PORTRAIT` 要能认出带前缀的路径。
+
+单元测试是 [tests/guest_editions.test.cjs](../tests/guest_editions.test.cjs)。引擎那一侧见 [`lf2_web_set_guests`](#客方lf2_web_set_guestseditions_ptr-editions_len)。
+
 ## 持久缓存
 
 取到的文件会存进浏览器的 IndexedDB，再次打开网页时直接从里面读，不用重新下载。实现在 [web/assets.js](../web/assets.js)，单元测试在 [tests/assets.test.cjs](../tests/assets.test.cjs)。
@@ -94,7 +131,7 @@
 | --- | --- | --- |
 | `files` | `cas/` 里的文件名 | 服务器发来的原始字节，压缩过的就按压缩后的样子存 |
 | `sizes` | 同上 | 字节数。启动时整张读出，不用碰文件内容就知道存了哪些 |
-| `editions` | 版本 | 最近使用时间，以及清单里的全部文件名 |
+| `editions` | 版本，或 `guest/<客方版本>` | 最近使用时间，以及用到的全部文件名 |
 
 内容变了文件名也会变，所以存下的文件不会过期。五个版本共用一份，两个版本都用到的文件只存一次。
 
@@ -104,6 +141,7 @@
 
 - **合并写入**。攒够 4 MB 或等满半秒，合成一个事务写入。写入时可能正在对局，一次写得更多会让画面停顿。等着写入的文件超过 64 MB 时，后面的下载会先等一等，免得占用太多内存。
 - **清理旧文件**。每次全部文件到齐后，删掉所有版本的清单都不再引用的文件，重新打包后旧文件不会越积越多。
+- **客方的文件**。主方的那一条已经包含它们，每个客方另外再记一条。去掉客方或者换一个主方之后文件仍然留着，下次不用重新下载。
 - **空间不足**。先删没有版本引用的文件，再从最久没玩的版本删起，正在玩的版本不动。还是放不下，就停止保存，游戏照常加载。
 - **申请长期保存**。第一次存下文件后调用 `navigator.storage.persist()`，请浏览器在磁盘紧张时不要自动删掉。有的浏览器会弹窗询问，拒绝也能玩。
 
@@ -118,7 +156,7 @@ IndexedDB 不可用、打不开或 3 秒内没有回应时，所有文件都从�
 | 路径 | `Cache-Control` |
 | --- | --- |
 | `/cas/` 下存在的文件 | `public, max-age=31536000, immutable` |
-| 其余文件 | `no-cache`，并带 `ETag` 或 `Last-Modified` |
+| 其余文件，包括 `manifests/` 和 `guests/` | `no-cache`，并带 `ETag` 或 `Last-Modified` |
 | 404 等错误 | `no-store` |
 
 ### 查看与清空
@@ -225,6 +263,20 @@ python tools/storage_server.py
 启动层等于“清单里的全部文件，去掉 `late`，再加回 `early`”。头像、界面图和数据文件本来就不在 `late` 里，不必单独处理。清单里的 `.db`、`.mid` 引擎从不读取。`.lfr` 只在打开录像列表时用来显示文件名，可以排在最后。
 
 **调用时机**：载入版本之后一次即可，换版本后重新查询。
+
+### 客方：`lf2_web_set_guests(editions_ptr, editions_len)`
+
+引擎**还没有实现**这个接口，这里是网页加载时所依据的约定，背景见[别的版本的角色](#别的版本的角色)。
+
+| 项目 | 约定 |
+| --- | --- |
+| `editions_ptr`、`editions_len` | 客方的版本，UTF-8 文本，用逗号分隔，例如 `ntsd`。没有客方时长度是 0，指针也是 0 |
+| 何时生效 | 下一次载入版本时，也就是第一次的 `main` 或之后的 `lf2_web_reload_edition`。在那之前正在玩的版本不受影响 |
+| 载入前要写好 | `guest/<版本>/data/data.txt` 和它的对象表列出的 `.dat`。贴图和音效可以晚到 |
+| 路径 | 引擎读客方的 `.dat` 时，给它提到的贴图和音效加上同样的前缀。所有查询返回的客方路径也带前缀 |
+| 启动层 | 客方的贴图和音效都要列在 [`late`](#启动层lf2_web_asset_layers) 里。漏掉的会被当成标题画面要用的，玩家要等它们下载完 |
+
+网页用 `Module.setGuests(['ntsd'])` 调用。
 
 ### 一局需要什么：`lf2_web_battle_assets(ids_ptr, ids_len, arena, stage, first_wave)`
 

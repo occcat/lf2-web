@@ -41,7 +41,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
         this.ids.push(id);
         if (!/ disabled$/.test(attributes)) this.selects.push(select);
       }
-      for (const [, attributes] of html.matchAll(/<(?:button|input|small) ([^>]*)>/g)) {
+      for (const [, attributes] of html.matchAll(/<(?:button|input|small|span) ([^>]*)>/g)) {
         const id = attributes.match(/id="([^"]+)"/)?.[1];
         if (!id) continue;
         elements.set(id, element({id, value: attributes.match(/value="([^"]*)"/)?.[1] ?? '', disabled: / disabled$/.test(attributes)}));
@@ -94,6 +94,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
   const network = window.installOnline({
     game: {getEdition: () => loaded.edition, isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0}),
       getGuests: () => loaded.guests, guestsFor: edition => loaded.known[edition] ?? [],
+      guestLabel: edition => loaded.known[edition]?.map(key => key + ' 角色').join(),
       async switchEdition(edition, guests) {
         loaded.switched.push([edition, ...guests]);
         Object.assign(loaded, {edition, guests});
@@ -976,7 +977,7 @@ test('two pages play a rollback match through the relay, and lockstep if one of 
 // Two pages in a room of `ver3` that has the fighters of `ntsd` along. The one that joins was somewhere else.
 const TOGETHER = {characters: [{id: 1, name: 'Host 1'}, {id: 2, nameZh: '主方二'}], files: {},
   guests: [{edition: 'ntsd', characters: [{id: 1, name: 'Guest 1'}, {id: 38, nameZh: '客方三八'}]}]};
-const KNOWN = {ver1: ['ntsd'], ver3: ['ntsd']};
+const KNOWN = {ver1: ['ntsd'], ver3: ['ntsd'], ntsd: ['ver3']};
 const ticket = page => JSON.parse(Object.entries(page.kept).find(([key]) => /resume/.test(key))[1]);
 const both = async (...work) => { for (const page of work) await page.settle(); };
 async function company(...engines) {
@@ -1095,14 +1096,19 @@ test('a new room has guests or not, as the player says', async () => {
   assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}), [true, false, [], [['ver3', 'ntsd']], '']);
   assert.deepEqual(await open({edition: 'ver3'}, tick(true)), [false, false, [['ver3', 'ntsd']], [['ver3', 'ntsd']], '']);
   assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, tick(false)), [true, false, [['ver3']], [['ver3']], '']);
-  // Another edition may have none, and one after that may have them again.
+  // Another edition has others, or none, and one after that may have them again. The label says whom.
+  const offers = page => [page.get('netGuests').checked, page.get('netGuests').disabled, page.get('netGuestsLabel').textContent];
   assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, page => {
+    assert.deepEqual(offers(page), [true, false, '带上ntsd 角色']);
+    pick('vanilla')(page);
+    assert.deepEqual(offers(page), [false, true, '带上别的版本的角色']);
     pick('ntsd')(page);
-    assert.deepEqual([page.get('netGuests').checked, page.get('netGuests').disabled], [false, true]);
+    assert.deepEqual(offers(page), [true, false, '带上ver3 角色']);
     pick('ver1')(page);
   }), [true, false, [['ver1', 'ntsd']], [['ver1', 'ntsd']], '']);
-  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, pick('ntsd')), [true, false, [['ntsd']], [['ntsd']], '']);
-  assert.deepEqual(await open({edition: 'ntsd'}), [false, true, [], [['ntsd']], '']);
+  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, pick('ntsd')), [true, false, [['ntsd', 'ver3']], [['ntsd', 'ver3']], '']);
+  assert.deepEqual(await open({edition: 'ver3', guests: ['ntsd']}, pick('vanilla')), [true, false, [['vanilla']], [['vanilla']], '']);
+  assert.deepEqual(await open({edition: 'vanilla'}), [false, true, [], [['vanilla']], '']);
 });
 
 test('a page that comes back brings the guests of its room along', async () => {
@@ -1144,7 +1150,7 @@ test('a page leaves a room whose guests are not its own, and says why', async ()
   // An older relay does not know what it was asked for, and says nothing about it.
   const old = await enter(3);
   assert.deepEqual([old.sent(), old.page.get('netNotice').dataset.error], [['leave'], 'true']);
-  assert.match(old.page.notice(), /联机服务的版本较旧，房间不能带上火影角色/);
+  assert.match(old.page.notice(), /联机服务的版本较旧，房间不能带上别的版本的角色/);
   old.say(old.state); // Nothing else that is on the way matters now.
   old.say({type: 'error', error: '别的'});
   assert.deepEqual(old.sent(), []);

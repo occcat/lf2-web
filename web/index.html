@@ -849,8 +849,8 @@
 </dialog>
 <div id="toast" role="status"></div>
 
-<script src="assets.js?v=20261231b"></script>
-<script src="online.js?v=20261231b"></script>
+<script src="assets.js?v=20270101"></script>
+<script src="online.js?v=20270101"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -1586,12 +1586,13 @@
   };
 
   // 互联：哪些版本的角色可以来做客。没有列出的版本还不能做主方。
-  const GUESTS_OF = { ver1: ['ntsd'], ver2: ['ntsd'], ver3: ['ntsd'] };
+  const GUESTS_OF = { ver1: ['ntsd'], ver2: ['ntsd'], ver3: ['ntsd'], ntsd: ['ver3'] };
+  // 开关和联机窗口怎样称呼来做客的角色。
+  const guestLabel = editionKey => ({ ntsd: '火影角色', ver3: '凯特角色' })[GUESTS_OF[editionKey]?.join()];
   let interlink = false;
 
   // 当前版本现在为什么不能互联，可以时为空。
   function interlinkProblem(editionKey = activeEdition) {
-    if (editionKey === 'ntsd') return '稍后提供';
     if (!GUESTS_OF[editionKey]) return '此版本不支持';
     return Module._lf2_web_set_guests ? '' : '引擎尚未支持';
   }
@@ -1603,7 +1604,7 @@
     button.disabled = !!problem;
     button.classList.toggle('active', interlink);
     button.setAttribute('aria-pressed', String(interlink));
-    button.querySelector('small').textContent = problem || '火影角色';
+    button.querySelector('small').textContent = problem || guestLabel(activeEdition);
   }
 
   // 网址里的 ?ed=ver3&guest=ntsd 打开互联。做不到时照常进入这个版本，返回原因。
@@ -2737,6 +2738,7 @@ function updateDrawerScopeButtons() {
     getEdition: () => activeEdition,
     getGuests: () => guestEditions(),
     guestsFor,
+    guestLabel,
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
     getAssetCache: () => assets.stats(),
     // How much of the edition is here. The title is there long before the rest. `awaited` is what the match lacks.
@@ -2893,7 +2895,7 @@ function updateDrawerScopeButtons() {
     return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
   }
 
-  const BUILD_VER = '20261231b';
+  const BUILD_VER = '20270101';
   window.Module = {
     canvas,
     noInitialRun: true,
@@ -2924,6 +2926,6 @@ function updateDrawerScopeButtons() {
   });
 })();
 </script>
-<script src="lf2_kate.js?v=20261231b" onerror="Module.onAbort()"></script>
+<script src="lf2_kate.js?v=20270101" onerror="Module.onAbort()"></script>
 </body>
 </html>

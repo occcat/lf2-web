@@ -1080,7 +1080,8 @@ test('every transport knows that it is behind well before it gives the line up',
     const send = () => peers[i].send({type: 'x', data: letters(1000)});
     for (let n = 0; n < 50000 && !peers[i].behind(); n++) send();
     assert.equal(peers[i].behind(), true, String(i));
-    for (let n = 0; n < 64; n++) send(); // Still not enough to give the line up.
+    for (let n = 0; n < 64; n++) send();
+    assert.equal(s.rooms.rooms.get(code).members[i].peer, peers[i], `${i} given up too early`);
   }
   // All of them get over it and still have their seats.
   for (const [i, c] of team.entries()) {

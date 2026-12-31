@@ -4,16 +4,19 @@
 use std::ops::Range;
 
 use lf2_app::{Lf2App, RollbackMatchSession, RoomOutcome, RoomPhase, RoomSetup, SceneId};
-use lf2_core::{Edition, VirtualKey};
+use lf2_core::{Edition, VirtualKey, GUEST_ID_SPAN};
 use lf2_data::{encrypt_dat, guest_path};
 use lf2_gameplay::starting_slot;
 use lf2_net::{InputDatagram, RollbackSim, SpectatorFrame, MAX_ROLLBACK_FRAMES};
+use lf2_testkit::dist::{DistDir, DATA_EXTENSIONS};
 use lf2_testkit::synthetic::synthetic_vfs;
 
 const FIREN: u32 = 7;
 const FREEZE: u32 = 8;
 const DAVIS: u32 = 11;
 const COMPUTER: u32 = 1 << 24;
+/// A fighter of the first guest. The one of the second guest is twice that.
+const GUEST: u32 = 1 << 25;
 
 const LEFT: u8 = 0x20;
 const RIGHT: u8 = 0x10;
@@ -74,14 +77,33 @@ fn fighter_dat() -> Vec<u8> {
 }
 
 fn app() -> Lf2App {
-    let mut app = Lf2App::new(Edition::Vanilla, true);
-    app.vfs = synthetic_vfs();
+    app_with_guests("")
+}
+
+/// The guests are the same small edition again, but they play by the rules of their own.
+fn app_with_guests(guests: &str) -> Lf2App {
+    let mut files = synthetic_vfs();
     for name in ["rudolf", "firen", "freeze", "davis", "firzen", "julian"] {
-        app.vfs
-            .write_file(&format!("data/{name}.dat"), fighter_dat());
+        files.write_file(&format!("data/{name}.dat"), fighter_dat());
+    }
+    let mut app = Lf2App::new(Edition::Vanilla, true);
+    app.set_guests(guests);
+    for guest in guests.split(',').filter_map(Edition::from_key) {
+        for (path, bytes) in files.iter() {
+            app.vfs.write_file(&guest_path(guest, path), bytes);
+        }
+    }
+    for (path, bytes) in files.iter() {
+        app.vfs.write_file(path, bytes);
     }
     assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
     app
+}
+
+/// One who can play this match, with the guests that its seats ask for.
+fn app_for(setup: &RoomSetup) -> Lf2App {
+    let guests = setup.slots.iter().map(|raw| raw / GUEST).max();
+    app_with_guests(["", "ntsd", "ntsd,ver3"][guests.unwrap() as usize])
 }
 
 fn versus(slots: [u32; 8], start_hp: i32) -> RoomSetup {
@@ -105,7 +127,10 @@ fn nobody_says_anything(_: usize, _: i32) -> u8 {
     0
 }
 
-/// Walks up to the nearest enemy and hits it. Goes by what this player sees, predictions included.
+/// What a player does during the fight. Goes by what this player sees, predictions included.
+type FightKeys = fn(app: &Lf2App, seat: usize) -> u8;
+
+/// Walks up to the nearest enemy and hits it.
 fn fight(app: &Lf2App, seat: usize) -> u8 {
     let world = &app.world;
     let me = &world.pool.slots[seat];
@@ -155,6 +180,7 @@ struct Room {
     clients: Vec<(usize, Lf2App)>,
     weather: Weather,
     board_keys: BoardKeys,
+    fight_keys: FightKeys,
     /// Whether anybody touches the keys before the score board comes up.
     fighting: bool,
     round: u32,
@@ -168,8 +194,14 @@ impl Room {
     fn prepared(setup: RoomSetup) -> Self {
         let is_human = |raw: u32| raw != 0 && raw & COMPUTER == 0;
         let seats = (0..8).filter(|&seat| is_human(setup.slots[seat]));
-        let clients = seats.map(|seat| {
-            let mut app = app();
+        Self::prepared_by(seats.map(|_| app_for(&setup)).collect(), setup)
+    }
+
+    /// The same for clients that are there already, one for each human.
+    fn prepared_by(apps: Vec<Lf2App>, setup: RoomSetup) -> Self {
+        let is_human = |raw: u32| raw != 0 && raw & COMPUTER == 0;
+        let seats = (0..8).filter(|&seat| is_human(setup.slots[seat]));
+        let clients = seats.zip(apps).map(|(seat, mut app)| {
             let local = seat as i32;
             assert!(app.rollback_begin_room(&RoomSetup { local, ..setup }));
             (seat, app)
@@ -178,6 +210,7 @@ impl Room {
             clients: clients.collect(),
             weather: Weather::default(),
             board_keys: nobody_says_anything,
+            fight_keys: fight,
             fighting: true,
             round: 0,
             random: 0x2545_F491,
@@ -186,11 +219,14 @@ impl Room {
     }
 
     fn started(setup: RoomSetup) -> Self {
-        let mut room = Self::prepared(setup);
-        for (_, app) in &mut room.clients {
+        Self::prepared(setup).start()
+    }
+
+    fn start(mut self) -> Self {
+        for (_, app) in &mut self.clients {
             assert!(app.rollback_start());
         }
-        room
+        self
     }
 
     fn below(&mut self, end: u32) -> u32 {
@@ -248,7 +284,7 @@ impl Room {
                 let waited = app.rollback.as_ref().unwrap().last_report.tick;
                 (self.board_keys)(*seat, waited as i32)
             } else if self.fighting {
-                fight(app, *seat)
+                (self.fight_keys)(app, *seat)
             } else {
                 0
             };
@@ -321,17 +357,9 @@ impl Room {
             assert_eq!(theirs[..until], ticks[..until], "client {client}");
         }
 
-        let mut lockstep = app();
-        assert!(lockstep.set_online_start_hp(setup.start_hp));
-        assert!(lockstep.online_begin(
-            setup.mode,
-            setup.map,
-            setup.difficulty,
-            setup.seed,
-            setup.local,
-            setup.slots
-        ));
-        let mut prepared = app();
+        let mut lockstep = app_for(&setup);
+        begin_lockstep(&mut lockstep, &setup);
+        let mut prepared = app_for(&setup);
         assert!(prepared.rollback_begin_room(&setup));
         let start = lockstep.world.state_hash32();
         assert_eq!(prepared.rollback_start_hash(), start);
@@ -350,6 +378,19 @@ impl Room {
         }
         panic!("lockstep has no result by tick {}", ticks.len());
     }
+}
+
+/// The same match, played in lockstep.
+fn begin_lockstep(app: &mut Lf2App, setup: &RoomSetup) {
+    assert!(app.set_online_start_hp(setup.start_hp));
+    assert!(app.online_begin(
+        setup.mode,
+        setup.map,
+        setup.difficulty,
+        setup.seed,
+        setup.local,
+        setup.slots
+    ));
 }
 
 /// Plays a match to its end and checks all that must hold for any of them.
@@ -425,6 +466,141 @@ fn four_players_and_four_computers_get_the_result_of_lockstep() {
     ];
     let outcome = play_and_compare(versus(slots, 500), bad_weather(), host_leaves);
     assert!([1, 2].contains(&outcome.result), "{outcome:?}");
+}
+
+/// People of three editions, each by the rules of their own, on both sides and at the keys as well as
+/// played by the computer.
+#[test]
+fn guests_and_hosts_get_the_result_of_lockstep() {
+    let slots = [
+        fighter(DAVIS, 1),
+        fighter(DAVIS, 2) | GUEST,
+        fighter(FREEZE, 1) | (2 * GUEST),
+        fighter(FIREN, 2),
+        fighter(FIREN, 1) | GUEST | COMPUTER,
+        fighter(FREEZE, 2) | COMPUTER,
+        fighter(DAVIS, 1) | COMPUTER,
+        fighter(FIREN, 2) | (2 * GUEST) | COMPUTER,
+    ];
+    let setup = versus(slots, 500);
+    let room = Room::prepared(setup);
+    for (_, app) in &room.clients {
+        assert_eq!(app.rollback_rules(), u32::from(lf2_app::ROLLBACK_RULES));
+        let (db, pool) = (app.db.as_ref().unwrap(), &app.world.pool);
+        let homes = [(0, 0), (1, 1), (2, 2), (3, 0)].map(|(slot, home)| {
+            let id = db.file(pool.slots[slot].file_idx).unwrap().id;
+            (id / GUEST_ID_SPAN, home)
+        });
+        assert!(homes.iter().all(|(is, home)| is == home), "{homes:?}");
+    }
+    let outcome = play_and_compare(setup, bad_weather(), host_leaves);
+    assert!([1, 2].contains(&outcome.result), "{outcome:?}");
+}
+
+/// Now and then a special move, a different one each time. In between like [`fight`].
+fn show_off(app: &Lf2App, seat: usize) -> u8 {
+    let tick = app.world.tick_count as usize + 20 * seat;
+    let (turn, moment) = (tick / 45, tick % 45);
+    let ahead = match app.world.pool.slots[seat].facing {
+        0 => RIGHT,
+        _ => LEFT,
+    };
+    match moment {
+        0..3 => DEFEND,
+        3..6 => [ahead, UP, DOWN][turn % 3],
+        6..9 => [ATTACK, JUMP][turn / 3 % 2],
+        _ => fight(app, seat),
+    }
+}
+
+/// Everybody of NTSD as a guest of Kate's edition, and the other way around.
+#[test]
+#[ignore = "requires dist/"]
+fn real_guests_and_hosts_get_the_match_of_lockstep() {
+    const ROUNDS: u32 = 600;
+    let dist = DistDir::locate();
+    std::thread::scope(|scope| {
+        for (host, guest) in [
+            (Edition::Kate3, Edition::Ntsd),
+            (Edition::Ntsd, Edition::Kate3),
+        ] {
+            let dist = &dist;
+            scope.spawn(move || {
+                let load = || {
+                    let mut app = Lf2App::new(host, true);
+                    dist.load_into(host, DATA_EXTENSIONS, &mut app.vfs);
+                    dist.load_guest_into(guest, DATA_EXTENSIONS, &mut app.vfs);
+                    app.set_guests(guest.as_str());
+                    assert!(app.load_edition_internal(host, false) > 0);
+                    app
+                };
+                let (mut apps, mut lockstep) = (vec![load(), load()], load());
+                let (mut compared, mut went_back) = (0, 0);
+                let roster = &lockstep.db.as_ref().unwrap().roster;
+                let ids = roster.iter().map(|entry| entry.id);
+                let ids: Vec<u32> = ids.filter(|&id| id != u32::MAX).collect();
+                let (hosts, guests): (Vec<u32>, Vec<u32>) =
+                    ids.iter().partition(|&&id| id < GUEST_ID_SPAN);
+                assert!(hosts.len() > 20 && guests.len() > 20);
+                for (n, pair) in guests.chunks(2).enumerate() {
+                    let theirs = |id: u32, team: u32| fighter(id - GUEST_ID_SPAN, team) | GUEST;
+                    let ours = |n: usize, team: u32| fighter(hosts[n % hosts.len()], team);
+                    let slots = [
+                        theirs(pair[0], 1),
+                        ours(2 * n, 2),
+                        ours(2 * n + 1, 1) | COMPUTER,
+                        theirs(*pair.last().unwrap(), 2) | COMPUTER,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ];
+                    // With less, some are beaten before they have shown much.
+                    let mut setup = versus(slots, 2000);
+                    setup.map = lockstep.db.as_ref().unwrap().backgrounds[0].id;
+                    let mut room = Room::prepared_by(apps, setup).start();
+                    (room.weather, room.fight_keys) = (bad_weather(), show_off);
+                    while room.round < ROUNDS {
+                        room.round();
+                    }
+                    let ticks = room.certain_ticks(0);
+                    let theirs = room.certain_ticks(1);
+                    let both = ticks.len().min(theirs.len());
+                    let what = format!("{pair:?} in {host:?}");
+                    assert!(both > 450, "{what}: only {both} ticks");
+                    assert_eq!(ticks[..both], theirs[..both], "{what}");
+                    begin_lockstep(&mut lockstep, &setup);
+                    for tick in &ticks {
+                        let actions = std::array::from_fn(|seat| u32::from(tick.inputs[seat]));
+                        let result = lockstep.online_step(tick.tick, actions);
+                        let hash = lockstep.world.state_hash32();
+                        assert_eq!(hash, tick.state_hash32, "{what}, tick {}", tick.tick);
+                        compared += 1;
+                        if result == 2 {
+                            break;
+                        }
+                    }
+                    for client in 0..2 {
+                        assert_eq!(room.stat(client, "desyncFrame"), -1, "{what}");
+                        let times = room.stat(client, "totalRollbacks");
+                        assert!(times > 20, "{what}: went back {times} times");
+                        went_back += times;
+                    }
+                    lockstep.online_end();
+                    apps = (room.clients.into_iter())
+                        .map(|(_, mut app)| {
+                            app.rollback_end();
+                            app
+                        })
+                        .collect();
+                }
+                let guests = guests.len();
+                println!(
+                    "{guests} guests in {host:?}: {compared} ticks, went back {went_back} times"
+                );
+            });
+        }
+    });
 }
 
 /// The others press every key at the score board. It waits for the host all the same, and for ten
@@ -867,26 +1043,6 @@ fn mods_leave_only_lockstep() {
     assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
 }
 
-/// Until rollback has been tried with them as well.
-#[test]
-fn guests_leave_only_lockstep() {
-    let mut app = app();
-    for (path, bytes) in synthetic_vfs().iter() {
-        app.vfs.write_file(&guest_path(Edition::Ntsd, path), bytes);
-    }
-    app.set_guests("ntsd");
-    assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
-    assert_eq!(app.rollback_rules(), 0);
-    assert!(!app.rollback_begin_room(&versus(DUEL, 500)));
-    assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
-    app.online_end();
-
-    app.set_guests("");
-    assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
-    assert_eq!(app.rollback_rules(), u32::from(lf2_app::ROLLBACK_RULES));
-    assert!(app.rollback_begin_room(&versus(DUEL, 500)));
-}
-
 #[test]
 fn a_match_that_cannot_be_played_does_not_begin() {
     let good = versus(DUEL, 500);
@@ -905,8 +1061,26 @@ fn a_match_that_cannot_be_played_does_not_begin() {
             slots: [fighter(DAVIS, 1), fighter(999, 2), 0, 0, 0, 0, 0, 0],
             ..good
         },
+        RoomSetup {
+            slots: [fighter(DAVIS, 1), fighter(999, 2) | GUEST, 0, 0, 0, 0, 0, 0],
+            ..good
+        },
+        // There is only one guest.
+        RoomSetup {
+            slots: [
+                fighter(DAVIS, 1),
+                fighter(DAVIS, 2) | (2 * GUEST),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            ..good
+        },
     ];
-    let mut app = app();
+    let mut app = app_with_guests("ntsd");
     for setup in bad {
         assert!(!app.rollback_begin_room(&setup), "{setup:?}");
         assert_eq!(app.rollback_phase(), RoomPhase::None);

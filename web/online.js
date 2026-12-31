@@ -28,7 +28,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let match = null, frame = 0, over = false, finished = false;
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
-  // later than they arrive, and it finds an input delay by itself from the round trips that the players report.
+  // later than they arrive, and it finds an input delay by itself from the round trips that the players report. From 3
+  // on it can run a match with rollback, in which everybody plays on without waiting for the input of the others.
   let rev = 0;
   let trips = [], reported = []; // The last round trips of this computer, and what each seat reported.
   let lineup = '', percent = null, eager = false; // See collect().
@@ -148,6 +149,20 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // 0 stands for a delay that the relay finds when a match begins. A relay that cannot do so never says `auto`.
   const delays = c => ({...(rev >= 2 && {0: c.auto ? `自动（当前 ${c.delay} 帧）` : '自动'}),
     ...Object.fromEntries(Array.from({length: 8}, (_, i) => [i + 1, i + 1 + ' 帧']))});
+  // Whether the next match uses rollback, and why not if somebody may wonder. The relay decides when the match begins, by
+  // the same rules.
+  function syncing({config: c, players, slot}) {
+    if (c.mode) return {why: '闯关和生存只有锁步。'};
+    if (rev < 3) return {why: '联机服务的版本较旧，只有锁步。'};
+    if (!c.rollback) return {};
+    const without = players.filter(p => !p.rb);
+    if (without.length) {
+      const names = without.map(p => p === players[slot] ? '你' : p.name).join('、');
+      return {why: `${names}的游戏不支持回滚，本局改用锁步。`};
+    }
+    if (new Set(players.map(p => p.rb)).size > 1) return {why: '各人的回滚版本不同，本局改用锁步。'};
+    return {rollback: true};
+  }
   function render() {
     if (busy) {
       main.innerHTML = '<footer><button id="netLeave">取消连接</button></footer>';
@@ -155,14 +170,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       return;
     }
     if (!room) return home();
-    const {slot, players, config: c, phase, edition} = view();
+    const current = view(), {slot, players, config: c, phase, edition} = current;
+    const {rollback, why} = syncing(current);
     const lobby = phase === 'lobby';
     const host = slot === 0;
     const mine = players[slot];
     byId('netTitle').textContent = editions[edition] + ' · ' +
       ({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase];
     c.hp ??= 500;
-    const rule = (key, label, list) => `<label>${label}${select(key, label, list, key === 'delay' && c.auto ? 0 : c[key], !host || !lobby)}</label>`;
+    const rule = (key, label, list, value = c[key], fixed = false) =>
+      `<label class="rule-${key}">${label}${select(key, label, list, value, fixed || !host || !lobby)}</label>`;
+    const choice = !c.mode && rev >= 3; // Nothing but lockstep otherwise.
     const seats = [...players, ...c.bots].map((player, i) => {
       const bot = i >= players.length, own = slot === i;
       const editable = lobby && (bot ? host : own);
@@ -189,7 +207,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       ${rule('mode', '玩法', modes)}${rule('map', c.mode ? '关卡' : '地图', maps(c.mode))}
       ${rule('difficulty', '难度', {2:'简单', 1:'普通', 0:'困难', '-1':'疯狂'})}
       ${c.mode ? '' : rule('hp', '血量', health)}
-      ${rule('delay', '输入缓冲', delays(c))}
+      ${rule('sync', '同步方式', {...(choice && {1: '回滚'}), 0: '锁步'}, Number(choice && !!c.rollback), !choice)}
+      ${rollback ? rule('delay', '输入缓冲', {0: '回滚时不使用'}, 0, true) : rule('delay', '输入缓冲', delays(c), c.auto ? 0 : c.delay)}
+      ${why ? `<small id="netWhy">${esc(why)}</small>` : ''}
     </div>
     <div class="seats">${seats.join('')}</div>
     <div class="row"><small>${status}</small><div class="spacer"></div>
@@ -235,6 +255,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           rules({mode: value, map: defaultMap(value)});
           return render(); // The other choices depend on it.
         }
+        if (key === 'sync') {
+          rules({rollback: value ? true : undefined}); // The relay does not name it either when it is off.
+          return render();
+        }
         if (key === 'delay') return rules(value ? {auto: false, delay: value} : {auto: true});
         if (!index) return rules({[key]: value});
         const seat = Number(index) === slot ? mine : bots[index - players.length];
@@ -260,7 +284,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       return [id, entry?.nameZh || entry?.name || '角色 ' + id];
     }));
     const build = Module.UTF8ToString(Module._lf2_web_online_build());
-    return {v: 1, edition, build, name, fighter: catalog.fighters[0]};
+    const rb = Module.rollback?.rules?.(); // The version of its rollback, if it has any that a room can use.
+    return {v: 1, edition, build, name, fighter: catalog.fighters[0], ...(rb && {rb})};
   }
 
   function send(data) {
@@ -519,7 +544,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         if (socket !== ws) return;
         if (action === 'resume') send({...base, type: action, ticket: resume.ticket});
         else if (action === 'join') send({...base, type: action, code});
-        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[]}});
+        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[], rollback:true}});
       } catch (err) {
         if (socket === ws) reset(err.message);
       }

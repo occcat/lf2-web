@@ -62,9 +62,15 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
     close() { this.readyState = 3; }
   }
   const window = {addEventListener() {}}, listeners = {}, beats = [];
+  // The timers of workers, which go on while the page is hidden. The page only gets to know that some time has passed.
+  const workers = new Set();
+  class Worker {
+    constructor(url) { this.source = decodeURIComponent(url.split(',').slice(1).join(',')); workers.add(this); }
+    terminate() { workers.delete(this); }
+  }
   const files = {slow: false, asked: []}; // What the room has asked for. It is here at once unless the page is slow.
   const context = vm.createContext({
-    window, WebSocket, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, atob, setTimeout, clearTimeout, clearInterval() {},
+    window, WebSocket, Worker, URL, structuredClone, performance: clock, TextEncoder, Date, JSON, atob, btoa, setTimeout, clearTimeout, clearInterval() {},
     setInterval(work, every) { assert.equal(every, 500); beats.push(work); },
     location: {protocol: 'http:', host: ''}, sessionStorage: {getItem: () => null, setItem() {}}, navigator: {},
     document: {hidden: false, getElementById: id => elements.get(id) ?? null, querySelectorAll: () => [],
@@ -90,7 +96,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}) {
   });
   const get = id => elements.get(id) ?? assert.fail(`there is no ${id}`);
   return {
-    get, line, files, clock, context, listeners, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
+    get, line, files, clock, context, listeners, workers, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
     // Everything sent so far reaches the relay, or its answers this page. `count` holds the rest back.
     up(count = Infinity) { for (let i = 0; i < count && line.up.length; i++) line.socket.receive(line.up.shift()); },
     down(count = Infinity) { for (let i = 0; i < count && line.down.length; i++) line.socket.onmessage({data: line.down.shift()}); },
@@ -599,4 +605,121 @@ test('the relay can find the input delay if it knows how', async () => {
   assert.deepEqual(configs(), [[true, 4], [false, 6], [false, 6], [true, 6]]);
   enter(2);
   assert.match(host.get('netMain').html, /<option value="0" >自动<.*<option value="4" selected>4 帧/);
+});
+
+// The engine of a rollback match, as far as the page sees it. A test says what it wants to send and how far it is.
+function rollbackOf(rules = 7) {
+  const calls = [];
+  const engine = {
+    calls, out: [], now: 'ready', takes: true,
+    // What the page has called since the last time, without the questions that change nothing.
+    said: () => calls.splice(0),
+    module: {rollback: {
+      rules: () => rules,
+      beginRoom(options) { calls.push(['begin', structuredClone(options)]); return engine.takes; },
+      startHash: () => 77,
+      start() { calls.push(['start']); engine.now = 'running'; },
+      advance(time) { calls.push(['advance', time]); return true; },
+      receive(from, bytes) { calls.push(['receive', from, [...bytes]]); return true; },
+      takeDatagrams: () => engine.out.splice(0),
+      clearInput() { calls.push(['clear']); },
+      phase: () => engine.now,
+      outcome: () => ({frame: 321, hash: 99, result: 2}),
+      stats: () => ({desyncFrame: 240, rollbackDepth: 3}),
+      end() { calls.push(['end']); },
+    }},
+  };
+  return engine;
+}
+
+// A page in a room with a relay that says what the test says, as player `slot` of two.
+async function lobby({rules, rev = 3, slot = 1, config = {}, rb = [7, 7], names = ['甲', '乙']} = {}) {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const lockstep = engineOf(), engine = rollbackOf(rules);
+  const page = pageOf(new Rooms(), DATA, BUILD, {...lockstep.module, ...engine.module});
+  page.get('onlineToggle').onclick();
+  page.get('netCreate').onclick();
+  for (let i = 0; i < 20; i++) await tick();
+  const sent = () => page.line.up.splice(0).map(text => JSON.parse(text)).filter(m => m.type !== 'ping');
+  const [created] = sent();
+  const say = message => page.line.socket.onmessage({data: JSON.stringify(message)});
+  const state = {mode: 0, map: 2, difficulty: 1, delay: 3, auto: true, hp: 500, bots: [], ...config};
+  const room = (more = {}) => say({type: 'room', code: '123456', edition: 'vanilla', phase: 'lobby', slot, config: state,
+    players: names.map((name, i) => ({name, team: i + 1, fighter: 1, ready: false, connected: true, ...(rb[i] && {rb: rb[i]})})), ...more});
+  say({type: 'seat', ticket: 't', code: '123456', rev});
+  room();
+  const html = () => page.get('netMain').html;
+  // One line of the rules: what is chosen, all choices, and whether this player can choose.
+  const row = key => {
+    const [, attributes, options] = html().match(new RegExp(`<select id="net-${key}" ([^>]*)>(.*?)</select>`, 's'));
+    const all = [...options.matchAll(/<option value="([^"]*)" (selected)?>([^<]*)</g)];
+    return {value: all.find(option => option[2])?.[3], choices: all.map(option => option[3]), fixed: / disabled$/.test(attributes)};
+  };
+  const why = () => html().match(/<small id="netWhy">([^<]*)</)?.[1];
+  return {page, engine, lockstep, created, say, sent, room, html, row, why};
+}
+
+test('a new room asks for rollback, and everybody sees which way it will be', async () => {
+  const both = ['锁步', '回滚'], host = {slot: 0, config: {rollback: true}};
+  const first = await lobby(host);
+  assert.deepEqual([first.created.type, first.created.rb, first.created.config.rollback], ['create', 7, true]);
+  assert.deepEqual(first.row('sync'), {value: '回滚', choices: both, fixed: false});
+  assert.deepEqual(first.row('delay'), {value: '回滚时不使用', choices: ['回滚时不使用'], fixed: true});
+  assert.equal(first.why(), undefined);
+
+  // The host takes the other one. The input delay counts again, and keeps what was chosen before.
+  first.page.choose('net-sync', 0);
+  assert.deepEqual([first.row('sync').value, first.row('delay').value, first.row('delay').fixed], ['锁步', '自动（当前 3 帧）', false]);
+  first.page.choose('net-delay', 5);
+  first.page.choose('net-sync', 1);
+  assert.deepEqual([first.row('sync').value, first.row('delay').value], ['回滚', '回滚时不使用']);
+  assert.deepEqual(first.sent().map(({config: {rollback, auto, delay}}) => [rollback, auto, delay]),
+    [[undefined, true, 3], [undefined, false, 5], [true, false, 5]]);
+
+  // The others only see it.
+  const guest = await lobby({config: {rollback: true}});
+  assert.deepEqual([guest.row('sync').value, guest.row('sync').fixed, guest.row('delay').value], ['回滚', true, '回滚时不使用']);
+  const plain = await lobby();
+  assert.deepEqual([plain.row('sync').value, plain.row('sync').fixed, plain.row('delay').value, plain.why()],
+    ['锁步', true, '自动（当前 3 帧）', undefined], 'the host has chosen it, so there is nothing to explain');
+});
+
+test('the room says why there is no rollback', async () => {
+  const wanted = {slot: 0, config: {rollback: true}};
+  const other = await lobby({...wanted, rb: [7, 0], names: ['甲', '乙&丙']});
+  assert.deepEqual([other.row('sync').value, other.row('sync').fixed], ['回滚', false], 'it is still what the host asks for');
+  assert.deepEqual([other.row('delay').value, other.row('delay').fixed], ['自动（当前 3 帧）', false], 'which counts now');
+  assert.equal(other.why(), '乙&丙的游戏不支持回滚，本局改用锁步。');
+  assert.equal((await lobby({...wanted, rb: [0, 7]})).why(), '你的游戏不支持回滚，本局改用锁步。');
+  assert.equal((await lobby({...wanted, rb: [0, 0]})).why(), '你、乙的游戏不支持回滚，本局改用锁步。');
+  assert.match((await lobby({...wanted, rb: [7, 8]})).why(), /回滚版本不同/);
+
+  // Somebody else who joins can change it.
+  const joined = await lobby(wanted);
+  assert.equal(joined.why(), undefined);
+  joined.room({players: ['甲', '乙', '丁'].map((name, i) => ({name, team: i + 1, fighter: 1, ready: false, connected: true, ...(i < 2 && {rb: 7})}))});
+  assert.match(joined.why(), /^丁的/);
+
+  // There is no choice in a stage, and none with an older relay.
+  const stage = await lobby({slot: 0, config: {mode: 1, map: 0, rollback: true}});
+  assert.deepEqual(stage.row('sync'), {value: '锁步', choices: ['锁步'], fixed: true});
+  assert.match(stage.why(), /闯关和生存只有锁步/);
+  assert.equal(stage.row('delay').fixed, false);
+  stage.page.choose('net-mode', 0);
+  assert.deepEqual([stage.row('sync').value, stage.why()], ['回滚', undefined], 'what was chosen before the stage');
+  const old = await lobby({slot: 0, rev: 2});
+  assert.deepEqual(old.row('sync'), {value: '锁步', choices: ['锁步'], fixed: true});
+  assert.match(old.why(), /联机服务的版本较旧/);
+});
+
+test('only an engine that has rollback for rooms offers it', async () => {
+  assert.equal('rb' in (await lobby({rules: 0})).created, false);
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  for (const rollback of [undefined, {begin() {}}]) {
+    const page = pageOf(new Rooms(), DATA, BUILD, {rollback});
+    page.get('onlineToggle').onclick();
+    page.get('netCreate').onclick();
+    while (!page.line.up.some(text => text.includes('"create"'))) await tick();
+    assert.equal('rb' in JSON.parse(page.line.up.at(-1)), false);
+  }
 });

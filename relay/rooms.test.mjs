@@ -535,3 +535,66 @@ test('a comparison that was open when a player left is forgotten when the player
   assert.equal(room.game.n, 135);
   assert(gaps(at).every(gap => gap === 33));
 });
+
+test('a pong tells the round trip of everybody in the room, and nobody else hears of it', () => {
+  const {team: [a, b], room, rooms, fresh, code} = players(2);
+  const ping = (p, rtt) => { p.post({type: 'ping', time: 7, rtt}); return p.last('pong'); };
+  const x = fresh();
+  assert.deepEqual(ping(x, 40), {type: 'pong', time: 7}, 'no seat yet');
+  assert.deepEqual(ping(a), {type: 'pong', time: 7, rtts: [null, null]}, 'an older client');
+  const seen = b.events.length;
+  assert.deepEqual(ping(a, 0).rtts, [0, null]);
+  assert.deepEqual(ping(a, 41).rtts, [41, null]);
+  assert.equal(b.events.length, seen);
+  assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
+  for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
+  assert.equal(b.last('seat').rev, 2);
+
+  // It stays with the seat, over a lost line as well, and goes with the player.
+  x.post({...base, type: 'join', code});
+  assert.deepEqual(ping(x, 80).rtts, [41, 9999, 80]);
+  rooms.detach(b);
+  assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
+  const back = fresh();
+  back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
+  assert.equal(back.last('seat').rev, 2);
+  assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
+  back.post({type: 'leave'});
+  assert.deepEqual(ping(x).rtts, [41, 80]);
+  assert.equal(room.members.length, 2);
+});
+
+test('an automatic buffer covers the slowest player when the match starts', () => {
+  const start = (rtts, auto = true, delay = 5) => {
+    const {team, room} = players(3);
+    team[0].post({type: 'config', config: {...config, delay, auto}});
+    team.forEach((p, i) => p.post({type: 'ping', time: 0, rtt: rtts[i]}));
+    for (const p of team) p.post({type: 'ready', ready: true});
+    team[0].post({type: 'start'});
+    for (const p of team) for (const type of ['prepare', 'room']) assert.deepEqual(p.last(type).config, room.config);
+    assert.equal(room.phase, 'sync');
+    return room.config.delay;
+  };
+  for (const [worst, delay] of [[0, 2], [51, 2], [52, 3], [84, 3], [85, 4], [100, 4], [150, 5], [249, 8], [250, 8], [9999, 8]]) {
+    assert.equal(start([worst, 0, 0]), delay, worst + ' ms');
+    assert.equal(start([undefined, worst]), delay, worst + ' ms, only one tells');
+  }
+  assert.equal(start([]), 5, 'nobody tells');
+  assert.equal(start([250, 250, 250], false), 5, 'chosen by hand');
+  assert.equal(start([250, 250, 250], undefined, 1), 8);
+});
+
+test('the choice of an automatic buffer is part of the rules, and an older client leaves it out', () => {
+  const {team: [a, b], room} = players(2);
+  assert.equal(room.config.auto, false);
+  a.post({type: 'config', config: {...config, auto: true}});
+  assert.equal(b.last('room').config.auto, true);
+  for (const auto of [1, 'true', {}]) {
+    a.events.length = 0;
+    a.post({type: 'config', config: {...config, auto}});
+    assert(a.last('error'), String(auto));
+    assert.equal(room.config.auto, true);
+  }
+  a.post({type: 'config', config});
+  assert.equal(room.config.auto, false);
+});

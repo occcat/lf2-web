@@ -1,6 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
 export const PROTOCOL = 1;
+// What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
+// match up, and a result may come from a client that plays the frames later than it receives them.
+const REVISION = 2;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
 const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort']);
 const token = () => randomBytes(24).toString('base64url');
@@ -34,14 +37,22 @@ function configuration(value) {
   if (!value || !integer(value.mode, 0, 2) || !integer(value.difficulty, -1, 2) ||
       !integer(value.map, 0, 999) || !integer(value.delay, 1, 8) ||
       (value.mode === 2 && value.map !== 50) || !Array.isArray(value.bots) || value.bots.length > 6) return;
-  const hp = value.hp ?? HEALTH[0];
-  if (!HEALTH.includes(hp)) return;
+  const hp = value.hp ?? HEALTH[0], auto = value.auto ?? false;
+  if (!HEALTH.includes(hp) || typeof auto !== 'boolean') return;
   const bots = [];
   for (const bot of value.bots) {
     if (!bot || !integer(bot.fighter, 1, 65535) || !integer(bot.team, 1, 4)) return;
     bots.push({fighter: bot.fighter, team: value.mode ? 1 : bot.team});
   }
-  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, hp, bots};
+  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, auto, hp, bots};
+}
+
+// The input buffer in frames that the slowest player needs, with some time to spare. Clients that are older than this
+// do not tell their round trip. If nobody does, the buffer stays as it is.
+function buffer(room) {
+  const known = room.members.map(m => m.rtt).filter(rtt => rtt !== undefined);
+  if (!known.length) return room.config.delay;
+  return Math.min(8, Math.max(2, Math.ceil((Math.max(...known) + 15) / FRAME)));
 }
 
 function reset(room, reason, result) {
@@ -97,7 +108,7 @@ export class Rooms {
     this.tickets.set(p.ticket, p);
     p.peer = peer;
     peer.member = p;
-    peer.send({type: 'seat', ticket: p.ticket, code: p.room.code});
+    peer.send({type: 'seat', ticket: p.ticket, code: p.room.code, rev: REVISION});
     if (p.room.game && p.room.members.every(m => m.peer)) this.prepare(p.room);
     else publish(p.room);
   }
@@ -162,8 +173,16 @@ export class Rooms {
 
   receive(peer, msg) {
     if (!msg || typeof msg.type !== 'string') return reject(peer, '无效消息');
-    if (msg.type === 'ping') return peer.send({type: 'pong', time: uint(msg.time) ? msg.time : 0});
     const p = peer.member;
+    if (msg.type === 'ping') {
+      const pong = {type: 'pong', time: uint(msg.time) ? msg.time : 0};
+      if (p) {
+        // Goes back with the pong only. A page draws the whole room anew for every `room`.
+        if (integer(msg.rtt, 0, 9999)) p.rtt = msg.rtt;
+        pong.rtts = p.room.members.map(m => m.rtt ?? null);
+      }
+      return peer.send(pong);
+    }
     if (!p) {
       if (msg.v !== PROTOCOL) return reject(peer, '联机协议不匹配，请更新游戏');
       if (msg.type === 'resume') {
@@ -226,6 +245,7 @@ export class Rooms {
           return reject(peer, '至少需要两名玩家，且所有人都要准备');
         const seats = [...room.members, ...room.config.bots];
         if (!room.config.mode && new Set(seats.map(s => s.team)).size < 2) return reject(peer, '对战至少需要两支队伍');
+        if (room.config.auto) room.config = {...room.config, delay: buffer(room)};
         const slots = seats.map((s, i) => s.fighter | (s.team << 16) | (i >= room.members.length ? 1 << 24 : 0));
         room.game = {id: token().slice(0, 12), seed: randomInt(1, 0x7fffffff), slots,
           n: 0, epoch: 0, history: Buffer.alloc(4 * this.maxFrames)};

@@ -6,6 +6,7 @@
 
 use crate::input::InputState;
 use crate::option_label::{draw_label, HP_LABEL, HP_LABEL_PLAIN};
+use crate::room_label::draw_room_text;
 use crate::scenes::battle_setup::{
     format_battle_multiplier, layout, BattleSetupScene, ROW_DEFENSE, ROW_FIGHT, ROW_FORMATION,
     ROW_TEAM,
@@ -1680,9 +1681,20 @@ fn room_seat_line(seat: usize, line: i32) -> Rect {
     Rect::new(x - 4, y + 124 + 22 * line, 128, 18)
 }
 
+/// How many rows fit into a column below the page of a room.
+const ROOM_LINES: usize = 4;
+/// Left edge and width of these columns.
+const ROOM_COLUMNS: [(i32, i32); 3] = [(ROOM_LEFT, 170), (216, 296), (518, 227)];
+
+/// The place of a row in one of the columns below the page of a room.
+fn room_line(column: usize, line: usize) -> Rect {
+    let (x, w) = ROOM_COLUMNS[column];
+    Rect::new(x, 483 + 13 * line as i32, w, 14)
+}
+
 /// The rows of a room below the seats, each with its place: what the player does on the left, and
-/// the rules next to it in as many columns as they need. Three rows fit into a column, and six
-/// rules onto the screen. The rows for the own seat are left out.
+/// the rules next to it in as many columns as they need. Seven of them leave the last place free,
+/// for what there is to say about the row to the left of it. The rows for the own seat are left out.
 fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
     let (mut actions, mut rules) = (0, 0);
     rows.iter().filter_map(move |row| {
@@ -1691,12 +1703,11 @@ fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
             RoomItem::Ready | RoomItem::Start | RoomItem::Leave => (0, &mut actions),
             _ => (1, &mut rules),
         };
-        // The first three rules are the long ones, such as the name of the map.
-        let columns = [(ROOM_LEFT, 170), (216, 296), (518, 227)];
-        let (x, w) = *columns.get(first + *line / 3)?;
-        let y = 484 + 17 * (*line % 3) as i32;
+        // The first four rules are the long ones, such as the name of the map.
+        let column = first + *line / ROOM_LINES;
+        let area = (column < ROOM_COLUMNS.len()).then(|| room_line(column, *line % ROOM_LINES))?;
         *line += 1;
-        Some((row, Rect::new(x, y, w, 16)))
+        Some((row, area))
     })
 }
 
@@ -1752,7 +1763,7 @@ fn render_room(
         if chosen {
             draw_room_cursor(renderer, area);
         }
-        let [r, g, b] = match (chosen, row.locked) {
+        let color = match (chosen, row.locked) {
             (true, _) => [255, 255, 180],
             (false, true) => [140, 160, 200],
             (false, false) => [255, 255, 255],
@@ -1763,7 +1774,12 @@ fn render_room(
         } else if !row.value.is_empty() {
             text = format!("{text}: {}", row.value);
         }
-        renderer.draw_text(&text, area.x + 8, area.y + 4, r, g, b, 1, false);
+        draw_room_text(renderer, &text, area.x + 8, area.y + 3, color);
+    }
+    if !room.sync_note.is_empty() {
+        let area = room_line(2, ROOM_LINES - 1);
+        let [r, g, b] = [255, 220, 120];
+        renderer.draw_text(&room.sync_note, area.x + 8, area.y + 3, r, g, b, 1, false);
     }
 
     let (r, g, b) = if room.notice_is_error {
@@ -2094,6 +2110,7 @@ pub fn render_non_battle_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room_label::room_text_width;
     use crate::scenes::default_fallback_roster;
     use lf2_core::VirtualKey;
     use lf2_gameplay::WorldState;
@@ -2408,7 +2425,15 @@ mod tests {
                 true,
                 host,
             ),
+            row(
+                RoomItem::Sync,
+                "Sync (同步方式)",
+                "Rollback (回滾)",
+                true,
+                host,
+            ),
             row(RoomItem::Difficulty, "Difficulty", "Difficult", true, host),
+            row(RoomItem::Hp, "Starting HP", "5000", true, host),
             row(RoomItem::Computers, "Computers", "6", true, host),
         ];
         RoomView {
@@ -2417,7 +2442,8 @@ mod tests {
             seats: (0..ROOM_SEATS).map(seat).collect(),
             rows,
             cursor: Some(cursor),
-            // The longest one there is.
+            // The longest ones there are.
+            sync_note: "Lockstep: P2 lacks Rollback".into(),
             notice: "The room service sent a match that cannot be set up.".into(),
             notice_is_error: false,
         }
@@ -2529,24 +2555,75 @@ mod tests {
             }
         }
         // Below the page, each rule stays in the field that the cursor marks.
-        let mut rows = full_room(true, RoomItem::Fighter).rows;
+        let rows = full_room(true, RoomItem::Fighter).rows;
         let placed = room_rule_areas(&rows).count();
         assert_eq!(placed, rows.len() - 2, "all but the two of the own seat");
         for (row, area) in room_rule_areas(&rows) {
-            let text = boxes.iter().find(|(text, _)| text.starts_with(&row.label));
+            // The label of the choice between rollback and lockstep ends in Chinese.
+            let label = row.label.split('同').next().unwrap();
+            let text = boxes.iter().find(|(text, _)| text.starts_with(label));
             let (text, at) = text.unwrap();
             assert!(at.x >= area.x && at.x + at.w <= area.x + area.w, "{text}");
             assert!(at.y >= area.y && at.y + 8 <= area.y + area.h, "{text}");
+            let whole = format!("{}: < {} >", row.label, row.value);
+            assert!(!row.adjustable || 8 + room_text_width(&whole) <= area.w);
         }
 
-        // There is room for one more rule.
-        let extra = rows.iter().find(|row| row.item == RoomItem::Difficulty);
-        rows.push(extra.unwrap().clone());
+        // What there is to say about that choice is on the same line. There is no room for more.
+        let area = |item| {
+            let mut areas = room_rule_areas(&rows);
+            areas.find(|(row, _)| row.item == item).unwrap().1
+        };
+        let note = boxes.iter().find(|(text, _)| text.starts_with("Lockstep"));
+        let note = &note.unwrap().1;
+        assert_eq!(note.y, area(RoomItem::Sync).y + 3);
+        assert_eq!(note.x, area(RoomItem::Difficulty).x + 8);
+        assert!(8 + note.w <= area(RoomItem::Difficulty).w);
         let areas: Vec<_> = room_rule_areas(&rows).map(|(_, area)| area).collect();
-        assert_eq!(areas.len(), placed + 1);
         for (i, area) in areas.iter().enumerate() {
             assert!(!areas[..i].contains(area), "{area:?} is taken");
         }
+    }
+
+    #[test]
+    fn a_room_names_rollback_in_both_languages() {
+        // Dots are drawn as short bars in the color of the row.
+        let bars = |(renderer, _): &(Lf2Renderer, MemoryVfs)| {
+            let bar = |command: &RenderCommand| match *command {
+                RenderCommand::FillRect { x, y, h: 1, .. } if y > 480 => Some((x, y)),
+                _ => None,
+            };
+            let found = renderer.commands().iter().filter_map(bar);
+            found.collect::<Vec<_>>()
+        };
+        let mut room = full_room(true, RoomItem::Fighter);
+        let picture = draw_room(room.clone());
+        let (_, area) = room_rule_areas(&room.rows)
+            .find(|(row, _)| row.item == RoomItem::Sync)
+            .unwrap();
+        let dots = bars(&picture);
+        // `Sync (`, four characters, `): < Rollback (`, two characters.
+        let words = [(6 * 8, 4 * 12), (21 * 8 + 4 * 12, 2 * 12)];
+        for (from, w) in words.map(|(from, w)| (area.x + 8 + from, w)) {
+            let within = |x: i32| (from..from + w).contains(&x);
+            assert!(dots.iter().any(|&(x, _)| within(x)), "nothing at {from}");
+            for (text, x, y, _) in texts(&picture) {
+                let apart = x + 8 * text.len() as i32 <= from || x >= from + w;
+                assert!(apart || y != area.y + 3, "{text} covers the characters");
+            }
+        }
+        assert!(dots.iter().all(|&(_, y)| y > area.y && y < area.y + area.h));
+
+        // Without the Chinese words, as in NTSD, it is a line like the others.
+        for row in &mut room.rows {
+            row.label = row.label.replace(" (同步方式)", "");
+            row.value = row.value.replace(" (回滾)", "");
+        }
+        let picture = draw_room(room);
+        assert_eq!(bars(&picture), []);
+        assert!(texts(&picture)
+            .iter()
+            .any(|text| text.0 == "Sync: < Rollback >"));
     }
 
     #[test]

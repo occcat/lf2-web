@@ -272,6 +272,10 @@ impl DesktopEngineHost for AppDesktopHost {
         self.poll_lobby(dt_ms);
         self.poll_room(dt_ms);
         let keep = self.app.tick_with_dt_ms(dt_ms);
+        if let Some(room) = self.room.as_mut() {
+            // At once, not with the next call: the others wait for it.
+            room.exchange(&mut self.app);
+        }
         self.drain_app_events();
         self.keep_servers();
         keep && !self.room_over

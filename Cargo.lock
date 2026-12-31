@@ -1373,6 +1373,8 @@ dependencies = [
  "lf2-stream",
  "lf2-testkit",
  "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "pollster",
  "serde_json",
  "symphonia",

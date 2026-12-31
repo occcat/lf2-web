@@ -37,6 +37,9 @@ pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
 
+    /// The window no longer gets the keys. Those that were down have been let go of.
+    fn on_focus_lost(&mut self) {}
+
     /// Whether the keys of a paste mean one right now. Otherwise they are keys of the game.
     fn takes_text(&self) -> bool {
         false
@@ -64,6 +67,11 @@ pub trait DesktopEngineHost: 'static {
     /// Whether a run without a window has to keep to the clock, because it talks to others.
     /// Otherwise it runs its ticks as fast as it can, and is the same every time.
     fn runs_in_real_time(&self) -> bool {
+        false
+    }
+
+    /// Whether others play with this game right now, so that theirs stop when it is late.
+    fn others_wait(&self) -> bool {
         false
     }
 

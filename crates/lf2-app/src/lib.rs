@@ -19,6 +19,7 @@ pub mod playout;
 pub mod present;
 pub mod prewarm;
 pub mod rollback;
+mod room_label;
 mod round_end_label;
 pub mod scenes;
 mod stage_hud;

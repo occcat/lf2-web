@@ -256,6 +256,12 @@ impl DesktopEngineHost for AppDesktopHost {
         self.drain_app_events();
     }
 
+    fn on_focus_lost(&mut self) {
+        if let Some(room) = self.room.as_ref() {
+            room.clear_input(&mut self.app);
+        }
+    }
+
     fn takes_text(&self) -> bool {
         self.app.takes_text()
     }
@@ -272,6 +278,10 @@ impl DesktopEngineHost for AppDesktopHost {
         self.poll_lobby(dt_ms);
         self.poll_room(dt_ms);
         let keep = self.app.tick_with_dt_ms(dt_ms);
+        if let Some(room) = self.room.as_mut() {
+            // At once, not with the next call: the others wait for it.
+            room.exchange(&mut self.app);
+        }
         self.drain_app_events();
         self.keep_servers();
         keep && !self.room_over
@@ -292,6 +302,10 @@ impl DesktopEngineHost for AppDesktopHost {
 
     fn runs_in_real_time(&self) -> bool {
         self.room_run
+    }
+
+    fn others_wait(&self) -> bool {
+        self.room.is_some() || self.app.rollback.is_some()
     }
 
     fn failure(&self) -> Option<String> {

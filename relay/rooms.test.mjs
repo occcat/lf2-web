@@ -32,8 +32,27 @@ function players(count, options = {}) {
     for (const p of team) p.post({...g,type:'check',frame:0,hash:42});
     return g;
   };
-  return {rooms, team, room, code, fresh, start, tick: ms => { time += ms; rooms.tick(); }};
+  return {rooms, team, room, code, fresh, start, now: () => time, tick: ms => { time += ms; rooms.tick(); }};
 }
+
+// Players whose input for a frame is there `delay` frames early, and who agree on every check. `input` may hold one back.
+// Returns when each frame went out.
+function run({team, room, now, tick}, g, frames, step, input = () => true) {
+  const at = [], sent = team.map(() => room.game.n), checked = team.map(() => room.game.n);
+  const first = room.game.n;
+  while (at.length < frames) {
+    team.forEach((p, i) => {
+      const {n} = room.game;
+      if (n % 60 === 0 && checked[i] < n) p.post({...g, type: 'check', frame: checked[i] = n, hash: n});
+      while (sent[i] < n + room.config.delay && input(i, sent[i] + 1)) p.post({...g, type: 'input', frame: ++sent[i], keys: 0});
+    });
+    if (room.game.n === first + at.length) tick(typeof step === 'function' ? step() : step);
+    assert(room.game && room.game.n - first <= at.length + 1, 'two frames at once');
+    if (room.game.n > first + at.length) at.push(now());
+  }
+  return at;
+}
+const gaps = at => at.slice(1).map((time, i) => time - at[i]);
 
 test('version/host/slot guards, ordered inputs, checkpoints and replay after reconnect', () => {
   const {team:[a,b],start,room,rooms,code,fresh,tick} = players(2);
@@ -365,4 +384,46 @@ test('the host names the health of a versus match, and 500 stands for none', () 
   }
   start();
   for (const member of [a, b]) assert.equal(member.last('prepare').config.hp, 2000);
+});
+
+test('the timer that sends the frames does not slow the match down', () => {
+  let turn = 0;
+  for (const step of [1, 4, 5, 6, () => 1 + turn++ * 7 % 6]) {
+    const match = players(2), g = match.start();
+    const at = run(match, g, 1200, step);
+    const mean = (at.at(-1) - at[0]) / (at.length - 1);
+    assert(Math.abs(mean - 33) < .1, `${step}: ${mean} ms`);
+    assert(Math.min(...gaps(at)) >= 27, String(step));
+  }
+});
+
+test('after a pause the frames go on at their usual pace, without a burst', () => {
+  for (const step of [1, 6]) {
+    const match = players(2), g = match.start(), {now} = match;
+    run(match, g, 20, step);
+    // The second player is silent for a while, then sends all that is missing together.
+    const back = now() + 500;
+    const at = run(match, g, 40, step, i => i === 0 || now() >= back);
+    const pause = gaps(at).findIndex(gap => gap > 100);
+    assert(pause >= 0 && at[pause + 1] >= back && at[pause + 1] < back + step);
+    const after = gaps(at.slice(pause + 1));
+    assert(after.length > 30);
+    assert(Math.min(...after) >= 27 && Math.max(...after) <= 39, after.join());
+  }
+});
+
+test('a frame that is due goes out with the last input, not with the next look at the clock', () => {
+  const {team: [a, b], room, start, tick} = players(2);
+  const g = start();
+  tick(33);
+  a.post({...g, type: 'input', frame: 1, keys: 2});
+  assert.equal(room.game.n, 0);
+  b.post({...g, type: 'input', frame: 1, keys: 4});
+  assert.deepEqual(a.last('frame').keys, [2, 4]);
+  // Both are early with the next one. It waits for its time.
+  for (const p of [a, b]) p.post({...g, type: 'input', frame: 2, keys: 0});
+  tick(32);
+  assert.equal(room.game.n, 1);
+  tick(1);
+  assert.equal(room.game.n, 2);
 });

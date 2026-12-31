@@ -20,6 +20,9 @@ function everybodyInRoom(room, message) {
   room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
 }
 
+// In milliseconds: how long a frame lasts, and how often server.mjs calls `tick`.
+const FRAME = 33, TICK = 6;
+
 // The health that the fighters of a versus match can start with. The first is what a client
 // means that does not name any, because it is older than the choice.
 const HEALTH = [500, 1000, 2000, 5000];
@@ -137,7 +140,7 @@ export class Rooms {
       publish(room);
       everyone(room, {type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
     }
-    g.next = this.now() + 33;
+    g.next = this.now() + FRAME;
   }
 
   receive(peer, msg) {
@@ -232,6 +235,25 @@ export class Rooms {
     const values = g.pending.get(msg.frame) ?? new Map();
     if (!values.has(p)) values.set(p, msg.keys);
     g.pending.set(msg.frame, values);
+    this.advance(room);
+  }
+
+  // Sends the next frame if it is due and everybody's input for it is here.
+  advance(room) {
+    const g = room.game, now = this.now();
+    if (room.phase !== 'playing' || g.barrier || now < g.next) return;
+    const values = g.pending.get(g.n + 1);
+    if (values?.size !== room.members.length) return;
+    if (g.n >= this.maxFrames) return reset(room, '达到本局时长上限');
+    const keys = room.members.map(p => values.get(p));
+    g.history.set(keys, g.n * 4);
+    g.pending.delete(++g.n);
+    g.activity = now;
+    // The time lost while an input was missing is not made up for: a burst of frames looks worse than the pause.
+    // Only what the timer adds to every frame is, or else the whole match would run slow.
+    g.next = now + FRAME - Math.min(now - g.next, TICK);
+    if (g.n % 60 === 0) g.barrier = {frame: g.n, votes: new Map()};
+    everyone(room, {type: 'frame', frame: g.n, keys, epoch: g.epoch, game: g.id});
   }
 
   tick() {
@@ -244,20 +266,7 @@ export class Rooms {
         reset(room, '等待玩家超时，请重新准备');
         continue;
       }
-      if (room.phase !== 'playing' || g.barrier || now < g.next) continue;
-      const values = g.pending.get(g.n + 1);
-      if (values?.size !== room.members.length) continue;
-      if (g.n >= this.maxFrames) {
-        reset(room, '达到本局时长上限');
-        continue;
-      }
-      const keys = room.members.map(p => values.get(p));
-      g.history.set(keys, g.n * 4);
-      g.pending.delete(++g.n);
-      g.activity = now;
-      g.next = Math.max(now + 1, g.next + 33);
-      if (g.n % 60 === 0) g.barrier = {frame: g.n, votes: new Map()};
-      everyone(room, {type: 'frame', frame: g.n, keys, epoch: g.epoch, game: g.id});
+      this.advance(room);
     }
   }
 }

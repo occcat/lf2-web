@@ -581,6 +581,22 @@ fn an_acknowledgement_counts_for_the_player_who_sent_it() {
     }
 }
 
+/// A page that is slow to fetch gets what is still needed, not everything since the last time.
+#[test]
+fn datagrams_that_nobody_fetched_do_not_pile_up() {
+    let mut room = Room::started(versus(DUEL, 5000));
+    let (_, app) = &mut room.clients[0];
+    for _ in 0..100 {
+        app.step_one_tick();
+    }
+    let waiting = std::iter::from_fn(|| app.rollback_take_datagram());
+    let sent: Vec<_> = waiting
+        .map(|(to, data)| (to, InputDatagram::decode(&data).unwrap().current_tick))
+        .collect();
+    // It waits for the other one after eight ticks, and all of them are in here.
+    assert_eq!(sent, [(1, MAX_ROLLBACK_FRAMES as u32)]);
+}
+
 /// One of three sees another match. All three get to know, and which tick it was.
 #[test]
 fn a_player_who_sees_another_match_is_noticed() {

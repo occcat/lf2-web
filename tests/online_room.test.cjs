@@ -533,6 +533,9 @@ test('a line that breaks around the last frame does not cost the result', async 
     page.prepare(0, 4);
     page.say({type: 'go', ...page.game, epoch: 4, frame: 0});
     assert.deepEqual(page.sent().map(([type, frame]) => [type, frame]), [['check', 0], ['input', 1], ['input', 2], ['input', 3]]);
+    page.say({type: 'frame', ...page.game, epoch: 4, frame: 1, keys: [0, 16]});
+    page.draw(1);
+    assert.deepEqual([page.engine.frame, page.sent()], [1, [['input', 4, 16]]]);
   }
 });
 

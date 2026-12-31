@@ -2199,6 +2199,8 @@ mod tests {
             seated.relay(of(4, "go", json!({"frame": 0})));
             let kinds: Vec<_> = seated.sent().iter().map(|m| m["type"].clone()).collect();
             assert_eq!(kinds, ["input", "input", "input"]);
+            seated.relay(of(4, "frame", json!({"frame": 1, "keys": [0, 0]})));
+            assert_eq!(seated.app.online.frame, 1);
         }
     }
 

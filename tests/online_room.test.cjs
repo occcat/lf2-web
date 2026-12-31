@@ -1019,22 +1019,35 @@ test('a room brings its guests along to everybody who joins', async () => {
   assert.deepEqual(state.members.map(({fighter, home}) => [fighter, home]), [[2, undefined], [1, 'ntsd']]);
 });
 
-test('a match with guests is played in lockstep, and the engine hears where everybody comes from', async () => {
-  const engines = [engineOf(), engineOf()], begun = [];
-  engines.forEach(({module}, i) => { module._lf2_web_online_begin = (...given) => { (begun[i] ??= []).push(given); return 1; }; });
-  // As the engine does it: no rollback with guests.
-  const {host, guest, state} = await company(...engines.map(({module}) => ({...module, rollback: {rules: () => 0}})));
-  assert.match(host.get('netMain').html, /<small id="netWhy">带着别的版本的角色时，目前只有锁步。</);
-  assert.match(host.get('netMain').html, /<select id="net-sync" [^>]* disabled>/);
-  assert.match(host.get('netMain').html, /自动（当前 3 帧）/);
+test('a match with guests uses rollback or lockstep like any other, and the engine hears where everybody comes from', async () => {
+  const engines = [rollbackOf(), rollbackOf()], others = [engineOf(), engineOf()], begun = [];
+  others.forEach(({module}, i) => { module._lf2_web_online_begin = (...given) => { (begun[i] ??= []).push(given); return 1; }; });
+  const {host, guest, state} = await company(...engines.map(({module}, i) => ({...others[i].module, ...module})));
+  const begin = async () => {
+    for (const page of [host, guest]) { page.get('netReady').onclick(); await both(host, guest); }
+    host.get('netStart').onclick();
+    await both(host, guest, host);
+    assert.equal(state.phase, 'playing');
+  };
   guest.choose('net-fighter-1', SPAN + 38);
   await both(guest, host);
-  for (const page of [host, guest]) { page.get('netReady').onclick(); await both(page); }
-  await both(host);
-  host.get('netStart').onclick();
+  for (const page of [host, guest]) {
+    assert.match(page.get('netMain').html, /回滚时不使用/);
+    assert.doesNotMatch(page.get('netMain').html, /netWhy/);
+  }
+  const seats = [1 | 1 << 16, 38 | 2 << 16 | 1 << 25];
+  await begin();
+  assert.deepEqual(engines.map(engine => engine.said().filter(([what]) => what === 'begin').map(([, {slot, slots}]) => [slot, slots.slice(0, 2)])),
+    [[[0, seats]], [[1, seats]]]);
+
+  for (const engine of engines) engine.now = 'over';
+  for (const page of [host, guest]) page.context.Module.beforeFrame(200);
   await both(host, guest, host);
-  assert.equal(state.phase, 'playing');
-  for (const [i, [given]] of begun.entries()) assert.deepEqual([given[4], ...given.slice(5)], [i, 1 | 1 << 16, 38 | 2 << 16 | 1 << 25]);
+  assert.equal(state.phase, 'lobby');
+  host.choose('net-sync', 0);
+  await both(host, guest, host);
+  await begin();
+  for (const [i, [given, ...more]] of begun.entries()) assert.deepEqual([given[4], given.slice(5), more], [i, seats, []]);
 });
 
 test('everybody hears about a fighter who is not there, and can get ready again', async () => {

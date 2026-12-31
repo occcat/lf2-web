@@ -187,7 +187,6 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   function syncing({config: c, players, slot}) {
     if (c.mode) return {only: true, why: '闯关和生存只有锁步。'};
     if (rev < 3) return {only: true, why: '联机服务的版本较旧，只有锁步。'};
-    if (guests.length && players.every(p => !p.rb)) return {only: true, why: '带着别的版本的角色时，目前只有锁步。'};
     if (!c.rollback) return {};
     const without = players.filter(p => !p.rb);
     if (without.length) {

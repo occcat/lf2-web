@@ -22,6 +22,9 @@ function everybodyInRoom(room, message) {
 
 // In milliseconds: how long a frame lasts, and how often server.mjs calls `tick`.
 const FRAME = 33, TICK = 6;
+// In frames: how often everybody's state is compared during a match, and how far a client may be behind the frames it
+// has received, on top of the input it has sent ahead, when it tells the result.
+const AUDIT = 60, BEHIND = 16;
 
 // The health that the fighters of a versus match can start with. The first is what a client
 // means that does not name any, because it is older than the choice.
@@ -105,7 +108,9 @@ export class Rooms {
     g.epoch++;
     g.pending = new Map();
     g.replayed = new Map();
+    // Nobody plays on before everybody has the same state. A comparison that was under way is of no use any more.
     g.barrier = {frame: g.n, votes: new Map()};
+    g.audit = null;
     g.activity = this.now();
     room.phase = 'sync';
     publish(room);
@@ -113,24 +118,36 @@ export class Rooms {
       frame: g.n, config: room.config, slots: g.slots});
   }
 
+  // Two things are voted on. The `barrier` holds the match up: at the start, after a reconnection, and for the result.
+  // The `audit` compares the states every so often while the match goes on.
   vote(room, p, msg) {
     const g = room.game;
-    if (!uint(msg.hash)) return;
+    if (!uint(msg.hash) || room.phase === 'waiting') return;
     if (msg.type === 'finish') {
       // Several future inputs may already be in flight when the result is drawn.
       if (room.phase !== 'playing' || !integer(msg.result, -1, 4) ||
-          !integer(msg.frame, Math.max(1, g.n - room.config.delay), g.n)) return;
-      if (!g.barrier?.votes.size) g.barrier = {frame: msg.frame, votes: new Map()};
-    }
-    if (room.phase === 'waiting' || !g.barrier || g.barrier.frame !== msg.frame) return;
-    const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
-    if (g.barrier.votes.has(p)) return;
-    g.barrier.votes.set(p, vote);
-    if (g.barrier.votes.size < room.members.length) return;
-    for (const v of g.barrier.votes.values()) {
-      if (v.hash !== vote.hash || v.result !== vote.result) {
-        return reset(room, `第 ` + g.n + ' 帧状态不一致，本局已停止');
+          !integer(msg.frame, Math.max(1, g.n - room.config.delay - BEHIND), g.n)) return;
+      if (!g.barrier) {
+        // Whoever sees the end on the frame of an audit sends the result instead of a check. Others who have checked
+        // that frame do not agree that it is over, so their votes count here.
+        const same = g.audit?.frame === msg.frame;
+        g.barrier = same ? g.audit : {frame: msg.frame, votes: new Map()};
+        if (same) g.audit = null;
       }
+    }
+    const poll = msg.type === 'check' && g.audit?.frame === msg.frame ? g.audit : g.barrier;
+    if (poll?.frame !== msg.frame || poll.votes.has(p)) return;
+    const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
+    poll.votes.set(p, vote);
+    if (poll.votes.size < room.members.length) return;
+    for (const v of poll.votes.values()) {
+      if (v.hash !== vote.hash || v.result !== vote.result) {
+        return reset(room, `第 ` + poll.frame + ' 帧状态不一致，本局已停止');
+      }
+    }
+    if (poll === g.audit) {
+      g.audit = null;
+      return this.advance(room); // The next audit may have been waiting for this one.
     }
     if (vote.result !== null) return reset(room, '对局结束', vote.result);
     g.barrier = null;
@@ -245,6 +262,8 @@ export class Rooms {
     const values = g.pending.get(g.n + 1);
     if (values?.size !== room.members.length) return;
     if (g.n >= this.maxFrames) return reset(room, '达到本局时长上限');
+    const audit = (g.n + 1) % AUDIT === 0;
+    if (audit && g.audit) return; // Somebody has not even checked the last one.
     const keys = room.members.map(p => values.get(p));
     g.history.set(keys, g.n * 4);
     g.pending.delete(++g.n);
@@ -252,7 +271,7 @@ export class Rooms {
     // The time lost while an input was missing is not made up for: a burst of frames looks worse than the pause.
     // Only what the timer adds to every frame is, or else the whole match would run slow.
     g.next = now + FRAME - Math.min(now - g.next, TICK);
-    if (g.n % 60 === 0) g.barrier = {frame: g.n, votes: new Map()};
+    if (audit) g.audit = {frame: g.n, votes: new Map()};
     everyone(room, {type: 'frame', frame: g.n, keys, epoch: g.epoch, game: g.id});
   }
 

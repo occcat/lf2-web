@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use lf2_app::{Lf2App, RollbackMatchSession, RoomOutcome, RoomPhase, RoomSetup, SceneId};
 use lf2_core::{Edition, VirtualKey};
-use lf2_data::encrypt_dat;
+use lf2_data::{encrypt_dat, guest_path};
 use lf2_gameplay::starting_slot;
 use lf2_net::{InputDatagram, RollbackSim, SpectatorFrame, MAX_ROLLBACK_FRAMES};
 use lf2_testkit::synthetic::synthetic_vfs;
@@ -865,6 +865,26 @@ fn mods_leave_only_lockstep() {
     assert_eq!(app.rollback_rules(), 0);
     assert!(!app.rollback_begin_room(&versus(DUEL, 500)));
     assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
+}
+
+/// Until rollback has been tried with them as well.
+#[test]
+fn guests_leave_only_lockstep() {
+    let mut app = app();
+    for (path, bytes) in synthetic_vfs().iter() {
+        app.vfs.write_file(&guest_path(Edition::Ntsd, path), bytes);
+    }
+    app.set_guests("ntsd");
+    assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
+    assert_eq!(app.rollback_rules(), 0);
+    assert!(!app.rollback_begin_room(&versus(DUEL, 500)));
+    assert!(app.online_begin(0, 0, 1, 1, 0, DUEL));
+    app.online_end();
+
+    app.set_guests("");
+    assert!(app.load_edition_internal(Edition::Vanilla, false) > 0);
+    assert_eq!(app.rollback_rules(), u32::from(lf2_app::ROLLBACK_RULES));
+    assert!(app.rollback_begin_room(&versus(DUEL, 500)));
 }
 
 #[test]

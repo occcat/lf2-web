@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use lf2_app::Lf2App;
-use lf2_core::Edition;
+use lf2_core::{CtrlAction, Edition};
 use lf2_data::encrypt_dat;
 use lf2_render::encode_bmp_24bpp_dims;
 
@@ -187,4 +187,32 @@ pub fn start_with(at_first: impl Fn(&str) -> bool) -> Lf2App {
 
 pub fn app() -> Lf2App {
     start_with(|_| true)
+}
+
+/// Plays until `app` stands before another stage, and returns that stage.
+pub fn play_to_next_stage(app: &mut Lf2App) -> u32 {
+    let before = app.world.stage_runtime.current_stage_id;
+    let attack = app.router.control_cfg.players[0].keys[CtrlAction::Attack as usize] as u8;
+    for tick in 0..3000 {
+        // Everyone who came with the running phase.
+        if app.world.stage_runtime.phase_spawned {
+            app.world.pool.exists[20..].fill(false);
+        }
+        let player = &mut app.world.pool.slots[0];
+        (player.hp, player.x, player.x_position) = (500, 950, 950.0);
+        // The scores at the end of a chapter wait for a key.
+        if app.world.stage_runtime.cleared {
+            match tick % 4 {
+                0 => app.send_vk_down(attack),
+                2 => app.send_vk_up(attack),
+                _ => {}
+            }
+        }
+        app.tick_with_dt_ms(33.0);
+        if app.world.stage_runtime.current_stage_id != before {
+            return app.world.stage_runtime.current_stage_id;
+        }
+    }
+    let (runtime, fighter) = (&app.world.stage_runtime, &app.world.pool.slots[0]);
+    panic!("stage {before} never ends: {runtime:?} {}", fighter.x);
 }

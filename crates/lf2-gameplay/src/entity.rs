@@ -7,7 +7,7 @@ use crate::attack::does_attack_success;
 use crate::broadphase::sweep_broadphase_pairs;
 use crate::events::{AudioEvent, InputState, NoopObserver, SimObserver};
 use crate::grapple::world_process_firzen_fusion;
-use crate::object::{Object, ObjectPool, NEWBORN_SPEED};
+use crate::object::{Object, ObjectPool, OccupiedSlots, NEWBORN_SPEED};
 use lf2_core::{
     Edition, FileIdx, Lf2Prng, ObjSlot, BAT_CHASE_DAT, BROKEN_WEAPON_DAT, FACING_LEFT,
     FACING_RIGHT, FIREN_FLAME_DAT, FIRZEN_CHASEF_DAT, FREEZE_COLUMN_DAT, JAN_CHASEH_DAT,
@@ -1283,14 +1283,24 @@ pub fn object_frame_advance(
     // A frame set from outside (a command, a hit, a catch, an opoint) counts this tick towards its
     // `wait`, unlike one reached through `next` below. Its own opoint therefore never fires.
     let entered = obj.frame_id1 != obj.frame_id2 && (obj.frame_id1 as usize) < MAX_FRAMES;
+    let frozen = obj.is_frozen_in(obj.frame_id1);
     if entered {
         trigger_frame_sound(audio, obj, file, obj.frame_id1);
-        obj.wait_counter = 0;
+        if !frozen {
+            obj.wait_counter = 0;
+        }
     }
     // Deliberate exception, see `docs/original-parity.md`: a step of the walking cycle does not count,
     // or fighters whose walking frames have a short `wait` would keep falling back to standing.
     if !(entered && obj.frame_id1 == walk_frame) {
         obj.wait_counter += 1;
+    }
+    // Whoever has frames for ice comes out of it like this: they fall, and cannot be hit for a while.
+    if frozen && obj.wait_counter == 0 {
+        obj.frame_id1 = 182;
+        obj.blink_time = 20;
+        obj.y_velocity = -3.0;
+        obj.y_position = obj.y_position.min(-2.0);
     }
 
     let cur_state = file
@@ -1621,7 +1631,8 @@ pub fn object_physics_tick(
         if cur_fr.cpoint.kind != 2 {
             let ftype = file.obj_type;
             if ftype == TYPE_CHARACTER {
-                if 0.0001 < new_y && 0.0001 < obj.y_velocity && cur_fr.state == STATE_ICE {
+                let state = obj.state_in(obj.frame_id1, cur_fr.state);
+                if 0.0001 < new_y && 0.0001 < obj.y_velocity && state == STATE_ICE {
                     if 17.0 < obj.y_velocity || 9.0 < obj.x_velocity || obj.x_velocity < -9.0 {
                         if obj.armor_multiplier == 0 {
                             obj.hp -= 10;
@@ -2760,10 +2771,8 @@ pub fn object_handle_input_observed<O: SimObserver>(
 /// active-slot X-sweep broadphase -> `does_attack_success`, and internal `world_process_firzen_fusion`.
 pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng, mode: u32) {
     let mut live_indices = Vec::with_capacity(64);
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         live_indices.push(i);
         let fidx = pool.slots[i].file_idx;
         let Some(file) = db.file(fidx) else {
@@ -2815,10 +2824,8 @@ pub fn world_step_collisions(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2P
 
 /// 1:1 Lift of `0x004196f0`: Averages accumulated combat impulse velocities across active slots.
 pub fn world_average_velocities(pool: &mut ObjectPool) {
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] {
-            continue;
-        }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         let obj = &mut pool.slots[i];
         if obj.shaking == 0 {
             if obj.attacks != 0 {

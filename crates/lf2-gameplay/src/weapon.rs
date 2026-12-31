@@ -1,7 +1,7 @@
 //! Weapon attachment, `wpoint` synchronization (`0x00417f80`), Milk/Beer drinking via
 //! `ConsumableDrinkSpec`, weapon pickup, drop, and throw.
 
-use crate::object::ObjectPool;
+use crate::object::{ObjectPool, OccupiedSlots};
 use lf2_core::{
     Lf2Prng, ObjSlot, FACING_RIGHT, MAX_FRAMES, MAX_OBJECTS, STATE_DRINKING, STATE_FALLING,
     STATE_PICKED_CAUGHT, TYPE_CHARACTER, TYPE_DRINK, TYPE_HEAVY_WEAPON, TYPE_LIGHT_WEAPON,
@@ -11,16 +11,16 @@ use lf2_data::{AssetDb, WeaponPickupMode};
 
 /// 1:1 Lift of `0x00417f80` (`world_process_weapons`): syncs character `z` and processes all held weapons.
 pub fn world_process_weapons(pool: &mut ObjectPool, db: &AssetDb, rng: &mut Lf2Prng) {
-    for i in 0..MAX_OBJECTS {
-        if pool.exists[i] {
-            if let Some(f) = db.file(pool.slots[i].file_idx) {
-                if f.obj_type == TYPE_CHARACTER {
-                    pool.slots[i].z = pool.slots[i].z_position as i32;
-                }
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        if let Some(f) = db.file(pool.slots[i].file_idx) {
+            if f.obj_type == TYPE_CHARACTER {
+                pool.slots[i].z = pool.slots[i].z_position as i32;
             }
         }
     }
-    for i in 0..MAX_OBJECTS {
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
         wpoint_sync_single(pool, db, rng, ObjSlot(i as u16));
     }
 }
@@ -247,8 +247,9 @@ pub fn wpoint_sync_single(
 
 /// Validates that all holders' `weapon_id` references still point to live weapons held by them.
 pub fn world_validate_weapon_holders(pool: &mut ObjectPool) {
-    for i in 0..MAX_OBJECTS {
-        if !pool.exists[i] || pool.slots[i].weapon_type <= 0 {
+    let mut occupied = OccupiedSlots::from(0);
+    while let Some(i) = occupied.next(pool) {
+        if pool.slots[i].weapon_type <= 0 {
             continue;
         }
         let wid = pool.slots[i].weapon_id;

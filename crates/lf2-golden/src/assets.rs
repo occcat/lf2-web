@@ -95,6 +95,15 @@ const SHEET_CELLS: u32 = SHEET_COLUMNS * SHEET_ROWS;
 
 /// All files of the synthetic edition. Rule differences come from the edition alone.
 pub fn synthetic_vfs() -> MemoryVfs {
+    vfs_with_fighters(|text| text)
+}
+
+/// The same with the frames that fighters only have in this edition, and grabs that lead there.
+fn synthetic_vfs_of(edition: Edition) -> MemoryVfs {
+    vfs_with_fighters(|text| with_own_frames(edition, &text))
+}
+
+fn vfs_with_fighters(adapt: impl Fn(String) -> String) -> MemoryVfs {
     let mut vfs = MemoryVfs::new();
     let mut index = String::from("<object>\n");
     let mut object = |id: u32, kind: u32, text: String| {
@@ -102,7 +111,7 @@ pub fn synthetic_vfs() -> MemoryVfs {
         vfs.write_file(&format!("data/o{id}.dat"), encrypt_dat(text.as_bytes()));
     };
     for &(id, name, ball, effect, special) in FIGHTERS {
-        object(id, 0, fighter(id, name, ball, effect, special));
+        object(id, 0, adapt(fighter(id, name, ball, effect, special)));
     }
     for &(id, kind, name) in WEAPONS {
         object(id, kind, weapon(kind, name));
@@ -134,13 +143,16 @@ pub fn synthetic_db(edition: Edition) -> AssetDb {
 }
 
 /// The synthetic asset database under the rules of `edition`, with the same objects once more for each
-/// of `guests` under the rules of that edition.
+/// of `guests` under the rules of that edition. Fighters have the frames that go with their edition.
 ///
 /// Fighters bring their clones and swords on one frame later than in [`synthetic_db`], where they never
 /// do: a frame that keys lead to releases nothing. The golden files depend on that.
 pub fn synthetic_db_with_guests(edition: Edition, guests: &[Edition]) -> AssetDb {
-    let vfs = synthetic_vfs();
-    let mut db = db_with_guests(edition, &vfs, guests.iter().map(|&guest| (guest, &vfs)));
+    let files: Vec<_> = (guests.iter())
+        .map(|&guest| (guest, synthetic_vfs_of(guest)))
+        .collect();
+    let guests = files.iter().map(|(guest, files)| (*guest, files));
+    let mut db = db_with_guests(edition, &synthetic_vfs_of(edition), guests);
     for file in &mut db.files {
         let brings = file.frames.get(270).map(|frame| frame.opoint.clone());
         if let (Some(brings), Some(next)) = (brings, file.frames.get_mut(271)) {
@@ -174,6 +186,72 @@ pub fn db_with_guests<'a>(
 /// [`AssetDb::guests`].
 pub const fn guest_id(guest: u8, original_id: u32) -> u32 {
     GUEST_ID_SPAN * (guest as u32 + 1) + original_id
+}
+
+/// Frames on which a fighter of [`synthetic_db_with_guests`] grabs whoever is in front, in the way of
+/// their edition: Kate's fighters set them on fire. In NTSD somebody is held out of sight, loses all
+/// MP, or disappears.
+pub const BURNING_GRAB: u32 = 310;
+pub const HIDDEN_GRAB: u32 = 310;
+pub const DRAINING_GRAB: u32 = 311;
+pub const DEADLY_GRAB: u32 = 312;
+
+/// A fighter whose numbers mean what they do in the files of the edition.
+fn with_own_frames(edition: Edition, fighter: &str) -> String {
+    let anchor = "centerx: 39 centery: 79";
+    let grab = |catching: u32, caught: u32| {
+        let acts =
+            format!("catchingact: {catching} {catching} caughtact: {caught} {caught} vrest: 1");
+        format!("{anchor} {BODY} {}", itr(3, &acts))
+    };
+    let mut f = Frames(String::new());
+    let replaced: &[u32] = if edition.is_ntsd() {
+        f.add(200, "mpdrain", 15, 0, 201, anchor);
+        f.add(201, "mpdrain", 15, 0, 999, &format!("{anchor} mp: -45"));
+        f.add(HIDDEN_GRAB, "grab", 3, 3, 999, &grab(394, 396));
+        f.add(DRAINING_GRAB, "grab", 3, 3, 999, &grab(245, 390));
+        f.add(DEADLY_GRAB, "grab", 3, 3, 999, &grab(245, 397));
+        f.add(390, "injured_mp", 15, 2, 391, anchor);
+        f.add(391, "injured_mp", 15, 2, 999, &format!("{anchor} mp: -500"));
+        let hold = |injury: &str| {
+            format!(
+                "{anchor} cpoint: kind: 1 x: 100 y: -60 vaction: 396 hurtable: 0 decrease: -7 {injury} cpoint_end:"
+            )
+        };
+        f.add(392, "catching2", 9, 1, 393, &hold(""));
+        f.add(393, "catching2", 9, 1, 392, &hold("injury: 15"));
+        f.add(394, "catching2", 9, 0, 395, &hold(""));
+        f.add(395, "catching2", 9, 1, 392, &hold(""));
+        let held = "cpoint: kind: 2 x: 41 y: 39 fronthurtact: 396 backhurtact: 396 cpoint_end:";
+        f.add(396, "caught2", 10, 3, 0, &format!("{anchor} {held}"));
+        f.add(397, "injured", 3, 1, 398, anchor);
+        f.add(398, "injured", 15, 0, 1000, anchor);
+        f.add(399, "dummy", 15, 3, 1000, anchor);
+        &[200, 201, 202, 399]
+    } else if edition.is_kate() {
+        f.add(BURNING_GRAB, "grab", 3, 3, 999, &grab(245, 393));
+        f.run(393, 398, "bfire", 18, 1, 999, &format!("{anchor} {BODY}"));
+        &[]
+    } else {
+        &[]
+    };
+    let mut text = String::new();
+    for line in fighter.lines() {
+        let mut words = line.split_whitespace();
+        let frame = (words.next() == Some("<frame>")).then(|| words.next()?.parse().ok());
+        if frame.flatten().is_none_or(|id| !replaced.contains(&id)) {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if edition.is_ntsd() {
+        // What their running fighters do.
+        text = text.replace(
+            "itr: kind: 3 x: 34 y: 12 w: 50 h: 60 catchingact: 120 120 caughtact: 130 130",
+            "itr: kind: 3 x: 34 y: 12 w: 50 h: 60 catchingact: 394 394 caughtact: 396 396",
+        );
+    }
+    text + &f.0
 }
 
 const STAGES: &str = "

@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 /// Stands for how this crate sets a room match up, steps it and sums it up. Raise it when
 /// `online_begin`, `online_step` or [`compute_online_hash`] change in a way that two clients have
 /// to agree on. The rules of the battle itself are covered by `ENGINE_FINGERPRINT`.
-pub const ROOM_RULES: u8 = 3;
+pub const ROOM_RULES: u8 = 4;
 
 /// Stands for how this crate runs a room match with rollback, beyond what [`ROOM_RULES`] covers.
 /// Raise it when `rollback_begin_room` or `MatchSim` change in a way that two clients have to agree
@@ -56,8 +56,9 @@ pub struct RoomSetup {
     pub seed: u32,
     /// The seat of this machine.
     pub local: i32,
-    /// For every seat: the id of the fighter, the team from bit 16 on, and bit 24 for a computer.
-    /// 0 stands for an empty seat.
+    /// For every seat, from the right: the id of the fighter in the edition it comes from (16 bits),
+    /// the team (8), whether a computer plays (1), and that edition (3), which is 0 for the one
+    /// being played and `n` for guest number `n`. 0 as a whole stands for an empty seat.
     pub slots: [u32; 8],
     /// The health that the fighters of a versus match start with.
     pub start_hp: i32,
@@ -207,6 +208,9 @@ impl OnlineRoomState {
 
 /// Serializes the online lobby catalog (`lf2_web_online_options`):
 /// `{"fighters":[...],"maps":[{"id":..,"name":".."},...,{"id":99,"name":"Arena 99"}],"stages":[...]}`.
+///
+/// With guests there is also `"guests":["ntsd",...]`. A fighter is the number that this engine uses,
+/// which is `n * GUEST_ID_SPAN` more than the one in the edition of guest number `n`, from 1 on.
 pub fn build_online_options_json(db: &AssetDb) -> String {
     let mut out = String::with_capacity(512);
     out.push_str("{\"fighters\":[");
@@ -236,7 +240,13 @@ pub fn build_online_options_json(db: &AssetDb) -> String {
             let _ = write!(out, "{id}");
         }
     }
-    out.push_str("]}");
+    out.push(']');
+    if !db.guests.is_empty() {
+        let guests = db.guests.iter().map(|guest| guest.edition.as_str());
+        let guests: Vec<&str> = guests.collect();
+        let _ = write!(out, ",\"guests\":[\"{}\"]", guests.join("\",\""));
+    }
+    out.push('}');
     out
 }
 
@@ -425,7 +435,7 @@ mod tests {
         };
         let build = room_build(identity);
         assert_eq!(build.len(), 64);
-        assert!(build.starts_with("0304aa63e35d0000beef"));
+        assert!(build.starts_with("0404aa63e35d0000beef"));
         assert!(build
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));

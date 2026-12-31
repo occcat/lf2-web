@@ -1162,7 +1162,7 @@ fn apply_plain_hit(
                 injured.fall = 80;
             }
         } else if injured.fall > 0 {
-            injured.frame_id1 = 220;
+            injured.put_into(220);
             injured.fall = 20;
             if injured.y < 0 {
                 injured.frame_id1 = if injured.facing == attacker.facing {

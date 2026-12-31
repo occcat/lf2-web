@@ -526,6 +526,47 @@ fn nothing_in_the_frame_of_a_stagger_helps_against_the_ice() {
     assert!((210..=212).contains(&world.pool.slots[1].frame_id1));
 }
 
+/// Somebody who is held keeps the counter of the ice they were taken out of. It must not freeze them
+/// again when a third one hits them.
+#[test]
+fn nobody_goes_back_into_the_ice_they_were_taken_out_of() {
+    let mut db = vanilla_with_ntsd();
+    let ninja = db.file_idx_by_id(guest_id(0, DAVIS)).expect("a fighter");
+    let frames = &mut db.files[ninja.as_usize()].frames;
+    // Others can hit somebody who is held. In the real frames for being thrown about, from 133 up,
+    // that makes them stagger.
+    let body = frames.get(0).expect("a stand").bdy_range.clone();
+    for frame in 130..=144 {
+        let held = frames.get_mut(frame).expect("held");
+        held.bdy_range = body.clone();
+        held.cpoint.injury_or_front = 0;
+    }
+    let punched = |forget: bool| {
+        let mut world = frozen_ninja(&db);
+        set_frame(&mut world.pool.slots[0], PLAIN_GRAB);
+        wait(&mut world, &db, 6);
+        let ninja = &mut world.pool.slots[1];
+        assert_eq!(state(&db, ninja), HELD);
+        assert!(ninja.wait_counter < -30, "{}", ninja.wait_counter);
+        if forget {
+            ninja.wait_counter = 0;
+        }
+        ninja.fall = -10;
+        let x = ninja.x + 40;
+        assert!(world.spawn_fighter(&db, 2, DAVIS, 1, x, 400, true));
+        world.pool.slots[2].facing = 1;
+        set_frame(&mut world.pool.slots[2], PUNCH);
+        let mut frames = Vec::new();
+        for _ in 0..60 {
+            wait(&mut world, &db, 1);
+            frames.push(world.pool.slots[1].frame_id1);
+        }
+        assert_eq!(frames[0], 220, "the punch has to land");
+        frames
+    };
+    assert_eq!(punched(false), punched(true));
+}
+
 /// The kind of ice that leaves frozen people alone does so with everybody.
 #[test]
 fn an_ice_column_passes_by_whoever_is_frozen() {

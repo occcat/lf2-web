@@ -108,7 +108,7 @@ impl Pose {
     }
 
     pub fn strike(self, victim: &mut Object) {
-        victim.frame_id1 = self.frame;
+        victim.put_into(self.frame);
         let loss = victim.mp.clamp(0, self.mp);
         victim.mp -= loss;
         victim.mp_used = victim.mp_used.wrapping_add(loss as u32);
@@ -151,6 +151,15 @@ impl Object {
     /// counter below zero, and it ends when that comes to zero.
     pub(crate) const fn is_frozen_in(&self, frame: u32) -> bool {
         frame == STAGGER && self.wait_counter < 0 && self.wait_counter >= -ICE_TICKS
+    }
+
+    /// Goes to a frame that somebody else decides on. What a drink or the ice has left of a counter
+    /// below zero ends here, or else a short stagger would be ice.
+    pub(crate) fn put_into(&mut self, frame: u32) {
+        self.frame_id1 = frame;
+        if frame == STAGGER {
+            self.wait_counter = self.wait_counter.max(0);
+        }
     }
 
     /// The frame that says what their keys do and where it moves them. There is none in the ice, whose

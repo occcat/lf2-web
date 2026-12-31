@@ -1,6 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
 export const PROTOCOL = 1;
+// What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
+// match up, and a result may come from a client that plays the frames later than it receives them.
+const REVISION = 2;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
 const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort']);
 const token = () => randomBytes(24).toString('base64url');
@@ -20,6 +23,12 @@ function everybodyInRoom(room, message) {
   room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
 }
 
+// In milliseconds: how long a frame lasts, and how often server.mjs calls `tick`.
+const FRAME = 33, TICK = 6;
+// In frames: how often everybody's state is compared during a match, and how far a client may be behind the frames it
+// has received, on top of the input it has sent ahead, when it tells the result.
+const AUDIT = 60, BEHIND = 16;
+
 // The health that the fighters of a versus match can start with. The first is what a client
 // means that does not name any, because it is older than the choice.
 const HEALTH = [500, 1000, 2000, 5000];
@@ -28,14 +37,22 @@ function configuration(value) {
   if (!value || !integer(value.mode, 0, 2) || !integer(value.difficulty, -1, 2) ||
       !integer(value.map, 0, 999) || !integer(value.delay, 1, 8) ||
       (value.mode === 2 && value.map !== 50) || !Array.isArray(value.bots) || value.bots.length > 6) return;
-  const hp = value.hp ?? HEALTH[0];
-  if (!HEALTH.includes(hp)) return;
+  const hp = value.hp ?? HEALTH[0], auto = value.auto ?? false;
+  if (!HEALTH.includes(hp) || typeof auto !== 'boolean') return;
   const bots = [];
   for (const bot of value.bots) {
     if (!bot || !integer(bot.fighter, 1, 65535) || !integer(bot.team, 1, 4)) return;
     bots.push({fighter: bot.fighter, team: value.mode ? 1 : bot.team});
   }
-  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, hp, bots};
+  return {mode: value.mode, map: value.map, difficulty: value.difficulty, delay: value.delay, auto, hp, bots};
+}
+
+// The input buffer in frames that the slowest player needs, with some time to spare. Clients that are older than this
+// do not tell their round trip. If nobody does, the buffer stays as it is.
+function buffer(room) {
+  const known = room.members.map(m => m.rtt).filter(rtt => rtt !== undefined);
+  if (!known.length) return room.config.delay;
+  return Math.min(8, Math.max(2, Math.ceil((Math.max(...known) + 15) / FRAME)));
 }
 
 function reset(room, reason, result) {
@@ -91,7 +108,7 @@ export class Rooms {
     this.tickets.set(p.ticket, p);
     p.peer = peer;
     peer.member = p;
-    peer.send({type: 'seat', ticket: p.ticket, code: p.room.code});
+    peer.send({type: 'seat', ticket: p.ticket, code: p.room.code, rev: REVISION});
     if (p.room.game && p.room.members.every(m => m.peer)) this.prepare(p.room);
     else publish(p.room);
   }
@@ -102,7 +119,9 @@ export class Rooms {
     g.epoch++;
     g.pending = new Map();
     g.replayed = new Map();
+    // Nobody plays on before everybody has the same state. A comparison that was under way is of no use any more.
     g.barrier = {frame: g.n, votes: new Map()};
+    g.audit = null;
     g.activity = this.now();
     room.phase = 'sync';
     publish(room);
@@ -110,24 +129,36 @@ export class Rooms {
       frame: g.n, config: room.config, slots: g.slots});
   }
 
+  // Two things are voted on. The `barrier` holds the match up: at the start, after a reconnection, and for the result.
+  // The `audit` compares the states every so often while the match goes on.
   vote(room, p, msg) {
     const g = room.game;
-    if (!uint(msg.hash)) return;
+    if (!uint(msg.hash) || room.phase === 'waiting') return;
     if (msg.type === 'finish') {
       // Several future inputs may already be in flight when the result is drawn.
       if (room.phase !== 'playing' || !integer(msg.result, -1, 4) ||
-          !integer(msg.frame, Math.max(1, g.n - room.config.delay), g.n)) return;
-      if (!g.barrier?.votes.size) g.barrier = {frame: msg.frame, votes: new Map()};
-    }
-    if (room.phase === 'waiting' || !g.barrier || g.barrier.frame !== msg.frame) return;
-    const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
-    if (g.barrier.votes.has(p)) return;
-    g.barrier.votes.set(p, vote);
-    if (g.barrier.votes.size < room.members.length) return;
-    for (const v of g.barrier.votes.values()) {
-      if (v.hash !== vote.hash || v.result !== vote.result) {
-        return reset(room, `第 ` + g.n + ' 帧状态不一致，本局已停止');
+          !integer(msg.frame, Math.max(1, g.n - room.config.delay - BEHIND), g.n)) return;
+      if (!g.barrier) {
+        // Whoever sees the end on the frame of an audit sends the result instead of a check. Others who have checked
+        // that frame do not agree that it is over, so their votes count here.
+        const same = g.audit?.frame === msg.frame;
+        g.barrier = same ? g.audit : {frame: msg.frame, votes: new Map()};
+        if (same) g.audit = null;
       }
+    }
+    const poll = msg.type === 'check' && g.audit?.frame === msg.frame ? g.audit : g.barrier;
+    if (poll?.frame !== msg.frame || poll.votes.has(p)) return;
+    const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
+    poll.votes.set(p, vote);
+    if (poll.votes.size < room.members.length) return;
+    for (const v of poll.votes.values()) {
+      if (v.hash !== vote.hash || v.result !== vote.result) {
+        return reset(room, `第 ` + poll.frame + ' 帧状态不一致，本局已停止');
+      }
+    }
+    if (poll === g.audit) {
+      g.audit = null;
+      return this.advance(room); // The next audit may have been waiting for this one.
     }
     if (vote.result !== null) return reset(room, '对局结束', vote.result);
     g.barrier = null;
@@ -137,13 +168,21 @@ export class Rooms {
       publish(room);
       everyone(room, {type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
     }
-    g.next = this.now() + 33;
+    g.next = this.now() + FRAME;
   }
 
   receive(peer, msg) {
     if (!msg || typeof msg.type !== 'string') return reject(peer, '无效消息');
-    if (msg.type === 'ping') return peer.send({type: 'pong', time: uint(msg.time) ? msg.time : 0});
     const p = peer.member;
+    if (msg.type === 'ping') {
+      const pong = {type: 'pong', time: uint(msg.time) ? msg.time : 0};
+      if (p) {
+        // Goes back with the pong only. A page draws the whole room anew for every `room`.
+        if (integer(msg.rtt, 0, 9999)) p.rtt = msg.rtt;
+        pong.rtts = p.room.members.map(m => m.rtt ?? null);
+      }
+      return peer.send(pong);
+    }
     if (!p) {
       if (msg.v !== PROTOCOL) return reject(peer, '联机协议不匹配，请更新游戏');
       if (msg.type === 'resume') {
@@ -206,6 +245,7 @@ export class Rooms {
           return reject(peer, '至少需要两名玩家，且所有人都要准备');
         const seats = [...room.members, ...room.config.bots];
         if (!room.config.mode && new Set(seats.map(s => s.team)).size < 2) return reject(peer, '对战至少需要两支队伍');
+        if (room.config.auto) room.config = {...room.config, delay: buffer(room)};
         const slots = seats.map((s, i) => s.fighter | (s.team << 16) | (i >= room.members.length ? 1 << 24 : 0));
         room.game = {id: token().slice(0, 12), seed: randomInt(1, 0x7fffffff), slots,
           n: 0, epoch: 0, history: Buffer.alloc(4 * this.maxFrames)};
@@ -232,6 +272,27 @@ export class Rooms {
     const values = g.pending.get(msg.frame) ?? new Map();
     if (!values.has(p)) values.set(p, msg.keys);
     g.pending.set(msg.frame, values);
+    this.advance(room);
+  }
+
+  // Sends the next frame if it is due and everybody's input for it is here.
+  advance(room) {
+    const g = room.game, now = this.now();
+    if (room.phase !== 'playing' || g.barrier || now < g.next) return;
+    const values = g.pending.get(g.n + 1);
+    if (values?.size !== room.members.length) return;
+    if (g.n >= this.maxFrames) return reset(room, '达到本局时长上限');
+    const audit = (g.n + 1) % AUDIT === 0;
+    if (audit && g.audit) return; // Somebody has not even checked the last one.
+    const keys = room.members.map(p => values.get(p));
+    g.history.set(keys, g.n * 4);
+    g.pending.delete(++g.n);
+    g.activity = now;
+    // The time lost while an input was missing is not made up for: a burst of frames looks worse than the pause.
+    // Only what the timer adds to every frame is, or else the whole match would run slow.
+    g.next = now + FRAME - Math.min(now - g.next, TICK);
+    if (audit) g.audit = {frame: g.n, votes: new Map()};
+    everyone(room, {type: 'frame', frame: g.n, keys, epoch: g.epoch, game: g.id});
   }
 
   tick() {
@@ -244,20 +305,7 @@ export class Rooms {
         reset(room, '等待玩家超时，请重新准备');
         continue;
       }
-      if (room.phase !== 'playing' || g.barrier || now < g.next) continue;
-      const values = g.pending.get(g.n + 1);
-      if (values?.size !== room.members.length) continue;
-      if (g.n >= this.maxFrames) {
-        reset(room, '达到本局时长上限');
-        continue;
-      }
-      const keys = room.members.map(p => values.get(p));
-      g.history.set(keys, g.n * 4);
-      g.pending.delete(++g.n);
-      g.activity = now;
-      g.next = Math.max(now + 1, g.next + 33);
-      if (g.n % 60 === 0) g.barrier = {frame: g.n, votes: new Map()};
-      everyone(room, {type: 'frame', frame: g.n, keys, epoch: g.epoch, game: g.id});
+      this.advance(room);
     }
   }
 }

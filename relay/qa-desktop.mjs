@@ -137,7 +137,8 @@ async function play(web, m, slot, frames = Infinity) {
     }
     if (frame % 60 === 0) web.send({...game, type: 'check', frame, hash: hash(m)});
     if (frame >= frames && frame % 60 === 0) {
-      // The relay goes on only if the desktop side agrees with this check. Then call it off.
+      // Call it off. The relay does not wait for the check of the desktop side, so what that has compared is looked at
+      // when it says how the match ended.
       const last = {frame, hash: hash(m)};
       web.send({...game, type: 'input', frame: next, keys: 0});
       await web.get('frame');

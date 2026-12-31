@@ -5,22 +5,36 @@ use lf2_core::{Edition, ObjSlot, VisualRng, MAX_OBJECTS};
 use lf2_data::AssetDb;
 use lf2_gameplay::digest::digest_outside_the_pool;
 use lf2_gameplay::{AudioEvent, HitSpark, Object, WorldRollbackSim, WorldState};
-use lf2_golden::assets::synthetic_db;
-use lf2_golden::battle::{Match, Scenario, SCENARIOS};
+use lf2_golden::assets::{synthetic_db, synthetic_db_with_guests};
+use lf2_golden::battle::{Match, Scenario, CROSSOVERS, SCENARIOS};
 use lf2_golden::digest::{world_differences, Hasher};
 use lf2_net::{AudioRollbackTracker, RollbackSim, MAX_PLAYERS, MAX_ROLLBACK_FRAMES};
 use std::sync::Arc;
 
-/// Runs `check` on every scenario under every edition's rules and fails with all it reports.
+/// The assets of an edition with guests from all the others.
+fn db_with_all_guests(edition: Edition) -> AssetDb {
+    let others = Edition::ALL.into_iter().filter(|&guest| guest != edition);
+    synthetic_db_with_guests(edition, &others.collect::<Vec<_>>())
+}
+
+/// Runs `check` on every scenario under every edition's rules, with and without guests from the other
+/// editions, and fails with all it reports.
 fn check_all(check: impl Fn(&Scenario, &Arc<AssetDb>) -> Result<(), String> + Sync) {
     let reports: Vec<String> = std::thread::scope(|scope| {
         let workers: Vec<_> = Edition::ALL
             .into_iter()
-            .map(|edition| {
+            .flat_map(|edition| {
+                let alone: fn(Edition) -> AssetDb = synthetic_db;
+                [
+                    (edition, alone, SCENARIOS),
+                    (edition, db_with_all_guests, CROSSOVERS),
+                ]
+            })
+            .map(|(edition, load, scenarios)| {
                 let check = &check;
                 scope.spawn(move || {
-                    let db = Arc::new(synthetic_db(edition));
-                    SCENARIOS
+                    let db = Arc::new(load(edition));
+                    scenarios
                         .iter()
                         .filter_map(|scenario| {
                             let report = check(scenario, &db).err()?;
@@ -183,6 +197,16 @@ fn scramble_unhashed_state(
         .filter_map(|slot| world.pool.slots[slot].hidden_partner())
         .map(|partner| (partner, world.pool.slots[partner].owner))
         .collect();
+    // The births of an object only matter as far as a clone tells its master from who came later.
+    let masters: Vec<(usize, usize, bool)> = (0..MAX_OBJECTS)
+        .filter(|&slot| world.pool.exists[slot])
+        .filter_map(|slot| {
+            let clone = &world.pool.slots[slot];
+            let master = usize::try_from(clone.clone).ok()?;
+            let births = world.pool.slots.get(master)?.births;
+            Some((slot, master, births == clone.master_births))
+        })
+        .collect();
     for (slot, object) in world.pool.slots.iter_mut().enumerate() {
         // The walking cycle and the frames that a fighter without input is on.
         object.walk_frame = noise.next_range(20);
@@ -196,6 +220,10 @@ fn scramble_unhashed_state(
     }
     for (partner, owner) in hidden {
         world.pool.slots[partner].owner = owner;
+    }
+    for (slot, master, still_there) in masters {
+        let births = world.pool.slots[master].births;
+        world.pool.slots[slot].master_births = births + u32::from(!still_there);
     }
 }
 

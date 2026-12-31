@@ -366,7 +366,7 @@ cargo test -p lf2-golden --locked --test real_assets -- --ignored --nocapture
 
 画面不一致时，用 `LF2_GOLDEN_DUMP=<目录> cargo test -p lf2-golden --test golden frames` 导出 BMP，在改动前后各导出一次再对照。
 
-同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑：
+同一批场景还用来核对联机回滚，用例在 `crates/lf2-golden/tests/rollback_state.rs`，五个版本都跑，并各加几局有其余四个版本的客方角色参加的对战、合体和闯关：
 
 - 每 8 帧做一次最深的回滚，每一帧都会被重放。恢复后的状态必须与整体克隆逐字段相同，空槽位里的残留也算在内，因为引擎会读其中一部分。
 - 每帧打乱 `state_hash64` 不覆盖的内容，战局、音效和事件必须不变。某个字段既不进哈希又影响了战局时，这里会失败，前提是场景用到了它。空槽位的 13 个哈希字段中，这批场景只用到 `click_attack` 和 `click_jump`，其余靠阅读代码确认，见 `hash_vacant_slot`。弗里森合体期间，哈希还包含搭档空槽位里的 `owner`，分离后搭档的伤害与击杀仍按它统计。
@@ -387,3 +387,23 @@ LF2_BLESS=1 cargo test -p lf2-golden --locked --test real_assets -- --ignored
 - 哪项改动导致变化，为什么这是预期的结果。
 - 哪些场景、哪几项摘要变了，从第几帧开始，没有变化的场景是否也符合预期。
 - 重新生成后原生与 Wasm 是否仍然一致。画面有变化时附上改动前后的对照结论。
+
+## 跨版本对局
+
+别的版本的角色作为客方参加时，他们做什么按自己版本的规则和编号，这一场本身按正在玩的版本。用例在 `crates/lf2-golden/tests/crossover.rs`，用合成数据，不需要游戏资源，也不生成黄金文件：
+
+```bash
+cargo test -p lf2-golden --locked --test crossover
+```
+
+主要的一项让同一局打两遍，一遍在角色自己的版本里，一遍全员到另一个版本作客，20 种组合逐帧比较音效、事件和随机数，每 10 帧比较对象的全部字段。两边必须相同，场上也不能出现主方的对象。从天而降的武器属于主方，比较前清掉。其余几项检查合体、冰球、变身、分身和电脑的判断在两个版本之间怎样处理。
+
+玩法层新写规则时，先分清编号是谁的：
+
+| 规则 | 用什么 |
+| --- | --- |
+| 对象自己引用别的对象，例如 `opoint`、变身、`hit_Fa` 的火焰和冰柱 | `db.resolve_ref(来源的 file_idx, 原编号)` |
+| 只在某个版本成立的规则 | `db.home_edition(file_idx)`、`db.home_ruleset(file_idx)` 或 `db.traits(file_idx)`，编号比 `original_id` |
+| 所有版本通用、按编号识别的对象 | `original_id` |
+| 属于这一场的规则，例如天降武器、关卡、混战兵种 | `db.edition` 和 `id`，客方的 `id` 不会与它们相同 |
+| 存进状态的编号，例如 `uid`、`transformed_to_id` | `id`，用 `file_by_id` 取回 |

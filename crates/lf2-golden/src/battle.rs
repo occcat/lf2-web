@@ -1,5 +1,6 @@
 //! Simulation scenarios: who fights where, with which scripted inputs.
 
+use crate::assets::guest_id;
 use crate::digest::{hash_bytes, Digest, Hasher, Sink, WorldDigest};
 use crate::pad::Pad;
 use crate::record::Record;
@@ -46,6 +47,14 @@ const DEFAULTS: Scenario = Scenario {
     lockstep: false,
     prepare: no_preparation,
 };
+
+/// The first four seats run into each other in pairs, and fusions need no low health.
+fn charge_at_each_other(game: &mut Match<'_>) {
+    game.world.cheat_lf2net = true;
+    for (seat, to_the_right) in [true, false, true, false].into_iter().enumerate() {
+        game.pads[seat] = Some(Pad::charging(seat as u64, to_the_right, 60));
+    }
+}
 
 /// Scenarios that run on the synthetic assets.
 pub const SCENARIOS: &[Scenario] = &[
@@ -97,12 +106,7 @@ pub const SCENARIOS: &[Scenario] = &[
             (8, 1, 1700, 440, true),
             (38, 2, 1000, 360, false),
         ],
-        prepare: |game| {
-            game.world.cheat_lf2net = true;
-            for (seat, to_the_right) in [true, false, true, false].into_iter().enumerate() {
-                game.pads[seat] = Some(Pad::charging(seat as u64, to_the_right, 60));
-            }
-        },
+        prepare: charge_at_each_other,
         ..DEFAULTS
     },
     Scenario {
@@ -184,12 +188,117 @@ pub const SCENARIOS: &[Scenario] = &[
     },
 ];
 
+/// Versus matches in which nothing depends on the edition being played, except for what falls from the
+/// sky. They go the same way in every edition if all fighters are guests from the same one.
+pub const AWAY_GAMES: &[Scenario] = &[
+    Scenario {
+        name: "away_brawl",
+        entrants: &[
+            (6, 1, 700, 360, true),
+            (2, 1, 780, 400, true),
+            (5, 2, 1000, 360, true),
+            (8, 2, 1080, 400, true),
+            (3, 1, 640, 380, false),
+            (34, 1, 860, 430, false),
+            (37, 2, 1160, 430, false),
+            (51, 2, 1240, 380, false),
+        ],
+        // Breaks the swords that some of them have brought.
+        keys: &[
+            (151, VirtualKey::F9),
+            (301, VirtualKey::F9),
+            (451, VirtualKey::F9),
+        ],
+        ..DEFAULTS
+    },
+    Scenario {
+        name: "away_shapes",
+        entrants: &[
+            (50, 1, 700, 360, true),
+            (55, 1, 780, 400, true),
+            (36, 2, 1000, 360, true),
+            (38, 2, 1080, 400, true),
+            (56, 1, 640, 380, false),
+            (52, 1, 860, 430, false),
+            (39, 2, 1160, 430, false),
+            (7, 2, 1240, 380, false),
+        ],
+        ..DEFAULTS
+    },
+    Scenario {
+        name: "away_fusion",
+        frames: 420,
+        entrants: &[
+            (7, 1, 500, 400, true),
+            (8, 1, 900, 400, true),
+            (3, 1, 1300, 440, true),
+            (8, 1, 1700, 440, true),
+            (38, 2, 1000, 360, false),
+        ],
+        prepare: charge_at_each_other,
+        ..DEFAULTS
+    },
+];
+
+/// Matches of an edition against guests from the four others, in the order of `Edition::ALL`.
+pub const CROSSOVERS: &[Scenario] = &[
+    Scenario {
+        name: "crossover_brawl",
+        frames: 900,
+        entrants: &[
+            (6, 1, 700, 360, true),
+            (guest_id(3, 2), 1, 780, 400, true),
+            (guest_id(0, 5), 2, 1000, 360, true),
+            (guest_id(3, 6), 2, 1080, 400, true),
+            (guest_id(2, 8), 1, 640, 380, false),
+            (guest_id(1, 56), 1, 860, 430, false),
+            (guest_id(3, 34), 2, 1160, 430, false),
+            (50, 2, 1240, 380, false),
+        ],
+        keys: &[
+            (21, VirtualKey::F8),
+            (201, VirtualKey::F8),
+            (401, VirtualKey::F7),
+            (601, VirtualKey::F9),
+        ],
+        ..DEFAULTS
+    },
+    // The first pair comes from the same edition, the second one does not.
+    Scenario {
+        name: "crossover_fusion",
+        frames: 420,
+        entrants: &[
+            (guest_id(0, 7), 1, 500, 400, true),
+            (guest_id(0, 8), 1, 900, 400, true),
+            (guest_id(1, 3), 1, 1300, 440, true),
+            (guest_id(2, 8), 1, 1700, 440, true),
+            (guest_id(3, 1), 2, 1000, 360, false),
+        ],
+        prepare: charge_at_each_other,
+        ..DEFAULTS
+    },
+    Scenario {
+        name: "crossover_stage",
+        frames: 1200,
+        mode: GameMode::Stage,
+        stage: Some(0),
+        entrants: &[
+            (guest_id(3, 11), 1, 200, 370, true),
+            (guest_id(1, 5), 1, 260, 420, true),
+            (guest_id(0, 2), 1, 320, 400, false),
+        ],
+        ..DEFAULTS
+    },
+];
+
 /// A running scenario.
 #[derive(Clone)]
 pub struct Match<'a> {
     pub world: WorldState,
     db: &'a AssetDb,
     scenario: &'a Scenario,
+    /// All fighters are guests from this edition.
+    guest: Option<u8>,
     pads: [Option<Pad>; 8],
     frame: u32,
     trace: Hasher,
@@ -197,10 +306,20 @@ pub struct Match<'a> {
 
 impl<'a> Match<'a> {
     pub fn new(scenario: &'a Scenario, db: &'a AssetDb) -> Self {
+        Self::between(scenario, db, None)
+    }
+
+    /// The same match, but its fighters are guests from an edition in [`AssetDb::guests`].
+    pub fn between_guests(scenario: &'a Scenario, db: &'a AssetDb, guest: u8) -> Self {
+        Self::between(scenario, db, Some(guest))
+    }
+
+    fn between(scenario: &'a Scenario, db: &'a AssetDb, guest: Option<u8>) -> Self {
         let mut game = Self {
             world: WorldState::new(db.edition),
             db,
             scenario,
+            guest,
             pads: Default::default(),
             frame: 0,
             trace: Hasher::default(),
@@ -225,6 +344,7 @@ impl<'a> Match<'a> {
         self.world.difficulty = scenario.difficulty;
         self.world.set_background(&db.backgrounds[0], 0);
         for (seat, &(id, team, x, z, human)) in scenario.entrants.iter().enumerate() {
+            let id = self.guest.map_or(id, |guest| guest_id(guest, id));
             assert!(
                 self.world.spawn_fighter(db, seat, id, team, x, z, human),
                 "{}: character {id} is not in this edition",

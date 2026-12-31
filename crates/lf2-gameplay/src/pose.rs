@@ -176,8 +176,8 @@ impl Object {
         }
     }
 
-    /// The frame that says what their keys do and where it moves them. There is none in the ice, whose
-    /// own frames do neither in the other editions. Most fighters of NTSD can leave a stagger by a key.
+    /// The frame that says what their keys do and where it moves them. There is none in the ice: that for
+    /// a stagger lets most fighters of NTSD out by a key, which no ice of the original does.
     pub(crate) fn frame_in_control<'a>(&self, file: &'a FileDef) -> Option<&'a FrameDef> {
         let frame = file.frames.get(self.frame_id1 as usize);
         frame.filter(|_| !self.is_frozen_in(self.frame_id1))

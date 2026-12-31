@@ -496,8 +496,8 @@ fn assert_helpless(db: &AssetDb, world: &WorldState, quiet: &[Object], about: &s
     }
 }
 
-/// A stagger is what the ice of a ninja looks like. Many of them have a way out of it by a key, and some
-/// are thrown about by it. Neither works in the ice, whose own frames do nothing in the other editions.
+/// A stagger is what the ice of a ninja looks like. Many of them have a way out of it by a key, and the
+/// frame may also move them. Neither works in the ice, as in that of the original.
 #[test]
 fn nothing_in_the_frame_of_a_stagger_helps_against_the_ice() {
     let mut db = vanilla_with_ntsd();
@@ -1203,9 +1203,8 @@ fn real_walls_stop_everybody_and_trees_let_go() {
     }
 }
 
-/// The real frames for a stagger let most fighters of NTSD out by jumping, some by defending or by an
-/// attack, and throw one of them through the air. The ice holds all of them for as long as the original
-/// holds its own.
+/// The real frames for a stagger let most fighters of NTSD out by jumping, and some by defending or by an
+/// attack. The ice holds all of them for as long as the original holds its own.
 #[test]
 #[ignore = "needs the real game data in dist/"]
 fn real_ninjas_cannot_leave_the_ice() {

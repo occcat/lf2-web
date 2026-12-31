@@ -4,6 +4,7 @@
 //! no wall clock, local key state, audio device, renderer hit sparks, or `local_slot`
 //! ever enters an online simulation tick or `online_hash`.
 
+use crate::playout::Playout;
 use crate::scenes::CharSlotUi;
 use crate::state_json::json_escape;
 use lf2_core::{Edition, GameMode, MAX_OBJECTS};
@@ -52,6 +53,8 @@ pub struct OnlineRoomState {
     pub held: u8,
     pub pressed: u8,
     pub inputs: [u8; 4],
+    /// The frames of the relay that wait for their time.
+    pub playout: Playout,
     /// Time since the volume display on this computer last counted down.
     pub osd_ms: f64,
     /// The health that the fighters of the next versus match of the room start with. The room
@@ -83,6 +86,7 @@ impl Default for OnlineRoomState {
             held: 0,
             pressed: 0,
             inputs: [0; 4],
+            playout: Playout::default(),
             osd_ms: 0.0,
             next_start_hp: 500,
             saved_slots: [CharSlotUi::default(); 8],

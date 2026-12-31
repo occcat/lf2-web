@@ -459,6 +459,31 @@ fn lockstep_ticks_are_drawn_when_they_arrive() {
     );
 }
 
+/// A frame of a room that waited for its time is drawn on the way that it has gone since then, not
+/// since the last picture.
+#[test]
+fn room_frames_are_drawn_on_their_way_from_the_time_they_were_due() {
+    let mut app = app();
+    let slots = [11 | 1 << 16, 10 | 2 << 16, 0, 0, 0, 0, 0, 0];
+    assert!(app.online_begin(0, 5, 1, 7, 0, slots));
+    app.set_subtick_interpolation(true);
+    app.online_pace(true);
+    app.tick_with_dt_ms(0.0);
+    for frame in 1..=3 {
+        assert!(app.online_receive(frame, [0x10, 0, 0, 0], 100.0));
+    }
+    let mut seen = Vec::new();
+    for now in [100.0, 122.0, 144.0, 166.0, 188.0, 210.0] {
+        while app.online_play(now) == 1 {}
+        app.tick_with_dt_ms(22.0);
+        let part = (app.render_subtick_alpha * 3.0).round();
+        seen.push((app.online.frame, part));
+    }
+    // The frames are due at 100, 133 and 166.
+    let expected = [(1, 0.0), (1, 2.0), (2, 1.0), (3, 0.0), (3, 2.0), (3, 3.0)];
+    assert_eq!(seen, expected);
+}
+
 #[test]
 fn rollback_sparks_advance_with_simulated_ticks() {
     let mut app = app();

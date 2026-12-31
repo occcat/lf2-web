@@ -598,3 +598,112 @@ test('the choice of an automatic buffer is part of the rules, and an older clien
   a.post({type: 'config', config});
   assert.equal(room.config.auto, false);
 });
+
+// A room of players who can all play by rollback, in the versus mode unless `rules` says otherwise. `versions` are theirs.
+function apart(versions, rules = {}, options = {}) {
+  let time = 0;
+  const rooms = new Rooms({now: () => time, ...options});
+  const fresh = () => {
+    const events = [];
+    const p = {events, send: m => events.push(m), last: type => events.findLast(e => e.type === type),
+      all: type => events.filter(e => e.type === type), post: m => rooms.receive(p, m)};
+    return p;
+  };
+  const team = versions.map(fresh);
+  let code;
+  for (const [i, p] of team.entries()) {
+    p.post({...base, type: i ? 'join' : 'create', code, rb: versions[i], config: {...config, bots: [], rollback: true, ...rules}});
+    code ??= p.last('seat').code;
+  }
+  const room = rooms.rooms.get(code);
+  // Up to where everybody has the same world. `begin` goes on from there.
+  const prepare = () => {
+    for (const p of team) p.post({type: 'ready', ready: true});
+    team[0].post({type: 'start'});
+    const {game, epoch} = team[0].last('prepare');
+    return {game, epoch};
+  };
+  const begin = () => {
+    const g = prepare();
+    for (const p of team) p.post({...g, type: 'check', frame: 0, hash: 42});
+    assert.equal(room.phase, 'playing');
+    return g;
+  };
+  return {rooms, team, room, code, fresh, prepare, begin, now: () => time, tick: ms => { time += ms; rooms.tick(); }};
+}
+
+test('a match is played by rollback only if everybody can do it the same way', () => {
+  const chosen = (versions, rules) => {
+    const {team, room, prepare} = apart(versions, rules);
+    prepare();
+    assert.equal(room.phase, 'sync');
+    for (const p of team) assert.equal(p.last('prepare').rollback ?? 0, room.game.rollback);
+    assert.equal(!room.game.history, !!room.game.rollback);
+    return room.game.rollback;
+  };
+  assert.equal(chosen([1, 1]), 1);
+  assert.equal(chosen([255, 255, 255, 255]), 255);
+  for (const versions of [[1, 2], [2, 1], [1, undefined], [undefined, 1], [1, 1, 2], [undefined, undefined], [0, 0]])
+    assert.equal(chosen(versions), 0, String(versions));
+  for (const wrong of [256, -1, 1.5, '1', true, null]) assert.equal(chosen([wrong, wrong]), 0, String(wrong));
+  for (const rules of [{rollback: false}, {rollback: undefined}, {mode: 1, map: 0}, {mode: 2, map: 50}])
+    assert.equal(chosen([1, 1], rules), 0, JSON.stringify(rules));
+});
+
+test('the room tells who can play by rollback, and what it is told on the way back in counts', () => {
+  const {team: [a, b], rooms, room, fresh, prepare} = apart([3, 3]);
+  const told = p => p.last('room').players.map(p => p.rb);
+  assert.deepEqual(told(a), [3, 3]);
+  assert.equal(a.last('room').config.rollback, true);
+  const again = rb => {
+    const peer = fresh(), ticket = room.members[1].ticket;
+    rooms.detach(room.members[1].peer);
+    peer.post({...base, type: 'resume', ticket, rb});
+    return told(a)[1];
+  };
+  assert.equal(again(4), 4);
+  assert.equal(again('4'), undefined);
+  assert.equal(again(undefined), undefined);
+  assert.equal(again(3), 3);
+  for (const rollback of [0, 1, 'true', []]) {
+    a.events.length = 0;
+    a.post({type: 'config', config: {...config, rollback}});
+    assert(a.last('error'), String(rollback));
+  }
+  assert.equal(room.config.rollback, true);
+});
+
+test('what older clients receive has no trace of rollback', () => {
+  const {team: [a, b], start} = players(2);
+  start();
+  assert.deepEqual(Object.keys(a.last('prepare')), ['type', 'epoch', 'game', 'seed', 'frame', 'config', 'slots', 'slot']);
+  assert.deepEqual(Object.keys(b.last('room').players[0]), ['name', 'team', 'fighter', 'ready', 'connected']);
+  assert.deepEqual(Object.keys(b.last('room').config), ['mode', 'map', 'difficulty', 'delay', 'auto', 'hp', 'bots']);
+});
+
+test('a rollback match starts together and then knows no frames of the relay', () => {
+  const {team: [a, b], room, prepare, tick} = apart([1, 1], {auto: true, delay: 5});
+  for (const p of [a, b]) p.post({type: 'ping', time: 0, rtt: 250});
+  const g = prepare();
+  assert.equal(a.last('prepare').config.delay, 5, 'the buffer is not adjusted');
+  a.post({...g, type: 'check', frame: 0, hash: 1});
+  assert.equal(room.phase, 'sync');
+  b.post({...g, type: 'check', frame: 0, hash: 1});
+  assert.equal(room.phase, 'playing');
+  for (const p of [a, b]) assert.deepEqual(p.last('go'), {type: 'go', ...g, frame: 0});
+  const seen = [a.events.length, b.events.length];
+  for (const p of [a, b]) {
+    for (let frame = 1; frame <= 5; frame++) p.post({...g, type: 'input', frame, keys: 2});
+    p.post({...g, type: 'replay', from: 1});
+    p.post({...g, type: 'check', frame: 0, hash: 2});
+    p.post({...g, type: 'check', frame: 60, hash: 2});
+  }
+  for (let i = 0; i < 60; i++) tick(33);
+  assert.deepEqual([a.events.length, b.events.length], seen);
+  assert.equal(room.phase, 'playing');
+
+  // Whoever starts from another world is found out as before.
+  const other = apart([1, 1]), again = other.prepare();
+  for (const [hash, p] of other.team.entries()) p.post({...again, type: 'check', frame: 0, hash});
+  assert.match(other.team[0].last('ended').reason, /^第 0 帧状态不一致/);
+});

@@ -24,8 +24,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let code = '';
   let room, catalog, fighters, socket, resume, retry, heartbeat;
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
-  // `over`: the engine has the result and stays at that frame. `finished`: nothing more is sent or played.
+  // `over`: the engine has the result and stays at that frame. `finished`: nothing more is sent or played. A match with
+  // `match.rollback` is played by Module.rollback, which counts the frames itself. All others are in lockstep.
   let match = null, frame = 0, over = false, finished = false;
+  let clock; // See wind().
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
   // later than they arrive, and it finds an input delay by itself from the round trips that the players report. From 3
@@ -52,7 +54,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     toggle.querySelector('span').textContent = room ? '房间 ' + room.code : '联机';
   }
   const clearInput = () => {
-    if (match) Module._lf2_web_online_clear_input();
+    if (match) match.rollback ? Module.rollback.clearInput() : Module._lf2_web_online_clear_input();
   };
   function show() {
     if (modal.open) return;
@@ -105,7 +107,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   function showTrips() {
     const [middle, most] = spread();
-    ping.textContent = !trips.length ? '' : (middle === most ? most : middle + '–' + most) + ' ms';
+    ping.textContent = !trips.length ? '' : (middle === most ? most : middle + '–' + most) + ' ms' +
+      (match?.rollback && modal.open ? ` · 回滚 ${Module.rollback.stats().rollbackDepth} 帧` : '');
     // Only the texts: drawing the room anew would close a list of choices that is open.
     for (let i = 0; i < 4; i++) {
       const place = byId('netTrip' + i);
@@ -334,15 +337,41 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     };
     poll();
   }
+  // Plays the frames of a rollback match whose time has come, and passes on what the others have to know. That goes on
+  // after the result, because somebody may still miss the last input of this computer, until the relay ends the match.
+  function drive(time) {
+    const {rollback} = Module;
+    if (modal.open || document.hidden) rollback.clearInput();
+    rollback.advance(time);
+    const out = rollback.takeDatagrams().map(({to, data}) => [to, btoa(String.fromCharCode(...data))]);
+    // So many fit into one packet, if a bridge on this computer sends them on over UDP.
+    while (out.length) post('dgram', {out: out.splice(0, 12)});
+    const phase = rollback.phase();
+    if (phase === 'desync') {
+      finished = true;
+      post('desync', {frame: rollback.stats().desyncFrame});
+    } else if (phase === 'over' && !over) {
+      over = true;
+      post('finish', rollback.outcome());
+    }
+  }
+  // The others would soon have to wait for a page that stands still. A hidden one is not drawn, and its own timers come
+  // once a second or less, but those of a worker do not slow down.
+  function wind(running) {
+    clock?.terminate();
+    clock = running ? new Worker('data:text/javascript,setInterval(() => postMessage(0), 16)') : null;
+    if (running) clock.onmessage = () => { if (document.hidden) attempt(play); };
+  }
   // Frames wait in the engine for their time, so that the unevenness of the network is not on the screen. In a hidden
   // page nothing calls for them, and nobody sees them: there they are played as they arrive.
   function pace(paced = rev >= 2 && !document.hidden) {
-    if (!match) return;
+    if (!match || match.rollback) return;
     Module._lf2_web_online_pace(Number(paced));
     play();
   }
   // Plays the frames whose time has come. The states are compared right after the frame that they belong to.
   function play(time = performance.now()) {
+    if (match?.rollback && !finished) return drive(time);
     while (match && !finished) {
       const result = Module._lf2_web_online_play(time);
       if (!result) return;
@@ -370,7 +399,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (!Number.isInteger(msg.config.delay) || msg.config.delay < 1 || msg.config.delay > 8 ||
         !Array.isArray(msg.slots) || msg.slots.length < 2 || msg.slots.length > 8)
       throw new Error('服务返回的对局设置无效');
+    if (match?.rollback) stopMatch();
     pace(false); // What is still waiting belongs to the time before the break.
+    if (msg.rollback) return prepareRollback(msg);
     const restart = !match || match.game !== msg.game || frame > msg.frame || finished && !over;
     match = msg;
     if (restart) {
@@ -385,6 +416,15 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (frame < msg.frame && !over) Module._lf2_web_online_catchup(1);
     sync();
   }
+  function prepareRollback(msg) {
+    const {rollback} = Module, {mode, map, difficulty, hp = 500} = msg.config, {seed, slot, slots} = msg;
+    match = msg;
+    over = finished = false;
+    if (!rollback.beginRoom({mode, map, difficulty, hp, seed, slot, slots}))
+      throw new Error('当前版本不支持该地图、关卡或角色');
+    clearInput();
+    whenLoaded(() => post('check', {frame: 0, hash: rollback.startHash()}));
+  }
   function advance(n, keys) {
     if (n !== frame + 1) throw new Error('对局帧顺序异常');
     const result = Module._lf2_web_online_step(n, ...keys);
@@ -393,7 +433,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     over = result === 2;
   }
   function stopMatch() {
-    if (match) Module._lf2_web_online_end();
+    if (match) match.rollback ? Module.rollback.end() : Module._lf2_web_online_end();
+    wind(false);
     match = null;
     frame = 0;
     over = finished = false;
@@ -440,8 +481,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           send({type: 'ready', ready: false});
         }
       }
-      // A match may have ended on another client while we were offline.
-      if (m.phase === 'lobby') stopMatch();
+      // A match may have ended on another client while we were offline. One with rollback always has.
+      if (m.phase === 'lobby') {
+        if (match?.rollback) notice('连接断开过，本局已结束', true);
+        stopMatch();
+      }
       if (m.phase === 'waiting') {
         notice('等待队友重新连接');
         clearInput();
@@ -467,6 +511,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       } else if (m.type === 'go') {
         notice();
         hide();
+        if (match.rollback) {
+          Module.rollback.start();
+          return wind(true);
+        }
         pace();
         if (over) finish();
         else for (let i = 1; i <= match.config.delay; i++) input(frame + i);
@@ -475,6 +523,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         play();
         // The input does not wait for its frame to be played. That would make the way to the relay longer.
         if (!finished) input(m.frame + match.config.delay);
+      } else if (m.type === 'dgram' && match.rollback) {
+        for (const data of m.data) Module.rollback.receive(m.from, Uint8Array.from(atob(data), ch => ch.charCodeAt(0)));
+        if (document.hidden) play();
       }
     }
   }

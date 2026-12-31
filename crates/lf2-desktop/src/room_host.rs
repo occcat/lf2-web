@@ -1,7 +1,7 @@
 //! Online rooms in the desktop shell: from the menu, or with `--room-join` and `--room-create`.
 
 use lf2_app::{NetLobbyState, RoomCommand};
-use lf2_core::constants::VirtualKey;
+use lf2_core::constants::{Edition, VirtualKey};
 
 use crate::app_host::AppDesktopHost;
 use crate::cli::CliConfig;
@@ -48,9 +48,6 @@ impl AppDesktopHost {
 
     /// What the player asked of the room in the lobby.
     pub(crate) fn room_command(&mut self, command: RoomCommand) {
-        if matches!(command, RoomCommand::Enter { .. }) && self.refuse_online() {
-            return;
-        }
         match (command, self.room.as_mut()) {
             (RoomCommand::Enter { server, code }, _) => {
                 if self.room_name.is_empty() {
@@ -95,9 +92,35 @@ impl AppDesktopHost {
         }
     }
 
+    /// Loads the fighters that a room plays with, before it gives this computer a seat. A room
+    /// decides that for everybody, whatever the player started the game with.
+    fn bring_guests_of_room(&mut self) {
+        let wanted = self.room.as_ref().and_then(RoomClient::wanted_guests);
+        let Some(guests) = wanted.map(<[Edition]>::to_vec) else {
+            return;
+        };
+        let missing = self.load_guests(&guests).err();
+        let Some(room) = self.room.as_mut() else {
+            return;
+        };
+        let Some(err) = missing else {
+            return room.guests_are_here(&mut self.app);
+        };
+        eprintln!("[lf2-desktop] {err}");
+        let absent = guests
+            .iter()
+            .find(|guest| !self.mounted_guests.contains(guest));
+        let text = match absent {
+            Some(guest) => format!("No files of {} here, for this room.", guest.as_str()),
+            None => "The guests of this room cannot be loaded.".into(),
+        };
+        room.fail(&mut self.app, text);
+    }
+
     /// Goes back to the choices of the lobby once the seat is gone. A run without a window ends
     /// with the first match, and says how it went.
     fn settle_room(&mut self) {
+        self.bring_guests_of_room();
         let Some(room) = self.room.as_ref() else {
             return;
         };
@@ -124,6 +147,9 @@ impl AppDesktopHost {
         };
         self.room = None;
         self.room_over |= self.room_run;
+        if !self.room_run {
+            self.load_own_guests();
+        }
         match end {
             RoomEnd::Left => {
                 let lobby = &mut self.app.router.net_lobby;
@@ -143,13 +169,13 @@ impl AppDesktopHost {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
     use std::time::Duration;
 
     use lf2_app::{Lf2App, SceneId};
-    use lf2_core::constants::Edition;
     use lf2_golden::assets::synthetic_vfs;
     use lf2_testkit::wait::poll_until;
     use serde_json::{json, Value};
@@ -319,6 +345,78 @@ mod tests {
             None,
             "only a run without a window ends with it"
         );
+    }
+
+    #[test]
+    fn a_room_brings_its_guests_along_for_as_long_as_it_lasts() {
+        let root = std::env::temp_dir().join(format!("lf2_room_guests_{}", std::process::id()));
+        for (path, bytes) in synthetic_vfs().iter() {
+            for folder in ["", "guest/ntsd"] {
+                let file = root.join(folder).join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, bytes).unwrap();
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let mut host = AppDesktopHost::load(root.clone(), Edition::Vanilla).unwrap();
+        host.app.set_gpu_drawing(true);
+        let alone = host.app.online_build();
+        let found = |guest: &str| json!({"type": "found", "edition": "vanilla", "code": "135790", "guests": [guest]});
+        let guests = |host: &AppDesktopHost| host.app.guests().collect::<Vec<_>>();
+
+        let args = ["--room-join", "135790", "--room-relay", &address];
+        let cfg = CliConfig::parse_args(args.into_iter().chain(["--room-fighter", "ntsd:8"]));
+        host.start_room(&cfg.unwrap()).unwrap();
+        let mut relay = Relay::accept(&listener);
+        assert_eq!(relay.hears(&mut host)["type"], "lookup");
+        relay.says(found("ntsd"));
+        let join = relay.hears(&mut host);
+        assert_eq!(join["type"], "join");
+        assert_eq!(join["build"], host.app.online_build());
+        assert_ne!(join["build"], alone);
+        assert_eq!(guests(&host), [Edition::Ntsd]);
+        assert!(host.window_title().contains("vanilla + ntsd"));
+        assert_eq!(host.app.router.scene, SceneId::NetLobby);
+
+        relay.says(json!({"type": "seat", "ticket": "t", "code": "135790", "rev": 4}));
+        let mut state = room("135790");
+        state["guests"] = json!(["ntsd"]);
+        relay.says(state);
+        let select = json!({"type": "select", "fighter": 8, "team": 1, "home": "ntsd"});
+        assert_eq!(relay.hears(&mut host), select);
+        let notice = &host.app.router.net_lobby.room.notice;
+        assert_eq!(notice, "Loaded for this room: ntsd.");
+
+        // The next room, or a match on this computer, is without them again.
+        tap(&mut host, VirtualKey::Escape);
+        assert_eq!(relay.hears(&mut host), json!({"type": "leave"}));
+        relay.says(json!({"type": "left"}));
+        poll_until("the choices of the lobby", || {
+            host.tick(1.0);
+            host.room.is_none().then_some(())
+        });
+        assert_eq!(host.app.router.scene, SceneId::NetLobby);
+        assert_eq!(host.app.router.net_lobby.state, NetLobbyState::Menu);
+        assert_eq!(guests(&host), []);
+        assert_eq!(host.app.online_build(), alone);
+        assert!(!host.window_title().contains("ntsd"));
+
+        // Nothing is broken by a room whose guests are not on this computer.
+        host.start_room(&CliConfig::parse_args(args).unwrap())
+            .unwrap();
+        let mut relay = Relay::accept(&listener);
+        assert_eq!(relay.hears(&mut host)["type"], "lookup");
+        relay.says(found("ver3"));
+        poll_until("the end", || {
+            host.tick(1.0);
+            host.room.is_none().then_some(())
+        });
+        let lobby = &host.app.router.net_lobby;
+        assert_eq!(lobby.state, NetLobbyState::Error);
+        assert_eq!(lobby.status_msg, "No files of ver3 here, for this room.");
+        assert_eq!(host.app.online_build(), alone);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

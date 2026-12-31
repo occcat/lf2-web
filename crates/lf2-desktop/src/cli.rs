@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use lf2_core::constants::Edition;
+use lf2_core::ObjectKey;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliConfig {
@@ -59,8 +60,8 @@ pub struct CliConfig {
     pub room_name: Option<String>,
     /// Get ready in the room right away and, as its host, start once everybody is ready.
     pub room_ready: bool,
-    /// The id of the fighter to take in the room (default: the first one of the edition).
-    pub room_fighter: Option<u32>,
+    /// The fighter to take in the room (default: the first one of the edition).
+    pub room_fighter: Option<ObjectKey>,
     /// The team to join in a versus match, `1` to `4` (default: one of your own).
     pub room_team: Option<u32>,
 }
@@ -115,6 +116,7 @@ impl CliConfig {
         S: Into<String>,
     {
         let mut cfg = Self::default();
+        let mut room_fighter = None;
         let mut iter = args.into_iter().map(Into::into);
         while let Some(arg) = iter.next() {
             match arg.as_str() {
@@ -256,18 +258,19 @@ impl CliConfig {
                     cfg.room_name = Some(name.to_string());
                 }
                 "--room-ready" => cfg.room_ready = true,
-                "--room-fighter" | "--room-team" => {
+                "--room-fighter" => {
                     let val = iter
                         .next()
-                        .ok_or_else(|| format!("missing value after {arg}"))?;
-                    let most = if arg == "--room-team" { 4 } else { 65535 };
-                    let parsed = val.parse::<u32>().ok().filter(|n| (1..=most).contains(n));
-                    let parsed = parsed.ok_or_else(|| format!("invalid {arg} value: {val}"))?;
-                    if arg == "--room-team" {
-                        cfg.room_team = Some(parsed);
-                    } else {
-                        cfg.room_fighter = Some(parsed);
-                    }
+                        .ok_or_else(|| "missing value after --room-fighter".to_string())?;
+                    room_fighter = Some(val);
+                }
+                "--room-team" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --room-team".to_string())?;
+                    let team = val.parse::<u32>().ok().filter(|n| (1..=4).contains(n));
+                    let team = team.ok_or_else(|| format!("invalid --room-team value: {val}"))?;
+                    cfg.room_team = Some(team);
                 }
                 "-h" | "--help" => return Err(Self::usage().to_string()),
                 other => return Err(format!("unknown argument: {other}\n\n{}", Self::usage())),
@@ -277,6 +280,9 @@ impl CliConfig {
             return Err("--room-join and --room-create exclude each other".to_string());
         }
         cfg.check_guests()?;
+        // The edition may come after the fighter.
+        let fighter = room_fighter.map(|val| cfg.read_fighter(&val));
+        cfg.room_fighter = fighter.transpose()?;
         if cfg.test_mode && cfg.max_frames.is_none() {
             cfg.max_frames = Some(30);
         }
@@ -293,15 +299,25 @@ impl CliConfig {
                 return Err(format!("--guests names {name} twice"));
             }
         }
-        let is_online = self.net_host.is_some()
-            || self.net_connect.is_some()
-            || self.net_relay.is_some()
-            || self.room_join.is_some()
-            || self.room_create;
-        if is_online && !self.guests.is_empty() {
-            return Err("--guests is for matches on this computer, not for online ones".into());
-        }
         Ok(())
+    }
+
+    /// `38` is a fighter of the edition itself, and `ntsd:38` one of a guest. A room that somebody
+    /// else opened may bring guests that were not named here.
+    fn read_fighter(&self, val: &str) -> Result<ObjectKey, String> {
+        let edition = self.edition;
+        let own = val.parse().map(|id| ObjectKey { edition, id }).ok();
+        let fighter = own.or_else(|| val.parse().ok());
+        let fighter = fighter.filter(|fighter| (1..=65535).contains(&fighter.id));
+        let fighter = fighter.ok_or_else(|| {
+            format!("invalid --room-fighter value: {val}, expected e.g. 38 or ntsd:38")
+        })?;
+        let home = fighter.edition;
+        if self.room_create && home != edition && !self.guests.contains(&home) {
+            let home = home.as_str();
+            return Err(format!("--room-fighter {val} needs --guests {home}"));
+        }
+        Ok(fighter)
     }
 
     pub const fn usage() -> &'static str {
@@ -313,7 +329,7 @@ impl CliConfig {
            --frames <N>           Exit cleanly after running N frames\n\
            --assets <DIR>         Asset/script root directory (default: ./dist or .)\n\
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
-           --guests <ED,...>      Editions whose fighters play along, offline only\n\
+           --guests <ED,...>      Editions whose fighters play along, also in a new online room\n\
            --scale <1..4>         Initial window scale (default: 1), lower if the screen is too small\n\
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
@@ -333,7 +349,7 @@ impl CliConfig {
            --room-relay <HOST>    Where the relay of the rooms is (default: 127.0.0.1, port 18767)\n\
            --room-name <NAME>     Your name in the room (default: Player and three digits)\n\
            --room-ready           Get ready at once; as the host, start when everybody is ready\n\
-           --room-fighter <ID>    The fighter to take in the room (default: the first one)\n\
+           --room-fighter <ID>    The fighter to take in the room, e.g. 38, or ntsd:38 for a guest\n\
            --room-team <1..4>     The team to join in a versus match (default: one of your own)"
     }
 }
@@ -374,14 +390,44 @@ mod tests {
         }
         for online in [
             "--net-host 0.0.0.0:1",
-            "--net-connect 10.0.0.1:1",
-            "--net-relay 0.0.0.0:1",
             "--room-join 123456",
             "--room-create",
         ] {
-            assert!(parse(online).is_ok());
-            let err = parse(&format!("{online} --guests ntsd")).unwrap_err();
-            assert!(err.contains("not for online ones"), "{online}: {err}");
+            let guests = parse(&format!("{online} --guests ntsd"));
+            assert_eq!(guests, Ok(vec![Edition::Ntsd]), "{online}");
+        }
+    }
+
+    #[test]
+    fn the_fighter_for_a_room_can_come_from_another_edition() {
+        let parse = |args: &str| CliConfig::parse_args(args.split(' ')).map(|cfg| cfg.room_fighter);
+        let ntsd = ObjectKey {
+            edition: Edition::Ntsd,
+            id: 38,
+        };
+        // A number alone is somebody of the edition itself, wherever that stands.
+        for args in [
+            "--room-create --room-fighter 38 --edition ntsd",
+            "--room-create --room-fighter ntsd:38 --guests ntsd",
+            "--room-create --room-fighter ntsd:38 --edition ntsd",
+            "--room-join 123456 --room-fighter ntsd:38",
+        ] {
+            assert_eq!(parse(args), Ok(Some(ntsd)), "{args}");
+        }
+        // Whoever joins a room gets its guests, but a new room only has those that are named.
+        let err = parse("--room-create --room-fighter ntsd:38").unwrap_err();
+        assert!(err.contains("needs --guests ntsd"), "{err}");
+        for bad in [
+            "0",
+            "65536",
+            "-1",
+            "ntsd",
+            "ntsd:",
+            "ntsd:0",
+            "ntsd:65536",
+            "naruto:38",
+        ] {
+            assert!(parse(&format!("--room-fighter {bad}")).is_err(), "{bad}");
         }
     }
 
@@ -455,7 +501,8 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
         let cfg = parse(&["--room-fighter", "11", "--room-team", "4"]).expect("valid cli");
-        assert_eq!((cfg.room_fighter, cfg.room_team), (Some(11), Some(4)));
+        let davis = "ver1:11".parse().ok();
+        assert_eq!((cfg.room_fighter, cfg.room_team), (davis, Some(4)));
         for bad in [
             ["--room-team", "5"],
             ["--room-team", "0"],

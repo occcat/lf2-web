@@ -136,7 +136,8 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
   const cookie = (address, nonce, minute) => createHmac('sha256', secret)
     .update(address + '/' + nonce + '/' + minute).digest('base64url').slice(0, 24);
   udp.on('message', (packet, remote) => {
-    if (packet.length > MAX_DATAGRAM) return;
+    // Nothing can be sent back to port 0, and trying to would throw.
+    if (packet.length > MAX_DATAGRAM || !remote.port) return;
     const msg = read(packet);
     if (!msg) return;
     const key = remote.address + ':' + remote.port;

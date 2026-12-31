@@ -192,7 +192,8 @@ export class Rooms {
       }
     }
     const poll = msg.type === 'check' && g.audit?.frame === msg.frame ? g.audit : g.barrier;
-    if (poll?.frame !== msg.frame || poll.votes.has(p)) return;
+    // Without a poll there is nothing to vote on, whatever frame the message names or fails to name.
+    if (!poll || poll.frame !== msg.frame || poll.votes.has(p)) return;
     const vote = {hash: msg.hash, result: msg.type === 'finish' ? msg.result : null};
     poll.votes.set(p, vote);
     if (poll.votes.size < room.members.length) return;

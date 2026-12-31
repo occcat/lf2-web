@@ -20,7 +20,7 @@ impl OnTime {
         Self {
             #[cfg(target_os = "macos")]
             _activity: NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-                // Without the second one they are up to a few milliseconds late in the background.
+                // The second one asks for the most exact timers that the system has.
                 NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
                     | NSActivityOptions::LatencyCritical,
                 &NSString::from_str("A match with other players"),

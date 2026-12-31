@@ -17,10 +17,12 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
   const peers = new Set(), sessions = new Map(), udpPeers = new Map();
   const originOK = origin => !origin || origins.includes(origin) ||
     /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
-  const peerFor = (write, end) => {
+  // `behind` tells whether much of what was sent has not got through yet. Well before the peer is closed for that, there
+  // is no point in sending what may as well be lost.
+  const peerFor = (write, end, behind) => {
     // Polls keep an idle seat alive but must not consume command refill time.
     const peer = {
-      last: Date.now(), refilledAt: Date.now(), allowance: 200,
+      last: Date.now(), refilledAt: Date.now(), allowance: 200, behind,
       send: data => { if (peers.has(peer)) write(data); },
       close: () => {
         if (!peers.delete(peer)) return;
@@ -62,7 +64,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       session.peer = peerFor(data => {
         if (session.events.length >= 192) return session.peer.close();
         session.events.push({id: ++session.cursor, data});
-      }, () => sessions.delete(id));
+      }, () => sessions.delete(id), () => session.events.length >= 96);
       sessions.set(id, session);
       return reply(201, {token: id, protocol: PROTOCOL});
     }
@@ -101,7 +103,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       const peer = peerFor(message => {
         if (stream.bufferedAmount > 128 * 1024) return peer.close();
         stream.send(JSON.stringify(message));
-      }, () => stream.terminate());
+      }, () => stream.terminate(), () => stream.bufferedAmount > 32 * 1024);
       stream.on('message', (data, binary) => binary ? peer.close() : peer.receive(read(data)));
       stream.on('error', peer.close).on('close', peer.close);
     });
@@ -114,7 +116,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
     const peer = peerFor(data => {
       if (socket.writableLength > 128 * 1024) return peer.close();
       socket.write(JSON.stringify(data) + '\n');
-    }, () => socket.destroy());
+    }, () => socket.destroy(), () => socket.writableLength > 32 * 1024);
     let line = '';
     socket.on('data', chunk => {
       line += chunk;
@@ -149,7 +151,8 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       if (udpPeers.get(key)?.channel.id !== msg.id) {
         if (peers.size >= maxPeers) return;
         udpPeers.get(key)?.close();
-        const peer = peerFor(data => peer.channel.send(data), () => udpPeers.delete(key));
+        const peer = peerFor(data => peer.channel.send(data), () => udpPeers.delete(key),
+          () => peer.channel.pending.size >= 48);
         peer.channel = new Ordered(msg.id, write, peer.receive, peer.close);
         udpPeers.set(key, peer);
       }

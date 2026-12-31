@@ -8,6 +8,7 @@
 use lf2_app::{
     Lf2App, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SceneId, START_HP_CHOICES,
 };
+use lf2_core::GameMode;
 use serde_json::{json, Value};
 
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
@@ -31,6 +32,8 @@ const MODES: [&str; 3] = ["Versus", "Stage", "Survival"];
 const DIFFICULTIES: [(i64, &str); 4] =
     [(2, "Easy"), (1, "Normal"), (0, "Difficult"), (-1, "Crazy")];
 const TEAMS: [&str; 5] = ["", "Red", "Blue", "Green", "Yellow"];
+/// The bit of Attack in the buttons that a client sends for a frame.
+const ATTACK_KEY: i32 = 0x08;
 /// What the fighters of a versus match start with unless the host of the room says otherwise.
 const DEFAULT_HP: i64 = START_HP_CHOICES[0] as i64;
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -782,7 +785,13 @@ impl RoomClient {
 
     /// Sends the buttons that this player holds for `frame`.
     fn input(&mut self, app: &mut Lf2App, frame: u32) {
-        let keys = app.online_input();
+        let mut keys = app.online_input();
+        // The score board of a versus match waits for its host to say what follows. Nobody sits
+        // at an unattended client, so it leaves, which ends the match if it is the host.
+        let decided = app.world.mode == GameMode::Vs && app.world.round_counter >= 144;
+        if self.unattended && decided {
+            keys |= ATTACK_KEY;
+        }
         self.post("input", json!({"frame": frame, "keys": keys}));
     }
 
@@ -1859,6 +1868,24 @@ mod tests {
             said.iter().any(|text| text.contains("that much health")),
             "{said:?}"
         );
+    }
+
+    #[test]
+    fn an_unattended_client_leaves_the_score_board_of_a_versus_match() {
+        let mut seated = Seated::joined();
+        seated.start_match(0, 1);
+        seated.sent();
+        let mut keys = |seated: &mut Seated, frame: u32| {
+            seated.client.input(&mut seated.app, frame);
+            seated.sent().pop().unwrap()["keys"].as_i64().unwrap()
+        };
+        seated.client.set_unattended(true);
+        assert_eq!(keys(&mut seated, 1), 0, "the fight is still on");
+        seated.app.world.round_counter = 144;
+        assert_eq!(keys(&mut seated, 2), 0x08);
+        // Somebody who watches chooses for themselves.
+        seated.client.set_unattended(false);
+        assert_eq!(keys(&mut seated, 3), 0);
     }
 
     #[test]

@@ -719,22 +719,21 @@ mod tests {
                 let all = (first..MAX_OBJECTS).filter(|&slot| pool.exists[slot]);
                 assert!(pool.occupied_from(first).eq(all));
 
-                let changes: Vec<usize> = (0..MAX_OBJECTS)
-                    .map(|_| noise.next_range(400) as usize)
-                    .collect();
+                // The slot that is filled or emptied while the loop is at `slot`.
+                let changed_at = |slot: usize| (slot * 177 + 31) % MAX_OBJECTS;
                 let mut expected = Vec::new();
                 let mut plain = pool.clone();
                 for slot in first..MAX_OBJECTS {
                     if plain.exists[slot] {
                         expected.push(slot);
-                        plain.exists[changes[slot]] ^= true;
+                        plain.exists[changed_at(slot)] ^= true;
                     }
                 }
                 let mut found = Vec::new();
                 let mut slots = OccupiedSlots::from(first);
                 while let Some(slot) = slots.next(&pool) {
                     found.push(slot);
-                    pool.exists[changes[slot]] ^= true;
+                    pool.exists[changed_at(slot)] ^= true;
                 }
                 assert_eq!(found, expected);
             }

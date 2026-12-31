@@ -26,8 +26,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
   let match = null, frame = 0, finished = false;
   let draft = {}, pings = 0, pongs = 0;
+  // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
+  // later than they arrive, and it finds an input delay by itself from the round trips that the players report.
+  let rev = 0;
+  let trips = [], reported = []; // The last round trips of this computer, and what each seat reported.
   let lineup = '', percent = null, eager = false; // See collect().
   const now = () => Math.floor(performance.now()) >>> 0;
+  // Half of the round trips take no longer than the first number, and 19 of 20 no longer than the second.
+  function spread() {
+    const sorted = [...trips].sort((a, b) => a - b);
+    return [.5, .95].map(part => sorted[Math.ceil(part * sorted.length) - 1]);
+  }
   function notice(text = '', error = false) {
     message.dataset.error = String(error);
     message.textContent = text;
@@ -90,7 +99,16 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   function beat() {
     pings++;
-    send({type:'ping', time:now()});
+    send({type:'ping', time:now(), ...(trips.length && {rtt: Math.min(spread()[1], 9999)})});
+  }
+  function showTrips() {
+    const [middle, most] = spread();
+    ping.textContent = !trips.length ? '' : (middle === most ? most : middle + '–' + most) + ' ms';
+    // Only the texts: drawing the room anew would close a list of choices that is open.
+    for (let i = 0; i < 4; i++) {
+      const place = byId('netTrip' + i);
+      if (place) place.textContent = Number.isInteger(reported[i]) ? reported[i] + ' ms' : '';
+    }
   }
   const view = () => ({...room, config: draft.config ?? structuredClone(room.config),
     players: room.players.map((player, i) => i === room.slot ? {...player, ...draft.select} : player)});
@@ -126,6 +144,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   const maps = mode => mode === 2 ? {50: '无限波次'} : mode === 1
     ? Object.fromEntries(catalog.stages.map(id => [id, '第 ' + (Math.floor(id / 10) + 1) + '–' + (id % 10 + 1) + ' 关']))
     : Object.fromEntries(catalog.maps.map(m => [m.id, m.name || '场地 ' + m.id]));
+  // 0 stands for a delay that the relay finds when a match begins. A relay that cannot do so never says `auto`.
+  const delays = c => ({...(rev >= 2 && {0: c.auto ? `自动（当前 ${c.delay} 帧）` : '自动'}),
+    ...Object.fromEntries(Array.from({length: 8}, (_, i) => [i + 1, i + 1 + ' 帧']))});
   function render() {
     if (busy) {
       main.innerHTML = '<footer><button id="netLeave">取消连接</button></footer>';
@@ -140,14 +161,15 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     byId('netTitle').textContent = editions[edition] + ' · ' +
       ({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase];
     c.hp ??= 500;
-    const rule = (key, label, list) => `<label>${label}${select(key, label, list, c[key], !host || !lobby)}</label>`;
+    const rule = (key, label, list) => `<label>${label}${select(key, label, list, key === 'delay' && c.auto ? 0 : c[key], !host || !lobby)}</label>`;
     const seats = [...players, ...c.bots].map((player, i) => {
       const bot = i >= players.length, own = slot === i;
       const editable = lobby && (bot ? host : own);
       const num = i - players.length;
       const tag = bot ? '电脑' : esc(player.name) + (own ? ' <small>我</small>' : '');
       const state = bot ? (editable ? `<button class="remove" data-remove="${num}">移除</button>` : '<small>电脑</small>')
-        : !player.connected ? '<small>掉线</small>' : player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>';
+        : '<span>' + (!player.connected ? '<small>掉线</small>' : player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>') +
+          `<small id="netTrip${i}" title="往返延迟，20 次里有 19 次不超过"></small></span>`;
       const team = c.mode ? '同队' : teams[player.team];
       return `<div class="seat">
         <b>${bot ? 'AI' : 'P' + (i + 1)}</b><span title="${esc(player.name || '电脑')}">${tag}${i === 0 ? ' <small>房主</small>' : ''}</span>
@@ -166,7 +188,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       ${rule('mode', '玩法', modes)}${rule('map', c.mode ? '关卡' : '地图', maps(c.mode))}
       ${rule('difficulty', '难度', {2:'简单', 1:'普通', 0:'困难', '-1':'疯狂'})}
       ${c.mode ? '' : rule('hp', '血量', health)}
-      ${rule('delay', '输入缓冲', Object.fromEntries(Array.from({length:8}, (_,i) => [i+1, i+1+' 帧'])))}
+      ${rule('delay', '输入缓冲', delays(c))}
     </div>
     <div class="seats">${seats.join('')}</div>
     <div class="row"><small>${status}</small><div class="spacer"></div>
@@ -181,6 +203,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       catch { notice('请手动复制房间号 ' + room.code); }
     };
     byId('netLeave').onclick = leave;
+    showTrips();
     if (!lobby) {
       byId('netBack').onclick = hide;
       return;
@@ -211,6 +234,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           rules({mode: value, map: defaultMap(value)});
           return render(); // The other choices depend on it.
         }
+        if (key === 'delay') return rules(value ? {auto: false, delay: value} : {auto: true});
         if (!index) return rules({[key]: value});
         const seat = Number(index) === slot ? mine : bots[index - players.length];
         seat[key] = value;
@@ -227,7 +251,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   async function load(edition) {
     if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
     if (game.getEdition() !== edition || !game.isReady()) await game.switchEdition(edition);
-    if (!Module._lf2_web_online_build) throw new Error('引擎未更新，请重新构建游戏');
+    if (!Module._lf2_web_online_play) throw new Error('引擎未更新，请重新构建游戏');
     catalog = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
     const data = manifest();
     fighters = Object.fromEntries(catalog.fighters.map(id => {
@@ -282,11 +306,42 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     };
     poll();
   }
+  // Frames wait in the engine for their time, so that the unevenness of the network is not on the screen. In a hidden
+  // page nothing calls for them, and nobody sees them: there they are played as they arrive.
+  function pace(paced = rev >= 2 && !document.hidden) {
+    if (!match) return;
+    Module._lf2_web_online_pace(Number(paced));
+    play();
+  }
+  // Plays the frames whose time has come. The states are compared right after the frame that they belong to.
+  function play(time = performance.now()) {
+    while (match && !finished) {
+      const result = Module._lf2_web_online_play(time);
+      if (!result) return;
+      if (result < 0) throw new Error('引擎无法推进对局');
+      frame++;
+      if (result === 2) check('finish');
+      else if (frame % 60 === 0) check();
+    }
+  }
+  function attempt(work) {
+    try {
+      work();
+    } catch (err) {
+      if (match) {
+        post('abort');
+        finished = true; // Nothing more of it is played until the relay has ended it.
+      } else leave();
+      notice(err.message, true);
+      show();
+    }
+  }
   function prepare(msg) {
     const {mode, map, difficulty, hp = 500} = msg.config;
     if (!Number.isInteger(msg.config.delay) || msg.config.delay < 1 || msg.config.delay > 8 ||
         !Array.isArray(msg.slots) || msg.slots.length < 2 || msg.slots.length > 8)
       throw new Error('服务返回的对局设置无效');
+    pace(false); // What is still waiting belongs to the time before the break.
     const restart = !match || match.game !== msg.game || frame > msg.frame || finished;
     match = msg;
     if (restart) {
@@ -316,7 +371,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   function receive(m) {
     if (m.type === 'pong') {
-      ping.textContent = ((now() - m.time) >>> 0) + ' ms';
+      trips = [...trips.slice(-39), (now() - m.time) >>> 0];
+      if (m.rtts) reported = m.rtts;
+      showTrips();
       if (++pongs === draft.until) {
         const before = JSON.stringify(view());
         draft = {};
@@ -329,6 +386,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } else if (m.type === 'seat') {
       resume = {ticket: m.ticket, edition: game.getEdition()};
       store('resume', JSON.stringify(resume));
+      rev = m.rev ?? 1;
       deadline = 0;
       notice();
     } else if (m.type === 'left') {
@@ -336,6 +394,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } else if (m.type === 'room') {
       const entering = busy;
       if (room && m.players.length > room.players.length) notice();
+      if (room?.players.length !== m.players.length) reported = []; // The seats have moved up.
       // Everybody has to look at new rules or players before being ready. The host has seen the rules already.
       if (room?.players.length !== m.players.length ||
           m.slot && JSON.stringify(room.config) !== JSON.stringify(m.config)) eager = false;
@@ -378,11 +437,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       } else if (m.type === 'go') {
         notice();
         hide();
+        pace();
         for (let i = 1; i <= match.config.delay; i++) input(frame + i);
       } else if (m.type === 'frame' && !finished) {
-        if (advance(m.frame, m.keys) === 2) return check('finish');
-        if (frame % 60 === 0) check();
-        input(frame + match.config.delay);
+        if (!Module._lf2_web_online_receive(performance.now(), m.frame, ...m.keys)) throw new Error('对局帧顺序异常');
+        play();
+        // The input does not wait for its frame to be played. That would make the way to the relay longer.
+        if (!finished) input(m.frame + match.config.delay);
       }
     }
   }
@@ -395,7 +456,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const old = socket;
     socket = null;
     old?.close();
-    ping.textContent = '';
+    trips = [];
+    reported = [];
+    showTrips();
     draft = {};
     pings = pongs = 0;
   }
@@ -450,7 +513,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         if (socket !== ws) return;
         if (action === 'resume') send({...base, type: action, ticket: resume.ticket});
         else if (action === 'join') send({...base, type: action, code});
-        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, hp:500, bots:[]}});
+        else send({...base, type:'create', config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[]}});
       } catch (err) {
         if (socket === ws) reset(err.message);
       }
@@ -464,16 +527,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     ws.onmessage = event => {
       if (socket !== ws) return;
       lastMessage = Date.now();
-      try {
+      attempt(() => {
         const m = JSON.parse(event.data);
         if (m.type === 'found' && type === 'join' && busy && code === m.code) join('join', m.edition);
         else receive(m);
-      } catch (err) {
-        if (match) post('abort');
-        else leave();
-        notice(err.message, true);
-        show();
-      }
+      });
     };
     ws.onclose = () => {
       if (socket !== ws) return;
@@ -481,9 +539,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       else reconnect();
     };
     heartbeat = setInterval(() => {
-      if (Date.now() - lastMessage > 9000) reconnect();
-      else beat();
-    }, 2000);
+      if (Date.now() - lastMessage > 9000) return reconnect();
+      beat();
+      attempt(play); // For a page that is not hidden and is not drawn either, or the last frames would never be played.
+    }, 500);
   }
   function enter(type) {
     if (busy || room) return;
@@ -513,7 +572,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   document.addEventListener('focusin', clearForControl);
   modal.onclose = () => { clearInput(); canvas.focus(); };
   window.addEventListener('blur', clearInput);
-  document.addEventListener('visibilitychange', clearInput);
+  document.addEventListener('visibilitychange', () => { clearInput(); attempt(pace); });
+  Module.beforeFrame = time => attempt(() => play(time));
   window.addEventListener('pagehide', disconnect);
   window.addEventListener('pageshow', e => { if (e.persisted && resume) reconnect(); });
   return {

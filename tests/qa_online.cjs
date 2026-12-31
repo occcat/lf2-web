@@ -181,7 +181,7 @@ function checkPace(a, b) {
   play(now);
   assert.equal(played.length, 600);
   const longest = times => Math.max(...times.slice(61, -3).map((time, i) => time - times[i + 60]));
-  assert.ok(longest(arrivals) > 60 && longest(played) < 45, `${longest(arrivals)} and ${longest(played)} ms`);
+  assert.ok(longest(arrivals) > 50 && longest(played) < 40, `${longest(arrivals)} and ${longest(played)} ms`);
 }
 
 function checkGame(a, b, game, ticks) {

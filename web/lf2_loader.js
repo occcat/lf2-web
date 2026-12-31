@@ -14,6 +14,7 @@
     'lf2_web_set_subtick_interpolation',
     'lf2_web_set_clean_bgm',
     'lf2_web_set_edition_index',
+    'lf2_web_set_guests',
     'lf2_web_reload_edition',
     'lf2_web_set_p1_preset',
     'lf2_web_set_master_volume',
@@ -297,6 +298,16 @@
     return withTempBytes(enc.encode(text), function (ptr, len) {
       return Boolean(wasmExports.lf2_web_restore_controls(ptr, len));
     });
+  };
+
+  // Names the editions whose fighters play along from the next loading of an edition on, or none. Returns those that
+  // will: none if the engine cannot do that. Their data has to be under guest/<edition>/ by then.
+  Module.setGuests = function setGuests(editions) {
+    if (typeof wasmExports.lf2_web_set_guests !== 'function') return [];
+    withTempBytes(enc.encode(editions.join(',')), function (ptr, len) {
+      wasmExports.lf2_web_set_guests(ptr, len);
+    });
+    return editions;
   };
 
   // What the game needs when, see docs/loading.md. Paths are those of the manifests.

@@ -79,7 +79,7 @@ node tools/qa_golden.cjs
 | `target/qa/qa.wasm` | `wasm-qa` | 与 `release` 相同，单独的输出目录让两版 Wasm 交替构建时不必重做 LTO |
 | `target/desktop/` | `desktop` | 全部按速度优化，保留符号名 |
 
-`PATH` 中没有 `wasm-opt` 时仍能构建，脚本会打印 `[WARN]`，此时的体积和速度都不是发布水平。CI 没有安装 `wasm-opt`，日志里的 Wasm 大小不能当作发布体积引用。
+`PATH` 中没有 `wasm-opt` 时仍能构建，脚本会打印 `[WARN]`，此时的体积和速度都不是发布水平。CI 没有安装 `wasm-opt`，日志里的 Wasm 大小不能当作发布体积引用。[远程执行机](#在远程执行机上运行)也可能没装，在那里构建交付用的产物时，先把 Binaryen 的 `wasm-opt` 带过去并放进 `PATH`，构建后确认日志里写着「已执行 wasm-opt」。
 
 改动 `lf2-golden` 或 `lf2-testkit` 后，可单独确认两者能编译到 wasm32。上文带 `--features qa` 的 clippy 也会检查这一点。
 
@@ -479,6 +479,7 @@ node relay/qa-desktop.mjs
    node relay/qa-line.mjs --port 18770 --trip 70 --jitter 20
    ```
 
+   网页用网址参数 `ed` 选版本，例如 `?ed=vanilla`。写成 `edition` 不会报错，打开的是默认的凯特原版模式（`ver1`）。开局后用 `__lf2KateWeb.getEdition()` 核对，和结果记在一起。
 2. 开局后，在前台那一页里运行 [qa-probe.mjs](../relay/qa-probe.mjs) 的 `probe`，它自己按左右键，默认 20 秒后返回结果。`ego-browser` 的 `page.evaluate` 最多等 15 秒，要先启动，过后再取。
 3. 打开 `http://127.0.0.1:18770/` 看每页每秒最多发了多少条消息。
 
@@ -491,7 +492,7 @@ node relay/qa-desktop.mjs
 
 `pictures` 明显低于屏幕刷新率时，这一页在后台或者机器太忙，其余数字不能用。记录期间不要截图，也不要编译。
 
-2026 年 12 月 31 日的参考值，M4 Max、两个无界面 Chromium 网页、原版数据、抖动 20 毫秒，锁步的输入缓冲为自动，每组 14 秒：
+2026 年 12 月 31 日的参考值，M4 Max、两个无界面 Chromium 网页、凯特原版模式（`ver1`）、抖动 20 毫秒，锁步的输入缓冲为自动，每组 14 秒。版本是推断的：当时网址误写成 `?edition=vanilla`，同样写法的其他几次测试打开的都是 `ver1`，而这一次没有记下指纹。
 
 | 往返延迟 | 同步方式 | 按键到画面，中位 / 95% | 推进间隔，中位 / 95% / 标准差 | 需要修正的帧 |
 | --- | --- | --- | --- | --- |

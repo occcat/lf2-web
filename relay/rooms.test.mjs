@@ -1055,6 +1055,17 @@ test('nobody is told to start a match that has ended while the news went round',
   assert(a.events.indexOf(a.last('ended')) > a.events.indexOf(a.last('prepare')));
 });
 
+test('nobody is left with old news when a line breaks while the news goes round', () => {
+  const {team: [a, b, c, d], rooms} = apart([1, 1, 1, 1]);
+  const {send} = b;
+  b.send = m => { b.send = send; rooms.detach(b); };
+  a.post({type: 'ready', ready: true});
+  for (const [slot, p] of [[0, a], [2, c], [3, d]]) {
+    assert.deepEqual([p.last('room').slot, p.last('room').players.map(p => p.connected)], [slot, [true, false, true, true]]);
+    assert.equal(p.last('room').players[0].ready, true);
+  }
+});
+
 test('cancelling and leaving end a rollback match as any other, and what comes late is ignored', () => {
   for (const [end, reason] of [[{type: 'abort'}, /已取消/], [{type: 'leave'}, /已离开/], [{type: 'desync', frame: 5}, /不一致/]]) {
     const {team: [a, b], room, begin} = apart([1, 1]), g = begin();

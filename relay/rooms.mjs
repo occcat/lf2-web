@@ -26,13 +26,14 @@ const validName = s => typeof s === 'string' && s.trim().length && s.length <= 1
 const validBuild = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const reject = (peer, error) => peer.send({type: 'error', error});
 const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
-const publish = room => everybodyInRoom(room, {
-  type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
-  phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb}) =>
-    ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb})})),
-});
-function everybodyInRoom(room, message) {
-  room.members.forEach((member, slot) => member.peer?.send({...message, slot}));
+function publish(room) {
+  const news = room.news = {
+    type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
+    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb}) =>
+      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb})})),
+  };
+  // A line can turn out to be dead when it is written to. By then everybody has been told, and this is old.
+  room.members.forEach((member, slot) => { if (room.news === news) member.peer?.send({...news, slot}); });
 }
 
 // In milliseconds: how long a frame lasts, and how often server.mjs calls `tick`.

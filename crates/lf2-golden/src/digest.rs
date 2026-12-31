@@ -141,6 +141,27 @@ pub fn world_differences(left: &WorldState, right: &WorldState) -> Vec<String> {
     out
 }
 
+/// Compares every field. Much faster than two `WorldDigest`s in a debug build.
+pub fn identical(left: &WorldState, right: &WorldState) -> bool {
+    let outside_the_pool = |world: &WorldState| {
+        let mut hasher = Hasher::default();
+        digest_outside_the_pool(world, &mut hasher);
+        hasher.finish()
+    };
+    left.pool == right.pool && outside_the_pool(left) == outside_the_pool(right)
+}
+
+/// Names the first few differences, for a failure message.
+pub fn describe_differences(want: &WorldState, got: &WorldState) -> String {
+    let differences = world_differences(want, got);
+    let shown = differences.len().min(12);
+    format!(
+        "{} differences\n  {}",
+        differences.len(),
+        differences[..shown].join("\n  ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

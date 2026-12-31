@@ -84,7 +84,7 @@
 
 ## 别的版本的角色
 
-一个版本的角色可以作为客方，到正在玩的版本里出场。网页这边已经接好，左侧菜单里的“互联”就是开关，默认关闭。**引擎的接口还没有实现**，所以开关现在是灰的，写着“引擎尚未支持”，加载任何版本都与上文完全相同。这一节是接上时的约定。
+一个版本的角色可以作为客方，到正在玩的版本里出场。左侧菜单里的“互联”就是开关，默认关闭，关闭时加载任何版本都与上文完全相同。桌面端用 [`--guests`](#桌面端)。
 
 主方是正在玩的版本，客方只带对象：角色和他们的飞行物、召唤物、武器，也就是 `.dat`、贴图和音效。场地、关卡、界面和配乐都用主方的。哪些版本做主方、哪些做客方没有限制，也可以同时有几个客方。
 
@@ -112,13 +112,15 @@ const manifest = await loadManifest('ver1', guests, path => fetchJson(path));
 
 引擎里的编号是另一回事：第一个客方的对象在原编号上加 `GUEST_ID_SPAN`，第二个加两倍，依此类推。状态里的 `charId`、`battleAssets` 的参数都是这种编号。页面用同一个数换算，“已选玩家”才认得出客方角色，测试会核对两边相等。
 
+引擎里另有几处按客方自己的版本和原编号处理：谁是不用解锁就能选的英雄，“随机”和演示会抽到谁，以及火影版幻术的镜头和幕布。打开互联后，客方的英雄排在主方全部角色后面，“随机”也会抽到他们。
+
 ### 页面上的开关
 
 [web/index.html](../web/index.html) 的 `GUESTS_OF` 写着谁可以到谁那里做客，现在只有凯特版的三个模式可以带上火影版的角色。拨动开关等于重新载入当前版本，回到标题画面，和切换版本一样。
 
 | 正在玩的版本 | 开关 |
 | --- | --- |
-| `ver1`、`ver2`、`ver3` | 可以拨动。引擎没有 `lf2_web_set_guests` 时是灰的，写着“引擎尚未支持” |
+| `ver1`、`ver2`、`ver3` | 可以拨动。旧引擎没有 `lf2_web_set_guests`，这时是灰的，写着“引擎尚未支持” |
 | `ntsd` | 灰的，写着“稍后提供” |
 | `vanilla` | 灰的，写着“此版本不支持” |
 
@@ -134,7 +136,20 @@ const manifest = await loadManifest('ver1', guests, path => fetchJson(path));
 3. `assets.begin(edition, urls, manifest.guests)`，见[写入与清理](#写入与清理)。
 4. 招式表用 `<img>` 显示头像，认头像的 `PORTRAIT` 要能认出带前缀的路径。`openingFiles` 认配乐时也一样。
 
-单元测试是 [tests/guest_editions.test.cjs](../tests/guest_editions.test.cjs) 和 [tests/interlink_page.test.cjs](../tests/interlink_page.test.cjs)。引擎那一侧见 [`lf2_web_set_guests`](#客方lf2_web_set_guestseditions_ptr-editions_len)。
+单元测试是 [tests/guest_editions.test.cjs](../tests/guest_editions.test.cjs) 和 [tests/interlink_page.test.cjs](../tests/interlink_page.test.cjs)。引擎那一侧见 [`lf2_web_set_guests`](#客方lf2_web_set_guestseditions_ptr-editions_len)，测试是 [guests.rs](../crates/lf2-app/tests/guests.rs)。
+
+### 桌面端
+
+```bash
+lf2-desktop --assets dist --edition ver3 --guests ntsd
+```
+
+`--guests` 接受用逗号分隔的几个版本，不能包含主方自己。文件从 `--assets` 的目录里取：
+
+- **打包好的 `dist/`**：按 `guests/<版本>.json` 挂载那份名单上的文件。没有名单时先运行 `python tools/build_assets.py --guests-only`。
+- **未打包的游戏目录**：客方的文件放在它下面的 `guest/<版本>/`，里面的结构与原来的游戏目录相同。
+
+客方的文件缺了任何一个都不启动，并说明缺什么。互联只用于本机对战：`--guests` 不能和 `--net-*`、`--room-*` 的联机选项一起用，从菜单进入联机大厅时，创建、连接和进房间都会被拒绝。
 
 ## 持久缓存
 
@@ -283,13 +298,16 @@ python tools/storage_server.py
 
 ### 客方：`lf2_web_set_guests(editions_ptr, editions_len)`
 
-引擎**还没有实现**这个接口，这里是网页加载时所依据的约定，背景见[别的版本的角色](#别的版本的角色)。
+背景见[别的版本的角色](#别的版本的角色)。
 
 | 项目 | 约定 |
 | --- | --- |
 | `editions_ptr`、`editions_len` | 客方的版本，UTF-8 文本，用逗号分隔，例如 `ntsd`。没有客方时长度是 0，指针也是 0 |
 | 何时生效 | 下一次载入版本时，也就是第一次的 `main` 或之后的 `lf2_web_reload_edition`。在那之前正在玩的版本不受影响 |
 | 载入前要写好 | `guest/<版本>/data/data.txt` 和它的对象表列出的 `.dat`。贴图和音效可以晚到 |
+| 返回值 | 认得出的版本有几个。认不出的名字会跳过 |
+| 载入失败 | 客方的 `data.txt` 不在、客方就是主方自己或重复时，整个版本都不载入，`lf2_web_reload_edition` 返回 0 |
+| 房间比赛中 | 不起作用，与换版本一样 |
 | 路径 | 引擎读客方的 `.dat` 时，给它提到的贴图和音效加上同样的前缀。所有查询返回的客方路径也带前缀 |
 | 启动层 | 客方的贴图和音效都要列在 [`late`](#启动层lf2_web_asset_layers) 里。漏掉的会被当成标题画面要用的，玩家要等它们下载完 |
 

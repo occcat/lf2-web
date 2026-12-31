@@ -4,8 +4,11 @@
 //! Supports mounting assets from either:
 //! 1. Web CAS + Manifest layout (`<assets>/manifests/<edition>.json` -> `<assets>/cas/*`), or
 //! 2. Raw LF2 directory layout (`<assets>/data/data.txt`, `bg/`, `sprite/`, `data/`).
+//!
+//! The files of guests come from the same place: `<assets>/guests/<edition>.json` names those that
+//! their fighters need, and a raw directory has them in `guest/<edition>/`.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -13,9 +16,11 @@ use std::path::{Path, PathBuf};
 use lf2_app::{HostCallbackEvent, Lf2App, RecentServers};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
+use lf2_data::guest_path;
 use lf2_net::MatchLobby;
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_stream::{CasDiskCache, NativePackLoader};
+use serde_json::Value;
 
 use crate::host::{BgmCommand, DesktopEngineHost};
 use crate::room::RoomClient;
@@ -61,15 +66,42 @@ impl AppDesktopHost {
     /// Creates a new `AppDesktopHost`, mounting available assets from `assets_dir` for `edition`
     /// and running `Lf2App::startup()`.
     pub fn load(assets_dir: PathBuf, edition: Edition) -> Result<Self, String> {
+        Self::load_with_guests(assets_dir, edition, &[])
+    }
+
+    /// Like [`Self::load`], and the fighters of `guests` play along.
+    pub fn load_with_guests(
+        assets_dir: PathBuf,
+        edition: Edition,
+        guests: &[Edition],
+    ) -> Result<Self, String> {
         let mut app = Lf2App::new(edition, false);
-        let mounted_files = mount_assets_into_vfs(&assets_dir, edition, &mut app.vfs)?;
+        let mut mounted_files = mount_assets_into_vfs(&assets_dir, edition, &mut app.vfs)?;
+        // Without the edition itself there is nothing to be a guest of.
+        if mounted_files > 0 {
+            for &guest in guests {
+                mounted_files += mount_guest_into_vfs(&assets_dir, guest, &mut app.vfs)?;
+            }
+        }
+        let names: Vec<&str> = guests.iter().map(|guest| guest.as_str()).collect();
+        app.set_guests(&names.join(","));
         let _ = app.startup();
-        Ok(Self::new(app, assets_dir, mounted_files))
+        match &app.load_error {
+            Some(err) if mounted_files > 0 && !guests.is_empty() => Err(err.to_string()),
+            _ => Ok(Self::new(app, assets_dir, mounted_files)),
+        }
+    }
+
+    /// Why this game cannot be played online, for the lobby.
+    pub(crate) fn offline_only(&self) -> Option<&'static str> {
+        let has_guests = self.app.guests().next().is_some();
+        has_guests.then_some("Not with --guests. Start the game without it.")
     }
 
     pub(crate) fn new(app: Lf2App, assets_dir: PathBuf, mounted_files: usize) -> Self {
+        let guests: String = app.guests().map(|g| format!(" + {}", g.as_str())).collect();
         let title = format!(
-            "LF2 · Pure Rust 64-Bit ({}{})",
+            "LF2 · Pure Rust 64-Bit ({}{guests}{})",
             app.edition().as_str(),
             if app.manifest_loaded {
                 ""
@@ -411,7 +443,7 @@ pub fn mount_assets_into_vfs(
 ) -> Result<usize, String> {
     // 1. Check CAS + Manifest layout
     if let Some((dist, manifest)) = find_manifest(assets_dir, edition) {
-        return mount_cas_manifest(&dist, &manifest, vfs);
+        return mount_cas_manifest(&dist, &manifest, vfs, |path| Some(path.to_owned()));
     }
 
     // 2. Check raw LF2 directory layout (`<assets_dir>/data/data.txt`)
@@ -420,6 +452,51 @@ pub fn mount_assets_into_vfs(
     }
 
     Ok(0)
+}
+
+/// Mounts the files that the fighters of `guest` need where the engine looks for them. They all have
+/// to be there, or somebody would be invisible in the middle of a match.
+fn mount_guest_into_vfs(
+    assets_dir: &Path,
+    guest: Edition,
+    vfs: &mut MemoryVfs,
+) -> Result<usize, String> {
+    let name = guest.as_str();
+    let Some((dist, manifest)) = find_manifest(assets_dir, guest) else {
+        // A raw directory was mounted as a whole.
+        let table = guest_path(guest, "data/data.txt");
+        if vfs.exists(&table) {
+            return Ok(0);
+        }
+        let dir = assets_dir.display();
+        return Err(format!(
+            "no files of the guest {name}: {dir} has neither manifests/{name}.json nor {table}"
+        ));
+    };
+    let list = dist.join("guests").join(format!("{name}.json"));
+    let failed = |err: &dyn std::fmt::Display| {
+        let list = list.display();
+        format!("read {list}: {err}. Make it with  python tools/build_assets.py --guests-only")
+    };
+    let text = fs::read_to_string(&list).map_err(|err| failed(&err))?;
+    let content: Value = serde_json::from_str(&text).map_err(|err| failed(&err))?;
+    let paths = content["paths"].as_array().into_iter().flatten();
+    let paths: HashSet<&str> = paths.filter_map(Value::as_str).collect();
+    if paths.is_empty() {
+        return Err(failed(&"it names no files"));
+    }
+    let count = mount_cas_manifest(&dist, &manifest, vfs, |path| {
+        paths.contains(path).then(|| guest_path(guest, path))
+    })?;
+    if count < paths.len() {
+        let missing = paths.len() - count;
+        return Err(format!(
+            "{missing} files of the guest {name} are missing from {}. \
+             Make them again with  python tools/build_assets.py",
+            dist.display()
+        ));
+    }
+    Ok(count)
 }
 
 /// Finds the manifest of `edition` in `assets_dir` or in `dist/` below it. Returns the folder with
@@ -435,10 +512,13 @@ pub(crate) fn find_manifest(assets_dir: &Path, edition: Edition) -> Option<(Path
         .find(|(_, manifest)| manifest.is_file())
 }
 
+/// Mounts the files of a manifest under the names that `place` gives them, and leaves those out for
+/// which it has none.
 fn mount_cas_manifest(
     dist_root: &Path,
     manifest_path: &Path,
     vfs: &mut MemoryVfs,
+    place: impl Fn(&str) -> Option<String>,
 ) -> Result<usize, String> {
     let text = fs::read_to_string(manifest_path)
         .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
@@ -492,10 +572,11 @@ fn mount_cas_manifest(
                         let lower = logical.to_ascii_lowercase();
                         if is_engine_asset_ext(&lower) && !logical.split('/').any(|seg| seg == "..")
                         {
-                            let disk = dist_root.join(&url);
-                            if let Ok(raw) = fs::read(&disk) {
-                                vfs.write_file(logical, raw);
-                                count += 1;
+                            if let Some(path) = place(logical) {
+                                if let Ok(raw) = fs::read(dist_root.join(&url)) {
+                                    vfs.write_file(&path, raw);
+                                    count += 1;
+                                }
                             }
                         }
                     }
@@ -554,6 +635,8 @@ mod tests {
     use lf2_core::constants::VirtualKey;
     use lf2_core::CtrlAction;
     use lf2_render::Rect;
+    use lf2_testkit::synthetic::synthetic_vfs;
+    use serde_json::json;
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
@@ -567,6 +650,106 @@ mod tests {
         let mut pcm = [1.0f32; 256];
         host.mix_audio(&mut pcm);
         assert!(pcm.iter().all(|&s| s == 0.0));
+    }
+
+    /// Writes the files of a made-up edition below `dir`, each under all of `folders`.
+    fn write_files(dir: &Path, folders: &[&str]) {
+        for (path, bytes) in synthetic_vfs().iter() {
+            for folder in folders {
+                let file = dir.join(folder).join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, bytes).unwrap();
+            }
+        }
+    }
+
+    fn guests_of(host: &AppDesktopHost) -> Vec<Edition> {
+        assert!(host.manifest_loaded());
+        host.app.guests().collect()
+    }
+
+    #[test]
+    fn a_raw_directory_has_its_guests_in_a_folder_of_their_own() {
+        let root = std::env::temp_dir().join(format!("lf2_raw_guests_{}", std::process::id()));
+        let load = |guests: &[Edition]| {
+            AppDesktopHost::load_with_guests(root.clone(), Edition::Kate3, guests)
+        };
+        // Nobody can be a guest of an edition that is not there. The notice for that is another one.
+        assert_eq!(load(&[Edition::Ntsd]).unwrap().mounted_files(), 0);
+
+        write_files(&root, &[""]);
+        let err = load(&[Edition::Ntsd]).err().unwrap();
+        assert!(err.contains("guest/ntsd/data/data.txt"), "{err}");
+        assert_eq!(guests_of(&load(&[]).unwrap()), []);
+
+        write_files(&root, &["guest/ntsd"]);
+        assert_eq!(guests_of(&load(&[Edition::Ntsd]).unwrap()), [Edition::Ntsd]);
+        assert_eq!(guests_of(&load(&[]).unwrap()), []);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn packed_guests_bring_what_their_list_names() {
+        let root = std::env::temp_dir().join(format!("lf2_packed_guests_{}", std::process::id()));
+        let load = |guests: &[Edition]| {
+            AppDesktopHost::load_with_guests(root.clone(), Edition::Kate3, guests)
+        };
+        write_files(&root, &["cas"]);
+        let vfs = synthetic_vfs();
+        let mut paths: Vec<&str> = vfs.iter().map(|(path, _)| path).collect();
+        paths.sort_unstable();
+        let files = paths
+            .iter()
+            .map(|path| (path.to_string(), json!({"url": format!("cas/{path}")})));
+        let files: serde_json::Map<String, Value> = files.collect();
+        for folder in ["manifests", "guests"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for edition in ["ver3", "ntsd"] {
+            let manifest = json!({"edition": edition, "files": files}).to_string();
+            fs::write(root.join(format!("manifests/{edition}.json")), manifest).unwrap();
+        }
+        let alone = load(&[]).unwrap();
+        assert_eq!(
+            (alone.mounted_files(), guests_of(&alone)),
+            (paths.len(), vec![])
+        );
+
+        let list = root.join("guests/ntsd.json");
+        let err = load(&[Edition::Ntsd]).err().unwrap();
+        assert!(err.contains("--guests-only"), "{err}");
+        // Arenas are for hosts only.
+        let named: Vec<&str> = paths
+            .iter()
+            .copied()
+            .filter(|path| !path.starts_with("bg/"))
+            .collect();
+        assert!(named.len() < paths.len());
+        fs::write(
+            &list,
+            json!({"edition": "ntsd", "paths": named}).to_string(),
+        )
+        .unwrap();
+        let host = load(&[Edition::Ntsd]).unwrap();
+        assert_eq!(guests_of(&host), [Edition::Ntsd]);
+        assert_eq!(host.mounted_files(), paths.len() + named.len());
+        for path in &paths {
+            let is_there = host.app.vfs.exists(&guest_path(Edition::Ntsd, path));
+            assert_eq!(is_there, named.contains(path), "{path}");
+        }
+
+        // One that is gone is not found out in the middle of a match.
+        let more = [named.as_slice(), &["sprite/gone.bmp"]].concat();
+        fs::write(&list, json!({"edition": "ntsd", "paths": more}).to_string()).unwrap();
+        let err = load(&[Edition::Ntsd]).err().unwrap();
+        assert!(
+            err.starts_with("1 files of the guest ntsd are missing"),
+            "{err}"
+        );
+        fs::write(&list, "{}").unwrap();
+        let err = load(&[Edition::Ntsd]).err().unwrap();
+        assert!(err.contains("names no files"), "{err}");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

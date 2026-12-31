@@ -16,6 +16,8 @@ pub struct CliConfig {
     pub assets_dir: PathBuf,
     /// Selected edition (`vanilla`, `ver1`, `ver2`, `ver3`, `ntsd`).
     pub edition: Edition,
+    /// The editions whose fighters play along with those of [`Self::edition`].
+    pub guests: Vec<Edition>,
     /// Initial window scale multiplier (`1` = `794x550`, `2` = `1588x1100`), lowered if the window
     /// would not fit on the screen.
     pub scale: u32,
@@ -76,6 +78,7 @@ impl Default for CliConfig {
             max_frames: None,
             assets_dir: default_assets,
             edition: Edition::Kate1,
+            guests: Vec::new(),
             scale: 1,
             cpu_drawing: false,
             linear_filter: false,
@@ -143,6 +146,13 @@ impl CliConfig {
                         .next()
                         .ok_or_else(|| "missing value after --edition".to_string())?;
                     cfg.edition = parse_edition(&val)?;
+                }
+                "--guests" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --guests".to_string())?;
+                    let guests = val.split(',').map(|guest| parse_edition(guest.trim()));
+                    cfg.guests = guests.collect::<Result<_, _>>()?;
                 }
                 "--scale" => {
                     let val = iter
@@ -266,10 +276,32 @@ impl CliConfig {
         if cfg.room_join.is_some() && cfg.room_create {
             return Err("--room-join and --room-create exclude each other".to_string());
         }
+        cfg.check_guests()?;
         if cfg.test_mode && cfg.max_frames.is_none() {
             cfg.max_frames = Some(30);
         }
         Ok(cfg)
+    }
+
+    fn check_guests(&self) -> Result<(), String> {
+        for (n, guest) in self.guests.iter().enumerate() {
+            let name = guest.as_str();
+            if *guest == self.edition {
+                return Err(format!("--guests {name}: that is the edition itself"));
+            }
+            if self.guests[..n].contains(guest) {
+                return Err(format!("--guests names {name} twice"));
+            }
+        }
+        let is_online = self.net_host.is_some()
+            || self.net_connect.is_some()
+            || self.net_relay.is_some()
+            || self.room_join.is_some()
+            || self.room_create;
+        if is_online && !self.guests.is_empty() {
+            return Err("--guests is for matches on this computer, not for online ones".into());
+        }
+        Ok(())
     }
 
     pub const fn usage() -> &'static str {
@@ -281,6 +313,7 @@ impl CliConfig {
            --frames <N>           Exit cleanly after running N frames\n\
            --assets <DIR>         Asset/script root directory (default: ./dist or .)\n\
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
+           --guests <ED,...>      Editions whose fighters play along, offline only\n\
            --scale <1..4>         Initial window scale (default: 1), lower if the screen is too small\n\
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
@@ -321,6 +354,36 @@ fn parse_edition(raw: &str) -> Result<Edition, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guests_are_other_editions_for_matches_on_this_computer() {
+        let parse = |args: &str| CliConfig::parse_args(args.split(' ')).map(|cfg| cfg.guests);
+        assert_eq!(parse("--headless"), Ok(Vec::new()));
+        assert_eq!(
+            parse("--guests ntsd,vanilla --edition ver3"),
+            Ok(vec![Edition::Ntsd, Edition::Vanilla])
+        );
+        for (args, reason) in [
+            ("--guests", "missing value"),
+            ("--guests naruto", "unknown edition 'naruto'"),
+            ("--guests ntsd --edition ntsd", "the edition itself"),
+            ("--guests ntsd,vanilla,ntsd", "ntsd twice"),
+        ] {
+            let err = parse(args).unwrap_err();
+            assert!(err.contains(reason), "{args}: {err}");
+        }
+        for online in [
+            "--net-host 0.0.0.0:1",
+            "--net-connect 10.0.0.1:1",
+            "--net-relay 0.0.0.0:1",
+            "--room-join 123456",
+            "--room-create",
+        ] {
+            assert!(parse(online).is_ok());
+            let err = parse(&format!("{online} --guests ntsd")).unwrap_err();
+            assert!(err.contains("not for online ones"), "{online}: {err}");
+        }
+    }
 
     #[test]
     fn parses_headless_and_legacy_test_flags() {

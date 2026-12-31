@@ -588,6 +588,18 @@ pub extern "C" fn lf2_web_set_edition_index(idx: i32) {
     with_host(|host| host.app.set_edition_index(idx));
 }
 
+/// Names the editions whose fighters play along from the next loading of an edition on, in
+/// `editions_ptr` with commas between them. Without any (`editions_len` 0) nobody does. Returns how
+/// many there are. Their files have to be under `guest/<edition>/` when the edition is loaded.
+///
+/// # Safety
+/// `editions_ptr` must point to `editions_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_set_guests(editions_ptr: *const u8, editions_len: usize) -> i32 {
+    let editions = unsafe { str_from_raw(editions_ptr, editions_len) }.unwrap_or_default();
+    with_host(|host| host.app.set_guests(editions) as i32)
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_web_reload_edition() -> i32 {
     with_host(|host| i32::from(host.app.reload_edition_assets()))
@@ -1346,7 +1358,7 @@ pub unsafe extern "C" fn qa_golden(suite: *const c_char) -> *const c_char {
 mod tests {
     use super::*;
     use lf2_core::ObjSlot;
-    use lf2_data::encrypt_dat;
+    use lf2_data::{encrypt_dat, guest_path};
     use lf2_gameplay::WorldState;
     use lf2_render::{encode_bmp_24bpp_dims, WINDOW_HEIGHT, WINDOW_WIDTH};
 
@@ -1576,6 +1588,49 @@ jump_distancez 3.0
             ask(""),
             r#"{"groups":[{"kind":"arena","id":2,"paths":["bg/sys/hkc/s.bmp"]}]}"#
         );
+    }
+
+    #[test]
+    fn the_page_can_bring_guests_and_send_them_home() {
+        with_host(|host| {
+            populate_synthetic_vfs(host);
+            let own: Vec<(String, Vec<u8>)> = (host.vfs.iter())
+                .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
+                .collect();
+            for (path, bytes) in own {
+                host.vfs
+                    .write_file(&guest_path(Edition::Ntsd, &path), bytes);
+            }
+            assert_eq!(host.qa_init(0), 5);
+        });
+        let fighters = || {
+            // SAFETY: the export returns NUL-terminated text that lives until the next call.
+            let text = unsafe { std::ffi::CStr::from_ptr(lf2_web_online_options()) };
+            let numbers = text.to_str().unwrap().split(|c: char| !c.is_ascii_digit());
+            let numbers: Vec<&str> = numbers.collect();
+            ["11", "100011"].map(|id| numbers.contains(&id))
+        };
+        let invite = |editions: &str| {
+            // SAFETY: the pointer and the length belong to the same text.
+            unsafe { lf2_web_set_guests(editions.as_ptr(), editions.len()) }
+        };
+        assert_eq!(fighters(), [true, false]);
+        assert_eq!(invite("ntsd"), 1);
+        assert_eq!(
+            fighters(),
+            [true, false],
+            "not before the edition is loaded"
+        );
+        assert_eq!(lf2_web_reload_edition(), 1);
+        assert_eq!(fighters(), [true, true]);
+
+        // One whose files are missing keeps the edition from loading.
+        assert_eq!(invite("ntsd,ver1"), 2);
+        assert_eq!(lf2_web_reload_edition(), 0);
+        // SAFETY: a null pointer stands for no text.
+        assert_eq!(unsafe { lf2_web_set_guests(std::ptr::null(), 0) }, 0);
+        assert_eq!(lf2_web_reload_edition(), 1);
+        assert_eq!(fighters(), [true, false]);
     }
 
     #[test]

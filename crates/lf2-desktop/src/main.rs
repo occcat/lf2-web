@@ -58,7 +58,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    match AppDesktopHost::load(cfg.assets_dir.clone(), cfg.edition) {
+    match AppDesktopHost::load_with_guests(cfg.assets_dir.clone(), cfg.edition, &cfg.guests) {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             host.app_mut().set_ground_blend(!cfg.no_ground_blend);
             host.app_mut().set_subtick_interpolation(cfg.interpolate);

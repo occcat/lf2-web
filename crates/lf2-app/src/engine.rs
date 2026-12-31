@@ -43,7 +43,7 @@ use lf2_core::{
 };
 use std::sync::Arc;
 
-use lf2_data::{AssetDb, BackgroundDef, RosterEntry};
+use lf2_data::{AssetDb, BackgroundDef, DataError, RosterEntry};
 use lf2_gameplay::{
     starting_slot, step_lua_hooks_after_tick, AudioEvent, FrameInput, InputState, LuaTickSnapshot,
     NoopObserver, PlayerSlotConfig, RollbackAudioTrigger, SimObserver, WorldEvent, WorldLuaBridge,
@@ -102,9 +102,13 @@ pub struct Lf2App {
     pub vfs: MemoryVfs,
     /// See [`Self::set_edition_index`]. [`Self::edition`] is the one that is being played.
     next_edition: Edition,
+    /// See [`Self::set_guests`]. [`Self::guests`] are those that take part now.
+    next_guests: Vec<Edition>,
     pub is_web: bool,
     pub db: Option<Arc<AssetDb>>,
     pub manifest_loaded: bool,
+    /// Why there is no game data after the last attempt to load an edition.
+    pub load_error: Option<DataError>,
     pub fallback_roster: Vec<RosterEntry>,
 
     pub router: MenuRouter,
@@ -178,9 +182,11 @@ impl Lf2App {
         Self {
             vfs: MemoryVfs::new(),
             next_edition: edition,
+            next_guests: Vec::new(),
             is_web,
             db: None,
             manifest_loaded: false,
+            load_error: None,
             fallback_roster: default_fallback_roster(),
             router,
             world: WorldState::new(edition),
@@ -226,6 +232,12 @@ impl Lf2App {
     #[inline]
     pub fn edition(&self) -> Edition {
         self.router.edition()
+    }
+
+    /// The editions whose fighters play along with those of [`Self::edition`].
+    pub fn guests(&self) -> impl Iterator<Item = Edition> + '_ {
+        let guests = self.db.iter().flat_map(|db| &db.guests);
+        guests.map(|guest| guest.edition)
     }
 
     #[inline]
@@ -363,7 +375,8 @@ impl Lf2App {
         self.load_edition_internal(self.next_edition, true) > 0
     }
 
-    /// Loads `data/data.txt` & `data/stage.dat` for `edition`, returning loaded `.dat` count.
+    /// Loads `data/data.txt` & `data/stage.dat` for `edition`, returning loaded `.dat` count. The
+    /// guests that [`Self::set_guests`] named come with it. If one of them cannot, nothing is loaded.
     ///
     /// Used by both `reload_edition_assets` (with title BGM & initial render) and headless `qa_init`.
     pub fn load_edition_internal(&mut self, edition: Edition, enter_title_with_bgm: bool) -> i32 {
@@ -386,16 +399,19 @@ impl Lf2App {
         self.refill_random_table();
         self.db = None;
         self.manifest_loaded = false;
+        self.load_error = None;
 
         // Step 2: Parse data.txt, all object .dat files, backgrounds, stage.dat, and dynamic roster
-        let db = match AssetDb::load_from_vfs(
+        let db = match AssetDb::load_from_vfs_with_guests(
             edition,
             &self.vfs,
             "data/data.txt",
             Some("data/stage.dat"),
+            &self.next_guests,
         ) {
             Ok(db) => db,
-            Err(_) => {
+            Err(err) => {
+                self.load_error = Some(err);
                 self.flush_bgm_commands();
                 return 0;
             }
@@ -762,6 +778,19 @@ impl Lf2App {
         if !self.in_room_match() {
             self.next_edition = Edition::from_index(idx);
         }
+    }
+
+    /// Chooses the editions whose fighters play along, for the next loading of an edition and all
+    /// after it. `keys` are their names as [`Edition::as_str`] gives them, with commas between them,
+    /// or empty for none. Names that nobody has are skipped. Returns how many guests that makes.
+    ///
+    /// Their files have to be under `guest/<edition>/` by then, see [`lf2_data::guest_path`].
+    pub fn set_guests(&mut self, keys: &str) -> usize {
+        if !self.in_room_match() {
+            let keys = keys.split(',').map(str::trim);
+            self.next_guests = keys.filter_map(Edition::from_key).collect();
+        }
+        self.next_guests.len()
     }
 
     pub fn apply_p1_preset(&mut self, preset_id: i32) {

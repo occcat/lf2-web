@@ -15,7 +15,7 @@
 //! 8. Real-time world-space `F10` hitbox debug overlay (`draw_hitbox_debug_overlay`)
 
 use lf2_core::{
-    Edition, GameMode, MemoryVfs, ObjSlot, BROKEN_WEAPON_DAT, MAX_FRAMES, MAX_OBJECTS,
+    Edition, FileIdx, GameMode, MemoryVfs, ObjSlot, BROKEN_WEAPON_DAT, MAX_FRAMES, MAX_OBJECTS,
     TYPE_CHARACTER, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use lf2_data::{AssetDb, BackgroundDef};
@@ -115,7 +115,7 @@ impl BattleRenderConfig {
 pub(crate) fn drawn_position(db: &AssetDb, obj: &Object) -> (i32, i32, i32) {
     let scatters = db
         .file(obj.file_idx)
-        .is_some_and(|file| file.id == BROKEN_WEAPON_DAT);
+        .is_some_and(|file| file.original_id == BROKEN_WEAPON_DAT);
     let y = if scatters {
         obj.y_position as i32
     } else {
@@ -149,11 +149,16 @@ pub fn object_to_render_view(db: &AssetDb, slot: usize, obj: &Object) -> EntityR
     }
 }
 
+/// Whether an object is the one that NTSD calls `id`, wherever that edition takes part.
+fn is_of_ntsd(db: &AssetDb, idx: FileIdx, id: u32) -> bool {
+    db.original_id(idx) == Some(id) && db.home_edition(idx) == Edition::Ntsd
+}
+
 /// Computes the presentation camera X (`app.cpp::battle_view_x`), tracking NTSD Itachi's
 /// Sharingan eye (`id == 435`) during long-range blackout without mutating simulation `camera_x`.
 pub fn battle_view_x(world: &WorldState, db: &AssetDb, bg_width: i32) -> i32 {
     let view_x = world.camera_x;
-    if db.edition == Edition::Ntsd && !world.replay_panning && bg_width > WINDOW_WIDTH {
+    if !world.replay_panning && bg_width > WINDOW_WIDTH {
         for i in 0..MAX_OBJECTS {
             if !world.pool.exists[i] {
                 continue;
@@ -162,7 +167,7 @@ pub fn battle_view_x(world: &WorldState, db: &AssetDb, bg_width: i32) -> i32 {
             let Some(file) = db.file(fx.file_idx) else {
                 continue;
             };
-            if file.id != 435
+            if !is_of_ntsd(db, fx.file_idx, 435)
                 || (fx.frame_id1 as usize) >= MAX_FRAMES
                 || !usize::try_from(fx.owner).is_ok_and(|o| world.human_seat_in_slot(o).is_some())
             {
@@ -286,25 +291,10 @@ pub fn render_battle_world(
             active_indices.push(i);
         }
     }
-    let is_ntsd = db.edition == Edition::Ntsd;
-    active_indices.sort_by(|&a, &b| {
-        if is_ntsd {
-            let is_backdrop = |idx: usize| -> bool {
-                let o = &world.pool.slots[idx];
-                o.frame_id1 == 56 && db.file(o.file_idx).is_some_and(|f| f.id == 214)
-            };
-            let ba = is_backdrop(a);
-            let bb = is_backdrop(b);
-            if ba != bb {
-                return if ba {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Greater
-                };
-            }
-        }
-        let depth = |idx: usize| drawn_position(db, &world.pool.slots[idx]).2;
-        depth(a).cmp(&depth(b))
+    let is_backdrop = |obj: &Object| obj.frame_id1 == 56 && is_of_ntsd(db, obj.file_idx, 214);
+    active_indices.sort_by_key(|&slot| {
+        let obj = &world.pool.slots[slot];
+        (!is_backdrop(obj), drawn_position(db, obj).2)
     });
 
     let shadow_tex = if !active_bg.shadow_path.is_empty() {
@@ -726,8 +716,8 @@ pub fn render_battle_world(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lf2_core::FileIdx;
-    use lf2_data::{encrypt_dat, FileDef};
+    use lf2_core::GUEST_ID_SPAN;
+    use lf2_data::{encrypt_dat, guest_path, EditionRuleset, FileDef};
     use lf2_render::{encode_bmp_24bpp_dims, RenderCommand, Software794x550Renderer};
 
     /// The smoke of a burning fighter spreads at once, though the simulation rounds its place later.
@@ -735,7 +725,15 @@ mod tests {
     #[test]
     fn only_smoke_is_drawn_at_its_exact_height() {
         let mut db = AssetDb::empty(Edition::Vanilla);
-        db.files = vec![FileDef::new(1, 0), FileDef::new(BROKEN_WEAPON_DAT, 5)];
+        let mut smoke_of_a_guest = FileDef::new(BROKEN_WEAPON_DAT, 5);
+        smoke_of_a_guest.id += GUEST_ID_SPAN;
+        smoke_of_a_guest.guest = Some(0);
+        db.guests = vec![EditionRuleset::for_edition(Edition::Ntsd)];
+        db.files = vec![
+            FileDef::new(1, 0),
+            FileDef::new(BROKEN_WEAPON_DAT, 5),
+            smoke_of_a_guest,
+        ];
         let object = |file| Object {
             file_idx: FileIdx(file),
             x: 600,
@@ -750,7 +748,8 @@ mod tests {
             let view = object_to_render_view(&db, 60, &object(file));
             (view.x, view.y, view.z)
         };
-        assert_eq!([place(0), place(1)], [(626, -40, 401), (626, -52, 401)]);
+        let smoke = (626, -52, 401);
+        assert_eq!([0, 1, 2].map(place), [(626, -40, 401), smoke, smoke]);
     }
 
     /// Itachi of NTSD hides everybody behind a black picture larger than the screen. The bars are
@@ -831,6 +830,77 @@ file(2): curtain.bmp w: 1000 h: 549 row: 1 col: 1
         world.pool.slots[60].frame_id1 = 0;
         world.pool.slots[60].z_position = 370.0;
         assert!(!hides_everything(&world));
+    }
+
+    /// The host may use the same numbers for something else.
+    #[test]
+    fn the_genjutsu_of_a_guest_from_ntsd_looks_as_it_does_at_home() {
+        let mut vfs = MemoryVfs::new();
+        let list = r"
+<object>
+id: 214 type: 3 file: data\backdrop.dat
+id: 435 type: 3 file: data\eye.dat
+<object_end>
+";
+        let backdrop = b"<bmp_begin>\nfile(0): backdrop.bmp w: 9 h: 9 row: 1 col: 1\n<bmp_end>\n\
+            <frame> 56 backdrop pic: 0 state: 15 wait: 5 next: 56 centerx: 4 centery: 4 <frame_end>";
+        let eye = b"<bmp_begin>\nfile(0-39): eye.bmp w: 9 h: 9 row: 10 col: 4\n<bmp_end>\n\
+            <frame> 0 eye pic: 36 state: 15 wait: 5 next: 0 centerx: 4 centery: 4 <frame_end>";
+        for place in [str::to_owned, |path: &str| guest_path(Edition::Ntsd, path)] {
+            vfs.write_file(&place("data/data.txt"), list.as_bytes().to_vec());
+            vfs.write_file(&place("data/backdrop.dat"), encrypt_dat(backdrop));
+            vfs.write_file(&place("data/eye.dat"), encrypt_dat(eye));
+            for (name, w, h) in [("backdrop.bmp", 10, 10), ("eye.bmp", 100, 40)] {
+                let white = vec![255; w * h * 4];
+                let white = encode_bmp_24bpp_dims(w as u32, h as u32, &white).unwrap();
+                vfs.write_file(&place(name), white);
+            }
+        }
+        let open = |edition, guests: &[Edition]| {
+            AssetDb::load_from_vfs_with_guests(edition, &vfs, "data/data.txt", None, guests)
+                .unwrap()
+        };
+        let at_home = open(Edition::Ntsd, &[]);
+        let abroad = open(Edition::Vanilla, &[Edition::Ntsd]);
+
+        // Where the camera looks, and which of the pictures comes first.
+        let sight = |db: &AssetDb, first_id: u32| {
+            let mut world = WorldState::new(db.edition);
+            world.pool.exists[0] = true;
+            (world.slots[0].joined, world.slots[0].is_human) = (true, true);
+            for (slot, id, frame, x, z) in [(20, 435, 0, 1500, 300), (21, 214, 56, 1300, 400)] {
+                let (file_idx, _) = db.file_by_id(first_id + id).unwrap();
+                world.pool.exists[slot] = true;
+                let object = &mut world.pool.slots[slot];
+                (object.file_idx, object.frame_id1, object.owner) = (file_idx, frame, 0);
+                (object.x, object.z) = (x, z);
+                (object.x_position, object.z_position) = (f64::from(x), f64::from(z));
+            }
+            let mut renderer = Lf2Renderer::new();
+            let config = BattleRenderConfig::default();
+            render_battle_world(&world, db, &vfs, None, &mut renderer, &config);
+            let textures = renderer
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::BlitSprite { texture, .. } => renderer.cache.get(*texture),
+                    _ => None,
+                });
+            let names = textures.filter_map(|texture| texture.path.rsplit('/').next());
+            let names = names.filter(|name| ["backdrop.bmp", "eye.bmp"].contains(name));
+            let names: Vec<String> = names.map(str::to_owned).collect();
+            (battle_view_x(&world, db, 2400), names)
+        };
+        let looks_at_the_eye = 1500 - (WINDOW_WIDTH - 200);
+        let as_ntsd_does = (
+            looks_at_the_eye,
+            vec!["backdrop.bmp".to_owned(), "eye.bmp".to_owned()],
+        );
+        assert_eq!(sight(&at_home, 0), as_ntsd_does);
+        assert_eq!(sight(&abroad, GUEST_ID_SPAN), as_ntsd_does);
+        let (view_x, mut names) = sight(&abroad, 0);
+        names.reverse();
+        assert_eq!((view_x, names), (0, as_ntsd_does.1));
     }
 
     #[test]

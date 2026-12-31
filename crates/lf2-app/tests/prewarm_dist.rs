@@ -5,8 +5,10 @@
 
 use lf2_app::Lf2App;
 use lf2_audio::{FIXED_SOUND_BASE, NUM_FIXED_SOUNDS};
-use lf2_core::{CtrlAction, Edition};
+use lf2_core::{CtrlAction, Edition, GUEST_ID_SPAN};
+use lf2_data::guest_path;
 use lf2_testkit::dist::DistDir;
+use serde_json::Value;
 
 const TICK_MS: f64 = 33.0;
 const TICKS: usize = 900;
@@ -85,6 +87,11 @@ fn check(edition: Edition, battles: &[(&str, i32, i32, i32)]) {
     let mut app = Lf2App::new(edition, true);
     DistDir::locate().load_into(edition, &["bmp", "dat", "txt", "wav"], &mut app.vfs);
     assert!(app.load_edition_internal(edition, true) > 0);
+    fight(&mut app, battles);
+}
+
+fn fight(app: &mut Lf2App, battles: &[(&str, i32, i32, i32)]) {
+    let edition = app.edition();
     for (battle, &(mode, p1, p2, map)) in battles.iter().enumerate() {
         match mode {
             "stage" => app.quick_stage(p1, map),
@@ -100,14 +107,14 @@ fn check(edition: Edition, battles: &[(&str, i32, i32, i32)]) {
                 app.tick_with_dt_ms(TICK_MS);
                 continue;
             }
-            drive(&mut app, tick);
+            drive(app, tick);
             if mode == "stage" && tick % 150 == 149 {
-                advance_stage(&mut app);
+                advance_stage(app);
             }
-            let (serial, known) = (app.renderer.cache.last_serial(), sounds(&app));
+            let (serial, known) = (app.renderer.cache.last_serial(), sounds(app));
             app.tick_with_dt_ms(TICK_MS);
             // A stage chapter that just ended goes through Loading again.
-            let late = late(&app, serial, &known);
+            let late = late(app, serial, &known);
             if !app.is_prewarming() && !late.is_empty() {
                 spikes.push((tick, late));
             }
@@ -156,4 +163,51 @@ fn ntsd_battles_decode_nothing() {
         ("stage", 2, 0, 0),
     ];
     check(Edition::Ntsd, &battles);
+}
+
+/// Kate's people and those of NTSD against each other, with no more files of NTSD than the page has.
+#[test]
+#[ignore = "requires dist/"]
+fn guests_from_ntsd_decode_nothing_either() {
+    let dist = DistDir::locate();
+    let mut app = Lf2App::new(Edition::Kate3, true);
+    dist.load_into(Edition::Kate3, &["bmp", "dat", "txt", "wav"], &mut app.vfs);
+    let list = dist.root().join("guests/ntsd.json");
+    let list = std::fs::read_to_string(&list).unwrap_or_else(|err| {
+        let make = "python tools/build_assets.py --guests-only";
+        panic!("read {}: {err}. Make it with {make}", list.display())
+    });
+    let list: Value = serde_json::from_str(&list).unwrap();
+    let home = dist.manifest(Edition::Ntsd);
+    for path in list["paths"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let bytes = dist.read(home.find(path).unwrap());
+        app.vfs.write_file(&guest_path(Edition::Ntsd, path), bytes);
+    }
+    app.set_guests("ntsd");
+    assert!(app.load_edition_internal(Edition::Kate3, true) > 0);
+
+    // A few files that its data names do not exist in NTSD either.
+    let layers: Value = serde_json::from_str(&app.asset_layers_json()).unwrap();
+    let late = layers["late"].as_array().unwrap().iter();
+    let folder = guest_path(Edition::Ntsd, "");
+    let theirs = late.filter_map(|path| path.as_str()?.strip_prefix(&folder));
+    let theirs: Vec<&str> = theirs.collect();
+    assert!(theirs.len() > 500);
+    for path in theirs {
+        let is_there = app.vfs.exists(&guest_path(Edition::Ntsd, path));
+        assert!(
+            is_there || home.find(path).is_none(),
+            "{path} is not listed"
+        );
+    }
+
+    let guest = |id: i32| GUEST_ID_SPAN as i32 + id;
+    let battles = [
+        ("vs", guest(2), 7, 2),
+        ("vs", 34, guest(9), 2),
+        ("vs", guest(38), guest(52), 5),
+        ("stage", guest(11), 0, 100),
+    ];
+    fight(&mut app, &battles);
 }

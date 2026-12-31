@@ -2,7 +2,9 @@
 //! numbers. It does what it does at home, in a frame of the victim, and nobody ends up in a frame that
 //! they do not have.
 
-use lf2_core::{Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, MAX_OBJECTS};
+use lf2_core::{
+    Edition, Lf2Prng, ObjSlot, VisualRng, EFFECT_FREEZE, EFFECT_ICE, MAX_OBJECTS, TYPE_ATTACK,
+};
 use lf2_data::AssetDb;
 use lf2_gameplay::{
     attack_process, does_attack_success, is_broadphase_overlap, sweep_broadphase_pairs, FrameInput,
@@ -667,6 +669,66 @@ fn whoever_hides_has_no_hidden_body() {
             let mut world = face_off(&db, ids[0], FAR_BLOW, ids[1]);
             assert_eq!(reaches(&db, &mut world), reached, "{host:?}, {hides:?}");
         }
+    }
+}
+
+/// Only fighters from the other editions get one. Those of NTSD have what their files say.
+#[test]
+fn nobody_else_gets_a_hidden_body() {
+    for db in all_together() {
+        let ids = [Edition::Ntsd, Edition::Kate3].map(|edition| number(db, edition, DAVIS));
+        // The files of NTSD leave it out here.
+        for (victim, expected) in [(ids[0], false), (ids[1], true)] {
+            let mut world = face_off(db, ids[0], FAR_BLOW, victim);
+            set_frame(&mut world.pool.slots[1], FAR_GRAB);
+            assert_eq!(reaches(db, &mut world), expected, "{:?}", db.edition);
+        }
+    }
+    let mut db = synthetic_db_with_guests(Edition::Ntsd, &[Edition::Kate3]);
+    let victim = guest_id(0, DAVIS);
+    let (index, _) = db.file_by_id(victim).expect("a fighter");
+    db.files[index.as_usize()].obj_type = TYPE_ATTACK;
+    let mut world = face_off(&db, DAVIS, FAR_BLOW, victim);
+    assert!(!reaches(&db, &mut world));
+}
+
+/// It is where the fighter is, wherever the picture has its center, and it is of the same kind as the
+/// body that they have.
+#[test]
+fn a_hidden_body_is_like_the_one_of_the_frame() {
+    const HOSTAGE: u32 = 1230;
+    const ENEMIES: u32 = 5;
+    const STAGE: u32 = 1;
+    let mut db = synthetic_db_with_guests(Edition::Ntsd, &[Edition::Kate3]);
+    let victim = guest_id(0, DAVIS);
+    let (index, _) = db.file_by_id(victim).expect("a fighter");
+    let frames = &mut db.files[index.as_usize()].frames;
+    let mut frame = frames.get(0).expect("a frame").clone();
+    let mut bodies = frame.bdys(frames).to_vec();
+    (frame.centerx, frame.centery) = (frame.centerx + 300, frame.centery + 300);
+    frames.upsert_frame(0, frame.clone(), &[], &bodies);
+    for facing in [0, 1] {
+        let mut world = face_off(&db, DAVIS, FAR_BLOW, victim);
+        world.pool.slots[1].facing = facing;
+        assert!(reaches(&db, &mut world), "facing {facing}");
+    }
+    // In the stages nobody hurts a hostage by accident.
+    for (kind, hits) in [(0, 1), (HOSTAGE, 0)] {
+        bodies[0].kind = kind;
+        let frames = &mut db.files[index.as_usize()].frames;
+        frames.upsert_frame(0, frame.clone(), &[], &bodies);
+        let pool = &mut face_off(&db, DAVIS, FAR_BLOW, victim).pool;
+        pool.slots[0].team = ENEMIES;
+        let players = [ObjSlot(0), ObjSlot(1)];
+        does_attack_success(
+            pool,
+            &db,
+            &mut Lf2Prng::new(),
+            players[0],
+            players[1],
+            STAGE,
+        );
+        assert_eq!(pool.slots[0].successful_attacks, hits, "kind {kind}");
     }
 }
 

@@ -1064,15 +1064,23 @@ test('every transport knows that it is behind well before it gives the line up',
     code ??= seat.code;
   }
   const peers = s.rooms.rooms.get(code).members.map(m => m.peer);
-  // Nothing can be taken in while this runs, however fast the machine is.
-  for (const [i, count, size] of [[1, 96, 1], [3, 48, 1], [0, 1, 2e6], [2, 1, 2e6]]) {
+  // Nothing can be taken in while this runs, however fast the machine is. HTTP and UDP count the messages.
+  for (const [i, count] of [[1, 96], [3, 48]]) {
     while (peers[i].behind()) await new Promise(done => setTimeout(done, 5));
     const kept = i === 1 ? count - 8 : count - 4; // Some of the news of the room may still be on the way.
     for (let n = 0; n < count; n++) {
-      if (count > 1 && n < kept) assert.equal(peers[i].behind(), false, `${i} after ${n}`);
-      peers[i].send({type: 'x', data: letters(size)});
+      if (n < kept) assert.equal(peers[i].behind(), false, `${i} after ${n}`);
+      peers[i].send({type: 'x', data: 'A'});
     }
     assert.equal(peers[i].behind(), true, String(i));
+  }
+  // WS and TCP count the bytes that the system has not taken yet. How many it takes is up to the system, and Windows takes
+  // a single message whole however long it is. So they get messages of a usual size until enough of them are left.
+  for (const i of [0, 2]) {
+    const send = () => peers[i].send({type: 'x', data: letters(1000)});
+    for (let n = 0; n < 50000 && !peers[i].behind(); n++) send();
+    assert.equal(peers[i].behind(), true, String(i));
+    for (let n = 0; n < 64; n++) send(); // Still not enough to give the line up.
   }
   // All of them get over it and still have their seats.
   for (const [i, c] of team.entries()) {

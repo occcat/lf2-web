@@ -1,12 +1,12 @@
 //! Online rooms in the desktop shell: from the menu, or with `--room-join` and `--room-create`.
 
 use lf2_app::{NetLobbyState, RoomCommand};
-use lf2_core::constants::{Edition, VirtualKey};
+use lf2_core::constants::VirtualKey;
 
 use crate::app_host::AppDesktopHost;
 use crate::cli::CliConfig;
 use crate::netplay::clock_seed;
-use crate::room::{RoomClient, RoomEnd};
+use crate::room::{RoomClient, RoomEnd, Setup};
 
 /// How often the relay is asked for news while there is a seat. A frame of a match takes 33 ms.
 pub(crate) const ROOM_POLL_MS: f64 = 4.0;
@@ -53,6 +53,9 @@ impl AppDesktopHost {
                 if self.room_name.is_empty() {
                     self.room_name = default_name();
                 }
+                if code.is_empty() {
+                    self.leave_usual_guests();
+                }
                 match RoomClient::enter(&self.app, &server, &code, &self.room_name) {
                     Ok(mut room) => {
                         room.set_unattended(self.room_unattended);
@@ -92,27 +95,30 @@ impl AppDesktopHost {
         }
     }
 
-    /// Loads the fighters that a room plays with, before it gives this computer a seat. A room
-    /// decides that for everybody, whatever the player started the game with.
-    fn bring_guests_of_room(&mut self) {
-        let wanted = self.room.as_ref().and_then(RoomClient::wanted_guests);
-        let Some(guests) = wanted.map(<[Edition]>::to_vec) else {
+    /// Loads what a room plays, before it gives this computer a seat. A room decides that for
+    /// everybody, whatever the player started the game with.
+    fn load_setup_of_room(&mut self) {
+        let wanted = self.room.as_ref().and_then(RoomClient::wanted_setup);
+        let Some(Setup { edition, guests }) = wanted.cloned() else {
             return;
         };
-        let missing = self.load_guests(&guests).err();
+        let missing = self.load_setup(edition, &guests).err();
         let Some(room) = self.room.as_mut() else {
             return;
         };
         let Some(err) = missing else {
-            return room.guests_are_here(&mut self.app);
+            return room.setup_is_loaded(&mut self.app);
         };
         eprintln!("[lf2-desktop] {err}");
-        let absent = guests
-            .iter()
-            .find(|guest| !self.mounted_guests.contains(guest));
+        let absent = if self.mounted.edition == edition {
+            let mut guests = guests.iter().copied();
+            guests.find(|guest| !self.mounted.guests.contains(guest))
+        } else {
+            Some(edition)
+        };
         let text = match absent {
-            Some(guest) => format!("No files of {} here, for this room.", guest.as_str()),
-            None => "The guests of this room cannot be loaded.".into(),
+            Some(absent) => format!("No files of {} here, for this room.", absent.as_str()),
+            None => "What this room plays cannot be loaded.".into(),
         };
         room.fail(&mut self.app, text);
     }
@@ -120,7 +126,7 @@ impl AppDesktopHost {
     /// Goes back to the choices of the lobby once the seat is gone. A run without a window ends
     /// with the first match, and says how it went.
     fn settle_room(&mut self) {
-        self.bring_guests_of_room();
+        self.load_setup_of_room();
         let Some(room) = self.room.as_ref() else {
             return;
         };
@@ -148,7 +154,7 @@ impl AppDesktopHost {
         self.room = None;
         self.room_over |= self.room_run;
         if !self.room_run {
-            self.load_own_guests();
+            self.load_own();
         }
         match end {
             RoomEnd::Left => {
@@ -176,12 +182,17 @@ mod tests {
     use std::time::Duration;
 
     use lf2_app::{Lf2App, SceneId};
+    use lf2_core::constants::Edition;
+    use lf2_core::CtrlAction;
     use lf2_golden::assets::synthetic_vfs;
     use lf2_testkit::wait::poll_until;
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::host::DesktopEngineHost;
+    use crate::host::{BgmCommand, DesktopEngineHost};
+    use crate::library::tests::write_packed;
+    use crate::library::Library;
+    use crate::saved_controls;
 
     fn computer() -> AppDesktopHost {
         let mut app = Lf2App::new(Edition::Vanilla, false);
@@ -416,6 +427,135 @@ mod tests {
         assert_eq!(lobby.state, NetLobbyState::Error);
         assert_eq!(lobby.status_msg, "No files of ver3 here, for this room.");
         assert_eq!(host.app.online_build(), alone);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Takes a seat in a room that plays `edition` with `guests`, and leaves it again.
+    fn visits(
+        host: &mut AppDesktopHost,
+        edition: &str,
+        guests: Value,
+        during: impl Fn(&AppDesktopHost),
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let args = ["--room-join", "135790", "--room-relay", &address];
+        host.start_room(&CliConfig::parse_args(args).unwrap())
+            .unwrap();
+        let mut relay = Relay::accept(&listener);
+        assert_eq!(relay.hears(host)["type"], "lookup");
+        let found =
+            json!({"type": "found", "edition": edition, "code": "135790", "guests": guests});
+        relay.says(found);
+        let join = relay.hears(host);
+        assert_eq!(
+            (&join["type"], &join["edition"]),
+            (&json!("join"), &json!(edition))
+        );
+        assert_eq!(join["build"], host.app.online_build());
+        relay.says(json!({"type": "seat", "ticket": "t", "code": "135790", "rev": 4}));
+        let mut state = room("135790");
+        state["edition"] = edition.into();
+        state["guests"] = guests;
+        relay.says(state);
+        poll_until("the room", || {
+            host.tick(1.0);
+            (host.app.router.net_lobby.state == NetLobbyState::Room).then_some(())
+        });
+        during(host);
+        tap(host, VirtualKey::Escape);
+        assert_eq!(relay.hears(host), json!({"type": "leave"}));
+        relay.says(json!({"type": "left"}));
+        poll_until("the choices of the lobby", || {
+            host.tick(1.0);
+            host.room.is_none().then_some(())
+        });
+        assert_eq!(host.app.router.scene, SceneId::NetLobby);
+    }
+
+    #[test]
+    fn a_room_brings_another_edition_along_for_as_long_as_it_lasts() {
+        let root = std::env::temp_dir().join(format!("lf2_room_edition_{}", std::process::id()));
+        let (own, controls) = (root.join("own"), root.join("controls"));
+        write_packed(&own, &["vanilla", "ver3", "ntsd"], 1);
+        let library = Library::new(own.clone(), Edition::Vanilla, None);
+        let mut host = AppDesktopHost::load_from(library, None).unwrap();
+        host.keep_controls_in(controls.clone());
+        let up = |host: &AppDesktopHost| host.app.router.control_cfg.action_key(0, CtrlAction::Up);
+        let default = up(&host);
+        // The player has changed the keys of ver3 in an earlier run.
+        let mut saved = host.app.router.control_cfg.clone();
+        saved.players[0].keys[CtrlAction::Up as usize] = i32::from(b'T');
+        saved_controls::write(&controls, Edition::Kate3, &saved.to_control_txt()).unwrap();
+
+        host.app
+            .vfs
+            .write_file("data/pack.txt", b"from a pack".to_vec());
+        let alone = (host.app.online_build(), host.window_title().to_string());
+        while host.take_bgm_command().is_some() {}
+        visits(&mut host, "ver3", json!(["ntsd"]), |host| {
+            assert!(host.window_title().contains("ver3 + ntsd"));
+            assert_eq!(host.app.edition(), Edition::Kate3);
+            assert_eq!(up(host), i32::from(b'T'), "the keys of that edition");
+            assert!(!host.app.vfs.exists("data/pack.txt"));
+        });
+        let first = host.take_bgm_command();
+        assert_eq!(first, Some(BgmCommand::Edition(Edition::Kate3)));
+        let back = (host.app.online_build(), host.window_title().to_string());
+        assert_eq!(back, alone);
+        assert_eq!(up(&host), default);
+        assert!(host.app.vfs.exists("data/pack.txt"), "nothing was lost");
+
+        // The same again, with what was read before still in place.
+        visits(&mut host, "ntsd", json!([]), |host| {
+            assert_eq!(up(host), default);
+        });
+        assert_eq!(host.app.online_build(), alone.0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_usual_guests_stay_out_of_new_rooms_and_direct_matches() {
+        let root = std::env::temp_dir().join(format!("lf2_usual_guests_{}", std::process::id()));
+        write_packed(&root, &["ver3", "ntsd"], 1);
+        let library = Library::new(root.clone(), Edition::Kate3, None);
+        let guests = |host: &AppDesktopHost| host.app.guests().collect::<Vec<_>>();
+        let start = |named| AppDesktopHost::load_from(library.clone(), named).unwrap();
+        assert_eq!(guests(&start(Some(&[]))), []);
+        let mut host = start(None);
+        assert_eq!(guests(&host), [Edition::Ntsd]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let args = ["--room-create", "--room-relay", &address];
+        let cfg = CliConfig::parse_args(args).unwrap();
+        host.start_room(&cfg).unwrap();
+        let create = Relay::accept(&listener).hears(&mut host);
+        assert_eq!(create.get("guests"), None);
+        assert_eq!(create["build"], host.app.online_build());
+        poll_until("the end", || {
+            host.tick(1.0);
+            host.room.is_none().then_some(())
+        });
+        assert_eq!(guests(&host), [Edition::Ntsd]);
+
+        // Those that the player named are another matter.
+        let mut named = start(Some(&[Edition::Ntsd]));
+        named.start_room(&cfg).unwrap();
+        let create = Relay::accept(&listener).hears(&mut named);
+        assert_eq!(create["guests"], json!(["ntsd"]));
+
+        host.host_ip = std::net::Ipv4Addr::LOCALHOST.into();
+        host.host_from_menu(0);
+        assert!(host.lobby.is_some());
+        assert_eq!(guests(&host), []);
+        host.tick(33.0);
+        assert_eq!(guests(&host), [], "not while somebody is awaited");
+        host.lobby = None;
+        host.app.router.change_scene(SceneId::Title, None);
+        host.tick(33.0);
+        assert_eq!(guests(&host), [Edition::Ntsd]);
+        assert_eq!(host.app.router.scene, SceneId::Title);
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -497,6 +497,13 @@ fn dgram_messages(datagrams: Vec<(u8, Vec<u8>)>) -> impl Iterator<Item = Value> 
     })
 }
 
+/// What everybody in a room has loaded: an edition, and those whose fighters play along with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub edition: Edition,
+    pub guests: Vec<Edition>,
+}
+
 /// The match that the relay is running, as far as this computer has to know.
 #[derive(Clone, Debug)]
 struct Game {
@@ -542,8 +549,8 @@ pub struct RoomClient {
     line: Option<Box<dyn RoomLine>>,
     open: bool,
     goal: Goal,
-    /// The guests of the room, while they are not those of this game.
-    wanted_guests: Option<Vec<Edition>>,
+    /// What the room plays, while something else is loaded here.
+    wanted: Option<Setup>,
     /// No seat yet, or it has to be taken again.
     entering: bool,
     room: Option<Room>,
@@ -626,7 +633,7 @@ impl RoomClient {
             } else {
                 Goal::Join(code.to_string())
             },
-            wanted_guests: None,
+            wanted: None,
             entering: true,
             room: None,
             ticket: None,
@@ -675,27 +682,31 @@ impl RoomClient {
         self.choice = Some((fighter, team.map(i64::from)));
     }
 
-    /// The guests that the room plays with, if this game has others or none. It takes no seat
-    /// before the edition was loaded with them and [`Self::guests_are_here`] was called, or
-    /// [`Self::fail`] if that is not possible.
-    pub fn wanted_guests(&self) -> Option<&[Edition]> {
-        self.wanted_guests.as_deref()
+    /// What the room plays, if something else is loaded. This client takes no seat before that is
+    /// loaded and [`Self::setup_is_loaded`] was called, or [`Self::fail`] if it is not possible.
+    pub fn wanted_setup(&self) -> Option<&Setup> {
+        self.wanted.as_ref()
     }
 
-    /// The edition was loaded again with other guests, so everything about the game is new.
-    pub fn guests_are_here(&mut self, app: &mut Lf2App) {
-        self.wanted_guests = None;
+    /// Another edition was loaded, or the same with other guests, so everything about the game is new.
+    pub fn setup_is_loaded(&mut self, app: &mut Lf2App) {
+        self.wanted = None;
         let Some(catalog) = Catalog::read(app) else {
             return self.fail(app, "There are no game data for a room.");
         };
         self.catalog = catalog;
+        let is_other = std::mem::replace(&mut self.edition, app.edition()) != app.edition();
         self.guests = app.guests().collect();
         self.build = app.online_build();
         eprintln!("[lf2-desktop] room build {}", self.build);
-        self.welcome = if self.guests.is_empty() {
-            "This room plays without your guest fighters.".into()
+        let mut loaded = self.guests.clone();
+        if is_other {
+            loaded.insert(0, self.edition);
+        }
+        self.welcome = if loaded.is_empty() {
+            "This room plays without guest fighters.".into()
         } else {
-            format!("Loaded for this room: {}.", names(&self.guests, ", "))
+            format!("Loaded for this room: {}.", names(&loaded, ", "))
         };
         self.join(app);
     }
@@ -1355,21 +1366,21 @@ impl RoomClient {
                 }
             }
             "found" => {
-                let edition = text("edition");
                 if !matches!(&self.goal, Goal::Join(code) if code == text("code")) {
-                } else if edition != self.edition.as_str() {
-                    let (theirs, ours) = (drawable(edition), self.edition.as_str());
-                    let error = format!("The room plays edition {theirs}, this is {ours}.");
-                    self.close(app, RoomEnd::Failed(error));
-                } else if let Some(guests) = read_guests(m) {
-                    if guests == self.guests {
+                    return Ok(());
+                }
+                let setup = (Edition::from_key(text("edition"))).zip(read_guests(m));
+                match setup.map(|(edition, guests)| Setup { edition, guests }) {
+                    Some(theirs)
+                        if theirs.edition == self.edition && theirs.guests == self.guests =>
+                    {
                         self.join(app);
-                    } else {
-                        self.wanted_guests = Some(guests);
                     }
-                } else {
-                    let error = "The room has guests this version does not know.";
-                    self.close(app, RoomEnd::Failed(error.into()));
+                    Some(theirs) => self.wanted = Some(theirs),
+                    None => {
+                        let error = "This version does not know the room's edition.";
+                        self.close(app, RoomEnd::Failed(error.into()));
+                    }
                 }
             }
             "seat" => {
@@ -2981,16 +2992,16 @@ mod tests {
     }
 
     #[test]
-    fn there_is_no_seat_for_another_edition_another_build_or_without_a_relay() {
+    fn there_is_no_seat_for_an_unknown_edition_another_build_or_without_a_relay() {
         let failed = |seated: &Seated| match seated.client.end() {
             Some(RoomEnd::Failed(text)) => text.clone(),
             other => panic!("{other:?}"),
         };
         let mut seated = Seated::asking(CODE);
-        seated.relay(json!({"type": "found", "edition": "ntsd", "code": CODE}));
+        seated.relay(json!({"type": "found", "edition": "ver9", "code": CODE}));
         assert_eq!(
             failed(&seated),
-            "The room plays edition ntsd, this is vanilla."
+            "This version does not know the room's edition."
         );
         assert_eq!(seated.sent().len(), 1, "no seat was asked for");
 
@@ -3963,13 +3974,18 @@ mod tests {
         seated.client.set_choice(Some(naruto), None);
         seated.sent();
         seated.relay(found(json!(["ntsd"])));
-        assert_eq!(seated.client.wanted_guests(), Some(&[Edition::Ntsd][..]));
+        let setup = |edition, guests: &[Edition]| Setup {
+            edition,
+            guests: guests.to_vec(),
+        };
+        let wanted = setup(Edition::Vanilla, &[Edition::Ntsd]);
+        assert_eq!(seated.client.wanted_setup(), Some(&wanted));
         assert_eq!(seated.sent(), [] as [Value; 0], "not with other data");
         let alone = seated.app.online_build();
         bring(&mut seated.app, "ntsd");
         seated.app.router.change_scene(SceneId::NetLobby, None);
-        seated.client.guests_are_here(&mut seated.app);
-        assert_eq!(seated.client.wanted_guests(), None);
+        seated.client.setup_is_loaded(&mut seated.app);
+        assert_eq!(seated.client.wanted_setup(), None);
         let join = seated.sent().pop().unwrap();
         assert_eq!(
             (&join["type"], &join["code"]),
@@ -3988,22 +4004,42 @@ mod tests {
         // The other way around, this game brings guests that the room does not have.
         let mut seated = Seated::asking_with(CODE, "ntsd");
         seated.relay(json!({"type": "found", "edition": "vanilla", "code": CODE}));
-        assert_eq!(seated.client.wanted_guests(), Some(&[][..]));
+        let wanted = setup(Edition::Vanilla, &[]);
+        assert_eq!(seated.client.wanted_setup(), Some(&wanted));
         bring(&mut seated.app, "");
         seated.app.router.change_scene(SceneId::NetLobby, None);
-        seated.client.guests_are_here(&mut seated.app);
+        seated.client.setup_is_loaded(&mut seated.app);
         assert_eq!(seated.sent().pop().unwrap()["build"], alone);
         seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 4}));
         seated.relay(room("lobby", DAVIS, false));
         let notice = &seated.view().notice;
-        assert_eq!(notice, "This room plays without your guest fighters.");
+        assert_eq!(notice, "This room plays without guest fighters.");
         assert!(notice.len() <= 50);
+
+        // The room can also play another edition altogether. The fighters are others then.
+        let mut seated = Seated::asking(CODE);
+        seated.relay(json!({"type": "found", "edition": "ver3", "code": CODE, "guests": ["ntsd"]}));
+        let wanted = setup(Edition::Kate3, &[Edition::Ntsd]);
+        assert_eq!(seated.client.wanted_setup(), Some(&wanted));
+        seated.app = app_with_guests(Edition::Kate3, "ntsd");
+        seated.app.router.change_scene(SceneId::NetLobby, None);
+        seated.client.setup_is_loaded(&mut seated.app);
+        let join = seated.sent().pop().unwrap();
+        assert_eq!(join["edition"], "ver3");
+        assert_eq!(join["build"], seated.app.online_build());
+        seated.relay(json!({"type": "seat", "ticket": "first", "code": CODE, "rev": 4}));
+        let mut state = mixed_room("lobby", 1);
+        state["edition"] = "ver3".into();
+        seated.relay(state);
+        let view = seated.view();
+        assert_eq!(view.notice, "Loaded for this room: ver3, ntsd.");
+        assert!(view.detail.starts_with("ver3 + ntsd"), "{}", view.detail);
 
         // Nobody can bring an edition that this program has never heard of.
         for guests in [json!(["ver9"]), json!([1])] {
             let mut seated = Seated::asking(CODE);
             seated.relay(found(guests));
-            let text = "The room has guests this version does not know.";
+            let text = "This version does not know the room's edition.";
             assert_eq!(failure(&seated), text);
         }
     }

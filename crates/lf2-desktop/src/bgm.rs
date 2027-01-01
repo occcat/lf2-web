@@ -52,8 +52,13 @@ impl BgmPlayer {
         self.output_sample_rate = sample_rate.max(8_000);
     }
 
+    /// Plays the tracks of `edition` from now on. They have the same names in every edition, so the
+    /// one that was playing ends.
     pub fn set_edition(&mut self, edition: Edition) {
-        self.edition = edition;
+        if self.edition != edition {
+            self.edition = edition;
+            self.stop();
+        }
     }
 
     pub fn is_playing(&self) -> bool {

@@ -17,8 +17,11 @@ pub struct CliConfig {
     pub assets_dir: PathBuf,
     /// Selected edition (`vanilla`, `ver1`, `ver2`, `ver3`, `ntsd`).
     pub edition: Edition,
-    /// The editions whose fighters play along with those of [`Self::edition`].
-    pub guests: Vec<Edition>,
+    /// Where files from other players are (default: a folder of this user, except without a window).
+    pub borrowed_dir: Option<PathBuf>,
+    /// The editions whose fighters play along with those of [`Self::edition`], if the player named
+    /// any or wants none. See [`Self::guests_to_load`].
+    pub guests: Option<Vec<Edition>>,
     /// Initial window scale multiplier (`1` = `794x550`, `2` = `1588x1100`), lowered if the window
     /// would not fit on the screen.
     pub scale: u32,
@@ -79,7 +82,8 @@ impl Default for CliConfig {
             max_frames: None,
             assets_dir: default_assets,
             edition: Edition::Kate1,
-            guests: Vec::new(),
+            borrowed_dir: None,
+            guests: None,
             scale: 1,
             cpu_drawing: false,
             linear_filter: false,
@@ -143,6 +147,12 @@ impl CliConfig {
                         .ok_or_else(|| "missing value after --assets".to_string())?;
                     cfg.assets_dir = PathBuf::from(val);
                 }
+                "--borrowed" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value after --borrowed".to_string())?;
+                    cfg.borrowed_dir = Some(PathBuf::from(val));
+                }
                 "--edition" => {
                     let val = iter
                         .next()
@@ -154,7 +164,11 @@ impl CliConfig {
                         .next()
                         .ok_or_else(|| "missing value after --guests".to_string())?;
                     let guests = val.split(',').map(|guest| parse_edition(guest.trim()));
-                    cfg.guests = guests.collect::<Result<_, _>>()?;
+                    cfg.guests = Some(if val == "none" {
+                        Vec::new()
+                    } else {
+                        guests.collect::<Result<_, _>>()?
+                    });
                 }
                 "--scale" => {
                     let val = iter
@@ -289,13 +303,22 @@ impl CliConfig {
         Ok(cfg)
     }
 
+    /// The guests to start with, or `None` for the usual ones, as far as their files are there. Runs
+    /// without a window are tests and only get what they name. In a direct match both sides need the
+    /// same guests, and a match of two different players can only count on having none.
+    pub fn guests_to_load(&self) -> Option<Vec<Edition>> {
+        let plain = self.headless || self.net_host.is_some() || self.net_connect.is_some();
+        self.guests.clone().or_else(|| plain.then(Vec::new))
+    }
+
     fn check_guests(&self) -> Result<(), String> {
-        for (n, guest) in self.guests.iter().enumerate() {
+        let guests = self.guests.as_deref().unwrap_or_default();
+        for (n, guest) in guests.iter().enumerate() {
             let name = guest.as_str();
             if *guest == self.edition {
                 return Err(format!("--guests {name}: that is the edition itself"));
             }
-            if self.guests[..n].contains(guest) {
+            if guests[..n].contains(guest) {
                 return Err(format!("--guests names {name} twice"));
             }
         }
@@ -313,7 +336,8 @@ impl CliConfig {
             format!("invalid --room-fighter value: {val}, expected e.g. 38 or ntsd:38")
         })?;
         let home = fighter.edition;
-        if self.room_create && home != edition && !self.guests.contains(&home) {
+        let guests = self.guests.as_deref().unwrap_or_default();
+        if self.room_create && home != edition && !guests.contains(&home) {
             let home = home.as_str();
             return Err(format!("--room-fighter {val} needs --guests {home}"));
         }
@@ -329,7 +353,9 @@ impl CliConfig {
            --frames <N>           Exit cleanly after running N frames\n\
            --assets <DIR>         Asset/script root directory (default: ./dist or .)\n\
            --edition <ED>         Edition: vanilla | ver1 | ver2 | ver3 | ntsd\n\
-           --guests <ED,...>      Editions whose fighters play along, also in a new online room\n\
+           --guests <ED,...>      Editions whose fighters play along, also in a new online room, or\n\
+         \x20                         none (default: ntsd with ver1 to ver3, and ver3 with ntsd)\n\
+           --borrowed <DIR>       Where files from other players are (default: a folder of yours)\n\
            --scale <1..4>         Initial window scale (default: 1), lower if the screen is too small\n\
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
@@ -374,14 +400,16 @@ mod tests {
     #[test]
     fn guests_are_other_editions_for_matches_on_this_computer() {
         let parse = |args: &str| CliConfig::parse_args(args.split(' ')).map(|cfg| cfg.guests);
-        assert_eq!(parse("--headless"), Ok(Vec::new()));
+        assert_eq!(parse("--edition ver3"), Ok(None));
         assert_eq!(
             parse("--guests ntsd,vanilla --edition ver3"),
-            Ok(vec![Edition::Ntsd, Edition::Vanilla])
+            Ok(Some(vec![Edition::Ntsd, Edition::Vanilla]))
         );
+        assert_eq!(parse("--guests none"), Ok(Some(Vec::new())));
         for (args, reason) in [
             ("--guests", "missing value"),
             ("--guests naruto", "unknown edition 'naruto'"),
+            ("--guests ntsd,none", "unknown edition 'none'"),
             ("--guests ntsd --edition ntsd", "the edition itself"),
             ("--guests ntsd,vanilla,ntsd", "ntsd twice"),
         ] {
@@ -394,8 +422,29 @@ mod tests {
             "--room-create",
         ] {
             let guests = parse(&format!("{online} --guests ntsd"));
-            assert_eq!(guests, Ok(vec![Edition::Ntsd]), "{online}");
+            assert_eq!(guests, Ok(Some(vec![Edition::Ntsd])), "{online}");
         }
+    }
+
+    #[test]
+    fn the_usual_guests_only_come_to_players_who_did_not_choose() {
+        let load = |args: &str| {
+            let cfg = CliConfig::parse_args(args.split(' ')).expect("valid cli");
+            cfg.guests_to_load()
+        };
+        for usual in ["--scale 1", "--room-create", "--room-join 123456"] {
+            assert_eq!(load(usual), None, "{usual}");
+        }
+        for alone in [
+            "--guests none",
+            "--headless",
+            "--net-host 0.0.0.0:1",
+            "--net-connect 127.0.0.1:1",
+        ] {
+            assert_eq!(load(alone), Some(Vec::new()), "{alone}");
+        }
+        let named = load("--headless --guests ntsd");
+        assert_eq!(named, Some(vec![Edition::Ntsd]));
     }
 
     #[test]

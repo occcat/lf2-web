@@ -9,6 +9,7 @@ fn main() -> std::process::ExitCode {
 
     use lf2_desktop::app_host::AppDesktopHost;
     use lf2_desktop::cli::CliConfig;
+    use lf2_desktop::library::{default_borrowed_dir, Library};
     use lf2_desktop::netplay::clock_seed;
     use lf2_desktop::notice::NoticeHost;
     use lf2_desktop::saved_controls;
@@ -58,7 +59,13 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    match AppDesktopHost::load_with_guests(cfg.assets_dir.clone(), cfg.edition, &cfg.guests) {
+    // Automated runs do not depend on what the player got in a room some day.
+    let borrowed = match &cfg.borrowed_dir {
+        None if !cfg.headless => default_borrowed_dir(),
+        named => named.clone(),
+    };
+    let library = Library::new(cfg.assets_dir.clone(), cfg.edition, borrowed);
+    match AppDesktopHost::load_from(library.clone(), cfg.guests_to_load().as_deref()) {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             host.app_mut().set_ground_blend(!cfg.no_ground_blend);
             host.app_mut().set_subtick_interpolation(cfg.interpolate);
@@ -101,7 +108,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Ok(_) => {
-            let host = NoticeHost::missing_assets(&cfg.assets_dir, cfg.edition);
+            let host = NoticeHost::missing_assets(&library);
             if let Err(err) = lf2_desktop::run_with_host(cfg, host) {
                 eprintln!("[lf2-desktop] fatal: {err}");
                 return std::process::ExitCode::FAILURE;

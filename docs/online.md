@@ -86,7 +86,7 @@ npm start --prefix relay
 | --- | --- | --- |
 | HTTP | 18766/TCP | `GET /healthz` 查看服务健康、房间与连接数，`/session` 收发事件 |
 | WebSocket | 18766/TCP | `/ws` 是网页直接使用的双向连接 |
-| TCP | 18767/TCP | UTF-8 JSON，每条消息一行 |
+| TCP | 18767/TCP | UTF-8 JSON，每条消息一行。第一个字节是 `{` 才算消息，是大写字母就当作 HTTP 请求，与 18766 端口的处理相同 |
 | UDP | 18768/UDP | IPv4 端点回送验证、有序交付、确认和重发，单包最多 1,232 字节。同一个端口还应答 [STUN](#直连的信令)，网页直连前用它查自己的地址 |
 
 服务进程读 `HOST`、`PORT`、`TCP_PORT`、`UDP_PORT`。浏览器默认接受来自本机页面的连接，额外网页来源用 `ALLOWED_ORIGINS` 指定，多个完整来源用逗号分隔。HTTPS 页面应使用 WSS，默认指向同域 `/ws`。反向代理需转发 WebSocket Upgrade 并保持连接。
@@ -187,7 +187,7 @@ node relay/bridge.mjs http 127.0.0.1 18766 18769
 
 原生客户端可直接复用 [openLink](../relay/link.mjs)，在 `open` 事件后发送命令。64 位桌面端有自己的 TCP 客户端，见[桌面端加入房间](#桌面端加入房间)。构建 QA 产物（`python tools/build_engine.py --release --qa`）后，可参考 [混合协议测试](../relay/rooms.test.mjs) 和 [四端真实对局](../relay/qa-wasm.mjs) 验证跨传输一致性，[桌面端与网页的真实对局](../relay/qa-desktop.mjs)另外需要 `--desktop` 构建的可执行文件。
 
-- HTTP 首次 `POST /session` 获取令牌。后续携带 `Authorization: Bearer <token>`，POST 发送 `{"ack":0,"commands":[]}`。按 `events` 中递增的 `id` 处理 `data`，下一次回传已连续接收的最大编号。最后 DELETE 释放会话。
+- HTTP 首次 `POST /session` 获取令牌。后续携带 `Authorization: Bearer <token>`，POST 发送 `{"ack":0,"commands":[]}`。按 `events` 中递增的 `id` 处理 `data`，下一次回传已连续接收的最大编号。最后 DELETE 释放会话。请求体最多 4096 字节，10 秒内没有发完就断开。
 - 协议版本 `v=1`。`create` 创建房间，`lookup` 查询版本，`join` 加入，`create` 和 `join` 都带上[兼容摘要](#版本不同时) `build`。收到 `seat` 后安全保存本次恢复票据。房间通过 `room` 广播角色、阵营与准备状态。`config`、`select`、`ready`、`start` 负责开局。`config` 每次带整套规则，其中 `hp` 是自由对战的开局血量，只能是 500、1000、2000 或 5000，不带时按 500。早于这一项的中继会把它丢掉，各端仍按 500 开局，要用别的血量得先更新中继。`auto` 是可选的布尔值，见[自动输入缓冲](#自动输入缓冲)。`select` 每次同时带角色和队伍，后一条会整个替换前一条。命令按先后处理，改动之后发一条 `ping`，收到它的 `pong` 就说明已处理完。网页在那之前以自己的改动为准，连着改几次都会生效。`leave` 退出并等待 `left` 确认。
 - 所有端收到 `prepare` 后丢弃本机残留的战局，使用统一种子、配置和席位从相同的世界开始，等本局贴图和音效加载完再提交 `check`，然后等待 `go`。页面在后台时不等加载，以免拖住队友。每个 `input` 携带对局、同步轮次、帧号及按键。中继集齐后按席位下发 `frame`。客户端只推进连续帧，每推进到 60 的倍数帧提交一次 `check`，结算时改为提交 `finish`。不同步会回到准备区。
 - 状态核对和结算都要每个人交齐才有结论，中继按下表处理：

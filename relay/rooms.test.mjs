@@ -330,6 +330,106 @@ test('HTTP session creation, origin rules, acknowledgement and cleanup', async t
   assert.equal((await fetch(url + '/healthz').then(r=>r.json())).peers,0);
 });
 
+// The end of a line, be it a proper one or not.
+const ended = socket => new Promise(resolve => socket.on('error', () => {}).once('close', resolve));
+
+test('a request that is too long hears so, and one that does not come to its end is given up', async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0, patience: 200});
+  t.after(s.close);
+  for (const port of [s.port, s.tcpPort]) {
+    const url = 'http://127.0.0.1:' + port + '/session';
+    const {token} = await (await fetch(url, {method: 'POST'})).json();
+    const headers = {authorization: 'Bearer ' + token};
+    const post = body => fetch(url, {method: 'POST', headers, body});
+    assert.equal((await post('x'.repeat(4097))).status, 413);
+    assert.equal((await post('x'.repeat(4096))).status, 400);
+    assert.equal((await post('')).status, 400);
+    // What the relay says to a request that stops in the middle, until it ends the line.
+    const stuck = async (length, sent) => {
+      const socket = net.connect(port, '127.0.0.1').setEncoding('utf8');
+      let answer = '';
+      socket.on('data', text => { answer += text; });
+      socket.write(`POST /session HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\nContent-Length: ${length}\r\n\r\n${sent}`);
+      const begun = Date.now();
+      await ended(socket);
+      assert(Date.now() - begun < 2000);
+      return answer;
+    };
+    assert.equal(await stuck(30, '{"ack":0,'), '');
+    assert.match(await stuck(1e6, 'x'.repeat(5000)), /^HTTP\/1.1 413 /, 'without waiting for the rest');
+    assert.equal((await post('{"ack":0,"commands":[]}')).status, 200, 'the session is still there');
+  }
+});
+
+test('the port for TCP takes requests as well, and neither gets in the way of the other', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const url = 'http://127.0.0.1:' + s.tcpPort;
+  const host = await desktop(t, s.tcpPort);
+  host.send({...base, type: 'create', config});
+  const {code} = await host.get('seat');
+  assert.deepEqual(await (await fetch(url + '/healthz')).json(), {ok: true, protocol: 1, rooms: 1, peers: 1});
+  // The rules about other pages are the same.
+  assert.equal((await fetch(url + '/session', {method: 'POST', headers: {origin: 'https://unlisted.invalid'}})).status, 403);
+  // A session by requests and a page share the port with the program.
+  for (const other of [await client(t, 'http', s.tcpPort), await client(t, 'ws', s.tcpPort)]) {
+    other.send({...base, type: 'join', code});
+    assert.equal((await other.get('seat')).code, code);
+  }
+  assert.equal(s.rooms.rooms.get(code).members.length, 3);
+
+  // A message or a request may come in any number of pieces.
+  const pieces = async text => {
+    const socket = net.connect(s.tcpPort, '127.0.0.1').setNoDelay().setEncoding('utf8');
+    t.after(() => socket.destroy());
+    for (const piece of text) {
+      socket.write(piece);
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    return (await once(socket, 'data'))[0];
+  };
+  assert.equal(await pieces('{"type":"ping","time":5}\n'), '{"type":"pong","time":5}\n');
+  assert.match(await pieces('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n'), /^HTTP\/1.1 200 OK\r\n/);
+
+  // What is neither of them is not worth an answer.
+  for (const text of ['\n', ' {"type":"ping"}\n', '[]\n', 'get / HTTP/1.1\r\n\r\n', '\x16\x03\x01', '\0']) {
+    const socket = net.connect(s.tcpPort, '127.0.0.1');
+    const heard = [];
+    socket.on('data', data => heard.push(data));
+    socket.write(text);
+    await ended(socket);
+    assert.equal(heard.length, 0, JSON.stringify(text));
+  }
+  host.send({type: 'ping', time: 6});
+  assert.equal((await host.get('pong')).time, 6);
+});
+
+test('whoever connects and says nothing is not kept, and does not hold up the end', {timeout: 5000}, async t => {
+  for (const timeout of [300, 15000]) {
+    const s = await listen({port: 0, tcpPort: 0, udpPort: 0, timeout});
+    t.after(s.close);
+    const quiet = net.connect(s.tcpPort, '127.0.0.1').resume();
+    await once(quiet, 'connect');
+    const begun = Date.now(), end = ended(quiet);
+    await fetch('http://127.0.0.1:' + s.tcpPort + '/healthz'); // By now the relay knows the quiet one.
+    if (timeout === 300) await end;
+    else await Promise.all([s.close(), end]);
+    assert(timeout === 300 ? Date.now() - begun >= 250 : Date.now() - begun < 2000);
+  }
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0, timeout: 200, maxPeers: 1});
+  t.after(s.close);
+  const late = net.connect(s.tcpPort, '127.0.0.1').setEncoding('utf8');
+  t.after(() => late.destroy());
+  late.write('GET /healthz HTTP/1.1\r\n');
+  await new Promise(resolve => setTimeout(resolve, 500));
+  late.write('Host: x\r\n\r\n');
+  assert.match((await once(late, 'data'))[0], / 200 OK/, 'whoever has begun to speak has more time');
+  const many = Array.from({length: 4}, () => ended(net.connect(s.tcpPort, '127.0.0.1').resume()));
+  const begun = Date.now();
+  await Promise.any(many);
+  assert(Date.now() - begun < 150, 'there is an end to how many there can be');
+});
+
 test('a missing input pauses immediately and expires cleanly', () => {
   const {team, start, room, tick} = players(2);
   const g = start();

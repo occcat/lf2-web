@@ -1849,7 +1849,7 @@ test('a room without guests says nothing of them', () => {
     assert.equal(a.last('prepare').slots[2], 52 | 2 << 16 | 1 << 24);
     assert.doesNotMatch(JSON.stringify([a.events, b.events, x.events]), /guests|home/);
     assert.deepEqual(Object.keys(a.last('prepare')), ['type', 'epoch', 'game', 'seed', 'frame', 'config', 'slots', 'slot']);
-    assert.deepEqual(Object.keys(a.last('room')), ['type', 'code', 'edition', 'config', 'phase', 'players', 'slot']);
+    assert.deepEqual(Object.keys(a.last('room')), ['type', 'code', 'edition', 'build', 'config', 'phase', 'players', 'slot']);
     ready();
     assert.doesNotMatch(JSON.stringify([code, team[0].events]), /guests|home/);
   }
@@ -1992,8 +1992,8 @@ test('the host changes the guests in the lobby, and everybody has to catch up be
   ready();
   change();
   for (const p of [a, b, c]) {
-    const {guests, players, config: rules} = p.last('room');
-    assert.deepEqual([guests, rules.bots, stale(p)], [['ntsd'], bots, [undefined, true, true]]);
+    const {guests, build, players, config: rules} = p.last('room');
+    assert.deepEqual([guests, build, rules.bots, stale(p)], [['ntsd'], data('22222222'), bots, [undefined, true, true]]);
     assert(players.every(player => !player.ready));
   }
   const x = fresh();
@@ -2160,7 +2160,7 @@ test('a relay that passes no files on treats everybody like an older client', ()
   assert.equal(rooms.passes.size, 0);
 });
 
-test('over UDP a room does not say who lends what, and everybody else hears it', {timeout: 10000}, async t => {
+test('over UDP a room does not say who lends what or what data it has, and everybody else hears it', {timeout: 10000}, async t => {
   const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
   t.after(s.close);
   const mine = {...base, name: '霧'.repeat(16), files: 1, share: everything};
@@ -2175,6 +2175,7 @@ test('over UDP a room does not say who lends what, and everybody else hears it',
     let room;
     do room = await c.get('room'); while (room.players.length < 4);
     assert.deepEqual(room.players.map(({share}) => share), Array(4).fill(i === 3 ? undefined : everything));
+    assert.deepEqual([room.build, 'build' in room], i === 3 ? [undefined, false] : [base.build, true]);
     assert.deepEqual(room.players.map(({id}) => id), [1, 2, 3, 4]);
   }
 });

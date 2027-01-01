@@ -42,13 +42,14 @@ const reject = (peer, error) => peer.send({type: 'error', error});
 const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
 function publish(room) {
   const news = room.news = {
-    type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
+    type: 'room', code: room.code, edition: room.edition, build: room.build, ...company(room), config: room.config,
     phase: room.phase, players: room.members.map(m => ({name: m.name, team: m.team, ...cast(m), ready: m.ready,
       connected: !!m.peer, ...(m.rb && {rb: m.rb}), ...(m.rtc && {rtc: m.rtc}), ...(m.files && {id: m.id}),
       ...(m.share.length && {share: m.share}), ...(m.build !== room.build && {stale: true})})),
   };
-  // What everybody lends would not fit in a packet. Whoever is there over UDP has no way to get files anyway.
-  const short = {...news, players: news.players.map(({share, ...player}) => player)};
+  // What everybody lends would not fit in a packet, and `build` hardly. Whoever is there over UDP has no way to get files
+  // anyway.
+  const {build, ...short} = {...news, players: news.players.map(({share, ...player}) => player)};
   // A line can turn out to be dead when it is written to. By then everybody has been told, and this is old.
   room.members.forEach((member, slot) => {
     if (room.news === news) member.peer?.send({...(member.peer.channel ? short : news), slot});

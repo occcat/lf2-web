@@ -19,8 +19,8 @@ use lf2_stream::ShareSet;
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
-use crate::borrow::Borrowing;
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::incoming::Incoming;
 use crate::lend::Lender;
 use crate::library::{Found, Library};
 use crate::room::{Fetching, RoomClient};
@@ -37,7 +37,7 @@ pub(crate) struct Mounted {
     borrowed: bool,
     /// They have changed on the disk since.
     outdated: bool,
-    files: usize,
+    pub(crate) files: usize,
     /// The guests whose files are all there.
     pub(crate) guests: Vec<Edition>,
 }
@@ -85,8 +85,8 @@ pub struct AppDesktopHost {
     /// Whether the others in a room can have files from here.
     pub(crate) room_share: bool,
     pub(crate) lender: Option<Lender>,
-    /// The files that are on their way, and what they belong to.
-    pub(crate) borrowing: Option<(Vec<ShareSet>, Borrowing)>,
+    /// The files that are on their way from the others in a room.
+    pub(crate) incoming: Option<Incoming>,
     pub(crate) library: Library,
     title: String,
     pub(crate) mounted: Mounted,
@@ -195,7 +195,7 @@ impl AppDesktopHost {
             room_fetching: Fetching::default(),
             room_share: true,
             lender: None,
-            borrowing: None,
+            incoming: None,
             title,
             mounted,
             library,
@@ -238,6 +238,10 @@ impl AppDesktopHost {
         self.app.set_guests(&keys(guests));
         self.app.set_borrowed(self.mounted.borrowed);
         let loaded = self.app.reload_edition_assets();
+        let awaited = self.library.incoming_paths();
+        if !awaited.is_empty() {
+            self.app.expect_files(&awaited);
+        }
         if is_new {
             self.take_up_controls();
         }
@@ -308,7 +312,9 @@ impl AppDesktopHost {
         self.guests_away = false;
         let (edition, guests) = (self.library.start(), self.own_guests());
         let is_loaded = self.app.manifest_loaded && self.mounted.edition == edition;
-        if is_loaded && self.app.guests().eq(guests.iter().copied()) {
+        let is_there = |guest| self.mounted.guests.contains(guest);
+        let is_current = !self.mounted.outdated && guests.iter().all(is_there);
+        if is_loaded && is_current && self.app.guests().eq(guests.iter().copied()) {
             return;
         }
         if let Err(err) = self.load_setup(edition, &guests) {

@@ -7,8 +7,9 @@ use lf2_core::constants::VirtualKey;
 use lf2_stream::{FileRelay, ShareSet};
 
 use crate::app_host::AppDesktopHost;
-use crate::borrow::{Borrowing, Order};
+use crate::borrow::Order;
 use crate::cli::CliConfig;
+use crate::incoming::Incoming;
 use crate::lend::Lender;
 use crate::netplay::clock_seed;
 use crate::room::{Fetching, RoomClient, RoomEnd};
@@ -133,7 +134,7 @@ impl AppDesktopHost {
                 eprintln!("[lf2-desktop] {err}");
                 if lacking.is_empty() {
                     let text = "What this room plays cannot be loaded.";
-                    return room.fail(&mut self.app, text);
+                    return room.give_up(&mut self.app, text);
                 }
                 self.load_own();
             }
@@ -150,7 +151,7 @@ impl AppDesktopHost {
             Some((room, pass))
         });
         let Some((room, pass)) = seated else {
-            (self.lender, self.borrowing) = (None, None);
+            (self.lender, self.incoming) = (None, None);
             return;
         };
         let address = with_default_port(room.server());
@@ -166,17 +167,14 @@ impl AppDesktopHost {
                 lender.give(id);
             }
         }
-        let Some((sets, except)) = room.order() else {
-            self.borrowing = None;
-            return;
-        };
-        let is_other = |(old, _): &(Vec<ShareSet>, Borrowing)| old != sets;
-        if self.borrowing.as_ref().is_none_or(is_other) {
+        let (sets, except) = room.order();
+        if sets.is_empty() {
+            self.incoming = None;
+        } else if !(self.incoming.as_ref()).is_some_and(|incoming| incoming.is_for(&sets, &pass)) {
             let Some(store) = self.library.borrowed().cloned() else {
                 return room.fail(&mut self.app, "There is no folder for files from others.");
             };
-            let sets = sets.to_vec();
-            let order = Order {
+            self.incoming = Some(Incoming::start(Order {
                 relay: FileRelay::new(&address),
                 pass,
                 sets: sets.clone(),
@@ -184,24 +182,57 @@ impl AppDesktopHost {
                 library: self.library.clone(),
                 store,
                 pause: Duration::from_secs(2),
-            };
-            self.borrowing = Some((sets, Borrowing::start(order)));
+            }));
         }
-        let Some(progress) = self.borrowing.as_ref().map(|(_, files)| files.progress()) else {
+        self.drop_incoming(|set| !sets.contains(set));
+        if let Some(incoming) = self.incoming.take() {
+            self.take_up(incoming);
+        }
+    }
+
+    /// Gives the game what has come from the others since the last call, and tells the room how far
+    /// that is.
+    fn take_up(&mut self, mut incoming: Incoming) {
+        // Before the rest, so that nothing can come after the end.
+        let end = incoming.progress().end;
+        if let Some(parts) = incoming.take_parts() {
+            let old = self.library.incoming_sets();
+            let sets: Vec<ShareSet> = parts.iter().map(|(set, _)| set.clone()).collect();
+            self.library.set_incoming(Some(parts));
+            if sets.iter().any(|set| !old.contains(set)) {
+                self.forget(&sets);
+                if let Some(room) = self.room.as_mut() {
+                    room.data_are_here();
+                }
+                self.load_setup_of_room();
+            }
+            self.mounted.files += incoming.catch_up(&mut self.app.vfs);
+        }
+        self.mounted.files += incoming.deliver(&mut self.app.vfs);
+        let Some(room) = self.room.as_mut() else {
             return;
         };
-        let end = progress.end.clone();
-        room.show_progress(progress);
-        if end.is_none() {
-            return;
+        match end {
+            None => {
+                let next = incoming.arrange(&self.app, room.next_match(), room.in_match());
+                room.show_progress(incoming.progress(), next);
+                self.incoming = Some(incoming);
+            }
+            Some(Ok(())) => {
+                self.library.set_incoming(None);
+                room.files_are_here();
+                // Now there is more that the others can have.
+                self.lender = None;
+            }
+            Some(Err(reason)) => room.files_do_not_come(reason),
         }
-        let Some((sets, _)) = self.borrowing.take().filter(|_| end == Some(Ok(()))) else {
-            return;
-        };
+    }
+
+    /// Nobody waits any more for what is still coming of the sets that `is_over` names, so the next
+    /// match cannot use them either.
+    fn drop_incoming(&mut self, is_over: impl Fn(&ShareSet) -> bool) {
+        let sets = self.library.drop_incoming(is_over);
         self.forget(&sets);
-        self.load_setup_of_room();
-        // Now there is more that the others can have.
-        self.lender = None;
     }
 
     /// Goes back to the choices of the lobby once the seat is gone. A run without a window ends
@@ -234,7 +265,8 @@ impl AppDesktopHost {
             return;
         };
         self.room = None;
-        (self.lender, self.borrowing) = (None, None);
+        (self.lender, self.incoming) = (None, None);
+        self.drop_incoming(|_| true);
         self.room_over |= self.room_run;
         if !self.room_run {
             self.load_own();
@@ -263,19 +295,22 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
     use std::sync::mpsc::{channel, Receiver};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use lf2_app::{Lf2App, SceneId};
+    use lf2_app::{Lf2App, RoomItem, SceneId};
     use lf2_core::constants::Edition;
     use lf2_core::CtrlAction;
     use lf2_golden::assets::synthetic_vfs;
+    use lf2_stream::Want;
     use lf2_testkit::wait::poll_until;
     use serde_json::{json, Value};
 
     use super::*;
     use crate::file_relay_double::{give, serve, Answer, Request};
     use crate::host::{BgmCommand, DesktopEngineHost};
-    use crate::library::tests::write_packed;
+    use crate::lend::Shelf;
+    use crate::library::tests::{write_packed, LATE_FILES};
     use crate::library::Library;
     use crate::saved_controls;
 
@@ -704,6 +739,170 @@ mod tests {
         requests
     }
 
+    /// Asks for a seat in the room that the relay describes with `found`. Returns what was said.
+    fn enter(
+        host: &mut AppDesktopHost,
+        listener: &TcpListener,
+        found: Value,
+        more: &[&str],
+    ) -> (Relay, Value) {
+        let address = listener.local_addr().unwrap().to_string();
+        let args = ["--room-join", "135790", "--room-relay", &address];
+        let args = args.iter().chain(more).copied();
+        host.start_room(&CliConfig::parse_args(args).unwrap())
+            .unwrap();
+        let mut relay = Relay::accept(listener);
+        assert_eq!(relay.hears(host)["type"], "lookup");
+        let edition = found["edition"].clone();
+        relay.says(found);
+        let join = relay.hears(host);
+        assert_eq!(
+            (&join["type"], &join["edition"]),
+            (&json!("join"), &edition)
+        );
+        (relay, join)
+    }
+
+    fn leave(host: &mut AppDesktopHost, relay: &mut Relay) {
+        tap(host, VirtualKey::Escape);
+        assert_eq!(relay.hears(host), json!({"type": "leave"}));
+        relay.says(json!({"type": "left"}));
+        poll_until("the choices of the lobby", || {
+            host.tick(1.0);
+            host.room.is_none().then_some(())
+        });
+    }
+
+    #[test]
+    fn a_room_is_played_while_the_pictures_are_still_coming() {
+        let root = std::env::temp_dir().join(format!("lf2_room_coming_{}", std::process::id()));
+        write_packed(&root.join("own"), &["vanilla"], 1);
+        write_packed(&root.join("theirs"), &["ver3"], 2);
+        let theirs = Library::new(root.join("theirs"), Edition::Kate3, None);
+        let other = AppDesktopHost::load_from(theirs.clone(), Some(&[])).unwrap();
+        let build = other.app.online_build();
+        let borrowed = Some(root.join("borrowed"));
+        let library = Library::new(root.join("own"), Edition::Vanilla, borrowed);
+        // What both editions have would not have to come.
+        let (found, own) = library.open(&"vanilla".parse().unwrap()).unwrap();
+        for file in found.manifest.files() {
+            if LATE_FILES.contains(&file.path.as_str()) {
+                fs::remove_file(own.path_of(file)).unwrap();
+            }
+        }
+        let mut host = AppDesktopHost::load_from(library, None).unwrap();
+        host.app.set_gpu_drawing(true);
+        let alone = host.app.online_build();
+        let ver3: ShareSet = "ver3".parse().unwrap();
+        let (found, _) = theirs.open(&ver3).unwrap();
+        let files = found.manifest.files().iter();
+        let sha256 = files.map(|file| (file.path.as_str(), file.sha256.clone()));
+        let sha256: std::collections::HashMap<_, _> = sha256.collect();
+
+        // Of the files that `withheld` names the relay says that somebody else has their turn.
+        let withheld = LATE_FILES.map(|path| sha256[path].clone()).to_vec();
+        let withheld = Arc::new(Mutex::new(withheld));
+        let allow = |path: &str| {
+            let mut withheld = withheld.lock().unwrap();
+            withheld.retain(|name| *name != sha256[path]);
+        };
+        let listen = || {
+            let (theirs, withheld) = (theirs.clone(), Arc::clone(&withheld));
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let files = listener.try_clone().unwrap();
+            let answer = move |request: Request| {
+                let (Want::Files(mut names), set) = request.want() else {
+                    return give(&theirs, 1, &request);
+                };
+                names.retain(|name| !withheld.lock().unwrap().contains(name));
+                if names.is_empty() {
+                    let mut busy = Answer::json(503, json!({"error": "busy"}));
+                    busy.headers = "Retry-After: 0\r\n".into();
+                    return busy;
+                }
+                let shelf = Shelf::open(&theirs, &set).unwrap();
+                Answer::given(1, shelf.answer(&Want::Files(names)))
+            };
+            (listener, move || serve(files, answer))
+        };
+        let found = json!({
+            "type": "found", "edition": "ver3", "code": "135790", "build": build,
+            "share": ["ver3"],
+        });
+        let mut state = room("135790");
+        state["edition"] = "ver3".into();
+        let mut sit_down = |host: &mut AppDesktopHost| {
+            let (listener, pass_files_on) = listen();
+            let args = ["--room-fetch", "--room-no-share"];
+            let (mut relay, _) = enter(host, &listener, found.clone(), &args);
+            pass_files_on();
+            let seat = json!({"type": "seat", "ticket": "t", "code": "1", "rev": 6, "pass": "p"});
+            relay.says(seat);
+            state["players"][0]["stale"] = true.into();
+            relay.says(state.clone());
+            assert_eq!(relay.hears(host)["type"], "select");
+            let told = relay.hears(host);
+            assert_eq!(told, json!({"type": "build", "build": build}));
+            state["players"][0].as_object_mut().unwrap().remove("stale");
+            relay.says(state.clone());
+            relay
+        };
+        let waits = |host: &mut AppDesktopHost, what: &str| {
+            poll_until(what, || {
+                host.tick(1.0);
+                let rows = &host.app.router.net_lobby.room.rows;
+                let ready = rows.iter().find(|row| row.item == RoomItem::Ready);
+                ready.filter(|row| row.value == what).map(|_| ())
+            });
+        };
+
+        // Whoever leaves before everything is here has nothing that could be played alone.
+        let mut relay = sit_down(&mut host);
+        waits(&mut host, "No (0%)");
+        assert_eq!(host.app.edition(), Edition::Kate3);
+        assert!(!host.app.vfs.exists(LATE_FILES[0]) && host.library.has(&ver3));
+        allow(LATE_FILES[0]);
+        poll_until("the picture of the page", || {
+            host.tick(1.0);
+            host.app.vfs.exists(LATE_FILES[0]).then_some(())
+        });
+        leave(&mut host, &mut relay);
+        assert_eq!(host.app.edition(), Edition::Vanilla);
+        assert_eq!(host.app.online_build(), alone);
+        assert!(!host.library.has(&ver3) && host.incoming.is_none());
+
+        // The next time that picture is here already.
+        let mut relay = sit_down(&mut host);
+        waits(&mut host, "No (0%)");
+        assert!(host.app.vfs.exists(LATE_FILES[0]));
+        assert!(!host.app.vfs.exists(LATE_FILES[2]));
+        // The same after the line broke, even if the game has not heard of it.
+        host.incoming = None;
+        host.app.vfs.unlink(LATE_FILES[0]);
+        poll_until("what is on the disk", || {
+            host.tick(1.0);
+            host.app.vfs.exists(LATE_FILES[0]).then_some(())
+        });
+
+        // The player is ready as soon as the match can begin. What else there is can wait.
+        host.room_command(RoomCommand::Choose(RoomItem::Ready));
+        waits(&mut host, "Soon (0%)");
+        allow(LATE_FILES[1]);
+        let ready = json!({"type": "ready", "ready": true});
+        assert_eq!(relay.hears(&mut host), ready);
+        assert!(host.app.vfs.exists(LATE_FILES[1]));
+        assert!(!host.app.vfs.exists(LATE_FILES[2]) && host.incoming.is_some());
+        allow(LATE_FILES[2]);
+        poll_until("everything", || {
+            host.tick(1.0);
+            host.incoming.is_none().then_some(())
+        });
+        assert!(host.app.vfs.exists(LATE_FILES[2]) && host.library.has(&ver3));
+        leave(&mut host, &mut relay);
+        assert!(host.library.has(&ver3));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn what_a_room_plays_comes_from_the_others_and_stays_for_the_next_time() {
         let root = std::env::temp_dir().join(format!("lf2_room_files_{}", std::process::id()));
@@ -719,30 +918,18 @@ mod tests {
         let alone = host.app.online_build();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let enter = |host: &mut AppDesktopHost, listener: &TcpListener, share: &[&str]| {
-            let address = listener.local_addr().unwrap().to_string();
-            let args = ["--room-join", "135790", "--room-relay", &address];
-            host.start_room(&CliConfig::parse_args(args).unwrap())
-                .unwrap();
-            let mut relay = Relay::accept(listener);
-            assert_eq!(relay.hears(host)["type"], "lookup");
-            relay.says(json!({
+        let found = |share: &[&str]| {
+            json!({
                 "type": "found", "edition": "ver3", "code": "135790", "guests": ["ntsd"],
                 "build": build, "share": share,
-            }));
-            let join = relay.hears(host);
-            assert_eq!(
-                (&join["type"], &join["edition"]),
-                (&json!("join"), &json!("ver3"))
-            );
-            (relay, join)
+            })
         };
         let seat = json!({"type": "seat", "ticket": "t", "code": "135790", "rev": 6, "pass": "p"});
         let mut state = room("135790");
         state["edition"] = "ver3".into();
         state["guests"] = json!(["ntsd"]);
 
-        let (mut relay, join) = enter(&mut host, &listener, &["ver3", "ntsd"]);
+        let (mut relay, join) = enter(&mut host, &listener, found(&["ver3", "ntsd"]), &[]);
         assert!(join["build"].as_str().unwrap().ends_with("0000000000"));
         assert_eq!(
             host.app.edition(),
@@ -769,7 +956,14 @@ mod tests {
         assert_eq!(told, json!({"type": "build", "build": build}));
         assert_eq!(host.app.edition(), Edition::Kate3);
         assert!(host.window_title().contains("ver3 + ntsd"));
-        assert!(host.borrowing.is_none());
+        poll_until("the pictures", || {
+            host.tick(1.0);
+            host.incoming.is_none().then_some(())
+        });
+        for path in LATE_FILES {
+            assert!(host.app.vfs.exists(path), "{path}");
+        }
+        assert!(host.app.vfs.exists("guest/ntsd/data/001.wav"));
         let asked = requests.try_iter().collect::<Vec<_>>();
         assert!(asked
             .iter()
@@ -787,15 +981,6 @@ mod tests {
         assert_eq!(given.key, "key");
         assert_eq!(given.body, manifest.manifest.to_json().as_bytes());
 
-        let leave = |host: &mut AppDesktopHost, relay: &mut Relay| {
-            tap(host, VirtualKey::Escape);
-            assert_eq!(relay.hears(host), json!({"type": "leave"}));
-            relay.says(json!({"type": "left"}));
-            poll_until("the choices of the lobby", || {
-                host.tick(1.0);
-                host.room.is_none().then_some(())
-            });
-        };
         leave(&mut host, &mut relay);
         assert_eq!(
             (host.app.edition(), host.app.online_build()),
@@ -804,7 +989,8 @@ mod tests {
 
         // The next time everything is here.
         drop(relay);
-        let (_relay, join) = enter(&mut host, &TcpListener::bind("127.0.0.1:0").unwrap(), &[]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (_relay, join) = enter(&mut host, &listener, found(&[]), &[]);
         assert_eq!(join["build"], build);
         assert_eq!(host.app.edition(), Edition::Kate3);
         fs::remove_dir_all(&root).unwrap();

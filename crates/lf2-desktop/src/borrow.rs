@@ -2,7 +2,8 @@
 //!
 //! The manifest says what belongs to a set of files. What is here already does not come again, be it
 //! from an earlier room, from another edition, or from a connection that broke. The game data come
-//! first, then pictures and sounds, and the music of an edition last.
+//! first. They are enough to play, so they are handed over at once. Pictures and sounds follow in the
+//! order that the game asks for, and the music of an edition is last.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,28 +16,37 @@ use lf2_stream::{
     StreamError, Want,
 };
 
-use crate::library::Library;
+use crate::library::{is_game_data, Library, Parts};
 
 /// What one request asks for to begin with, and at most. A longer file is asked for alone.
 const FIRST_BATCH: usize = 256 << 10;
 const MOST_BATCH: usize = 1 << 20;
+/// The same while a match is running, whose own messages take the same way.
+const MOST_BATCH_IN_MATCH: usize = 256 << 10;
 /// How long one request should take. What matters more must not wait behind it for long.
 const BATCH_TIME: f64 = 2.0;
 /// How often in a row nothing may come before this gives up.
 const PATIENCE: u32 = 6;
+/// Once the game data are here it only takes a rest, this many times as long as after one failure.
+/// The player is in the room by then, and somebody may come who has the files.
+const REST: u32 = 8;
 /// How many players can be left out of a request.
 const MOST_EXCEPT: usize = 16;
 
 /// How far it is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Progress {
-    /// Bytes that have come, and that have to come altogether. Nobody knows at first.
+    /// Bytes that have come, and that have to come altogether: of the game data, and once these are
+    /// here of the other files. Nobody knows at first.
     pub have: usize,
     pub all: usize,
     /// Bytes in a second, once some have come.
     pub speed: Option<f64>,
     /// Why nothing comes at the moment, for the player.
     pub trouble: String,
+    /// What the sets consist of, once the game data of all of them are here. There may be others
+    /// later, if somebody gave a wrong manifest.
+    pub parts: Option<Parts>,
     /// It is over, with a reason for the player if it did not work out.
     pub end: Option<Result<(), String>>,
 }
@@ -64,21 +74,33 @@ pub struct Order {
     pub pause: Duration,
 }
 
+/// What the thread and the game have to tell each other.
+#[derive(Default)]
+struct Desk {
+    progress: Progress,
+    /// Files that have come since the game data were handed over, by their SHA-256.
+    arrived: Vec<(String, Vec<u8>)>,
+    /// What the game wants to have first, by SHA-256 and with its place in that order.
+    first: HashMap<String, usize>,
+    in_match: bool,
+}
+
 /// Files on their way. Dropping it calls it off. What has come so far stays for the next time.
 pub struct Borrowing {
-    progress: Arc<Mutex<Progress>>,
+    desk: Arc<Mutex<Desk>>,
     called_off: Arc<AtomicBool>,
 }
 
 impl Borrowing {
     pub fn start(order: Order) -> Self {
-        let progress = Arc::new(Mutex::new(Progress::default()));
+        let desk = Arc::new(Mutex::new(Desk::default()));
         let called_off = Arc::new(AtomicBool::new(false));
         let mut worker = Worker {
-            progress: Arc::clone(&progress),
+            desk: Arc::clone(&desk),
             called_off: Arc::clone(&called_off),
             batch: FIRST_BATCH,
             failures: 0,
+            is_playable: false,
             own: HashMap::new(),
             order,
         };
@@ -89,16 +111,33 @@ impl Borrowing {
                 worker.report(|progress| progress.end = Some(end));
             });
         if let Err(err) = spawned {
-            lock(&progress).end = Some(Err(format!("No thread: {err}")));
+            lock(&desk).progress.end = Some(Err(format!("No thread: {err}")));
         }
-        Self {
-            progress,
-            called_off,
-        }
+        Self { desk, called_off }
     }
 
     pub fn progress(&self) -> Progress {
-        lock(&self.progress).clone()
+        lock(&self.desk).progress.clone()
+    }
+
+    /// The files that have come since the last call, by their SHA-256. Those from before
+    /// [`Progress::parts`] was there are only on the disk.
+    pub fn take_arrived(&self) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut lock(&self.desk).arrived)
+    }
+
+    /// Asks for the files with these SHA-256 before all others, in this order.
+    pub fn want_first(&self, files: impl IntoIterator<Item = String>) {
+        let mut first = HashMap::new();
+        for (place, sha256) in files.into_iter().enumerate() {
+            first.entry(sha256).or_insert(place);
+        }
+        lock(&self.desk).first = first;
+    }
+
+    /// Takes smaller steps while a match is running.
+    pub fn set_in_match(&self, in_match: bool) {
+        lock(&self.desk).in_match = in_match;
     }
 }
 
@@ -108,8 +147,8 @@ impl Drop for Borrowing {
     }
 }
 
-fn lock(progress: &Mutex<Progress>) -> std::sync::MutexGuard<'_, Progress> {
-    progress.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(desk: &Mutex<Desk>) -> std::sync::MutexGuard<'_, Desk> {
+    desk.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A set whose manifest is here.
@@ -120,8 +159,8 @@ struct Part {
     from: u64,
 }
 
-/// In which order files are of use: the game data, what can be seen and heard, and then the music
-/// that is among the sounds of some editions.
+/// In which order files are of use unless the game says more about it: the game data, what can be
+/// seen and heard, and then the music that is among the sounds of some editions.
 fn rank(path: &str) -> u8 {
     // `data/m_6.wav`, but not `data/m_ok.wav`, which is the sound of a button.
     let is_music = || {
@@ -131,10 +170,10 @@ fn rank(path: &str) -> u8 {
         });
         number.is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
     };
-    match path.rsplit_once('.') {
-        Some((_, "dat" | "txt")) => 0,
-        _ if is_music() => 2,
-        _ => 1,
+    if is_game_data(path) {
+        0
+    } else {
+        1 + u8::from(is_music())
     }
 }
 
@@ -150,36 +189,68 @@ fn batch_of(files: &[SharedFile], most: usize) -> usize {
 
 struct Worker {
     order: Order,
-    progress: Arc<Mutex<Progress>>,
+    desk: Arc<Mutex<Desk>>,
     called_off: Arc<AtomicBool>,
     /// How many bytes the next request asks for.
     batch: usize,
     /// How often nothing came since something did.
     failures: u32,
+    /// The game data have been handed over.
+    is_playable: bool,
     /// The player's own files by their SHA-256, and where they are.
     own: HashMap<String, (SharedFile, BorrowedStore)>,
 }
 
 impl Worker {
     fn report(&self, change: impl FnOnce(&mut Progress)) {
-        change(&mut lock(&self.progress));
+        change(&mut lock(&self.desk).progress);
     }
 
     fn run(&mut self) -> Result<(), String> {
-        let begin = Instant::now();
         self.own = self.order.library.own_files();
+        loop {
+            match self.get_all() {
+                Err(trouble) if self.is_playable && !self.called_off.load(Ordering::Relaxed) => {
+                    self.failures = 0;
+                    self.report(|progress| progress.trouble = trouble);
+                    self.rest(self.order.pause * REST)?;
+                }
+                end => return end,
+            }
+        }
+    }
+
+    fn get_all(&mut self) -> Result<(), String> {
+        let begin = Instant::now();
         loop {
             let mut parts = Vec::new();
             for set in self.order.sets.clone() {
                 parts.push(self.describe(set)?);
             }
             // The files of one set are also those of another: each comes once.
-            let mut files = self.missing(&parts);
-            files.sort_by_key(|file| rank(&file.path));
-            let all: usize = files.iter().map(|file| file.packed).sum();
-            self.report(|progress| (progress.have, progress.all) = (0, all));
-            if !self.fetch(files, &parts)? {
-                // Somebody gave a manifest that makes no sense. It has to come from somebody else.
+            let files = self.missing(&parts);
+            let (data, others): (Vec<_>, Vec<_>) =
+                (files.into_iter()).partition(|file| is_game_data(&file.path));
+            let size = |files: &[SharedFile]| files.iter().map(|file| file.packed).sum::<usize>();
+            let (first, then) = (size(&data), size(&others));
+            self.report(|progress| (progress.have, progress.all) = (0, first));
+            // If somebody gave a manifest that makes no sense, it has to come from somebody else.
+            if !self.fetch(data, &parts)? {
+                continue;
+            }
+            let found = parts.iter();
+            let found = found.map(|part| (part.set.clone(), part.content.clone()));
+            let found: Parts = Arc::new(found.collect());
+            self.report(|progress| {
+                (progress.have, progress.all) = (0, then);
+                progress.parts = Some(found);
+            });
+            if !self.is_playable {
+                let megabytes = then as f64 / 1e6;
+                eprintln!("[lf2-desktop] got the game data, {megabytes:.2} MB are still to come");
+            }
+            self.is_playable = true;
+            if !self.fetch(others, &parts)? {
                 continue;
             }
             for part in &parts {
@@ -187,7 +258,7 @@ impl Worker {
                 kept.map_err(|err| self.cannot_keep(&err))?;
             }
             let seconds = begin.elapsed().as_secs_f64();
-            let megabytes = all as f64 / 1e6;
+            let megabytes = (first + then) as f64 / 1e6;
             eprintln!("[lf2-desktop] got {megabytes:.2} MB of files in {seconds:.1} s");
             return Ok(());
         }
@@ -273,6 +344,7 @@ impl Worker {
     /// manifest turns out to be wrong.
     fn fetch(&mut self, mut files: Vec<SharedFile>, parts: &[Part]) -> Result<bool, String> {
         while !files.is_empty() {
+            self.sort(&mut files);
             let next = &files[0].sha256;
             let holds = |part: &&Part| {
                 let mut files = part.content.manifest.files().iter();
@@ -287,7 +359,13 @@ impl Worker {
             let (mut mine, rest): (Vec<_>, Vec<_>) = files
                 .into_iter()
                 .partition(|file| named.contains(file.sha256.as_str()));
-            let batch = batch_of(&mine, self.batch);
+            let in_match = lock(&self.desk).in_match;
+            let most = if in_match {
+                MOST_BATCH_IN_MATCH
+            } else {
+                MOST_BATCH
+            };
+            let batch = batch_of(&mine, self.batch.min(most));
             let later = mine.split_off(batch);
             let missing = self.fetch_batch(mine, &part.set)?;
             let Some(missing) = missing else {
@@ -295,9 +373,15 @@ impl Worker {
                 return Ok(false);
             };
             files = missing.into_iter().chain(later).chain(rest).collect();
-            files.sort_by_key(|file| rank(&file.path));
         }
         Ok(true)
+    }
+
+    /// Puts what the game wants to have first at the beginning.
+    fn sort(&self, files: &mut [SharedFile]) {
+        let first = &lock(&self.desk).first;
+        let place = |file: &SharedFile| first.get(&file.sha256).copied().unwrap_or(usize::MAX);
+        files.sort_by_cached_key(|file| (place(file), rank(&file.path)));
     }
 
     /// Asks for `batch` once, and returns what of it did not come. There is `None` if the manifest
@@ -338,7 +422,11 @@ impl Worker {
                 Ok(()) => {
                     missing.remove(at);
                     bytes += content.len();
-                    self.report(|progress| progress.have += content.len());
+                    let mut desk = lock(&self.desk);
+                    desk.progress.have += content.len();
+                    if self.is_playable {
+                        desk.arrived.push((sha256, content));
+                    }
                 }
                 Err(err @ StreamError::Io(_)) => return Err(self.cannot_keep(&err)),
                 Err(StreamError::Sha256Mismatch { .. }) => {
@@ -411,6 +499,11 @@ impl Worker {
             }
         };
         self.report(|progress| progress.trouble = trouble);
+        self.rest(pause)
+    }
+
+    /// Lets `pause` pass, unless nobody waits for the files any more.
+    fn rest(&self, pause: Duration) -> Result<(), String> {
         let until = Instant::now() + pause;
         loop {
             if self.called_off.load(Ordering::Relaxed) {

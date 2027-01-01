@@ -10,13 +10,16 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
+import {readdirSync, statSync} from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import path from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as pause} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {openLink} from './link.mjs';
+import {onlyHas} from './one-edition.mjs';
 import {PROTOCOL} from './rooms.mjs';
 
 const {values: args, positionals} = parseArgs({allowPositionals: true, options: {
@@ -106,6 +109,7 @@ function pressed(frame, host) {
 
 // Stands between a desktop program and the relay. The program only talks TCP and has no keys without a window, so this
 // takes its messages to the relay by `via`, presses the keys, and gives the room that it opens the rules of the game.
+// What the program asks for by HTTP, which are the files of others, goes through as it is.
 // `without` is an ability that the program has and does not tell the relay about, like an older one.
 // `lost` is when the line breaks, in seconds after the start of the match, and for how many milliseconds. If it is
 // `silent`, both ends still take it for open, and nothing gets through any more.
@@ -117,8 +121,16 @@ async function between({via, rules, lockstep, without, lost}, {checked, back}) {
     until = lostAt + lost.ms;
     for (const line of lines) lost.silent ? line.mute = true : line.link.close();
   };
-  const server = net.createServer(socket => {
+  const server = net.createServer(async socket => {
     if (Date.now() < until) return void socket.destroy();
+    const first = await once(socket, 'readable').then(() => socket.read(), () => null);
+    if (!first) return void socket.destroy();
+    socket.unshift(first);
+    if (first[0] !== 0x7b) {
+      const far = net.connect(Number(args.tcp), args.relay);
+      for (const [from, to] of [[socket, far], [far, socket]]) from.on('error', () => {}).on('close', () => to.destroy()).pipe(to);
+      return;
+    }
     const link = openLink(via, args.relay, Number(args[via])), early = [], line = {link, mute: false};
     lines.add(line);
     link.on('open', () => early.splice(0).forEach(m => link.send(m)));
@@ -158,37 +170,86 @@ async function between({via, rules, lockstep, without, lost}, {checked, back}) {
 // How often rollback has corrected something, and how many frames it has played again for that.
 const corrected = ({totalRollbacks, totalResimFrames}) => [totalRollbacks, totalResimFrames];
 
-// Plays one game with the desktop program of this computer and tells `lead` what the program says about it.
-async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep, without, lost}, tell) {
+// How many bytes the files in `folder` have.
+const sizeOf = folder => readdirSync(folder, {recursive: true}).map(name => statSync(path.join(folder, name)))
+  .reduce((sum, file) => sum + (file.isFile() ? file.size : 0), 0);
+
+// Plays one game with the desktop program of this computer and tells `lead` what the program says about it. With `bare`
+// the program has the files of that edition only, and gets the others from the room. With `stay` somebody else may still
+// need files after the match, so it comes back and sits there until `lead` stops it.
+async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep, without, lost, bare, stay}, tell) {
   // Whatever comes in, nothing but these goes to the program.
-  assert.ok([edition, ...guests ?? [], home ?? edition].every(e => editions.includes(e)));
+  assert.ok([edition, ...guests ?? [], home ?? edition, bare ?? edition].every(e => editions.includes(e)));
   assert.ok(code === undefined || /^\d{6}$/.test(code));
   assert.ok(Number.isInteger(fighter) && Number.isInteger(team) && [undefined, 'tcp', 'udp', 'http'].includes(via));
-  const checks = [];
+  const checks = [], place = bare && onlyHas(args.assets, bare), began = performance.now();
   const middle = via && await between({via, rules, lockstep, without, lost},
     {checked: m => checks.push([m.frame, m.hash]), back: away => tell({id, away})});
-  const child = spawn(args.program, ['--headless', '--no-audio', '--assets', args.assets, '--edition', edition,
-    '--room-relay', middle?.address ?? args.relay + ':' + args.tcp, '--room-name', args.name, '--room-ready',
-    '--room-fighter', home ? `${home}:${fighter}` : String(fighter), '--room-team', String(team),
-    ...(guests ? ['--guests', guests.join()] : []),
-    ...(code ? ['--room-join', code] : ['--room-create'])], {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
-  let last = '';
-  createInterface({input: child.stdout}).on('line', line => {
-    if (line.startsWith('{"room"')) tell({id, ...JSON.parse(line)});
-  });
-  createInterface({input: child.stderr}).on('line', line => {
-    say({id, log: line});
+  let child, stopped = false, room = code, last = '', whole, stranger;
+  // `hear` gets every line that the program says about its room, and `read` those of its log.
+  const run = (relay, more, hear = () => {}, read = () => {}) => {
+    child = spawn(args.program, ['--headless', '--no-audio', ...(place ? place.args : ['--assets', args.assets]),
+      '--edition', bare ?? edition, '--room-relay', relay, '--room-name', args.name,
+      '--room-fighter', `${home ?? edition}:${fighter}`, '--room-team', String(team), ...more],
+      {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+    createInterface({input: child.stdout}).on('line', line => line.startsWith('{"room"') && hear(JSON.parse(line)));
+    createInterface({input: child.stderr}).on('line', line => {
+      say({id, log: line});
+      if (/ got [\d.]+ MB of files in /.test(line)) whole ??= Math.round((performance.now() - began) / 1000);
+      read(line);
+      last = line;
+    });
+    return once(child, 'close').then(([exit]) => exit);
+  };
+  const direct = args.relay + ':' + args.tcp;
+  // After a match with files from others: gets the rest of them in another visit to the room, and sees in a third one that
+  // nothing has to come any more.
+  const useTaken = async () => {
+    const visit = async (done, seconds) => {
+      let asked = false;
+      const exit = run(direct, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
+      exit.then(() => { child.gone = true; });
+      for (const end = Date.now() + seconds * 1000; !done() && Date.now() < end && !child.gone && !stopped;) await pause(200);
+      assert.ok(!child.gone, 'the program ended early: ' + last);
+      child.kill();
+      await exit;
+      return asked;
+    };
+    let visits = 1;
+    if (whole === undefined) {
+      visits++;
+      await visit(() => whole !== undefined, 600);
+    }
+    assert.ok(whole !== undefined, 'the files have not all come');
+    const bytes = sizeOf(place.borrowed), since = Date.now();
+    assert.ok(!await visit(() => Date.now() > since + 8000, 20), 'it has asked for files again');
+    return {took: [whole, bytes, visits, 0, sizeOf(place.borrowed)]};
+  };
+  run(middle?.address ?? direct, ['--room-ready', ...(guests ? ['--guests', guests.join()] : []),
+    ...(code ? ['--room-join', code] : ['--room-create'])], said => {
+    room = said.room;
+    tell({id, ...said});
+  }, line => {
     const build = line.match(/room build ([0-9a-f]{64})/)?.[1];
     if (build) tell({id, build});
     const stats = line.match(/\] rollback (\{.*\})$/)?.[1];
     if (stats) tell({id, corrected: corrected(JSON.parse(stats))});
-    last = line;
-  });
-  child.on('close', exit => {
+    const late = line.match(/\] it began without (.*)$/)?.[1];
+    if (late) tell({id, lacking: late.split(', ').slice(0, 4)});
+    if (/ nobody in this room can be /.test(line)) stranger = line;
+  }).then(async exit => {
     middle?.close();
+    try {
+      assert.ok(!stranger, stranger);
+      if (place && !exit && !stopped) tell({id, ...await useTaken()});
+    } catch (error) {
+      [exit, last] = [1, error.message];
+    }
     tell({id, exit, checks: checks.length, last: last.replace(/[^\x20-\x7e]/g, '?').slice(0, 120)});
-  });
-  return child;
+    if (stay && !stopped) await run(direct, ['--room-join', room]);
+    place?.remove();
+  }).catch(error => say({id, error: error.message}));
+  return {kill: () => { stopped = true; child.kill(); }};
 }
 
 async function seat() {
@@ -726,8 +787,8 @@ games.push(...[
   {edition: 'ver2', guests: ['ntsd'], players: ['web', 'page'], direct: 'off', what: 'direct-off'},
   {edition: 'ver3', players: ['web', 'page', 'mac'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
   {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
-  // A page whose site only has the edition in `bare` gets the files from another page in the room. The desktop programs
-  // play along, and give nothing. The direct way for that can be `near: 'broken'` after some megabytes.
+  // Who only has the edition in `bare` gets the files from somebody else in the room, here from the other page. The
+  // direct way for that can be `near: 'broken'` after some megabytes.
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], direct: 'off', bare: {page: 'ver1'}, what: 'page-takes-by-relay'},
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], near: 'broken', bare: {page: 'ver1'}, what: 'page-takes-half-by-relay'},
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page', 'mac'], bare: {page: 'ver3'}, what: 'page-takes-guests'},
@@ -740,6 +801,15 @@ games.push(...[
   // The whole chapter has to be there, or all waves.
   {edition: 'ver1', players: ['web', 'page'], mode: 1, bots: 0, bare: {page: 'vanilla'}, what: 'page-takes-chapter'},
   {edition: 'ver2', players: ['web', 'page'], mode: 2, bots: 0, bare: {page: 'vanilla'}, what: 'page-takes-waves'},
+  // A desktop program gets them from the page, and the other way round.
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'mac'], bare: {mac: 'ver1'}, what: 'mac-takes'},
+  {edition: 'ntsd', guests: ['ver3'], players: ['web', 'win'], bare: {win: 'ntsd'}, what: 'win-takes-guests'},
+  {edition: 'ver1', players: ['web', 'mac'], mode: 1, bots: 0, bare: {mac: 'vanilla'}, what: 'mac-takes-chapter'},
+  {edition: 'ver2', players: ['web', 'win'], mode: 2, bots: 0, bare: {win: 'vanilla'}, what: 'win-takes-waves'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['mac', 'web'], bare: {web: 'ver2'}, what: 'web-takes'},
+  {edition: 'vanilla', players: ['win', 'web'], bare: {web: 'ntsd'}, what: 'web-takes'},
+  {edition: 'ntsd', guests: ['ver3'], players: ['web', 'mac', 'win'], late: true, what: 'late-guests'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['web', 'win'], late: true, bare: {win: 'ver1'}, what: 'win-takes-late-guests'},
 ].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
@@ -748,6 +818,7 @@ for (const [n, game] of games.entries()) {
     ...(via ? [players.map(p => via[p]).join('+')] : []), ...(what ? [what] : [])].join('/')});
 }
 
+const isPage = player => player === 'web' || player === 'page';
 const some = (list, k) => list[k % list.length];
 // The fighter for a seat, the way the relay names it. With guests, every other seat gets one of them.
 function pick({n, guests}, {fighters}, seat, k) {
@@ -775,19 +846,28 @@ async function play(game, line, known) {
   for (const player of others) {
     if (mode || lost[player] || without[player] || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
   }
-  const seatOf = player => pick(game, here, players.indexOf(player), n + 11 * players.indexOf(player));
+  // Whoever needs files gets them from the others, who are in the room for so long.
+  const needy = Object.keys(bare)[0];
+  const release = () => others.filter(player => player !== needy).forEach(player =>
+    line.send(line.players.indexOf(player), {id: n, stop: true}));
+  // A desktop program only chooses among the fighters that are there when it comes.
+  const seatOf = player => {
+    const seat = players.indexOf(player), k = n + 11 * seat;
+    return late && !isPage(player) ? pick({n}, known[edition], seat, k) : pick(game, here, seat, k);
+  };
   const from = player => m => m.id === n && m.from === line.players.indexOf(player);
   const hears = (player, test, what, seconds) => line.mail.take(m => from(player)(m) && (test(m) || m.exit !== undefined),
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
   const sit = async (player, code) => {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
-    const team = mode === undefined ? 1 : players.indexOf(player) + 1;
+    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = !!needy && player !== needy;
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
-      ? {count: players.length, direct, near, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay: !!bare.web, late, rules}
-      : {team, via: via[player], without: without[player], ...(!code && {guests, rules, lockstep})})});
+      ? {count: players.length, direct, near, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay, late, rules}
+      : {team, via: via[player], without: without[player], bare: bare[player], stay, ...(!code && {guests, rules, lockstep})})});
     if (late) return hears(player, m => m.seated, 'a seat', 60);
-    // Desktop programs that join start without guests, and load the game again once the room has told them.
-    for (const {build} of code && guests && player !== 'page' ? [known[edition], here] : [here]) {
+    // Desktop programs that join start without guests, and load the game again once the room has told them. So do those
+    // that have only got another edition.
+    for (const {build} of code && (guests || bare[player]) && player !== 'page' ? [known[bare[player] ?? edition], here] : [here]) {
       const told = await hears(player, m => m.build, 'its build', bare[player] ? 240 : 60);
       assert.equal(told.build, build, player + ' has another build than the page');
     }
@@ -810,7 +890,7 @@ async function play(game, line, known) {
   // They wait for the others before they are ready.
   // A page that gets its files there needs the one that has them.
   const coming = others.filter(player => player !== players[0]);
-  if (bare.web) await sit(coming.shift(), code);
+  if (bare.web && coming.length) await sit(coming.shift(), code);
   if (web && players[0] !== 'web') await came(code);
   for (const player of coming) await sit(player, code);
   if (web) {
@@ -830,6 +910,7 @@ async function play(game, line, known) {
     const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown', 'took', 'lacking'].some(key => key in m);
     const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', Object.keys(bare).length ? 900 : 60);
     assert.equal(exit, 0, player + ' failed');
+    if (player === needy) release();
     for (;;) {
       const more = await line.mail.take(left, 'more', 0).catch(() => null);
       if (!more) break;
@@ -845,9 +926,7 @@ async function play(game, line, known) {
     assert.equal(page.ended.reason, reason, 'the page was told: ' + page.ended.reason);
     assert.equal(page.phase, 'lobby', 'the page is not back in the room');
     if (bare.web) {
-      try { Object.assign(page, await useTaken({...seat, code})); } finally {
-        line.send(line.players.indexOf('page'), {id: n, stop: true});
-      }
+      try { Object.assign(page, await useTaken({...seat, code})); } finally { release(); }
     }
   }
   const all = await ends;
@@ -857,7 +936,7 @@ async function play(game, line, known) {
   const by = key => Object.fromEntries(all.filter(one => one[key]?.length || one[key] > 0).map(one => [one.player, one[key]]));
   const told = {seconds: Math.round((Date.now() - began) / 1000), after: page?.ended.after, seen: page?.seen,
     ...Object.fromEntries(['corrected', 'still', 'away', 'shown', 'direct', 'took'].map(key => [key, by(key)]))};
-  const seen = all.filter(one => one.player === 'web' || one.player === 'page');
+  const seen = all.filter(one => isPage(one.player));
   if (!decided) {
     // The relay tells the seat of a page that was loaded again, in the words of any cancelled match. The others show
     // who it was: the desktop program by the number of the seat, a page by the name in the room.
@@ -891,7 +970,10 @@ async function play(game, line, known) {
     assert.ok(!lacking?.length, `${player} has begun without ` + lacking);
     assert.ok(bytes > 1e6, `${player} has only got ${bytes} bytes`);
     assert.equal(more, bytes, player + ' has got files again');
-    const ways = direct === 'off' ? straight === 0 : near ? straight >= 4e6 && bytes - straight > 4e6 : straight > 1e6;
+    // A desktop program has no direct way, and nothing that it could be asked to play by itself without a window.
+    if (!isPage(player)) continue;
+    const ways = direct === 'off' || !others.includes('page') ? straight === 0
+      : near ? straight >= 4e6 && bytes - straight > 4e6 : straight > 1e6;
     assert.ok(ways, `${player} has got ${straight} bytes directly`);
     const mine = bare[player] === edition;
     assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');
@@ -916,10 +998,11 @@ async function play(game, line, known) {
 
 const bridges = {};
 async function lead() {
-  // The whole name of a game means that one only. Those with a second page need another seat, so they have to be asked for.
+  // The whole name of a game means that one only. Those with a second page need another seat, and those in which files
+  // are passed on take long, so they have to be asked for.
   const names = new Set(games.map(({name}) => name));
-  const chosen = games.filter(({name, players}) => wanted.length
-    ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page'));
+  const chosen = games.filter(({name, players, bare, late}) => wanted.length
+    ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page') && !bare && !late);
   assert.ok(chosen.length, 'no such game; there are\n' + games.map(({name}) => name).join('\n'));
   const children = [];
   let line, failures = 0, left = 0;

@@ -22,6 +22,8 @@ pub mod clipboard;
 mod file_relay_double;
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
+mod incoming;
+#[cfg(not(target_arch = "wasm32"))]
 mod lend;
 pub mod library;
 #[cfg(not(target_arch = "wasm32"))]

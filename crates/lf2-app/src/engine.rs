@@ -3,7 +3,9 @@
 //! `BgmController`, fixed-timestep simulation (`33ms` / `3ms` fast-forward),
 //! 7-step hot-reload (`reload_edition_assets`), and the deterministic Online Room Driver.
 
-use crate::asset_query::{battle_assets, groups_to_json, AssetLayers, BattleQuery};
+use crate::asset_query::{
+    battle_assets, groups_to_json, room_assets, AssetLayers, BattleQuery, RoomAssets,
+};
 use crate::battle_render::{
     compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
 };
@@ -1608,6 +1610,13 @@ impl Lf2App {
             battle_assets(db, &layers, &query)
         });
         groups_to_json(&groups.unwrap_or_default())
+    }
+
+    /// What a room asks for first while files of the edition are still on their way, see
+    /// [`room_assets`].
+    pub fn room_assets(&self, query: &BattleQuery) -> RoomAssets {
+        let assets = self.db.as_ref().map(|db| room_assets(db, query));
+        assets.unwrap_or_default()
     }
 
     /// Replaces the world before a match that runs on several machines.

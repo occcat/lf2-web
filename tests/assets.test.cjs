@@ -12,7 +12,7 @@ const MB = 1 << 20;
 // An IndexedDB in memory: transactions run one after another, and either happen as a whole or not at all. `quota` limits
 // the bytes in `files`.
 function fakeDisk({quota = Infinity} = {}) {
-  const disk = {quota, stores: {}, databases: [], log: [], opened: 0};
+  const disk = {quota, stores: {}, keyPaths: {}, created: new Set(), databases: [], log: []};
   const used = stores => [...stores.files.values()].reduce((sum, bytes) => sum + bytes.byteLength, 0);
   let turn = Promise.resolve();
 
@@ -67,7 +67,8 @@ function fakeDisk({quota = Infinity} = {}) {
 
   disk.indexedDB = {
     open(name, version) {
-      assert.deepEqual([name, version], ['lf2-assets', 1]);
+      assert.equal(version, 1);
+      assert.ok(['lf2-assets', 'lf2-borrowed'].includes(name), name);
       const request = {};
       setImmediate(() => {
         request.result = {
@@ -78,8 +79,8 @@ function fakeDisk({quota = Infinity} = {}) {
           },
         };
         disk.databases.push(request.result);
-        if (!disk.keyPaths) {
-          disk.keyPaths = {};
+        if (!disk.created.has(name)) {
+          disk.created.add(name);
           request.onupgradeneeded();
         }
         request.onsuccess();
@@ -370,6 +371,137 @@ test('a newer version of the page can take the database over', async () => {
   await load(cache);
   await cache.settle();
   assert.deepEqual(requests, [[file.name, 'default']]);
+});
+
+// What another player gives: a list of files that are named after their whole digest.
+function given(of, seeds, guest = seeds) {
+  const files = Object.fromEntries(seeds.map(seed => {
+    const {bytes} = asset(seed), sha256 = createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
+    return [seed + '.bmp', {url: `cas/${sha256}.bmp`, sha256, size: 100, bytes}];
+  }));
+  const manifest = {edition: of.split(':').pop(), files: Object.fromEntries(Object.entries(files)
+    .map(([path, {bytes, ...info}]) => [path, info]))};
+  return {of, manifest, paths: guest.map(seed => seed + '.bmp'), files: Object.values(files)};
+}
+async function borrow(disk, options) {
+  const window = {};
+  vm.runInNewContext(SOURCE, {window, setTimeout, clearTimeout, Uint8Array, Date});
+  const indexedDB = disk?.indexedDB;
+  const assets = window.createAssetCache({indexedDB, subtle: webcrypto.subtle, timeout: 20, ...options});
+  const borrowed = window.createBorrowed({indexedDB, assets, timeout: 20});
+  await borrowed.ready;
+  const take = async ({of, manifest, paths, files}, some = files) => {
+    await borrowed.keep(of, manifest, paths);
+    for (const {url, bytes} of some) await assets.put(url, bytes);
+  };
+  return {assets, borrowed, take};
+}
+
+test('what another player has given is still there the next time', async () => {
+  const disk = fakeDisk();
+  const own = asset('own'), ver3 = given('ver3', ['a', 'b', 'c'], ['a', 'b']);
+  const first = await borrow(disk);
+  await first.assets.begin('ver1', [own.url]);
+  await server([own]).load(first.assets);
+  assert.equal(first.borrowed.find('ver3'), null);
+  assert.equal(first.borrowed.isComplete('ver3'), false);
+  await first.take(ver3, ver3.files.slice(0, 2));
+  assert.equal(first.borrowed.isComplete('ver3'), false);
+  assert.deepEqual(plain(first.assets.lacks(ver3.files.map(({url}) => url))), [ver3.files[2].url]);
+  await first.assets.settle(); // Everything of ver1 is here. What belongs to nothing goes now.
+  assert.equal(disk.names('files').length, 3);
+
+  const second = await borrow(disk);
+  assert.deepEqual(plain(second.borrowed.all()), ['ver3']);
+  assert.deepEqual(plain(second.borrowed.find('ver3').manifest), plain(ver3.manifest));
+  // The first two are all that it needs as a guest.
+  assert.equal(second.borrowed.isComplete('ver3'), false);
+  assert.equal(second.borrowed.isComplete('guest:ver3'), true);
+  assert.deepEqual(Object.keys(second.borrowed.find('guest:ver3').manifest.files), ['a.bmp', 'b.bmp']);
+  await second.assets.put(ver3.files[2].url, ver3.files[2].bytes);
+  assert.equal(second.borrowed.isComplete('ver3'), true);
+  assert.deepEqual(Buffer.from(await second.assets.peek(ver3.files[0].url)), Buffer.from(ver3.files[0].bytes));
+  assert.equal(await second.assets.peek('cas/nothing.bmp'), null);
+  assert.deepEqual(plain(second.assets.stats().network), {files: 0, bytes: 0});
+});
+
+test('a guest that came on its own does not stand for its edition', async () => {
+  const {borrowed, take} = await borrow(fakeDisk());
+  await take(given('guest:ntsd', ['a']));
+  assert.equal(borrowed.isComplete('guest:ntsd'), true);
+  assert.equal(borrowed.find('ntsd'), null);
+  // The edition has begun to come. What is there already is no worse for that.
+  await take(given('ntsd', ['b', 'c']), []);
+  assert.equal(borrowed.isComplete('guest:ntsd'), true);
+  assert.equal(borrowed.isComplete('ntsd'), false);
+});
+
+test('files from other players stay for as long as the page if they cannot be saved', async () => {
+  const ver3 = given('ver3', ['a', 'b']);
+  const broken = fakeDisk();
+  broken.failure = (names, mode) => names.includes('files') && mode === 'readwrite' ? 'UnknownError' : null;
+  for (const disk of [null, broken]) {
+    const {assets, borrowed, take} = await borrow(disk);
+    await take(ver3);
+    await assets.settle();
+    await assets.put(ver3.files[0].url, ver3.files[0].bytes);
+    assert.equal(borrowed.isComplete('ver3'), true);
+    const own = asset('own'), {requests, load} = server([own]);
+    await load(assets);
+    await load(assets, [{...ver3.files[1], name: 'b'}]);
+    assert.deepEqual(requests.map(([name]) => name), [own.name], 'it is in the memory');
+    await assets.clear();
+    assert.equal(borrowed.isComplete('ver3'), false);
+  }
+});
+
+test('a full disk can cost an edition from another player some files, and then it is not complete', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: 1000});
+  const disk = fakeDisk({quota: 250});
+  const first = await borrow(disk);
+  await first.take(given('ver3', ['a', 'b']));
+  await first.assets.settle();
+  t.mock.timers.tick(1000);
+  const own = ['own 1', 'own 2'].map(seed => asset(seed));
+  await first.assets.begin('ver1', own.map(({url}) => url));
+  await server(own).load(first.assets);
+  await first.assets.settle();
+  assert.deepEqual(disk.names('files'), own.map(({name}) => name).sort());
+  for (const {borrowed} of [first, await borrow(disk)]) {
+    assert.ok(borrowed.find('ver3'));
+    assert.equal(borrowed.isComplete('ver3'), false);
+  }
+});
+
+test('an edition from another player can be given up without touching the one of the site', async () => {
+  const disk = fakeDisk();
+  const own = asset('own'), ver3 = given('ver3', ['a']);
+  const {assets, borrowed, take} = await borrow(disk);
+  await assets.begin('ver3', [own.url]);
+  await server([own]).load(assets);
+  await take(ver3);
+  await borrowed.drop('ver3');
+  await assets.settle();
+  assert.deepEqual(disk.names('files'), [own.name]);
+  assert.deepEqual([plain(borrowed.all()), disk.names('lists')], [[], []]);
+  await take(ver3);
+  await borrowed.clear();
+  assert.deepEqual([plain(borrowed.all()), disk.names('lists')], [[], []]);
+});
+
+test('a file from another player has to be exactly the one that was asked for', async () => {
+  const {bytes} = asset('file');
+  const sha256 = createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
+  const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
+  // Pages that are not from this machine and not over HTTPS need somebody else to compute it, or cannot tell.
+  for (const [options, can] of [[{}, true], [{subtle: undefined, digest}, true], [{subtle: undefined}, false]]) {
+    const {assets} = await borrow(null, options);
+    assert.equal(await assets.isExactly(sha256, bytes), can);
+    assert.equal(await assets.isExactly(sha256, bytes.slice(1)), false);
+    assert.equal(await assets.isExactly(sha256.slice(0, 20), bytes), false);
+    assert.equal(await assets.genuine({url: 'cas/a.bmp', size: 100, sha256}, bytes), true);
+    assert.equal(await assets.genuine({url: 'cas/a.bmp', size: 100, sha256: '0'.repeat(64)}, bytes), !can);
+  }
 });
 
 // A queue for `files`, by path with the name of the content, 10 bytes each. Requests wait until the test answers them.

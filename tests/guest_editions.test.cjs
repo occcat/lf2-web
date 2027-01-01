@@ -104,6 +104,50 @@ test('a guest without a list fails like a missing manifest', async () => {
   await assert.rejects(page().loadManifest('ver1', ['ver3'], site().get), /404 guests\/ver3\.json/);
 });
 
+// A site that lacks some of the files, and a player who has given editions.
+function partly(lacking, others) {
+  const asked = [];
+  const get = async name => {
+    if (lacking.includes(name)) throw Object.assign(new Error('HTTP 404 ' + name), {gone: true});
+    return structuredClone(SITE[name]);
+  };
+  const lend = of => {
+    asked.push(of);
+    return others[of] ?? null;
+  };
+  return {asked, get, lend};
+}
+const borrowed = {
+  edition: 'ntsd', family: 'ntsd', borrowed: true, characters: [{id: 5, name: 'Lee', head: '', moves: []}],
+  files: {'data/data.txt': {...file('theirs.txt'), borrowed: true}},
+};
+
+test('what the site lacks is taken from what other players have given', async () => {
+  const {asked, get, lend} = partly(['manifests/ver3.json', 'manifests/ntsd.json', 'guests/ntsd.json'], {
+    'guest:ntsd': {manifest: borrowed, paths: ['data/data.txt']}, ver3: {manifest: {...SITE['manifests/ver3.json'], borrowed: true}, paths: []},
+  });
+  const mixed = await page().loadManifest('ver1', ['ntsd'], get, lend);
+  assert.deepEqual(asked, ['guest:ntsd'], 'only what the site does not have');
+  assert.equal(mixed.borrowed, undefined, 'the edition itself is that of the site');
+  assert.equal(mixed.guests[0].borrowed, true);
+  assert.equal(mixed.files['guest/ntsd/data/data.txt'].url, 'cas/theirs.txt');
+  assert.equal(mixed.guests[0].characters[0].key, 'ntsd:5');
+  assert.equal((await page().loadManifest('ver3', [], get, lend)).borrowed, true);
+});
+
+test('a manifest is never used with a list of files from somewhere else', async () => {
+  const {get, lend} = partly(['guests/ntsd.json'], {'guest:ntsd': {manifest: borrowed, paths: ['data/data.txt']}});
+  const {guests: [guest]} = await page().loadManifest('ver1', ['ntsd'], get, lend);
+  assert.deepEqual(plain(guest.files), {'guest/ntsd/data/data.txt': borrowed.files['data/data.txt']});
+});
+
+test('an edition that nobody has given is missing, and a site that does not answer is no reason to look for it', async () => {
+  const {get} = partly(['manifests/ver3.json'], {});
+  await assert.rejects(page().loadManifest('ver3', [], get, () => null), /404/);
+  const offline = async () => { throw Object.assign(new Error('no answer'), {offline: true}); };
+  await assert.rejects(page().loadManifest('ver3', [], offline, () => assert.fail('asked')), /no answer/);
+});
+
 test('the data of the guests is there before the engine starts, and what they share comes once', async () => {
   const window = page();
   const {files} = await window.loadManifest('ver1', ['ntsd'], site().get);

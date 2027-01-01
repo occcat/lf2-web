@@ -98,7 +98,7 @@ fn fight(app: &mut Lf2App, battles: &[(&str, i32, i32, i32)]) {
     let edition = app.edition();
     for (battle, &(mode, p1, p2, map)) in battles.iter().enumerate() {
         match mode {
-            "stage" => app.quick_stage(p1, map),
+            "stage" => assert!(app.quick_stage(p1, map)),
             _ => app.quick_vs(p1, p2, map),
         }
         let name = format!("{edition:?} {mode} {p1} {p2} {map}");

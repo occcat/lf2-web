@@ -382,6 +382,7 @@ impl MenuRouter {
         snap.char_phase = self.char_select.phase.as_i32();
         snap.net_lobby_state = self.net_lobby.state.as_i32();
         snap.edition_idx = self.edition.as_index();
+        snap.borrowed = self.mode_select.borrowed;
         snap.p1_preset = self.p1_preset;
         snap.p1_up_vk = self.control_cfg.players[0].keys[1];
         snap.player_keys = std::array::from_fn(|player| {
@@ -482,7 +483,7 @@ mod tests {
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 55);
+        assert_eq!(obj.len(), 56);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

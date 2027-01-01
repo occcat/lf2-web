@@ -107,7 +107,7 @@ pub struct ArmyUnitJson {
 /// Complete snapshot serialized by [`serialize_state_json`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateJsonSnapshot {
-    // Scene, cursor, keys & online (13)
+    // Scene, cursor, keys & online (14)
     pub online: bool,
     pub local_slot: i32,
     pub online_frame: u32,
@@ -118,6 +118,8 @@ pub struct StateJsonSnapshot {
     pub char_phase: i32,
     pub net_lobby_state: i32,
     pub edition_idx: i32,
+    /// See [`crate::Lf2App::set_borrowed`].
+    pub borrowed: bool,
     pub p1_preset: i32,
     pub p1_up_vk: i32,
     /// Virtual keys the first four players really use: up, down, left, right, attack, jump, defend.
@@ -188,6 +190,7 @@ impl Default for StateJsonSnapshot {
             char_phase: 0,
             net_lobby_state: 0,
             edition_idx: 0,
+            borrowed: false,
             p1_preset: 0,
             p1_up_vk: b'W' as i32,
             player_keys: [[0; 7]; 4],
@@ -325,8 +328,8 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
     );
     let _ = write!(
         out,
-        "\"scene\":{},\"modeCursor\":{},\"charPhase\":{},\"editionIdx\":{},\"p1Preset\":{},\"p1UpVk\":{},",
-        s.scene, s.mode_cursor, s.char_phase, s.edition_idx, s.p1_preset, s.p1_up_vk
+        "\"scene\":{},\"modeCursor\":{},\"charPhase\":{},\"editionIdx\":{},\"borrowed\":{},\"p1Preset\":{},\"p1UpVk\":{},",
+        s.scene, s.mode_cursor, s.char_phase, s.edition_idx, bool_str(s.borrowed), s.p1_preset, s.p1_up_vk
     );
     let _ = write!(out, "\"playerKeys\":{:?},", s.player_keys);
     let _ = write!(
@@ -652,14 +655,15 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_KEYS: [&str; 55] = [
-        // Scene, cursor, keys & online (13)
+    const EXPECTED_KEYS: [&str; 56] = [
+        // Scene, cursor, keys & online (14)
         "scene",
         "titleCursor",
         "modeCursor",
         "charPhase",
         "netLobbyState",
         "editionIdx",
+        "borrowed",
         "p1Preset",
         "p1UpVk",
         "playerKeys",
@@ -786,7 +790,7 @@ pub(crate) mod tests {
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let expected_keys: BTreeSet<&str> = EXPECTED_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 55);
+        assert_eq!(actual_keys.len(), 56);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(

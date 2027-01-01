@@ -171,6 +171,21 @@ const fn battle_team(team: i32, slot: usize) -> u32 {
     }
 }
 
+/// Refuses arenas that fighters cannot be kept inside of. A match there would end the game, and the
+/// files of other players can say anything.
+fn check_arenas(db: &AssetDb) -> Result<(), DataError> {
+    // Drinks stay 10 away from both sides.
+    let works =
+        |arena: &BackgroundDef| arena.width >= 20 && arena.zboundary_min <= arena.zboundary_max;
+    match db.backgrounds.iter().find(|arena| !works(arena)) {
+        Some(arena) => Err(DataError::Parse(format!(
+            "no room for anybody in arena {}",
+            arena.id
+        ))),
+        None => Ok(()),
+    }
+}
+
 impl Lf2App {
     pub fn new(edition: Edition, is_web: bool) -> Self {
         let mut router = MenuRouter::new(edition, is_web);
@@ -402,13 +417,18 @@ impl Lf2App {
         self.load_error = None;
 
         // Step 2: Parse data.txt, all object .dat files, backgrounds, stage.dat, and dynamic roster
-        let db = match AssetDb::load_from_vfs_with_guests(
+        let db = AssetDb::load_from_vfs_with_guests(
             edition,
             &self.vfs,
             "data/data.txt",
             Some("data/stage.dat"),
             &self.next_guests,
-        ) {
+        );
+        let checked = match db {
+            Ok(db) if self.router.mode_select.borrowed => check_arenas(&db).map(|()| db),
+            db => db,
+        };
+        let db = match checked {
             Ok(db) => db,
             Err(err) => {
                 self.load_error = Some(err);
@@ -793,6 +813,15 @@ impl Lf2App {
         self.next_guests.len()
     }
 
+    /// Says whether the files of the edition came from other players, for now and until the next call.
+    /// The host says it before each loading. Stages of a borrowed edition, survival included, can
+    /// then only be played in an online room. Guests do not count: what matters is the edition.
+    pub fn set_borrowed(&mut self, borrowed: bool) {
+        if !self.in_room_match() {
+            self.router.mode_select.borrowed = borrowed;
+        }
+    }
+
     pub fn apply_p1_preset(&mut self, preset_id: i32) {
         if self.in_room_match() {
             return;
@@ -1170,9 +1199,12 @@ impl Lf2App {
         self.enter_battle_from_loading(false);
     }
 
-    pub fn quick_stage(&mut self, p1_char_id: i32, stage_choice: i32) {
-        if self.in_room_match() || self.db.is_none() {
-            return;
+    /// Starts a stage right away. Returns `false` if that is not possible now, as with a borrowed
+    /// edition, see [`Self::set_borrowed`].
+    pub fn quick_stage(&mut self, p1_char_id: i32, stage_choice: i32) -> bool {
+        let closed = self.router.mode_select.is_closed(GameMode::Stage);
+        if self.in_room_match() || self.db.is_none() || closed {
+            return false;
         }
         self.ensure_ui_sounds_loaded();
         self.unlock_lf2net();
@@ -1191,6 +1223,7 @@ impl Lf2App {
         self.router.char_select.selected_mode = GameMode::Stage;
         self.router.char_select.selected_stage_choice = stage_choice;
         self.enter_battle_from_loading(false);
+        true
     }
 
     /// True when local F7 post-round rematch is permitted (`tools/apply_rematch_patches.py`).

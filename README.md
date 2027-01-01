@@ -92,7 +92,7 @@ python tools/build_engine.py --release --no-web --desktop
 python tools/install_mac_app.py
 ```
 
-默认把凯特三个模式装成 `~/Applications/LF2 Kate.app`。桌面端每次只载入一个版本，应用里有多个版本时，启动会先问玩哪一个。应用自带一份桌面端和所需资源，之后改动 `dist/` 或 `target/` 不影响它，更新引擎或资源后重新运行脚本即可覆盖安装。脚本只覆盖自己装过的应用，同名的其他应用会保留并报错。
+默认把凯特三个模式装成 `~/Applications/LF2 Kate.app`。应用里有多个版本时，启动会先问玩哪一个，[联机时从别人那里得到的版本](docs/online.md#没有房间的版本时)也列在最后。进联机房间会自动换成房间的版本。应用自带一份桌面端和所需资源，之后改动 `dist/` 或 `target/` 不影响它，更新引擎或资源后重新运行脚本即可覆盖安装。脚本只覆盖自己装过的应用，同名的其他应用会保留并报错。
 
 | 参数 | 含义 |
 | --- | --- |
@@ -207,6 +207,8 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 | Windows | `%APPDATA%\lf2-desktop\` |
 | macOS | `~/Library/Application Support/lf2-desktop/` |
 | Linux | `$XDG_CONFIG_HOME/lf2-desktop/`，没有设置该变量时是 `~/.config/lf2-desktop/` |
+
+从别的玩家那里取来的版本另外存放，见[没有房间的版本时](docs/online.md#没有房间的版本时)。
 
 存下的内容读不出来时改用默认键位，存不下来时只在这次运行内有效，两种情况主菜单底部都会说明。目前只支持键盘，没有手柄输入，也不能录制对局。
 

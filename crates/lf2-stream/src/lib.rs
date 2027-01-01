@@ -13,6 +13,8 @@ pub mod error;
 pub mod loader;
 pub mod manifest;
 pub mod mount;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relay;
 pub mod security;
 pub mod share;
 
@@ -23,6 +25,8 @@ pub use error::StreamError;
 pub use loader::{CasDiskCache, FetchStats, NativePackLoader};
 pub use manifest::{AssetCodec, PackEntry, PackManifest, PACK_SCHEMA_VERSION};
 pub use mount::{DecodedAsset, MountedAssetDb, MountedPack, PendingMountQueue};
+#[cfg(not(target_arch = "wasm32"))]
+pub use relay::{FileRelay, Refusal, Want};
 pub use security::{
     compress_zstd_pure, decode_wav_delta_pcm, decompress_zlib_capped, decompress_zstd_capped,
     encode_wav_delta_pcm, sanitize_vfs_path, sha256_hex, validate_untrusted_lua,

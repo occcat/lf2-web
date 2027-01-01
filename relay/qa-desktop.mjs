@@ -7,8 +7,10 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
-import {existsSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync} from 'node:fs';
 import net from 'node:net';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {WebSocket} from 'ws';
@@ -17,7 +19,7 @@ import {openLink} from './link.mjs';
 import {PROTOCOL} from './rooms.mjs';
 import {listen} from './server.mjs';
 
-const here = path => fileURLToPath(new URL(path, import.meta.url));
+const here = file => fileURLToPath(new URL(file, import.meta.url));
 const program = process.env.LF2_DESKTOP_BIN ||
   here('../target/desktop/lf2-desktop' + (process.platform === 'win32' ? '.exe' : ''));
 const assets = process.env.LF2_DIST_DIR || here('../dist');
@@ -116,7 +118,7 @@ async function weakLine(port) {
 }
 
 // The desktop program without a window. It says in lines of JSON which room it sits in and how
-// its match ended.
+// its match ended. Of two `--assets` the last one counts.
 function desktop(server, edition, ...room) {
   const child = spawn(program, ['--headless', '--no-audio', '--assets', assets, '--edition', edition,
     '--room-relay', '127.0.0.1:' + server.tcpPort, '--room-name', 'Desktop', '--room-ready', ...room],
@@ -217,7 +219,7 @@ async function pageHosts(edition) {
     native = desktop(server, edition, '--room-join', code, '--room-fighter', String(fighters[3]), '--room-team', '4');
     assert.deepEqual(await native.said(), {room: code, seated: true});
     const room = await web.until(r => r.players.length === 2 && r.players[1].ready);
-    const {rb, ...seat} = room.players[1];
+    const {rb, id, share, ...seat} = room.players[1];
     assert.deepEqual(seat, {name: 'Desktop', team: 4, fighter: fighters[3], ready: true, connected: true});
     assert.ok(rb > 0, 'it can do rollback, but the page has not asked for it');
     web.send({type: 'ready', ready: true});
@@ -256,7 +258,8 @@ async function desktopHosts(edition) {
     assert.match(code, /^\d{6}$/);
     await web.ready;
     web.send({v: PROTOCOL, type: 'lookup', code});
-    assert.deepEqual(await web.get('found'), {type: 'found', edition, code, build});
+    const {share, ...found} = await web.get('found');
+    assert.deepEqual(found, {type: 'found', edition, code, build});
     web.send({v: PROTOCOL, type: 'join', code, edition, build, name: '网页', fighter: fighters[1]});
     await web.get('seat');
     const {config, players} = await web.until(r => r.players.length === 2);
@@ -409,11 +412,12 @@ async function refused(edition) {
   const natives = [];
   try {
     await web.ready;
-    const other = edition === 'ntsd' ? 'vanilla' : 'ntsd';
+    const other = edition === 'ntsd' ? 'vanilla' : 'ntsd', rules = 'f'.repeat(64);
     const config = {mode: 0, map: 0, difficulty: 1, delay: 3, bots: []};
     for (const [room, told] of [
-      [{edition, build: 'f'.repeat(64)}, 'Other edition, program version or game data.'],
-      [{edition: other, build: 'f'.repeat(64)}, 'The room plays edition ' + other + ', this is ' + edition + '.'],
+      [{edition, build: rules}, 'This room runs another version of the game.'],
+      // It has the files of the other edition as well, so that is not what keeps it out.
+      [{edition: other, build: rules}, 'This room runs another version of the game.'],
     ]) {
       web.send({v: PROTOCOL, type: 'create', ...room, name: '网页', fighter: 1, config});
       const {code} = await web.get('seat');
@@ -424,7 +428,6 @@ async function refused(edition) {
       web.send({type: 'leave'});
       await web.get('left');
     }
-    assert.ok(!natives.at(-1).log().includes('program version'), 'the edition is named first');
     console.log(JSON.stringify({edition, refused: natives.length}));
   } finally {
     natives.forEach(native => native.kill());
@@ -433,9 +436,88 @@ async function refused(edition) {
   }
 }
 
+// A folder for a player who has only `edition`, and next to it one for what comes from others.
+function onlyHas(edition) {
+  const root = mkdtempSync(path.join(tmpdir(), 'lf2-files-')), own = path.join(root, 'own');
+  for (const folder of ['manifests', 'guests']) {
+    mkdirSync(path.join(own, folder), {recursive: true});
+    copyFileSync(path.join(assets, folder, edition + '.json'), path.join(own, folder, edition + '.json'));
+  }
+  symlinkSync(path.join(assets, 'cas'), path.join(own, 'cas'), 'junction');
+  return {root, own, borrowed: path.join(root, 'borrowed')};
+}
+
+// Somebody joins who has another edition only. Everything that the room plays comes from a third player, who has it, and
+// then they fight it out. The next time nothing has to come.
+async function lent(edition) {
+  const mine = edition === 'vanilla' ? 'ver1' : 'vanilla', place = onlyHas(mine);
+  // As fast as it goes. What the limits do is for qa-files and the tests of the relay.
+  const server = await listen({port: 0, tcpPort: 0, udpPort: 0, files: {rate: 1e9, playing: 1e9, total: 1e9}});
+  const {Module: m} = await open(edition);
+  const build = m.UTF8ToString(m._lf2_web_online_build());
+  const {fighters, maps} = JSON.parse(m.UTF8ToString(m._lf2_web_online_options()));
+  let over = false;
+  // Once the match is over, the relay says so again for everybody who leaves.
+  const web = page(server, 'ws', msg => over && msg.type === 'ended'), natives = [];
+  const join = async (...args) => {
+    const native = desktop(server, mine, '--room-join', web.code, ...args);
+    natives.push(native);
+    assert.deepEqual(await native.said(), {room: web.code, seated: true});
+    return native;
+  };
+  const needy = ['--assets', place.own, '--borrowed', place.borrowed, '--room-fetch'];
+  try {
+    await web.ready;
+    const config = {mode: 0, map: maps[0].id, difficulty: -1, delay: 3,
+      bots: [{fighter: fighters[1], team: 3}, {fighter: fighters[2], team: 3}]};
+    web.send({v: PROTOCOL, type: 'create', edition, build, name: '网页', fighter: fighters[0], config, files: 1});
+    ({code: web.code} = await web.get('seat'));
+    const giver = await join();
+    await web.until(r => r.players[1]?.share?.includes(edition));
+    const taker = await join(...needy, '--room-fighter', edition + ':' + fighters[3]);
+    const begin = performance.now();
+    await web.until(r => r.players[2]?.stale);
+    web.send({type: 'ready', ready: true});
+    await web.until(r => r.players.length === 3 && r.players.every(p => p.ready && !p.stale));
+    const seconds = (performance.now() - begin) / 1000;
+    assert.equal(web.room.players[2].fighter, fighters[3]);
+    web.send({type: 'start'});
+    const last = await play(web, m, 0);
+    assert.equal((await web.ended()).reason, '对局结束');
+    over = true;
+    for (const native of [giver, taker]) {
+      const {frame, hash, result} = await native.said();
+      assert.deepEqual({frame, hash, result}, last);
+      assert.equal(await native.exited(), 0);
+    }
+    const got = taker.log().match(/^\[lf2-desktop\] got ([\d.]+) MB/m);
+    assert.ok(got, taker.log());
+    await web.until(r => r.players.length === 1);
+
+    // There is nobody left who could give anything, and nobody has to.
+    const again = await join(...needy);
+    await web.until(r => r.players.length === 2 && r.players[1].ready);
+    assert.doesNotMatch(again.log(), / MB of files/);
+    await web.until(r => r.players[1].share?.length === 2);
+    assert.deepEqual(web.room.players[1].share, [mine, edition]);
+    console.log(JSON.stringify({edition, lent: +got[1], seconds: +seconds.toFixed(1), frames: last.frame, hash: last.hash}));
+  } catch (err) {
+    natives.forEach(native => console.error(native.log()));
+    throw err;
+  } finally {
+    natives.forEach(native => native.kill());
+    web.close();
+    m._lf2_web_online_end();
+    await server.close();
+    // Files that are still open cannot be removed at once on Windows.
+    rmSync(place.root, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+  }
+}
+
 const editions = process.argv.slice(2);
 if (!editions.length) editions.push('vanilla', 'ver1', 'ver2', 'ver3', 'ntsd');
 for (const edition of editions) {
+  await lent(edition);
   await pageHosts(edition);
   await desktopHosts(edition);
   // These run in real time, most of which passes in waiting.

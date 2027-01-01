@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use lf2_app::render_text_panel;
 use lf2_core::constants::{Edition, VirtualKey};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
+use lf2_stream::ShareSet;
 
-use crate::app_host::find_manifest;
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::library::Library;
 
 const STEP_MS: f64 = 100.0;
 
@@ -42,11 +43,12 @@ impl NoticeHost {
         }
     }
 
-    /// Says which files `edition` needs and that they are not in `assets_dir`.
-    pub fn missing_assets(assets_dir: &Path, edition: Edition) -> Self {
-        let dir = std::path::absolute(assets_dir).unwrap_or_else(|_| assets_dir.to_path_buf());
+    /// Says which files the edition that `library` starts with needs, and that they are not there.
+    pub fn missing_assets(library: &Library) -> Self {
+        let (own, edition) = (library.own(), library.start());
+        let dir = std::path::absolute(own).unwrap_or_else(|_| own.to_path_buf());
         let mut listed = Edition::ALL.to_vec();
-        listed.retain(|&edition| find_manifest(&dir, edition).is_some());
+        listed.retain(|edition| library.has(&ShareSet::Edition(edition.as_str().into())));
         let lines = missing_assets_lines(&dir, edition, &listed);
         eprintln!("[lf2-desktop] {}", lines.join("\n"));
         let title = format!("LF2 · game files not found in {}", dir.display());
@@ -54,7 +56,7 @@ impl NoticeHost {
     }
 }
 
-/// `listed` are the editions that have a manifest in `dir`.
+/// `listed` are the editions that are there, as far as their manifests say.
 fn missing_assets_lines(dir: &Path, edition: Edition, listed: &[Edition]) -> Vec<String> {
     let name = edition.as_str();
     let mut lines = vec![

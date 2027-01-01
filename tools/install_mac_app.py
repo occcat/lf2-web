@@ -2,8 +2,8 @@
 """Install the desktop client and the game files of some editions as one macOS app.
 
 The app holds its own copy of the client and of the files those editions need, so it keeps working
-when `dist/` or `target/` change. It asks which edition to play when it holds more than one, because
-the desktop client loads one edition per run.
+when `dist/` or `target/` change. It asks which edition to play when there is more than one: those it
+holds, and those that came from other players in an online room.
 """
 
 from __future__ import annotations
@@ -36,6 +36,10 @@ EDITION_LABELS = {
 KATE_EDITIONS = ("ver1", "ver2", "ver3")
 BUILD_HINT = "python tools/build_engine.py --release --no-web --desktop"
 ASSETS_HINT = "python tools/build_assets.py"
+GUESTS_HINT = "python tools/build_assets.py --guests-only"
+# Where the desktop client keeps what came from other players, see `default_borrowed_dir` in
+# crates/lf2-desktop/src/library.rs. Seen from the home folder.
+BORROWED_DIR = "Library/Application Support/lf2-desktop/borrowed"
 
 
 class InstallError(Exception):
@@ -86,32 +90,41 @@ def manifest_needs(manifest: dict) -> tuple[set[str], set[str]]:
 
 
 def launcher_script(name: str, editions: list[str], game_args: list[str]) -> str:
-    """The shell script that macOS starts. `LF2_EDITION` skips the dialog."""
+    """The shell script that macOS starts. `LF2_EDITION` skips the dialog. Editions that came from other
+    players in an online room are offered after those of the app."""
+    labels = {ed: EDITION_LABELS[ed] for ed in editions}
+    others = {ed: label + "（联机得到）" for ed, label in EDITION_LABELS.items() if ed not in labels}
+    listed = ", ".join(f'"{label}"' for label in labels.values())
+    first = labels[editions[0]]
     lines = [
         "#!/bin/sh",
         "# Written by tools/install_mac_app.py. Starts the game with the files inside this app.",
         'here="$(cd "$(dirname "$0")/.." && pwd)"',
+        'ed="${LF2_EDITION:-}"',
+        'if [ -z "$ed" ]; then',
+        f"  modes='{listed}'",
+        f'  borrowed="$HOME/{BORROWED_DIR}/manifests"',
     ]
-    if len(editions) == 1:
-        lines.append(f'ed="${{LF2_EDITION:-{editions[0]}}}"')
-    else:
-        labels = [EDITION_LABELS[ed] for ed in editions]
-        listed = ", ".join(f'"{label}"' for label in labels)
-        lines += [
-            'ed="${LF2_EDITION:-}"',
-            'if [ -z "$ed" ]; then',
-            "  choice=$(/usr/bin/osascript \\",
-            f"    -e 'set modes to {{{listed}}}' \\",
-            f"    -e 'set picked to choose from list modes with title \"{name}\" with prompt \"选择要玩的版本\""
-            f' default items {{"{labels[0]}"}} OK button name "开始" cancel button name "取消"\' \\',
-            "    -e 'if picked is false then return \"\"' \\",
-            "    -e 'return item 1 of picked')",
-            '  case "$choice" in',
-            *(f'    "{label}") ed={ed} ;;' for ed, label in zip(editions, labels)),
-            "    *) exit 0 ;;",
-            "  esac",
-            "fi",
-        ]
+    for ed, label in others.items():
+        lines.append(f'  [ -f "$borrowed/{ed}.json" ] && modes="$modes, \\"{label}\\""')
+    lines += [
+        '  case "$modes" in',
+        "    *,*)",
+        "      choice=$(/usr/bin/osascript \\",
+        '        -e "set modes to {$modes}" \\',
+        f"        -e 'set picked to choose from list modes with title \"{name}\" with prompt \"选择要玩的版本\""
+        f' default items {{"{first}"}} OK button name "开始" cancel button name "取消"\' \\',
+        "        -e 'if picked is false then return \"\"' \\",
+        "        -e 'return item 1 of picked') ;;",
+        "    # There is nothing to choose.",
+        f'    *) choice="{first}" ;;',
+        "  esac",
+        '  case "$choice" in',
+        *(f'    "{label}") ed={ed} ;;' for ed, label in {**labels, **others}.items()),
+        "    *) exit 0 ;;",
+        "  esac",
+        "fi",
+    ]
     extra = "".join(f" {shlex.quote(arg)}" for arg in game_args)
     lines.append(f'exec "$here/MacOS/{BINARY_NAME}" --assets "$here/Resources/dist" --edition "$ed"{extra} "$@"')
     return "\n".join(lines) + "\n"
@@ -180,6 +193,12 @@ def install_app(
 
         for edition in editions:
             shutil.copy2(dist / "manifests" / f"{edition}.json", assets / "manifests" / f"{edition}.json")
+        # Which files the fighters of an edition need elsewhere. They play along in the other editions
+        # of the app, and the others in an online room can have them from here.
+        with_guests = [ed for ed in editions if (dist / "guests" / f"{ed}.json").is_file()]
+        for edition in with_guests:
+            (assets / "guests").mkdir(exist_ok=True)
+            shutil.copy2(dist / "guests" / f"{edition}.json", assets / "guests" / f"{edition}.json")
         for file in cas:
             shutil.copy2(dist / "cas" / file, assets / "cas" / file)
         # A missing folder only costs the music, as it does when playing from dist/.
@@ -214,6 +233,7 @@ def install_app(
         "app": app,
         "editions": editions,
         "casFiles": len(cas),
+        "withoutGuests": [ed for ed in editions if ed not in with_guests],
         "bgmFamilies": copied_families,
         "missingBgmFamilies": sorted(families - set(copied_families)),
         "bytes": size,
@@ -263,6 +283,9 @@ def main(argv=None) -> int:
     labels = "、".join(EDITION_LABELS[ed] for ed in report["editions"])
     print(f"[MAC-APP] 已安装 {report['app']}", flush=True)
     print(f"[MAC-APP] 版本：{labels}；{report['casFiles']} 个资源文件，共 {report['bytes'] / 1e6:.1f} MB", flush=True)
+    if report["withoutGuests"]:
+        print(f"[MAC-APP] 没有客方名单，这些版本的角色不能到别的版本里出场，联机时也不能单独借给别人："
+              f"{' '.join(report['withoutGuests'])}。需要的话先运行 {GUESTS_HINT}，再重新安装", flush=True)
     if report["missingBgmFamilies"]:
         print(f"[MAC-APP] 没有找到这些配乐目录，对应的音乐不会播放：{' '.join(report['missingBgmFamilies'])}", flush=True)
     return 0

@@ -69,6 +69,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         watcher,
         _audio: audio,
         window: None,
+        title: String::new(),
         gpu: None,
         gpu_failures: 0,
         gpu_error: None,
@@ -165,6 +166,8 @@ struct DesktopApp<H: DesktopEngineHost> {
     watcher: HotReloadWatcher,
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
+    /// What the window is called at the moment.
+    title: String,
     gpu: Option<DesktopGpu>,
     gpu_failures: u32,
     gpu_error: Option<String>,
@@ -311,6 +314,15 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         if self.host.take_fullscreen_toggle() {
             self.toggle_fullscreen();
         }
+        // A room can bring another edition along.
+        if let Some(win) = self
+            .window
+            .as_ref()
+            .filter(|_| self.host.window_title() != self.title)
+        {
+            self.title = self.host.window_title().to_string();
+            win.set_title(&self.title);
+        }
         while let Some(cmd) = self.host.take_bgm_command() {
             if let Ok(mut sink) = self.audio_sink.lock() {
                 sink.apply_bgm_command(cmd);
@@ -395,12 +407,12 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         if self.window.is_some() {
             return;
         }
-        let title = self.host.window_title().to_string();
+        self.title = self.host.window_title().to_string();
 
         let scale = start_scale(event_loop, self.cfg.scale);
         let size = |px: u32| f64::from(px) * scale;
         let mut attrs = Window::default_attributes()
-            .with_title(title)
+            .with_title(&*self.title)
             .with_inner_size(LogicalSize::new(size(FB_WIDTH), size(FB_HEIGHT)))
             .with_min_inner_size(LogicalSize::new(FB_WIDTH / 2, FB_HEIGHT / 2));
         if self.cfg.fullscreen {

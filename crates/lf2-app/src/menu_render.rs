@@ -1715,7 +1715,9 @@ fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
     rows.iter().filter_map(move |row| {
         let (first, line) = match row.item {
             RoomItem::Fighter | RoomItem::Team => return None,
-            RoomItem::Ready | RoomItem::Start | RoomItem::Leave => (0, &mut actions),
+            RoomItem::Ready | RoomItem::Start | RoomItem::Fetch | RoomItem::Leave => {
+                (0, &mut actions)
+            }
             _ => (1, &mut rules),
         };
         // The first four rules are the long ones, such as the name of the map.
@@ -1796,6 +1798,24 @@ fn render_room(
         let [r, g, b] = [255, 220, 120];
         renderer.draw_text(&room.sync_note, area.x + 8, area.y + 3, r, g, b, 1, false);
     }
+    if let Some(progress) = room.progress {
+        // Below the three lines about it.
+        let area = room_line(1, ROOM_LINES - 1);
+        let bar = Rect::new(area.x + 8, area.y + 3, area.w - 16, area.h - 5);
+        draw_box(renderer, bar, [12, 24, 64, 255], [150, 190, 255, 255]);
+        let done = (bar.w - 2) * progress.min(1000) as i32 / 1000;
+        renderer.draw_rect(
+            bar.x + 1,
+            bar.y + 1,
+            done,
+            bar.h - 2,
+            255,
+            215,
+            0,
+            255,
+            true,
+        );
+    }
 
     let (r, g, b) = if room.notice_is_error {
         (255, 140, 140)
@@ -1862,6 +1882,7 @@ fn render_room_seat(
     let state = match seat.state {
         RoomSeatState::Ready => Some(("READY", [96, 255, 120])),
         RoomSeatState::NotReady => Some(("NOT READY", [200, 200, 200])),
+        RoomSeatState::Fetching => Some(("GETTING FILES", [255, 220, 120])),
         RoomSeatState::Offline => Some(("OFFLINE", [255, 140, 140])),
         RoomSeatState::Computer => None,
     };
@@ -2457,6 +2478,7 @@ mod tests {
             seats: (0..ROOM_SEATS).map(seat).collect(),
             rows,
             cursor: Some(cursor),
+            progress: None,
             // The longest ones there are.
             sync_note: "Lockstep: P2 lacks Rollback".into(),
             notice: "The room service sent a match that cannot be set up.".into(),
@@ -2598,6 +2620,58 @@ mod tests {
         for (i, area) in areas.iter().enumerate() {
             assert!(!areas[..i].contains(area), "{area:?} is taken");
         }
+    }
+
+    /// Files for the room are on their way.
+    #[test]
+    fn a_room_shows_how_far_its_files_are() {
+        let row = |item, label: &str, value: &str| RoomRow {
+            item,
+            label: label.into(),
+            value: value.into(),
+            adjustable: false,
+            locked: !matches!(item, RoomItem::Fetch | RoomItem::Leave),
+        };
+        let mut room = full_room(false, RoomItem::Fighter);
+        room.sync_note.clear();
+        room.rows = vec![
+            row(RoomItem::Fetch, "Get files (取得檔案)", ""),
+            row(RoomItem::Leave, "Leave the room", ""),
+            row(RoomItem::Missing, "Missing (缺少)", "ver3, ntsd fighters"),
+            row(RoomItem::Progress, "Progress (進度)", "12.3 of 47.1 MB"),
+            row(RoomItem::TimeLeft, "Time left (剩餘時間)", "about 3 min"),
+        ];
+        let places: Vec<Rect> = room_rule_areas(&room.rows).map(|(_, area)| area).collect();
+        assert_eq!(places.len(), room.rows.len());
+        for (row, area) in room.rows.iter().zip(&places) {
+            let text = format!("{}: {}", row.label, row.value);
+            assert!(8 + room_text_width(&text) <= area.w, "{text}");
+        }
+        // The cursor was on a row that is gone.
+        assert_eq!(room.cursor_row().unwrap().item, RoomItem::Fetch);
+
+        let golden = u32::from_le_bytes([255, 215, 0, 255]);
+        let bar = |progress| {
+            let mut room = room.clone();
+            room.progress = progress;
+            let (renderer, _) = draw_room(room);
+            let filled = |command: &RenderCommand| match *command {
+                RenderCommand::FillRect {
+                    x, y, w, h, rgba, ..
+                } if rgba == golden => Some(Rect::new(x, y, w, h)),
+                _ => None,
+            };
+            let filled: Vec<Rect> = renderer.commands().iter().filter_map(filled).collect();
+            filled.first().cloned()
+        };
+        assert_eq!(bar(None), None);
+        let (half, whole) = (bar(Some(500)).unwrap(), bar(Some(1000)).unwrap());
+        assert_eq!((half.x, half.y, half.w), (whole.x, whole.y, whole.w / 2));
+        for place in places {
+            let below = whole.y >= place.y + place.h - 1;
+            assert!(below || whole.x >= place.x + place.w, "{place:?}");
+        }
+        assert!(whole.y + whole.h < 538, "the line with the notice");
     }
 
     #[test]

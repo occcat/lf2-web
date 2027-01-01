@@ -59,6 +59,7 @@ impl AppDesktopHost {
 
     /// "Host Game" in the lobby.
     pub(crate) fn host_from_menu(&mut self, port: u16) {
+        self.leave_usual_guests();
         let bind_addr = SocketAddr::new(self.host_ip, port).to_string();
         match MatchLobby::host(&bind_addr, self.app.game_identity(), clock_seed()) {
             Ok(lobby) => self.wait_in(lobby),
@@ -76,6 +77,7 @@ impl AppDesktopHost {
             self.fail_lobby(text.into(), &ip);
             return;
         };
+        self.leave_usual_guests();
         match MatchLobby::join(SocketAddr::new(ip, port), self.app.game_identity()) {
             Ok(lobby) => self.wait_in(lobby),
             Err(err) => self.fail_lobby("Cannot open a UDP port to connect from.".into(), &err),

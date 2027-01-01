@@ -3,9 +3,7 @@
 use std::path::PathBuf;
 
 use lf2_app::Lf2App;
-#[cfg(test)]
-use lf2_core::constants::Edition;
-use lf2_core::constants::{WINDOW_HEIGHT, WINDOW_WIDTH};
+use lf2_core::constants::{Edition, WINDOW_HEIGHT, WINDOW_WIDTH};
 
 use crate::sfx::SfxSender;
 
@@ -30,6 +28,8 @@ pub enum BgmCommand {
     Pause(bool),
     /// Adjust BGM volume (`0..=100`).
     SetVolume(u8),
+    /// The tracks of this edition are meant from now on.
+    Edition(Edition),
 }
 
 /// What the desktop shell runs: the game, or [`crate::notice::NoticeHost`].

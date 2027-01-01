@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -12,6 +12,8 @@ use serde_json::Value;
 pub const DEFAULT_ROOM_PORT: u16 = 18767;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the last message may take to arrive, and the answer to come back.
+const FINISH_TIMEOUT: Duration = Duration::from_millis(500);
 /// The longest line of the relay is a part of the inputs of a match, about 11 KiB.
 const MAX_LINE: u64 = 256 * 1024;
 
@@ -31,6 +33,9 @@ pub trait RoomLine {
 
     /// Sends `message` if the line is open.
     fn send(&mut self, message: &Value);
+
+    /// Nothing more will be sent. Waits a moment until the other end has all of it.
+    fn finish(&mut self) {}
 }
 
 /// `address` with the usual port of the relay, unless it names one.
@@ -145,6 +150,24 @@ impl RoomLine for TcpLine {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
+
+    fn finish(&mut self) {
+        // If something of the relay is still on the way when the socket closes, that resets the
+        // connection. The relay then gives up on it with what it has not read yet, and the seat of
+        // somebody who left together with others would stay.
+        if let Ok(shared) = self.shared.lock() {
+            let Some(stream) = shared.stream.as_ref() else {
+                return;
+            };
+            let _ = stream.shutdown(Shutdown::Write);
+        }
+        let until = Instant::now() + FINISH_TIMEOUT;
+        let left = || until.saturating_duration_since(Instant::now());
+        while !matches!(
+            self.events.recv_timeout(left()),
+            Ok(LinkEvent::Closed) | Err(_)
+        ) {}
+    }
 }
 
 impl Drop for TcpLine {
@@ -236,5 +259,26 @@ mod tests {
         drop(line);
         let mut rest = String::new();
         assert_eq!(BufReader::new(socket).read_line(&mut rest).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_last_message_arrives_although_the_relay_is_still_talking() {
+        let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut line = TcpLine::open(&relay.local_addr().unwrap().to_string());
+        let (mut socket, _) = relay.accept().unwrap();
+        assert_eq!(poll_until("an event", || line.poll()), LinkEvent::Open);
+        // Like the relay, this gives up on a line that it cannot write to, whatever has come by then.
+        let relay = std::thread::spawn(move || {
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(30));
+                socket.write_all(b"{\"type\":\"room\"}\n")?;
+            }
+            let mut last = String::new();
+            BufReader::new(socket).read_line(&mut last).map(|_| last)
+        });
+        line.send(&json!({"type": "leave"}));
+        line.finish();
+        drop(line);
+        assert_eq!(relay.join().unwrap().unwrap(), "{\"type\":\"leave\"}\n");
     }
 }

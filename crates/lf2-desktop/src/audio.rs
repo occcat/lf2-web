@@ -64,6 +64,7 @@ impl AudioSink {
             BgmCommand::Stop => self.bgm.stop(),
             BgmCommand::Pause(paused) => self.bgm.set_paused(paused),
             BgmCommand::SetVolume(vol) => self.bgm.set_volume(vol),
+            BgmCommand::Edition(edition) => self.bgm.set_edition(edition),
         }
     }
 
@@ -184,6 +185,7 @@ impl<H: DesktopEngineHost> SharedAudioState<H> {
             BgmCommand::Stop => self.bgm.stop(),
             BgmCommand::Pause(paused) => self.bgm.set_paused(paused),
             BgmCommand::SetVolume(vol) => self.bgm.set_volume(vol),
+            BgmCommand::Edition(edition) => self.bgm.set_edition(edition),
         }
     }
 

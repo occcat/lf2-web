@@ -1,17 +1,13 @@
 //! Live `DesktopEngineHost` adapter connecting `lf2-app::Lf2App` to the 64-bit native desktop
 //! shell (`winit` + `wgpu` + `cpal` + `symphonia` + `notify`).
 //!
-//! Supports mounting assets from either:
-//! 1. Web CAS + Manifest layout (`<assets>/manifests/<edition>.json` -> `<assets>/cas/*`), or
-//! 2. Raw LF2 directory layout (`<assets>/data/data.txt`, `bg/`, `sprite/`, `data/`).
-//!
-//! The files of guests come from the same place: `<assets>/guests/<edition>.json` names those that
-//! their fighters need, and a raw directory has them in `guest/<edition>/`.
+//! The files come from a [`Library`]. An online room can bring another edition and other guests
+//! along. When it is over, the game goes back to what it was started with.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use lf2_app::{HostCallbackEvent, Lf2App, RecentServers, SceneId};
 use lf2_core::constants::Edition;
@@ -19,16 +15,49 @@ use lf2_core::vfs::MemoryVfs;
 use lf2_core::ObjectKey;
 use lf2_data::guest_path;
 use lf2_net::MatchLobby;
+use lf2_stream::ShareSet;
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_stream::{CasDiskCache, NativePackLoader};
-use serde_json::Value;
 
+use crate::borrow::Borrowing;
 use crate::host::{BgmCommand, DesktopEngineHost};
-use crate::room::RoomClient;
+use crate::lend::Lender;
+use crate::library::{Found, Library};
+use crate::room::{Fetching, RoomClient};
 use crate::room_host::ROOM_POLL_MS;
 use crate::saved_controls;
 use crate::saved_servers;
 use crate::sfx::SfxSender;
+
+/// What is in the VFS of the engine.
+#[derive(Debug)]
+pub(crate) struct Mounted {
+    pub(crate) edition: Edition,
+    /// The files of the edition came from other players.
+    borrowed: bool,
+    /// They have changed on the disk since.
+    outdated: bool,
+    files: usize,
+    /// The guests whose files are all there.
+    pub(crate) guests: Vec<Edition>,
+}
+
+impl Mounted {
+    fn new(edition: Edition, found: Found) -> Self {
+        Self {
+            edition,
+            borrowed: found.borrowed,
+            outdated: false,
+            files: found.files,
+            guests: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, guest: Edition, files: usize) {
+        self.files += files;
+        self.guests.push(guest);
+    }
+}
 
 /// Production 64-bit native host wrapping [`Lf2App`].
 pub struct AppDesktopHost {
@@ -51,13 +80,23 @@ pub struct AppDesktopHost {
     pub(crate) room_seated: bool,
     /// Why such a run got no seat, or lost it.
     pub(crate) room_failure: Option<String>,
-    assets_dir: PathBuf,
+    /// Whether the files that a room needs may come from the others in it.
+    pub(crate) room_fetching: Fetching,
+    /// Whether the others in a room can have files from here.
+    pub(crate) room_share: bool,
+    pub(crate) lender: Option<Lender>,
+    /// The files that are on their way, and what they belong to.
+    pub(crate) borrowing: Option<(Vec<ShareSet>, Borrowing)>,
+    pub(crate) library: Library,
     title: String,
-    mounted_files: usize,
-    /// The guests that the player chose. A room may bring others for as long as it lasts.
-    own_guests: Vec<Edition>,
-    /// The guests whose files are all there.
-    pub(crate) mounted_guests: Vec<Edition>,
+    pub(crate) mounted: Mounted,
+    /// The files of the edition that the game was started with, while a room plays another one.
+    kept: Option<(MemoryVfs, Mounted)>,
+    /// The guests that the player chose, or `None` for the usual ones. A room may bring others for
+    /// as long as it lasts.
+    chosen_guests: Option<Vec<Edition>>,
+    /// The usual guests had to go for a direct match. They are back on the title screen.
+    guests_away: bool,
     pending_bgm: VecDeque<BgmCommand>,
     fullscreen_toggle: bool,
     /// Where the player's control settings are kept. Without a place they last for this run.
@@ -80,60 +119,67 @@ impl AppDesktopHost {
         edition: Edition,
         guests: &[Edition],
     ) -> Result<Self, String> {
+        Self::load_from(Library::new(assets_dir, edition, None), Some(guests))
+    }
+
+    /// Starts with the edition of `library` and with `guests`, or with the usual ones if that is
+    /// `None` and their files are there. Without the edition itself nobody can be its guest, and
+    /// [`Self::manifest_loaded`] is false.
+    pub fn load_from(library: Library, guests: Option<&[Edition]>) -> Result<Self, String> {
+        let edition = library.start();
         let mut app = Lf2App::new(edition, false);
-        let mut mounted_files = mount_assets_into_vfs(&assets_dir, edition, &mut app.vfs)?;
-        // Without the edition itself there is nothing to be a guest of.
-        if mounted_files > 0 {
-            for &guest in guests {
-                mounted_files += mount_guest_into_vfs(&assets_dir, guest, &mut app.vfs)?;
+        let found = library.mount(edition, &mut app.vfs)?;
+        let mut mounted = Mounted::new(edition, found);
+        let wanted = match guests {
+            Some(guests) => guests.to_vec(),
+            None => library.usual_guests(),
+        };
+        // The player does without guests that nobody asked for.
+        let is_needed = guests.is_some();
+        if found.files > 0 {
+            for guest in wanted {
+                match library.mount_guest(guest, &mut app.vfs) {
+                    Ok(files) => mounted.add(guest, files),
+                    Err(err) if is_needed => return Err(err),
+                    Err(err) => eprintln!("[lf2-desktop] {err}"),
+                }
             }
         }
-        let names: Vec<&str> = guests.iter().map(|guest| guest.as_str()).collect();
-        app.set_guests(&names.join(","));
+        app.set_borrowed(found.borrowed);
+        app.set_guests(&keys(&mounted.guests));
         let _ = app.startup();
-        match &app.load_error {
-            Some(err) if mounted_files > 0 && !guests.is_empty() => Err(err.to_string()),
-            _ => Ok(Self::new(app, assets_dir, mounted_files)),
-        }
-    }
-
-    /// Loads the edition again with the fighters of `guests`, for a room that plays with them. The
-    /// lobby stays as it is. The error says what is missing.
-    pub(crate) fn load_guests(&mut self, guests: &[Edition]) -> Result<(), String> {
-        for &guest in guests {
-            if !self.mounted_guests.contains(&guest) {
-                let files = mount_guest_into_vfs(&self.assets_dir, guest, &mut self.app.vfs)?;
-                self.mounted_files += files;
-                self.mounted_guests.push(guest);
+        if let Some(err) = app
+            .load_error
+            .as_ref()
+            .filter(|_| !mounted.guests.is_empty())
+        {
+            if is_needed {
+                return Err(err.to_string());
             }
-        }
-        let names: Vec<&str> = guests.iter().map(|guest| guest.as_str()).collect();
-        self.app.set_guests(&names.join(","));
-        let loaded = self.app.reload_edition_assets();
-        self.app.router.change_scene(SceneId::NetLobby, None);
-        self.title = window_title(&self.app);
-        match &self.app.load_error {
-            Some(err) if !loaded => Err(err.to_string()),
-            _ => Ok(()),
-        }
-    }
-
-    /// Goes back to the guests that the player chose, once a room with others is over.
-    pub(crate) fn load_own_guests(&mut self) {
-        let has_own = self.app.guests().eq(self.own_guests.iter().copied());
-        if self.app.manifest_loaded && has_own {
-            return;
-        }
-        let own = self.own_guests.clone();
-        if let Err(err) = self.load_guests(&own) {
-            // They were there before.
             eprintln!("[lf2-desktop] {err}");
+            app.set_guests("");
+            let _ = app.startup();
         }
+        let mut host = Self::with_library(app, library, mounted);
+        host.chosen_guests = guests.map(<[Edition]>::to_vec);
+        Ok(host)
     }
 
+    /// Around an engine that has everything already.
+    #[cfg(test)]
     pub(crate) fn new(app: Lf2App, assets_dir: PathBuf, mounted_files: usize) -> Self {
+        let library = Library::new(assets_dir, app.edition(), None);
+        let mut mounted = Mounted::new(app.edition(), Found::default());
+        mounted.files = mounted_files;
+        mounted.guests = app.guests().collect();
+        let guests = mounted.guests.clone();
+        let mut host = Self::with_library(app, library, mounted);
+        host.chosen_guests = Some(guests);
+        host
+    }
+
+    fn with_library(app: Lf2App, library: Library, mounted: Mounted) -> Self {
         let title = window_title(&app);
-        let guests: Vec<Edition> = app.guests().collect();
         let mut host = Self {
             app,
             lobby: None,
@@ -146,11 +192,16 @@ impl AppDesktopHost {
             room_over: false,
             room_seated: false,
             room_failure: None,
-            assets_dir,
+            room_fetching: Fetching::default(),
+            room_share: true,
+            lender: None,
+            borrowing: None,
             title,
-            mounted_files,
-            own_guests: guests.clone(),
-            mounted_guests: guests,
+            mounted,
+            library,
+            kept: None,
+            chosen_guests: None,
+            guests_away: false,
             pending_bgm: VecDeque::new(),
             fullscreen_toggle: false,
             controls_dir: None,
@@ -159,6 +210,135 @@ impl AppDesktopHost {
         };
         host.drain_app_events();
         host
+    }
+
+    /// Loads `edition` with the fighters of `guests`. The scene and what its menus show stay as they
+    /// are. After an error nothing of use may be loaded, so [`Self::load_own`] is next then. The
+    /// error says what is missing.
+    pub(crate) fn load_setup(
+        &mut self,
+        edition: Edition,
+        guests: &[Edition],
+    ) -> Result<(), String> {
+        let is_new = self.mounted.edition != edition || self.mounted.outdated;
+        if is_new {
+            self.mount(edition)?;
+            // Each edition has its own controls.
+            self.app.router.p1_preset = 0;
+            self.pending_bgm.push_back(BgmCommand::Edition(edition));
+        }
+        for &guest in guests {
+            if !self.mounted.guests.contains(&guest) {
+                let files = self.library.mount_guest(guest, &mut self.app.vfs)?;
+                self.mounted.add(guest, files);
+            }
+        }
+        let scene = self.app.router.scene;
+        self.app.set_edition_index(edition.as_index());
+        self.app.set_guests(&keys(guests));
+        self.app.set_borrowed(self.mounted.borrowed);
+        let loaded = self.app.reload_edition_assets();
+        if is_new {
+            self.take_up_controls();
+        }
+        self.app.router.change_scene(scene, None);
+        self.title = window_title(&self.app);
+        match &self.app.load_error {
+            Some(err) if !loaded => Err(err.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Puts the files of `edition` in the place of those of another one.
+    fn mount(&mut self, edition: Edition) -> Result<(), String> {
+        let kept = self.kept.take_if(|(_, kept)| kept.edition == edition);
+        let (vfs, mounted) = match kept {
+            Some(kept) => kept,
+            None => {
+                let mut vfs = MemoryVfs::new();
+                let found = self.library.mount(edition, &mut vfs)?;
+                if found.files == 0 {
+                    return Err(format!("there are no files of {}", edition.as_str()));
+                }
+                (vfs, Mounted::new(edition, found))
+            }
+        };
+        let vfs = std::mem::replace(&mut self.app.vfs, vfs);
+        let mounted = std::mem::replace(&mut self.mounted, mounted);
+        if mounted.edition == self.library.start() && !mounted.outdated {
+            // The player may have changed it, for example with packs.
+            self.kept = Some((vfs, mounted));
+        }
+        Ok(())
+    }
+
+    /// The files of `sets` on the disk are new, so what is mounted of them is not. The next
+    /// [`Self::load_setup`] takes the new ones.
+    pub(crate) fn forget(&mut self, sets: &[ShareSet]) {
+        let names = sets.iter().filter(|set| !self.library.owns(set));
+        let names = names.filter_map(|set| Edition::from_key(set.edition()));
+        let changed: Vec<Edition> = names.collect();
+        let is_changed = |mounted: &Mounted| mounted.borrowed && changed.contains(&mounted.edition);
+        self.kept.take_if(|(_, kept)| is_changed(kept));
+        self.mounted.outdated |= is_changed(&self.mounted);
+        let current = (&mut self.app.vfs, &mut self.mounted);
+        let kept = self.kept.as_mut().map(|(vfs, mounted)| (vfs, mounted));
+        for (vfs, mounted) in std::iter::once(current).chain(kept) {
+            for guest in changed
+                .iter()
+                .filter(|guest| mounted.guests.contains(guest))
+            {
+                let folder = guest_path(*guest, "");
+                let files = vfs.iter().map(|(path, _)| path.to_owned());
+                let files: Vec<String> = files.filter(|path| path.starts_with(&folder)).collect();
+                mounted.files -= files.iter().filter(|path| vfs.unlink(path)).count();
+            }
+            mounted.guests.retain(|guest| !changed.contains(guest));
+        }
+    }
+
+    /// The guests that play along outside of a room.
+    fn own_guests(&self) -> Vec<Edition> {
+        let chosen = self.chosen_guests.clone();
+        chosen.unwrap_or_else(|| self.library.usual_guests())
+    }
+
+    /// Goes back to what the player started the game with, once a room with something else is over.
+    pub(crate) fn load_own(&mut self) {
+        self.guests_away = false;
+        let (edition, guests) = (self.library.start(), self.own_guests());
+        let is_loaded = self.app.manifest_loaded && self.mounted.edition == edition;
+        if is_loaded && self.app.guests().eq(guests.iter().copied()) {
+            return;
+        }
+        if let Err(err) = self.load_setup(edition, &guests) {
+            // They were there before, or nobody asked for them.
+            eprintln!("[lf2-desktop] {err}");
+            if !guests.is_empty() {
+                if let Err(err) = self.load_setup(edition, &[]) {
+                    eprintln!("[lf2-desktop] {err}");
+                }
+            }
+        }
+    }
+
+    /// Sends away guests that the player did not ask for. The other side of a direct match may not
+    /// have them, and a room can get them when everybody is there.
+    pub(crate) fn leave_usual_guests(&mut self) {
+        if self.chosen_guests.is_none() && self.app.guests().next().is_some() {
+            if let Err(err) = self.load_setup(self.library.start(), &[]) {
+                eprintln!("[lf2-desktop] {err}");
+            }
+            self.guests_away = true;
+        }
+    }
+
+    /// Brings them back once the player is done.
+    fn bring_usual_guests_back(&mut self) {
+        let is_busy = self.lobby.is_some() || self.room.is_some() || self.app.is_online();
+        if self.guests_away && !is_busy && self.app.router.scene == SceneId::Title {
+            self.load_own();
+        }
     }
 
     pub fn app(&self) -> &Lf2App {
@@ -170,7 +350,7 @@ impl AppDesktopHost {
     }
 
     pub fn mounted_files(&self) -> usize {
-        self.mounted_files
+        self.mounted.files
     }
 
     pub fn manifest_loaded(&self) -> bool {
@@ -180,9 +360,21 @@ impl AppDesktopHost {
     /// Goes back to the control settings that the player saved in an earlier run, and keeps new ones
     /// in the same directory.
     pub fn keep_controls_in(&mut self, dir: PathBuf) {
+        self.controls_dir = Some(dir);
+        self.take_up_controls();
+    }
+
+    /// Goes back to the control settings that the player saved in the edition that is loaded now.
+    fn take_up_controls(&mut self) {
+        if let Some(saved) = self.app.router.saved_controls().cloned() {
+            return self.app.router.save_controls(saved);
+        }
+        let Some(dir) = &self.controls_dir else {
+            return;
+        };
         let edition = self.app.edition();
-        let file = saved_controls::file(&dir, edition);
-        let text = saved_controls::read(&dir, edition).unwrap_or_else(|err| {
+        let file = saved_controls::file(dir, edition);
+        let text = saved_controls::read(dir, edition).unwrap_or_else(|err| {
             eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
             Some(String::new())
         });
@@ -190,7 +382,6 @@ impl AppDesktopHost {
             let file = file.display();
             eprintln!("[lf2-desktop] {file} has no usable controls, the default ones are in use");
         }
-        self.controls_dir = Some(dir);
     }
 
     /// Offers the addresses that the player connected to in earlier runs, and keeps new ones in
@@ -343,6 +534,7 @@ impl DesktopEngineHost for AppDesktopHost {
         }
         self.drain_app_events();
         self.keep_servers();
+        self.bring_usual_guests_back();
         keep && !self.room_over
     }
 
@@ -413,9 +605,14 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 
     fn on_files_changed(&mut self, paths: &[PathBuf]) {
+        if self.mounted.edition != self.library.start() {
+            // They belong to the edition that is put aside. It is read again later.
+            self.kept = None;
+            return;
+        }
         let mut need_data_reload = false;
         for path in paths {
-            let Ok(rel) = path.strip_prefix(&self.assets_dir) else {
+            let Ok(rel) = path.strip_prefix(self.library.own()) else {
                 continue;
             };
             let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -453,12 +650,18 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 }
 
-fn is_engine_asset_ext(lower_path: &str) -> bool {
+pub(crate) fn is_engine_asset_ext(lower_path: &str) -> bool {
     lower_path.ends_with(".dat")
         || lower_path.ends_with(".txt")
         || lower_path.ends_with(".bmp")
         || lower_path.ends_with(".wav")
         || lower_path.ends_with(".lua")
+}
+
+/// The names of `editions` as the engine reads them.
+fn keys(editions: &[Edition]) -> String {
+    let names: Vec<&str> = editions.iter().map(|edition| edition.as_str()).collect();
+    names.join(",")
 }
 
 fn window_title(app: &Lf2App) -> String {
@@ -474,198 +677,6 @@ fn window_title(app: &Lf2App) -> String {
     )
 }
 
-/// Mounts assets from either `dist/manifests/<edition>.json` -> `dist/cas/*` or a raw LF2
-/// directory tree (`data/`, `bg/`, `sprite/`, `sys/`) into `vfs`.
-pub fn mount_assets_into_vfs(
-    assets_dir: &Path,
-    edition: Edition,
-    vfs: &mut MemoryVfs,
-) -> Result<usize, String> {
-    // 1. Check CAS + Manifest layout
-    if let Some((dist, manifest)) = find_manifest(assets_dir, edition) {
-        return mount_cas_manifest(&dist, &manifest, vfs, |path| Some(path.to_owned()));
-    }
-
-    // 2. Check raw LF2 directory layout (`<assets_dir>/data/data.txt`)
-    if assets_dir.join("data").join("data.txt").is_file() {
-        return mount_raw_directory(assets_dir, vfs);
-    }
-
-    Ok(0)
-}
-
-/// Mounts the files that the fighters of `guest` need where the engine looks for them. They all have
-/// to be there, or somebody would be invisible in the middle of a match.
-fn mount_guest_into_vfs(
-    assets_dir: &Path,
-    guest: Edition,
-    vfs: &mut MemoryVfs,
-) -> Result<usize, String> {
-    let name = guest.as_str();
-    let Some((dist, manifest)) = find_manifest(assets_dir, guest) else {
-        // A raw directory was mounted as a whole.
-        let table = guest_path(guest, "data/data.txt");
-        if vfs.exists(&table) {
-            return Ok(0);
-        }
-        let dir = assets_dir.display();
-        return Err(format!(
-            "no files of the guest {name}: {dir} has neither manifests/{name}.json nor {table}"
-        ));
-    };
-    let list = dist.join("guests").join(format!("{name}.json"));
-    let failed = |err: &dyn std::fmt::Display| {
-        let list = list.display();
-        format!("read {list}: {err}. Make it with  python tools/build_assets.py --guests-only")
-    };
-    let text = fs::read_to_string(&list).map_err(|err| failed(&err))?;
-    let content: Value = serde_json::from_str(&text).map_err(|err| failed(&err))?;
-    let paths = content["paths"].as_array().into_iter().flatten();
-    let paths: HashSet<&str> = paths.filter_map(Value::as_str).collect();
-    if paths.is_empty() {
-        return Err(failed(&"it names no files"));
-    }
-    let count = mount_cas_manifest(&dist, &manifest, vfs, |path| {
-        paths.contains(path).then(|| guest_path(guest, path))
-    })?;
-    if count < paths.len() {
-        let missing = paths.len() - count;
-        return Err(format!(
-            "{missing} files of the guest {name} are missing from {}. \
-             Make them again with  python tools/build_assets.py",
-            dist.display()
-        ));
-    }
-    Ok(count)
-}
-
-/// Finds the manifest of `edition` in `assets_dir` or in `dist/` below it. Returns the folder with
-/// `manifests/` and `cas/`, and the manifest itself.
-pub(crate) fn find_manifest(assets_dir: &Path, edition: Edition) -> Option<(PathBuf, PathBuf)> {
-    [assets_dir.to_path_buf(), assets_dir.join("dist")]
-        .into_iter()
-        .map(|dist| {
-            let name = format!("{}.json", edition.as_str());
-            let manifest = dist.join("manifests").join(name);
-            (dist, manifest)
-        })
-        .find(|(_, manifest)| manifest.is_file())
-}
-
-/// Mounts the files of a manifest under the names that `place` gives them, and leaves those out for
-/// which it has none.
-fn mount_cas_manifest(
-    dist_root: &Path,
-    manifest_path: &Path,
-    vfs: &mut MemoryVfs,
-    place: impl Fn(&str) -> Option<String>,
-) -> Result<usize, String> {
-    let text = fs::read_to_string(manifest_path)
-        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
-    let Some(files_pos) = text.find("\"files\"") else {
-        return Err(format!(
-            "manifest {} missing \"files\" object",
-            manifest_path.display()
-        ));
-    };
-    let bytes = &text.as_bytes()[files_pos..];
-    let mut i = 0usize;
-    let mut current_key: Option<String> = None;
-    let mut count = 0usize;
-
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            i += 1;
-            let mut s = String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                }
-                s.push(bytes[i] as char);
-                i += 1;
-            }
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < bytes.len() && bytes[i] == b':' {
-                i += 1;
-                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                if i < bytes.len() && bytes[i] == b'{' {
-                    if s != "files" {
-                        current_key = Some(s);
-                    }
-                } else if s == "url" && i < bytes.len() && bytes[i] == b'"' {
-                    i += 1;
-                    let mut url = String::new();
-                    while i < bytes.len() && bytes[i] != b'"' {
-                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                            i += 1;
-                        }
-                        url.push(bytes[i] as char);
-                        i += 1;
-                    }
-                    i += 1;
-                    if let Some(ref logical) = current_key {
-                        let lower = logical.to_ascii_lowercase();
-                        if is_engine_asset_ext(&lower) && !logical.split('/').any(|seg| seg == "..")
-                        {
-                            if let Some(path) = place(logical) {
-                                if let Ok(raw) = fs::read(dist_root.join(&url)) {
-                                    vfs.write_file(&path, raw);
-                                    count += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            i += 1;
-        }
-    }
-
-    Ok(count)
-}
-
-fn mount_raw_directory(root: &Path, vfs: &mut MemoryVfs) -> Result<usize, String> {
-    let mut count = 0usize;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if matches!(
-                    name.as_str(),
-                    ".git" | "target" | ".worktree" | "node_modules"
-                ) {
-                    continue;
-                }
-                stack.push(path);
-            } else if path.is_file() {
-                let Ok(rel) = path.strip_prefix(root) else {
-                    continue;
-                };
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
-                let lower = rel_str.to_ascii_lowercase();
-                if is_engine_asset_ext(&lower) {
-                    if let Ok(raw) = fs::read(&path) {
-                        vfs.write_file(&rel_str, raw);
-                        count += 1;
-                    }
-                }
-            }
-        }
-    }
-    Ok(count)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,8 +687,9 @@ mod tests {
     use lf2_core::{CtrlAction, GameMode, GUEST_ID_SPAN};
     use lf2_render::Rect;
     use lf2_testkit::synthetic::synthetic_vfs;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
+    use std::path::Path;
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {

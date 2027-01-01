@@ -2,6 +2,8 @@ import json
 import os
 import pathlib
 import plistlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +37,9 @@ def make_dist(root: pathlib.Path) -> pathlib.Path:
     manifest("ver1", "kate", {"sprite/a.bmp": "shared.bmp.zst", "data/one.dat": "one.dat.zst"}, silent)
     manifest("ver2", "kate", {"sprite/a.bmp": "shared.bmp.zst", "data/two.dat": "two.dat.zst"}, silent)
     manifest("ntsd", "ntsd", {"data/ntsd.dat": "ntsd.dat.zst"}, {})
+    (dist / "guests").mkdir()
+    for edition in ("ver1", "ntsd"):
+        (dist / "guests" / f"{edition}.json").write_text(edition, encoding="utf-8")
     return dist
 
 
@@ -65,6 +70,9 @@ class InstallMacAppTest(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in (assets / "cas").iterdir()), ["one.dat.zst", "shared.bmp.zst", "two.dat.zst"]
         )
+        # Without the list of files for other editions, the fighters of an edition stay at home.
+        self.assertEqual([p.name for p in (assets / "guests").iterdir()], ["ver1.json"])
+        self.assertEqual(report["withoutGuests"], ["ver2"])
         # The original music stands in for the silent tracks of the Kate editions.
         self.assertEqual(sorted(p.name for p in (assets / "bgm").iterdir()), ["kate", "vanilla"])
         self.assertEqual(report["bgmFamilies"], ["kate", "vanilla"])
@@ -80,18 +88,56 @@ class InstallMacAppTest(unittest.TestCase):
         if os.name == "posix":
             self.assertTrue(os.access(launcher, os.X_OK))
 
-    def test_several_editions_are_offered_in_a_dialog(self) -> None:
-        script = install_mac_app.launcher_script("LF2 Kate", ["ver1", "ver2"], ["--scale", "2", "it's"])
-        self.assertTrue(script.startswith("#!/bin/sh\n"))
-        self.assertIn('set modes to {"凯特原版模式", "凯特隐藏模式 I"}', script)
-        self.assertIn('    "凯特隐藏模式 I") ed=ver2 ;;', script)
-        self.assertIn('ed="${LF2_EDITION:-}"', script)
-        self.assertTrue(script.rstrip().endswith('--edition "$ed" --scale 2 \'it\'"\'"\'s\' "$@"'))
+    def start(self, editions: list[str], borrowed=(), pick: str = "", **env) -> tuple[str, list[str]]:
+        """What the dialog offers, and with what the client starts once `pick` is chosen in it."""
+        macos = self.root / "app" / "MacOS"
+        macos.mkdir(parents=True, exist_ok=True)
+        script = install_mac_app.launcher_script("LF2 Kate", editions, ["--scale", "2", "it's"])
+        # It names the program by its full path.
+        dialog = self.root / "osascript"
+        dialog.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.root}/asked"\necho "{pick}"\n', encoding="utf-8")
+        script = script.replace("/usr/bin/osascript", f'"{dialog}"')
+        (macos / "lf2-launcher").write_text(script, encoding="utf-8")
+        client = macos / "lf2-desktop"
+        client.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+        for file in (dialog, client):
+            file.chmod(0o755)
+        home = self.root / "home"
+        manifests = home / install_mac_app.BORROWED_DIR / "manifests"
+        shutil.rmtree(home, ignore_errors=True)
+        manifests.mkdir(parents=True)
+        for edition in borrowed:
+            (manifests / f"{edition}.json").write_text("{}", encoding="utf-8")
+        asked = self.root / "asked"
+        asked.unlink(missing_ok=True)
+        done = subprocess.run(
+            ["/bin/sh", str(macos / "lf2-launcher"), "--windowed"], env={"PATH": "/usr/bin:/bin", "HOME": str(home), **env},
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        self.assertEqual(done.stderr, "")
+        return asked.read_text(encoding="utf-8") if asked.exists() else "", done.stdout.splitlines()
 
+    @unittest.skipUnless(os.name == "posix", "needs a shell")
+    def test_several_editions_are_offered_in_a_dialog(self) -> None:
+        asked, started = self.start(["ver1", "ver2"], pick="凯特隐藏模式 I")
+        self.assertIn('set modes to {"凯特原版模式", "凯特隐藏模式 I"}\n', asked)
+        self.assertIn('default items {"凯特原版模式"}', asked)
+        self.assertEqual(started[2:], ["--edition", "ver2", "--scale", "2", "it's", "--windowed"])
+        self.assertEqual(self.start(["ver1", "ver2"])[1], [], "called off")
+        self.assertEqual(self.start(["ver1", "ver2"], LF2_EDITION="ver2")[0], "")
+
+    @unittest.skipUnless(os.name == "posix", "needs a shell")
     def test_one_edition_starts_without_a_dialog(self) -> None:
-        script = install_mac_app.launcher_script("LF2 NTSD", ["ntsd"], [])
-        self.assertNotIn("osascript", script)
-        self.assertIn('ed="${LF2_EDITION:-ntsd}"', script)
+        asked, started = self.start(["ntsd"])
+        self.assertEqual(asked, "")
+        self.assertEqual(started[2:4], ["--edition", "ntsd"])
+
+    @unittest.skipUnless(os.name == "posix", "needs a shell")
+    def test_what_came_from_other_players_is_offered_last(self) -> None:
+        asked, started = self.start(["ntsd"], borrowed=["ntsd", "ver3"], pick="凯特隐藏模式 II（联机得到）")
+        self.assertIn('set modes to {"NTSD 2.4", "凯特隐藏模式 II（联机得到）"}\n', asked)
+        self.assertIn('default items {"NTSD 2.4"}', asked)
+        self.assertEqual(started[2:4], ["--edition", "ver3"])
 
     def test_an_earlier_install_is_replaced(self) -> None:
         self.install()

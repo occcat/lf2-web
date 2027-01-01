@@ -58,8 +58,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let target = {}, lent = [], fetching = null, asking = null;
   let opened = null; // What the relay can do about files, see createExchange().
   let build = '', settled = true; // What this page has loaded, and whether the relay has heard of it if that took a while.
-  // What was played before the room, to go back to if what others gave is not complete. That takes a while.
-  let before = null, returning = Promise.resolve();
+  // What was played before the room, to go back to if what others gave is not complete. That takes a while, and the page
+  // is `astray` until then.
+  let before = null, returning = Promise.resolve(), astray = false;
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
   // later than they arrive, and it finds an input delay by itself from the round trips that the players report. From 3
@@ -304,7 +305,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (!what || !fetching) return;
     const {of, here = 0, total = 0, loading, sets} = fetching;
     what.textContent = loading ? '玩法数据已到齐，正在载入' : `正在取 ${titles([of ?? sets[0]])} 的玩法数据`;
-    left.textContent = loading ? '' : total ? `${megabytes(here)} / ${megabytes(total)} MB${here < total ? wait(total - here) : ''}` : '正在读取文件清单';
+    const trouble = exchange.trouble();
+    left.textContent = loading ? '' : trouble ? `${trouble}，会自动再试` : total ? `${megabytes(here)} / ${megabytes(total)} MB${here < total ? wait(total - here) : ''}` : '正在读取文件清单';
     if (total && !loading) bar.value = here / total;
     else bar.removeAttribute('value');
   }
@@ -314,7 +316,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (!place) return;
     const {bytes} = game.getLoading()?.borrowed ?? {bytes: 0};
     const nobody = lent.some(of => !exchange.isComplete(of) && !holders(of).some(({away}) => !away));
-    place.textContent = !bytes ? '' : nobody ? `图片和声音还差 ${megabytes(bytes)} MB，能给的人现在不在房间里`
+    const trouble = nobody ? '能给的人现在不在房间里' : exchange.trouble();
+    place.textContent = !bytes ? '' : trouble ? `图片和声音还差 ${megabytes(bytes)} MB，${trouble}`
       : `正在从房间里取图片和声音，还差 ${megabytes(bytes)} MB${wait(bytes)}`;
   }
   function render() {
@@ -503,13 +506,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       showFetching();
       await load(target, true);
       if (fetching !== mine) return;
-      if (build !== target.build) throw new Error('取来的文件与房间的玩法数据还是不同，不能一起玩');
+      if (build !== target.build) {
+        await exchange.forget(mine.sets); // Or it would be the same the next time.
+        throw new Error('取来的文件与房间的玩法数据还是不同，不能一起玩');
+      }
       fetching = null;
       if (room && !busy) enterRoom();
     } catch (error) {
-      if (fetching !== mine) return;
-      if (mine.loading) await exchange.forget(mine.sets); // Or it would be the same the next time.
+      if (fetching !== mine || leaving) return;
+      // While the line is broken, the relay hears of it as soon as this page is back.
       farewell = error.message;
+      if (busy) return;
       notice(farewell, true);
       depart();
     }
@@ -709,7 +716,12 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     over = finished = false;
   }
   function receive(m) {
-    if (farewell && m.type !== 'left') return;
+    if (farewell && m.type !== 'left') {
+      // It may have come up while the line was broken. With its seat back, this page can leave.
+      if (m.type === 'seat') depart();
+      else if (m.type === 'error' && !leaving) reset(farewell);
+      return;
+    }
     if (m.type === 'pong') {
       trips = [...trips.slice(-39), (now() - m.time) >>> 0];
       if (m.rtts) reported = m.rtts;
@@ -856,6 +868,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     stopMatch();
     adrift = false;
     resume = room = asking = fetching = opened = null;
+    const part = lent.filter(of => !exchange.isComplete(of));
     exchange.leave();
     farewell = broken = undefined;
     lineup = '';
@@ -867,17 +880,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     render();
     notice(error, !!error);
     if (unseen) show();
-    if (lent.length) returning = goBack().catch(() => {});
+    if (lent.length) {
+      astray = true;
+      returning = goBack(part).catch(() => {}).finally(() => { astray = false; });
+    }
     lent = [];
   }
   // Without the room nothing more comes from the others, and a part of an edition is not worth playing.
-  async function goBack() {
-    const {edition, guests} = before, now = [game.getEdition(), game.getGuests()];
-    if (game.isReady() && now[0] === edition && same(now[1], guests)) return;
-    const missing = await exchange.lacks(...now, true);
-    if (game.isReady() && !missing.length) return;
-    await game.switchEdition(edition, guests);
-    if (!room && !busy && missing.length && !message.textContent) notice(`${titles(missing)} 还没有取齐，已换回原来的版本。下次进有它的房间时接着取`);
+  async function goBack(part) {
+    if (game.isReady() && !game.getLoading()?.borrowed.bytes) return;
+    await game.switchEdition(before.edition, before.guests);
+    if (!room && !busy && part.length && !message.textContent) notice(`${titles(part)} 还没有取齐，已换回原来的版本。下次进有它的房间时接着取`);
   }
   function leave() {
     if (!room || socket?.readyState !== WebSocket.OPEN) return reset();
@@ -926,10 +939,15 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         if (along.length && !same(along, game.guestsFor(edition)))
           throw new Error(`房间带着“${along.map(key => editions[key] ?? key).join('、')}”的角色，当前网页不支持`);
         notice('正在校验 ' + editions[edition] + ' 的游戏数据…');
-        await Promise.all([returning, opened ??= exchange.prepare(server, sharing)]);
+        // Going back may still need something that is complete, which does not count in a room, see lend().
+        await returning;
+        if (socket !== ws) return;
+        await (opened ??= exchange.prepare(server, sharing));
         if (socket !== ws) return;
         guests = along;
         target = {edition, ...(along.length && {guests}), ...(theirs && {build: theirs})};
+        lent = await exchange.given(edition, along);
+        if (socket !== ws) return;
         // What has begun before the line broke goes on.
         const sets = fetching ? [] : await lacking(found);
         if (socket !== ws) return;
@@ -945,8 +963,6 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           notice('正在加入房间…');
           fetching = {sets};
         } else if (!fetching) target.build = build;
-        lent = await exchange.given(edition, along);
-        if (socket !== ws) return;
         settled = !fetching;
         // The relay lets somebody in whose game data are still to come. For them there are only zeros.
         const base = fetching ? hello(ownBuild().slice(0, 2) + theirs.slice(2, 4) + ownBuild().slice(4, 12).padEnd(60, '0'), 1)
@@ -983,6 +999,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       beat();
       keepUp();
       showLeft();
+      showFetching();
     }, 500);
   }
   // For a page that is not hidden and is not drawn either, or the last frames would never be played.
@@ -1000,7 +1017,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (type === 'join' && !/^\d{6}$/.test(code)) return notice('请输入 6 位房间号', true);
     store('name', name);
     busy = true;
-    before = {edition: game.getEdition(), guests: game.getGuests()};
+    if (!astray) before = {edition: game.getEdition(), guests: game.getGuests()};
     lock(true);
     game.unlockAudio();
     notice('正在连接联机服务…');

@@ -68,7 +68,7 @@
         !steps.some(step => ['', '.', '..'].includes(step)), '路径');
       const {size, compressedSize, codec, sha256} = info ?? {};
       demand(whole(size, 0, FILE) && whole(compressedSize, 1, size + (64 << 10)), '大小');
-      demand(/^[a-f0-9]{64}$/.test(sha256), '摘要');
+      demand(typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256), '摘要');
       demand((lengths.get(sha256) ?? compressedSize) === compressedSize, '大小');
       if (!lengths.has(sha256)) packed += compressedSize;
       lengths.set(sha256, compressedSize);
@@ -79,7 +79,7 @@
     demand(total <= TOTAL && packed <= PACKED, '文件太大');
 
     const paths = [...new Set(list(guests.paths, FILES))];
-    demand(paths.every(path => Object.hasOwn(files, path)) && paths.includes('data/data.txt'), '客方的文件');
+    demand(paths.every(path => typeof path === 'string' && Object.hasOwn(files, path)) && paths.includes('data/data.txt'), '客方的文件');
 
     const characters = list(manifest.characters, 256).map(one => {
       const {id, name, nameZh = '', head = '', featured, secret, moves} = one ?? {};
@@ -179,6 +179,7 @@
     const closing = new AbortController();
     let current = null, running = false;
     let speed = 0; // Bytes in a second, as far as is known.
+    let trouble = '';
 
     function end(file, error, bytes) {
       if (wanted.get(file.name) !== file) return;
@@ -191,6 +192,7 @@
     async function ask(request, except, signal) {
       const known = [...except].filter(id => id > 0);
       const body = JSON.stringify({...request, ...known.length && {except: known}});
+      const later = (message, about) => failure(trouble = message, {offline: true, ...about});
       for (let tries = 1; ; tries++) {
         let res, pause = tries;
         try {
@@ -198,20 +200,23 @@
           res = await fetch(address + '/want', {method: 'POST', body, signal, cache: 'no-store', headers});
         } catch (cause) {
           if (signal.aborted) throw cause;
-          if (tries >= 3) throw failure('联机服务没有回应取文件的请求', {cause, offline: true});
+          if (tries >= 3) throw later('联机服务没有回应取文件的请求', {cause});
         }
-        if (res?.ok) return {res, from: Number(res.headers.get('X-From')) || 0};
+        if (res?.ok) {
+          trouble = '';
+          return {res, from: Number(res.headers.get('X-From')) || 0};
+        }
         if (res) {
           const {error} = await res.json().catch(() => ({}));
           if (res.status === 404 && error === 'nobody') {
             const left = holders(request.of).filter(({id}) => !known.includes(id));
-            if (left.some(({away}) => away)) throw failure('能给文件的人暂时不在', {offline: true});
+            if (left.some(({away}) => away)) throw later('能给文件的人暂时不在');
             // Those who are here have given nothing. That may be different the next time.
             throw failure('房间里没有人能给这些文件', {gone: !left.length});
           }
           pause = Number(res.headers.get('Retry-After')) || 1;
-          if (![429, 503].includes(res.status)) throw failure(`联机服务不让取文件（HTTP ${res.status}）`, {offline: true});
-          if (pause > 30 || tries >= 20) throw failure('这个房间传的文件太多了，稍后再试', {offline: true});
+          if (![429, 503].includes(res.status)) throw later(`联机服务不让取文件（HTTP ${res.status}）`);
+          if (pause > 30 || tries >= 20) throw later('这个房间传的文件太多了');
         }
         await sleep(pause * 1000, signal);
         signal.throwIfAborted();
@@ -287,8 +292,10 @@
       running = false;
     }
 
-    async function text(want, of, except) {
+    // Answers only come from `only`, if that is named.
+    async function text(want, of, refused, only) {
       const {signal} = closing;
+      const except = new Set([...refused, ...only ? holders(of).map(({id}) => id).filter(id => id !== only) : []]);
       for (let tries = 1; ; tries++) {
         const {res, from} = await ask({want, of}, except, signal);
         if (Number(res.headers.get('Content-Length')) > LIST) throw failure('取来的文件清单太长', {wrong: true, from});
@@ -300,18 +307,21 @@
     }
 
     return {
-      // What readGiven() makes of the two lists. Those who give a wrong one are not asked again.
+      // What readGiven() makes of the two lists. Both come from the same player, because sites differ. Somebody who gives
+      // a wrong one, or only one of them, is not asked again.
       async list(of) {
         const except = new Set();
         for (;;) {
-          const answers = [];
+          let from = 0;
           try {
-            for (const want of ['manifest', 'guests']) answers.push(await text(want, of, except));
-            return window.readGiven(of, ...answers.map(({text}) => text));
+            const manifest = await text('manifest', of, except);
+            from = manifest.from;
+            const guests = await text('guests', of, except, from);
+            return window.readGiven(of, manifest.text, guests.text);
           } catch (error) {
-            const from = [...answers, error].map(({from}) => from).filter(id => id && !except.has(id));
-            if (!error.wrong || !from.length) throw error;
-            from.forEach(id => except.add(id));
+            from ||= error.from;
+            if (!error.explained || error.offline || !from || except.has(from)) throw error;
+            except.add(from);
           }
         }
       },
@@ -346,6 +356,8 @@
       },
 
       speed: () => speed,
+      // Why nothing comes at the moment, if the relay says so or does not say anything.
+      trouble: () => trouble,
 
       close() {
         closing.abort();
@@ -397,11 +409,13 @@
     }
 
     const dataOf = list => Object.entries(list.manifest.files).filter(([path]) => DATA.test(path));
-    // What others have given is of use as soon as the engine can load it.
+    // What others have given is of use in a room as soon as the engine can load it. There the last that came is the right
+    // one, because it came for this room. Elsewhere the rest would never come, so something complete is better.
     function lend(of) {
-      const list = borrowed.find(of);
-      return list && !assets.lacks(dataOf(list).map(([, {url}]) => url)).length ? list : null;
+      const usable = borrowed.versions(of).filter(list => !assets.lacks(dataOf(list).map(([, {url}]) => url)).length);
+      return !line && usable.find(({whole}) => whole) || usable[0] || null;
     }
+    const isComplete = of => !!lend(of)?.whole;
 
     // The list of something that this page can give, with its files by their digest.
     async function shelf(of) {
@@ -420,7 +434,7 @@
         }
         return shelves.get(edition);
       }
-      return borrowed.isComplete(of) ? shelfOf(borrowed.find(of)) : null;
+      return isComplete(of) ? shelfOf(lend(of)) : null;
     }
     const shelfOf = list => ({...list, files: new Map(Object.entries(list.manifest.files)
       .filter(([path, {sha256}]) => KINDS.test(path) && sha256).map(([path, info]) => [info.sha256, [path, info]]))});
@@ -470,7 +484,7 @@
 
     function share() {
       if (!line?.open) return [];
-      const given = borrowed.all().filter(of => borrowed.isComplete(of));
+      const given = borrowed.all().filter(isComplete);
       return [...own, ...given.filter(of => !window.lends(own, of) && !(isGuest(of) && given.includes(editionOf(of))))];
     }
 
@@ -500,16 +514,22 @@
       // What is missing of that. In a room it is enough if the engine can load it. Elsewhere nobody gives the rest, so it
       // has to be `whole`.
       async lacks(edition, guests, whole = false) {
-        return (await this.given(edition, guests)).filter(of => whole ? !borrowed.isComplete(of) : !lend(of));
+        return (await this.given(edition, guests)).filter(of => whole ? !isComplete(of) : !lend(of));
       },
-      isComplete: of => borrowed.isComplete(of),
+      isComplete,
       // Where that would come from now: the `site`, or others who have given it `whole`, a `part` or `none` of it.
       async stock(of) {
         await borrowed.ready;
         if (await siteHas(of) !== false) return 'site';
-        return borrowed.isComplete(of) ? 'whole' : borrowed.find(of) ? 'part' : 'none';
+        return isComplete(of) ? 'whole' : borrowed.versions(of).length ? 'part' : 'none';
       },
-      forget: (sets = borrowed.all()) => Promise.all(sets.map(of => borrowed.drop(of))),
+      // The engine cannot use what it has just been lent. There may be something older that it can. Without `sets`,
+      // everything goes.
+      async forget(sets) {
+        const lent = sets ? sets.map(lend).filter(Boolean) : borrowed.all().flatMap(of => borrowed.versions(of));
+        await borrowed.drop(...new Set(lent.map(({key}) => key)));
+      },
+      tidy: () => borrowed.tidy(),
 
       // Before this page enters a room, or comes back to it: whether its relay passes files on, and what this page could
       // give then. What is on its way goes on.
@@ -571,6 +591,7 @@
       bring: (...file) => fetchLent(...file).catch(error => { throw Object.assign(error, {lent: true}); }),
       hasten: info => line?.taker?.hasten(info),
       speed: () => line?.taker?.speed() ?? 0,
+      trouble: () => line?.taker?.trouble() ?? '',
 
       // The relay asks for something that somebody else needs. An empty answer says that it is not to be had here.
       async give(id) {

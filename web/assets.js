@@ -344,19 +344,18 @@ window.createAssetCache = ({indexedDB, storage, subtle, digest = () => null, tim
 // The files themselves are in `assets`, named after their whole SHA-256. Files of the site have shorter names, which can
 // be given to other contents on purpose, and would then be taken for those of the site from then on.
 //
-// What is here stays listed while the rest is still to come, so that it does not have to come twice.
+// What is here stays listed while the rest is still to come, so that it does not have to come twice. Another room may
+// have another version of the same. The last one that is complete stays until that is complete as well.
 window.createBorrowed = ({indexedDB, assets, timeout = 3000}) => {
-  const lists = new Map();
-  const keyOf = of => 'borrowed/' + of;
-  const editionOf = of => of.split(':').pop();
+  const lists = new Map(); // By `key`, which is also that of the list in `assets`.
   const urls = ({files}) => Object.values(files).map(({url}) => url);
 
   let db = null;
   const ready = (async () => {
     try {
-      db = await openDatabase(indexedDB, 'lf2-borrowed', {lists: {keyPath: 'of'}}, timeout, () => { db = null; });
+      db = await openDatabase(indexedDB, 'lf2-borrowed', {lists: {keyPath: 'key'}}, timeout, () => { db = null; });
       const kept = await transactIn(db, ['lists'], 'readonly', store => requested(store.getAll()));
-      for (const list of kept) lists.set(list.of, list);
+      for (const list of kept) lists.set(list.key, list);
     } catch {
       db = null;
     }
@@ -364,45 +363,54 @@ window.createBorrowed = ({indexedDB, assets, timeout = 3000}) => {
   })();
   const write = async use => { if (db) await transactIn(db, ['lists'], 'readwrite', use).catch(() => {}); };
 
+  const isWhole = ({manifest}) => !assets.lacks(urls(manifest)).length;
   // Of an edition that is to be a guest, only the files that it needs for that.
-  function part(of, list) {
-    if (of === list.of) return list;
-    const {manifest, paths} = list;
-    const files = Object.fromEntries(paths.map(path => [path, manifest.files[path]]));
-    return {of, paths, manifest: {...manifest, files}};
+  function part(of, {key, manifest, paths, ...list}) {
+    const files = of === list.of ? manifest.files : Object.fromEntries(paths.map(path => [path, manifest.files[path]]));
+    return {key, paths, manifest: {...manifest, key, files}};
   }
-  const lacks = ({manifest}) => assets.lacks(urls(manifest)).length;
-  // Whoever has all of an edition also has what it needs as a guest.
-  function find(of) {
-    const found = [lists.get(of), of.startsWith('guest:') && lists.get(editionOf(of))].filter(Boolean);
-    const parts = found.map(list => part(of, list)).filter(({paths}) => paths.length);
-    return parts.sort((a, b) => lacks(a) - lacks(b))[0] ?? null;
+  const newest = () => [...lists.values()].sort((a, b) => b.at - a.at);
+
+  async function drop(...keys) {
+    if (!keys.length) return;
+    for (const key of keys) {
+      lists.delete(key);
+      await assets.expect(key);
+    }
+    await write(store => { for (const key of keys) store.delete(key); });
   }
 
   return {
     ready,
-    find,
-    // Whether nothing is to come any more. The browser may have deleted some of the files since.
-    isComplete: of => !!find(of) && !lacks(find(of)),
-    all: () => [...lists.keys()],
+    // What there is of it, the newest first, each with its `key`. `whole` says that nothing is to come any more. The
+    // browser may have deleted some of the files since. Whoever has an edition also has what it needs as a guest.
+    versions: of => newest().filter(list => list.of === of || 'guest:' + list.of === of)
+      .map(list => part(of, list)).map(list => ({...list, whole: isWhole(list)})),
+    all: () => [...new Set([...lists.values()].map(({of}) => of))],
 
     // To be called before the first of the files comes.
     async keep(of, manifest, paths) {
-      const list = {of, manifest, paths};
-      lists.set(of, list);
-      await assets.expect(keyOf(of), urls(manifest));
+      const others = newest().filter(list => list.of === of), text = JSON.stringify(urls(manifest));
+      const at = Math.max(Date.now(), (newest()[0]?.at ?? 0) + 1);
+      const again = others.find(list => JSON.stringify(urls(list.manifest)) === text);
+      const list = {key: again?.key ?? `borrowed/${of}@${at}`, of, at, manifest, paths};
+      lists.set(list.key, list);
+      await assets.expect(list.key, urls(manifest));
       await write(store => { store.put(list); });
+      const spare = others.find(list => list !== again && isWhole(list));
+      await drop(...others.filter(list => list !== again && list !== spare).map(({key}) => key));
     },
     // The files go the next time that there is something to tidy up.
-    async drop(of) {
-      lists.delete(of);
-      await assets.expect(keyOf(of));
-      await write(store => { store.delete(of); });
-    },
-    async clear() {
+    drop,
+    // Everything that was to come is here: older versions are of no use any more.
+    async tidy() {
       await ready;
-      lists.clear();
-      await write(store => { store.clear(); });
+      const done = new Set(), old = [];
+      for (const list of newest()) {
+        if (done.has(list.of)) old.push(list.key);
+        else if (isWhole(list)) done.add(list.of);
+      }
+      await drop(...old);
     },
   };
 };

@@ -526,8 +526,10 @@ class WebTests(unittest.TestCase):
         const unlinked = [];
         // What the site does not have and others have given.
         let gone = [], lent = null;
+        const forgotten = [];
         const brought = [], exchange = {
-          isGone: async path => gone.includes(path), lend: of => lent, hasten: nothing,
+          isGone: async path => gone.includes(path), lend: of => lent, hasten: nothing, tidy: nothing,
+          forget: async sets => { forgotten.push(...sets); },
           async bring(edition, path) {
             brought.push([edition, path]);
             if (path.endsWith('.bmp')) throw Object.assign(new Error('nobody'), {offline: true, lent: true});
@@ -682,18 +684,23 @@ class WebTests(unittest.TestCase):
           waiting = false;
           gone = ['manifests/ver1.json'];
           const given = (path, sha256) => [path, {url: 'cas/' + sha256, size: 1, sha256, borrowed: true}];
-          lent = {paths: [], manifest: {borrowed: true, files: Object.fromEntries([given('data/a.dat', 'a1'), given('ui.bmp', 'b2')])}};
+          lent = {paths: [], manifest: {borrowed: true, key: 'borrowed/ver1@7', files: Object.fromEntries([given('data/a.dat', 'a1'), given('ui.bmp', 'b2')])}};
           const keys = [], {begin} = assets;
           assets.begin = async (key, ...rest) => { keys.push(key); return begin(key, ...rest); };
           assert.equal(await mount(() => 200), true);
           for (let i = 0; i < 20; i++) await wait();
           assert.deepEqual([asked, written, ready], [[], ['/data/a.dat'], true]);
-          assert.deepEqual([keys, brought[0], filesHere, toasts], [['borrowed/ver1'], ['ver1', 'data/a.dat'], 0, []]);
-          [gone, lent] = [[], null];
+          assert.deepEqual([keys, brought[0], filesHere, toasts], [['borrowed/ver1@7'], ['ver1', 'data/a.dat'], 0, []]);
 
+          // The engine may not be able to use what somebody has given. The same would happen every time.
           broken = new Error('unreachable');
           assert.equal(await mount(() => 200), false);
+          assert.deepEqual(forgotten.splice(0), ['ver1']);
+          [gone, lent] = [[], null];
+
+          assert.equal(await mount(() => 200), false);
           assert.equal(bootSub.textContent, '游戏启动失败（unreachable）。请刷新页面重试。');
+          assert.deepEqual(forgotten, []);
         })().catch(error => { console.error(error); process.exit(1); });
         """
         subprocess.run(["node"], input="\n".join([cache, page, *rules, checks]), encoding="utf-8", check=True, timeout=20)

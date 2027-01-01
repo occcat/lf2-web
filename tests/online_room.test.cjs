@@ -16,7 +16,7 @@ const GUESTS = [1, 38], SPAN = 100000;
 const BUILD = '0100aa63e35d0000beef'.padEnd(64, '0');
 // A site that has everything, and a relay that passes no files on. What share.js does has its own tests.
 const NO_FILES = {
-  prepare: async () => {}, reachable: () => false, problem: () => '', share: () => [], lacks: async () => [], given: async () => [],
+  prepare: async () => {}, reachable: () => false, problem: () => '', trouble: () => '', share: () => [], lacks: async () => [], given: async () => [],
   isComplete: () => true, enter() {}, leave() {}, speed: () => 0,
 };
 const tick = () => new Promise(done => setImmediate(done));
@@ -117,7 +117,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
   };
   if (loaded.browser !== 'old') window.RTCPeerConnection = class {};
   const network = window.installOnline({
-    game: {getEdition: () => loaded.edition, isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0}),
+    game: {getEdition: () => loaded.edition, isReady: () => !loaded.busy, unlockAudio() {}, getState: () => ({scene: 0}),
       getGuests: () => loaded.guests, guestsFor: edition => loaded.known[edition] ?? [],
       guestLabel: edition => loaded.known[edition]?.map(key => key + ' 角色').join(),
       lacksFiles: of => (loaded.lacks ?? []).includes(of),
@@ -125,6 +125,10 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
       async switchEdition(edition, guests) {
         loaded.switched.push([edition, ...guests]);
         Object.assign(loaded, {edition, guests});
+        if (!loaded.mounting) return;
+        loaded.busy = true;
+        await loaded.mounting();
+        loaded.busy = false;
       }},
     manifest: () => data, canvas: element(), escapeText: String, beforeOpen() {}, span: SPAN,
     exchange: loaded.exchange ?? NO_FILES,
@@ -1807,6 +1811,7 @@ test('files from another time are brought up to date, and are of no use if that 
 test('leaving a room with half of an edition brings back what was played before', async () => {
   for (const complete of [true, false]) {
     const {state, guest, join, settle, files} = await strangers({complete});
+    guest.loaded.getLoading = () => ({borrowed: {bytes: !complete && guest.loaded.edition === 'vanilla' ? 1e6 : 0}});
     await join();
     guest.get('netFetch').onclick();
     await settle();
@@ -1828,6 +1833,93 @@ test('leaving a room with half of an edition brings back what was played before'
   assert.equal(guest.notice(), '房间里没有人能给这些文件');
   assert.ok(guest.get('netCreate'));
   assert.deepEqual(guest.loaded.switched, [], 'the page has never left its own');
+});
+
+// Its data came another time, but not its pictures. So the page loads it before it says anything to the relay.
+test('whoever turns back on the way into a room gets back what was played before', async () => {
+  const half = async build => {
+    const all = await strangers({complete: false, missing: [], lent: ['vanilla'], ...(build && {build})}), {guest} = all;
+    guest.loaded.getLoading = () => ({borrowed: {bytes: guest.loaded.edition === 'vanilla' ? 1e6 : 0}});
+    return all;
+  };
+  const back = async ({guest, settle}) => {
+    await settle();
+    assert.deepEqual([guest.loaded.switched.at(-1), guest.loaded.edition], [['ver1'], 'ver1']);
+    assert.ok(guest.get('netCreate'));
+  };
+
+  // While it is loading. Who tries again at once is still from where they came.
+  const hasty = await half(), held = [];
+  hasty.guest.loaded.mounting = () => new Promise(done => held.push(done));
+  await hasty.join();
+  assert.deepEqual(hasty.guest.loaded.switched, [['vanilla']]);
+  hasty.guest.get('netLeave').onclick();
+  await hasty.join();
+  hasty.guest.get('netLeave').onclick();
+  hasty.guest.loaded.mounting = null;
+  for (const done of held) done();
+  await back(hasty);
+
+  // Because it turns out to be another version, and the player does not want the right one.
+  const other = BUILD.slice(0, 12).padEnd(64, '7');
+  const unwilling = await half(other);
+  await unwilling.join();
+  assert.match(unwilling.guest.get('netMain').html, /这个网站没有 LF2 原版/);
+  unwilling.guest.get('netLeave').onclick();
+  await back(unwilling);
+
+  // Or nobody can give it.
+  const late = await half(other);
+  late.state.members[0].share = [];
+  await late.join();
+  assert.match(late.guest.notice(), /房间里现在也没有人能给/);
+  await back(late);
+});
+
+test('a page that cannot get the files does not keep its seat, even if the line is broken just then', async () => {
+  const {state, guest, join, settle, files} = await strangers();
+  await join();
+  guest.get('netFetch').onclick();
+  await settle();
+  guest.cut();
+  files.takes[0].fail(new Error('房间里没有人能给这些文件'));
+  await settle();
+  assert.equal(state.members.length, 2);
+  await guest.redial();
+  await settle();
+  assert.equal(state.members.length, 1);
+  assert.equal(guest.notice(), '房间里没有人能给这些文件');
+  assert.ok(guest.get('netCreate'));
+
+  // The player is on the way out already. That must not end the next room as well.
+  const {state: room, guest: leaver, join: enter, settle: wait, files: theirs, rooms} = await strangers();
+  await enter();
+  leaver.get('netFetch').onclick();
+  await wait();
+  const timers = [], {setTimeout: usual} = leaver.context;
+  leaver.context.setTimeout = (work, after) => after === 3500 ? timers.push(work) : usual(work, after);
+  leaver.get('netLeave').onclick();
+  theirs.takes[0].fail(new Error('断了'));
+  await wait();
+  assert.deepEqual([timers.length, room.members.length, rooms.rooms.size, leaver.notice()], [1, 1, 1, '']);
+});
+
+test('the panel says why no files come', async () => {
+  const {guest, join, settle, files} = await strangers({complete: false});
+  guest.loaded.getLoading = () => ({borrowed: {bytes: 2e6}});
+  files.trouble = () => '这个房间传的文件太多了';
+  await join();
+  guest.get('netFetch').onclick();
+  await settle();
+  guest.beat();
+  assert.equal(guest.get('netFetchLeft').textContent, '这个房间传的文件太多了，会自动再试');
+  files.takes[0].done();
+  await settle();
+  guest.beat();
+  assert.equal(guest.get('netLeft').textContent, '图片和声音还差 2.0 MB，这个房间传的文件太多了');
+  files.trouble = () => '';
+  guest.beat();
+  assert.match(guest.get('netLeft').textContent, /正在从房间里取/);
 });
 
 test('a page that is loaded again goes on getting the files', async () => {

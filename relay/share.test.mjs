@@ -57,7 +57,7 @@ async function roomOn(t, limits) {
         return new Uint8Array(spoil(path, contents.get(path))).buffer;
       },
     });
-    page.missing = of => assets.lacks(Object.values(borrowed.find(of).manifest.files).map(({url}) => url));
+    page.missing = of => assets.lacks(Object.values(borrowed.versions(of)[0].manifest.files).map(({url}) => url));
     const holders = of => page.room.players.filter((player, slot) => slot !== page.room.slot && window.lends(player.share, of))
       .map(({id, connected}) => ({id, away: !connected}));
     page.comeBack = async () => {
@@ -84,7 +84,7 @@ async function roomOn(t, limits) {
     // Everything of an edition, as the page does it: first what the engine needs, then the rest.
     page.take = async of => {
       await exchange.take([of]);
-      const {manifest} = borrowed.find(of);
+      const {manifest} = borrowed.versions(of)[0];
       return Promise.all(Object.entries(manifest.files).map(async ([path, info]) => {
         const bytes = await exchange.bring(manifest.edition, of === manifest.edition ? path : `guest/${manifest.edition}/${path}`, info);
         assert.equal(sha256(bytes), info.sha256, path);
@@ -103,7 +103,7 @@ test('a page without the edition takes a seat, gets all files, and can give them
   assert.equal(taker.room.players[1].stale, true);
   await taker.take('ver3');
   await taker.take('guest:ntsd');
-  assert.ok(taker.borrowed.isComplete('ver3') && taker.borrowed.isComplete('guest:ntsd'));
+  assert.ok(taker.exchange.isComplete('ver3') && taker.exchange.isComplete('guest:ntsd'));
   assert.equal(giver.given, 14 + 3);
   taker.line.send({type: 'build', build: BUILD});
   taker.line.send({type: 'share', share: taker.exchange.share()});
@@ -115,7 +115,7 @@ test('a page without the edition takes a seat, gets all files, and can give them
   await until(() => taker.room.players.length === 1, 'the giver to leave');
   const third = await enter([], STRANGER);
   await third.take('ver3');
-  assert.ok(third.borrowed.isComplete('ver3'));
+  assert.ok(third.exchange.isComplete('ver3'));
 });
 
 test('somebody else goes on when one leaves in the middle', async t => {
@@ -127,7 +127,7 @@ test('somebody else goes on when one leaves in the middle', async t => {
   first.exchange.leave();
   first.line.close();
   await all;
-  assert.ok(taker.borrowed.isComplete('ver3'));
+  assert.ok(taker.exchange.isComplete('ver3'));
   assert.ok(other.given > 0);
 });
 
@@ -137,12 +137,28 @@ test('whoever gives something else is not asked again', async t => {
   const taker = await enter([], STRANGER);
   const error = await taker.take('ver3').catch(error => error);
   assert.match(error.message, /没有人能给/);
-  assert.ok(!taker.borrowed.isComplete('ver3'));
+  assert.ok(!taker.exchange.isComplete('ver3'));
   assert.ok(liar.given > 2);
   // With an honest one in the room it works after all.
   await enter([ver3]);
   await taker.take('ver3');
-  assert.ok(taker.borrowed.isComplete('ver3'));
+  assert.ok(taker.exchange.isComplete('ver3'));
+});
+
+test('lists that do not fit together are not taken from two players', async t => {
+  // Another site has packed one more picture for guests. And somebody has a list that is no good.
+  const more = {...ver3, guests: {...ver3.guests, paths: [...ver3.guests.paths, 'sprite/2.bmp']}};
+  const bad = {...ver3, manifest: {...ver3.manifest, family: 'ntsd'}};
+  const less = {...ver3, manifest: {...ver3.manifest, files: Object.fromEntries(Object.entries(ver3.manifest.files).filter(([path]) => path !== 'sprite/2.bmp'))}};
+  for (const sites of [[ver3, bad], [bad, ver3], [less, more], [more, less], [bad, less, more]]) {
+    const enter = await roomOn(t, limitOf(1e9));
+    for (const site of sites) await enter([site]);
+    const taker = await enter([], STRANGER);
+    for (const of of ['ver3', 'guest:ver3']) {
+      await taker.take(of);
+      assert.ok(taker.exchange.isComplete(of));
+    }
+  }
 });
 
 test('whoever goes and comes back only gets the rest', async t => {
@@ -159,6 +175,6 @@ test('whoever goes and comes back only gets the rest', async t => {
   giver.given = 0;
   await taker.comeBack();
   await taker.take('ver3');
-  assert.ok(taker.borrowed.isComplete('ver3'));
+  assert.ok(taker.exchange.isComplete('ver3'));
   assert.equal(giver.given, length);
 });

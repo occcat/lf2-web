@@ -2320,7 +2320,7 @@ function icon(name) {
         mountedNameByPath.delete(fsPath);
       }
 
-      await assets.begin((manifest.borrowed ? 'borrowed/' : '') + editionKey, entries.map(([, info]) => info.url), manifest.guests);
+      await assets.begin(manifest.key ?? editionKey, entries.map(([, info]) => info.url), manifest.guests);
       steered = '';
       gathering.clear();
       givenUp = null;
@@ -2346,10 +2346,11 @@ function icon(name) {
           warned.set(text, performance.now());
           toast(text);
         },
-        finished() {
-          assets.settle();
+        async finished() {
           network.filesHere();
           takeStock();
+          await exchange.tidy();
+          assets.settle();
         },
       });
       const bring = (what, paths, from, to) => queue.need(paths, (done, total) => {
@@ -2362,7 +2363,14 @@ function icon(name) {
       const paths = entries.map(([path]) => path);
       await bring('游戏数据', paths.filter(path => /\.(dat|txt|lua)$/.test(path)), 5, 20);
       if (!engineStarted) bootTitle.textContent = '正在启动游戏…';
-      loadInEngine(editionKey, manifest.borrowed);
+      try {
+        loadInEngine(editionKey, manifest.borrowed);
+      } catch (error) {
+        // 别人给的数据引擎用不了。留着的话，下次还是打不开，也不会再取。
+        const sets = [manifest.borrowed && editionKey, ...(manifest.guests ?? []).map(({edition, borrowed}) => borrowed && 'guest:' + edition)];
+        await exchange.forget(sets.filter(Boolean));
+        throw error;
+      }
       const {late, early} = Module.assetLayers();
       const later = new Set(late);
       for (const path of early) later.delete(path);

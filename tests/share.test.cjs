@@ -83,6 +83,8 @@ test('a list with anything wrong in it is not taken at all', () => {
     'nothing to begin with': ({manifest, guests}) => { delete manifest.files['data/data.txt']; guests.paths.shift(); },
     'a guest with a file that is not there': ({guests}) => { guests.paths.push('sprite/c.bmp'); },
     'paths that are none': ({guests}) => { guests.paths = 'data/data.txt'; },
+    'a path that is no text': ({guests}) => { guests.paths.push(['sprite/a.bmp']); },
+    'a path that cannot be text': ({guests}) => { guests.paths.push({toString: 1, valueOf: 1}); },
     'no characters': ({manifest}) => { delete manifest.characters; },
     'a character twice': ({manifest}) => { manifest.characters.push(manifest.characters[0]); },
     'a number that is text': ({manifest}) => { manifest.characters[0].id = '"><img>'; },
@@ -93,10 +95,10 @@ test('a list with anything wrong in it is not taken at all', () => {
     'too many files': ({manifest}) => { for (let i = 0; i < 4100; i++) manifest.files[`sprite/${i}.bmp`] = manifest.files['sprite/a.bmp']; },
   };
   const file = {
-    size: [-1, 1.5, '700', 16 * MB + 1, null], compressedSize: [0, 1e6, '700'], codec: [7, undefined], sha256: ['', 'A'.repeat(64), 'a'.repeat(63), 7],
+    size: [-1, 1.5, '700', 16 * MB + 1, null], compressedSize: [0, 1e6, '700'], codec: [7, undefined], sha256: ['', 'A'.repeat(64), 'a'.repeat(63), 7, ['a'.repeat(64)], {toString: 1, valueOf: 1}],
   };
   for (const [key, values] of Object.entries(file)) {
-    for (const value of values) wrong[`${key} ${value}`] = ({manifest}) => { manifest.files['sprite/b.bmp'][key] = value; };
+    for (const value of values) wrong[`${key} ${JSON.stringify(value)}`] = ({manifest}) => { manifest.files['sprite/b.bmp'][key] = value; };
   }
   for (const name of ['../a.bmp', 'sprite/../a.bmp', '/a.bmp', 'sprite//a.bmp', './a.bmp', 'Sprite/a.bmp', 'sprite\\a.bmp', 'c:/a.bmp', 'a\0.bmp', 'a\n.bmp',
     'guest/ntsd/a.bmp', 'a.exe', 'a.html', 'a.bmp.js', 'replay.lfr', 'bgm/1.opus', '', 'x'.repeat(200) + '.bmp'])
@@ -268,12 +270,22 @@ test('the errors say whether it is worth to wait', async () => {
   assert.deepEqual(await of(nobody, {holders: () => [{id: 7, away: true}]}), [false, true, 1, '能给文件的人暂时不在']);
   assert.deepEqual(await of(nobody), [false, false, 1, '房间里没有人能给这些文件'], 'whoever has it may not have got it from the site');
   assert.deepEqual(await of(() => { throw new TypeError('failed'); }), [false, true, 3, '联机服务没有回应取文件的请求']);
-  assert.deepEqual(await of(() => refusal(429, 'hour', {'Retry-After': 1800})), [false, true, 1, '这个房间传的文件太多了，稍后再试']);
+  assert.deepEqual(await of(() => refusal(429, 'hour', {'Retry-After': 1800})), [false, true, 1, '这个房间传的文件太多了']);
   assert.deepEqual(await of(() => refusal(401, 'pass')), [false, true, 1, '联机服务不让取文件（HTTP 401）']);
   // Everybody has given something else.
   assert.deepEqual((await of(request => request.except ? nobody() : blobs([new ArrayBuffer(700)])))
     .slice(0, 3), [true, false, 2]);
   assert.deepEqual((await of(() => blobs([], ''))).slice(0, 3), [true, false, 6], 'an answer without a number');
+
+  // What can only be waited for is also there for the player to read, until something comes.
+  let full = true;
+  const {taker, file, has} = taking(given, request => full ? refusal(429, 'day', {'Retry-After': 1800}) : blobs(has(request)));
+  assert.equal(taker.trouble(), '');
+  await caught(file('sprite/a.bmp'));
+  assert.equal(taker.trouble(), '这个房间传的文件太多了');
+  full = false;
+  await file('sprite/a.bmp');
+  assert.equal(taker.trouble(), '');
 });
 
 test('a busy relay and a broken line only take time', async () => {
@@ -319,6 +331,14 @@ test('a list that is wrong is asked for from somebody else', async () => {
   assert.equal((await caught(alone.taker.list('ver3'))).gone, true);
   const nameless = taking(given, answers(false, ''));
   assert.equal((await caught(nameless.taker.list('ver3'))).wrong, true);
+
+  // The two lists belong together, and so do not come from two players.
+  const people = [7, 8, 9].map(id => ({id, away: false}));
+  const shared = taking(given, request => request.want === 'guests' && !request.except.includes(7) ? refusal(404, 'nobody')
+    : answers(true, [7, 8, 9].find(id => !request.except?.includes(id)))(request), {holders: () => people});
+  assert.deepEqual(plain(await shared.taker.list('ver3')), plain(readOf(given)));
+  assert.deepEqual(shared.log.map(({want, except}) => [want, except]),
+    [['manifest', undefined], ['guests', [8, 9]], ['manifest', [7]], ['guests', [7, 9]]]);
 });
 
 // People in one room, each with a site of their own that has `sites`. The relay between them does what relay/files.mjs
@@ -414,12 +434,65 @@ test('somebody without an edition gets what the engine needs first, and the rest
   assert.deepEqual(await stock(), ['site', 'none', 'none', 'none']);
 });
 
+// All that is still to come of what the page has been lent, as the queue of the page asks for it.
+async function rest(borrowed, exchange, of) {
+  const edition = of.split(':').pop(), folder = of === edition ? '' : `guest/${edition}/`;
+  for (const [name, info] of Object.entries(borrowed.versions(of)[0].manifest.files)) await exchange.bring(edition, folder + name, info);
+}
+
+test('another version from another room does not cost the one that is complete', async () => {
+  const old = site('ntsd', SMALL, {salt: 'old'}), anew = site('ntsd', SMALL, {salt: 'new'});
+  const {members: [first, taker]} = await roomOf({sites: [old]}, {});
+  const {exchange, borrowed, window} = taker;
+  const dataOf = of => exchange.lend(of)?.manifest.files['data/data.txt'].sha256;
+  const [before, after] = [old, anew].map(({manifest}) => manifest.files['data/data.txt'].sha256);
+  await exchange.take(['ntsd']);
+  await rest(borrowed, exchange, 'ntsd');
+  first.exchange.leave();
+  exchange.leave();
+  assert.deepEqual([await exchange.stock('ntsd'), dataOf('guest:ntsd')], ['whole', before]);
+
+  // Here the other one is a guest. Its data are what the room needs, though some pictures are still to come.
+  const enter = async () => {
+    const own = window.createExchange({
+      assets: taker.assets, borrowed, engine: {canBorrow: () => true, checkGiven: () => 0}, linkOf: path => path,
+      fetch: async (url, {body} = {}) => {
+        if (!/^http/.test(url)) return new Response('', {status: 404});
+        if (/files$/.test(url)) return new Response('{"files":1}');
+        const {want, sha} = JSON.parse(body), {contents, guests, manifest} = anew;
+        return want === 'blobs' ? blobs(sha.map(name => contents.get(name)), 1) : new Response(JSON.stringify({guests, manifest}[want]), {headers: {'X-From': 1}});
+      },
+    });
+    await own.prepare('ws://relay/ws', true);
+    own.enter({pass: 'p', most: () => MB, holders: () => [{id: 1, away: false}]});
+    return own;
+  };
+  const other = await enter(), lent = of => other.lend(of)?.manifest.files['data/data.txt'].sha256;
+  await other.take(['guest:ntsd']);
+  assert.deepEqual([lent('guest:ntsd'), other.isComplete('guest:ntsd')], [after, false]);
+  assert.deepEqual(plain(other.share()), ['ntsd'], 'the whole one is still good enough for others');
+  other.leave();
+  assert.deepEqual([lent('guest:ntsd'), other.isComplete('guest:ntsd')], [before, true], 'elsewhere the rest does not come');
+
+  // The whole edition as well, and the engine cannot use it. Then the one from before is back.
+  const last = await enter();
+  await last.take(['ntsd']);
+  assert.deepEqual([last.lend('ntsd').manifest.files['data/data.txt'].sha256, plain(last.share())], [after, []]);
+  await last.forget(['ntsd']);
+  assert.deepEqual([last.lend('ntsd').manifest.files['data/data.txt'].sha256, last.isComplete('ntsd')], [before, true]);
+  await last.take(['ntsd']);
+  await rest(borrowed, last, 'ntsd');
+  await last.tidy();
+  last.leave();
+  assert.deepEqual([last.lend('ntsd').manifest.files['data/data.txt'].sha256, borrowed.versions('ntsd').length], [after, 1]);
+});
+
 test('files go on from somebody who has them from somebody else', async () => {
   const ver3 = site('ver3', SMALL);
   const {members: [giver, second, third]} = await roomOf({sites: [ver3]}, {}, {});
   const all = async ({exchange, borrowed}) => {
     await exchange.take(['ver3']);
-    for (const [name, info] of Object.entries(borrowed.find('ver3').manifest.files)) await exchange.bring('ver3', name, info);
+    await rest(borrowed, exchange, 'ver3');
   };
   await all(second);
   giver.exchange.leave();

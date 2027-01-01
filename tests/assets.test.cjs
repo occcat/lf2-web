@@ -396,6 +396,7 @@ async function borrow(disk, options) {
   };
   return {assets, borrowed, take};
 }
+const isWhole = (borrowed, of) => borrowed.versions(of).some(({whole}) => whole);
 
 test('files from other players are of no use where nothing can check them', async () => {
   const digest = bytes => createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
@@ -404,16 +405,15 @@ test('files from other players are of no use where nothing can check them', asyn
   assert.equal((await borrow(null, {subtle: undefined, digest})).assets.canCheck(), true);
 });
 
-test('of two lists for a guest, the one counts that lacks less', async () => {
+test('a guest can come on its own or with its edition, and the last comes first', async () => {
   const {borrowed, take} = await borrow(fakeDisk());
   const whole = given('ver3', ['a', 'b', 'c'], ['a', 'b']), part = given('guest:ver3', ['a', 'd']);
   await take(whole, whole.files.slice(0, 1));
   await take(part);
-  assert.deepEqual(plain(borrowed.find('guest:ver3').paths), ['a.bmp', 'd.bmp']);
-  await take(given('guest:ver3', ['a', 'd', 'e']), []);
+  const paths = () => plain(borrowed.versions('guest:ver3').map(({manifest, whole}) => [Object.keys(manifest.files).join(), whole]));
+  assert.deepEqual(paths(), [['a.bmp,d.bmp', true], ['a.bmp,b.bmp', false]]);
   await take(whole);
-  assert.deepEqual(plain(borrowed.find('guest:ver3').paths), ['a.bmp', 'b.bmp']);
-  assert.equal(borrowed.isComplete('guest:ver3'), true);
+  assert.deepEqual(paths(), [['a.bmp,b.bmp', true], ['a.bmp,d.bmp', true]]);
 });
 
 test('what another player has given is still there the next time', async () => {
@@ -422,23 +422,23 @@ test('what another player has given is still there the next time', async () => {
   const first = await borrow(disk);
   await first.assets.begin('ver1', [own.url]);
   await server([own]).load(first.assets);
-  assert.equal(first.borrowed.find('ver3'), null);
-  assert.equal(first.borrowed.isComplete('ver3'), false);
+  assert.equal(first.borrowed.versions('ver3').length, 0);
+  assert.equal(isWhole(first.borrowed, 'ver3'), false);
   await first.take(ver3, ver3.files.slice(0, 2));
-  assert.equal(first.borrowed.isComplete('ver3'), false);
+  assert.equal(isWhole(first.borrowed, 'ver3'), false);
   assert.deepEqual(plain(first.assets.lacks(ver3.files.map(({url}) => url))), [ver3.files[2].url]);
   await first.assets.settle(); // Everything of ver1 is here. What belongs to nothing goes now.
   assert.equal(disk.names('files').length, 3);
 
   const second = await borrow(disk);
   assert.deepEqual(plain(second.borrowed.all()), ['ver3']);
-  assert.deepEqual(plain(second.borrowed.find('ver3').manifest), plain(ver3.manifest));
+  assert.deepEqual(plain(second.borrowed.versions('ver3')[0].manifest), {...plain(ver3.manifest), key: plain(second.borrowed.versions('ver3')[0].key)});
   // The first two are all that it needs as a guest.
-  assert.equal(second.borrowed.isComplete('ver3'), false);
-  assert.equal(second.borrowed.isComplete('guest:ver3'), true);
-  assert.deepEqual(Object.keys(second.borrowed.find('guest:ver3').manifest.files), ['a.bmp', 'b.bmp']);
+  assert.equal(isWhole(second.borrowed, 'ver3'), false);
+  assert.equal(isWhole(second.borrowed, 'guest:ver3'), true);
+  assert.deepEqual(Object.keys(second.borrowed.versions('guest:ver3')[0].manifest.files), ['a.bmp', 'b.bmp']);
   await second.assets.put(ver3.files[2].url, ver3.files[2].bytes);
-  assert.equal(second.borrowed.isComplete('ver3'), true);
+  assert.equal(isWhole(second.borrowed, 'ver3'), true);
   assert.deepEqual(Buffer.from(await second.assets.peek(ver3.files[0].url)), Buffer.from(ver3.files[0].bytes));
   assert.equal(await second.assets.peek('cas/nothing.bmp'), null);
   assert.deepEqual(plain(second.assets.stats().network), {files: 0, bytes: 0});
@@ -447,12 +447,12 @@ test('what another player has given is still there the next time', async () => {
 test('a guest that came on its own does not stand for its edition', async () => {
   const {borrowed, take} = await borrow(fakeDisk());
   await take(given('guest:ntsd', ['a']));
-  assert.equal(borrowed.isComplete('guest:ntsd'), true);
-  assert.equal(borrowed.find('ntsd'), null);
+  assert.equal(isWhole(borrowed, 'guest:ntsd'), true);
+  assert.equal(borrowed.versions('ntsd').length, 0);
   // The edition has begun to come. What is there already is no worse for that.
   await take(given('ntsd', ['b', 'c']), []);
-  assert.equal(borrowed.isComplete('guest:ntsd'), true);
-  assert.equal(borrowed.isComplete('ntsd'), false);
+  assert.equal(isWhole(borrowed, 'guest:ntsd'), true);
+  assert.equal(isWhole(borrowed, 'ntsd'), false);
 });
 
 test('files from other players stay for as long as the page if they cannot be saved', async () => {
@@ -464,13 +464,13 @@ test('files from other players stay for as long as the page if they cannot be sa
     await take(ver3);
     await assets.settle();
     await assets.put(ver3.files[0].url, ver3.files[0].bytes);
-    assert.equal(borrowed.isComplete('ver3'), true);
+    assert.equal(isWhole(borrowed, 'ver3'), true);
     const own = asset('own'), {requests, load} = server([own]);
     await load(assets);
     await load(assets, [{...ver3.files[1], name: 'b'}]);
     assert.deepEqual(requests.map(([name]) => name), [own.name], 'it is in the memory');
     await assets.clear();
-    assert.equal(borrowed.isComplete('ver3'), false);
+    assert.equal(isWhole(borrowed, 'ver3'), false);
   }
 });
 
@@ -487,8 +487,8 @@ test('a full disk can cost an edition from another player some files, and then i
   await first.assets.settle();
   assert.deepEqual(disk.names('files'), own.map(({name}) => name).sort());
   for (const {borrowed} of [first, await borrow(disk)]) {
-    assert.ok(borrowed.find('ver3'));
-    assert.equal(borrowed.isComplete('ver3'), false);
+    assert.ok(borrowed.versions('ver3')[0]);
+    assert.equal(isWhole(borrowed, 'ver3'), false);
   }
 });
 
@@ -499,13 +499,45 @@ test('an edition from another player can be given up without touching the one of
   await assets.begin('ver3', [own.url]);
   await server([own]).load(assets);
   await take(ver3);
-  await borrowed.drop('ver3');
+  const [{key}] = borrowed.versions('ver3');
+  assert.match(key, /^borrowed\/ver3@\d+$/, 'not that of the edition of the site');
+  await borrowed.drop(key);
   await assets.settle();
   assert.deepEqual(disk.names('files'), [own.name]);
   assert.deepEqual([plain(borrowed.all()), disk.names('lists')], [[], []]);
-  await take(ver3);
-  await borrowed.clear();
-  assert.deepEqual([plain(borrowed.all()), disk.names('lists')], [[], []]);
+});
+
+test('a complete edition from another player stays until a newer one is complete', async () => {
+  const disk = fakeDisk();
+  const {assets, borrowed, take} = await borrow(disk);
+  const old = given('ver3', ['a', 'b']), anew = given('ver3', ['a', 'c', 'd']), wrong = given('ver3', ['a', 'e']);
+  const here = (at = borrowed) => plain(at.versions('ver3').map(({manifest, whole}) => [Object.keys(manifest.files).map(path => path[0]).join(''), whole]));
+  await take(old);
+  await take(wrong, wrong.files.slice(0, 1));
+  await take(anew, anew.files.slice(0, 2));
+  await borrowed.tidy();
+  await assets.settle();
+  // The one in between was never complete. Only what the other two list is kept.
+  assert.deepEqual(here(), [['acd', false], ['ab', true]]);
+  assert.equal(disk.names('files').length, 3);
+  assert.deepEqual(here((await borrow(disk)).borrowed), [['acd', false], ['ab', true]], 'also the next time');
+
+  // Given up, or given once more, without losing the other.
+  await borrowed.drop(borrowed.versions('ver3')[0].key);
+  assert.deepEqual(here(), [['ab', true]]);
+  await take(anew, []);
+  const [{key}] = borrowed.versions('ver3');
+  await take(old, []);
+  assert.deepEqual(here(), [['ab', true]], 'the last one counts, and is complete');
+  await take(anew, []);
+  assert.notEqual(borrowed.versions('ver3')[0].key, key);
+
+  await take(anew);
+  await borrowed.tidy();
+  await assets.settle();
+  assert.deepEqual(here(), [['acd', true]]);
+  assert.equal(disk.names('files').length, 3);
+  assert.equal(disk.names('lists').length, 1);
 });
 
 test('a file from another player has to be exactly the one that was asked for', async () => {

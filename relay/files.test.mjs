@@ -293,7 +293,7 @@ test('one answer at a time for a player, two for a room and eight in all, and th
 });
 
 test('nobody waits for ever, and nobody holds a place by being slow', async t => {
-  const {room, post, s} = await relay(t, {list: 500, begin: 500, answer: 1100, stall: 400, longest: 800, rate: 1e9, total: 1e9});
+  const {room, post, s} = await relay(t, {list: 500, begin: 500, answer: 1100, stall: 400, crawl: 2500, rate: 1e9, total: 1e9});
   const [a, b, c, d] = await room([], ['ntsd'], ['ntsd'], ['ntsd']);
   // All of them keep it waiting. Three would take 1500 ms.
   let begun = Date.now();
@@ -373,6 +373,14 @@ test('files leave room for the input of a match, and all rooms share the line of
   await time([[a, c, 30 * KB]]);
   assert(sizes.length >= 4 && Math.max(...sizes) <= 8 * KB, String(sizes));
   assert.equal(s.files.jobs.size, 0);
+});
+
+test('a pace that is slower than the patience is no reason to break off', async t => {
+  const KB = 1024, {room} = await relay(t, {rate: 16 * KB, stall: 250}), [a, b] = await room([], ['ntsd']), begun = Date.now();
+  const coming = a.want(manifest).then(arrives);
+  await b.gives(Buffer.alloc(20 * KB));
+  assert.equal((await coming).bytes.length, 20 * KB);
+  assert(Date.now() - begun > 1000);
 });
 
 test('a room has a share for an hour and the relay one for a day, and small answers count as well', async t => {
@@ -459,12 +467,15 @@ test('whoever runs the relay can turn this off or set the limits', async t => {
   assert.deepEqual(settings({FILES: '1', FILES_RATE: '', FILES_PER_DAY: '1.5'}), {day: 1.5 * 1024 * 1024});
   assert.deepEqual(settings({FILES_RATE: '1', FILES_RATE_PLAYING: '2', FILES_RATE_ALL: '3', FILES_PER_HOUR: '4', FILES_PER_DAY: '5'}),
     {rate: 1024, playing: 2048, total: 3072, hour: 4 * 1024 * 1024, day: 5 * 1024 * 1024});
-  for (const wrong of ['x', '0', '-1', '1,5', '2MB']) assert.throws(() => settings({FILES_RATE: wrong}), /FILES_RATE/);
+  for (const wrong of ['x', '-1', '1,5', '2MB', 'Infinity', 'NaN'])
+    for (const name of ['FILES_RATE', 'FILES_PER_DAY']) assert.throws(() => settings({[name]: wrong}), new RegExp(name));
+  assert.throws(() => settings({FILES_RATE_ALL: '0'}), /FILES_RATE_ALL/);
+  assert.deepEqual(settings({FILES_PER_HOUR: '0', FILES_PER_DAY: '0'}), {hour: 0, day: 0}, 'no limit');
   assert.equal(settings({FILES: '0', FILES_RATE: '1'}), false);
 
   // The slower it has to be, the more time there is for an answer.
-  for (const [limits, seconds] of [[{}, 128], [{playing: 32 * 1024}, 1024], [{total: 512 * 1024}, 256], [{longest: 5000}, 5]])
-    assert.equal((await relay(t, limits)).s.files.limits.longest, seconds * 1000);
+  for (const [limits, seconds] of [[{}, 522], [{playing: 32 * 1024}, 1034], [{total: 2 * 1024 * 1024}, 351], [{crawl: 8 * 1024 * 1024}, 11]])
+    assert.equal(Math.round((await relay(t, limits)).s.files.longest(8 * 1024 * 1024) / 1000), seconds);
 
   const {url, room} = await relay(t, false), [a] = await room([]);
   assert.equal(a.pass, undefined);

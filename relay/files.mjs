@@ -6,10 +6,12 @@ import {lends, loans} from './rooms.mjs';
 
 const KB = 1024, MB = 1024 * KB, HOUR = 60 * 60 * 1000;
 export const LIMITS = {
-  // In bytes a second: a room, a room with a match, where the input has to get through as well, and all rooms together.
-  rate: 2 * MB, playing: 256 * KB, total: 4 * MB,
-  // In bytes: a room in an hour, all rooms together in a day, one answer, and what an answer counts at least.
-  hour: 500 * MB, day: 5 * 1024 * MB, most: 8 * MB, least: 64 * KB,
+  // In bytes a second: a room, a room with a match, where the input has to get through as well, and all rooms together. This
+  // is for a server with a line of 4 Mbps, and leaves half of it to the matches.
+  rate: 256 * KB, playing: 96 * KB, total: 256 * KB,
+  // In bytes: a room in an hour and all rooms together in a day, where 0 is no limit. Then one answer, and what an answer
+  // counts at least.
+  hour: 500 * MB, day: 0, most: 8 * MB, least: 64 * KB,
   // How many answers can be on their way at once in a room and in all rooms, and how many one player can ask for. One of
   // those is on its way, and the others wait.
   room: 2, all: 8, each: 4,
@@ -27,8 +29,9 @@ export function settings(env) {
   const limits = {};
   for (const [name, [limit, unit]] of Object.entries(SETTINGS)) {
     if (!env[name]) continue;
-    if (!(Number(env[name]) > 0)) throw new Error(name + ' has to be a number above 0');
-    limits[limit] = Number(env[name]) * unit;
+    const value = Number(env[name]), none = value === 0 && unit === MB;
+    if (!none && !(value > 0 && value < Infinity)) throw new Error(name + ' has to be a number above 0');
+    limits[limit] = value * unit;
   }
   return limits;
 }
@@ -68,14 +71,14 @@ function request(text) {
   return {want, of, ...(blobs && {sha}), except};
 }
 
-// So many bytes in so many milliseconds.
+// So many bytes in so many milliseconds, or as many as there are if the limit is 0.
 class Budget {
   used = 0;
   since = Date.now();
   constructor(limit, span) { Object.assign(this, {limit, span}); }
   left() {
     if (Date.now() - this.since >= this.span) Object.assign(this, {used: 0, since: Date.now()});
-    return this.limit - this.used;
+    return this.limit ? this.limit - this.used : Infinity;
   }
   // In seconds, until there is all of it again.
   wait() { return Math.max(1, Math.ceil((this.since + this.span - Date.now()) / 1000)); }
@@ -103,10 +106,10 @@ export class Files {
   constructor(rooms, limits) {
     this.passes = rooms.passes;
     this.limits = {...LIMITS, ...limits};
-    // An answer may take twice as long as the largest one does when as many as there can be share the pace. Whoever sends
-    // or takes a byte now and then does not keep a place for longer.
-    const {most, rate, playing, total, room, all} = this.limits;
-    this.limits.longest ??= 2000 * most / Math.min(rate / room, playing / room, total / all);
+    // How many bytes a second an answer has to reach at least: half of what it gets when as many as there can be share the
+    // pace. Whoever sends or takes a byte now and then does not keep a place for long.
+    const {rate, playing, total, room, all} = this.limits;
+    this.limits.crawl ??= Math.min(rate / room, playing / room, total / all) / 2;
     this.day = new Budget(this.limits.day, 24 * HOUR);
   }
 
@@ -119,6 +122,9 @@ export class Files {
     if (!this.people.has(member)) this.people.set(member, {turn: 0, deaf: 0});
     return this.people.get(member);
   }
+
+  // How long an answer with so many bytes can take, in milliseconds.
+  longest(bytes) { return this.limits.stall + bytes / this.limits.crawl * 1000; }
 
   // `reply` ends a request with a status and a few words. Requests are told apart by what they show: the pass of somebody in
   // a room, or the key of what is to be given.
@@ -238,17 +244,16 @@ export class Files {
 
   async carry(job, part) {
     const {res} = job, here = () => { if (job.step === 'over') throw new Error('over'); };
-    const wait = this.pace(job.room, part.length);
-    if (wait > 0) await sleep(Math.ceil(wait));
+    const wait = Math.max(0, Math.ceil(this.pace(job.room, part.length)));
+    job.until = Date.now() + wait + this.limits.stall;
+    if (wait) await sleep(wait);
     here();
-    const now = Date.now();
     if (!job.sent) {
-      job.begun = now;
+      job.end = Date.now() + this.longest(job.length);
       res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
         'Content-Length': job.length, 'X-From': job.giver.id});
     }
     job.sent += part.length;
-    job.until = now + this.limits.stall;
     if (job.sent > job.paid) this.pay(job);
     if (!res.write(part)) await either(res, 'drain');
     here();
@@ -268,7 +273,7 @@ export class Files {
       const {step, member, giver, sent} = job;
       if (this.passes.get(member.pass) !== member) this.cut(job); // No longer in the room.
       else if (sent) {
-        if (now >= job.until || now >= job.begun + limits.longest) this.cut(job);
+        if (now >= job.until || now >= job.end) this.cut(job);
       } else if (now >= job.since + limits.answer || step === 'waiting' && now >= job.until) {
         job.req?.destroy();
         this.fail(job, 503, 'busy', 5);

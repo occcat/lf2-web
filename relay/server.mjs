@@ -114,7 +114,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
     return reply(200, {events: session.events.slice(0, 32)});
   });
   // For all kinds of requests alike. Each kind has a shorter limit of its own.
-  api.requestTimeout = Math.max(60000, files ? files.limits.longest * 1.5 : 0);
+  api.requestTimeout = 60000 + (files ? files.longest(files.limits.most) : 0);
   api.headersTimeout = 8000;
   api.maxConnections = maxPeers * 2;
 

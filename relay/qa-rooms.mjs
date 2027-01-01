@@ -254,13 +254,17 @@ async function useTaken(seat) {
 
 // Plays one game with the page of this computer, as somebody who joins the room, and tells `lead` about it.
 function visit(order, tell) {
-  const {id, edition, guests, code, count, fighter, home, bare} = order;
-  const seat = {name: args.name, edition, guests, code, direct: order.direct, server: `ws://${args.relay}:${args.web}/ws`};
+  const {id, edition, guests, code, count, fighter, home, bare, late} = order;
+  const seat = {name: args.name, edition, guests, code, late, direct: order.direct, server: `ws://${args.relay}:${args.web}/ws`};
   let stopped = false;
   (async () => {
     if (bare) await openBare(bare);
     await browse(plan, order);
     const room = await browse(enter, {...seat, bare});
+    if (late) {
+      tell({id, seated: true});
+      await browse(follow, {guests, bare});
+    }
     tell({id, build: await browse(page => page.evaluate(() => Module.UTF8ToString(Module._lf2_web_online_build())))});
     await browse(choose, {seat: {fighter, home}, span: SPAN});
     tell({id, room: room.code, seated: true});
@@ -505,7 +509,7 @@ const alone = page => page.evaluate(async () => {
 
 // Takes a seat with the panel of the page, in a new room if there is no `code`. Returns the room. A page with a `bare`
 // site is asked before it gets the files, and has the seat for itself once the data are here.
-const enter = async (page, {name, edition, guests, code, server, direct, bare}) => {
+const enter = async (page, {name, edition, guests, code, server, direct, bare, late}) => {
   if (!await page.evaluate(() => document.getElementById('onlineModal').open)) await page.click('#onlineToggle');
   await page.waitForSelector('#netCreate');
   await page.evaluate(() => { document.querySelector('#netMain details').open = true; });
@@ -515,10 +519,10 @@ const enter = async (page, {name, edition, guests, code, server, direct, bare}) 
   if (code) await page.fill('#netCode', code);
   else {
     await page.selectOption('#net-edition', edition);
-    if (await page.evaluate(() => document.getElementById('netGuests').checked) !== !!guests) await page.click('#netGuests');
+    if (await page.evaluate(() => document.getElementById('netGuests').checked) !== (!!guests && !late)) await page.click('#netGuests');
   }
   await page.click(code ? '#netJoin' : '#netCreate');
-  if (bare) {
+  if (bare && !late) {
     await page.waitForSelector('#netFetch', {timeout: 30000});
     await page.evaluate(() => { window.qa.asked = performance.now(); });
     await page.click('#netFetch');
@@ -526,6 +530,33 @@ const enter = async (page, {name, edition, guests, code, server, direct, bare}) 
   await page.waitForSelector('.invite strong', {timeout: 60000});
   await page.waitForFunction(() => !window.qa.room.players[window.qa.room.slot].stale, undefined, {timeout: 120000});
   return page.evaluate(() => window.qa.room);
+};
+
+// The host lets the guests in when everybody is there already, thinks better of it, and lets them in again. The others may
+// still be busy with the first time.
+const invite = async page => {
+  for (const along of ['1', '0', '1']) {
+    await page.waitForSelector('#net-guests:not([disabled])', {timeout: 60000});
+    await page.selectOption('#net-guests', along);
+    await page.waitForFunction(along => document.getElementById('net-guests')?.value === along, along, {timeout: 60000});
+  }
+};
+// Somebody else goes along with that.
+const follow = async (page, {guests, bare}) => {
+  const done = guests => {
+    const {guests: here = [], players, slot} = window.qa.room;
+    return here.join() === guests.join() && !players[slot].stale && !!document.getElementById('netReady');
+  };
+  if (bare) {
+    await page.waitForSelector('#netFetch', {timeout: 120000});
+    await page.evaluate(() => { window.qa.asked = performance.now(); });
+    // The host may have changed it again at this moment. Then there is another button, or none for now.
+    while (!await page.evaluate(() => !!localStorage.getItem('lf2_net_fetch'))) {
+      await page.evaluate(() => document.getElementById('netFetch')?.click());
+      await new Promise(done => setTimeout(done, 200));
+    }
+  }
+  await page.waitForFunction(done, guests, {timeout: 120000});
 };
 
 // What the host and every player choose in the room.
@@ -675,6 +706,9 @@ games.push(...[
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page', 'mac'], bare: {page: 'ver3'}, what: 'page-takes-guests'},
   {edition: 'ntsd', players: ['mac', 'page', 'web'], bare: {web: 'vanilla'}, what: 'web-takes'},
   {edition: 'ver1', guests: ['ntsd'], players: ['win', 'page', 'web'], bare: {web: 'ver2'}, what: 'web-takes'},
+  // The guests only come when everybody is in the room.
+  {edition: 'ntsd', guests: ['ver3'], players: ['web', 'page'], late: true, what: 'late-guests'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], late: true, bare: {page: 'ver1'}, what: 'page-takes-late-guests'},
 ].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
@@ -701,7 +735,7 @@ function rulesOf(game, known) {
 }
 
 async function play(game, line, known) {
-  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, reload,
+  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, reload, late,
     reason = '对局结束'} = game;
   const others = players.filter(p => p !== 'web'), here = known[castOf(game)], rules = rulesOf(game, here);
   const {lockstep} = args;
@@ -718,8 +752,9 @@ async function play(game, line, known) {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1;
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
-      ? {count: players.length, direct, reload: reload === player ? 6 : undefined, ...(bare.page && {bare: bare.page, guests}), stay: !!bare.web}
+      ? {count: players.length, direct, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay: !!bare.web, late}
       : {team, via: via[player], without: without[player], ...(!code && {guests, rules, lockstep})})});
+    if (late) return hears(player, m => m.seated, 'a seat', 60);
     // Desktop programs that join start without guests, and load the game again once the room has told them.
     for (const {build} of code && guests && player !== 'page' ? [known[edition], here] : [here]) {
       const told = await hears(player, m => m.build, 'its build', bare[player] ? 240 : 60);
@@ -727,13 +762,14 @@ async function play(game, line, known) {
     }
     return (await hears(player, m => m.seated, 'a seat', 60)).room;
   };
-  const seat = {name: 'web', edition, guests, direct, server: via.web
+  const seat = {name: 'web', edition, guests, late, direct, server: via.web
     ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`};
   const came = async (code, rules) => {
     if (bare.web) await openBare(bare.web);
     await browse(plan, {lost: lost.web, direct});
     const room = await browse(enter, {...seat, code, bare: bare.web});
-    assert.deepEqual(room.guests, guests, 'the guests of the room');
+    assert.deepEqual(room.guests, late ? undefined : guests, 'the guests of the room');
+    if (late) return room.code;
     await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
     return room.code;
   };
@@ -748,6 +784,10 @@ async function play(game, line, known) {
   for (const player of coming) await sit(player, code);
   if (web) {
     await browse(everybodyHere, players.length);
+    if (late) {
+      await browse(invite);
+      await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
+    }
     await browse(ready);
     if (players[0] === 'web') await browse(start);
   }

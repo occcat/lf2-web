@@ -563,6 +563,7 @@
   #netMain .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   #netMain .rules { grid-template-columns: 1.3fr 1.7fr 1fr 1fr; }
   #netMain .rule-sync, #netMain .rule-delay { grid-column: span 2; }
+  #netMain .rule-guests + .rule-sync { grid-column: auto; }
   #netMain .rules small { grid-column: 1 / -1; }
   #netMain .invite { background: none; padding: 0 5px; color: var(--muted); }
   #netMain .invite strong { font: 600 20px ui-monospace, monospace; letter-spacing: .1em; color: var(--fg); }

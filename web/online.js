@@ -54,10 +54,12 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   const gone = new Map();
   // What the room is about: its edition, guests and build, see load(). The site may not have all of it: `lent` names what
   // comes from others then, in the words of share.js. Until the engine can load it, this player has a seat and nothing
-  // else, and `fetching` says how far that is. `asking` is before the player has agreed to it.
+  // else, and `fetching` says how far that is. `asking` is before the player has agreed to it. It is the same while other
+  // guests are loaded, see follow() and invite(). Only the latest of these goes on: what it awaits may be out of date.
   let target = {}, lent = [], fetching = null, asking = null;
   let opened = null; // What the relay can do about files, see createExchange().
   let build = '', settled = true; // What this page has loaded, and whether the relay has heard of it if that took a while.
+  let chosen = true; // Whether this player has a fighter that exists.
   // What was played before the room, to go back to if what others gave is not complete. That takes a while, and the page
   // is `astray` until then.
   let before = null, returning = Promise.resolve(), astray = false;
@@ -131,6 +133,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   const inward = ({home, ...seat}) => ({...seat, fighter: seat.fighter + span * (guests.indexOf(home) + 1)});
   const same = (some = [], others = []) => some.join() === others.join();
   const titles = sets => sets.map(of => of.startsWith('guest:') ? editions[of.slice(6)] + ' 的角色' : editions[of]).join('、');
+  const heading = state => [target.edition, ...guests].map(key => editions[key]).join(' ＋ ') + ' · ' + state;
   const megabytes = bytes => (bytes / 1e6).toFixed(1);
   // How long so many bytes from others will take, if that is known.
   function wait(bytes) {
@@ -268,14 +271,24 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (new Set(players.map(p => p.rb)).size > 1) return {why: '各人的回滚版本不同，本局改用锁步。'};
     return {rollback: true};
   }
+  // Whether the host can change the guests of the room here, and why not if somebody may wonder. Undefined if there is
+  // nothing to choose.
+  function inviting({players, slot, edition}) {
+    const others = game.guestsFor(edition);
+    if (!room.build || players[slot].id === undefined || !(guests.length || others.length)) return;
+    if (!players.every(({id}) => id !== undefined)) return {why: '有人的游戏版本较旧，不能在准备区改互联。'};
+    if (!guests.length && others.some(key => game.lacksFiles('guest:' + key))) return {why: `这个网站没有${game.guestLabel(edition)}的文件，不能打开互联。`};
+    return {open: true};
+  }
   // What is missing, before this player gets it from the others.
   function renderAsking() {
     const {sets} = asking, whole = sets.reduce((sum, of) => sum + weights[of], 0);
+    if (room) byId('netTitle').textContent = heading('缺少文件');
     main.innerHTML = `<div class="fetch">
-      <b>这个网站没有 ${esc(titles(sets))}</b>
+      <b>${room ? '房主改了互联，' : ''}这个网站没有 ${esc(titles(sets))}</b>
       <span>房间里的人可以传给你，经联机服务转交，最多约 ${whole} MB。</span>
-      <small>先取玩法数据，随后就能进房间选角色，图片和声音在准备的时候接着取。取到的文件存在这个浏览器里，下次不用再传。</small></div>
-    <footer><button id="netLeave">取消连接</button><div class="spacer"></div><button id="netFetch" class="primary">取文件并加入</button></footer>`;
+      <small>先取玩法数据，随后就能${room ? '回到准备区' : '进房间选角色'}，图片和声音在准备的时候接着取。取到的文件存在这个浏览器里，下次不用再传。</small></div>
+    <footer><button id="netLeave">${room ? '退出房间' : '取消连接'}</button><div class="spacer"></div><button id="netFetch" class="primary">${room ? '取文件' : '取文件并加入'}</button></footer>`;
     byId('netLeave').onclick = leave;
     byId('netFetch').onclick = () => {
       const {done} = asking;
@@ -289,7 +302,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // The room, as long as this page cannot play in it yet.
   function renderFetching() {
     const {players, slot} = room;
-    byId('netTitle').textContent = [target.edition, ...guests].map(key => editions[key]).join(' ＋ ') + ' · 正在取文件';
+    byId('netTitle').textContent = heading(fetching.problem ? '不能一起玩' : fetching.sets.length ? '正在取文件' : '正在载入');
     main.innerHTML = `<div class="row"><span>房间号 <strong>${esc(room.code)}</strong></span><div class="spacer"></div><small>${players.length} / 4 人</small></div>
     <div class="seats">${players.map((player, i) => `<div class="seat">
       <b>P${i + 1}</b><span title="${esc(player.name)}">${esc(player.name)}${i === slot ? ' <small>我</small>' : ''}${i ? '' : ' <small>房主</small>'}</span>
@@ -303,10 +316,18 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   function showFetching() {
     const what = byId('netFetchWhat'), bar = byId('netFetchBar'), left = byId('netFetchLeft');
     if (!what || !fetching) return;
-    const {of, here = 0, total = 0, loading, sets} = fetching;
-    what.textContent = loading ? '玩法数据已到齐，正在载入' : `正在取 ${titles([of ?? sets[0]])} 的玩法数据`;
-    const trouble = exchange.trouble();
-    left.textContent = loading ? '' : trouble ? `${trouble}，会自动再试` : total ? `${megabytes(here)} / ${megabytes(total)} MB${here < total ? wait(total - here) : ''}` : '正在读取文件清单';
+    const {of, here = 0, total = 0, loading, sets, problem} = fetching;
+    bar.hidden = !!problem;
+    if (problem) {
+      what.textContent = problem;
+      left.textContent = '可以留在房间里，等房主改回来，也可以退出房间。';
+      return;
+    }
+    const nobody = !loading && !sets.some(of => holders(of).some(({away}) => !away));
+    what.textContent = !loading ? `正在取 ${titles([of ?? sets[0]])} 的玩法数据` : sets.length ? '玩法数据已到齐，正在载入' : '正在更换互联的角色';
+    const trouble = nobody ? '房间里现在没有人能传给你' : exchange.trouble();
+    left.textContent = loading ? '' : trouble ? `${trouble}，会自动再试`
+      : total ? `${megabytes(here)} / ${megabytes(total)} MB${here < total ? wait(total - here) : ''}` : '正在读取文件清单';
     if (total && !loading) bar.value = here / total;
     else bar.removeAttribute('value');
   }
@@ -340,9 +361,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const {rollback, why, only} = syncing(current);
     const lobby = phase === 'lobby';
     const host = slot === 0;
+    const along = inviting(current);
+    const hints = [why, host && lobby && along?.why].filter(Boolean).join('');
     const mine = players[slot];
-    byId('netTitle').textContent = [edition, ...guests].map(key => editions[key]).join(' ＋ ') + ' · ' +
-      ({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase];
+    byId('netTitle').textContent = heading(({lobby: '准备区', playing: '对局中', waiting: '等待重连', sync: '同步中'})[phase]);
     c.hp ??= 500;
     const rule = (key, label, list, value = c[key], fixed = false) =>
       `<label class="rule-${key}">${label}${select(key, label, list, value, fixed || !host || !lobby)}</label>`;
@@ -376,9 +398,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       ${rule('mode', '玩法', modes)}${rule('map', c.mode ? '关卡' : '地图', maps(c.mode))}
       ${rule('difficulty', '难度', {2:'简单', 1:'普通', 0:'困难', '-1':'疯狂'})}
       ${c.mode ? '' : rule('hp', '血量', health)}
+      ${along ? rule('guests', '互联', {0: '关闭', 1: game.guestLabel(edition) ?? '别的版本的角色'}, Number(guests.length > 0), !along.open) : ''}
       ${rule('sync', '同步方式', {...(!only && {1: '回滚'}), 0: '锁步'}, Number(!only && !!c.rollback), only)}
       ${rollback ? rule('delay', '输入缓冲', {0: '回滚时不使用'}, 0, true) : rule('delay', '输入缓冲', delays(c), c.auto ? 0 : c.delay)}
-      ${why ? `<small id="netWhy">${esc(why)}</small>` : ''}
+      ${hints ? `<small id="netWhy">${esc(hints)}</small>` : ''}
     </div>
     <div class="seats">${seats.join('')}</div>
     <div class="row"><small>${status}</small><div class="spacer"></div>
@@ -431,6 +454,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           return render();
         }
         if (key === 'delay') return rules(value ? {auto: false, delay: value} : {auto: true});
+        if (key === 'guests') return invite(value ? game.guestsFor(edition) : []);
         if (!index) return rules({[key]: value});
         const seat = Number(index) === slot ? mine : bots[index - players.length];
         seat[key] = value;
@@ -523,11 +547,73 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   // The relay still takes this player for one without the files. The fighter it has for now may not even exist.
   function enterRoom() {
-    settled = true;
-    send({type: 'select', team: room.players[room.slot].team, fighter: catalog.fighters[0]});
+    if (!chosen) send({type: 'select', team: room.players[room.slot].team, fighter: catalog.fighters[0]});
+    settled = chosen = true;
     send({type: 'build', build});
     collect();
     render();
+  }
+  // The room has other guests now, or the relay does not take those that this page has loaded for it, see invite(). Who
+  // cannot have them may stay, because the host can change the guests again.
+  async function follow() {
+    const mine = fetching = {sets: [], loading: true, begun: true};
+    settled = false;
+    asking = null;
+    lineup = '';
+    eager = false;
+    render();
+    try {
+      const {edition, guests: along = []} = target;
+      if (along.length && !same(along, game.guestsFor(edition))) throw new Error(`当前网页不支持“${titles(along)}”的角色`);
+      lent = await exchange.given(edition, along);
+      if (fetching !== mine) return;
+      const sets = await lacking();
+      if (fetching !== mine) return;
+      if (sets.length) {
+        show();
+        if (!await agree(sets, () => fetching === mine)) return;
+        Object.assign(mine, {sets, loading: false, begun: false});
+        render();
+        return fetchFiles();
+      }
+      fetching = null;
+      if (room && !busy) enterRoom();
+    } catch (error) {
+      if (fetching !== mine) return;
+      mine.problem = error.message;
+      render();
+      show();
+    }
+  }
+  // The host changes the guests of the room. They are loaded here first, because what the engine says about them is what
+  // everybody else has to have. If the line breaks before the relay knows, it stays as it was.
+  async function invite(along) {
+    const mine = fetching = {sets: [], loading: true, begun: true, own: true}, {config} = view();
+    const rules = {...config, bots: config.bots.map(homeward)};
+    render();
+    try {
+      await load({edition: target.edition, guests: along});
+      if (fetching !== mine) return;
+      // Nobody can play a guest who is gone. The first fighter takes the place.
+      send({type: 'guests', guests: along, build, config: rules, fighter: catalog.fighters[0]});
+      beat();
+      mine.until = pings;
+    } catch (error) {
+      if (fetching !== mine) return;
+      notice(error.message, true);
+      follow();
+    }
+  }
+  // Asks the player before anything comes from others, unless that has been answered. False if it does not matter any more.
+  async function agree(sets, current) {
+    if (!sets.every(of => agreed.includes(of))) {
+      notice();
+      await new Promise(done => {
+        asking = {sets, done};
+        render();
+      });
+    }
+    return current();
   }
 
   function send(data) {
@@ -731,6 +817,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         draft = {};
         if (JSON.stringify(view()) !== before) render(); // The relay has turned something down.
       }
+      if (fetching?.until === pongs) follow(); // It has not taken the guests, or the room would have come first.
     } else if (m.type === 'error') {
       if (busy || adrift) return reset(m.error);
       notice(m.error, true);
@@ -747,12 +834,21 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } else if (m.type === 'left') {
       reset(farewell);
     } else if (m.type === 'room') {
-      // An older relay does not hear that a new room should have guests, and nobody would see them.
-      if (!same(m.guests, guests)) {
-        farewell = rev < 4 ? '联机服务的版本较旧，房间不能带上别的版本的角色。更新服务，或者不带他们再创建'
-          : '房间带着的版本与本页不同，请重新加入';
-        notice(farewell, true);
-        return depart();
+      const moved = !same(m.guests, guests) || !!m.build && !!room && m.build !== target.build;
+      if (moved) {
+        // An older relay does not hear that a new room should have guests, and nobody would see them. Otherwise it is the
+        // host who has changed them, which only happens between matches.
+        if (!m.build || m.phase !== 'lobby') {
+          farewell = rev < 4 ? '联机服务的版本较旧，房间不能带上别的版本的角色。更新服务，或者不带他们再创建'
+            : '房间带着的版本与本页不同，请重新加入';
+          notice(farewell, true);
+          return depart();
+        }
+        guests = m.guests ?? [];
+        target = {edition: m.edition, ...(guests.length && {guests}), build: m.build};
+        resume = {ticket: resume.ticket, ...target};
+        store('resume', JSON.stringify(resume));
+        draft = {}; // The numbers of the fighters may be others now.
       }
       m = {...m, players: m.players.map(inward), config: {...m.config, bots: m.config.bots.map(inward)}};
       const entering = busy || adrift, before = room;
@@ -765,7 +861,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       room = m;
       busy = adrift = false;
       if (giving() !== gave) game.retryFiles();
-      if (fetching) fetchFiles();
+      if (moved) {
+        follow();
+        if (m.slot) notice('房主改了互联，换好后请重新准备');
+      } else if (fetching) fetchFiles();
       else if (!settled) enterRoom();
       if (m.phase === 'lobby' && !fetching) {
         collect();
@@ -856,6 +955,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const old = socket;
     socket = null;
     old?.close();
+    if (fetching?.own) fetching = null;
     trips = [];
     reported = [];
     showTrips();
@@ -952,18 +1052,12 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         const sets = fetching ? [] : await lacking(found);
         if (socket !== ws) return;
         if (sets.length) {
-          if (!sets.every(of => agreed.includes(of))) {
-            notice();
-            await new Promise(done => {
-              asking = {sets, done};
-              render();
-            });
-            if (socket !== ws) return;
-          }
+          if (!await agree(sets, () => socket === ws)) return;
           notice('正在加入房间…');
           fetching = {sets};
         } else if (!fetching) target.build = build;
         settled = !fetching;
+        if (type !== 'resume') chosen = settled;
         // The relay lets somebody in whose game data are still to come. For them there are only zeros.
         const base = fetching ? hello(ownBuild().slice(0, 2) + theirs.slice(2, 4) + ownBuild().slice(4, 12).padEnd(60, '0'), 1)
           : hello(build, catalog.fighters[0]);

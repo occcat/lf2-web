@@ -2214,10 +2214,10 @@ function icon(name) {
   // 剩下的文件按大概会用到的先后排好：各关的敌人和场地、其余角色、其余场地、其他，录像最后。
   function laterFiles(manifest) {
     const paths = Object.keys(manifest.files);
-    const groups = [
-      ...Module.battleAssets([], -1, 0, 0).groups,
-      ...Module.battleAssets(roster(manifest).map(engineId), -1, -1, 0).groups,
-    ].filter(group => group.kind !== 'jukebox').flatMap(group => group.paths);
+    const stages = Module.battleAssets([], -1, 0, 0).groups;
+    const fighters = Module.battleAssets(roster(manifest).map(engineId), -1, -1, 0).groups;
+    // 别人给的版本只有在房间里才能闯关，先要用的是角色。
+    const groups = soon(manifest.borrowed ? [...fighters, ...stages] : [...stages, ...fighters]);
     const replays = path => path.endsWith('.lfr');
     return [...groups, ...paths.filter(path => path.startsWith('bg/')), ...paths.filter(path => !replays(path)), ...paths.filter(replays)];
   }
@@ -2231,7 +2231,10 @@ function icon(name) {
     Module.expectFiles(Object.keys(activeManifest.files).filter(path => !lost.includes(path)));
   }
 
-  const withoutJukebox = groups => groups.filter(group => group.kind !== 'jukebox').flatMap(group => group.paths);
+  // 别人给的文件来得慢，配乐又大又可以晚到，排在最后。
+  const isSlow = path => !!activeManifest.files[path]?.borrowed;
+  const soon = groups => groups.filter(group => group.kind !== 'jukebox').flatMap(group => group.paths)
+    .filter(path => !isSlow(path) || !window.isMusic(path));
 
   // 选人时先取光标所在和已选的角色。进入对局后，引擎知道正在等什么、接下来要什么。见 docs/loading.md。
   let steered = '';
@@ -2248,20 +2251,20 @@ function icon(name) {
     const plan = [playing, ids, arena, stage].join();
     if (plan === steered && !st.missingFiles) return;
     steered = plan;
-    if (!playing) return queue.prefer(withoutJukebox(Module.battleAssets(ids, arena, stage, 0).groups));
+    if (!playing) return queue.prefer(soon(Module.battleAssets(ids, arena, stage, 0).groups));
     const {missing, next} = Module.wantedFiles();
     if (missing.some(path => !gathering.has(path))) {
       gathering = new Set(missing);
       queue.gather(missing);
     }
-    queue.prefer(withoutJukebox(next));
+    queue.prefer(soon(next));
   }
 
   // 联机对局打起来以后不等文件，所以各人在房间里就要取齐。返回的 Promise 到齐时完成。
   function gatherBattle(ids, arena, stage, progress) {
     const {groups} = Module.battleAssets(ids, arena, stage, 0);
-    queue.prefer(withoutJukebox(groups));
-    return queue.gather(window.openingFiles(groups), progress);
+    queue.prefer(soon(groups));
+    return queue.gather(window.openingFiles(groups, isSlow), progress);
   }
 
   // `exactly`：联机房间要的就是这些客方，缺的文件会从房间里来。否则客方没有文件时，不带他们也照常打开。

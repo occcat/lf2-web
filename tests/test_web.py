@@ -493,7 +493,8 @@ class WebTests(unittest.TestCase):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
                  for name in ("renewLinks", "download", "fetchFile", "laterFiles", "expectFiles", "mountEdition")]
-        rules += [re.search(rf"^  const {name} = .*$", html, re.M)[0] for name in ("siteFile", "engineId")]
+        rules += [re.search(rf"^  const {name} = .*$", html, re.M)[0] for name in ("siteFile", "engineId", "isSlow")]
+        rules.append(re.search(r"^  const soon = .*?;$", html, re.S | re.M)[0])
         rules.append(re.search(r"^  const readList = .*?^  };$", html, re.S | re.M)[0])
         rules.append(re.search(r"^  const genuine = .*?^  };$", html, re.S | re.M)[0])
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
@@ -708,8 +709,8 @@ class WebTests(unittest.TestCase):
     def test_files_of_the_fighters_and_the_match_come_first(self):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         steer = "\n".join(re.search(rf"^  {start}.*?^  }}$", html, re.S | re.M)[0]
-                          for start in ("let givenUp = ", "const withoutJukebox = ", r"function gatherBattle\("))
-        opening = re.search(r"^window.openingFiles = .*?^};$", (ROOT / "web/assets.js").read_text(encoding="utf-8"), re.S | re.M)[0]
+                          for start in ("let givenUp = ", "const isSlow = ", r"function gatherBattle\("))
+        opening = re.search(r"^window.isMusic = .*?^};$", (ROOT / "web/assets.js").read_text(encoding="utf-8"), re.S | re.M)[0]
         checks = """
         const assert = require('node:assert/strict');
         let calls, lost = [], missing = [];
@@ -725,7 +726,7 @@ class WebTests(unittest.TestCase):
             return {groups: [
               ...ids.map(id => ({kind: 'object', paths: ['f' + id]})),
               ...(arena < 0 ? [] : [{kind: 'arena', paths: ['bg']}]),
-              ...(stage < 0 ? [] : [{kind: 'arena', paths: ['bg1']}, {kind: 'wave', paths: ['w1', 'w2']}, {kind: 'arena', paths: ['bg2']}, {kind: 'wave', paths: ['w3']}]),
+              ...(stage < 0 ? [] : [{kind: 'arena', paths: ['bg1']}, {kind: 'wave', stage, paths: ['w1', 'w2']}, {kind: 'arena', paths: ['bg2']}, {kind: 'wave', stage, paths: ['w3']}]),
               {kind: 'jukebox', paths: ['m']},
             ]};
           },
@@ -772,6 +773,13 @@ class WebTests(unittest.TestCase):
         calls = [];
         gatherBattle([7, 1], -1, 12, 'progress').then(progress => {
           assert.deepEqual([calls, progress], [['7,1/-1/12/0', 'prefer f7,f1,bg1,w1,w2,bg2,w3', 'gather f7,f1,bg1,w1,w2'], 'progress']);
+          // What the others have to give comes slowly: nobody begins without the whole chapter, and music comes last.
+          for (const path of ['f7', 'w3', 'data/m_7.wav']) activeManifest.files[path] = {borrowed: 1};
+          calls = [];
+          return gatherBattle([7, 1, 8], -1, 12);
+        }).then(() => {
+          assert.deepEqual(calls.at(-1), 'gather f7,f1,f8,bg1,w1,w2,w3');
+          assert.deepEqual(soon([{kind: 'object', paths: ['f7', 'data/m_7.wav', 'data/m_8.wav']}]), ['f7', 'data/m_8.wav']);
         }).catch(error => { console.error(error); process.exit(1); });
         """
         subprocess.run(["node"], input="\n".join(["const window = {};", opening, steer, checks]), encoding="utf-8", check=True, timeout=10)

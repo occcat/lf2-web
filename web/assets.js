@@ -415,13 +415,19 @@ window.createBorrowed = ({indexedDB, assets, timeout = 3000}) => {
   };
 };
 
+// Large files that can be late, because music starts whenever it comes.
+window.isMusic = path => /^(guest\/\w+\/)?data\/(m_|mn|mg)/.test(path);
+
 // What has to be there before a match begins, of all that `lf2_web_battle_assets` lists for it: the fighters, the arena
-// and the first enemies. Music starts whenever it comes.
-window.openingFiles = groups => {
-  const music = /^(guest\/\w+\/)?data\/(m_|mn|mg)/;
-  const lists = groups.map(({kind, paths}) => ({kind, paths: paths.filter(path => !music.test(path))}));
-  const first = [lists.find(({kind}) => kind === 'arena'), lists.find(({kind, paths}) => kind === 'wave' && paths.length)];
-  return lists.filter(list => list.kind === 'object' || first.includes(list)).flatMap(({paths}) => paths);
+// and the first enemies. Online, a match does not wait for the next ones either. They come in time from a site, but not
+// from other players. So where `isSlow(path)` says that, all of the chapter has to be there, or of a survival game.
+window.openingFiles = (groups, isSlow = () => false) => {
+  const lists = groups.map(group => ({...group, paths: group.paths.filter(path => !window.isMusic(path))}));
+  const waves = lists.filter(({kind}) => kind === 'wave'), chapter = ({stage}) => Math.floor(stage / 10);
+  const first = [lists.find(({kind}) => kind === 'arena'), waves.find(({paths}) => paths.length)];
+  const last = lists.lastIndexOf(waves.findLast(wave => chapter(wave) === chapter(waves[0])));
+  return lists.flatMap((list, i) => list.kind === 'object' || first.includes(list) ? list.paths
+    : i <= last ? list.paths.filter(isSlow) : []);
 };
 
 // Brings the files of one edition, a few at a time, in the order in which the game needs them. Files with the same

@@ -582,6 +582,9 @@
   #netMain .code { letter-spacing: .15em; }
   #netCreate { width: 100%; justify-content: center; }
   #netMain .join { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+  #netMain .fetch { display: grid; gap: 8px; }
+  #netMain .fetch b { font-weight: 600; }
+  #netMain progress { width: 100%; height: 6px; accent-color: var(--accent); }
   [inert].net-locked { opacity: .4; }
   @media (max-width: 540px) {
     #netMain .rules { grid-template-columns: 1fr 1fr; }
@@ -2060,11 +2063,12 @@ function icon(name) {
   }
   setLoading(true);
 
-  // 先告诉引擎是哪个版本，再让它载入数据。引擎不会自己认出版本，默认是原版。
-  function loadInEngine(editionKey) {
+  // 先告诉引擎是哪个版本，再让它载入数据。引擎不会自己认出版本，默认是原版。别的玩家给的版本本地不能闯关，也要先说。
+  function loadInEngine(editionKey, borrowed) {
     Module._lf2_web_set_edition_index(EDITION_INDEX[editionKey]);
+    Module.setBorrowed(borrowed);
     if (engineStarted) {
-      Module._lf2_web_reload_edition();
+      if (!Module._lf2_web_reload_edition()) throw Object.assign(new Error('引擎不能载入这个版本的数据'), {explained: true});
     } else {
       Module.callMain([]);
       engineStarted = true;
@@ -2072,10 +2076,10 @@ function icon(name) {
   }
 
   // 游戏资源存在浏览器里，再次打开时不用重新下载，见 docs/loading.md。
+  // 有些浏览器禁用存储后，连读取这个属性都会报错。
+  const indexedDB = (() => { try { return window.indexedDB; } catch (_) { return null; } })();
   const assets = window.createAssetCache({
-    // 有些浏览器禁用存储后，连读取这个属性都会报错。
-    indexedDB: (() => { try { return window.indexedDB; } catch (_) { return null; } })(),
-    storage: navigator.storage, subtle: window.crypto?.subtle,
+    indexedDB, storage: navigator.storage, subtle: window.crypto?.subtle, digest: bytes => Module.sha256(bytes),
   });
   // 出招表用 <img> 显示这些头像，只能从浏览器自己的缓存里取。
   const PORTRAIT = /^(guest\/\w+\/)?sprite\/(kate|sys)\/\w+_f\.bmp$/;
@@ -2097,9 +2101,9 @@ function icon(name) {
       const now = await window.loadManifest(activeEdition, guestEditions(), async path => {
         const res = await fetch(siteFile(path).url, {cache: 'no-cache'});
         answered = true;
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), {gone: [404, 410].includes(res.status)});
         return res.json();
-      });
+      }, exchange.lend);
       if (manifest !== activeManifest) return true;
       const links = new Map(Object.values(now.files).map(({url}) => [assetName(url), url]));
       for (const info of Object.values(manifest.files)) info.url = links.get(assetName(info.url)) ?? info.url;
@@ -2143,17 +2147,26 @@ function icon(name) {
     }
   }
 
+  const genuine = info => async res => {
+    const bytes = await res.arrayBuffer();
+    if (!await assets.genuine(info, bytes)) throw Object.assign(new Error('not the file in the manifest'), {wrong: true});
+    return bytes;
+  };
   async function fetchFile(path, info, hurry, signal) {
-    const read = async res => {
-      const bytes = await res.arrayBuffer();
-      if (!await assets.genuine(info, bytes)) throw Object.assign(new Error('not the file in the manifest'), {wrong: true});
-      return bytes;
-    };
-    return new Uint8Array(await assets.load(info.url, cache =>
-      download('游戏文件 ' + path, info, signal, read, {
+    if (info.borrowed) return exchange.bring(activeEdition, path, info, hurry, signal);
+    return assets.load(info.url, cache =>
+      download('游戏文件 ' + path, info, signal, genuine(info), {
         cache: PORTRAIT.test(path) ? 'default' : cache, renew: renewLinks, priority: hurry ? 'high' : 'low',
-      })));
+      }));
   }
+
+  // 网站上没有的版本可以向房间里的人取，自己有的也可以给别人，见 docs/loading.md。
+  const exchange = window.createExchange({
+    fetch: (...request) => fetch(...request), linkOf: path => siteFile(path).url, assets,
+    borrowed: window.createBorrowed({indexedDB, assets}),
+    download: (path, info) => download('游戏文件 ' + path, info, new AbortController().signal, genuine(info), {cache: 'no-store', priority: 'low'}),
+    engine: {canBorrow: () => Module.canBorrow(), checkGiven: (...file) => Module.checkGiven(...file)},
+  });
 
   // 剩下的文件按大概会用到的先后排好：各关的敌人和场地、其余角色、其余场地、其他，录像最后。
   function laterFiles(manifest) {
@@ -2239,8 +2252,10 @@ function icon(name) {
       bootSub.textContent = '读取版本资源清单 manifests/' + editionKey + '.json...';
 
       await queue?.stop();
-      const manifest = await window.loadManifest(editionKey, guests, path =>
-        download('资源清单 ' + path, siteFile(path), downloads.signal, res => res.json(), {cache: 'no-cache'}));
+      const manifest = await window.loadManifest(editionKey, guests, async path => {
+        if (await exchange.isGone(path)) throw Object.assign(new Error('the site does not have it'), {gone: true});
+        return download('资源清单 ' + path, siteFile(path), downloads.signal, res => res.json(), {cache: 'no-cache'});
+      }, exchange.lend);
       activeManifest = manifest;
       renderCombos(manifest.family);
       useMusicOf(manifest);
@@ -2258,7 +2273,7 @@ function icon(name) {
         mountedNameByPath.delete(fsPath);
       }
 
-      await assets.begin(editionKey, entries.map(([, info]) => info.url), manifest.guests);
+      await assets.begin((manifest.borrowed ? 'borrowed/' : '') + editionKey, entries.map(([, info]) => info.url), manifest.guests);
       steered = '';
       gathering.clear();
       givenUp = null;
@@ -2272,15 +2287,21 @@ function icon(name) {
           Module.FS.writeFile('/' + path, new Uint8Array(bytes));
           mountedNameByPath.set('/' + path, assetName(info.url));
         },
-        failed({gone}) {
+        hasten: exchange.hasten,
+        failed({gone, lent}) {
           if (!window.__lf2KateWeb.isReady()) return;
+          // 联机面板里写着还差多少、在等谁。
+          if (lent && !window.__lf2KateWeb.getState().waitingForFiles) return;
           const text = !gone && window.__lf2KateWeb.getState().waitingForFiles
             ? '对局需要的文件下载失败，正在重试，按 Esc 可以返回' : '部分游戏文件下载失败，稍后自动重试';
           if (performance.now() - warned.get(text) < 60000) return;
           warned.set(text, performance.now());
           toast(text);
         },
-        finished: () => assets.settle(),
+        finished() {
+          assets.settle();
+          network.filesHere();
+        },
       });
       const bring = (what, paths, from, to) => queue.need(paths, (done, total) => {
         const megabytes = ({bytes}) => (bytes / 1e6).toFixed(1);
@@ -2292,11 +2313,12 @@ function icon(name) {
       const paths = entries.map(([path]) => path);
       await bring('游戏数据', paths.filter(path => /\.(dat|txt|lua)$/.test(path)), 5, 20);
       if (!engineStarted) bootTitle.textContent = '正在启动游戏…';
-      loadInEngine(editionKey);
+      loadInEngine(editionKey, manifest.borrowed);
       const {late, early} = Module.assetLayers();
       const later = new Set(late);
       for (const path of early) later.delete(path);
-      await bring('标题画面', paths.filter(path => !later.has(path) && !path.endsWith('.lfr')), 20, 100);
+      // 别的玩家给的图片和声音要等进了房间才来，引擎可以先不带着它们开始。
+      await bring('标题画面', paths.filter(path => !later.has(path) && !path.endsWith('.lfr') && !manifest.files[path].borrowed), 20, 100);
 
       expectFiles();
       restoreKeys(editionKey);
@@ -2747,6 +2769,7 @@ function updateDrawerScopeButtons() {
     getAssetCache: () => assets.stats(),
     // How much of the edition is here. The title is there long before the rest. `awaited` is what the match lacks.
     getLoading: () => queue?.stats() ?? null,
+    retryFiles: () => queue?.retry(),
     getState() {
       if (!engineStarted || !Module._lf2_web_get_state_json) return null;
       const ptr = Module._lf2_web_get_state_json();
@@ -2926,7 +2949,7 @@ function updateDrawerScopeButtons() {
   };
   const network = window.installOnline({
     game: window.__lf2KateWeb, manifest: () => activeManifest, canvas, escapeText,
-    beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle, span: GUEST_ID_SPAN,
+    beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle, span: GUEST_ID_SPAN, exchange,
   });
 })();
 </script>

@@ -431,12 +431,22 @@
       if (!found) return '';
       if (want !== 'blobs') return JSON.stringify(listsOf(of, found)[want]);
       const wanted = sha.filter(name => found.files.has(name));
-      const contents = new Map();
-      const queue = [...wanted];
+      const contents = new Map(), queue = [...wanted];
+      const get = async (name, list) => {
+        const [path, info] = list.files.get(name);
+        return await assets.peek(info.url) ?? await download(path, info);
+      };
+      // The links to the files of the site may have expired since. Then a new list has new ones.
+      let renewed;
+      const again = async name => {
+        if (found.manifest.borrowed) return;
+        shelves.delete(editionOf(of));
+        return get(name, await (renewed ??= shelf(of)));
+      };
       await Promise.all(Array.from({length: 8}, async () => {
         for (let name; (name = queue.shift());) {
-          const [path, info] = found.files.get(name);
-          try { contents.set(name, await assets.peek(info.url) ?? await download(path, info)); } catch {}
+          const bytes = await get(name, found).catch(() => again(name)).catch(() => null);
+          if (bytes) contents.set(name, bytes);
         }
       }));
       return new Blob(wanted.filter(name => contents.has(name)).flatMap(name => {
@@ -445,6 +455,17 @@
         new DataView(head.buffer).setUint32(32, contents.get(name).byteLength);
         return [head, contents.get(name)];
       }));
+    }
+
+    async function fetchLent(edition, path, info, hurry, signal) {
+      const kept = await assets.peek(info.url);
+      if (kept) return kept;
+      signal?.throwIfAborted();
+      if (!line?.taker) throw failure('这个文件要到有它的房间里才能取', {offline: true});
+      const [, guest, inner] = path.match(/^guest\/(\w+)\/(.*)/) ?? [];
+      const bytes = await line.taker.file({of: guest ? 'guest:' + guest : edition, path: inner ?? path, info, hurry}, signal);
+      await assets.put(info.url, bytes);
+      return bytes;
     }
 
     function share() {
@@ -462,19 +483,26 @@
       // For loadManifest().
       lend,
 
-      // What is missing for an edition with these guests: neither the site nor anybody before has given it.
-      async lacks(edition, guests) {
+      // Whether others have given the edition with this JSON file, and the site still does not have it.
+      async isGone(path) {
         await borrowed.ready;
-        const sets = [edition, ...guests.map(guest => 'guest:' + guest)];
-        const has = await Promise.all(sets.map(siteHas));
-        return sets.filter((of, i) => has[i] === false && !lend(of));
+        const [, edition] = path.match(/(\w+)\.json$/);
+        return borrowed.all().some(of => editionOf(of) === edition) && await onSite(path) === false;
       },
-      // Those that did not come from the site, though they are here.
+
+      // What the site does not have of an edition with these guests, and only others can give.
       async given(edition, guests) {
+        await borrowed.ready;
         const sets = [edition, ...guests.map(guest => 'guest:' + guest)];
         const has = await Promise.all(sets.map(siteHas));
         return sets.filter((of, i) => has[i] === false);
       },
+      // What is missing of that. In a room it is enough if the engine can load it. Elsewhere nobody gives the rest, so it
+      // has to be `whole`.
+      async lacks(edition, guests, whole = false) {
+        return (await this.given(edition, guests)).filter(of => whole ? !borrowed.isComplete(of) : !lend(of));
+      },
+      isComplete: of => borrowed.isComplete(of),
       forget: sets => Promise.all(sets.map(of => borrowed.drop(of))),
 
       // Before this page enters a room, or comes back to it: whether its relay passes files on, and what this page could
@@ -506,7 +534,8 @@
       // Gets what the engine needs to load these. The rest comes one by one, see bring(). As long as there is a room, a
       // broken line only holds it up. `progress({of, here, total})` counts bytes. There is no total before the list is here.
       async take(sets, progress = () => {}) {
-        const {taker} = line;
+        const taker = line?.taker;
+        if (!taker) throw failure('联机服务没有让本页取文件');
         const insist = async work => {
           for (let tries = 1; ;) {
             try { return await work(); } catch (error) {
@@ -531,17 +560,9 @@
         }
       },
 
-      // One file of the `edition` on the page, under the path that loadManifest() gives it. See createAssetQueue().
-      async bring(edition, path, info, hurry, signal) {
-        const kept = await assets.peek(info.url);
-        if (kept) return kept;
-        signal?.throwIfAborted();
-        if (!line?.taker) throw failure('这个文件要到有它的房间里才能取', {gone: true});
-        const [, guest, inner] = path.match(/^guest\/(\w+)\/(.*)/) ?? [];
-        const bytes = await line.taker.file({of: guest ? 'guest:' + guest : edition, path: inner ?? path, info, hurry}, signal);
-        await assets.put(info.url, bytes);
-        return bytes;
-      },
+      // One file of the `edition` on the page, under the path that loadManifest() gives it. See createAssetQueue(). If it
+      // does not come, the error says that it was `lent`.
+      bring: (...file) => fetchLent(...file).catch(error => { throw Object.assign(error, {lent: true}); }),
       hasten: info => line?.taker?.hasten(info),
       speed: () => line?.taker?.speed() ?? 0,
 

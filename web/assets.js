@@ -287,14 +287,15 @@ window.createAssetCache = ({indexedDB, storage, subtle, digest = () => null, tim
     },
 
     // An edition is about to be played, with these files. What its `guests` from loadManifest() add is among them, and
-    // is listed on its own as well: they may leave and come back, or join another edition.
+    // is listed on its own as well: they may leave and come back, or join another edition. What is borrowed has its own
+    // list already, see createBorrowed(), and for an edition like that `edition` is the key of that list.
     async begin(edition, urls, guests = []) {
       current = edition;
       await ready;
       if (!db) return;
       const lists = [
         [edition, urls],
-        ...guests.map(({edition, files}) => ['guest/' + edition, Object.values(files).map(({url}) => url)]),
+        ...guests.filter(({borrowed}) => !borrowed).map(({edition, files}) => ['guest/' + edition, Object.values(files).map(({url}) => url)]),
       ];
       await transact(['editions'], 'readwrite', store => {
         for (const [edition, urls] of lists) store.put(listed(edition, urls));
@@ -426,7 +427,10 @@ window.openingFiles = groups => {
 // and leave `spare` of the `lanes` free for what may be needed at any moment. Browsers open only six connections to a
 // server that speaks HTTP/1.1 and sort the requests by their priority. Over HTTP/2, more lanes make up for the delay of
 // each request.
-window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed = () => {}, finished = () => {}, retry = 5000}) => {
+//
+// Files of other players, which are `borrowed`, have lanes of their own. Many of them come at once, see createTaker(). One
+// that is on its way may still have to wait there: `hasten(info)` says that somebody needs it.
+window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed = () => {}, finished = () => {}, hasten = () => {}, retry = 5000}) => {
   const {assetName} = window;
   const byPath = new Map();
   const all = new Map(); // By name.
@@ -439,7 +443,7 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
 
   const stopping = new AbortController();
   const {signal} = stopping;
-  const running = new Set();
+  const running = [new Set(), new Set()]; // From the site, and from other players.
   const waits = new Set(); // Each with the files that it is still missing.
   let urgent = [], next = [], rest = [...all.values()];
   let open = false;
@@ -452,23 +456,27 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
   const busy = () => [...waits].some(({files}) => [...files].some(file => file.state !== 'failed'));
   const sum = list => ({files: list.length, bytes: list.reduce((bytes, file) => bytes + file.bytes, 0)});
 
-  function take(list) {
-    while (list.length) {
-      const file = list.shift();
-      if (file.state === 'waiting') return file;
+  function take(list, borrowed) {
+    for (let i = 0; i < list.length;) {
+      if (list[i].state !== 'waiting') list.splice(i, 1);
+      else if (!!list[i].info.borrowed === borrowed) return list.splice(i, 1)[0];
+      else i++;
     }
   }
 
   function fill() {
-    while (!signal.aborted && running.size < lanes) {
-      const hurried = take(urgent);
-      const file = hurried ?? (open && running.size < lanes - spare && !busy() ? take(next) ?? take(rest) : null);
-      if (!file) return;
-      const run = get(file, !!hurried).finally(() => {
-        running.delete(run);
-        fill();
-      });
-      running.add(run);
+    for (const borrowed of [false, true]) {
+      const [most, free] = borrowed ? [64, 16] : [lanes, spare], on = running[Number(borrowed)];
+      while (!signal.aborted && on.size < most) {
+        const hurried = take(urgent, borrowed);
+        const file = hurried ?? (open && on.size < most - free && !busy() ? take(next, borrowed) ?? take(rest, borrowed) : null);
+        if (!file) break;
+        const run = get(file, !!hurried).finally(() => {
+          on.delete(run);
+          fill();
+        });
+        on.add(run);
+      }
     }
   }
 
@@ -510,7 +518,10 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
 
   function ask(files, patient, progress) {
     const total = sum([...files]);
-    for (const file of files) if (file.state === 'failed') file.state = 'waiting';
+    for (const file of files) {
+      if (file.state === 'failed') file.state = 'waiting';
+      else if (file.state === 'coming') hasten(file.info);
+    }
     urgent = [...files, ...urgent.filter(file => !files.has(file))];
     return new Promise((done, fail) => {
       if (!files.size) return done();
@@ -564,18 +575,22 @@ window.createAssetQueue = ({files, bring, write, lanes = 32, spare = 16, failed 
       fill();
     },
 
-    // The network is back: what has failed is tried again at once.
-    retry: () => again(all.values()),
+    // The network is back, or somebody who has the files: what has failed is tried again at once, and may be had now.
+    retry() {
+      for (const file of all.values()) if (file.state === 'failed') file.lost = false;
+      again(all.values());
+    },
 
     // Nothing is written any more after this. Done when nothing is on its way.
     async stop() {
       stopping.abort(new DOMException('another edition', 'AbortError'));
-      await Promise.all(running);
+      await Promise.all(running.flatMap(runs => [...runs]));
     },
 
     stats() {
       const lacking = new Set([...waits].flatMap(wait => [...wait.files]));
-      return {here: {...here}, total: sum([...all.values()]), awaited: sum([...lacking])};
+      const borrowed = [...all.values()].filter(file => file.info.borrowed && file.state !== 'here');
+      return {here: {...here}, total: sum([...all.values()]), awaited: sum([...lacking]), borrowed: sum(borrowed)};
     },
   };
 };

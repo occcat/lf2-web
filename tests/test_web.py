@@ -434,18 +434,23 @@ class WebTests(unittest.TestCase):
         const assert = require('node:assert/strict');
         // Like the real engine: it starts with the original game, and only loading applies the choice.
         let engineStarted, chosen, loaded, loads;
-        const load = () => { loaded = chosen; loads++; };
-        const Module = {_lf2_web_set_edition_index: index => { chosen = index; }, callMain: load, _lf2_web_reload_edition: load};
+        let good = 1;
+        const load = () => { loaded = [chosen, lent]; loads++; return good; };
+        let lent;
+        const Module = {_lf2_web_set_edition_index: index => { chosen = index; }, setBorrowed: borrowed => { lent = !!borrowed; },
+          callMain: load, _lf2_web_reload_edition: load};
         assert.deepEqual(Object.keys(EDITION_INDEX), ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']);
         for (const [first, index] of Object.entries(EDITION_INDEX)) {
           for (const [second, other] of Object.entries(EDITION_INDEX)) {
             [engineStarted, chosen, loaded, loads] = [false, 0, null, 0];
             loadInEngine(first);
-            assert.deepEqual([engineStarted, loaded, loads], [true, index, 1], `${first} opened directly`);
-            loadInEngine(second);
-            assert.deepEqual([loaded, loads], [other, 2], `${first}, then ${second}`);
+            assert.deepEqual([engineStarted, loaded, loads], [true, [index, false], 1], `${first} opened directly`);
+            loadInEngine(second, true);
+            assert.deepEqual([loaded, loads], [[other, true], 2], `${first}, then ${second} from another player`);
           }
         }
+        good = 0;
+        assert.throws(() => loadInEngine('ver1'), /不能载入/);
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
@@ -489,6 +494,7 @@ class WebTests(unittest.TestCase):
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
                  for name in ("renewLinks", "download", "fetchFile", "laterFiles", "expectFiles", "mountEdition")]
         rules += [re.search(rf"^  const {name} = .*$", html, re.M)[0] for name in ("siteFile", "engineId")]
+        rules.append(re.search(r"^  const genuine = .*?^  };$", html, re.S | re.M)[0])
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
         const assert = require('node:assert/strict');
@@ -517,6 +523,18 @@ class WebTests(unittest.TestCase):
         const ensureFsDir = nothing;
         const written = [];
         const unlinked = [];
+        // What the site does not have and others have given.
+        let gone = [], lent = null;
+        const brought = [], exchange = {
+          isGone: async path => gone.includes(path), lend: of => lent, hasten: nothing,
+          async bring(edition, path) {
+            brought.push([edition, path]);
+            if (path.endsWith('.bmp')) throw Object.assign(new Error('nobody'), {offline: true, lent: true});
+            return new ArrayBuffer(1);
+          },
+        };
+        let filesHere = 0;
+        const network = {filesHere() { filesHere++; }};
         const Module = {
           FS: {writeFile: path => written.push(path), unlink: path => unlinked.push(path)},
           expectFiles(paths) { expected = paths; },
@@ -653,6 +671,21 @@ class WebTests(unittest.TestCase):
           assert.equal(await mount(() => 200), true);
           await all();
           assert.equal(written.length, 207);
+
+          // An edition that another player has given starts without its pictures. They only come in a room.
+          assert.equal(filesHere > 0, true);
+          filesHere = toasts.length = 0;
+          waiting = false;
+          gone = ['manifests/ver1.json'];
+          const given = (path, sha256) => [path, {url: 'cas/' + sha256, size: 1, sha256, borrowed: true}];
+          lent = {paths: [], manifest: {borrowed: true, files: Object.fromEntries([given('data/a.dat', 'a1'), given('ui.bmp', 'b2')])}};
+          const keys = [], {begin} = assets;
+          assets.begin = async (key, ...rest) => { keys.push(key); return begin(key, ...rest); };
+          assert.equal(await mount(() => 200), true);
+          for (let i = 0; i < 20; i++) await wait();
+          assert.deepEqual([asked, written, ready], [[], ['/data/a.dat'], true]);
+          assert.deepEqual([keys, brought[0], filesHere, toasts], [['borrowed/ver1'], ['ver1', 'data/a.dat'], 0, []]);
+          [gone, lent] = [[], null];
 
           broken = new Error('unreachable');
           assert.equal(await mount(() => 200), false);

@@ -529,7 +529,7 @@ function queueOf(files, options = {}) {
   const requests = [], timers = [], written = [], events = [];
   vm.runInNewContext(SOURCE, {window, setTimeout: (run, ms) => timers.push([ms, run]), AbortController, DOMException});
   const queue = window.createAssetQueue({
-    files: Object.entries(files).map(([path, name]) => [path, {url: 'cas/' + name, size: 10}]), lanes: 3, spare: 1, retry: 5,
+    files: Object.entries(files).map(([path, name]) => [path, {url: 'cas/' + name, size: 10, ...(/^lent/.test(name) && {borrowed: true})}]), lanes: 3, spare: 1, retry: 5,
     bring: (path, info, hurry, signal) => new Promise((done, fail) => {
       const no = why => () => fail(Object.assign(new Error(path), why));
       requests.push({path, hurry, told: false, done: () => done(path + '!'), fail: no({}), gone: no({gone: true}), offline: no({offline: true})});
@@ -564,7 +564,7 @@ test('only what is waited for is asked for, until the rest may come', async () =
   assert.equal(asked(), 'b!');
   await answer('c a');
   assert.equal(over, false);
-  assert.deepEqual(plain(queue.stats()), {here: {files: 3, bytes: 30}, total: {files: 8, bytes: 80}, awaited: {files: 1, bytes: 10}});
+  assert.deepEqual(plain(queue.stats()), {here: {files: 3, bytes: 30}, total: {files: 8, bytes: 80}, awaited: {files: 1, bytes: 10}, borrowed: {files: 0, bytes: 0}});
   await answer('b');
   assert.equal(over, true);
   assert.deepEqual(progress, ['0/4 0/40', '1/4 10/40', '2/4 20/40', '3/4 30/40', '4/4 40/40']);
@@ -730,6 +730,48 @@ test('when the network is back, everything that failed is tried again at once', 
   assert.equal(asked(), 'a c');
   for (const [, run] of timers.splice(0)) run(); // Their time comes all the same.
   assert.equal(asked(), '');
+});
+
+test('files of other players do not take the lanes of the site, and many of them are asked for at once', async () => {
+  const lent = Array.from({length: 70}, (_, i) => 'lent' + i), hastened = [];
+  const {queue, asked, answer} = queueOf(named(['a', ...lent, 'b', 'c'].join(' ')), {hasten: ({url}) => hastened.push(url)});
+  queue.open(['a', ...lent, 'b', 'c']);
+  assert.equal(asked(), ['a', 'b', ...lent.slice(0, 48)].join(' '), 'some lanes of both stay free');
+  assert.deepEqual(plain(queue.stats().borrowed), {files: 70, bytes: 700});
+
+  // Two of them are needed. One may still be waiting for its turn where the files come from, the other has not been asked for.
+  queue.gather(['lent3', 'lent60', 'a']);
+  assert.equal(asked(), 'lent60!');
+  assert.deepEqual(hastened, ['cas/lent3', 'cas/a']);
+  await answer('lent0 lent1');
+  assert.equal(asked(), '', 'nothing else before these are here');
+  assert.deepEqual(plain(queue.stats().borrowed), {files: 68, bytes: 680});
+  await answer('lent3 lent60 a');
+  assert.equal(asked(), 'lent48 lent49 lent50 c', 'as many as there were');
+});
+
+test('a file that nobody had is waited for again when somebody with it comes back', async () => {
+  const {queue, asked, answer} = queueOf(named('lent1 b'));
+  queue.gather(['lent1']);
+  assert.equal(asked(), 'lent1!');
+  await answer('lent1', 'gone');
+  assert.deepEqual(plain(queue.lost()), ['lent1']);
+  let over = false;
+  queue.gather(['lent1']).then(() => { over = true; });
+  await new Promise(setImmediate);
+  assert.equal(over, true, 'a match does not wait for what cannot be had');
+
+  queue.open([]);
+  assert.equal(asked(), 'b');
+  queue.retry();
+  assert.equal(asked(), 'lent1');
+  assert.deepEqual(plain(queue.lost()), []);
+  over = false;
+  queue.gather(['lent1']).then(() => { over = true; });
+  await new Promise(setImmediate);
+  assert.equal(over, false);
+  await answer('lent1');
+  assert.equal(over, true);
 });
 
 test('a file that fails without a reason gets three tries before a match goes on without it', async () => {

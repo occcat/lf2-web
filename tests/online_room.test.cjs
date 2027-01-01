@@ -7,13 +7,18 @@ const {pathToFileURL} = require('node:url');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
-const source = ['assets.js', 'direct.js', 'online.js'].map(name => fs.readFileSync(path.join(root, 'web', name), 'utf8')).join('\n');
+const source = ['assets.js', 'share.js', 'direct.js', 'online.js'].map(name => fs.readFileSync(path.join(root, 'web', name), 'utf8')).join('\n');
 const FIGHTERS = [1, 2, 6, 7];
 const DATA = {characters: [], files: {}};
 // Fighters of another edition. One has the same number as one of the host's, and the engine moves them all by SPAN.
 const GUESTS = [1, 38], SPAN = 100000;
 // What the engine says stands for itself and its game data.
 const BUILD = '0100aa63e35d0000beef'.padEnd(64, '0');
+// A site that has everything, and a relay that passes no files on. What share.js does has its own tests.
+const NO_FILES = {
+  prepare: async () => {}, reachable: () => false, problem: () => '', share: () => [], lacks: async () => [], given: async () => [],
+  isComplete: () => true, enter() {}, leave() {}, speed: () => 0,
+};
 const tick = () => new Promise(done => setImmediate(done));
 
 // As much of a page as the window needs. Its contents come from what the script writes into `netMain`. `loaded` is the
@@ -25,7 +30,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
   const clock = {time: 0, now() { return this.time; }}; // The time of the page, in milliseconds.
   const element = (extra = {}) => Object.defineProperties({
     dataset: {}, textContent: '', value: '', classList: {toggle() {}, add() {}, remove() {}},
-    querySelector: () => element(), focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
+    querySelector: () => element(), removeAttribute(name) { delete this[name]; }, focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
   }, Object.getOwnPropertyDescriptors(extra));
   const main = element({
     set innerHTML(html) {
@@ -41,7 +46,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
         this.ids.push(id);
         if (!/ disabled$/.test(attributes)) this.selects.push(select);
       }
-      for (const [, attributes] of html.matchAll(/<(?:button|input|small|span) ([^>]*)>/g)) {
+      for (const [, attributes] of html.matchAll(/<(?:button|input|small|span|b|progress) ([^>]*)>/g)) {
         const id = attributes.match(/id="([^"]+)"/)?.[1];
         if (!id) continue;
         elements.set(id, element({id, value: attributes.match(/value="([^"]*)"/)?.[1] ?? '', disabled: / disabled$/.test(attributes)}));
@@ -91,7 +96,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     Module: {
       _lf2_web_online_play: () => 0, ...engine,
       _lf2_web_online_options: () => 0, _lf2_web_online_build: () => 1,
-      UTF8ToString: text => text ? build : JSON.stringify({
+      UTF8ToString: text => text ? typeof build === 'string' ? build : build(loaded) : JSON.stringify({
         fighters: [FIGHTERS, ...loaded.guests.map((guest, i) => GUESTS.map(id => id + SPAN * (i + 1)))].flat(),
         maps: [{id: 0}, {id: 2}, {id: 5}], stages: [0, 10], ...(loaded.guests.length && !loaded.old && {guests: loaded.guests}),
       }),
@@ -115,11 +120,13 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     game: {getEdition: () => loaded.edition, isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0}),
       getGuests: () => loaded.guests, guestsFor: edition => loaded.known[edition] ?? [],
       guestLabel: edition => loaded.known[edition]?.map(key => key + ' 角色').join(),
+      getLoading: () => loaded.getLoading?.() ?? null, retryFiles() { loaded.retried = (loaded.retried ?? 0) + 1; },
       async switchEdition(edition, guests) {
         loaded.switched.push([edition, ...guests]);
         Object.assign(loaded, {edition, guests});
       }},
     manifest: () => data, canvas: element(), escapeText: String, beforeOpen() {}, span: SPAN,
+    exchange: loaded.exchange ?? NO_FILES,
     gather(ids, map, stage, progress) {
       const arrive = bytes => progress({files: 0, bytes}, {files: 3, bytes: 300});
       const request = {what: [ids.join('+'), map, stage].join(' '), arrive};
@@ -1581,4 +1588,276 @@ test('with an older relay a broken line still ends a rollback match', async () =
   say({type: 'seat', ticket: 't', code: '123456', rev: 4});
   room();
   assert.deepEqual([kinds(engine.said()).at(-1), page.notice(), page.get('onlineModal').open], ['end', '连接断开过，本局已结束', true]);
+});
+
+// What share.js stands for in a page that can get files: `missing` are those that neither its site nor anybody has given
+// it yet, and `lent` those that come from others. A test says when they arrive.
+function exchangeOf({missing = [], complete = true, ...more} = {}) {
+  const exchange = {
+    ...NO_FILES, missing, lent: [...missing], log: [], takes: [], complete,
+    prepare: async (server, sharing) => { exchange.log.push(['prepare', sharing]); },
+    reachable: () => true, share: () => ['ver1'],
+    lacks: async (edition, guests, whole) => exchange.among(edition, guests, whole && !exchange.complete ? exchange.lent : exchange.missing),
+    given: async (edition, guests) => exchange.among(edition, guests, exchange.lent),
+    among: (edition, guests, sets) => [edition, ...guests.map(guest => 'guest:' + guest)].filter(of => sets.includes(of)),
+    isComplete: () => exchange.complete,
+    forget: async sets => { exchange.log.push(['forget', ...sets]); },
+    enter({pass, holders, most}) { Object.assign(exchange, {pass, holders, most}); },
+    leave() { exchange.log.push(['leave']); },
+    give(id) { exchange.log.push(['give', id]); },
+    take: (sets, progress) => new Promise((done, fail) => exchange.takes.push({sets, progress, fail, done() {
+      exchange.missing = exchange.missing.filter(of => !sets.includes(of));
+      done();
+    }})),
+    ...more,
+  };
+  return exchange;
+}
+const OTHER = {vanilla: '00', ver1: '01', ver3: '03'};
+// A host who has everything, and somebody who comes from another edition and has not got that of the room.
+async function strangers({build = BUILD, host = {}, known, ...exchange} = {}) {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const rooms = new Rooms();
+  const giver = pageOf(rooms, DATA, BUILD, {}, {exchange: exchangeOf({share: () => ['vanilla'], ...host})});
+  giver.get('onlineToggle').onclick();
+  giver.get('netName').value = '房主';
+  giver.get('netCreate').onclick();
+  while (!giver.inside()) await giver.settle();
+  const [code, state] = [...rooms.rooms][0];
+  const own = ({edition}) => edition === 'vanilla' ? build : BUILD.slice(0, 2) + OTHER[edition] + BUILD.slice(4, 12) + 'feedbeef'.padEnd(52, '0');
+  const guest = pageOf(rooms, DATA, own, {}, {edition: 'ver1', ...(known && {known}), exchange: exchangeOf({missing: ['vanilla'], ...exchange})});
+  const join = async () => {
+    guest.get('onlineToggle').onclick();
+    guest.get('netName').value = '客人';
+    guest.get('netCode').value = code;
+    guest.get('netJoin').onclick();
+    for (let i = 0; i < 5; i++) await guest.settle();
+  };
+  const settle = async () => { for (let i = 0; i < 3; i++) { await guest.settle(); await giver.settle(); } };
+  return {rooms, state, code, host: giver, guest, join, settle, files: guest.loaded.exchange};
+}
+
+test('somebody whose site lacks the edition sits down first and gets it from the others', async () => {
+  const {state, host, guest, join, settle, files} = await strangers();
+  await join();
+  assert.match(guest.get('netMain').html, /这个网站没有 LF2 原版.*最多约 12 MB/s);
+  assert.equal(state.members.length, 1, 'not without asking');
+  guest.get('netFetch').onclick();
+  await settle();
+  const [, member] = state.members;
+  assert.deepEqual([member.build, member.fighter], ['0100aa63e35d'.padEnd(64, '0'), 1]);
+  assert.match(guest.get('netTitle').textContent, /LF2 原版 · 正在取文件/);
+  assert.match(guest.get('netMain').html, /可以传给你/);
+  assert.match(host.get('netMain').html, /客人 还在取这个版本的文件/);
+  assert.match(host.get('netMain').html, /还没选/);
+  assert.equal(host.files.asked.at(-1).what, '1 2 -1', 'nothing for somebody who has not chosen');
+  assert.deepEqual([files.pass === member.pass, files.holders('vanilla').length, files.holders('ver1').length, files.most()], [true, 1, 0, 1 << 20]);
+
+  // How far it is, and how long it will take.
+  assert.equal(files.takes.length, 1);
+  const [{sets, progress, done}] = files.takes;
+  assert.deepEqual([...sets], ['vanilla']);
+  assert.equal(guest.get('netFetchLeft').textContent, '正在读取文件清单');
+  files.speed = () => 1e5;
+  progress({of: 'vanilla', here: 5e5, total: 2.5e6});
+  assert.deepEqual([guest.get('netFetchLeft').textContent, guest.get('netFetchBar').value], ['0.5 / 2.5 MB，大约还要 20 秒', .2]);
+  files.speed = () => 1e4;
+  progress({of: 'vanilla', here: 5e5, total: 2.5e6});
+  assert.match(guest.get('netFetchLeft').textContent, /大约还要 4 分钟/);
+
+  // They are here. The player chooses a fighter like everybody else.
+  assert.deepEqual(guest.loaded.switched, []);
+  done();
+  await settle();
+  assert.deepEqual(guest.loaded.switched, [['vanilla']]);
+  assert.deepEqual([member.build, state.news.players[1].stale], [BUILD, undefined]);
+  assert.match(guest.get('netTitle').textContent, /准备区/);
+  guest.choose('net-fighter-1', 6);
+  await settle();
+  for (const page of [guest, host]) page.get('netReady').onclick();
+  await settle();
+  assert.deepEqual([member.fighter, state.members.every(({ready}) => ready)], [6, true]);
+  assert.doesNotMatch(host.get('netMain').html, /还没选|取文件/);
+});
+
+test('the pictures and sounds that follow are told of, and passed on when all are here', async () => {
+  const {state, host, guest, join, settle, files} = await strangers({complete: false});
+  let bytes = 12.34e6;
+  guest.loaded.getLoading = () => ({borrowed: {bytes}});
+  await join();
+  guest.get('netFetch').onclick();
+  assert.equal(guest.kept.lf2_net_fetch, 'vanilla', 'not asked again');
+  await settle();
+  files.takes[0].done();
+  files.speed = () => 1e5;
+  await settle();
+  guest.beat();
+  assert.equal(guest.get('netLeft').textContent, '正在从房间里取图片和声音，还差 12.3 MB，大约还要 3 分钟');
+  assert.equal(host.get('netMain').html.includes('netLeft'), false);
+
+  // Somebody who is away cannot give any. What has failed is asked for again when they are back.
+  const before = guest.loaded.retried;
+  host.cut();
+  await guest.settle();
+  guest.beat();
+  assert.equal(guest.get('netLeft').textContent, '图片和声音还差 12.3 MB，能给的人现在不在房间里');
+  assert.equal(guest.loaded.retried, before + 1);
+  await host.redial();
+  await settle();
+  assert.equal(guest.loaded.retried, before + 2);
+
+  bytes = 0;
+  Object.assign(files, {complete: true, share: () => ['ver1', 'vanilla']});
+  guest.network.filesHere();
+  await settle();
+  assert.equal(guest.get('netLeft').textContent, '');
+  assert.deepEqual(state.members[1].share, ['ver1', 'vanilla']);
+});
+
+test('there are reasons why files from others do not help', async () => {
+  const nobody = {host: {share: () => []}}, text = async options => {
+    const {guest, join, state} = await strangers(options);
+    await join();
+    assert.equal(state.members.length, 1);
+    assert.equal(guest.get('netNotice').dataset.error, 'true');
+    return guest.notice();
+  };
+  assert.match(await text(nobody), /房间里现在也没有人能给/);
+  assert.match(await text({reachable: () => false}), /联机服务也不能转交文件/);
+  assert.match(await text({problem: () => '引擎未更新'}), /也不能向别人取。引擎未更新/);
+  // The site has the edition, but other data, or another engine.
+  assert.match(await text({missing: [], build: BUILD.replace('0000beef', '0000feed')}), /这个网站的 LF2 原版 与房间的玩法数据不同/);
+  assert.match(await text({missing: [], build: BUILD.replace('aa63e35d', 'aa63e35e')}), /引擎版本不同/);
+
+  // No files make up for another engine, so nobody is asked.
+  const {guest, join} = await strangers();
+  guest.context.Module.UTF8ToString = text => text ? BUILD.replace('aa63e35d', 'aa63e35e') : '{}';
+  await join();
+  assert.match(guest.notice(), /引擎版本不同/);
+
+  // A room of one's own needs all of it, and not only what the engine has to have.
+  const {guest: alone} = await strangers({missing: [], complete: false, lent: ['vanilla']});
+  alone.get('onlineToggle').onclick();
+  alone.choose('net-edition', 'vanilla');
+  alone.get('netCreate').onclick();
+  await alone.settle();
+  assert.match(alone.notice(), /这个网站没有 LF2 原版。先加入有它的房间/);
+});
+
+test('whoever does not want the files stays where they were', async () => {
+  const {state, guest, join, files} = await strangers();
+  await join();
+  guest.get('netLeave').onclick();
+  await guest.settle();
+  assert.ok(guest.get('netCreate'));
+  assert.deepEqual([state.members.length, files.takes.length, guest.loaded.switched], [1, 0, []]);
+});
+
+test('files go on coming while the line to the relay is broken', async () => {
+  for (const early of [false, true]) {
+    const {state, guest, join, settle, files} = await strangers();
+    await join();
+    guest.get('netFetch').onclick();
+    await settle();
+    const {pass} = files;
+    guest.cut();
+    if (early) {
+      files.takes[0].done();
+      await guest.settle();
+    }
+    await guest.redial();
+    await settle();
+    assert.deepEqual([files.takes.length, files.pass === pass], [1, true], 'nothing begins again');
+    if (!early) {
+      assert.match(guest.get('netTitle').textContent, /正在取文件/);
+      files.takes[0].done();
+      await settle();
+    }
+    assert.equal(state.members[1].build, BUILD);
+    assert.match(guest.get('netTitle').textContent, /准备区/);
+  }
+});
+
+test('files from another time are brought up to date, and are of no use if that does not help', async () => {
+  // Somebody has given the edition before, but the game data have changed since.
+  const options = {missing: [], lent: ['vanilla'], build: BUILD.replace('0000beef', '0000feed')};
+  const good = await strangers(options);
+  await good.join();
+  assert.deepEqual(good.guest.loaded.switched, [['vanilla']]);
+  good.guest.get('netFetch').onclick();
+  await good.settle();
+  good.guest.context.Module.UTF8ToString = (read => text => text ? BUILD : read(text))(good.guest.context.Module.UTF8ToString);
+  good.files.takes[0].done();
+  await good.settle();
+  assert.deepEqual(good.guest.loaded.switched, [['vanilla'], ['vanilla']], 'loaded again though it is the same edition');
+  assert.equal(good.state.members[1].build, BUILD);
+
+  const bad = await strangers(options);
+  await bad.join();
+  bad.guest.get('netFetch').onclick();
+  await bad.settle();
+  bad.files.takes[0].done();
+  await bad.settle();
+  assert.match(bad.guest.notice(), /玩法数据还是不同/);
+  assert.ok(bad.files.log.some(([what, of]) => what === 'forget' && of === 'vanilla'));
+  assert.equal(bad.state.members.length, 1);
+});
+
+test('leaving a room with half of an edition brings back what was played before', async () => {
+  for (const complete of [true, false]) {
+    const {state, guest, join, settle, files} = await strangers({complete});
+    await join();
+    guest.get('netFetch').onclick();
+    await settle();
+    files.takes[0].done();
+    await settle();
+    guest.get('netLeave').onclick();
+    await settle();
+    assert.equal(state.members.length, 1);
+    assert.deepEqual(guest.loaded.switched, complete ? [['vanilla']] : [['vanilla'], ['ver1']]);
+    assert.match(guest.notice(), complete ? /^$/ : /LF2 原版 还没有取齐，已换回原来的版本/);
+  }
+  // Nobody has the files any more.
+  const {guest, join, settle, files} = await strangers({complete: false});
+  await join();
+  guest.get('netFetch').onclick();
+  await settle();
+  files.takes[0].fail(new Error('房间里没有人能给这些文件'));
+  await settle();
+  assert.equal(guest.notice(), '房间里没有人能给这些文件');
+  assert.ok(guest.get('netCreate'));
+  assert.deepEqual(guest.loaded.switched, [], 'the page has never left its own');
+});
+
+test('a page that is loaded again goes on getting the files', async () => {
+  const {rooms, state, host, guest, join, settle} = await strangers();
+  await join();
+  guest.get('netFetch').onclick();
+  await settle();
+  guest.cut();
+  const own = ({edition}) => edition === 'vanilla' ? BUILD : BUILD.slice(0, 2) + OTHER[edition] + BUILD.slice(4, 12).padEnd(60, '0');
+  const again = pageOf(rooms, DATA, own, {}, {edition: 'ver1', exchange: exchangeOf({missing: ['vanilla']})}, guest.kept);
+  again.network.ready();
+  for (let i = 0; i < 3; i++) { await again.settle(); await host.settle(); }
+  assert.match(again.get('netTitle').textContent, /正在取文件/, 'the player has agreed already');
+  again.loaded.exchange.takes[0].done();
+  for (let i = 0; i < 3; i++) await again.settle();
+  assert.deepEqual([state.members.length, state.members[1].build], [2, BUILD]);
+});
+
+test('a page gives what the relay asks for, unless the player does not want to', async () => {
+  const {guest, join, files} = await strangers({missing: []});
+  await join();
+  assert.deepEqual(files.log, [['prepare', true]]);
+  guest.line.socket.onmessage({data: '{"type":"give","id":"k3y"}'});
+  assert.deepEqual(files.log.at(-1), ['give', 'k3y']);
+  guest.get('netLeave').onclick();
+  await guest.settle();
+  assert.deepEqual(files.log.at(-1), ['leave']);
+  const share = guest.get('netShare');
+  share.checked = false;
+  share.onchange({target: share});
+  assert.equal(guest.kept.lf2_net_share, 'off');
+  await join();
+  assert.deepEqual(files.log.at(-1), ['prepare', false]);
 });

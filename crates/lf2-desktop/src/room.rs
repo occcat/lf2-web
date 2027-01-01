@@ -1890,6 +1890,9 @@ impl Drop for RoomClient {
         // The window was closed, for example. The others need not wait 45 seconds for this seat.
         if self.room.is_some() && self.leave_until.is_none() {
             self.send(json!({"type": "leave"}));
+            if let Some(line) = self.line.as_mut().filter(|_| self.open) {
+                line.finish();
+            }
         }
     }
 }

@@ -1664,7 +1664,7 @@ test('somebody whose site lacks the edition sits down first and gets it from the
   const [, member] = state.members;
   assert.deepEqual([member.build, member.fighter], ['0100aa63e35d'.padEnd(64, '0'), 1]);
   assert.match(guest.get('netTitle').textContent, /LF2 原版 · 正在取文件/);
-  assert.match(guest.get('netMain').html, /可以传给你/);
+  assert.equal(guest.get('netFrom0').textContent, '可以传给你');
   assert.match(host.get('netMain').html, /客人 还在取这个版本的文件/);
   assert.match(host.get('netMain').html, /还没选/);
   assert.equal(host.files.asked.at(-1).what, '1 2 -1', 'nothing for somebody who has not chosen');
@@ -2167,7 +2167,7 @@ test('a host who lacks the guests gets them from somebody in the room first', as
   host.get('netFetch').onclick();
   await settle();
   assert.match(host.get('netTitle').textContent, /正在取文件/);
-  assert.match(host.get('netMain').html, /客人<\/span>\s*<span>可以传给你/);
+  assert.equal(host.get('netFrom1').textContent, '可以传给你');
   host.get('netStay').onclick();
   await settle();
   exchange.takes[0].done();
@@ -2218,11 +2218,16 @@ test('files take the direct way between two pages as long as nobody plays', asyn
   await settle();
   assert.deepEqual([hosts.heard, guests.heard, old.nears.length], [[[2, 't0abc']], [[1, 'g0def']], 0]);
   assert.equal(hosts.options.answer, host.loaded.exchange.answer);
+  const {share} = host.loaded.exchange;
+  assert.deepEqual([share, () => []].map(share => (host.loaded.exchange.share = share, hosts.options.gives())), [true, false]);
+  host.loaded.exchange.share = share;
 
   const {exchange} = guest.loaded;
   assert.deepEqual(exchange.holders('guest:ntsd').map(({id, ask}) => [id, typeof ask]), [[1, 'undefined']]);
-  assert.match(guest.get('netMain').html, /房主<\/small><\/span>\s*<span>可以传给你/);
+  assert.deepEqual([0, 2].map(i => guest.get('netFrom' + i).textContent), ['可以传给你', '']);
   guests.open = [1];
+  guest.beat();
+  assert.equal(guest.get('netFrom0').textContent, '直接传给你');
   exchange.holders('guest:ntsd')[0].ask({want: 'x'}, 'signal');
   assert.deepEqual(guests.asked, [[1, {want: 'x'}, 'signal']]);
   exchange.complete = false;

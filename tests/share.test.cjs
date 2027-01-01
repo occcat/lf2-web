@@ -275,6 +275,27 @@ test('files come from somebody near if there is a way, and else through the rela
   await Promise.all([file('sprite/a.bmp'), file('sprite/b.bmp')]);
   assert.deepEqual(log.map(({sha}) => sha), [['sprite/b.bmp']]);
 
+  // Who has nothing for a moment is not struck off, neither here nor at the relay.
+  near.ask = async () => new Response('', {headers: {'Content-Length': 0}});
+  log.length = 0;
+  await file('sprite/a.bmp');
+  assert.deepEqual(log.map(({sha, except}) => [sha, except]), [[['sprite/a.bmp'], undefined]]);
+
+  // After every answer that breaks off the relay has its turn.
+  asked.length = log.length = 0;
+  near.ask = async request => {
+    asked.push(request.want);
+    return blobs([new Uint8Array(3)]).arrayBuffer().then(buffer => new Response(buffer.slice(0, 3)));
+  };
+  for (let i = 0; i < 3; i++) await file('data/davis.dat');
+  assert.deepEqual([asked.length, log.length], [3, 3]);
+
+  // A list that is too long is not read.
+  let stopped = false;
+  near.ask = async ({want}) => new Response(new ReadableStream({cancel() { stopped = true; }}), {headers: {'Content-Length': 1e9}});
+  assert.equal((await taker.list('ver3')).manifest.edition, 'ver3');
+  assert.equal(stopped, true);
+
   // Both lists come from the same player, and whoever has given something wrong is not asked any more, in either way.
   near.ask = async ({want, sha}) => {
     asked.push(want);

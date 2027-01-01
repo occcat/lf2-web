@@ -465,7 +465,8 @@ const openPage = (page, url) => (async () => {
         .filter(f => f.hp > 0);
       const far = f => Math.abs(f.x - me.x) + 3 * Math.abs(f.z - me.z);
       const foe = foes.sort((a, b) => far(a) - far(b))[0];
-      if (!foe) return {hit: true};
+      // In a stage, the next ones come after everybody has gone on to the right.
+      if (!foe) return s.stageMode ? {x: 9, right: true, hit: true} : {hit: true};
       // Some hide where the steps below never hit them. When nobody has lost health for long, it jumps about.
       const health = foes.reduce((sum, f) => sum + f.hp, 0), chance = Math.random;
       if (health < calm.health || calm.health === undefined || foes.length !== calm.count) calm = {health, count: foes.length, since: beat};
@@ -890,7 +891,7 @@ async function play(game, line, known) {
     assert.ok(!lacking?.length, `${player} has begun without ` + lacking);
     assert.ok(bytes > 1e6, `${player} has only got ${bytes} bytes`);
     assert.equal(more, bytes, player + ' has got files again');
-    const ways = direct === 'off' ? straight === 0 : near ? straight >= 4e6 && bytes - straight > 4e6 : straight > bytes / 2;
+    const ways = direct === 'off' ? straight === 0 : near ? straight >= 4e6 && bytes - straight > 4e6 : straight > 1e6;
     assert.ok(ways, `${player} has got ${straight} bytes directly`);
     const mine = bare[player] === edition;
     assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');

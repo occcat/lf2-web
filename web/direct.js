@@ -153,28 +153,30 @@ window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive, rel
 // Brings files straight from page to page while nobody plays, see docs/online.md. The relay has them as well, but it is
 // much slower. During a match this has to be closed, because the match needs the line more.
 //
-// Players go by the `id` that the relay gives them. `signal(id, text)` passes a text on, where it goes to `hear`. `answer`
-// gets a request from somebody else, and gives what the relay would get for it: a text, a Blob, or nothing.
-window.openNear = ({RTCPeerConnection, stun, signal, answer}) => {
+// Players go by the `id` that the relay gives them. `signal(id, text)` passes a text on, where it goes to `hear`. `gives()`
+// says whether this page has anything for the others. `answer(request, signal)` gets what somebody asks for, and gives what
+// the relay would get: a text, a Blob, or nothing.
+window.openNear = ({RTCPeerConnection, stun, signal, gives, answer}) => {
   // A browser takes at least so much in one message. What waits in the sender holds up everything urgent after it.
   const PIECE = 16 << 10, FULL = 512 << 10, LOW = 128 << 10;
-  // Somebody may have to get the files from a site first. After so many milliseconds without anything, the relay has to do.
-  const SILENCE = 10000;
+  // The relay has to do if there is less than this in so many milliseconds of waiting. Somebody may have to get the files
+  // from a site first. Nobody has to keep more than `MOST` for somebody else.
+  const SPAN = 10000, LEAST = 640 << 10, MOST = 16 << 20;
   // Whoever takes files calls whoever gives them. Two pages may do both, and then have two connections. The letter in
   // front of a text says who speaks.
   const takers = new Map(), givers = new Map();
-  const silent = new Set(); // They have not answered, so they are not called again.
+  const slow = new Set(); // These are not called again.
   let last = 0;
 
   function open(id, taking) {
-    const peer = {id, asked: null, giving: null, line: window.openDirect({
+    const peer = {id, asked: null, waited: 0, got: 0, job: null, next: null, line: window.openDirect({
       // Whoever has loaded the page again calls with a higher number than before.
       RTCPeerConnection, stun, reliable: true, slot: taking ? 0 : 1, seats: [taking ? 1 : 0], turn: taking ? Date.now() : 0,
       signal: (to, text) => signal(id, (taking ? 't' : 'g') + text),
       receive: (from, data) => taking ? take(peer, data) : give(peer, data),
       closed() {
-        peer.giving = null;
-        peer.drained?.();
+        peer.job?.abort();
+        peer.job = peer.next = null;
         peer.asked?.fail(new Error('the direct way is closed'));
       },
     })};
@@ -205,31 +207,45 @@ window.openNear = ({RTCPeerConnection, stun, signal, answer}) => {
     try { request = JSON.parse(data); } catch {}
     const {n, stop} = request ?? {};
     if (!Number.isInteger(n) || n < 1 || n > 0xffffffff) return;
-    // Nobody waits for two answers, so a new request ends the one before.
+    // Nobody waits for two answers, so a new request ends the one before. It has to wait until that one has come to its
+    // end: however much somebody asks for, there is only one thing to do at a time.
     if (stop) {
-      if (peer.giving === n) peer.giving = null;
+      if (peer.job?.n === n) peer.job.abort();
+      if (peer.next?.n === n) peer.next = null;
       return;
     }
-    peer.giving = n;
+    const waits = peer.job;
+    waits?.abort();
+    peer.next = request;
+    if (waits) return;
+    while (peer.next) {
+      const job = peer.job = Object.assign(new AbortController(), {n: peer.next.n}), request = peer.next;
+      peer.next = null;
+      await fulfil(job, request, channelTo(peer, 0)).catch(() => {}); // The channel has closed in the meantime.
+      if (peer.job !== job) return; // So it has, and there may be a new one.
+      peer.job = null;
+    }
+  }
+  async function fulfil({n, signal}, request, channel) {
     let found = '';
-    try { found = await answer(request) ?? ''; } catch {}
-    try {
-      const content = await new Blob([found]).arrayBuffer();
-      const channel = channelTo(peer, 0), isOver = () => peer.giving !== n || channel.readyState !== 'open';
-      if (!channel || isOver()) return;
-      channel.send(JSON.stringify({n, length: content.byteLength}));
-      for (let at = 0; at < content.byteLength; at += PIECE - 4) {
-        if (channel.bufferedAmount > FULL) {
-          channel.bufferedAmountLowThreshold = LOW;
-          await new Promise(done => { peer.drained = channel.onbufferedamountlow = done; });
-          if (isOver()) return;
-        }
-        const some = new Uint8Array(content, at, Math.min(PIECE - 4, content.byteLength - at)), piece = new Uint8Array(4 + some.length);
-        new DataView(piece.buffer).setUint32(0, n);
-        piece.set(some, 4);
-        channel.send(piece);
+    try { found = await answer(request, signal) ?? ''; } catch {}
+    const content = await new Blob([found]).arrayBuffer();
+    if (signal.aborted) return;
+    channel.send(JSON.stringify({n, length: content.byteLength}));
+    for (let at = 0; at < content.byteLength; at += PIECE - 4) {
+      if (channel.bufferedAmount > FULL) {
+        channel.bufferedAmountLowThreshold = LOW;
+        await new Promise(done => {
+          channel.onbufferedamountlow = done;
+          signal.addEventListener('abort', done, {once: true});
+        });
+        if (signal.aborted) return;
       }
-    } catch {} // The channel has closed in the meantime.
+      const some = new Uint8Array(content, at, Math.min(PIECE - 4, content.byteLength - at)), piece = new Uint8Array(4 + some.length);
+      new DataView(piece.buffer).setUint32(0, n);
+      piece.set(some, 4);
+      channel.send(piece);
+    }
   }
 
   // Asks somebody to whom there is a way, and gives a Response like the relay. See createTaker().
@@ -238,57 +254,66 @@ window.openNear = ({RTCPeerConnection, stun, signal, answer}) => {
     if (!channel) return Promise.reject(new Error('there is no direct way'));
     peer.asked?.fail(new Error('something else is wanted'));
     return new Promise((done, fail) => {
+      abort?.throwIfAborted();
       const n = ++last;
-      let body, timer;
+      let body, since = performance.now();
       const tell = message => { if (channel.readyState === 'open') channel.send(JSON.stringify(message)); };
+      // Looks at all the time spent on waiting for this player, since most answers do not take long.
+      const look = () => {
+        const now = performance.now();
+        peer.waited += now - since;
+        since = now;
+        if (peer.waited < SPAN) return;
+        const enough = peer.got >= LEAST * peer.waited / SPAN;
+        peer.waited = peer.got = 0;
+        if (enough) return;
+        slow.add(id);
+        close(takers, id);
+      };
+      const timer = setInterval(look, SPAN / 4);
       const end = () => {
-        clearTimeout(timer);
+        clearInterval(timer);
         abort?.removeEventListener('abort', quit);
         if (peer.asked === asked) peer.asked = null;
       };
-      const quit = () => {
-        tell({n, stop: true});
-        asked.fail(abort.reason);
+      // Without an error, everything has come.
+      const finish = error => {
+        if (peer.asked !== asked) return;
+        end();
+        if (error) {
+          tell({n, stop: true});
+          body?.error(error);
+          return fail(error);
+        }
+        body.close();
+        look();
       };
-      const wait = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          close(takers, id);
-          silent.add(id);
-        }, SILENCE);
-      };
+      const quit = () => finish(abort.reason);
       const asked = peer.asked = {
         n,
         begin(length) {
+          if (length > MOST) return finish(new Error('more than anybody has asked for'));
           asked.left = length;
-          const stream = new ReadableStream({
+          done(new Response(new ReadableStream({
             start(controller) { body = controller; },
             cancel() {
-              if (peer.asked === asked) tell({n, stop: true});
+              if (peer.asked !== asked) return;
               end();
+              tell({n, stop: true});
             },
-          });
-          done(new Response(stream, {headers: {'Content-Length': length}}));
-          if (length) return wait();
-          body.close();
-          end();
+          }), {headers: {'Content-Length': length}}));
+          if (!length) finish();
         },
         add(bytes) {
-          if (bytes.length > asked.left) return asked.fail(new Error('more than announced'));
+          if (bytes.length > asked.left) return finish(new Error('more than announced'));
           asked.left -= bytes.length;
+          peer.got += bytes.length;
           body.enqueue(bytes);
-          if (asked.left) return wait();
-          body.close();
-          end();
+          if (!asked.left) finish();
         },
-        fail(error) {
-          end();
-          body?.error(error);
-          fail(error);
-        },
+        fail: finish,
       };
       abort?.addEventListener('abort', quit, {once: true});
-      wait();
       tell({...request, n});
     });
   }
@@ -298,18 +323,18 @@ window.openNear = ({RTCPeerConnection, stun, signal, answer}) => {
     meet(present, wanted) {
       for (const id of [...takers.keys()]) if (!wanted.includes(id)) close(takers, id);
       for (const id of [...givers.keys()]) if (!present.includes(id)) close(givers, id);
-      for (const id of wanted) if (!takers.has(id) && !silent.has(id)) open(id, true);
+      for (const id of wanted) if (!takers.has(id) && !slow.has(id)) open(id, true);
     },
     isOpen: id => !!channelTo(takers.get(id), 1),
     ask,
     // From somebody in the room.
     hear(id, text) {
       if (text[0] === 'g') takers.get(id)?.line.hear(1, text.slice(1));
-      else if (text[0] === 't') (givers.get(id) ?? open(id, false)).line.hear(0, text.slice(1));
+      else if (text[0] === 't' && (givers.has(id) || gives())) (givers.get(id) ?? open(id, false)).line.hear(0, text.slice(1));
     },
     // Somebody is back in the room.
     again(id) {
-      silent.delete(id);
+      slow.delete(id);
       takers.get(id)?.line.again(1);
     },
     close() {

@@ -153,7 +153,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       return;
     }
     near ??= window.openNear({
-      RTCPeerConnection: window.RTCPeerConnection, stun: stunAddress(), answer: exchange.answer,
+      RTCPeerConnection: window.RTCPeerConnection, stun: stunAddress(), answer: exchange.answer, gives: () => exchange.share().length > 0,
       signal: (to, data) => send({type: 'signal', to, data}),
     });
     const able = room.players.filter(player => player.rtc === rtc && player.id !== undefined && player.id !== id).map(player => player.id);
@@ -181,9 +181,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     <details><summary>联机服务</summary>
       <input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}">
       <label class="check"><input id="netDirect" type="checkbox"><span>尽量直连</span></label>
-      <small>回滚对局中同时与队友、对手的网页直接收发，延迟通常更低。他们能看到你的网络地址。关掉后只经过联机服务。</small>
+      <small>回滚对局中同时与队友、对手的网页直接收发，延迟通常更低。在准备区里取和给文件也直接传，快得多。他们能看到你的网络地址。关掉后只经过联机服务。</small>
       <label class="check"><input id="netShare" type="checkbox"><span>把游戏文件传给缺少的人</span></label>
-      <small>房间里有人的网站没有这个版本时，由你的网页经联机服务传给他。会占用你的上传带宽，最多约 30 MB。</small>
+      <small>房间里有人的网站没有这个版本时，由你的网页传给他。会占用你的上传带宽，最多约 30 MB。</small>
     </details>`;
     byId('netShare').checked = sharing;
     byId('netShare').onchange = ({target}) => {
@@ -329,7 +329,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     main.innerHTML = `<div class="row"><span>房间号 <strong>${esc(room.code)}</strong></span><div class="spacer"></div><small>${players.length} / 4 人</small></div>
     <div class="seats">${players.map((player, i) => `<div class="seat">
       <b>P${i + 1}</b><span title="${esc(player.name)}">${esc(player.name)}${i === slot ? ' <small>我</small>' : ''}${i ? '' : ' <small>房主</small>'}</span>
-      <span>${!fetching.sets.some(of => window.lends(player.share, of)) ? '' : near?.isOpen(player.id) ? '直接传给你' : '可以传给你'}</span><span></span>
+      <span id="netFrom${i}"></span><span></span>
       <span><small>${!player.connected ? '掉线' : player.stale ? '取文件' : '已就绪'}</small></span></div>`).join('')}</div>
     <div class="fetch"><b id="netFetchWhat"></b><progress id="netFetchBar" max="1"></progress><small id="netFetchLeft"></small></div>
     <footer><button id="netLeave">退出房间</button><div class="spacer"></div>${giveUp ? '<button id="netStay">不打开了</button>' : ''}</footer>`;
@@ -342,6 +342,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (!what || !fetching) return;
     const {of, here = 0, total = 0, loading, sets, problem} = fetching;
     bar.hidden = !!problem;
+    room.players.forEach((player, i) => {
+      const from = byId('netFrom' + i);
+      if (from) from.textContent = !sets.some(of => window.lends(player.share, of)) ? '' : near?.isOpen(player.id) ? '直接传给你' : '可以传给你';
+    });
     if (problem) {
       what.textContent = problem;
       left.textContent = '可以留在房间里，等房主改回来，也可以退出房间。';

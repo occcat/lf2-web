@@ -87,12 +87,18 @@ function world(count, {reach = () => true, length = 600, answer} = {}) {
       if (this.waiting.length && this.readyState === 'open' && all.pace) setImmediate(() => this.pump());
     }
   }
-  const all = {now, made, texts: [], lost: () => false, pages: [], pace: 1 << 20};
+  const all = {now, made, texts: [], lost: () => false, pages: [], pace: 1 << 20, gives: true};
   all.open = (slot, seats) => {
     const context = vm.createContext({
       window: {}, btoa, atob, performance: {now: () => now.time}, Date: {now: () => 1e12 + now.time}, Blob, ReadableStream, Response,
       setTimeout: (work, after) => { now.timers.set(++now.last, {at: now.time + after, work}); return now.last; },
-      clearTimeout: id => now.timers.delete(id),
+      clearTimeout: id => now.timers.delete(id), AbortController,
+      setInterval(work, every) {
+        const id = ++now.last, next = () => now.timers.set(id, {at: now.time + every, work: () => { next(); work(); }});
+        next();
+        return id;
+      },
+      clearInterval: id => now.timers.delete(id),
     });
     vm.runInContext(SOURCE, context);
     const ways = {
@@ -104,7 +110,7 @@ function world(count, {reach = () => true, length = 600, answer} = {}) {
         if (!all.lost(slot, to, text)) setImmediate(() => all.pages[to].hear(slot, text));
       },
     };
-    const page = {got: [], ...answer ? context.window.openNear({...ways, answer: request => answer(slot, request)})
+    const page = {got: [], ...answer ? context.window.openNear({...ways, gives: () => all.gives, answer: (...request) => answer(slot, ...request)})
       : context.window.openDirect({...ways, slot, seats, receive: (from, bytes) => page.got.push([from, ...bytes])})};
     all.pages[slot] = page;
   };
@@ -404,14 +410,82 @@ test('a way that breaks or is silent does not hold up the files', async () => {
   assert.equal((await read(all, await all.pages[1].ask(0, {size: 10}))).length, 10);
 });
 
+test('a way that is slower than the relay is given up, however short the answers are', async () => {
+  for (const [size, lasts] of [[70000, true], [5000, false]]) {
+    const waits = [], all = await met(async () => {
+      await new Promise(done => waits.push(done));
+      return new Blob([bytesOf(size)]);
+    });
+    for (let i = 0; i < 30 && all.pages[1].isOpen(0); i++) {
+      const asking = all.pages[1].ask(0, {});
+      await all.settle();
+      await all.pass(1000);
+      waits.pop()();
+      await all.settle();
+      assert.equal((await read(all, await asking)).length, size, 'what has come is good');
+      await all.pass(3000); // Nobody waits for anything here.
+    }
+    assert.equal(all.pages[1].isOpen(0), lasts);
+    all.pages[1].meet([0], [0]);
+    await all.pass(60000);
+    assert.deepEqual([all.pages[1].isOpen(0), all.now.timers.size], [lasts, 0]);
+  }
+});
+
 test('whoever has loaded the page again finds a new way', async () => {
-  const all = await met();
+  const waits = [], all = await met(async (slot, {size}) => {
+    await new Promise(done => waits.push(done));
+    return new Blob([bytesOf(size)]);
+  });
   await all.pass(5000);
+  all.pages[1].ask(0, {size: 99}).catch(() => {});
+  await all.settle();
   all.open(1);
   all.pages[1].meet([0], [0]);
   await all.settle();
-  assert.equal((await read(all, await all.pages[1].ask(0, {size: 10}))).length, 10);
+  const asking = all.pages[1].ask(0, {size: 10});
+  await all.settle();
+  assert.equal(waits.length, 2);
+  for (const done of waits) {
+    done();
+    await all.settle();
+  }
+  assert.deepEqual(await read(all, await asking), Buffer.from(bytesOf(10)), 'not what the page has asked for before');
   assert.ok(all.made.slice(0, 2).some(({connectionState}) => connectionState === 'closed'));
+});
+
+test('nobody can make a page do much at once, or keep much', async () => {
+  const asked = [], all = await met((slot, request, signal) => new Promise(done => asked.push({request, signal, done})));
+  const [taker, giver] = [1, 0].map(slot => all.made.find(({owner}) => owner === slot).channel);
+  const heard = [];
+  taker.onmessage = ({data}) => heard.push(data);
+  for (let n = 1; n <= 100; n++) taker.send(JSON.stringify({n}));
+  await all.settle();
+  assert.deepEqual([asked.length, asked[0].request.n, asked[0].signal.aborted], [1, 1, true]);
+  asked[0].done('x');
+  await all.settle();
+  assert.deepEqual([asked.length, asked[1].request.n, heard.length], [2, 100, 0], 'only the last one counts');
+  taker.send(JSON.stringify({n: 101}));
+  taker.send(JSON.stringify({n: 101, stop: true}));
+  await all.settle();
+  asked[1].done('x');
+  await all.settle();
+  assert.deepEqual([asked.length, heard.length], [2, 0]);
+
+  // And nobody can announce more than anybody would ask for.
+  const other = await met();
+  const asking = other.pages[1].ask(0, {size: 8 << 20});
+  const mean = other.made.find(({owner}) => owner === 0).channel;
+  mean.connection.channel.onmessage = () => {};
+  mean.send('{"n":1,"length":1099511627776}');
+  await assert.rejects(asking, /more than anybody/);
+
+  // Somebody with nothing to give does not take calls.
+  const poor = near(2);
+  poor.gives = false;
+  poor.pages[1].meet([0], [0]);
+  await poor.settle();
+  assert.deepEqual(poor.made.map(({owner}) => owner), [1]);
 });
 
 test('nonsense from the other side does no harm', async () => {

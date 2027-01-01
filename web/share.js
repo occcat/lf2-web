@@ -181,6 +181,7 @@
     let current = null, running = false;
     let speed = 0; // Bytes in a second, as far as is known.
     let trouble = '';
+    let detour = false; // A direct answer has broken off. The next one comes through the relay.
 
     function end(file, error, bytes) {
       if (wanted.get(file.name) !== file) return;
@@ -194,15 +195,17 @@
       const known = [...except].filter(id => id > 0);
       const body = JSON.stringify({...request, ...known.length && {except: known}});
       const later = (message, about) => failure(trouble = message, {offline: true, ...about});
-      const near = holders(request.of).find(({id, ask}) => ask && !except.has(id));
-      try {
-        const res = await near?.ask(request, signal);
-        if (res) {
+      const near = !detour && holders(request.of).find(({id, ask}) => ask && !except.has(id));
+      detour = false;
+      // Who has nothing at the moment may have it again soon. Otherwise the relay finds somebody.
+      if (near) try {
+        const res = await near.ask(request, signal);
+        if (res.headers.get('Content-Length') !== '0') {
           trouble = '';
-          return {res, from: near.id};
+          return {res, from: near.id, direct: true};
         }
       } catch (cause) {
-        if (signal.aborted) throw cause; // Otherwise the relay can do it.
+        if (signal.aborted) throw cause;
       }
       for (let tries = 1; ; tries++) {
         let res, pause = tries;
@@ -253,7 +256,7 @@
 
     async function bring(batch, signal) {
       const left = new Map(batch), [{of, refused}] = batch.values(), began = performance.now();
-      let bytes = 0, from = 0;
+      let bytes = 0, from = 0, direct = false;
       // Somebody else may have it. Who did not want to give their number is only asked a few times.
       const refuse = file => {
         file.refused.add(from || -1 - file.refused.size);
@@ -261,7 +264,7 @@
       };
       try {
         const answer = await ask({want: 'blobs', of, sha: [...left.keys()]}, refused, signal);
-        from = answer.from;
+        ({from, direct = false} = answer);
         await eachFile(answer.res.body, sha256 => left.get(sha256)?.packed, async (sha256, content) => {
           const file = left.get(sha256);
           left.delete(sha256);
@@ -271,7 +274,10 @@
           else end(file, null, content);
         });
       } catch (error) {
-        if (!error.wrong) throw error;
+        if (!error.wrong) {
+          detour = direct && !signal.aborted;
+          throw error;
+        }
       } finally {
         const time = (performance.now() - began) / 1000;
         if (bytes > 32 << 10 && time > .05) speed = speed ? (speed + bytes / time) / 2 : bytes / time;
@@ -308,10 +314,14 @@
       const {signal} = closing;
       const except = new Set([...refused, ...only ? holders(of).map(({id}) => id).filter(id => id !== only) : []]);
       for (let tries = 1; ; tries++) {
-        const {res, from} = await ask({want, of}, except, signal);
-        if (Number(res.headers.get('Content-Length')) > LIST) throw failure('取来的文件清单太长', {wrong: true, from});
+        const {res, from, direct = false} = await ask({want, of}, except, signal);
+        if (Number(res.headers.get('Content-Length')) > LIST) {
+          res.body?.cancel().catch(() => {});
+          throw failure('取来的文件清单太长', {wrong: true, from});
+        }
         try { return {from, text: await res.text()}; } catch (cause) {
           if (signal.aborted) throw cause;
+          detour = direct;
           if (tries === 3) throw failure('文件清单传到一半断了', {cause, offline: true});
         }
       }
@@ -451,8 +461,8 @@
       .filter(([path, {sha256}]) => KINDS.test(path) && sha256).map(([path, info]) => [info.sha256, [path, info]]))});
 
     // What somebody asks for, as the relay wants to have it. What is not here is left out.
-    // More than the `limit` is left out, except for the first file.
-    async function collect({want, of, sha, limit = Infinity}) {
+    // More than the `limit` is left out, except for the first file. Nobody waits for it any more after `signal`.
+    async function collect({want, of, sha, limit = Infinity, signal}) {
       const found = window.lends(share(), of) && await shelf(of);
       if (!found) return '';
       if (want !== 'blobs') return JSON.stringify(listsOf(of, found)[want]);
@@ -472,7 +482,7 @@
         return get(name, await (renewed ??= shelf(of)));
       };
       await Promise.all(Array.from({length: 8}, async () => {
-        for (let name; (name = queue.shift());) {
+        for (let name; !signal?.aborted && (name = queue.shift());) {
           const bytes = await get(name, found).catch(() => again(name)).catch(() => null);
           if (bytes) contents.set(name, bytes);
         }
@@ -609,11 +619,11 @@
 
       // What somebody else gets who asks this page directly. The relay does not stand in between, so nobody has looked at
       // the question yet. Nothing is as good an answer as any.
-      async answer({want, of, sha} = {}) {
+      async answer({want, of, sha} = {}, signal) {
         if (!['manifest', 'guests', 'blobs'].includes(want) || typeof of !== 'string') return '';
         if (want !== 'blobs') return collect({want, of});
         if (!Array.isArray(sha) || sha.length > NAMES || new Set(sha).size < sha.length) return '';
-        return collect({want, of, sha, limit: 1 << 20});
+        return collect({want, of, sha, limit: 1 << 20, signal});
       },
       // The relay asks for something that somebody else needs. An empty answer says that it is not to be had here.
       async give(id) {

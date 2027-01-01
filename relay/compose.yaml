@@ -6,6 +6,9 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # An upload takes the whole line until this much of it waits to be read, and the input of a match is stuck behind it.
+    sysctls:
+      net.ipv4.tcp_rmem: "4096 32768 32768"
     environment:
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
       # The relay tells pages this port, so it has to be the same inside the container and outside.

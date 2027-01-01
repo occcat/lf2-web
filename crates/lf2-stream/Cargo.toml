@@ -9,6 +9,7 @@ description = "100% pure-Rust content-addressed streaming asset pack loader with
 arc-swap = "1.9"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 hex = "0.4"
+lf2-data.workspace = true
 lf2-lua = { path = "../lf2-lua" }
 ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -19,6 +20,10 @@ sha2 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["std", "tls12"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+lf2-core.workspace = true
+lf2-testkit.workspace = true
 
 [lints]
 workspace = true

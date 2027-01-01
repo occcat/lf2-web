@@ -277,19 +277,22 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const others = game.guestsFor(edition);
     if (!room.build || players[slot].id === undefined || !(guests.length || others.length)) return;
     if (!players.every(({id}) => id !== undefined)) return {why: '有人的游戏版本较旧，不能在准备区改互联。'};
-    if (!guests.length && others.some(key => game.lacksFiles('guest:' + key))) return {why: `这个网站没有${game.guestLabel(edition)}的文件，不能打开互联。`};
+    // The host can get them from somebody in the room first.
+    const gives = of => exchange.reachable() && !exchange.problem() && holders(of).some(({away}) => !away);
+    if (!guests.length && others.map(key => 'guest:' + key).some(of => game.lacksFiles(of) && !gives(of)))
+      return {why: `这个网站没有${game.guestLabel(edition)}的文件，房间里也没有人能给，不能打开互联。`};
     return {open: true};
   }
   // What is missing, before this player gets it from the others.
   function renderAsking() {
-    const {sets} = asking, whole = sets.reduce((sum, of) => sum + weights[of], 0);
+    const {sets} = asking, whole = sets.reduce((sum, of) => sum + weights[of], 0), {own} = fetching ?? {};
     if (room) byId('netTitle').textContent = heading('缺少文件');
     main.innerHTML = `<div class="fetch">
-      <b>${room ? '房主改了互联，' : ''}这个网站没有 ${esc(titles(sets))}</b>
+      <b>${room && !own ? '房主改了互联，' : ''}这个网站没有 ${esc(titles(sets))}</b>
       <span>房间里的人可以传给你，经联机服务转交，最多约 ${whole} MB。</span>
       <small>先取玩法数据，随后就能${room ? '回到准备区' : '进房间选角色'}，图片和声音在准备的时候接着取。取到的文件存在这个浏览器里，下次不用再传。</small></div>
-    <footer><button id="netLeave">${room ? '退出房间' : '取消连接'}</button><div class="spacer"></div><button id="netFetch" class="primary">${room ? '取文件' : '取文件并加入'}</button></footer>`;
-    byId('netLeave').onclick = leave;
+    <footer><button id="netLeave">${own ? '不打开了' : room ? '退出房间' : '取消连接'}</button><div class="spacer"></div><button id="netFetch" class="primary">${room ? '取文件' : '取文件并加入'}</button></footer>`;
+    byId('netLeave').onclick = own ? follow : leave;
     byId('netFetch').onclick = () => {
       const {done} = asking;
       asking = null;
@@ -301,7 +304,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   }
   // The room, as long as this page cannot play in it yet.
   function renderFetching() {
-    const {players, slot} = room;
+    const {players, slot} = room, giveUp = fetching.own && !fetching.loading;
     byId('netTitle').textContent = heading(fetching.problem ? '不能一起玩' : fetching.sets.length ? '正在取文件' : '正在载入');
     main.innerHTML = `<div class="row"><span>房间号 <strong>${esc(room.code)}</strong></span><div class="spacer"></div><small>${players.length} / 4 人</small></div>
     <div class="seats">${players.map((player, i) => `<div class="seat">
@@ -309,8 +312,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       <span>${fetching.sets.some(of => window.lends(player.share, of)) ? '可以传给你' : ''}</span><span></span>
       <span><small>${!player.connected ? '掉线' : player.stale ? '取文件' : '已就绪'}</small></span></div>`).join('')}</div>
     <div class="fetch"><b id="netFetchWhat"></b><progress id="netFetchBar" max="1"></progress><small id="netFetchLeft"></small></div>
-    <footer><button id="netLeave">退出房间</button></footer>`;
+    <footer><button id="netLeave">退出房间</button><div class="spacer"></div>${giveUp ? '<button id="netStay">不打开了</button>' : ''}</footer>`;
     byId('netLeave').onclick = leave;
+    if (giveUp) byId('netStay').onclick = follow;
     showFetching();
   }
   function showFetching() {
@@ -586,13 +590,29 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     }
   }
   // The host changes the guests of the room. They are loaded here first, because what the engine says about them is what
-  // everybody else has to have. If the line breaks before the relay knows, it stays as it was.
+  // everybody else has to have. What the site lacks comes from somebody in the room. If the line breaks before the relay
+  // knows, or the host gives up, it stays as it was.
   async function invite(along) {
     const mine = fetching = {sets: [], loading: true, begun: true, own: true}, {config} = view();
     const rules = {...config, bots: config.bots.map(homeward)};
+    const {edition} = target;
     render();
     try {
-      await load({edition: target.edition, guests: along});
+      const sets = await exchange.lacks(edition, along);
+      if (fetching !== mine) return;
+      if (sets.length) {
+        if (!await agree(sets, () => fetching === mine)) return;
+        Object.assign(mine, {sets, loading: false});
+        render();
+        await exchange.take(sets, state => {
+          Object.assign(mine, state);
+          showFetching();
+        });
+        if (fetching !== mine) return;
+        mine.loading = true;
+        render();
+      }
+      await load({edition, guests: along}, sets.length > 0);
       if (fetching !== mine) return;
       // Nobody can play a guest who is gone. The first fighter takes the place.
       send({type: 'guests', guests: along, build, config: rules, fighter: catalog.fighters[0]});
@@ -955,7 +975,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const old = socket;
     socket = null;
     old?.close();
-    if (fetching?.own) fetching = null;
+    if (fetching?.own) fetching = asking = null;
     trips = [];
     reported = [];
     showTrips();

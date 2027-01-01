@@ -281,6 +281,7 @@ function visit(order, tell) {
     tell({id, ...votes(page)});
     tell({id, corrected: page.corrected, away: page.away, direct: page.direct, still: page.still});
     tell({id, shown: page.shown.slice(0, 8)});
+    if (page.lacking.length) tell({id, lacking: page.lacking.slice(0, 8)});
     if (bare) {
       tell({id, ...await useTaken(seat)});
       await browse(openPage, args.page);
@@ -353,6 +354,7 @@ const openPage = (page, url) => (async () => {
           }
           else if (m.type === 'go' && !qa.began) {
             qa.began = now();
+            qa.lacking = lacking(qa.prepare.config);
             trouble();
           }
         });
@@ -383,6 +385,13 @@ const openPage = (page, url) => (async () => {
         channel.send = data => { way.sent++; send.call(channel, data); };
         return channel;
       }
+    };
+    // What is not here of the enemies in this chapter of a stage, or in a survival game. Music can be late.
+    const lacking = ({mode, map}) => {
+      const isHere = path => { try { return !!Module.FS.readFile(path); } catch { return false; } };
+      const groups = mode ? Module.battleAssets([], -1, map, 0).groups : [];
+      return groups.filter(({kind, stage}) => kind === 'wave' && Math.floor(stage / 10) === Math.floor(map / 10))
+        .flatMap(({paths}) => paths).filter(path => !window.isMusic(path) && !isHere(path));
     };
     // What is planned to happen to this page after the start of the match, see `games`.
     const trouble = () => {
@@ -533,11 +542,16 @@ const enter = async (page, {name, edition, guests, code, server, direct, bare, l
 };
 
 // The host lets the guests in when everybody is there already, thinks better of it, and lets them in again. The others may
-// still be busy with the first time.
-const invite = async page => {
+// still be busy with the first time. A host with a `bare` site is asked as well.
+const invite = async (page, bare) => {
   for (const along of ['1', '0', '1']) {
     await page.waitForSelector('#net-guests:not([disabled])', {timeout: 60000});
     await page.selectOption('#net-guests', along);
+    if (bare && !await page.evaluate(() => window.qa.asked)) {
+      await page.waitForSelector('#netFetch', {timeout: 30000});
+      await page.evaluate(() => { window.qa.asked = performance.now(); });
+      await page.click('#netFetch');
+    }
     await page.waitForFunction(along => document.getElementById('net-guests')?.value === along, along, {timeout: 60000});
   }
 };
@@ -569,7 +583,7 @@ const choose = async (page, {rules, seat, lockstep, span}) => {
   const {slot, players: {length}, guests = []} = await page.evaluate(() => window.qa.room);
   const listed = ({fighter, home}) => String(fighter + span * (guests.indexOf(home) + 1));
   if (rules) {
-    for (const key of ['mode', 'map', 'difficulty', 'hp']) await page.selectOption('#net-' + key, String(rules[key]));
+    for (const key of ['mode', 'map', 'difficulty', ...(rules.mode ? [] : ['hp'])]) await page.selectOption('#net-' + key, String(rules[key]));
     if (lockstep && !rules.mode) await page.selectOption('#net-sync', '0');
     for (const [i, bot] of rules.bots.entries()) {
       await page.click('#netBot');
@@ -593,11 +607,11 @@ const start = async page => {
   await page.click('#netStart');
 };
 const outcome = page => page.evaluate(() => {
-  const {ended, finish, checks, pressed, prepare, errors, room, corrected, away, shown, ways, seen, notice, still} = window.qa;
+  const {ended, finish, checks, pressed, prepare, errors, room, corrected, away, shown, ways, seen, notice, still, lacking} = window.qa;
   const {onlineFrame, fighters} = window.__lf2KateWeb.getState();
   return {ended, finish, checks: checks?.length, pressed, delay: prepare?.config.delay, rollback: !!prepare?.rollback, errors,
     phase: room?.phase, at: onlineFrame, hp: fighters.map(f => f.hp), hidden: document.hidden, corrected, away, shown, seen,
-    direct: ways.map(({open, got, sent}) => [open, got, sent]), notice, still: still?.map(Math.round)};
+    direct: ways.map(({open, got, sent}) => [open, got, sent]), notice, still: still?.map(Math.round), lacking};
 });
 // Waits until the match has ended, or until there is no point in it.
 async function theEnd(stopped) {
@@ -709,6 +723,10 @@ games.push(...[
   // The guests only come when everybody is in the room.
   {edition: 'ntsd', guests: ['ver3'], players: ['web', 'page'], late: true, what: 'late-guests'},
   {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], late: true, bare: {page: 'ver1'}, what: 'page-takes-late-guests'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], late: true, bare: {web: 'ver3'}, what: 'web-takes-late-guests'},
+  // The whole chapter has to be there, or all waves.
+  {edition: 'ver1', players: ['web', 'page'], mode: 1, bots: 0, bare: {page: 'vanilla'}, what: 'page-takes-chapter'},
+  {edition: 'ver2', players: ['web', 'page'], mode: 2, bots: 0, bare: {page: 'vanilla'}, what: 'page-takes-waves'},
 ].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
@@ -729,7 +747,7 @@ function rulesOf(game, known) {
   const {n, mode, bots, players, stage, hp = 500} = game, {maps, stages} = known;
   if (mode === undefined) return;
   // Behind the last stage comes the ending, so that a match which is not lost does not go on for an hour.
-  return {mode, map: mode === 2 ? 50 : mode ? stage ?? stages.at(-1) : some(maps, n), difficulty: -1, hp,
+  return {mode, map: mode === 2 ? 50 : mode ? stage ?? stages.at(-1) : some(maps, n), difficulty: -1, hp: mode ? 500 : hp,
     bots: Array.from({length: bots}, (_, i) =>
       ({...pick(game, known, players.length + i, 7 * n + 3 * i + 5), team: mode ? 1 : i % 4 + 1}))};
 }
@@ -785,7 +803,7 @@ async function play(game, line, known) {
   if (web) {
     await browse(everybodyHere, players.length);
     if (late) {
-      await browse(invite);
+      await browse(invite, bare.web);
       await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
     }
     await browse(ready);
@@ -796,7 +814,7 @@ async function play(game, line, known) {
   const ends = Promise.all(others.map(async player => {
     if (blamed(player) && reload !== player) return {player};
     const said = await hears(player, m => m.frame !== undefined, 'the end of the match', 1200);
-    const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown', 'took'].some(key => key in m);
+    const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown', 'took', 'lacking'].some(key => key in m);
     const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', Object.keys(bare).length ? 900 : 60);
     assert.equal(exit, 0, player + ' failed');
     for (;;) {
@@ -821,7 +839,7 @@ async function play(game, line, known) {
   }
   const all = await ends;
   if (web) all.unshift({player: 'web', ...votes(page), corrected: page.corrected, away: page.away, direct: page.direct,
-    shown: page.shown, still: page.still, took: page.took, local: page.local});
+    shown: page.shown, still: page.still, took: page.took, local: page.local, lacking: page.lacking});
   for (const player of others.filter(blamed)) line.send(line.players.indexOf(player), {id: n, stop: true});
   const by = key => Object.fromEntries(all.filter(one => one[key]?.length || one[key] > 0).map(one => [one.player, one[key]]));
   const told = {seconds: Math.round((Date.now() - began) / 1000), after: page?.ended.after, seen: page?.seen,
@@ -844,7 +862,7 @@ async function play(game, line, known) {
   for (const one of all) assert.deepEqual([one.frame, one.hash, one.result], [frame, hash, result], one.player);
   assert.ok(!page || !lockstep || !page.rollback, 'the match was not in lockstep');
   if (Object.values(without).includes('rb')) assert.ok(!page.rollback, 'the match was with rollback');
-  else if (game.what) assert.ok(all.every(one => one.corrected), 'the match was not with rollback');
+  else if (game.what && !mode) assert.ok(all.every(one => one.corrected), 'the match was not with rollback');
   // In lockstep the relay has compared everybody at the start and every 60 frames since, or the match would not have gone on.
   assert.ok(!page || page.rollback || page.checks === Math.floor((frame - 1) / 60) + 1, 'the page has left out a comparison');
   for (const [player, {ms, silent}] of Object.entries(lost)) {
@@ -856,7 +874,8 @@ async function play(game, line, known) {
     }
   }
   for (const player of Object.keys(bare)) {
-    const {took: [, bytes, , more], local} = all.find(one => one.player === player);
+    const {took: [, bytes, , more], local, lacking} = all.find(one => one.player === player);
+    assert.ok(!lacking?.length, `${player} has begun without ` + lacking);
     assert.ok(bytes > 1e6, `${player} has only got ${bytes} bytes`);
     assert.equal(more, bytes, player + ' has got files again');
     const mine = bare[player] === edition;

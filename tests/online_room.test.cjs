@@ -1967,12 +1967,13 @@ test('a room of one\'s own can only have what the page has', async () => {
 });
 
 // A host and others in a room without guests. What the engines say depends on who is along.
-async function party(...others) {
+const party = (...others) => gathering({}, ...others);
+async function gathering(...everybody) {
   const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
   const rooms = new Rooms(), own = ({guests}) => BUILD.slice(0, 12) + (guests.length ? 'feed' : 'beef').padEnd(52, '0');
   const open = ({files = {}, ...loaded} = {}) =>
     pageOf(rooms, TOGETHER, own, {}, {edition: 'ver3', known: KNOWN, exchange: files && exchangeOf(files), ...loaded});
-  const pages = [open(), ...others.map(open)];
+  const pages = everybody.map(open);
   for (const [i, page] of pages.entries()) {
     page.get('onlineToggle').onclick();
     page.get('netName').value = ['房主', '客人', '朋友'][i];
@@ -2097,6 +2098,7 @@ test('the guests stay as they were if the relay does not take the change or neve
   let held;
   host.loaded.mounting = () => new Promise(done => { held = done; });
   host.choose('net-guests', 1);
+  await settle();
   state.members[1].files = undefined;
   held();
   host.loaded.mounting = null;
@@ -2111,6 +2113,7 @@ test('the guests stay as they were if the relay does not take the change or neve
   host.loaded.mounting = () => new Promise(done => { held = done; });
   host.get('onlineToggle').onclick();
   host.choose('net-guests', 1);
+  await settle();
   host.cut();
   held();
   host.loaded.mounting = null;
@@ -2130,5 +2133,53 @@ test('the panel says why the guests cannot be changed', async () => {
   alone.loaded.lacks = ['guest:ntsd'];
   alone.choose('net-difficulty', 0);
   alone.choose('net-mode', 1);
-  assert.match(alone.get('netMain').html, /这个网站没有ntsd 角色的文件，不能打开互联/);
+  assert.match(alone.get('netMain').html, /这个网站没有ntsd 角色的文件，房间里也没有人能给，不能打开互联/);
+});
+
+test('a host who lacks the guests gets them from somebody in the room first', async () => {
+  const lacks = {files: {missing: ['guest:ntsd']}, lacks: ['guest:ntsd']};
+  const {state, pages: [host, guest], settle, builds} = await gathering(lacks, {files: {share: () => ['ver3', 'guest:ntsd']}});
+  const {exchange} = host.loaded;
+  assert.equal(host.get('netMain').html.includes('不能打开互联'), false);
+
+  // The host may think better of it, before and after having agreed.
+  host.choose('net-guests', 1);
+  await settle();
+  assert.match(host.get('netMain').html, /<b>这个网站没有 火影 NTSD 的角色<\/b>[^]*>不打开了<[^]*>取文件</);
+  host.get('netLeave').onclick();
+  await settle();
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  host.choose('net-guests', 1);
+  await settle();
+  host.get('netFetch').onclick();
+  await settle();
+  assert.match(host.get('netTitle').textContent, /正在取文件/);
+  assert.match(host.get('netMain').html, /客人<\/span>\s*<span>可以传给你/);
+  host.get('netStay').onclick();
+  await settle();
+  exchange.takes[0].done();
+  exchange.missing = ['guest:ntsd'];
+  await settle();
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.deepEqual([state.guests, builds(), host.loaded.switched, state.members.length], [[], 'beef beef', [], 2]);
+
+  // Nobody hears of it before the host has them. A line that breaks ends it as well.
+  host.choose('net-guests', 1);
+  await settle();
+  host.cut();
+  await host.redial();
+  await settle();
+  exchange.takes[1].done();
+  exchange.missing = ['guest:ntsd'];
+  await settle();
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.deepEqual([state.guests, builds(), guest.loaded.switched], [[], 'beef beef', []]);
+
+  host.choose('net-guests', 1);
+  await settle();
+  exchange.takes[2].done();
+  await settle();
+  assert.deepEqual([state.guests, builds(), host.loaded.switched, guest.loaded.switched], [['ntsd'], 'feed feed', [['ver3', 'ntsd']], [['ver3', 'ntsd']]]);
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.match(host.get('netMain').html, /netLeft/);
 });

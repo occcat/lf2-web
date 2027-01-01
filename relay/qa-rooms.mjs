@@ -681,10 +681,14 @@ async function play(game, line, known) {
     ...Object.fromEntries(['corrected', 'still', 'away', 'shown', 'direct'].map(key => [key, by(key)]))};
   const seen = all.filter(one => one.player === 'web' || one.player === 'page');
   if (!decided) {
+    // The relay tells the seat of a page that was loaded again, in the words of any cancelled match. The others show
+    // who it was: the desktop program by the number of the seat, a page by the name in the room.
+    const english = reload ? /^Player \d left the match\. The match is over\.$/ : new RegExp(`^${ENGLISH[reason].replace(/\./g, '\\.')}$`);
     for (const {player, reason: said} of all) {
-      if (!blamed(player)) assert.ok([reason, ENGLISH[reason]].includes(said), player + ' was told: ' + said);
+      if (!blamed(player)) assert.ok(said === reason || english.test(said), player + ' was told: ' + said);
     }
-    assert.equal(page.notice, reason, 'what the page shows');
+    if (reload) assert.match(page.notice, /^\S.* 离开了对局，本局已结束$/u, 'what the page shows');
+    else assert.equal(page.notice, reason, 'what the page shows');
     say({game: game.name, reason, ...told, back: all.find(one => one.back)?.back});
     return;
   }

@@ -1175,12 +1175,14 @@ test('a result that was told before the line was lost counts, and telling it aga
 
 test('whoever was away when the match ended hears how, before the room', () => {
   const done = {type: 'finish', frame: 900, hash: 7, result: 2};
-  const ends = {
-    '对局结束': (g, [a, c]) => { for (const p of [a, c]) p.post({...g, ...done}); },
-    '本局已取消，回到准备区': (g, [a]) => a.post({...g, type: 'abort'}),
-    '第 60 帧状态不一致，本局已停止': (g, [a]) => a.post({...g, type: 'desync', frame: 60}),
-  };
-  for (const [reason, end] of Object.entries(ends)) {
+  const off = '本局已取消，回到准备区';
+  const ends = [
+    ['对局结束', (g, [a, c]) => { for (const p of [a, c]) p.post({...g, ...done}); }],
+    [off, (g, [a]) => a.post({...g, type: 'abort'})],
+    [off, (g, [, c]) => c.post({...g, type: 'abort', away: true}), 2],
+    ['第 60 帧状态不一致，本局已停止', (g, [a]) => a.post({...g, type: 'desync', frame: 60})],
+  ];
+  for (const [reason, end, from] of ends) {
     const {team: [a, b, c], rooms, room, fresh, begin} = holding(), g = begin();
     b.post({...g, ...done});
     let {ticket} = b.last('seat');
@@ -1195,7 +1197,7 @@ test('whoever was away when the match ended hears how, before the room', () => {
     };
     const back = again(g.game);
     assert.deepEqual(types(back), ['seat', 'ended', 'room']);
-    assert.deepEqual(back.last('ended'), {type: 'ended', reason, result: reason === '对局结束' ? 2 : undefined});
+    assert.deepEqual(back.last('ended'), {type: 'ended', reason, result: reason === '对局结束' ? 2 : undefined, from});
     assert.deepEqual(back.last('ended'), a.last('ended'));
     assert.equal(back.last('room').phase, 'lobby');
     // Only whoever still has that match has to know.
@@ -1207,6 +1209,32 @@ test('whoever was away when the match ended hears how, before the room', () => {
     a.post({game: a.last('prepare').game, epoch: 1, type: 'abort'});
     assert.deepEqual(types(again(g.game)), ['seat', 'room'], 'the one before is forgotten');
   }
+});
+
+test('a page that is closed says so, and the others hear whose it was', () => {
+  // The words stay those of a cancelled match: an older client shows them as they are.
+  const off = '本局已取消，回到准备区';
+  for (const rollback of [true, false]) {
+    const {team, room, begin} = rollback ? holding() : apart([0, 0, 0]), g = begin();
+    team[1].post({...g, type: 'abort', away: true});
+    for (const p of team) {
+      assert.deepEqual(p.events.slice(-2).map(({type}) => type), ['ended', 'room']);
+      assert.deepEqual(p.last('ended'), {type: 'ended', reason: off, result: undefined, from: 1});
+    }
+    // The seat is still there. Only the match is over.
+    assert.deepEqual([room.phase, room.members.length, team[1].last('room').players.map(p => p.ready)], ['lobby', 3, [false, false, false]]);
+  }
+  // Only `true` means it. With everything else nobody is named.
+  for (const away of [false, 1, 'true', null, {}]) {
+    const {team, begin} = holding(), g = begin();
+    team[2].post({...g, type: 'abort', away});
+    for (const p of team) assert.deepEqual(p.last('ended'), {type: 'ended', reason: off, result: undefined, from: undefined});
+  }
+  // Nobody can say it for a match that is not the one being played.
+  const {team, room, begin} = holding(), g = begin();
+  team[0].post({...g, game: 'other', type: 'abort', away: true});
+  team[0].post({...g, epoch: g.epoch + 1, type: 'abort', away: true});
+  assert.deepEqual([room.phase, team[1].last('ended')], ['playing', undefined]);
 });
 
 test('nobody runs out of time while somebody is away, and then everybody has all of it again', () => {

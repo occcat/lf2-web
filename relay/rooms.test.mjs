@@ -1625,9 +1625,15 @@ test('a signal goes to one player of a rollback match, and only between those wh
     other.team[0].post({...other.prepare(), ...hello});
     assert.equal(other.team[1].last('signal'), undefined, rollback ? 'nobody can use it' : 'the relay leads');
   }
+
+  // One about files goes by the number of the player instead, which begins with 1. Neither is taken for the other.
+  const {team: [x, y], ...pair} = apart([1, 1], {}, {}, () => ({rtc: 1, files: 1})), match = pair.prepare();
+  for (const message of [{...match, ...hello}, {...match, ...hello, to: 2}, {...hello, to: 2}, hello]) x.post(message);
+  assert.deepEqual(y.events.filter(e => e.type === 'signal'),
+    [{type: 'signal', ...match, from: 0, data: 'AAAA'}, {type: 'signal', from: 1, data: 'AAAA'}]);
 });
 
-test('in the lobby a signal goes by the number of the player, between those who can get files', () => {
+test('a signal that names no match goes by the number of the player, between those who can get files', () => {
   const {team, rooms, room, fresh, mine, code} = hosting(1, [], {bots: []}, {files: 1, rtc: 1}), [a] = team;
   const more = also => {
     const p = fresh();
@@ -1661,20 +1667,31 @@ test('in the lobby a signal goes by the number of the player, between those who 
   a.post({...hello, data: 'BBBB'});
   assert.deepEqual(heard()[1].map(m => m.data), ['BBBB']);
 
-  // A match has its own.
-  for (const p of [c, d]) p.post({type: 'leave'});
-  for (const p of [a, b]) p.post({type: 'ready', ready: true});
+  // It may still be on its way when a match begins. Those of the match itself go by the seat, and only if it is a rollback
+  // match.
+  c.post({type: 'leave'});
+  team.splice(2, 1);
+  for (const p of team) p.post({type: 'ready', ready: true});
   a.post({type: 'start'});
   assert(room.game);
-  heard();
-  a.post(hello);
-  assert.deepEqual(heard(), none);
   const {id: game, epoch} = room.game;
+  for (const start of [false, true]) {
+    if (start) for (const p of team) p.post({type: 'check', game, epoch, frame: 0, hash: 1});
+    assert.equal(room.phase, start ? 'playing' : 'sync');
+    heard();
+    a.post(hello);
+    b.post({...hello, to: first});
+    assert.deepEqual(heard(), [[{type: 'signal', from: third, data: 'AAAA'}], [{type: 'signal', from: first, data: 'AAAA'}], []]);
+    a.post({...hello, to: 1});
+    d.post({...hello, to: first});
+    a.post({...hello, game, epoch, to: 1});
+    assert.deepEqual(heard(), [[], [], []]);
+  }
   b.post({type: 'abort', game, epoch});
   rooms.detach(b);
   heard();
   a.post(hello);
-  assert.deepEqual(heard(), none);
+  assert.deepEqual(heard(), [[], [], []]);
 });
 
 test('the longest signal goes through every transport', {timeout: 10000}, async t => {
@@ -1832,7 +1849,7 @@ test('a room without guests says nothing of them', () => {
     assert.equal(a.last('prepare').slots[2], 52 | 2 << 16 | 1 << 24);
     assert.doesNotMatch(JSON.stringify([a.events, b.events, x.events]), /guests|home/);
     assert.deepEqual(Object.keys(a.last('prepare')), ['type', 'epoch', 'game', 'seed', 'frame', 'config', 'slots', 'slot']);
-    assert.deepEqual(Object.keys(a.last('room')), ['type', 'code', 'edition', 'config', 'phase', 'players', 'slot']);
+    assert.deepEqual(Object.keys(a.last('room')), ['type', 'code', 'edition', 'build', 'config', 'phase', 'players', 'slot']);
     ready();
     assert.doesNotMatch(JSON.stringify([code, team[0].events]), /guests|home/);
   }
@@ -1975,8 +1992,8 @@ test('the host changes the guests in the lobby, and everybody has to catch up be
   ready();
   change();
   for (const p of [a, b, c]) {
-    const {guests, players, config: rules} = p.last('room');
-    assert.deepEqual([guests, rules.bots, stale(p)], [['ntsd'], bots, [undefined, true, true]]);
+    const {guests, build, players, config: rules} = p.last('room');
+    assert.deepEqual([guests, build, rules.bots, stale(p)], [['ntsd'], data('22222222'), bots, [undefined, true, true]]);
     assert(players.every(player => !player.ready));
   }
   const x = fresh();
@@ -2143,7 +2160,7 @@ test('a relay that passes no files on treats everybody like an older client', ()
   assert.equal(rooms.passes.size, 0);
 });
 
-test('over UDP a room does not say who lends what, and everybody else hears it', {timeout: 10000}, async t => {
+test('over UDP a room does not say who lends what or what data it has, and everybody else hears it', {timeout: 10000}, async t => {
   const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
   t.after(s.close);
   const mine = {...base, name: '霧'.repeat(16), files: 1, share: everything};
@@ -2158,6 +2175,7 @@ test('over UDP a room does not say who lends what, and everybody else hears it',
     let room;
     do room = await c.get('room'); while (room.players.length < 4);
     assert.deepEqual(room.players.map(({share}) => share), Array(4).fill(i === 3 ? undefined : everything));
+    assert.deepEqual([room.build, 'build' in room], i === 3 ? [undefined, false] : [base.build, true]);
     assert.deepEqual(room.players.map(({id}) => id), [1, 2, 3, 4]);
   }
 });

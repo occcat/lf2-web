@@ -42,13 +42,14 @@ const reject = (peer, error) => peer.send({type: 'error', error});
 const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
 function publish(room) {
   const news = room.news = {
-    type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
+    type: 'room', code: room.code, edition: room.edition, build: room.build, ...company(room), config: room.config,
     phase: room.phase, players: room.members.map(m => ({name: m.name, team: m.team, ...cast(m), ready: m.ready,
       connected: !!m.peer, ...(m.rb && {rb: m.rb}), ...(m.rtc && {rtc: m.rtc}), ...(m.files && {id: m.id}),
       ...(m.share.length && {share: m.share}), ...(m.build !== room.build && {stale: true})})),
   };
-  // What everybody lends would not fit in a packet. Whoever is there over UDP has no way to get files anyway.
-  const short = {...news, players: news.players.map(({share, ...player}) => player)};
+  // What everybody lends would not fit in a packet, and `build` hardly. Whoever is there over UDP has no way to get files
+  // anyway.
+  const {build, ...short} = {...news, players: news.players.map(({share, ...player}) => player)};
   // A line can turn out to be dead when it is written to. By then everybody has been told, and this is old.
   room.members.forEach((member, slot) => {
     if (room.news === news) member.peer?.send({...(member.peer.channel ? short : news), slot});
@@ -361,8 +362,8 @@ export class Rooms {
       p.share = lending(msg.share);
       return room.game ? undefined : publish(room);
     }
+    if (msg.type === 'signal' && msg.game === undefined) return this.signal(room, p, msg);
     if (!room.game) {
-      if (msg.type === 'signal' && msg.game === undefined) return this.signal(room, p, msg);
       // Sent before the news that the match is over. An error would replace the reason on the player's screen.
       if (matchTypes.has(msg.type)) return;
       if (msg.type === 'select') {
@@ -484,11 +485,12 @@ export class Rooms {
     }
   }
 
-  // Helps two clients to find a direct way to each other, for a match or, in the lobby, for files. It may be lost like a
-  // datagram, so clients have to ask again. Unlike a datagram it does not tell that somebody is playing.
-  signal(room, p, {to, data}) {
-    const {members, game: g} = room;
-    // In the lobby somebody may get another seat at any moment, so there the number of the player counts.
+  // Helps two clients to find a direct way to each other. It may be lost like a datagram, so clients have to ask again.
+  // Unlike a datagram it does not tell that somebody is playing.
+  signal(room, p, {game, to, data}) {
+    // One that names no match is about files. In the lobby somebody may get another seat at any moment, so there the number
+    // of the player counts.
+    const {members} = room, g = game === undefined ? null : room.game;
     const name = m => g ? members.indexOf(m) : m.files ? m.id : -1;
     const other = members.find(m => name(m) === to), from = name(p);
     if (!other || other === p || to < 0 || from < 0 || typeof data !== 'string' || !SIGNAL.test(data)) return;

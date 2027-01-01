@@ -297,3 +297,36 @@ test('an engine that knows no guests gets none', async () => {
   const Module = await engine({memory: new WebAssembly.Memory({initial: 1})});
   assert.deepEqual(plain(Module.setGuests(['ntsd'])), []);
 });
+
+test('the engine looks at files that others have given, and hears whose the edition is', async () => {
+  const memory = new WebAssembly.Memory({initial: 1}), held = new Map(), log = [];
+  const textAt = (ptr, len) => Buffer.from(memory.buffer, ptr, len).toString();
+  let end = 64;
+  const answer = 30000;
+  const Module = await engine({
+    memory,
+    lf2_vfs_alloc(size) { const at = end; end += size; held.set(at, size); return at; },
+    lf2_vfs_free(ptr) { held.delete(ptr); },
+    lf2_web_check_file(path, pathLen, ptr, len, size) {
+      log.push([textAt(path, pathLen), textAt(ptr, len), size]);
+      return 3;
+    },
+    lf2_web_sha256(ptr, len) {
+      Buffer.from(memory.buffer, answer).write(`sum of ${textAt(ptr, len)}\0`);
+      return answer;
+    },
+    lf2_web_set_borrowed(borrowed) { log.push(borrowed); },
+  });
+  assert.equal(Module.canBorrow(), true);
+  assert.equal(Module.checkGiven('sprite/a.bmp', new Uint8Array(Buffer.from('packed')).buffer, 1234), 3);
+  assert.equal(Module.sha256(new Uint8Array(Buffer.from('abc')).buffer), 'sum of abc');
+  assert.equal(Module.sha256(new ArrayBuffer(0)), 'sum of ');
+  Module.setBorrowed(true);
+  Module.setBorrowed(false);
+  assert.deepEqual(log, [['sprite/a.bmp', 'packed', 1234], 1, 0]);
+  assert.equal(held.size, 0, 'the memory is given back');
+
+  const old = await engine({memory});
+  assert.deepEqual([old.canBorrow(), old.sha256(new ArrayBuffer(0))], [false, null]);
+  old.setBorrowed(false);
+});

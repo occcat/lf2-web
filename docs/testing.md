@@ -30,6 +30,7 @@ python -m unittest discover -s tests -v
 node --test tests/*.test.cjs
 node --check web/lf2_loader.js
 node --check web/assets.js
+node --check web/share.js
 node --check web/direct.js
 node --check web/online.js
 for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
@@ -55,6 +56,7 @@ Python 脚本读写文本、与子进程交换文本时都要显式指定 `encod
 python tools/build_engine.py --release --qa --desktop-check
 cmp web/index.html dist/index.html
 cmp web/assets.js dist/assets.js
+cmp web/share.js dist/share.js
 cmp web/direct.js dist/direct.js
 cmp web/online.js dist/online.js
 cmp web/lf2_loader.js dist/lf2_kate.js
@@ -436,6 +438,7 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
   | `lf2-app` 的 `net_lobby` | 大厅里填中继地址和房间号，房间画面的光标与按键 |
 
 - 改动网页的房间面板、延迟显示、播放、直连或重连时，跑 `node --test tests/online_room.test.cjs tests/direct.test.cjs tests/lf2_loader.test.cjs`，数秒完成。它用假的引擎、时钟和中继消息运行 `web/online.js`，覆盖均匀播放时的核对与输入、隐藏页面、旧中继、出结果之后、延迟显示不重画面板和自动输入缓冲。回滚对局另有：同步方式一行与退回锁步的原因、数据报的收发和分条、结果只报一次、失步和断线、后台时钟，以及两页经真实中继走完一局。掉线后接着打也用真实中继的房间逻辑：对局和直连不停、重连后补发没送到的结论、开打之前断线、回来时本局已经结束、等到超时、关闭页面，以及旧中继上仍然立即结束。假引擎只核对调用次序，不证明各端状态相同，那由 `qa-wasm.mjs --rollback` 检查。
+- `tests/share.test.cjs` 检查 [web/share.js](../web/share.js)：对方的清单逐项改错都不收，应答切成任意长短都能拆开，凑批和上限，急用的插到前面，给错的人不再问，断线、繁忙和没人能给各怎样处理，以及几个人经假中继接力传一个版本。数秒完成，不需要资源和引擎。它不证明引擎打得开真实的文件，也不测速度。
 - `tests/direct.test.cjs` 用假的 `RTCPeerConnection` 检查 [web/direct.js](../web/direct.js)：地址先于描述到达、长描述分片、信令丢失后重试、断开后重建、上一局的连接不留下任何消息，以及没有 WebRTC 的浏览器。它不证明真实的浏览器和网络能连上。改动这个文件后，在两个标签页里打一局回滚对局，面板在对方的席位上应显示“直连”，再用 `kill -STOP` 暂停中继十几秒（之后 `kill -CONT` 恢复），对局应当不停。直接结束中继进程会连房间一起丢掉，不能这样试。
 - 新旧版本不能互相回滚联机。模拟规则或 `state_hash64` 的算法变了，引擎指纹随之改变，双方开局时就会得到[版本不同的提示](online.md#版本不同时)，不需要递增协议版本。验证时各端使用同一次构建。
 - L2 按前文运行 `python tools/build_engine.py --release --qa`。实际玩法验证需本地资源，留出几分钟 CPU 和四个独立 Wasm 实例的内存。

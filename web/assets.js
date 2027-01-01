@@ -246,6 +246,8 @@ window.createAssetCache = ({indexedDB, storage, subtle, digest = () => null, tim
     // The same for a file from another player, where the number of bytes proves nothing.
     isExactly: async (sha256, bytes) => sha256.length === 64 && await sha256Of(bytes) === sha256,
 
+    canCheck: () => !!(subtle || digest(new ArrayBuffer(0))),
+
     // Those of `urls` whose files would have to come from somewhere. Only after `ready`.
     lacks: urls => [...new Set(urls)].filter(url => !isHere(assetName(url))),
 
@@ -372,8 +374,8 @@ window.createBorrowed = ({indexedDB, assets, timeout = 3000}) => {
   // Whoever has all of an edition also has what it needs as a guest.
   function find(of) {
     const found = [lists.get(of), of.startsWith('guest:') && lists.get(editionOf(of))].filter(Boolean);
-    const parts = found.map(list => part(of, list));
-    return parts.find(list => !lacks(list)) ?? parts[0] ?? null;
+    const parts = found.map(list => part(of, list)).filter(({paths}) => paths.length);
+    return parts.sort((a, b) => lacks(a) - lacks(b))[0] ?? null;
   }
 
   return {

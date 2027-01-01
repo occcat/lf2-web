@@ -397,6 +397,25 @@ async function borrow(disk, options) {
   return {assets, borrowed, take};
 }
 
+test('files from other players are of no use where nothing can check them', async () => {
+  const digest = bytes => createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
+  assert.equal((await borrow(null)).assets.canCheck(), true);
+  assert.equal((await borrow(null, {subtle: undefined})).assets.canCheck(), false);
+  assert.equal((await borrow(null, {subtle: undefined, digest})).assets.canCheck(), true);
+});
+
+test('of two lists for a guest, the one counts that lacks less', async () => {
+  const {borrowed, take} = await borrow(fakeDisk());
+  const whole = given('ver3', ['a', 'b', 'c'], ['a', 'b']), part = given('guest:ver3', ['a', 'd']);
+  await take(whole, whole.files.slice(0, 1));
+  await take(part);
+  assert.deepEqual(plain(borrowed.find('guest:ver3').paths), ['a.bmp', 'd.bmp']);
+  await take(given('guest:ver3', ['a', 'd', 'e']), []);
+  await take(whole);
+  assert.deepEqual(plain(borrowed.find('guest:ver3').paths), ['a.bmp', 'b.bmp']);
+  assert.equal(borrowed.isComplete('guest:ver3'), true);
+});
+
 test('what another player has given is still there the next time', async () => {
   const disk = fakeDisk();
   const own = asset('own'), ver3 = given('ver3', ['a', 'b', 'c'], ['a', 'b']);

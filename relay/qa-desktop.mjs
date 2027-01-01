@@ -447,15 +447,17 @@ function onlyHas(edition) {
   return {root, own, borrowed: path.join(root, 'borrowed')};
 }
 
-// Somebody joins who has another edition only. Everything that the room plays comes from a third player, who has it, and
-// then they fight it out. The next time nothing has to come.
-async function lent(edition) {
+// Somebody joins who has another edition only. Everything that the room plays comes from a third player, who has it. The
+// match begins as soon as its own files are there, and the others come meanwhile. It goes on until somebody has won, or
+// in a stage for `frames` frames. The next time only the rest has to come, and after that nothing.
+async function lent(edition, mode = 0, frames = Infinity) {
   const mine = edition === 'vanilla' ? 'ver1' : 'vanilla', place = onlyHas(mine);
-  // As fast as it goes. What the limits do is for qa-files and the tests of the relay.
-  const server = await listen({port: 0, tcpPort: 0, udpPort: 0, files: {rate: 1e9, playing: 1e9, total: 1e9}});
+  // Fast enough not to wait for long, and slow enough for something to be left when the match begins. What the limits do
+  // is for qa-files and the tests of the relay.
+  const server = await listen({port: 0, tcpPort: 0, udpPort: 0, files: {rate: 3e6, playing: 3e6, total: 1e9}});
   const {Module: m} = await open(edition);
   const build = m.UTF8ToString(m._lf2_web_online_build());
-  const {fighters, maps} = JSON.parse(m.UTF8ToString(m._lf2_web_online_options()));
+  const {fighters, maps, stages} = JSON.parse(m.UTF8ToString(m._lf2_web_online_options()));
   let over = false;
   // Once the match is over, the relay says so again for everybody who leaves.
   const web = page(server, 'ws', msg => over && msg.type === 'ended'), natives = [];
@@ -466,41 +468,61 @@ async function lent(edition) {
     return native;
   };
   const needy = ['--assets', place.own, '--borrowed', place.borrowed, '--room-fetch'];
+  // When it had the game data, when its match began and when it had everything, as places in what it says.
+  const steps = native => ['got the game data', 'room match started', ' MB of files in '].map(text => native.log().indexOf(text));
+  const size = native => +native.log().match(/^\[lf2-desktop\] got ([\d.]+) MB of files/m)[1];
+  const isReady = count => r => r.players.length === count && r.players.every((p, slot) => !slot || p.ready && !p.stale);
   try {
     await web.ready;
-    const config = {mode: 0, map: maps[0].id, difficulty: -1, delay: 3,
-      bots: [{fighter: fighters[1], team: 3}, {fighter: fighters[2], team: 3}]};
+    const config = {mode, map: mode ? stages[0] : maps[0].id, difficulty: -1, delay: 3,
+      bots: mode ? [] : [{fighter: fighters[1], team: 3}, {fighter: fighters[2], team: 3}]};
     web.send({v: PROTOCOL, type: 'create', edition, build, name: '网页', fighter: fighters[0], config, files: 1});
     ({code: web.code} = await web.get('seat'));
     const giver = await join();
     await web.until(r => r.players[1]?.share?.includes(edition));
+    const begin = performance.now(), since = () => +((performance.now() - begin) / 1000).toFixed(1);
     const taker = await join(...needy, '--room-fighter', edition + ':' + fighters[3]);
-    const begin = performance.now();
-    await web.until(r => r.players[2]?.stale);
-    web.send({type: 'ready', ready: true});
-    await web.until(r => r.players.length === 3 && r.players.every(p => p.ready && !p.stale));
-    const seconds = (performance.now() - begin) / 1000;
+    await web.until(r => r.players[2] && !r.players[2].stale);
+    const seated = since();
+    await web.until(isReady(3));
+    const ready = since();
     assert.equal(web.room.players[2].fighter, fighters[3]);
+    web.send({type: 'ready', ready: true});
+    await web.until(r => r.players.every(p => p.ready));
     web.send({type: 'start'});
-    const last = await play(web, m, 0);
-    assert.equal((await web.ended()).reason, '对局结束');
+    const last = await play(web, m, 0, frames);
+    const ended = await web.ended();
     over = true;
     for (const native of [giver, taker]) {
       const {frame, hash, result} = await native.said();
-      assert.deepEqual({frame, hash, result}, last);
+      if (mode) assert.deepEqual({hash, result}, {hash: last.hash, result: null});
+      else assert.deepEqual({frame, hash, result}, last);
       assert.equal(await native.exited(), 0);
     }
-    const got = taker.log().match(/^\[lf2-desktop\] got ([\d.]+) MB/m);
-    assert.ok(got, taker.log());
+    assert.equal(ended.reason, mode ? '本局已取消，回到准备区' : '对局结束');
+    const [data, start, all] = steps(taker);
+    assert.ok(data >= 0 && data < start, taker.log());
+    assert.ok(all < 0 || all > start, 'nothing was left when the match began:\n' + taker.log());
     await web.until(r => r.players.length === 1);
 
+    // What did not come in time does so now.
+    let rest = taker;
+    if (all < 0) {
+      const giver = await join();
+      await web.until(r => r.players[1]?.share?.includes(edition));
+      rest = await join(...needy);
+      await web.until(r => r.players[2]?.share?.length === 2);
+      for (const native of [giver, rest]) native.kill();
+      await web.until(r => r.players.length === 1);
+    }
     // There is nobody left who could give anything, and nobody has to.
     const again = await join(...needy);
-    await web.until(r => r.players.length === 2 && r.players[1].ready);
-    assert.doesNotMatch(again.log(), / MB of files/);
+    await web.until(isReady(2));
+    assert.deepEqual(steps(again), [-1, -1, -1]);
     await web.until(r => r.players[1].share?.length === 2);
     assert.deepEqual(web.room.players[1].share, [mine, edition]);
-    console.log(JSON.stringify({edition, lent: +got[1], seconds: +seconds.toFixed(1), frames: last.frame, hash: last.hash}));
+    console.log(JSON.stringify({edition, lent: mode ? 'stage' : 'versus', seated, ready,
+      megabytes: size(rest), during: all >= 0, frames: last.frame, hash: last.hash}));
   } catch (err) {
     natives.forEach(native => console.error(native.log()));
     throw err;
@@ -518,6 +540,7 @@ const editions = process.argv.slice(2);
 if (!editions.length) editions.push('vanilla', 'ver1', 'ver2', 'ver3', 'ntsd');
 for (const edition of editions) {
   await lent(edition);
+  await lent(edition, 1, 240);
   await pageHosts(edition);
   await desktopHosts(edition);
   // These run in real time, most of which passes in waiting.

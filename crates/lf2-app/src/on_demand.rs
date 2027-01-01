@@ -132,6 +132,18 @@ impl Lf2App {
         self.is_prewarming() && !self.is_online() && self.missing_files().next().is_some()
     }
 
+    /// The files of [`Self::wanted_files_json`] in one list, without the music of a jukebox.
+    pub fn wanted_files(&self) -> Vec<String> {
+        let groups = self.on_demand.groups.iter();
+        let groups = groups.filter(|group| group.kind != AssetGroupKind::Jukebox);
+        let next = groups.flat_map(|group| group.paths.iter().map(String::as_str));
+        let absent = next.filter(|path| self.on_demand.is_awaited(&self.vfs, path));
+        let mut listed = HashSet::new();
+        let paths = self.missing_files().chain(absent);
+        let paths = paths.filter(|path| listed.insert(*path));
+        paths.map(str::to_string).collect()
+    }
+
     /// `{"waiting":false,"missing":[..],"next":[{"kind":"wave",..,"paths":[..]},..]}`: the
     /// [missing files](Self::missing_files), and what else of the match has not arrived.
     pub fn wanted_files_json(&self) -> String {

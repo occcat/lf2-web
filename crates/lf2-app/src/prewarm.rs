@@ -16,7 +16,9 @@ use crate::on_demand::LateAsset;
 use crate::scenes::SceneId;
 use crate::stage_hud::{LETTERS, SURVIVAL_LETTERS};
 use lf2_audio::unpacked_wav_len;
-use lf2_core::{FileIdx, GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER};
+use lf2_core::{
+    to_lower_posix_path, FileIdx, GameMode, MAX_BMP_SHEETS, MAX_OBJECTS, TYPE_CHARACTER,
+};
 use lf2_data::{phase_spawns, stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use std::collections::VecDeque;
 
@@ -40,6 +42,14 @@ const BATTLE_TEXTURES: [(&str, bool); 14] = [
 
 /// The built-in arena is drawn from these instead of its layer list.
 const DEFAULT_ARENA_TEXTURES: [&str; 3] = ["BACK99_1.bmp", "BACK99_2.bmp", "BACK99_3.bmp"];
+
+/// Where the pictures are that any battle may show apart from its objects and its arena.
+pub(crate) fn battle_pictures() -> impl Iterator<Item = String> {
+    let names = BATTLE_TEXTURES.iter().map(|(name, _)| name);
+    let names = names.chain(&DEFAULT_ARENA_TEXTURES);
+    let paths = names.map(|name| to_lower_posix_path(&format!("data/ui/{name}")));
+    paths.chain([LETTERS, SURVIVAL_LETTERS].map(to_lower_posix_path))
+}
 
 /// Survival waves repeat their line-up from here on.
 pub(crate) const LAST_DISTINCT_SURVIVAL_WAVE: u32 = 50;

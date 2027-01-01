@@ -2,7 +2,9 @@
 
 mod small_edition;
 
-use lf2_app::asset_query::{battle_assets, AssetGroup, AssetGroupKind, AssetLayers, BattleQuery};
+use lf2_app::asset_query::{
+    battle_assets, AssetGroup, AssetGroupKind, AssetLayers, BattleQuery, RoomAssets,
+};
 use lf2_app::Lf2App;
 use lf2_core::{Edition, GUEST_ID_SPAN};
 use lf2_data::{guest_path, stage_chain, AssetDb, PrewarmSeeds, PrewarmSet};
@@ -143,6 +145,87 @@ fn a_stage_lists_wave_after_wave_and_the_stages_that_follow() {
         "data/ball.wav",
     ]);
     assert_eq!(rest["groups"][1]["paths"], first);
+}
+
+#[test]
+fn a_room_waits_for_the_fighters_and_for_one_chapter() {
+    let app = app();
+    // Of the pictures and sounds that have nothing to do with the edition, the order is not told.
+    let all: Vec<String> = files().into_iter().map(|(path, _)| path).collect();
+    let here = |paths: &[String]| -> Vec<String> {
+        let paths = paths.iter().filter(|path| all.contains(path));
+        paths.cloned().collect()
+    };
+    let davis = [
+        "sprite/davis.bmp",
+        "sprite/davis_1.bmp",
+        "sprite/ball.bmp",
+        "data/davis.wav",
+        "data/ball.wav",
+    ];
+    // Every match may need these.
+    let common = ["data/001.wav", "sprite/stick.bmp"];
+    let versus = app.room_assets(&BattleQuery {
+        objects: vec![11],
+        arena: Some(0),
+        ..Default::default()
+    });
+    assert_eq!(
+        versus.page,
+        [
+            "data/ui/charmenu.bmp",
+            "data/ui/rface.bmp",
+            "sprite/davis_f.bmp",
+            "sprite/woody_f.bmp",
+            "sprite/unused_f.bmp",
+            // That of "Random".
+            "sprite/sys/davis_s.bmp",
+            "sprite/davis_s.bmp",
+            "sprite/woody_s.bmp",
+            "sprite/unused_s.bmp",
+        ]
+    );
+    let arena = ["bg/wall.bmp", "bg/shadow.bmp"];
+    assert_eq!(
+        here(&versus.opening),
+        [&common[..], &davis, &arena].concat()
+    );
+    for needed in [
+        "data/ui/bars.bmp",
+        "data/ui/score_board1.bmp",
+        "data/085.wav",
+    ] {
+        assert!(versus.opening.iter().any(|path| path == needed), "{needed}");
+    }
+    // The stages in the order in which they are played, and then the other fighters. The music can
+    // come at any time.
+    let enemies = [
+        "sprite/unused.bmp",
+        "sprite/unused_1.bmp",
+        "data/unused.wav",
+    ];
+    let woody = ["sprite/woody.bmp", "sprite/woody_1.bmp", "data/woody.wav"];
+    assert_eq!(
+        here(&versus.later),
+        [&["bg/hall.bmp"][..], &enemies, &["bg/roof.bmp"], &woody].concat()
+    );
+
+    // The next chapter has another arena.
+    let stage = app.room_assets(&BattleQuery {
+        objects: vec![11],
+        stage: Some(0),
+        ..Default::default()
+    });
+    let hall = ["bg/hall.bmp", "bg/shadow.bmp"];
+    assert_eq!(
+        here(&stage.opening),
+        [&common[..], &davis, &hall, &enemies].concat()
+    );
+    assert_eq!(stage.later[0], "data/m_join.wav");
+    assert_eq!(here(&stage.later)[0], "bg/roof.bmp");
+    let empty = Lf2App::new(Edition::Vanilla, true);
+    let nothing = empty.room_assets(&BattleQuery::default());
+    assert_eq!(nothing, RoomAssets::default());
 }
 
 #[test]

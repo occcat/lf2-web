@@ -13,9 +13,10 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use lf2_core::constants::Edition;
-use lf2_core::vfs::MemoryVfs;
+use lf2_core::vfs::{to_lower_posix_path, MemoryVfs};
 use lf2_data::guest_path;
 use lf2_stream::{Borrowed, BorrowedStore, GuestList, ShareSet, SharedFile, SharedManifest};
 use serde_json::Value;
@@ -57,12 +58,42 @@ pub struct Found {
     pub borrowed: bool,
 }
 
+/// Sets of files from other players, with what belongs to them.
+pub(crate) type Parts = Arc<Vec<(ShareSet, Borrowed)>>;
+
+/// Whether the game cannot run without the file at `path`. Any other one may come later.
+pub(crate) fn is_game_data(path: &str) -> bool {
+    matches!(path.rsplit_once('.'), Some((_, "dat" | "txt")))
+}
+
+/// The files of `parts` and where the engine looks for them, in lower case.
+pub(crate) fn places(
+    parts: &[(ShareSet, Borrowed)],
+) -> impl Iterator<Item = (String, &SharedFile)> {
+    parts.iter().flat_map(|(set, content)| {
+        let guest = match set {
+            ShareSet::Edition(_) => None,
+            ShareSet::Guest(guest) => Edition::from_key(guest),
+        };
+        content.manifest.files().iter().map(move |file| {
+            let path = match guest {
+                Some(guest) => guest_path(guest, &file.path),
+                None => file.path.clone(),
+            };
+            (to_lower_posix_path(&path), file)
+        })
+    })
+}
+
 /// See the [module](self).
 #[derive(Clone, Debug)]
 pub struct Library {
     own: PathBuf,
     start: Edition,
     borrowed: Option<BorrowedStore>,
+    /// What is still coming from the others in a room. Its game data are in the folder for that,
+    /// and whatever else is there by now.
+    incoming: Option<Parts>,
 }
 
 impl Library {
@@ -74,6 +105,7 @@ impl Library {
             own,
             start,
             borrowed,
+            incoming: None,
         }
     }
 
@@ -92,7 +124,48 @@ impl Library {
 
     /// Whether `set` is there, as far as that can be told without reading its files.
     pub fn has(&self, set: &ShareSet) -> bool {
-        self.owns(set) || (self.borrowed.as_ref()).is_some_and(|store| store.open(set).is_some())
+        let borrowed = self.borrowed.as_ref();
+        self.owns(set)
+            || self.incoming(set).is_some()
+            || borrowed.is_some_and(|store| store.open(set).is_some())
+    }
+
+    /// Lets `parts` be mounted before all of their files are there.
+    pub(crate) fn set_incoming(&mut self, parts: Option<Parts>) {
+        self.incoming = parts;
+    }
+
+    /// Forgets those that nobody waits for any more, and returns them.
+    pub(crate) fn drop_incoming(&mut self, is_over: impl Fn(&ShareSet) -> bool) -> Vec<ShareSet> {
+        let sets = self.incoming_sets();
+        let (over, rest): (Vec<_>, Vec<_>) = sets.into_iter().partition(is_over);
+        if !over.is_empty() {
+            let parts = self.incoming.take().unwrap_or_default();
+            let parts = parts.iter().filter(|(set, _)| rest.contains(set));
+            let parts: Vec<_> = parts.cloned().collect();
+            self.incoming = (!parts.is_empty()).then(|| Arc::new(parts));
+        }
+        over
+    }
+
+    /// The sets that are still coming.
+    pub(crate) fn incoming_sets(&self) -> Vec<ShareSet> {
+        let parts = self.incoming.iter().flat_map(|parts| parts.iter());
+        parts.map(|(set, _)| set.clone()).collect()
+    }
+
+    /// Where the files of these sets belong, one path per line.
+    pub(crate) fn incoming_paths(&self) -> String {
+        let parts = self.incoming.iter().flat_map(|parts| places(parts));
+        let paths: Vec<String> = parts.map(|(path, _)| path).collect();
+        paths.join("\n")
+    }
+
+    fn incoming(&self, set: &ShareSet) -> Option<&Borrowed> {
+        let mut parts = self.incoming.iter().flat_map(|parts| parts.iter());
+        parts
+            .find(|(part, _)| part == set)
+            .map(|(_, content)| content)
     }
 
     /// The guests that play along with the first edition if nobody names any.
@@ -175,7 +248,7 @@ impl Library {
     }
 
     /// Mounts what came from other players. A damaged file is as bad as a missing one: then there is
-    /// nothing at all.
+    /// nothing at all, unless it is one that may still come.
     fn mount_borrowed(
         &self,
         set: &ShareSet,
@@ -183,15 +256,20 @@ impl Library {
         place: impl Fn(&str) -> String,
     ) -> Option<usize> {
         let store = self.borrowed.as_ref()?;
-        let found = store.open(set)?;
-        let files = found.manifest.files().iter().map(|file| store.read(file));
+        let incoming = self.incoming(set);
+        let found = incoming.cloned().or_else(|| store.open(set))?;
+        let files = found.manifest.files().iter().filter_map(|file| {
+            let bytes = store.read(file);
+            let may_come = incoming.is_some() && !is_game_data(&file.path);
+            (bytes.is_some() || !may_come).then(|| Some((&file.path, bytes?)))
+        });
         let Some(files) = files.collect::<Option<Vec<_>>>() else {
             eprintln!("[lf2-desktop] the borrowed files of {set} are damaged");
             return None;
         };
         let count = files.len();
-        for (file, bytes) in found.manifest.files().iter().zip(files) {
-            vfs.write_file(&place(&file.path), bytes);
+        for (path, bytes) in files {
+            vfs.write_file(&place(path), bytes);
         }
         Some(count)
     }
@@ -427,11 +505,26 @@ pub(crate) mod tests {
     use std::io::Write;
 
     use lf2_data::encrypt_dat;
+    use lf2_render::encode_bmp_24bpp_dims;
     use lf2_stream::sha256_hex;
     use lf2_testkit::synthetic::synthetic_vfs;
     use serde_json::{json, Map};
 
     use super::*;
+
+    /// The pictures and sounds of the editions: what the page of a room shows, what every match uses,
+    /// and what nobody asks for.
+    pub(crate) const LATE_FILES: [&str; 3] =
+        ["data/ui/charmenu.bmp", "data/001.wav", "sprite/extra.bmp"];
+
+    fn sound() -> Vec<u8> {
+        let mut wav = b"RIFF\x28\x10\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav.extend(22050u32.to_le_bytes());
+        wav.extend(44100u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data\x04\x10\0\0");
+        wav.resize(wav.len() + 4100, 1);
+        wav
+    }
 
     /// Writes `editions` below `dir` as `tools/build_assets.py` does, each with the list of what its
     /// fighters need in others. `weapon_hp` makes different game data of them.
@@ -439,6 +532,14 @@ pub(crate) mod tests {
         let mut vfs = synthetic_vfs();
         let text = format!("<bmp_begin>\nname: Item\nweapon_hp: {weapon_hp}\n<bmp_end>\n");
         vfs.write_file("data/hoe.dat", encrypt_dat(text.as_bytes()));
+        for (path, width) in LATE_FILES.into_iter().zip([8, 0, 16]) {
+            let pixels = vec![100; width as usize * 8 * 4];
+            let bytes = match width {
+                0 => sound(),
+                _ => encode_bmp_24bpp_dims(width, 8, &pixels).unwrap(),
+            };
+            vfs.write_file(path, bytes);
+        }
         for folder in ["cas", "manifests", "guests"] {
             fs::create_dir_all(dir.join(folder)).unwrap();
         }
@@ -486,6 +587,67 @@ pub(crate) mod tests {
         }
         let guests = found.guests;
         ours.finish(&set, &Borrowed { manifest, guests }).unwrap();
+    }
+
+    #[test]
+    fn what_is_still_coming_is_there_for_the_game_and_not_for_others() {
+        let root = std::env::temp_dir().join(format!("lf2_coming_{}", std::process::id()));
+        write_packed(&root.join("theirs"), &["ver3"], 2);
+        let theirs = Library::new(root.join("theirs"), Edition::Vanilla, None);
+        let borrowed = root.join("borrowed");
+        let store = BorrowedStore::new(&borrowed);
+        let mut library = Library::new(root.join("own"), Edition::Vanilla, Some(borrowed));
+        let content = |set: &str| {
+            let (found, folder) = theirs.open(&set.parse().unwrap()).unwrap();
+            let manifest = found.manifest.to_json();
+            let manifest = SharedManifest::from_peer(manifest.as_bytes(), "ver3").unwrap();
+            let guests = found.guests.clone();
+            (Borrowed { manifest, guests }, found, folder)
+        };
+        let (edition, found, folder) = content("ver3");
+        let parts = vec![
+            ("ver3".parse().unwrap(), edition.clone()),
+            ("guest:ver3".parse().unwrap(), content("guest:ver3").0),
+        ];
+        let files = || found.manifest.files().iter().zip(edition.manifest.files());
+        let keep = |is_wanted: &dyn Fn(&str) -> bool| {
+            for (their, our) in files().filter(|(their, _)| is_wanted(&their.path)) {
+                store.put(our, &folder.read(their).unwrap()).unwrap();
+            }
+        };
+        let count = |library: &Library| {
+            let mut vfs = MemoryVfs::new();
+            let found = library.mount(Edition::Kate3, &mut vfs).unwrap();
+            let guest = library.mount_guest(Edition::Kate3, &mut vfs).ok();
+            assert_eq!(found.files + guest.unwrap_or(0), vfs.file_count());
+            (found.files, guest.is_some())
+        };
+        let [edition, guest] = ["ver3", "guest:ver3"].map(|set| set.parse().unwrap());
+
+        keep(&|path| is_game_data(path) && path != "data/hoe.dat");
+        assert!(!library.has(&edition));
+        library.set_incoming(Some(Arc::new(parts)));
+        assert!(library.has(&edition) && library.has(&guest));
+        assert_eq!(count(&library), (0, false), "the game cannot run like that");
+        keep(&is_game_data);
+        let all = files().count();
+        assert_eq!(count(&library), (all - LATE_FILES.len(), true));
+        keep(&|path| path == LATE_FILES[0]);
+        assert_eq!(count(&library), (all - LATE_FILES.len() + 1, true));
+        assert_eq!(library.lends(), []);
+        assert!(library.open(&edition).is_none());
+
+        let paths = library.incoming_paths();
+        let paths: Vec<&str> = paths.lines().collect();
+        assert!(paths.contains(&LATE_FILES[1]));
+        assert!(paths.contains(&"guest/ver3/data/001.wav"));
+        assert_eq!(library.drop_incoming(|_| false), []);
+        let over = library.drop_incoming(|set| *set == edition);
+        assert_eq!(over, std::slice::from_ref(&edition));
+        assert!(!library.has(&edition) && library.has(&guest));
+        assert_eq!(library.drop_incoming(|_| true), [guest]);
+        assert_eq!(library.incoming_paths(), "");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

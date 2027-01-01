@@ -8,9 +8,11 @@
 //! See `docs/loading.md` for how a host uses this.
 
 use crate::ice;
-use crate::prewarm::{first_stage_background, stage_background, LAST_DISTINCT_SURVIVAL_WAVE};
+use crate::prewarm::{
+    battle_pictures, first_stage_background, stage_background, LAST_DISTINCT_SURVIVAL_WAVE,
+};
 use crate::state_json::json_escape;
-use lf2_audio::{is_kate_music_track_path, AudioMixer};
+use lf2_audio::{is_kate_music_track_path, AudioMixer, FIXED_BATTLE_SOUND_PATHS, UI_SOUND_PATHS};
 use lf2_core::{to_lower_posix_path, FileIdx, MAX_BMP_SHEETS, TYPE_CHARACTER};
 use lf2_data::{phase_spawns, stage_chain, AssetDb, BackgroundDef, PrewarmSeeds, PrewarmSet};
 use lf2_gameplay::SurvivalRuntime;
@@ -20,6 +22,9 @@ use std::fmt::Write as _;
 /// Pictures of the menus and of the battle screen itself. They may not come late even if an object
 /// or an arena happens to use one of them as well.
 const SCREEN_PICTURES: &str = "data/ui/";
+
+/// What an online room shows apart from the portraits: its page, and a fighter nobody knows.
+const ROOM_PICTURES: [&str; 2] = ["data/ui/charmenu.bmp", "data/ui/rface.bmp"];
 
 /// Survival waves go round in this many once every line-up has been seen.
 const SURVIVAL_CYCLE: u32 = 10;
@@ -177,6 +182,80 @@ pub(crate) fn plan(
         plan.add_stage(sid, std::mem::take(&mut first_wave), opening_only);
     }
     plan.finish()
+}
+
+/// What a room asks for while the pictures and sounds of its edition are still on their way, each
+/// list in the order of use. No path is in two of them. What is not named can wait until the end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomAssets {
+    /// What the page of the room shows, and the small portraits of a match.
+    pub page: Vec<String>,
+    /// What has to be there before the match begins, because online nobody waits for files after
+    /// that: what every match uses, the fighters, the arena, and all of the chapter for a stage.
+    pub opening: Vec<String>,
+    /// The sounds of the menus, the other chapters, and then what other matches need.
+    pub later: Vec<String>,
+}
+
+/// The files of a room whose next match is `query`.
+pub fn room_assets(db: &AssetDb, query: &BattleQuery) -> RoomAssets {
+    let layers = AssetLayers::compute(db);
+    let mut listed = HashSet::new();
+    let mut list = |paths: &mut dyn Iterator<Item = String>| -> Vec<String> {
+        // "Random" has a picture that is not called by its path.
+        let paths = paths.filter(|path| path.contains('.') && !is_kate_music_track_path(path));
+        paths.filter(|path| listed.insert(path.clone())).collect()
+    };
+    let faces = db.roster.iter().map(|entry| name(&entry.head_f));
+    let small = db.roster.iter().map(|entry| name(&entry.head_s));
+    let page = ROOM_PICTURES.iter().map(|path| path.to_string());
+    let page = list(&mut page.chain(faces).chain(small));
+
+    let mut groups = battle_assets(db, &layers, query);
+    groups.retain(|group| group.kind != AssetGroupKind::Jukebox);
+    let other_chapters = groups.split_off(end_of_chapter(&groups, query.stage));
+    let common = battle_pictures().chain(FIXED_BATTLE_SOUND_PATHS.map(str::to_string));
+    let common = common.chain(layers.early.iter().cloned());
+    let opening = groups.into_iter().flat_map(|group| group.paths);
+    let opening = list(&mut common.chain(opening));
+
+    // The stages before the fighters, as most of these have been chosen by then.
+    let stages = BattleQuery {
+        stage: Some(0),
+        ..Default::default()
+    };
+    let fighters = BattleQuery {
+        objects: db.roster.iter().map(|entry| entry.id).collect(),
+        ..Default::default()
+    };
+    let [stages, fighters] = [stages, fighters].map(|query| battle_assets(db, &layers, &query));
+    let others = [other_chapters, stages, fighters].into_iter().flatten();
+    let others = others.filter(|group| group.kind != AssetGroupKind::Jukebox);
+    let sounds = UI_SOUND_PATHS.iter().map(|(_, path)| path.to_string());
+    let later = list(&mut sounds.chain(others.flat_map(|group| group.paths)));
+    RoomAssets {
+        page,
+        opening,
+        later,
+    }
+}
+
+/// How many of `groups` come before the chapter after that of `stage`.
+fn end_of_chapter(groups: &[AssetGroup], stage: Option<u32>) -> usize {
+    let is_next = |group: &AssetGroup| match group.kind {
+        AssetGroupKind::Wave { stage: sid, .. } => {
+            stage.is_some_and(|stage| sid / 10 != stage / 10)
+        }
+        _ => false,
+    };
+    let Some(mut end) = groups.iter().position(is_next) else {
+        return groups.len();
+    };
+    // Its arena is listed before it.
+    while end > 0 && matches!(groups[end - 1].kind, AssetGroupKind::Arena { .. }) {
+        end -= 1;
+    }
+    end
 }
 
 /// `{"groups":[{"kind":"object","id":11,"paths":[..]},..]}`

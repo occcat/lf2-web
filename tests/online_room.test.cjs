@@ -1965,3 +1965,221 @@ test('a room of one\'s own can only have what the page has', async () => {
   page.choose('net-edition', 'ntsd');
   assert.equal(page.get('netGuests').disabled, true);
 });
+
+// A host and others in a room without guests. What the engines say depends on who is along.
+const party = (...others) => gathering({}, ...others);
+async function gathering(...everybody) {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const rooms = new Rooms(), own = ({guests}) => BUILD.slice(0, 12) + (guests.length ? 'feed' : 'beef').padEnd(52, '0');
+  const open = ({files = {}, ...loaded} = {}) =>
+    pageOf(rooms, TOGETHER, own, {}, {edition: 'ver3', known: KNOWN, exchange: files && exchangeOf(files), ...loaded});
+  const pages = everybody.map(open);
+  for (const [i, page] of pages.entries()) {
+    page.get('onlineToggle').onclick();
+    page.get('netName').value = ['房主', '客人', '朋友'][i];
+    page.get('netCode').value = [...rooms.rooms.keys()][0] ?? '';
+    page.get(i ? 'netJoin' : 'netCreate').onclick();
+    while (!page.inside()) await page.settle();
+  }
+  const settle = async () => { for (let i = 0; i < 3; i++) for (const page of pages) await page.settle(); };
+  await settle();
+  const [state] = rooms.rooms.values();
+  const builds = () => state.members.map(({build}) => build.slice(12, 16)).join(' ');
+  return {rooms, state, pages, settle, builds, seats: () => state.members.map(({fighter, home}) => home ? [fighter, home] : [fighter])};
+}
+
+test('the host changes the guests, and everybody loads them', async () => {
+  const {state, pages: [host, guest], settle, builds, seats} = await party({});
+  assert.deepEqual([host.shown().guests, guest.shown().guests], [0, undefined], 'only the host can change them');
+  assert.match(guest.get('netMain').html, /<select id="net-guests" aria-label="互联" disabled>.*?关闭.*?ntsd 角色/);
+  guest.get('netReady').onclick();
+  await settle();
+  const ticketed = ticket(guest).ticket;
+
+  host.choose('net-guests', 1);
+  assert.match(host.get('netTitle').textContent, /正在载入/);
+  await settle();
+  assert.deepEqual([state.guests, builds(), state.members[1].ready], [['ntsd'], 'feed feed', false]);
+  for (const page of [host, guest]) {
+    assert.deepEqual(page.loaded.switched, [['ver3', 'ntsd']], 'once');
+    assert.match(page.get('netTitle').textContent, /＋ 火影 NTSD · 准备区/);
+    assert.match(page.get('netMain').html, /<optgroup label="火影 NTSD">/);
+    const {guests, build} = ticket(page);
+    assert.deepEqual([[...guests], build.slice(12, 16)], [['ntsd'], 'feed'], 'for when the page comes back');
+  }
+  assert.equal(ticket(guest).ticket, ticketed);
+  assert.equal(guest.notice(), '房主改了互联，换好后请重新准备');
+  assert.equal(host.notice(), '');
+
+  // Who has chosen one of them gets another fighter when they go, and so does a computer. The others stay.
+  guest.choose('net-fighter-1', SPAN + 38);
+  host.get('netBot').onclick();
+  await settle();
+  host.choose('net-fighter-2', SPAN + 38);
+  await settle();
+  assert.deepEqual([seats(), state.config.bots.map(({home}) => home)], [[[FIGHTERS[0]], [38, 'ntsd']], ['ntsd']]);
+  host.choose('net-guests', 0);
+  await settle();
+  assert.deepEqual([state.guests, builds(), seats()], [[], 'beef beef', [[FIGHTERS[0]], [FIGHTERS[0]]]]);
+  assert.deepEqual(state.config.bots.map(({fighter, home}) => [fighter, home]), [[FIGHTERS[0], undefined]]);
+  assert.equal(guest.get('netMain').html.includes('optgroup'), false);
+  for (const page of [host, guest]) { page.get('netReady').onclick(); await settle(); }
+  assert.equal(host.get('netStart').disabled, false);
+});
+
+test('whoever lacks the new guests gets them from the others, or waits for the host', async () => {
+  const lacks = {missing: ['guest:ntsd']};
+  const {state, pages: [host, guest], settle, builds} = await party({files: lacks, lacks: ['guest:ntsd']});
+  const {exchange} = guest.loaded;
+  guest.choose('net-fighter-1', FIGHTERS[1]);
+  await settle();
+  guest.get('onlineModal').close();
+  host.choose('net-guests', 1);
+  await settle();
+  assert.match(guest.get('netMain').html, /房主改了互联，这个网站没有 火影 NTSD 的角色/);
+  assert.equal(guest.get('onlineModal').open, true);
+  assert.deepEqual([builds(), exchange.takes.length], ['feed beef', 0]);
+  assert.match(host.get('netMain').html, /客人 还在取这个版本的文件/);
+
+  // The host thinks better of it before the player has answered. What that answer starts is over.
+  const late = guest.get('netFetch').onclick;
+  host.choose('net-guests', 0);
+  await settle();
+  assert.match(guest.get('netTitle').textContent, /准备区/);
+  assert.deepEqual([builds(), guest.loaded.switched], ['beef beef', []]);
+  assert.equal(state.members[1].fighter, FIGHTERS[1], 'the fighter stays');
+
+  host.choose('net-guests', 1);
+  await settle();
+  guest.get('netFetch').onclick();
+  await settle();
+  assert.match(guest.get('netTitle').textContent, /正在取文件/);
+  assert.equal(guest.get('netFetchWhat').textContent, '正在取 火影 NTSD 的角色 的玩法数据');
+  assert.equal(guest.get('netFetchLeft').textContent, '房间里现在没有人能传给你，会自动再试');
+  assert.equal(exchange.takes.length, 1);
+  exchange.takes[0].done();
+  await settle();
+  assert.deepEqual([builds(), guest.loaded.switched], ['feed feed', [['ver3', 'ntsd']]]);
+  assert.equal(state.members[1].fighter, FIGHTERS[1]);
+  assert.throws(late, 'the button is gone');
+});
+
+test('a page that cannot have the new guests stays in the room until they go', async () => {
+  const {pages: [host, guest], settle, builds} = await party({known: {}});
+  host.choose('net-guests', 1);
+  await settle();
+  assert.match(guest.get('netTitle').textContent, /不能一起玩/);
+  assert.equal(guest.get('netFetchWhat').textContent, '当前网页不支持“火影 NTSD”的角色');
+  assert.equal(builds(), 'feed beef');
+  host.choose('net-guests', 0);
+  await settle();
+  assert.match(guest.get('netTitle').textContent, /准备区/);
+  assert.equal(builds(), 'beef beef');
+});
+
+test('only the last change of the guests counts for a page that is slow', async () => {
+  const {pages: [host, guest], settle, builds} = await party({});
+  const held = [];
+  guest.loaded.mounting = () => new Promise(done => held.push(done));
+  for (const along of [1, 0, 1]) {
+    host.choose('net-guests', along);
+    await settle();
+  }
+  assert.equal(builds(), 'feed beef');
+  for (const done of held) done();
+  await settle();
+  assert.equal(builds(), 'feed feed');
+  assert.match(guest.get('netTitle').textContent, /＋ 火影 NTSD · 准备区/);
+});
+
+test('the guests stay as they were if the relay does not take the change or never hears of it', async () => {
+  const {state, pages: [host, guest], settle, builds} = await party({});
+  // Somebody with an older game has come in the meantime.
+  let held;
+  host.loaded.mounting = () => new Promise(done => { held = done; });
+  host.choose('net-guests', 1);
+  await settle();
+  state.members[1].files = undefined;
+  held();
+  host.loaded.mounting = null;
+  await settle();
+  assert.deepEqual([state.guests, builds(), host.loaded.switched], [[], 'beef beef', [['ver3', 'ntsd'], ['ver3']]]);
+  assert.match(host.notice(), /有人的游戏版本较旧/);
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  state.members[1].files = true;
+  guest.choose('net-team-1', 3);
+  await settle();
+
+  host.loaded.mounting = () => new Promise(done => { held = done; });
+  host.get('onlineToggle').onclick();
+  host.choose('net-guests', 1);
+  await settle();
+  host.cut();
+  held();
+  host.loaded.mounting = null;
+  await host.redial();
+  await settle();
+  assert.deepEqual([state.guests, builds(), host.loaded.guests.length], [[], 'beef beef', 0]);
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.equal(guest.loaded.switched.length, 0);
+});
+
+test('the panel says why the guests cannot be changed', async () => {
+  const {pages: [host, old]} = await party({files: null});
+  assert.equal(host.shown().guests, undefined);
+  assert.match(host.get('netMain').html, /netWhy">[^<]*有人的游戏版本较旧，不能在准备区改互联/);
+  assert.equal(old.get('netMain').html.includes('net-guests'), false);
+  const {pages: [alone]} = await party();
+  alone.loaded.lacks = ['guest:ntsd'];
+  alone.choose('net-difficulty', 0);
+  alone.choose('net-mode', 1);
+  assert.match(alone.get('netMain').html, /这个网站没有ntsd 角色的文件，房间里也没有人能给，不能打开互联/);
+});
+
+test('a host who lacks the guests gets them from somebody in the room first', async () => {
+  const lacks = {files: {missing: ['guest:ntsd']}, lacks: ['guest:ntsd']};
+  const {state, pages: [host, guest], settle, builds} = await gathering(lacks, {files: {share: () => ['ver3', 'guest:ntsd']}});
+  const {exchange} = host.loaded;
+  assert.equal(host.get('netMain').html.includes('不能打开互联'), false);
+
+  // The host may think better of it, before and after having agreed.
+  host.choose('net-guests', 1);
+  await settle();
+  assert.match(host.get('netMain').html, /<b>这个网站没有 火影 NTSD 的角色<\/b>[^]*>不打开了<[^]*>取文件</);
+  host.get('netLeave').onclick();
+  await settle();
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  host.choose('net-guests', 1);
+  await settle();
+  host.get('netFetch').onclick();
+  await settle();
+  assert.match(host.get('netTitle').textContent, /正在取文件/);
+  assert.match(host.get('netMain').html, /客人<\/span>\s*<span>可以传给你/);
+  host.get('netStay').onclick();
+  await settle();
+  exchange.takes[0].done();
+  exchange.missing = ['guest:ntsd'];
+  await settle();
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.deepEqual([state.guests, builds(), host.loaded.switched, state.members.length], [[], 'beef beef', [], 2]);
+
+  // Nobody hears of it before the host has them. A line that breaks ends it as well.
+  host.choose('net-guests', 1);
+  await settle();
+  host.cut();
+  await host.redial();
+  await settle();
+  exchange.takes[1].done();
+  exchange.missing = ['guest:ntsd'];
+  await settle();
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.deepEqual([state.guests, builds(), guest.loaded.switched], [[], 'beef beef', []]);
+
+  host.choose('net-guests', 1);
+  await settle();
+  exchange.takes[2].done();
+  await settle();
+  assert.deepEqual([state.guests, builds(), host.loaded.switched, guest.loaded.switched], [['ntsd'], 'feed feed', [['ver3', 'ntsd']], [['ver3', 'ntsd']]]);
+  assert.match(host.get('netTitle').textContent, /准备区/);
+  assert.match(host.get('netMain').html, /netLeft/);
+});

@@ -832,6 +832,26 @@ test('a match begins with its fighters, the arena and the first enemies', () => 
   assert.deepEqual(plain(window.openingFiles([])), []);
 });
 
+test('files that others give are all there for the chapter, and for a survival game', () => {
+  const window = {};
+  vm.runInNewContext(SOURCE, {window});
+  const wave = (stage, wave, ...paths) => ({kind: 'wave', stage, wave, paths});
+  const groups = [
+    {kind: 'object', id: 1, paths: ['f1', 'data/m_9.wav']}, {kind: 'arena', id: 3, paths: ['bg3']}, wave(12, 0, 'w1'), wave(12, 1, 'w2', 'own'),
+    {kind: 'arena', id: 4, paths: ['bg4', 'data/m_2.wav']}, wave(13, 0, 'w3'), {kind: 'arena', id: 5, paths: ['bg5']}, wave(20, 0, 'w4'),
+    {kind: 'jukebox', paths: ['data/m_1.wav']},
+  ];
+  const slow = path => path !== 'own';
+  const opening = ['f1', 'bg3', 'w1'], chapter = [...opening, 'w2', 'bg4', 'w3'];
+  assert.deepEqual(plain(window.openingFiles(groups)), opening);
+  assert.deepEqual(plain(window.openingFiles(groups, slow)), chapter);
+  // The next chapter may be the one where the arena of the last stage ends.
+  assert.deepEqual(plain(window.openingFiles(groups.slice(0, 6), slow)), chapter);
+  // A survival game has one stage. A versus match has no waves.
+  assert.deepEqual(plain(window.openingFiles([groups[1], wave(50, 0, 'w1'), wave(50, 49, 'w2')], slow)), ['bg3', 'w1', 'w2']);
+  assert.deepEqual(plain(window.openingFiles([groups[0], groups[1], groups.at(-1)], slow)), ['f1', 'bg3']);
+});
+
 test('nothing is written after another edition was chosen', async () => {
   const {queue, asked, answer, written, events, timers} = queueOf(named('a b c d'));
   queue.need(['a', 'b']);

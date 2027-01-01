@@ -6,13 +6,18 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod borrowed;
 pub mod error;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod loader;
 pub mod manifest;
 pub mod mount;
 pub mod security;
+pub mod share;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use borrowed::{Borrowed, BorrowedStore};
 pub use error::StreamError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use loader::{CasDiskCache, FetchStats, NativePackLoader};
@@ -22,6 +27,9 @@ pub use security::{
     compress_zstd_pure, decode_wav_delta_pcm, decompress_zlib_capped, decompress_zstd_capped,
     encode_wav_delta_pcm, sanitize_vfs_path, sha256_hex, validate_untrusted_lua,
     verify_and_decode_blob, verify_sha256, ZSTD_MAGIC,
+};
+pub use share::{
+    check_file, record_head, GuestList, Records, ShareSet, SharedFile, SharedManifest,
 };
 
 #[cfg(test)]

@@ -15,6 +15,10 @@ pub enum StreamError {
     UnsupportedSchemaVersion(u32),
     /// Anti-zip-bomb guard halted decompression at `cap + 1` bytes.
     DecompressCapExceeded { cap: usize, read_bytes: usize },
+    /// The content of a file is packed once more, which the engine would unpack without a limit.
+    NestedCompression(String),
+    /// A picture that is too big, cut off, or in a format that packing does not write.
+    UnusablePicture(String),
     /// Untrusted remote Lua script failed capability-less `lf2-lua` sandbox validation.
     LuaSandboxViolation(String),
     /// Codec or container decoding error (Zstd, Zlib, WAV, UTF-8).
@@ -49,6 +53,8 @@ impl fmt::Display for StreamError {
                     "decompression byte cap exceeded (cap={cap}, halted at {read_bytes} bytes)"
                 )
             }
+            Self::NestedCompression(path) => write!(f, "{path} is packed twice"),
+            Self::UnusablePicture(path) => write!(f, "{path} is not a usable picture"),
             Self::LuaSandboxViolation(msg) => write!(f, "untrusted Lua rejected: {msg}"),
             Self::Codec(msg) => write!(f, "codec error: {msg}"),
             Self::Json(msg) => write!(f, "manifest JSON error: {msg}"),

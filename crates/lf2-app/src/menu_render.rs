@@ -466,6 +466,9 @@ pub fn render_title(
     }
 }
 
+/// Why the stages are greyed out, see [`crate::Lf2App::set_borrowed`].
+const STAGES_CLOSED: &str = "Online rooms only (限聯機房間)";
+
 /// Renders `SceneId::ModeSelect` (`app.cpp::render_mode_select`): `MENU_CLIP3.bmp` 7 visible
 /// rows skipping `Playback(6)` + cursor highlight.
 pub fn render_mode_select(
@@ -526,11 +529,13 @@ pub fn render_mode_select(
         let mode_idx = mode as usize;
         let y = 208 + (row as i32) * 30;
         let selected = mode_select.cursor == row as i32;
+        let closed = mode_select.is_closed(mode);
+        let alpha = if closed { 90 } else { 255 };
         if selected {
             let sr = MC3_MODE_RECTS[mode_idx];
             let dx = (WINDOW_WIDTH - sr.w) / 2;
             if let Some(tex) = mc3_tex {
-                renderer.draw_sprite(tex, Some(sr), dx, y, false, 255);
+                renderer.draw_sprite(tex, Some(sr), dx, y, false, alpha);
             } else {
                 renderer.draw_rect(250, y - 2, 294, 24, 38, 72, 170, 210, true);
                 renderer.draw_rect(250, y - 2, 294, 24, 255, 215, 0, 255, false);
@@ -540,10 +545,20 @@ pub fn render_mode_select(
             let ur = MC3_UNSEL_RECTS[mode_idx];
             let dx = (WINDOW_WIDTH - ur.w) / 2;
             if let Some(tex) = mc3_tex {
-                renderer.draw_sprite(tex, Some(ur), dx, y + 2, false, 255);
+                renderer.draw_sprite(tex, Some(ur), dx, y + 2, false, alpha);
             } else {
                 renderer.draw_text(MODE_LABELS[mode_idx], dx, y + 6, 140, 165, 220, 1, true);
             }
+        }
+        if closed {
+            // The sheets of NTSD are in English only.
+            let (text, color) = if is_ntsd {
+                let (english, _) = STAGES_CLOSED.split_once(" (").unwrap_or_default();
+                (english, [255, 190, 105])
+            } else {
+                (STAGES_CLOSED, [200, 225, 255])
+            };
+            draw_room_text(renderer, text, 530, y + 8, color);
         }
     }
 
@@ -2838,6 +2853,30 @@ mod tests {
             |c| matches!(c, RenderCommand::DrawText { text, .. } if text.contains("Playback")),
         );
         assert!(!has_playback_label);
+
+        // The stages of a borrowed edition are still there, with the reason next to them.
+        let mut picture = |edition, borrowed| {
+            router.mode_select.borrowed = borrowed;
+            renderer.begin_frame();
+            render_mode_select(&mut renderer, &vfs, edition, 1, &router.mode_select);
+            let commands = renderer.commands().iter();
+            let texts = commands.filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.to_string()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        for (edition, reason) in [
+            (Edition::Kate1, "Online rooms only ("),
+            (Edition::Ntsd, "Online rooms only"),
+        ] {
+            let open = picture(edition, false);
+            assert!(open.iter().all(|text| !text.starts_with("Online")));
+            let closed = picture(edition, true);
+            assert!(closed.contains(&"Stage Mode".to_string()));
+            assert!(closed.contains(&reason.to_string()), "{closed:?}");
+        }
+        router.mode_select.borrowed = false;
 
         // Verify CharSelect MatchOptions & CpuCount render cleanly
         router.char_select.phase = CharSelectPhase::CpuCount;

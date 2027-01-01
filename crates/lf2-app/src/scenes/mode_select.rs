@@ -32,11 +32,21 @@ pub const MODE_LABELS: [&str; 8] = [
 pub struct ModeSelectScene {
     /// Cursor index `0..=6` into [`VISIBLE_MODES`].
     pub cursor: i32,
+    /// See [`crate::Lf2App::set_borrowed`].
+    pub borrowed: bool,
 }
 
 impl ModeSelectScene {
     pub const fn new() -> Self {
-        Self { cursor: 0 }
+        Self {
+            cursor: 0,
+            borrowed: false,
+        }
+    }
+
+    /// Whether `mode` cannot be chosen now. Survival is one of the stages.
+    pub fn is_closed(&self, mode: GameMode) -> bool {
+        self.borrowed && mode == GameMode::Stage
     }
 
     #[inline]
@@ -97,10 +107,14 @@ impl ModeSelectScene {
         {
             let mode = self.selected_mode();
             // "Quit" is the only one without a sound (`0x00431D10`).
-            if mode != GameMode::Quit {
+            if self.is_closed(mode) {
+                actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
+            } else if mode != GameMode::Quit {
                 actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             }
             match mode {
+                // The page says why, as long as the cursor is here.
+                _ if self.is_closed(mode) => {}
                 GameMode::Quit => actions.push(HostAction::ChangeScene(SceneId::Title)),
                 GameMode::Demo => actions.push(HostAction::StartDemoBattle),
                 GameMode::OneOnOne | GameMode::TwoOnTwo => {
@@ -160,7 +174,10 @@ mod tests {
     fn tournament_and_demo_rows_emit_dedicated_actions() {
         let ctrl = ControlConfig::authentic_defaults();
         let slots = [CharSlotUi::default(); 8];
-        let mut ms = ModeSelectScene { cursor: 2 };
+        let mut ms = ModeSelectScene {
+            cursor: 2,
+            ..ModeSelectScene::new()
+        };
         let mut inp = InputState::new();
         inp.on_key_down(VirtualKey::Return.as_u8(), false);
         let (_, acts) = ms.update(&mut inp, &ctrl, &slots);
@@ -171,5 +188,29 @@ mod tests {
         inp.on_key_down(VirtualKey::Return.as_u8(), false);
         let (_, acts_demo) = ms.update(&mut inp, &ctrl, &slots);
         assert!(acts_demo.contains(&HostAction::StartDemoBattle));
+    }
+
+    #[test]
+    fn stages_of_a_borrowed_edition_are_closed_and_nothing_else_is() {
+        let ctrl = ControlConfig::authentic_defaults();
+        let slots = [CharSlotUi::default(); 8];
+        let choose = |borrowed, cursor| {
+            let mut ms = ModeSelectScene { cursor, borrowed };
+            let mut inp = InputState::new();
+            inp.on_key_down(VirtualKey::Return.as_u8(), false);
+            let chosen = ms.update(&mut inp, &ctrl, &slots);
+            assert_eq!(ms.cursor, cursor);
+            chosen
+        };
+        for (row, mode) in (0..).zip(VISIBLE_MODES) {
+            let closed = choose(true, row);
+            if mode == GameMode::Stage {
+                let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
+                assert_eq!(closed, (None, vec![cancel]));
+                assert_eq!(choose(false, row).0, Some(mode));
+            } else {
+                assert_eq!(closed, choose(false, row), "{mode:?}");
+            }
+        }
     }
 }

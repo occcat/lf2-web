@@ -22,6 +22,7 @@ use lf2_audio::{AudioCommand, RealtimeMixer, SampleFormat, STREAM_ABI_VERSION};
 pub use lf2_core::Edition;
 use lf2_net::DATAGRAM_BYTES;
 use lf2_render::compose::{COMPOSE_ABI, COMPOSE_GLSL, QUADS_PER_ROW, WORDS_PER_ROW};
+use lf2_stream::StreamError;
 pub use qa_harness::{json_escape, QaHost, QaSkillArgs, QaStageRun};
 
 use std::alloc::{alloc, dealloc, Layout};
@@ -600,6 +601,56 @@ pub unsafe extern "C" fn lf2_web_set_guests(editions_ptr: *const u8, editions_le
     with_host(|host| host.app.set_guests(editions) as i32)
 }
 
+/// Says whether the files of the edition came from other players: nonzero if so. Call it before every
+/// loading of an edition, with 0 for the page's own ones. Stages can then only be played in an online
+/// room, and the state says `"borrowed":true`. Ignored during a match of a room.
+#[no_mangle]
+pub extern "C" fn lf2_web_set_borrowed(borrowed: i32) {
+    with_host(|host| host.app.set_borrowed(borrowed != 0));
+}
+
+/// Whether the engine can open a file that came from somebody else. `size` is how long the content
+/// is according to the manifest. The page compares the SHA-256 first, and keeps nothing else.
+///
+/// - 0: it can.
+/// - 1: the content cannot be unpacked, is too long, or has another length than `size`.
+/// - 2: the content is packed once more.
+/// - 3: the picture is too big, cut off, or in a format that packing does not write.
+/// - 4: nothing may be handed over under this path.
+///
+/// # Safety
+/// `path_ptr` must point to `path_len` readable bytes, and `ptr` to `len`.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_check_file(
+    path_ptr: *const u8,
+    path_len: usize,
+    ptr: *const u8,
+    len: usize,
+    size: usize,
+) -> i32 {
+    let path = unsafe { str_from_raw(path_ptr, path_len) }.unwrap_or_default();
+    let bytes = unsafe { bytes_from_raw(ptr, len) }.unwrap_or_default();
+    match lf2_stream::check_file(path, bytes, size) {
+        Ok(()) => 0,
+        Err(StreamError::NestedCompression(_)) => 2,
+        Err(StreamError::UnusablePicture(_)) => 3,
+        Err(StreamError::InvalidPath(_)) => 4,
+        Err(_) => 1,
+    }
+}
+
+/// The SHA-256 of `len` bytes, in lowercase hex. Pages that were opened over plain HTTP from another
+/// computer need it: browsers keep their own functions for that from them.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lf2_web_sha256(ptr: *const u8, len: usize) -> *const c_char {
+    let bytes = unsafe { bytes_from_raw(ptr, len) }.unwrap_or_default();
+    let text = lf2_stream::sha256_hex(bytes);
+    with_host(|host| host.app.store_cstr(&text).as_ptr().cast::<c_char>())
+}
+
 #[no_mangle]
 pub extern "C" fn lf2_web_reload_edition() -> i32 {
     with_host(|host| i32::from(host.app.reload_edition_assets()))
@@ -670,9 +721,10 @@ pub extern "C" fn lf2_web_quick_vs(p1_char_id: i32, p2_char_id: i32, bg_id: i32)
     with_host(|host| host.app.quick_vs(p1_char_id, p2_char_id, bg_id));
 }
 
+/// Returns 0 if no stage can be started now, as with a borrowed edition.
 #[no_mangle]
-pub extern "C" fn lf2_web_quick_stage(p1_char_id: i32, stage_choice: i32) {
-    with_host(|host| host.app.quick_stage(p1_char_id, stage_choice));
+pub extern "C" fn lf2_web_quick_stage(p1_char_id: i32, stage_choice: i32) -> i32 {
+    with_host(|host| i32::from(host.app.quick_stage(p1_char_id, stage_choice)))
 }
 
 #[no_mangle]
@@ -1361,6 +1413,8 @@ mod tests {
     use lf2_data::{encrypt_dat, guest_path};
     use lf2_gameplay::WorldState;
     use lf2_render::{encode_bmp_24bpp_dims, WINDOW_HEIGHT, WINDOW_WIDTH};
+    use lf2_testkit::synthetic::zstd_frame;
+    use std::ffi::CStr;
 
     fn make_solid_bmp(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -2100,6 +2154,73 @@ jump_distancez 3.0
         }
         a.online_end();
         assert_eq!(a.online_hash(), 0);
+    }
+
+    /// What the page calls for files that came from another player.
+    #[test]
+    fn borrowed_files_go_through_the_c_abi() {
+        let check = |path: &str, bytes: &[u8], size: usize| {
+            // SAFETY: each pointer and its length belong to the same bytes.
+            unsafe {
+                lf2_web_check_file(path.as_ptr(), path.len(), bytes.as_ptr(), bytes.len(), size)
+            }
+        };
+        let packed = zstd_frame(b"<object>");
+        assert_eq!(check("data/data.txt", b"<object>", 8), 0);
+        assert_eq!(check("data/data.txt", &packed, 8), 0);
+        assert_eq!(check("data/data.txt", &packed, 7), 1);
+        assert_eq!(check("data/data.txt", &packed[..9], 8), 1);
+        assert_eq!(check("data/a.dat", &zstd_frame(&packed), packed.len()), 2);
+        assert_eq!(check("data/a.bmp", b"<object>", 8), 3);
+        for path in ["data/a.lua", "../a.dat", "guest/ntsd/data/a.dat", ""] {
+            assert_eq!(check(path, b"<object>", 8), 4, "{path}");
+        }
+        let sha256 = |bytes: &[u8]| {
+            // SAFETY: as above, and the text is copied before anything else is called.
+            let text = unsafe { CStr::from_ptr(lf2_web_sha256(bytes.as_ptr(), bytes.len())) };
+            text.to_str().unwrap().to_string()
+        };
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256(b"abc"), abc);
+        assert_eq!(sha256(&packed), lf2_stream::sha256_hex(&packed));
+
+        // SAFETY: a null pointer stands for no bytes.
+        let nothing = unsafe { lf2_web_check_file(ptr::null(), 5, ptr::null(), 5, 0) };
+        assert_eq!(nothing, 4);
+
+        with_host(|host| {
+            populate_synthetic_vfs(host);
+            assert_eq!(host.qa_init(0), 5);
+        });
+        let says =
+            |expected: &str| with_host(|host| host.app.build_state_json().contains(expected));
+        assert!(says("\"borrowed\":false"));
+        lf2_web_set_borrowed(1);
+        assert!(says("\"borrowed\":true"));
+        assert_eq!(lf2_web_reload_edition(), 1);
+        assert!(
+            says("\"borrowed\":true"),
+            "until the page says something else"
+        );
+        assert_eq!(lf2_web_quick_stage(1, 100), 0);
+        assert!(says("\"inBattle\":false"));
+        lf2_web_quick_vs(1, 11, 2);
+        with_host(|host| host.app.set_prewarm_enabled(false));
+        assert!(says("\"inBattle\":true"), "a versus match is fine");
+        assert_eq!(lf2_web_reload_edition(), 1);
+
+        // In a room everything can be played, and nothing changes during a match.
+        let slots = [1u32 | 1 << 16, 11 | 1 << 16];
+        let begin = || lf2_web_online_begin(1, 0, 1, 7, 0, slots[0], slots[1], 0, 0, 0, 0, 0, 0);
+        assert_eq!(begin(), 1);
+        assert!(says("\"stageMode\":true"));
+        lf2_web_set_borrowed(0);
+        assert!(says("\"borrowed\":true"));
+        lf2_web_online_end();
+        lf2_web_set_borrowed(0);
+        assert!(says("\"borrowed\":false"));
+        assert_eq!(lf2_web_quick_stage(1, 100), 1);
+        assert!(says("\"stageMode\":true"));
     }
 
     /// Goes through the exports like the page does: three players, of whom this is the second one.

@@ -254,7 +254,7 @@ fn leaving_is_possible_while_files_are_missing() {
 fn a_stage_waits_for_its_first_wave_and_the_next_one_for_its_own() {
     let mut page = Page::new();
     page.app.quick_stage(11, 100);
-    let mut plain = complete(|app| app.quick_stage(11, 100));
+    let mut plain = complete(|app| assert!(app.quick_stage(11, 100)));
     let first = page.missing();
     let has = |paths: &[String], path: &str| paths.iter().any(|p| p == path);
     assert!(has(&first, "bg/hall.bmp") && has(&first, "sprite/unused.bmp"));

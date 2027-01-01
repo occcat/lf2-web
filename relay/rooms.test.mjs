@@ -1627,6 +1627,56 @@ test('a signal goes to one player of a rollback match, and only between those wh
   }
 });
 
+test('in the lobby a signal goes by the number of the player, between those who can get files', () => {
+  const {team, rooms, room, fresh, mine, code} = hosting(1, [], {bots: []}, {files: 1, rtc: 1}), [a] = team;
+  const more = also => {
+    const p = fresh();
+    p.post({...mine, type: 'join', code, ...also});
+    team.push(p);
+    return p;
+  };
+  const gone = more(), b = more(), c = more({rtc: 2}), [first, second, third, fourth] = [1, 2, 3, 4];
+  gone.post({type: 'leave'});
+  team.splice(1, 1);
+  const d = more({files: undefined});
+  assert.deepEqual(a.last('room').players.map(p => [p.id, p.rtc]), [[first, 1], [third, 1], [fourth, 2], [undefined, 1]]);
+  const heard = () => team.map(p => p.events.splice(0).filter(e => e.type !== 'room'));
+  const hello = {type: 'signal', to: third, data: 'AAAA'}, none = [[], [], [], []];
+  heard();
+  a.post({...hello, from: 5});
+  b.post({...hello, to: first, data: letters(900, '_')});
+  assert.deepEqual(heard(), [[{type: 'signal', from: third, data: letters(900, '_')}], [{type: 'signal', from: first, data: 'AAAA'}], [], []]);
+  // To itself, to somebody who left, to one with another way or without files, by the seat, and nonsense.
+  for (const wrong of [{to: first}, {to: second}, {to: fourth}, {to: 5}, {to: 0}, {to: -1}, {to: '3'}, {to: undefined}, {to: null}, {to: [3]},
+    {data: ''}, {data: letters(901)}, {data: 'a b'}, {data: 5}, {data: undefined}]) a.post({...hello, ...wrong});
+  c.post(hello);
+  for (const to of [first, third, -1, undefined]) d.post({...hello, to});
+  // Those of a match that is over.
+  a.post({...hello, game: 'other', epoch: 1, to: 1});
+  a.post({...hello, game: null});
+  assert.deepEqual(heard(), none);
+  b.behind = () => true;
+  a.post(hello);
+  b.behind = undefined;
+  a.post({...hello, data: 'BBBB'});
+  assert.deepEqual(heard()[1].map(m => m.data), ['BBBB']);
+
+  // A match has its own.
+  for (const p of [c, d]) p.post({type: 'leave'});
+  for (const p of [a, b]) p.post({type: 'ready', ready: true});
+  a.post({type: 'start'});
+  assert(room.game);
+  heard();
+  a.post(hello);
+  assert.deepEqual(heard(), none);
+  const {id: game, epoch} = room.game;
+  b.post({type: 'abort', game, epoch});
+  rooms.detach(b);
+  heard();
+  a.post(hello);
+  assert.deepEqual(heard(), none);
+});
+
 test('the longest signal goes through every transport', {timeout: 10000}, async t => {
   const {team, game, epoch} = await mixed(t);
   for (const [from, c] of team.entries()) {

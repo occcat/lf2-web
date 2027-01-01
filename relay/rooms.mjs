@@ -362,6 +362,7 @@ export class Rooms {
       return room.game ? undefined : publish(room);
     }
     if (!room.game) {
+      if (msg.type === 'signal' && msg.game === undefined) return this.signal(room, p, msg);
       // Sent before the news that the match is over. An error would replace the reason on the player's screen.
       if (matchTypes.has(msg.type)) return;
       if (msg.type === 'select') {
@@ -483,14 +484,17 @@ export class Rooms {
     }
   }
 
-  // Helps two clients to find a direct way to each other. It may be lost like a datagram, so clients have to ask again.
-  // Unlike a datagram it does not tell that somebody is playing.
+  // Helps two clients to find a direct way to each other, for a match or, in the lobby, for files. It may be lost like a
+  // datagram, so clients have to ask again. Unlike a datagram it does not tell that somebody is playing.
   signal(room, p, {to, data}) {
-    const {members, game: g} = room, from = members.indexOf(p);
-    if (!integer(to, 0, members.length - 1) || to === from || typeof data !== 'string' || !SIGNAL.test(data)) return;
-    const {peer, rtc} = members[to];
+    const {members, game: g} = room;
+    // In the lobby somebody may get another seat at any moment, so there the number of the player counts.
+    const name = m => g ? members.indexOf(m) : m.files ? m.id : -1;
+    const other = members.find(m => name(m) === to), from = name(p);
+    if (!other || other === p || to < 0 || from < 0 || typeof data !== 'string' || !SIGNAL.test(data)) return;
+    const {peer, rtc} = other;
     if (!p.rtc || rtc !== p.rtc || !peer || peer.behind?.()) return;
-    peer.send({type: 'signal', game: g.id, epoch: g.epoch, from, data});
+    peer.send({type: 'signal', ...(g && {game: g.id, epoch: g.epoch}), from, data});
   }
 
   // Sends the next frame if it is due and everybody's input for it is here.

@@ -1605,9 +1605,13 @@
   }
   const guestsFor = editionKey => interlinkProblem(editionKey) ? [] : GUESTS_OF[editionKey];
 
+  // 各个版本和客方的文件从哪里来，见 share.js 的 stock()。没查过的当作有，打开时自然会知道。
+  const stock = {};
+  const lacksFiles = of => ['part', 'none'].includes(stock[of]);
+
   function showInterlink() {
     const button = document.getElementById('btnInterlink');
-    const problem = interlinkProblem();
+    const problem = interlinkProblem() || (!interlink && GUESTS_OF[activeEdition].some(guest => lacksFiles('guest:' + guest)) ? '没有文件' : '');
     button.disabled = !!problem;
     button.classList.toggle('active', interlink);
     button.setAttribute('aria-pressed', String(interlink));
@@ -1946,6 +1950,34 @@ function icon(name) {
     }).join('');
   }
 
+  // 这些按钮直接进入闯关，值是在哪个版本里。别的玩家给的版本只能在联机房间里闯关。
+  function stageAt(id) {
+    return {qaStage1: activeEdition === 'ver3' ? 'ver1' : activeEdition, qaStage57: 'ver2', qaNtsdStage1: 'ntsd', qaVanStage1: 'vanilla'}[id];
+  }
+
+  // 没有文件的版本不能切换过去。有人传过一部分的，也要到有它的房间里才能接着取。
+  function showStock() {
+    const bar = (button, reason) => {
+      button.disabled = !!reason;
+      button.title = reason;
+    };
+    const why = editions => editions.every(lacksFiles) ? editions.some(key => stock[key] === 'part')
+      ? '文件还没有取齐，到有这个版本的联机房间里接着取' : '这个网站没有这个版本的文件，可以到有它的联机房间里取' : '';
+    for (const pill of document.querySelectorAll('.family-pill'))
+      bar(pill, why(Object.keys(EDITION_FAMILY).filter(key => EDITION_FAMILY[key] === pill.dataset.family)));
+    for (const pill of document.querySelectorAll('.mode-pill')) bar(pill, why([pill.dataset.mode]));
+    for (const button of document.querySelectorAll('#quickActionGroup button')) {
+      const edition = stageAt(button.id);
+      bar(button, !edition ? '' : why([edition]) || (stock[edition] === 'whole' ? '别的玩家给的版本只能在联机房间里闯关' : ''));
+    }
+    showInterlink();
+  }
+  async function takeStock() {
+    const all = [...Object.keys(EDITION_FAMILY), ...new Set(Object.values(GUESTS_OF).flat().map(guest => 'guest:' + guest))];
+    await Promise.all(all.map(async of => { stock[of] = await exchange.stock(of); }));
+    if (!mountingPromise) showStock();
+  }
+
   function renderEditionChrome(editionKey) {
     const family = EDITION_FAMILY[editionKey];
     document.getElementById('brandTitle').textContent = familyNames[family];
@@ -1968,7 +2000,8 @@ function icon(name) {
       document.getElementById('qaStage1').onclick = async () => {
         if (!engineStarted) return;
         unlockAudio();
-        if (activeEdition === 'ver3') await mountEdition('ver1');
+        const edition = stageAt('qaStage1');
+        if (activeEdition !== edition) await mountEdition(edition);
         Module._lf2_web_quick_stage(7, 0);
         canvas.focus();
       };
@@ -2059,7 +2092,7 @@ function icon(name) {
     document.querySelectorAll('.family-pill, .mode-pill, #quickActionGroup button, #functionToggle, #btnUnlock, #btnHitbox, #btnSmoothing, #btnGroundBlend, #btnSubtick, #btnGpu, #btnClearAssets, #btnRefillMp')
       .forEach(button => { button.disabled = loading; });
     if (loading) document.getElementById('btnInterlink').disabled = true;
-    else showInterlink();
+    else showStock();
   }
   setLoading(true);
 
@@ -2084,13 +2117,22 @@ function icon(name) {
   // 出招表用 <img> 显示这些头像，只能从浏览器自己的缓存里取。
   const PORTRAIT = /^(guest\/\w+\/)?sprite\/(kate|sys)\/\w+_f\.bmp$/;
   document.getElementById('btnClearAssets').onclick = async () => {
-    toast(await assets.clear() ? '已清空，下次打开时重新下载' : '浏览器没有保存游戏资源');
+    const lent = Object.values(stock).some(where => where === 'whole' || where === 'part');
+    const cleared = await assets.clear();
+    await exchange.forget();
+    await takeStock();
+    toast(lent ? '已清空，别的玩家给的版本要重新取' : cleared ? '已清空，下次打开时重新下载' : '浏览器没有保存游戏资源');
     canvas.focus();
   };
 
   // The manifest is asked for every time, so that a reload finds what has been published since. The files it lists can
   // be anywhere: a link is relative to this page or complete, and may lead elsewhere by a redirect.
   const siteFile = path => ({url: path + '?v=' + BUILD_VER});
+  // 有的网站对不存在的路径回一张网页，而不是 404。
+  const readList = res => {
+    if (/html/.test(res.headers.get('Content-Type'))) throw Object.assign(new Error('a page'), {missing: true});
+    return res.json();
+  };
 
   // Links can expire. Gives the files of this edition the links that the server hands out now. Tells whether it answers.
   let renewing = null;
@@ -2130,11 +2172,11 @@ function icon(name) {
         if (signal.aborted) throw cause;
         answered ||= status > 0;
         if (tries === 4) {
-          const reason = cause.wrong ? `${what} 与资源清单不符`
+          const reason = cause.wrong ? `${what} 与资源清单不符` : cause.missing ? `服务器没有提供${what}`
             : status < 400 ? `${what} 下载失败` : `服务器没有提供${what}（HTTP ${status}）`;
           throw Object.assign(new Error(reason + '。请检查网络，然后刷新页面重试。', {cause}), {
             explained: true, offline: !answered,
-            gone: !!cause.wrong || status >= 400 && status < 500 && status !== 408 && status !== 429,
+            gone: !!cause.wrong || !!cause.missing || status >= 400 && status < 500 && status !== 408 && status !== 429,
           });
         }
         await new Promise(r => setTimeout(r, 120 * tries));
@@ -2221,7 +2263,8 @@ function icon(name) {
     return queue.gather(window.openingFiles(groups), progress);
   }
 
-  async function mountEdition(editionKey) {
+  // `exactly`：联机房间要的就是这些客方，缺的文件会从房间里来。否则客方没有文件时，不带他们也照常打开。
+  async function mountEdition(editionKey, exactly = false) {
     if (!Object.hasOwn(EDITION_FAMILY, editionKey)) editionKey = 'ver1';
     while (mountingPromise) await mountingPromise;
     let resolveMount;
@@ -2229,6 +2272,10 @@ function icon(name) {
     const downloads = new AbortController();
     try {
       activeEdition = editionKey;
+      if (interlink && !exactly && (await exchange.lacks(editionKey, guestsFor(editionKey), true)).some(of => of !== editionKey)) {
+        interlink = false;
+        toast(`互联没有打开：没有${guestLabel(editionKey)}的文件`);
+      }
       const wanted = interlink ? guestsFor(editionKey) : [], guests = Module.setGuests(wanted);
       if (guests.length < wanted.length) toast('引擎不认识客方的版本，互联没有打开');
       interlink = guests.length > 0;
@@ -2254,7 +2301,7 @@ function icon(name) {
       await queue?.stop();
       const manifest = await window.loadManifest(editionKey, guests, async path => {
         if (await exchange.isGone(path)) throw Object.assign(new Error('the site does not have it'), {gone: true});
-        return download('资源清单 ' + path, siteFile(path), downloads.signal, res => res.json(), {cache: 'no-cache'});
+        return download('资源清单 ' + path, siteFile(path), downloads.signal, readList, {cache: 'no-cache'});
       }, exchange.lend);
       activeManifest = manifest;
       renderCombos(manifest.family);
@@ -2286,6 +2333,7 @@ function icon(name) {
           ensureFsDir(Module.FS, '/' + path);
           Module.FS.writeFile('/' + path, new Uint8Array(bytes));
           mountedNameByPath.set('/' + path, assetName(info.url));
+          if (info.borrowed && PORTRAIT.test(path)) showFaces();
         },
         hasten: exchange.hasten,
         failed({gone, lent}) {
@@ -2301,6 +2349,7 @@ function icon(name) {
         finished() {
           assets.settle();
           network.filesHere();
+          takeStock();
         },
       });
       const bring = (what, paths, from, to) => queue.need(paths, (done, total) => {
@@ -2358,6 +2407,7 @@ function icon(name) {
       }
       resolveMount();
       mountingPromise = null;
+      takeStock();
     }
   }
 
@@ -2454,11 +2504,33 @@ function updateDrawerScopeButtons() {
     // The face that the fighter's own data names is the one the character selection shows. The
     // name only stands in for manifests that do not tell it.
     const entry = files[character.head] || !character.key && (files[`sprite/kate/${name}_f.bmp`] || files[`sprite/sys/${name}_f.bmp`]);
-    if (!entry || !/^[a-f0-9]+\.bmp$/.test(assetName(entry.url))) {
-      return `<span class="avatar">${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
+    const shown = entry && /^[a-f0-9]+\.bmp$/.test(assetName(entry.url));
+    const lent = shown && entry.borrowed, face = lent && faces.get(entry.url);
+    if (!shown || lent && !face) {
+      return `<span class="avatar" ${lent ? `data-face="${escapeText(entry.url)}"` : ''}>${escapeText(character.nameZh?.[0] || name[0] || '?').toUpperCase()}</span>`;
     }
+    if (face) return `<img class="avatar" alt="" src="${face}" />`;
     // Asked for the same way as by fetch(), or the browser may keep an answer that fetch() is not allowed to read.
     return `<img class="avatar" alt="" loading="lazy" crossorigin="anonymous" src="${escapeText(entry.url)}" />`;
+  }
+
+  // 别的玩家给的头像不在网站上，从存下的文件里拿。来得比名单晚的，到了再换上。
+  const faces = new Map();
+  let facing = null;
+  function showFaces() {
+    facing ??= setTimeout(async () => {
+      facing = null;
+      for (const avatar of document.querySelectorAll('#charList [data-face]')) {
+        const {face} = avatar.dataset;
+        if (!faces.has(face)) {
+          const bytes = await assets.peek(face);
+          if (!bytes) continue;
+          faces.set(face, URL.createObjectURL(new Blob([bytes], {type: 'image/bmp'})));
+        }
+        const image = Object.assign(new Image(), {className: 'avatar', alt: '', src: faces.get(face)});
+        avatar.replaceWith(image);
+      }
+    }, 200);
   }
 
   function characterRow(character, open, player) {
@@ -2469,9 +2541,9 @@ function updateDrawerScopeButtons() {
     const home = character.key ? `<span class="home">${escapeText(familyNames[EDITION_FAMILY[homeOf(character)]])}</span>` : '';
     const team = player?.team ? '队伍 ' + player.team : '独立阵营';
     const info = player ? `<p class="player">${team} · ${player.ready ? '已锁定' : '选人中'}<br>${getPlayerKeySummary(player.slot)}</p>` : '';
-    return `<details ${open ? 'open' : ''} data-key="${keyOf(character)}">
+    return `<details ${open ? 'open' : ''} data-key="${escapeText(keyOf(character))}">
       <summary aria-label="${escapeText(name)}" title="${escapeText(character.name)}">${portrait(character)}<span class="name">${escapeText(name)}</span>${home}
-        <small>${character.key ?? '#' + character.id} · ${character.moves.length} 条</small>${badges}${lock}${icon('right')}</summary>
+        <small>${escapeText(character.key ?? '#' + character.id)} · ${character.moves.length} 条</small>${badges}${lock}${icon('right')}</summary>
       ${info}<div class="move-list">${open ? moveGroups(character.moves) : ''}</div>
     </details>`;
   }
@@ -2535,6 +2607,7 @@ function updateDrawerScopeButtons() {
     }
     listEl.innerHTML = matches.map((c, index) => characterRow(c, !!q || index === 0)).join('')
       || '<p class="empty">没有匹配的角色或招式，请换个关键词。</p>';
+    if (listEl.querySelector('[data-face]')) showFaces();
   }
 
   // Primary game family switcher
@@ -2543,7 +2616,7 @@ function updateDrawerScopeButtons() {
       if (!engineStarted) return;
       const targetFamily = btn.dataset.family;
       let targetEdition = 'ver1';
-      if (targetFamily === 'kate') targetEdition = lastKateEdition || 'ver1';
+      if (targetFamily === 'kate') targetEdition = [lastKateEdition, 'ver1', 'ver2', 'ver3'].find(key => !lacksFiles(key));
       else if (targetFamily === 'ntsd') targetEdition = 'ntsd';
       else if (targetFamily === 'vanilla') targetEdition = 'vanilla';
       if (targetEdition !== activeEdition) {
@@ -2765,6 +2838,7 @@ function updateDrawerScopeButtons() {
     getGuests: () => guestEditions(),
     guestsFor,
     guestLabel,
+    lacksFiles,
     getFamily: () => EDITION_FAMILY[activeEdition] || 'kate',
     getAssetCache: () => assets.stats(),
     // How much of the edition is here. The title is there long before the rest. `awaited` is what the match lacks.
@@ -2802,7 +2876,7 @@ function updateDrawerScopeButtons() {
     // The guests are those of `guestsFor`, or none. The switch follows. Without them it stays as it is.
     switchEdition(editionKey, guests) {
       if (guests) interlink = guests.length > 0;
-      return mountEdition(editionKey);
+      return mountEdition(editionKey, !!guests);
     },
     quickVs(p1, p2, bgId) {
       if (engineStarted && Module._lf2_web_quick_vs) Module._lf2_web_quick_vs(p1, p2, bgId);
@@ -2922,6 +2996,24 @@ function updateDrawerScopeButtons() {
     return params.has('seed') ? Number(params.get('seed')) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
   }
 
+  // 网站不一定有想打开的版本，别的玩家给的也可能没有取齐。这时换成第一个打得开的。
+  async function openEdition(wanted) {
+    const missing = of => exchange.stock(of).then(where => ['part', 'none'].includes(where));
+    try {
+      // 平常不多问这一次。有人传过这个版本时才要先看。
+      if (!await exchange.isGone(`manifests/${wanted}.json`) || !await missing(wanted)) return await mountEdition(wanted);
+    } catch (error) {
+      if (!error.gone || !await missing(wanted)) throw error;
+    }
+    for (const edition of Object.keys(EDITION_INDEX)) {
+      if (await missing(edition)) continue;
+      const mode = document.querySelector(`[data-mode="${wanted}"]`)?.textContent;
+      toast(`这个网站没有${familyNames[EDITION_FAMILY[wanted]]}${mode ? '的' + mode : ''}，已打开别的版本`);
+      return mountEdition(edition);
+    }
+    return mountEdition(wanted); // 都没有，画面上写着原因。
+  }
+
   const BUILD_VER = '20270101';
   window.Module = {
     canvas,
@@ -2941,7 +3033,7 @@ function updateDrawerScopeButtons() {
       }
       Module._lf2_web_set_random_seed(randomSeed(params));
       const problem = readInterlink(params.get('guest'), initialEd);
-      mountEdition(initialEd).then(() => {
+      openEdition(initialEd).then(() => {
         if (problem) toast('互联没有打开：' + problem);
         network.ready();
       }).catch(console.error);

@@ -388,6 +388,11 @@ test('somebody without an edition gets what the engine needs first, and the rest
   assert.deepEqual(plain(await taker.exchange.lacks('ver3', ['ntsd'])), []);
   assert.deepEqual(plain(await taker.exchange.given('ver3', ['ntsd'])), ['ver3', 'guest:ntsd']);
   assert.deepEqual(plain(taker.exchange.share()), ['ver1'], 'a part of an edition is of no use to others');
+  const stock = async () => Promise.all(['ver1', 'ver3', 'guest:ntsd', 'vanilla'].map(taker.exchange.stock));
+  assert.deepEqual(await stock(), ['site', 'part', 'part', 'none']);
+  assert.deepEqual(plain(await taker.exchange.lacks('ver3', ['ntsd'], true)), ['ver3', 'guest:ntsd'], 'not enough to play it elsewhere');
+  assert.deepEqual([await taker.exchange.isGone('manifests/ver3.json'), await taker.exchange.isGone('guests/ntsd.json'),
+    await taker.exchange.isGone('manifests/vanilla.json')], [true, true, false], 'of what nobody has given, the site has to be asked');
 
   // The page mounts it as if it came from the site. Recordings and music do not come along.
   const gone = async () => { throw Object.assign(new Error('HTTP 404'), {gone: true}); };
@@ -400,10 +405,13 @@ test('somebody without an edition gets what the engine needs first, and the rest
   }
   assert.equal(asked.slice(6).reduce((sum, [, , , , files]) => sum + files, 0), 4, 'only what was not here yet');
   assert.deepEqual(plain(taker.exchange.share()), ['ver1', 'ver3', 'guest:ntsd']);
+  assert.deepEqual(await stock(), ['site', 'whole', 'whole', 'none']);
   // What was given away has not been kept.
   assert.equal(giver.downloads.length, 9);
   await taker.exchange.take(['ver3']);
   assert.deepEqual([asked.length, giver.downloads.length], [12, 9], 'only the lists');
+  await taker.exchange.forget();
+  assert.deepEqual(await stock(), ['site', 'none', 'none', 'none']);
 });
 
 test('files go on from somebody who has them from somebody else', async () => {

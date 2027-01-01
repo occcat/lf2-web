@@ -140,9 +140,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     .map(({id, connected}) => ({id, away: !connected}));
   function home() {
     byId('netTitle').textContent = '联机游戏';
+    // Without all files of an edition there cannot be a room of one's own.
+    const here = Object.fromEntries(Object.entries(editions).filter(([key]) => !game.lacksFiles(key)));
     main.innerHTML = `<div class="fields">
       <label>昵称<input id="netName" maxlength="16" autocomplete="off" value="${esc(name)}"></label>
-      <label>创建房间的版本${select('edition', '游戏版本', editions, game.getEdition())}</label>
+      <label>创建房间的版本${select('edition', '游戏版本', here, game.getEdition())}</label>
       <label class="check"><input id="netGuests" type="checkbox"><span id="netGuestsLabel"></span></label>
     </div>
     <button class="primary" id="netCreate">创建房间</button>
@@ -174,7 +176,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     let wish = game.getGuests().length > 0;
     along.onchange = () => { wish = along.checked; };
     edition.onchange = () => {
-      along.disabled = !game.guestsFor(edition.value).length;
+      const others = game.guestsFor(edition.value);
+      along.disabled = !others.length || others.some(key => game.lacksFiles('guest:' + key));
       along.checked = wish && !along.disabled;
       byId('netGuestsLabel').textContent = '带上' + (game.guestLabel(edition.value) ?? '别的版本的角色');
     };

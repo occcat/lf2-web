@@ -494,6 +494,7 @@ class WebTests(unittest.TestCase):
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
                  for name in ("renewLinks", "download", "fetchFile", "laterFiles", "expectFiles", "mountEdition")]
         rules += [re.search(rf"^  const {name} = .*$", html, re.M)[0] for name in ("siteFile", "engineId")]
+        rules.append(re.search(r"^  const readList = .*?^  };$", html, re.S | re.M)[0])
         rules.append(re.search(r"^  const genuine = .*?^  };$", html, re.S | re.M)[0])
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
@@ -509,7 +510,7 @@ class WebTests(unittest.TestCase):
         Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: () => ({waitingForFiles: waiting}), isReady: () => ready}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
-        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio, showInterlink, showInterlinkInAddress] = Array(11).fill(nothing);
+        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio, showInterlink, showInterlinkInAddress, takeStock, showFaces] = Array(13).fill(nothing);
         const guestsFor = () => [], guestEditions = () => [], roster = () => [];
         let interlink = false;
         let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing, queue, steered, givenUp;
@@ -563,7 +564,8 @@ class WebTests(unittest.TestCase):
           if (status === 'never') await new Promise((_, fail) => signal.addEventListener('abort', () => fail(signal.reason)));
           if (status === 'lost') throw new TypeError('Failed to fetch');
           const body = async value => { await wait(); if (status === 'cut') throw new TypeError('network error'); return value; };
-          return {ok: !(status >= 400), status: Number(status) || 200, json: () => body(manifest()), arrayBuffer: () => body(new ArrayBuffer(status === 'part' ? 0 : 1))};
+          const headers = new Headers({'Content-Type': status === 'page' ? 'text/html; charset=utf-8' : 'application/json'});
+          return {ok: !(status >= 400), status: Number(status) || 200, headers, json: () => body(manifest()), arrayBuffer: () => body(new ArrayBuffer(status === 'part' ? 0 : 1))};
         };
         const mount = async (rule, keep) => {
           [answer, asked, written.length, loads] = [rule, [], 0, 0];
@@ -594,6 +596,8 @@ class WebTests(unittest.TestCase):
           assert.equal(bootSub.textContent, '资源清单 manifests/ver1.json 下载失败。' + again);
           assert.equal(await mount(() => 404), false);
           assert.equal(bootSub.textContent, '服务器没有提供资源清单 manifests/ver1.json（HTTP 404）。' + again);
+          assert.equal(await mount(() => 'page'), false); // Some sites answer like that instead of with an error.
+          assert.equal(bootSub.textContent, '服务器没有提供资源清单 manifests/ver1.json。' + again);
           assert.equal(await mount(url => url.startsWith('cas/') ? 'lost' : 200), false);
           assert.match(bootSub.textContent, /^游戏文件 data\\/\\d+\\.dat 下载失败。/);
 
@@ -770,6 +774,7 @@ class WebTests(unittest.TestCase):
         rules = [re.search(rf"^  const {name} = .*?}};$", html, re.S | re.M)[0]
                  for name in ("EDITION_FAMILY", "editionActions", "familyNames", "guides")]
         rules.append(re.search(r"^  function renderEditionChrome\(.*?^  }$", html, re.S | re.M)[0])
+        rules.append(re.search(r"^  function stageAt\(.*?^  }$", html, re.S | re.M)[0])
         checks = """
         const assert = require('node:assert/strict');
         const elements = new Map();
@@ -827,6 +832,8 @@ class WebTests(unittest.TestCase):
             for (const [, id, label] of shown) {
               fighters = [];
               const [there, ...rest] = buttons[label];
+              activeEdition = edition;
+              assert.equal(stageAt(id), rest[0] === 'stage' ? there ?? edition : undefined, 'whether it is a stage, and of which edition');
               assert.deepEqual(await click(edition, id), [there ?? edition, ...rest], `${edition}: ${label}`);
             }
           }

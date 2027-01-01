@@ -120,6 +120,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     game: {getEdition: () => loaded.edition, isReady: () => true, unlockAudio() {}, getState: () => ({scene: 0}),
       getGuests: () => loaded.guests, guestsFor: edition => loaded.known[edition] ?? [],
       guestLabel: edition => loaded.known[edition]?.map(key => key + ' 角色').join(),
+      lacksFiles: of => (loaded.lacks ?? []).includes(of),
       getLoading: () => loaded.getLoading?.() ?? null, retryFiles() { loaded.retried = (loaded.retried ?? 0) + 1; },
       async switchEdition(edition, guests) {
         loaded.switched.push([edition, ...guests]);
@@ -1860,4 +1861,15 @@ test('a page gives what the relay asks for, unless the player does not want to',
   assert.equal(guest.kept.lf2_net_share, 'off');
   await join();
   assert.deepEqual(files.log.at(-1), ['prepare', false]);
+});
+
+test('a room of one\'s own can only have what the page has', async () => {
+  const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
+  const page = pageOf(new Rooms(), DATA, BUILD, {}, {edition: 'ver1', known: KNOWN, lacks: ['ver2', 'vanilla', 'guest:ver3']});
+  page.get('onlineToggle').onclick();
+  const [, options] = page.get('netMain').html.match(/id="net-edition".*?>(.*?)<\/select>/s);
+  assert.deepEqual([...options.matchAll(/value="(\w+)"/g)].map(([, key]) => key), ['ver1', 'ver3', 'ntsd']);
+  assert.equal(page.get('netGuests').disabled, false);
+  page.choose('net-edition', 'ntsd');
+  assert.equal(page.get('netGuests').disabled, true);
 });

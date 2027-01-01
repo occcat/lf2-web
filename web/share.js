@@ -503,7 +503,13 @@
         return (await this.given(edition, guests)).filter(of => whole ? !borrowed.isComplete(of) : !lend(of));
       },
       isComplete: of => borrowed.isComplete(of),
-      forget: sets => Promise.all(sets.map(of => borrowed.drop(of))),
+      // Where that would come from now: the `site`, or others who have given it `whole`, a `part` or `none` of it.
+      async stock(of) {
+        await borrowed.ready;
+        if (await siteHas(of) !== false) return 'site';
+        return borrowed.isComplete(of) ? 'whole' : borrowed.find(of) ? 'part' : 'none';
+      },
+      forget: (sets = borrowed.all()) => Promise.all(sets.map(of => borrowed.drop(of))),
 
       // Before this page enters a room, or comes back to it: whether its relay passes files on, and what this page could
       // give then. What is on its way goes on.

@@ -150,6 +150,29 @@ test('what is given has to come with its length, in time and after a look at the
   assert.equal((await second).status, 404);
 });
 
+test('the line stays open for the next request, unless there is something on it that nobody wants', async t => {
+  const {room, s} = await relay(t), [a, b] = await room([], ['ntsd']);
+  const agent = new http.Agent({keepAlive: true, maxSockets: 1});
+  t.after(() => agent.destroy());
+  const ask = (method, path, key, body = '', part = body) => new Promise((resolve, reject) => {
+    const req = http.request({port: s.port, method, path: '/files' + path, agent, headers: {authorization: 'Bearer ' + key,
+      'content-length': body.length}});
+    req.on('response', res => res.resume().on('end', () => resolve([res.statusCode, res.headers.connection, req.reusedSocket])));
+    req.on('error', reject).write(part);
+    if (part === body) req.end();
+  });
+  assert.deepEqual(await ask('GET', '', 'x'), [200, 'keep-alive', false]);
+  assert.deepEqual(await ask('OPTIONS', '/want', 'x'), [204, 'keep-alive', true]);
+  assert.deepEqual(await ask('POST', '/offer', 'x'), [410, 'keep-alive', true]);
+  assert.deepEqual(await ask('POST', '/want', a.pass, '{}'), [400, 'keep-alive', true]);
+  // A browser sends an upload again by itself if the line breaks, and by then nobody waits for it.
+  assert.deepEqual(await ask('POST', '/give', 'x', Buffer.alloc(5e6), Buffer.alloc(1000)), [410, 'close', true]);
+  const coming = a.want(manifest), key = await b.asked();
+  assert.deepEqual(await ask('POST', '/offer', key), [200, 'keep-alive', false]);
+  assert.deepEqual(await ask('POST', '/give', key, 'xyz'), [200, 'keep-alive', true]);
+  assert.equal((await arrives(await coming)).bytes.length, 3);
+});
+
 test('whoever cannot give is followed by the next, as long as nothing has arrived', async t => {
   const {room, post, s} = await relay(t, {list: 500, begin: 500, deaf: 4000});
   const [a, b, c, d] = await room([], ['ntsd'], ['ntsd'], ['ntsd']), others = [b, c, d];

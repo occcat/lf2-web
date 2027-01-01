@@ -65,9 +65,10 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
   // HTTP clients POST commands and consume an ordered, acknowledged event queue.
   const api = http.createServer(async (req, res) => {
     const reply = (code, obj, headers) => {
-      // There is no use for the rest of what is too long.
+      // There is no use for what has not been read by now. On a line that stays open, all of it would still come in.
+      const rest = !req.complete && (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0);
       res.writeHead(code, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
-        ...(code === 413 && {Connection: 'close'}), ...headers});
+        ...(rest && {Connection: 'close'}), ...headers});
       res.end(JSON.stringify(obj));
     };
     if (!originOK(req.headers.origin)) return reply(403, {error: 'origin'});

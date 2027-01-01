@@ -1,6 +1,7 @@
 *
 !server.mjs
 !rooms.mjs
+!files.mjs
 !ordered.mjs
 !package.json
 !package-lock.json

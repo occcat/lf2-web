@@ -12,11 +12,11 @@ const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
 // What can be lent: all files of an edition, or only those that it needs as a guest.
-const loans = new Set([...editions].flatMap(edition => [edition, 'guest:' + edition]));
+export const loans = new Set([...editions].flatMap(edition => [edition, 'guest:' + edition]));
 const lending = share => Array.isArray(share) && new Set(share).size === share.length && share.every(of => loans.has(of)) ?
   share : [];
 // Whoever has all of an edition also has what it needs as a guest.
-const lends = ({share}, of) => share.includes(of) || of.startsWith('guest:') && share.includes(of.slice(6));
+export const lends = ({share}, of) => share.includes(of) || of.startsWith('guest:') && share.includes(of.slice(6));
 // What a client says it can do, each as the version of the rules for it, or 0 if it cannot: play on its own and correct
 // itself, send to others directly, keep a rollback match in memory when its line is lost, to go on with it later, and get
 // files from others in the room. Then it also says which ones it lends.

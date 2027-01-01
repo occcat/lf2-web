@@ -5,26 +5,12 @@ import {randomBytes, createHmac} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {WebSocketServer} from 'ws';
 import {Rooms, PROTOCOL} from './rooms.mjs';
+import {Files, body, settings} from './files.mjs';
 import {MAX_DATAGRAM, Ordered} from './ordered.mjs';
 
 const LIMIT = 4096;
 const read = text => { try { return JSON.parse(text); } catch { return null; } };
 const access = () => randomBytes(24).toString('base64url');
-
-// What comes with a request, or nothing if it is longer than `most` bytes. Whoever has not sent all of it after `patience`
-// milliseconds gets no answer.
-async function body(req, most, patience) {
-  const parts = [];
-  let bytes = 0;
-  const timer = setTimeout(() => req.destroy(), patience);
-  try {
-    for await (const chunk of req.iterator({destroyOnReturn: false})) {
-      if ((bytes += chunk.length) > most) return;
-      parts.push(chunk);
-    }
-  } finally { clearTimeout(timer); }
-  return Buffer.concat(parts);
-}
 
 // The answer to a binding request of STUN (RFC 5389), or nothing if `packet` is not one. It tells a client at which address
 // it is seen from outside, which two clients have to know to send to each other directly.
@@ -45,8 +31,9 @@ function binding(packet, {address, port}) {
 }
 
 export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767, udpPort = 18768,
-  origins = [], maxPeers = 512, timeout = 15000, patience = 10000, ...options} = {}) {
-  const rooms = new Rooms(options);
+  origins = [], maxPeers = 512, timeout = 15000, patience = 10000, files: limits = {}, ...options} = {}) {
+  const rooms = new Rooms({...options, files: !!limits});
+  const files = limits && new Files(rooms, limits);
   const peers = new Set(), sessions = new Map(), udpPeers = new Map();
   const originOK = origin => !origin || origins.includes(origin) ||
     /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
@@ -77,10 +64,10 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
 
   // HTTP clients POST commands and consume an ordered, acknowledged event queue.
   const api = http.createServer(async (req, res) => {
-    const reply = (code, obj) => {
+    const reply = (code, obj, headers) => {
       // There is no use for the rest of what is too long.
       res.writeHead(code, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
-        ...(code === 413 && {Connection: 'close'})});
+        ...(code === 413 && {Connection: 'close'}), ...headers});
       res.end(JSON.stringify(obj));
     };
     if (!originOK(req.headers.origin)) return reply(403, {error: 'origin'});
@@ -88,6 +75,9 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      // A page does not see the headers of an answer that are not named here.
+      res.setHeader('Access-Control-Expose-Headers', 'X-From, Retry-After');
+      res.setHeader('Access-Control-Max-Age', '7200');
     }
     if (req.method === 'OPTIONS') return reply(204, {});
     if (req.method === 'GET' && req.url === '/healthz')
@@ -103,6 +93,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       sessions.set(id, session);
       return reply(201, {token: id, protocol: PROTOCOL});
     }
+    if (files && /^\/files(\/|$)/.test(req.url)) return files.handle(req, res, reply);
     if (req.url !== '/session') return reply(404, {error: 'not-found'});
     const session = sessions.get(req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]);
     if (!session) return reply(401, {error: 'session'});
@@ -123,7 +114,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
     return reply(200, {events: session.events.slice(0, 32)});
   });
   // For all kinds of requests alike. Each kind has a shorter limit of its own.
-  api.requestTimeout = 150000;
+  api.requestTimeout = Math.max(60000, files ? files.limits.longest * 1.5 : 0);
   api.headersTimeout = 8000;
   api.maxConnections = maxPeers * 2;
 
@@ -256,8 +247,9 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       else peer.channel?.tick(now);
     }
     rooms.tick();
+    if (files) files.tick();
   }, 6);
-  return {rooms, close, port: api.address().port, tcpPort: tcp.address().port, udpPort: udp.address().port};
+  return {rooms, files, close, port: api.address().port, tcpPort: tcp.address().port, udpPort: udp.address().port};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -265,6 +257,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = await listen({
     host, port: Number(process.env.PORT || 18766), tcpPort: Number(process.env.TCP_PORT || 18767),
     udpPort: Number(process.env.UDP_PORT || 18768), origins: (process.env.ALLOWED_ORIGINS || '').split(',').filter(Boolean),
+    files: settings(process.env),
   });
   console.log(`LF2 · HTTP / WS ` + host + ':' + server.port + ' · TCP ' + server.tcpPort + ' · UDP ' + server.udpPort);
   for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => server.close());

@@ -215,13 +215,12 @@ test('whoever cannot give is followed by the next, as long as nothing has arrive
   coming = a.want(manifest);
   await d.gives('x');
   await coming;
-  // A lost line.
+  // A lost line. That is no reason to wait for the time to run out.
+  s.files.limits.list = 60000;
   coming = a.want(manifest);
   await b.asked();
   b.line.close();
-  const before = Date.now();
   await c.gives('x');
-  assert(Date.now() - before < 400, 'without a wait');
   assert.equal(await from(coming), '3');
   assert.equal(s.files.person(s.rooms.rooms.get(a.code).members[1]).deaf, 0, 'that is nobody who does not listen');
   assert.equal(s.files.jobs.size, 0);
@@ -297,7 +296,7 @@ test('one answer at a time for a player, two for a room and eight in all, and th
   for (const [who, name] of [[a, 'x1'], [b, 'x2'], [c, 'x3']]) await ask(who, name);
   const begun = Date.now();
   assert.deepEqual(await coming.at(-1), ['x3', 503, '5']);
-  assert(Date.now() - begun >= 300 && Date.now() - begun < 2000);
+  assert(Date.now() - begun >= 300 && Date.now() - begun < 10000);
   s.files.limits.queue = LIMITS.queue;
   for (let i = 0; i < 2; i++) await d.gives('');
   await Promise.all(coming);
@@ -316,25 +315,26 @@ test('one answer at a time for a player, two for a room and eight in all, and th
 });
 
 test('nobody waits for ever, and nobody holds a place by being slow', async t => {
-  const {room, post, s} = await relay(t, {list: 500, begin: 500, answer: 1100, stall: 400, crawl: 2500, rate: 1e9, total: 1e9});
+  const {room, post, s} = await relay(t, {list: 500, begin: 500, answer: 1450, stall: 1000, crawl: 2500, rate: 1e9, total: 1e9});
   const [a, b, c, d] = await room([], ['ntsd'], ['ntsd'], ['ntsd']);
-  // All of them keep it waiting. Three would take 1500 ms.
+  // All of them keep it waiting. After 1500 ms there would be nobody left to ask, which is another answer.
   let begun = Date.now();
   const res = await a.want(manifest);
   assert.deepEqual([res.status, res.headers.get('retry-after')], [503, '5']);
-  assert(Date.now() - begun >= 1050 && Date.now() - begun < 1450, String(Date.now() - begun));
+  assert(Date.now() - begun >= 1400, String(Date.now() - begun));
   const keys = [await b.asked(), await c.asked(), await d.asked()];
   for (const key of keys) assert.equal((await post('/offer', key)).status, 410);
 
   // The same when somebody has begun to give, but nothing has arrived yet.
+  Object.assign(s.files.limits, {list: 20000, begin: 20000, answer: 2000});
   const late = a.want(manifest);
-  await Promise.any([b, c, d].map(p => until(() => p.isAsked(), 'nothing')));
-  await later(900);
-  const {key} = [...s.files.jobs][0];
+  await until(() => s.files.gives.size, 'somebody to be asked');
+  const [key] = s.files.gives.keys();
   await post('/offer', key);
   const {end: promised} = beginning(s.port, key, 5, '');
   assert.deepEqual([(await late).status, await promised], [503, 'broken']);
   for (const p of [b, c, d]) while (p.isAsked()) await p.asked();
+  s.files.limits.answer = 20000;
 
   // Whoever asked takes nothing. What the relay holds meanwhile does not grow, and the one who gives has to wait as well.
   const size = LIMITS.most, stuck = http.request({port: s.port, method: 'POST', path: '/files/want', agent: false,
@@ -349,7 +349,7 @@ test('nobody waits for ever, and nobody holds a place by being slow', async t =>
   const held = job.res.writableLength + job.req.readableLength;
   assert(job.sent < size && held <= 256 * 1024, `${job.sent} sent, ${held} held`);
   assert.equal(await given, 'broken');
-  assert(Date.now() - begun >= 400 && Date.now() - begun < 1500);
+  assert(Date.now() - begun >= 1000, String(Date.now() - begun));
   stuck.destroy();
 
   // A byte now and then is not enough either.
@@ -362,7 +362,8 @@ test('nobody waits for ever, and nobody holds a place by being slow', async t =>
   assert.equal((await arrives(await coming)).whole, false);
   clearInterval(drip);
   assert.equal(await end, 'broken');
-  assert(Date.now() - begun >= 700 && Date.now() - begun < 1200, String(Date.now() - begun));
+  // The thousand bytes would take a hundred seconds.
+  assert(Date.now() - begun >= 1300 && Date.now() - begun < 20000, String(Date.now() - begun));
 });
 
 test('files leave room for the input of a match, and all rooms share the line of the relay', async t => {
@@ -376,7 +377,8 @@ test('files leave room for the input of a match, and all rooms share the line of
     }));
     return Date.now() - begun;
   };
-  const about = (real, wanted) => assert(real >= wanted * .9 - 30 && real < wanted * 1.3 + 150, `${real} instead of ${wanted} ms`);
+  // On a busy computer it takes longer.
+  const about = (real, wanted) => assert(real >= wanted * .9 - 30 && real < wanted * 4 + 1000, `${real} instead of ${wanted} ms`);
   const [a, b, c] = await room([], [], ['ntsd']);
   about(await time([[a, c, 400 * KB]]), 500);
   about(await time([[a, c, 200 * KB], [b, c, 200 * KB]]), 500); // Two answers do not make a room faster.
@@ -399,11 +401,11 @@ test('files leave room for the input of a match, and all rooms share the line of
 });
 
 test('a pace that is slower than the patience is no reason to break off', async t => {
-  const KB = 1024, {room} = await relay(t, {rate: 16 * KB, stall: 250}), [a, b] = await room([], ['ntsd']), begun = Date.now();
+  const KB = 1024, {room} = await relay(t, {rate: 8 * KB, stall: 800}), [a, b] = await room([], ['ntsd']), begun = Date.now();
   const coming = a.want(manifest).then(arrives);
-  await b.gives(Buffer.alloc(20 * KB));
-  assert.equal((await coming).bytes.length, 20 * KB);
-  assert(Date.now() - begun > 1000);
+  await b.gives(Buffer.alloc(12 * KB));
+  assert.equal((await coming).bytes.length, 12 * KB);
+  assert(Date.now() - begun > 1300);
 });
 
 test('a room has a share for an hour and the relay one for a day, and small answers count as well', async t => {

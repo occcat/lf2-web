@@ -254,7 +254,7 @@ async function useTaken(seat) {
 
 // Plays one game with the page of this computer, as somebody who joins the room, and tells `lead` about it.
 function visit(order, tell) {
-  const {id, edition, guests, code, count, fighter, home, bare, late} = order;
+  const {id, edition, guests, code, count, fighter, home, bare, late, rules} = order;
   const seat = {name: args.name, edition, guests, code, late, direct: order.direct, server: `ws://${args.relay}:${args.web}/ws`};
   let stopped = false;
   (async () => {
@@ -263,7 +263,7 @@ function visit(order, tell) {
     const room = await browse(enter, {...seat, bare});
     if (late) {
       tell({id, seated: true});
-      await browse(follow, {guests, bare});
+      await browse(follow, {guests, bare, rules});
     }
     tell({id, build: await browse(page => page.evaluate(() => Module.UTF8ToString(Module._lf2_web_online_build())))});
     await browse(choose, {seat: {fighter, home}, span: SPAN});
@@ -555,11 +555,12 @@ const invite = async (page, bare) => {
     await page.waitForFunction(along => document.getElementById('net-guests')?.value === along, along, {timeout: 60000});
   }
 };
-// Somebody else goes along with that.
-const follow = async (page, {guests, bare}) => {
-  const done = guests => {
-    const {guests: here = [], players, slot} = window.qa.room;
-    return here.join() === guests.join() && !players[slot].stale && !!document.getElementById('netReady');
+// Somebody else goes along with that, and waits for the rules that the host chooses next. Nobody stays ready when they change.
+const follow = async (page, {guests, bare, rules = {}}) => {
+  const done = ({guests, rules}) => {
+    const {guests: here = [], players, slot, config} = window.qa.room;
+    return here.join() === guests.join() && !players[slot].stale && !!document.getElementById('netReady') &&
+      Object.entries(rules).every(([key, value]) => JSON.stringify(config[key]) === JSON.stringify(value));
   };
   if (bare) {
     await page.waitForSelector('#netFetch', {timeout: 120000});
@@ -570,7 +571,7 @@ const follow = async (page, {guests, bare}) => {
       await new Promise(done => setTimeout(done, 200));
     }
   }
-  await page.waitForFunction(done, guests, {timeout: 120000});
+  await page.waitForFunction(done, {guests, rules}, {timeout: 120000});
 };
 
 // What the host and every player choose in the room.
@@ -770,7 +771,7 @@ async function play(game, line, known) {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1;
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
-      ? {count: players.length, direct, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay: !!bare.web, late}
+      ? {count: players.length, direct, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay: !!bare.web, late, rules}
       : {team, via: via[player], without: without[player], ...(!code && {guests, rules, lockstep})})});
     if (late) return hears(player, m => m.seated, 'a seat', 60);
     // Desktop programs that join start without guests, and load the game again once the room has told them.

@@ -7,15 +7,14 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync} from 'node:fs';
+import {existsSync} from 'node:fs';
 import net from 'node:net';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {WebSocket} from 'ws';
 import {open, openPage} from '../tools/qa_runtime.cjs';
 import {openLink} from './link.mjs';
+import {onlyHas} from './one-edition.mjs';
 import {PROTOCOL} from './rooms.mjs';
 import {listen} from './server.mjs';
 
@@ -436,22 +435,11 @@ async function refused(edition) {
   }
 }
 
-// A folder for a player who has only `edition`, and next to it one for what comes from others.
-function onlyHas(edition) {
-  const root = mkdtempSync(path.join(tmpdir(), 'lf2-files-')), own = path.join(root, 'own');
-  for (const folder of ['manifests', 'guests']) {
-    mkdirSync(path.join(own, folder), {recursive: true});
-    copyFileSync(path.join(assets, folder, edition + '.json'), path.join(own, folder, edition + '.json'));
-  }
-  symlinkSync(path.join(assets, 'cas'), path.join(own, 'cas'), 'junction');
-  return {root, own, borrowed: path.join(root, 'borrowed')};
-}
-
 // Somebody joins who has another edition only. Everything that the room plays comes from a third player, who has it. The
 // match begins as soon as its own files are there, and the others come meanwhile. It goes on until somebody has won, or
 // in a stage for `frames` frames. The next time only the rest has to come, and after that nothing.
 async function lent(edition, mode = 0, frames = Infinity) {
-  const mine = edition === 'vanilla' ? 'ver1' : 'vanilla', place = onlyHas(mine);
+  const mine = edition === 'vanilla' ? 'ver1' : 'vanilla', place = onlyHas(assets, mine);
   // Fast enough not to wait for long, and slow enough for something to be left when the match begins. What the limits do
   // is for qa-files and the tests of the relay.
   const server = await listen({port: 0, tcpPort: 0, udpPort: 0, files: {rate: 3e6, playing: 3e6, total: 1e9}});
@@ -467,7 +455,6 @@ async function lent(edition, mode = 0, frames = Infinity) {
     assert.deepEqual(await native.said(), {room: web.code, seated: true});
     return native;
   };
-  const needy = ['--assets', place.own, '--borrowed', place.borrowed, '--room-fetch'];
   // When it had the game data, when its match began and when it had everything, as places in what it says.
   const steps = native => ['got the game data', 'room match started', ' MB of files in '].map(text => native.log().indexOf(text));
   const size = native => +native.log().match(/^\[lf2-desktop\] got ([\d.]+) MB of files/m)[1];
@@ -481,7 +468,7 @@ async function lent(edition, mode = 0, frames = Infinity) {
     const giver = await join();
     await web.until(r => r.players[1]?.share?.includes(edition));
     const begin = performance.now(), since = () => +((performance.now() - begin) / 1000).toFixed(1);
-    const taker = await join(...needy, '--room-fighter', edition + ':' + fighters[3]);
+    const taker = await join(...place.args, '--room-fighter', edition + ':' + fighters[3]);
     await web.until(r => r.players[2] && !r.players[2].stale);
     const seated = since();
     await web.until(isReady(3));
@@ -502,6 +489,7 @@ async function lent(edition, mode = 0, frames = Infinity) {
     assert.equal(ended.reason, mode ? '本局已取消，回到准备区' : '对局结束');
     const [data, start, all] = steps(taker);
     assert.ok(data >= 0 && data < start, taker.log());
+    assert.doesNotMatch(taker.log(), /began without/);
     assert.ok(all < 0 || all > start, 'nothing was left when the match began:\n' + taker.log());
     await web.until(r => r.players.length === 1);
 
@@ -510,13 +498,13 @@ async function lent(edition, mode = 0, frames = Infinity) {
     if (all < 0) {
       const giver = await join();
       await web.until(r => r.players[1]?.share?.includes(edition));
-      rest = await join(...needy);
+      rest = await join(...place.args);
       await web.until(r => r.players[2]?.share?.length === 2);
       for (const native of [giver, rest]) native.kill();
       await web.until(r => r.players.length === 1);
     }
     // There is nobody left who could give anything, and nobody has to.
-    const again = await join(...needy);
+    const again = await join(...place.args);
     await web.until(isReady(2));
     assert.deepEqual(steps(again), [-1, -1, -1]);
     await web.until(r => r.players[1].share?.length === 2);
@@ -531,8 +519,7 @@ async function lent(edition, mode = 0, frames = Infinity) {
     web.close();
     m._lf2_web_online_end();
     await server.close();
-    // Files that are still open cannot be removed at once on Windows.
-    rmSync(place.root, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+    place.remove();
   }
 }
 

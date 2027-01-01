@@ -1821,6 +1821,11 @@ impl RoomClient {
                 "[lf2-desktop] room match started as player {} (seed {seed:#x}, {way})",
                 local + 1
             );
+            let is_music = lf2_audio::is_kate_music_track_path;
+            let late: Vec<&str> = app.missing_files().filter(|path| !is_music(path)).collect();
+            if !late.is_empty() {
+                eprintln!("[lf2-desktop] it began without {}", late.join(", "));
+            }
         }
         if self.missing().is_some() {
             app.online_catchup(true);

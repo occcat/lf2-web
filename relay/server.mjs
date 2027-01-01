@@ -5,6 +5,7 @@ import {randomBytes, createHmac} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {WebSocketServer} from 'ws';
 import {Rooms, PROTOCOL} from './rooms.mjs';
+import {Files, body, settings} from './files.mjs';
 import {MAX_DATAGRAM, Ordered} from './ordered.mjs';
 
 const LIMIT = 4096;
@@ -30,8 +31,9 @@ function binding(packet, {address, port}) {
 }
 
 export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767, udpPort = 18768,
-  origins = [], maxPeers = 512, timeout = 15000, ...options} = {}) {
-  const rooms = new Rooms(options);
+  origins = [], maxPeers = 512, timeout = 15000, patience = 10000, files: limits = {}, ...options} = {}) {
+  const rooms = new Rooms({...options, files: !!limits});
+  const files = limits && new Files(rooms, limits);
   const peers = new Set(), sessions = new Map(), udpPeers = new Map();
   const originOK = origin => !origin || origins.includes(origin) ||
     /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
@@ -62,8 +64,11 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
 
   // HTTP clients POST commands and consume an ordered, acknowledged event queue.
   const api = http.createServer(async (req, res) => {
-    const reply = (code, obj) => {
-      res.writeHead(code, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
+    const reply = (code, obj, headers) => {
+      // There is no use for what has not been read by now. On a line that stays open, all of it would still come in.
+      const rest = !req.complete && (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0);
+      res.writeHead(code, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+        ...(rest && {Connection: 'close'}), ...headers});
       res.end(JSON.stringify(obj));
     };
     if (!originOK(req.headers.origin)) return reply(403, {error: 'origin'});
@@ -71,6 +76,9 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      // A page does not see the headers of an answer that are not named here.
+      res.setHeader('Access-Control-Expose-Headers', 'X-From, Retry-After');
+      res.setHeader('Access-Control-Max-Age', '7200');
     }
     if (req.method === 'OPTIONS') return reply(204, {});
     if (req.method === 'GET' && req.url === '/healthz')
@@ -86,6 +94,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       sessions.set(id, session);
       return reply(201, {token: id, protocol: PROTOCOL});
     }
+    if (files && /^\/files(\/|$)/.test(req.url)) return files.handle(req, res, reply);
     if (req.url !== '/session') return reply(404, {error: 'not-found'});
     const session = sessions.get(req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]);
     if (!session) return reply(401, {error: 'session'});
@@ -94,23 +103,19 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       return reply(200, {ok: true});
     }
     if (req.method !== 'POST') return reply(405, {error: 'method'});
-    const parts = [];
-    let bytes = 0;
-    try {
-      for await (const chunk of req) {
-        if ((bytes += chunk.length) > LIMIT) return reply(413, {error: 'size'});
-        parts.push(chunk);
-      }
-    } catch { return; }
-    const body = read(Buffer.concat(parts));
-    if (!body || !Number.isSafeInteger(body.ack) || body.ack < 0 || body.ack > session.cursor ||
-        !Array.isArray(body.commands) || body.commands.length > 16) return reply(400, {error: 'body'});
-    session.events = session.events.filter(e => e.id > body.ack);
-    if (!body.commands.length) session.peer.last = Date.now();
-    for (const command of body.commands) session.peer.receive(command);
+    let text;
+    try { text = await body(req, LIMIT, patience); } catch { return; }
+    if (!text) return reply(413, {error: 'size'});
+    const sent = read(text);
+    if (!sent || !Number.isSafeInteger(sent.ack) || sent.ack < 0 || sent.ack > session.cursor ||
+        !Array.isArray(sent.commands) || sent.commands.length > 16) return reply(400, {error: 'body'});
+    session.events = session.events.filter(e => e.id > sent.ack);
+    if (!sent.commands.length) session.peer.last = Date.now();
+    for (const command of sent.commands) session.peer.receive(command);
     return reply(200, {events: session.events.slice(0, 32)});
   });
-  api.requestTimeout = 10000;
+  // For all kinds of requests alike. Each kind has a shorter limit of its own.
+  api.requestTimeout = 60000 + (files ? files.longest(files.limits.most) : 0);
   api.headersTimeout = 8000;
   api.maxConnections = maxPeers * 2;
 
@@ -127,7 +132,28 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
     });
   });
 
+  // The desktop program only knows this port. A message begins with a brace and a request with a capital letter, so the
+  // first byte tells which of the two comes, and requests go where those to the port for pages go.
+  const silent = new Set();
   const tcp = net.createServer(socket => {
+    silent.add(socket);
+    const drop = () => socket.destroy();
+    socket.setTimeout(timeout, drop);
+    socket.on('error', drop).on('close', () => silent.delete(socket));
+    socket.once('data', first => {
+      silent.delete(socket);
+      socket.setTimeout(0);
+      const requests = first[0] >= 0x41 && first[0] <= 0x5a;
+      if (!requests && first[0] !== 0x7b) return drop();
+      socket.pause();
+      socket.unshift(first);
+      if (requests) api.emit('connection', socket);
+      else messages(socket);
+      socket.resume();
+    });
+  });
+  tcp.maxConnections = maxPeers * 2;
+  const messages = socket => {
     if (peers.size >= maxPeers) return socket.destroy();
     socket.setNoDelay();
     socket.setEncoding('utf8');
@@ -147,7 +173,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       if (Buffer.byteLength(line) > LIMIT) peer.close();
     });
     socket.on('error', peer.close).on('close', peer.close);
-  });
+  };
 
   const udp = dgram.createSocket('udp4');
   const secret = randomBytes(32);
@@ -201,6 +227,7 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
   const close = async () => {
     clearInterval(timer);
     for (const peer of peers) peer.close();
+    for (const socket of silent) socket.destroy();
     ws.close();
     api.closeAllConnections();
     await Promise.all([api, tcp, udp].map(s => new Promise(resolve => {
@@ -221,8 +248,9 @@ export async function listen({host = '127.0.0.1', port = 18766, tcpPort = 18767,
       else peer.channel?.tick(now);
     }
     rooms.tick();
+    if (files) files.tick();
   }, 6);
-  return {rooms, close, port: api.address().port, tcpPort: tcp.address().port, udpPort: udp.address().port};
+  return {rooms, files, close, port: api.address().port, tcpPort: tcp.address().port, udpPort: udp.address().port};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -230,6 +258,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = await listen({
     host, port: Number(process.env.PORT || 18766), tcpPort: Number(process.env.TCP_PORT || 18767),
     udpPort: Number(process.env.UDP_PORT || 18768), origins: (process.env.ALLOWED_ORIGINS || '').split(',').filter(Boolean),
+    files: settings(process.env),
   });
   console.log(`LF2 · HTTP / WS ` + host + ':' + server.port + ' · TCP ' + server.tcpPort + ' · UDP ' + server.udpPort);
   for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => server.close());

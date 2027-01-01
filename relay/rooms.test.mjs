@@ -227,7 +227,7 @@ test('a desktop program on TCP and a web page on WS share a room from the lookup
   assert.equal((await stranger.get('pong')).time, 5);
   assert.equal((await stranger.get('error')).error, '找不到这个房间');
   stranger.send({v: 1, type: 'lookup', code});
-  assert.deepEqual(await stranger.get('found'), {type: 'found', edition: 'vanilla', code});
+  assert.deepEqual(await stranger.get('found'), {type: 'found', edition: 'vanilla', code, build});
   stranger.send({...base, build: build.replace('aa63', 'aa64'), type: 'join', code, name: 'Other'});
   assert.equal((await stranger.get('error')).error, '游戏版本、引擎或玩法资源不一致');
 
@@ -328,6 +328,106 @@ test('HTTP session creation, origin rules, acknowledgement and cleanup', async t
   assert.deepEqual((await poll(1)).events,[]);
   await fetch(url + '/session',{method:'DELETE',headers});
   assert.equal((await fetch(url + '/healthz').then(r=>r.json())).peers,0);
+});
+
+// The end of a line, be it a proper one or not.
+const ended = socket => new Promise(resolve => socket.on('error', () => {}).once('close', resolve));
+
+test('a request that is too long hears so, and one that does not come to its end is given up', async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0, patience: 200});
+  t.after(s.close);
+  for (const port of [s.port, s.tcpPort]) {
+    const url = 'http://127.0.0.1:' + port + '/session';
+    const {token} = await (await fetch(url, {method: 'POST'})).json();
+    const headers = {authorization: 'Bearer ' + token};
+    const post = body => fetch(url, {method: 'POST', headers, body});
+    assert.equal((await post('x'.repeat(4097))).status, 413);
+    assert.equal((await post('x'.repeat(4096))).status, 400);
+    assert.equal((await post('')).status, 400);
+    // What the relay says to a request that stops in the middle, until it ends the line.
+    const stuck = async (length, sent) => {
+      const socket = net.connect(port, '127.0.0.1').setEncoding('utf8');
+      let answer = '';
+      socket.on('data', text => { answer += text; });
+      socket.write(`POST /session HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\nContent-Length: ${length}\r\n\r\n${sent}`);
+      const begun = Date.now();
+      await ended(socket);
+      assert(Date.now() - begun < 2000);
+      return answer;
+    };
+    assert.equal(await stuck(30, '{"ack":0,'), '');
+    assert.match(await stuck(1e6, 'x'.repeat(5000)), /^HTTP\/1.1 413 /, 'without waiting for the rest');
+    assert.equal((await post('{"ack":0,"commands":[]}')).status, 200, 'the session is still there');
+  }
+});
+
+test('the port for TCP takes requests as well, and neither gets in the way of the other', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const url = 'http://127.0.0.1:' + s.tcpPort;
+  const host = await desktop(t, s.tcpPort);
+  host.send({...base, type: 'create', config});
+  const {code} = await host.get('seat');
+  assert.deepEqual(await (await fetch(url + '/healthz')).json(), {ok: true, protocol: 1, rooms: 1, peers: 1});
+  // The rules about other pages are the same.
+  assert.equal((await fetch(url + '/session', {method: 'POST', headers: {origin: 'https://unlisted.invalid'}})).status, 403);
+  // A session by requests and a page share the port with the program.
+  for (const other of [await client(t, 'http', s.tcpPort), await client(t, 'ws', s.tcpPort)]) {
+    other.send({...base, type: 'join', code});
+    assert.equal((await other.get('seat')).code, code);
+  }
+  assert.equal(s.rooms.rooms.get(code).members.length, 3);
+
+  // A message or a request may come in any number of pieces.
+  const pieces = async text => {
+    const socket = net.connect(s.tcpPort, '127.0.0.1').setNoDelay().setEncoding('utf8');
+    t.after(() => socket.destroy());
+    for (const piece of text) {
+      socket.write(piece);
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    return (await once(socket, 'data'))[0];
+  };
+  assert.equal(await pieces('{"type":"ping","time":5}\n'), '{"type":"pong","time":5}\n');
+  assert.match(await pieces('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n'), /^HTTP\/1.1 200 OK\r\n/);
+
+  // What is neither of them is not worth an answer.
+  for (const text of ['\n', ' {"type":"ping"}\n', '[]\n', 'get / HTTP/1.1\r\n\r\n', '\x16\x03\x01', '\0']) {
+    const socket = net.connect(s.tcpPort, '127.0.0.1');
+    const heard = [];
+    socket.on('data', data => heard.push(data));
+    socket.write(text);
+    await ended(socket);
+    assert.equal(heard.length, 0, JSON.stringify(text));
+  }
+  host.send({type: 'ping', time: 6});
+  assert.equal((await host.get('pong')).time, 6);
+});
+
+test('whoever connects and says nothing is not kept, and does not hold up the end', {timeout: 5000}, async t => {
+  for (const timeout of [300, 15000]) {
+    const s = await listen({port: 0, tcpPort: 0, udpPort: 0, timeout});
+    t.after(s.close);
+    const quiet = net.connect(s.tcpPort, '127.0.0.1').resume();
+    await once(quiet, 'connect');
+    const begun = Date.now(), end = ended(quiet);
+    await fetch('http://127.0.0.1:' + s.tcpPort + '/healthz'); // By now the relay knows the quiet one.
+    if (timeout === 300) await end;
+    else await Promise.all([s.close(), end]);
+    assert(timeout === 300 ? Date.now() - begun >= 250 : Date.now() - begun < 2000);
+  }
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0, timeout: 200, maxPeers: 1});
+  t.after(s.close);
+  const late = net.connect(s.tcpPort, '127.0.0.1').setEncoding('utf8');
+  t.after(() => late.destroy());
+  late.write('GET /healthz HTTP/1.1\r\n');
+  await new Promise(resolve => setTimeout(resolve, 500));
+  late.write('Host: x\r\n\r\n');
+  assert.match((await once(late, 'data'))[0], / 200 OK/, 'whoever has begun to speak has more time');
+  const many = Array.from({length: 4}, () => ended(net.connect(s.tcpPort, '127.0.0.1').resume()));
+  const begun = Date.now();
+  await Promise.any(many);
+  assert(Date.now() - begun < 150, 'there is an end to how many there can be');
 });
 
 test('a missing input pauses immediately and expires cleanly', () => {
@@ -616,7 +716,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.equal(b.events.length, seen);
   assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
   for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
-  assert.equal(b.last('seat').rev, 5);
+  assert.equal(b.last('seat').rev, 6);
 
   // It stays with the seat, over a lost line as well, and goes with the player.
   x.post({...base, type: 'join', code});
@@ -625,7 +725,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
   const back = fresh();
   back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
-  assert.equal(back.last('seat').rev, 5);
+  assert.equal(back.last('seat').rev, 6);
   assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
   back.post({type: 'leave'});
   assert.deepEqual(ping(x).rtts, [41, 80]);
@@ -1527,6 +1627,56 @@ test('a signal goes to one player of a rollback match, and only between those wh
   }
 });
 
+test('in the lobby a signal goes by the number of the player, between those who can get files', () => {
+  const {team, rooms, room, fresh, mine, code} = hosting(1, [], {bots: []}, {files: 1, rtc: 1}), [a] = team;
+  const more = also => {
+    const p = fresh();
+    p.post({...mine, type: 'join', code, ...also});
+    team.push(p);
+    return p;
+  };
+  const gone = more(), b = more(), c = more({rtc: 2}), [first, second, third, fourth] = [1, 2, 3, 4];
+  gone.post({type: 'leave'});
+  team.splice(1, 1);
+  const d = more({files: undefined});
+  assert.deepEqual(a.last('room').players.map(p => [p.id, p.rtc]), [[first, 1], [third, 1], [fourth, 2], [undefined, 1]]);
+  const heard = () => team.map(p => p.events.splice(0).filter(e => e.type !== 'room'));
+  const hello = {type: 'signal', to: third, data: 'AAAA'}, none = [[], [], [], []];
+  heard();
+  a.post({...hello, from: 5});
+  b.post({...hello, to: first, data: letters(900, '_')});
+  assert.deepEqual(heard(), [[{type: 'signal', from: third, data: letters(900, '_')}], [{type: 'signal', from: first, data: 'AAAA'}], [], []]);
+  // To itself, to somebody who left, to one with another way or without files, by the seat, and nonsense.
+  for (const wrong of [{to: first}, {to: second}, {to: fourth}, {to: 5}, {to: 0}, {to: -1}, {to: '3'}, {to: undefined}, {to: null}, {to: [3]},
+    {data: ''}, {data: letters(901)}, {data: 'a b'}, {data: 5}, {data: undefined}]) a.post({...hello, ...wrong});
+  c.post(hello);
+  for (const to of [first, third, -1, undefined]) d.post({...hello, to});
+  // Those of a match that is over.
+  a.post({...hello, game: 'other', epoch: 1, to: 1});
+  a.post({...hello, game: null});
+  assert.deepEqual(heard(), none);
+  b.behind = () => true;
+  a.post(hello);
+  b.behind = undefined;
+  a.post({...hello, data: 'BBBB'});
+  assert.deepEqual(heard()[1].map(m => m.data), ['BBBB']);
+
+  // A match has its own.
+  for (const p of [c, d]) p.post({type: 'leave'});
+  for (const p of [a, b]) p.post({type: 'ready', ready: true});
+  a.post({type: 'start'});
+  assert(room.game);
+  heard();
+  a.post(hello);
+  assert.deepEqual(heard(), none);
+  const {id: game, epoch} = room.game;
+  b.post({type: 'abort', game, epoch});
+  rooms.detach(b);
+  heard();
+  a.post(hello);
+  assert.deepEqual(heard(), none);
+});
+
 test('the longest signal goes through every transport', {timeout: 10000}, async t => {
   const {team, game, epoch} = await mixed(t);
   for (const [from, c] of team.entries()) {
@@ -1590,8 +1740,9 @@ test('the UDP port tells everybody who asks by STUN the own address', {timeout: 
 });
 
 // A room of ver3 in which the fighters of `guests` play along. The first player has a fighter of the edition itself.
-function hosting(count, guests = ['ntsd'], rules = {bots: []}) {
-  const {rooms, fresh, tick} = players(1), team = Array.from({length: count}, fresh), mine = {...base, edition: 'ver3'};
+function hosting(count, guests = ['ntsd'], rules = {bots: []}, also = {}) {
+  const {rooms, fresh, tick} = players(1), team = Array.from({length: count}, fresh);
+  const mine = {...base, edition: 'ver3', ...also};
   team[0].post({...mine, type: 'create', guests, config: {...config, ...rules}});
   const {code} = team[0].last('seat') ?? {}, room = rooms.rooms.get(code);
   for (const p of team.slice(1)) p.post({...mine, type: 'join', code, fighter: 2, home: guests[0]});
@@ -1603,7 +1754,7 @@ test('the guests of a room are named when it is created, and everybody is told',
   const {team: [a, b], rooms, room, code, fresh, mine} = hosting(2, ['ntsd', 'ver1']);
   const x = fresh();
   x.post({v: 1, type: 'lookup', code});
-  assert.deepEqual(x.last('found'), {type: 'found', edition: 'ver3', code, guests: ['ntsd', 'ver1']});
+  assert.deepEqual(x.last('found'), {type: 'found', edition: 'ver3', code, guests: ['ntsd', 'ver1'], build: base.build});
   for (const p of [a, b]) assert.deepEqual(p.last('room').guests, ['ntsd', 'ver1']);
   a.post({type: 'config', guests: ['vanilla'], config: {...config, bots: [], guests: ['vanilla']}});
   assert.deepEqual([a.last('room').guests, 'guests' in a.last('room').config], [['ntsd', 'ver1'], false], 'they stay');
@@ -1711,15 +1862,320 @@ test('nobody is stuck when the fighter of a guest does not exist', () => {
   assert.equal(room.phase, 'sync', 'with another one it goes on');
 });
 
+// What the clients of a room call their data: the rules, the edition and the engine come first.
+const engine = '0404aa63e35d', data = digits => (engine + digits).padEnd(64, '0');
+// Players who can get files. `away` says what one of them lacks.
+const modern = (count, guests = ['ntsd'], rules = {bots: []}) =>
+  hosting(count, guests, rules, {files: 1, build: data('11111111')});
+const stale = p => p.last('room').players.map(player => player.stale);
+
+test('whoever lacks the files sits down first and can be ready once they are there', () => {
+  const {team: [a, b], room, rooms, code, fresh, mine, ready, tick} = modern(2);
+  const c = fresh(), refused = {};
+  // What the files do not make up for, and what is no description at all. Older clients have to have everything.
+  for (const [name, hello] of Object.entries({engine: {build: data('').replace('aa63', 'aa64')}, short: {build: engine},
+    none: {build: undefined}, letters: {build: data('').toUpperCase()}, list: {build: [data('')]}, old: {build: data(''), files: undefined},
+    wrong: {build: data(''), files: '1'}, edition: {build: data(''), edition: 'ver2'}})) {
+    const x = fresh();
+    x.post({...mine, type: 'join', code, ...hello});
+    refused[name] = [x.last('seat'), x.last('error')?.error.length > 0];
+  }
+  assert.deepEqual(Object.values(refused), Array(8).fill([undefined, true]));
+  assert.equal(room.members.length, 2);
+
+  for (const p of [a, b]) p.post({type: 'ready', ready: true});
+  c.post({...mine, type: 'join', code, build: data('')});
+  const {pass, ticket} = c.last('seat');
+  assert.match(pass, /./);
+  for (const p of [a, b, c]) assert.deepEqual(stale(p), [undefined, undefined, true]);
+  const team = [a, b, c], all = () => { for (const p of team) p.post({type: 'ready', ready: true}); };
+  all();
+  assert.deepEqual(a.last('room').players.map(p => p.ready), [true, true, false]);
+  assert.equal(c.last('error'), undefined);
+  a.post({type: 'start'});
+  assert.equal(a.last('error').error, '至少需要两名玩家，且所有人都要准备');
+  // It has loaded something else, then nonsense, and then the right thing. The others stay ready.
+  c.post({type: 'build', build: data('22222222')});
+  assert(stale(a)[2] && !c.last('error'));
+  for (const build of [data('11111111').replace('aa63', 'aa64'), 'x', undefined, null, 5]) {
+    c.events.length = 0;
+    c.post({type: 'build', build});
+    assert(c.last('error') && !c.last('room'), String(build));
+  }
+  c.post({type: 'build', build: room.build});
+  assert.deepEqual([stale(b), a.last('room').players.map(p => p.ready)], [[undefined, undefined, undefined], [true, true, false]]);
+  // Whoever has something else again is no longer ready.
+  all();
+  c.post({type: 'build', build: data('')});
+  assert.deepEqual([stale(b)[2], b.last('room').players[2].ready], [true, false]);
+  c.post({type: 'build', build: room.build});
+  all();
+  a.post({type: 'start'});
+  assert.equal(room.phase, 'sync');
+
+  // Nobody can come in the middle of a match, whatever there is to get. That is the reason to be told.
+  const late = fresh();
+  late.post({...mine, type: 'join', code, build: data('')});
+  assert.equal(late.last('error').error, '房间正在对局中');
+  // Coming back to one takes the same data at once. The ticket is still good after that.
+  rooms.detach(c);
+  const back = fresh();
+  for (const build of [data(''), engine, undefined, null, 5, [data('')]]) {
+    back.events.length = 0;
+    back.post({...mine, type: 'resume', ticket, build});
+    assert.deepEqual(back.events, [{type: 'error', error: '房间已过期，或当前游戏版本不一致'}], String(build));
+  }
+  back.post({...mine, type: 'resume', ticket});
+  assert.deepEqual([back.last('seat').pass, room.phase], [pass, 'sync']);
+  const {game, epoch} = back.last('prepare');
+  back.post({type: 'abort', game, epoch});
+
+  // In the lobby there is time. A page that was loaded again does not have to load everything before it has its seat.
+  ready();
+  rooms.detach(back);
+  tick(44000);
+  const again = fresh();
+  for (const build of [engine, undefined, null, 5, [data('')]]) {
+    again.post({...mine, type: 'resume', ticket: back.last('seat').ticket, build});
+    assert(again.last('error') && !again.last('seat'), String(build));
+  }
+  again.post({...mine, type: 'resume', ticket: back.last('seat').ticket, build: data('')});
+  assert.deepEqual([stale(a), a.last('room').players.map(p => p.ready)], [[undefined, undefined, true], [true, true, false]]);
+  // One who was ready before is not any more.
+  rooms.detach(b);
+  const other = fresh();
+  other.post({...mine, type: 'resume', ticket: b.last('seat').ticket, build: data('3')});
+  assert.deepEqual([stale(a), a.last('room').players[1].ready], [[undefined, true, true], false]);
+  again.post({...mine, type: 'leave'});
+  assert.deepEqual(stale(a), [undefined, true]);
+});
+
+test('an older client does not hear of files, and is turned away as before', () => {
+  const {team: [a], rooms, room, fresh, mine, code} = hosting(1), b = fresh(), {ticket} = a.last('seat');
+  b.post({...mine, type: 'join', code, build: data('')});
+  assert.equal(b.last('error').error, '游戏版本、引擎或玩法资源不一致');
+  for (const message of [{type: 'build', build: room.build}, {type: 'guests', guests: [], build: room.build, config, fighter: 1}]) {
+    a.events.length = 0;
+    a.post(message);
+    assert.equal(a.last('error').error, '当前操作不可用');
+  }
+  rooms.detach(a);
+  const back = fresh();
+  back.post({...mine, type: 'resume', ticket, build: 'b'.repeat(64)});
+  assert(back.last('error') && !back.last('seat'));
+  back.post({...mine, type: 'resume', ticket});
+  assert.doesNotMatch(JSON.stringify(back.events), /stale|share|pass|"id"/);
+});
+
+test('the host changes the guests in the lobby, and everybody has to catch up before being ready', () => {
+  const bots = [{fighter: 38, home: 'ntsd', team: 2}, {fighter: 5, team: 3}];
+  const {team: [a, b, c], room, code, fresh, mine, ready} = modern(3, [], {bots: []});
+  for (const p of [b, c]) assert.equal(p.last('error')?.error, undefined);
+  const change = (also, p = a) => p.post({type: 'guests', guests: ['ntsd'], build: data('22222222'), config: {...config, bots}, fighter: 7, ...also});
+  ready();
+  change();
+  for (const p of [a, b, c]) {
+    const {guests, players, config: rules} = p.last('room');
+    assert.deepEqual([guests, rules.bots, stale(p)], [['ntsd'], bots, [undefined, true, true]]);
+    assert(players.every(player => !player.ready));
+  }
+  const x = fresh();
+  x.post({v: 1, type: 'lookup', code});
+  assert.deepEqual([x.last('found').guests, x.last('found').build], [['ntsd'], data('22222222')]);
+  // One of them had it loaded for the guests before. What counts is what it is, and not when it was said.
+  b.post({type: 'build', build: data('11111111')});
+  assert(stale(a)[1]);
+  for (const p of [b, c]) p.post({type: 'build', build: data('22222222')});
+  assert.deepEqual(stale(a), [undefined, undefined, undefined]);
+  b.post({type: 'select', fighter: 38, home: 'ntsd', team: 1});
+  c.post({type: 'select', fighter: 38, team: 4});
+  a.post({type: 'select', fighter: 9, home: 'ntsd', team: 2});
+
+  // Another order is another room, since the numbers of the guests go by it.
+  change({guests: ['ver1', 'ntsd'], build: data('33333333')});
+  for (const p of [b, c]) p.post({type: 'build', build: data('33333333')});
+  ready();
+  a.post({type: 'start'});
+  assert.deepEqual([b.last('prepare').guests, b.last('prepare').slots], [['ver1', 'ntsd'],
+    [9 | 2 << 16 | 2 << 25, 38 | 1 << 16 | 2 << 25, 38 | 4 << 16, 38 | 2 << 16 | 1 << 24 | 2 << 25, 5 | 3 << 16 | 1 << 24]]);
+  // Not during a match.
+  const before = a.events.length;
+  change();
+  b.post({type: 'build', build: data('')});
+  assert.deepEqual([a.events.length, room.guests], [before, ['ver1', 'ntsd']]);
+  const {game, epoch} = b.last('prepare');
+  b.post({type: 'abort', game, epoch});
+
+  // Without them, whoever had chosen one of their fighters gets the one that the host names. Others keep theirs.
+  change({guests: [], build: data('11111111')});
+  const {players, config: rules} = c.last('room');
+  assert(!('guests' in c.last('room')));
+  assert.deepEqual(players.map(({fighter, home, team}) => [fighter, home, team]), [[7, undefined, 2], [7, undefined, 1], [38, undefined, 4]]);
+  assert.deepEqual(rules.bots, [{fighter: 7, team: 2}, {fighter: 5, team: 3}]);
+  assert.doesNotMatch(JSON.stringify([c.last('room'), room.members.map(m => m.home ?? 'none')]), /ntsd|ver1/);
+  // The rules come with it, and with them the teams.
+  change({config: {...config, mode: 1, map: 0, bots: []}});
+  assert.deepEqual(c.last('room').players.map(({team}) => team), [1, 1, 1]);
+  change({config: {...config, bots: []}});
+  assert.deepEqual(c.last('room').players.map(({team}) => team), [1, 2, 3]);
+  // Three and six are more than there are seats.
+  const {guests} = room;
+  change({guests: ['ver1'], config: {...config, bots: Array(6).fill({fighter: 5, team: 1})}});
+  assert.deepEqual([a.last('error').error, room.guests], ['请检查地图和电脑席位', guests]);
+});
+
+test('a change of guests with anything wrong in it changes nothing', () => {
+  const {team: [a, b], rooms, room, code, fresh, mine, ready} = modern(2), good = {type: 'guests', guests: ['ver1'],
+    build: data('22222222'), config: {...config, bots: []}, fighter: 7};
+  ready();
+  const was = JSON.stringify(a.last('room'));
+  const turned = (p, message, name) => {
+    p.events.length = 0;
+    p.post(message);
+    assert.deepEqual(p.events.map(({type}) => type), ['error'], name);
+  };
+  turned(b, good, 'only the host');
+  for (const wrong of [{guests: undefined}, {guests: ['ver3']}, {guests: ['ver1', 'ver1']}, {guests: 'ver1'}, {guests: [null]},
+    {build: undefined}, {build: 'x'}, {build: data('2').replace('aa63', 'aa64')}, {build: [data('2')]},
+    {fighter: undefined}, {fighter: 0}, {fighter: 65536}, {fighter: '7'}, {config: undefined}, {config: null}, {config: []}, {config: 'x'},
+    {config: {...config, bots: undefined}}, {config: {...config, bots: 5}}, {config: {...config, bots: [null]}},
+    {config: {...config, bots: [{fighter: 5, team: 1, home: 'ver2'}]}}, {config: {...config, bots: [{fighter: 0, team: 1, home: 'ver1'}]}},
+    {config: {...config, bots: Array(7).fill({fighter: 5, team: 1})}}, {config: {...config, delay: 9, bots: []}}]) {
+    turned(a, {...good, ...wrong}, JSON.stringify(wrong));
+  }
+  a.post({type: 'ready', ready: true});
+  assert.equal(JSON.stringify(a.last('room')), was);
+
+  // As long as there is an older client, even one that is away, it would be left behind.
+  const old = fresh(), {files, ...older} = mine;
+  old.post({...older, type: 'join', code});
+  for (const gone of [false, true]) {
+    if (gone) rooms.detach(old);
+    turned(a, good);
+    assert.match(a.last('error').error, /版本较旧/);
+  }
+  assert.deepEqual([room.guests, room.members[2].build === room.build], [['ntsd'], true]);
+  const back = fresh();
+  back.post({...older, type: 'resume', ticket: old.last('seat').ticket});
+  back.post({type: 'leave'});
+  a.post(good);
+  assert.deepEqual([room.guests, stale(b)], [['ver1'], [undefined, true]]);
+});
+
+const everything = ['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3'].flatMap(edition => [edition, 'guest:' + edition]);
+
+test('everybody hears who lends which files, and a client that does not know about it leaves no trace', () => {
+  const {team: [a, b], rooms, room, code, fresh, mine, tick} = hosting(2), c = fresh(), x = fresh();
+  const shares = p => p.last('room').players.map(({id, share}) => [id, share]);
+  const found = () => { x.post({v: 1, type: 'lookup', code}); return x.last('found').share; };
+  assert.deepEqual([shares(a), found()], [[[undefined, undefined], [undefined, undefined]], undefined]);
+  for (const p of [a, b]) assert(!('pass' in p.last('seat')));
+  a.post({type: 'share', share: ['ver3']});
+  assert(a.last('error') && !a.last('room').players[0].share, 'without `files` there is nothing to lend');
+
+  c.post({...mine, type: 'join', code, files: 1, share: ['ver3', 'guest:ntsd']});
+  assert.deepEqual(shares(a), [[undefined, undefined], [undefined, undefined], [3, ['ver3', 'guest:ntsd']]]);
+  assert.deepEqual(found(), ['ver3', 'guest:ntsd']);
+  for (const [share, heard] of [[['ntsd'], ['ntsd']], [everything, everything], [[], undefined], [undefined, undefined],
+    [['ver3', 'ver3'], undefined], [['ver3', 'ver4'], undefined], [['guest:guest:ntsd'], undefined], ['ver3', undefined],
+    [{length: 1, 0: 'ver3'}, undefined], [[null], undefined], [1, undefined]]) {
+    c.post({type: 'share', share: ['ver1']});
+    c.post({type: 'share', share});
+    assert.deepEqual([shares(b)[2], found()], [[3, heard], heard], JSON.stringify(share));
+  }
+  assert.equal(c.last('error'), undefined);
+
+  // Somebody who is away cannot give anything. The number is that of a person and not of a seat.
+  c.post({type: 'share', share: ['ver1']});
+  const d = fresh();
+  d.post({...mine, type: 'join', code, files: 1, share: ['ver1', 'ver2']});
+  assert.deepEqual(found(), ['ver1', 'ver2']);
+  rooms.detach(d);
+  assert.deepEqual([found(), shares(a)[3]], [['ver1'], [4, ['ver1', 'ver2']]]);
+  b.post({type: 'leave'});
+  assert.deepEqual(shares(a).map(([id]) => id), [undefined, 3, 4]);
+  tick(46000);
+  const e = fresh();
+  e.post({...mine, type: 'join', code, files: 1});
+  assert.deepEqual(shares(a), [[undefined, undefined], [3, ['ver1']], [5, undefined]]);
+  assert.equal(room.members.length, 3);
+});
+
+test('a page hears what others lend only after the match, and the way back tells it anew', () => {
+  const {team: [a, b], rooms, fresh, mine, ready} = hosting(2, ['ntsd'], {}, {files: 1, share: ['ver3']});
+  ready();
+  a.post({type: 'start'});
+  const before = a.events.length, {game, epoch} = a.last('prepare');
+  b.post({type: 'share', share: ['ver3', 'ntsd']});
+  assert.equal(a.events.length, before);
+  a.post({type: 'abort', game, epoch});
+  assert.deepEqual(a.last('room').players[1].share, ['ver3', 'ntsd']);
+  rooms.detach(b);
+  const back = fresh();
+  back.post({...mine, type: 'resume', ticket: b.last('seat').ticket, files: 1, share: ['ver1']});
+  assert.deepEqual(a.last('room').players[1].share, ['ver1']);
+});
+
+test('a pass belongs to a seat, whatever happens to the line', () => {
+  const {team: [a, b], rooms, fresh, mine, tick} = hosting(2, ['ntsd'], {}, {files: 1});
+  const {pass, ticket} = b.last('seat');
+  assert.match(pass, /^[\w-]{32}$/);
+  assert.notEqual(pass, a.last('seat').pass);
+  assert.doesNotMatch(JSON.stringify([a.events, b.events.slice(1)]), new RegExp(pass), 'only the owner hears it');
+  const member = rooms.passes.get(pass);
+  rooms.detach(b);
+  const back = fresh();
+  back.post({...mine, type: 'resume', ticket, files: 1});
+  assert.equal(back.last('seat').pass, pass);
+  assert.equal(rooms.passes.get(pass), member);
+  rooms.detach(back);
+  tick(46000);
+  assert.deepEqual([...rooms.passes.keys()], [a.last('seat').pass]);
+  a.post({type: 'leave'});
+  assert.equal(rooms.passes.size, 0);
+});
+
+test('a relay that passes no files on treats everybody like an older client', () => {
+  const rooms = new Rooms({files: false}), events = [], a = {send: m => events.push(m)};
+  rooms.receive(a, {...base, type: 'create', config, files: 1, share: ['vanilla']});
+  assert.deepEqual(Object.keys(events[0]), ['type', 'ticket', 'code', 'rev']);
+  assert.doesNotMatch(JSON.stringify(events[1]), /share|"id"/);
+  assert.equal(rooms.passes.size, 0);
+});
+
+test('over UDP a room does not say who lends what, and everybody else hears it', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const mine = {...base, name: '霧'.repeat(16), files: 1, share: everything};
+  const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
+  team[0].send({...mine, type: 'create', config});
+  const {code} = await team[0].get('seat');
+  for (const c of team.slice(1)) {
+    c.send({...mine, type: 'join', code});
+    assert((await c.get('seat')).pass);
+  }
+  for (const [i, c] of team.entries()) {
+    let room;
+    do room = await c.get('room'); while (room.players.length < 4);
+    assert.deepEqual(room.players.map(({share}) => share), Array(4).fill(i === 3 ? undefined : everything));
+    assert.deepEqual(room.players.map(({id}) => id), [1, 2, 3, 4]);
+  }
+});
+
 test('a full room with guests fits into one packet over UDP', () => {
   // Ordered gives a line up that would have to carry more.
   const size = data => Buffer.byteLength(JSON.stringify({id: 'x'.repeat(24), seq: 99999, data}));
   const largest = (name, guests, people, computers) => {
     const {team, room, mine, fresh, ready} = hosting(1, guests, {map: 999, hp: 5000, auto: true, rollback: true});
+    room.ids = 9999;
     while (team.length < people) {
       team.push(fresh());
-      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255, rtc: 255});
+      team.at(-1).channel = {}; // This is how the relay knows who is there over UDP.
+      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255, rtc: 255,
+        files: 1, share: everything});
     }
+    team[0].channel = {};
+    Object.assign(room.members[0], {files: 1, id: 9999, share: everything});
     room.members[0].name = room.members[1].name;
     team[0].post({type: 'select', fighter: 65535, home: guests[0], team: 1});
     for (const p of team.slice(1)) p.post({type: 'select', fighter: 65535, home: guests[0], team: 4});
@@ -1727,13 +2183,15 @@ test('a full room with guests fits into one packet over UDP', () => {
     room.config.bots = Array.from({length: computers}, () => ({fighter: 65535, home: guests[0], team: 4}));
     ready();
     team[0].post({type: 'start'});
-    const told = team.flatMap(p => [p.last('room'), {...p.last('prepare'), epoch: 99999, seed: 0x7fffffff, frame: 216000}]);
+    // Somebody who has to get files first. Nobody starts with all of them, so this is not the same moment as the rest.
+    const waiting = {...team[0].last('room'), players: team[0].last('room').players.map(p => ({...p, stale: true}))};
+    const told = team.flatMap(p => [p.last('room'), waiting, {...p.last('prepare'), epoch: 99999, seed: 0x7fffffff, frame: 216000}]);
     assert.equal(told[0].players.length + told[0].config.bots.length, people + computers);
-    assert(told[1].slots.every(slot => slot >>> 25 === 1) && told[1].slots.length === people + computers);
+    assert(told[2].slots.every(slot => slot >>> 25 === 1) && told[2].slots.length === people + computers);
     return Math.max(...told.map(size));
   };
-  // Eight seats is all there are. The ten of the first are more than can ever be.
-  for (const [people, computers] of [[4, 6], [4, 4], [2, 6]]) {
+  // Eight seats is all there are.
+  for (const [people, computers] of [[4, 4], [2, 6]]) {
     for (const name of ['霧'.repeat(16), '"'.repeat(16), '🥷'.repeat(8), '\ud800'.repeat(16)]) {
       for (const guests of [['ntsd'], ['vanilla', 'ntsd', 'ver1', 'ver2']]) {
         const bytes = largest(name, guests, people, computers);

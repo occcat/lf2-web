@@ -233,7 +233,7 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
     const build = line.match(/room build ([0-9a-f]{64})/)?.[1];
     if (build) tell({id, build});
     const stats = line.match(/\] rollback (\{.*\})$/)?.[1];
-    if (stats) tell({id, corrected: corrected(JSON.parse(stats))});
+    if (stats) tell({id, corrected: corrected(JSON.parse(stats)), waited: [JSON.parse(stats).stalledTicks]});
     const late = line.match(/\] it began without (.*)$/)?.[1];
     if (late) tell({id, lacking: late.split(', ').slice(0, 4)});
     if (/ nobody in this room can be /.test(line)) stranger = line;
@@ -675,8 +675,8 @@ const ready = async page => {
   await page.waitForFunction(() => window.qa.room.players[window.qa.room.slot].ready || window.qa.room.phase !== 'lobby',
     undefined, {timeout: 120000});
 };
-const start = async page => {
-  await page.waitForSelector('#netStart:not([disabled])', {timeout: 60000});
+const start = async (page, seconds) => {
+  await page.waitForSelector('#netStart:not([disabled])', {timeout: seconds * 1000});
   await page.click('#netStart');
 };
 const outcome = page => page.evaluate(() => {
@@ -810,6 +810,8 @@ games.push(...[
   {edition: 'vanilla', players: ['win', 'web'], bare: {web: 'ntsd'}, what: 'web-takes'},
   {edition: 'ntsd', guests: ['ver3'], players: ['web', 'mac', 'win'], late: true, what: 'late-guests'},
   {edition: 'ver1', guests: ['ntsd'], players: ['web', 'win'], late: true, bare: {win: 'ver1'}, what: 'win-takes-late-guests'},
+  // Everybody else at once from the only one who has them.
+  {edition: 'vanilla', players: ['web', 'mac', 'win', 'extra'], bare: {mac: 'ver1', win: 'ver1', extra: 'ver1'}, what: 'three-take'},
 ].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
@@ -846,10 +848,10 @@ async function play(game, line, known) {
   for (const player of others) {
     if (mode || lost[player] || without[player] || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
   }
-  // Whoever needs files gets them from the others, who are in the room for so long.
-  const needy = Object.keys(bare)[0];
-  const release = () => others.filter(player => player !== needy).forEach(player =>
-    line.send(line.players.indexOf(player), {id: n, stop: true}));
+  // Whoever needs files gets them from the others, who are in the room until the last one has them.
+  const needy = new Set(Object.keys(bare));
+  const release = player => needy.delete(player) && !needy.size && others.filter(other => !bare[other]).forEach(other =>
+    line.send(line.players.indexOf(other), {id: n, stop: true}));
   // A desktop program only chooses among the fighters that are there when it comes.
   const seatOf = player => {
     const seat = players.indexOf(player), k = n + 11 * seat;
@@ -860,7 +862,7 @@ async function play(game, line, known) {
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
   const sit = async (player, code) => {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
-    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = !!needy && player !== needy;
+    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player];
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
       ? {count: players.length, direct, near, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay, late, rules}
       : {team, via: via[player], without: without[player], bare: bare[player], stay, ...(!code && {guests, rules, lockstep})})});
@@ -900,17 +902,19 @@ async function play(game, line, known) {
       await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
     }
     await browse(ready);
-    if (players[0] === 'web') await browse(start);
+    // Nobody is ready before all that this match needs has come, and several may be waiting for that.
+    if (players[0] === 'web') await browse(start, needy.size ? 300 : 60);
   }
+  const before = Math.round((Date.now() - began) / 1000);
   // Whoever is to blame that the match has not been decided need not know why.
   const blamed = player => !decided && (lost[player] || reload === player);
   const ends = Promise.all(others.map(async player => {
     if (blamed(player) && reload !== player) return {player};
     const said = await hears(player, m => m.frame !== undefined, 'the end of the match', 1200);
-    const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown', 'took', 'lacking'].some(key => key in m);
+    const notes = {}, left = m => from(player)(m) && ['corrected', 'waited', 'away', 'direct', 'shown', 'took', 'lacking'].some(key => key in m);
     const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', Object.keys(bare).length ? 900 : 60);
     assert.equal(exit, 0, player + ' failed');
-    if (player === needy) release();
+    release(player);
     for (;;) {
       const more = await line.mail.take(left, 'more', 0).catch(() => null);
       if (!more) break;
@@ -926,7 +930,7 @@ async function play(game, line, known) {
     assert.equal(page.ended.reason, reason, 'the page was told: ' + page.ended.reason);
     assert.equal(page.phase, 'lobby', 'the page is not back in the room');
     if (bare.web) {
-      try { Object.assign(page, await useTaken({...seat, code})); } finally { release(); }
+      try { Object.assign(page, await useTaken({...seat, code})); } finally { release('web'); }
     }
   }
   const all = await ends;
@@ -934,8 +938,8 @@ async function play(game, line, known) {
     shown: page.shown, still: page.still, took: page.took, local: page.local, lacking: page.lacking});
   for (const player of others.filter(blamed)) line.send(line.players.indexOf(player), {id: n, stop: true});
   const by = key => Object.fromEntries(all.filter(one => one[key]?.length || one[key] > 0).map(one => [one.player, one[key]]));
-  const told = {seconds: Math.round((Date.now() - began) / 1000), after: page?.ended.after, seen: page?.seen,
-    ...Object.fromEntries(['corrected', 'still', 'away', 'shown', 'direct', 'took'].map(key => [key, by(key)]))};
+  const told = {seconds: Math.round((Date.now() - began) / 1000), before, after: page?.ended.after, seen: page?.seen,
+    ...Object.fromEntries(['corrected', 'still', 'waited', 'away', 'shown', 'direct', 'took'].map(key => [key, by(key)]))};
   const seen = all.filter(one => isPage(one.player));
   if (!decided) {
     // The relay tells the seat of a page that was loaded again, in the words of any cancelled match. The others show

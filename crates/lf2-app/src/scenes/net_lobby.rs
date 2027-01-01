@@ -171,6 +171,12 @@ pub enum RoomItem {
     Ready,
     Start,
     Leave,
+    /// Get the files that the room needs from the others.
+    Fetch,
+    /// What is missing, how much of it has come, and how long the rest will take. Nothing to change.
+    Missing,
+    Progress,
+    TimeLeft,
 }
 
 /// What the player asks of the room. The host of the game talks to the room service.
@@ -203,6 +209,8 @@ pub enum RoomSeatState {
     #[default]
     NotReady,
     Ready,
+    /// Without the files for what the room plays.
+    Fetching,
     /// The connection is lost, and the room keeps the seat for a while.
     Offline,
     /// Nobody has to get ready here.
@@ -231,7 +239,7 @@ pub struct RoomSeat {
 pub const ROOM_SEATS: usize = 8;
 
 /// A room as it is shown between matches. The host of the game keeps it up to date. Only printable
-/// ASCII can be drawn, and in the rows also `同步方式`, `回滾` and `鎖步`.
+/// ASCII can be drawn, and in the rows also the Chinese words that `room_label.rs` has.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RoomView {
     pub title: String,
@@ -246,6 +254,8 @@ pub struct RoomView {
     /// Next to [`RoomItem::Sync`]: why the next match cannot do what that row says, or why there is
     /// no choice.
     pub sync_note: String,
+    /// How much of the files for this room has come, in thousandths, while they are on their way.
+    pub progress: Option<u32>,
     pub notice: String,
     pub notice_is_error: bool,
 }

@@ -9,7 +9,7 @@
 //!    they are, so they count as the one that the game was started with. Guests are in
 //!    `guest/<edition>/`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
 use lf2_data::guest_path;
-use lf2_stream::{Borrowed, BorrowedStore, GuestList, ShareSet, SharedManifest};
+use lf2_stream::{Borrowed, BorrowedStore, GuestList, ShareSet, SharedFile, SharedManifest};
 use serde_json::Value;
 
 use crate::app_host::is_engine_asset_ext;
@@ -40,7 +40,7 @@ fn borrowed_dir_for(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<
     // A relative path would depend on where the game was started.
     let dir = |name| var(name).map(PathBuf::from).filter(|dir| dir.is_absolute());
     let base = match os {
-        // Not the folder that follows the user to other computers: this can be 200 MB.
+        // Not the folder that follows the user to other computers: this can be 100 MB.
         "windows" => dir("LOCALAPPDATA"),
         "macos" => dir("HOME").map(|home| home.join("Library/Application Support")),
         _ => dir("XDG_DATA_HOME").or_else(|| dir("HOME").map(|home| home.join(".local/share"))),
@@ -102,7 +102,26 @@ impl Library {
         usual.filter(is_here).collect()
     }
 
-    fn owns(&self, set: &ShareSet) -> bool {
+    /// Where files from other players stay.
+    pub fn borrowed(&self) -> Option<&BorrowedStore> {
+        self.borrowed.as_ref()
+    }
+
+    /// The files of the player's folder by their SHA-256, and where they are.
+    pub(crate) fn own_files(&self) -> HashMap<String, (SharedFile, BorrowedStore)> {
+        let editions = Edition::ALL.into_iter().filter_map(|edition| {
+            let set = ShareSet::Edition(edition.as_str().into());
+            self.open_own(&set)
+        });
+        let files = editions.flat_map(|(found, store)| {
+            let files = found.manifest.files().to_vec().into_iter();
+            files.map(move |file| (file.sha256.clone(), (file, store.clone())))
+        });
+        files.collect()
+    }
+
+    /// Whether `set` comes from the player's folder, if it is there at all.
+    pub(crate) fn owns(&self, set: &ShareSet) -> bool {
         let Some(edition) = Edition::from_key(set.edition()) else {
             return false;
         };

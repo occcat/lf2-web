@@ -63,6 +63,10 @@ pub struct CliConfig {
     pub room_name: Option<String>,
     /// Get ready in the room right away and, as its host, start once everybody is ready.
     pub room_ready: bool,
+    /// Get the files that a room needs from the others without asking.
+    pub room_fetch: bool,
+    /// Give files to the others in a room.
+    pub room_share: bool,
     /// The fighter to take in the room (default: the first one of the edition).
     pub room_fighter: Option<ObjectKey>,
     /// The team to join in a versus match, `1` to `4` (default: one of your own).
@@ -103,6 +107,8 @@ impl Default for CliConfig {
             room_create: false,
             room_name: None,
             room_ready: false,
+            room_fetch: false,
+            room_share: true,
             room_fighter: None,
             room_team: None,
         }
@@ -272,6 +278,8 @@ impl CliConfig {
                     cfg.room_name = Some(name.to_string());
                 }
                 "--room-ready" => cfg.room_ready = true,
+                "--room-fetch" => cfg.room_fetch = true,
+                "--room-no-share" => cfg.room_share = false,
                 "--room-fighter" => {
                     let val = iter
                         .next()
@@ -375,6 +383,8 @@ impl CliConfig {
            --room-relay <HOST>    Where the relay of the rooms is (default: 127.0.0.1, port 18767)\n\
            --room-name <NAME>     Your name in the room (default: Player and three digits)\n\
            --room-ready           Get ready at once; as the host, start when everybody is ready\n\
+           --room-fetch           Get files that the room needs from the others without asking\n\
+           --room-no-share        Do not give files to the others in a room\n\
            --room-fighter <ID>    The fighter to take in the room, e.g. 38, or ntsd:38 for a guest\n\
            --room-team <1..4>     The team to join in a versus match (default: one of your own)"
     }
@@ -536,7 +546,13 @@ mod tests {
         ]);
         let cfg = cfg.expect("valid cli");
         assert!(cfg.room_create && cfg.room_ready);
+        assert!(
+            cfg.room_share && !cfg.room_fetch,
+            "giving is on, and getting asks"
+        );
         assert_eq!(cfg.room_name.as_deref(), Some("\u{73a9}\u{5bb6}"));
+        let cfg = parse(&["--room-fetch", "--room-no-share"]).expect("valid cli");
+        assert!(cfg.room_fetch && !cfg.room_share);
 
         for bad in [
             &["--room-join", "12345"][..],

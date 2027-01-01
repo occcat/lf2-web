@@ -22,14 +22,20 @@ use lf2_app::{
 };
 use lf2_core::constants::Edition;
 use lf2_core::{GameMode, ObjectKey};
+use lf2_stream::ShareSet;
 use serde_json::{json, Value};
 
+use crate::borrow::Progress;
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
 
 const PROTOCOL: u32 = 1;
 /// How this client comes back to a match with rollback after the line was gone: it still has the
 /// match and names it. The relay ends the match at once if it loses a player who says no such thing.
 const HOLD: u32 = 1;
+/// The version of the messages about files for the others.
+const FILES: u32 = 1;
+/// How many digits of a build stand for the program and the edition. The others are for the data.
+const PROGRAM_DIGITS: usize = 12;
 /// Often enough to see how even the line is. The relay drops one that was silent for 15 seconds.
 const PING_EVERY_MS: f64 = 500.0;
 /// How many round trips say how good the line is, about 20 seconds.
@@ -195,6 +201,12 @@ struct Seat {
     connected: bool,
     /// The version of the rules by which this player's game does rollback, 0 for none.
     rollback: u64,
+    /// What the relay calls this player when it is about files.
+    id: Option<u64>,
+    /// What the others can have from this player.
+    share: Vec<ShareSet>,
+    /// This player's game has not loaded what the room plays.
+    stale: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -228,6 +240,9 @@ impl Room {
                 ready: seat.get("ready")?.as_bool()?,
                 connected: seat.get("connected")?.as_bool()?,
                 rollback: seat.get("rb").and_then(Value::as_u64).unwrap_or(0),
+                id: seat.get("id").and_then(Value::as_u64),
+                share: read_share(seat),
+                stale: seat.get("stale") == Some(&Value::Bool(true)),
             })
         });
         let room = Self {
@@ -497,11 +512,79 @@ fn dgram_messages(datagrams: Vec<(u8, Vec<u8>)>) -> impl Iterator<Item = Value> 
     })
 }
 
+/// What the relay says that somebody lends. Names from a later version are left out.
+fn read_share(m: &Value) -> Vec<ShareSet> {
+    let share = m.get("share").and_then(Value::as_array);
+    let share = share.into_iter().flatten().filter_map(Value::as_str);
+    share.filter_map(|set| set.parse().ok()).collect()
+}
+
+/// The build of the room. Older relays do not tell it.
+fn read_build(m: &Value) -> Option<String> {
+    let build = m.get("build").and_then(Value::as_str);
+    let build = build.filter(|build| build.len() == 64 && build.is_ascii());
+    build.map(str::to_owned)
+}
+
+fn written(share: &[ShareSet]) -> Value {
+    share.iter().map(ShareSet::to_string).collect()
+}
+
+/// What this computer says of itself in a room that plays `edition`, while it has no data for that.
+fn blank_build(app: &Lf2App, edition: Edition) -> String {
+    let mut build = app.online_build();
+    build.truncate(PROGRAM_DIGITS);
+    build.replace_range(2..4, &format!("{:02x}", edition.as_index()));
+    format!("{build:0<64}")
+}
+
+/// About how much there is to transfer for `set`, in MB.
+fn size_of(set: &ShareSet) -> u32 {
+    match (Edition::from_key(set.edition()), set) {
+        (Some(Edition::Vanilla), ShareSet::Edition(_)) => 12,
+        (Some(Edition::Vanilla), ShareSet::Guest(_)) => 9,
+        (Some(Edition::Kate1), ShareSet::Edition(_)) => 21,
+        (Some(Edition::Kate2), ShareSet::Edition(_)) => 25,
+        (Some(Edition::Kate3), ShareSet::Edition(_)) => 27,
+        (Some(Edition::Ntsd), ShareSet::Edition(_)) => 30,
+        (Some(Edition::Ntsd), ShareSet::Guest(_)) => 21,
+        _ => 14,
+    }
+}
+
 /// What everybody in a room has loaded: an edition, and those whose fighters play along with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
     pub edition: Edition,
     pub guests: Vec<Edition>,
+}
+
+impl Setup {
+    /// The files that it takes.
+    pub fn sets(&self) -> impl Iterator<Item = ShareSet> + '_ {
+        let name = |edition: &Edition| edition.as_str().to_owned();
+        let guests = self.guests.iter().map(name).map(ShareSet::Guest);
+        std::iter::once(ShareSet::Edition(name(&self.edition))).chain(guests)
+    }
+}
+
+/// Whether files that are missing may come from the others in the room.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Fetching {
+    /// Nobody is there to ask.
+    Never,
+    #[default]
+    Ask,
+    Always,
+}
+
+/// The files that this computer needs before it can play what the room plays.
+struct Lack {
+    setup: Setup,
+    sets: Vec<ShareSet>,
+    /// The player wants to have them.
+    agreed: bool,
+    progress: Progress,
 }
 
 /// The match that the relay is running, as far as this computer has to know.
@@ -551,6 +634,20 @@ pub struct RoomClient {
     goal: Goal,
     /// What the room plays, while something else is loaded here.
     wanted: Option<Setup>,
+    /// The build of the room, if the relay told it.
+    room_build: Option<String>,
+    /// What can be had from those in the room, before there is a seat.
+    found_share: Vec<ShareSet>,
+    fetching: Fetching,
+    lack: Option<Lack>,
+    /// What came from the others since the room was entered. Once is enough.
+    fetched: Vec<ShareSet>,
+    /// What the others can have from here.
+    share: Vec<ShareSet>,
+    /// Stands for the seat where files are passed on. Only relays that do so give one.
+    pass: Option<String>,
+    /// What the relay wants to have given, by the names it has for that.
+    gives: Vec<String>,
     /// No seat yet, or it has to be taken again.
     entering: bool,
     room: Option<Room>,
@@ -634,6 +731,14 @@ impl RoomClient {
                 Goal::Join(code.to_string())
             },
             wanted: None,
+            room_build: None,
+            found_share: Vec::new(),
+            fetching: Fetching::default(),
+            lack: None,
+            fetched: Vec::new(),
+            share: Vec::new(),
+            pass: None,
+            gives: Vec::new(),
             entering: true,
             room: None,
             ticket: None,
@@ -688,14 +793,22 @@ impl RoomClient {
         self.wanted.as_ref()
     }
 
+    /// Whether the game data that `app` has loaded are those of the room, as far as that is known.
+    pub fn has_data_of(&self, app: &Lf2App) -> bool {
+        let build = self.room_build.as_ref();
+        build.is_none_or(|build| *build == app.online_build())
+    }
+
     /// Another edition was loaded, or the same with other guests, so everything about the game is new.
     pub fn setup_is_loaded(&mut self, app: &mut Lf2App) {
         self.wanted = None;
+        let lack = self.lack.take();
         let Some(catalog) = Catalog::read(app) else {
             return self.fail(app, "There are no game data for a room.");
         };
+        let is_other = self.catalog.edition != app.edition();
         self.catalog = catalog;
-        let is_other = std::mem::replace(&mut self.edition, app.edition()) != app.edition();
+        self.edition = app.edition();
         self.guests = app.guests().collect();
         self.build = app.online_build();
         eprintln!("[lf2-desktop] room build {}", self.build);
@@ -703,12 +816,130 @@ impl RoomClient {
         if is_other {
             loaded.insert(0, self.edition);
         }
-        self.welcome = if loaded.is_empty() {
+        let welcome = if loaded.is_empty() {
             "This room plays without guest fighters.".into()
         } else {
             format!("Loaded for this room: {}.", names(&loaded, ", "))
         };
-        self.join(app);
+        let Some(mine) = self.room.as_ref().map(|room| room.seats[room.slot].clone()) else {
+            self.welcome = welcome;
+            return self.join(app);
+        };
+        // Everybody begins with the first fighter. Nobody here could say which one that is before.
+        let known = lack.is_none() && self.catalog.find(mine.fighter).is_some();
+        let first = self.catalog.fighters[0].key;
+        if !known && mine.fighter != first {
+            self.change_seat(first, mine.team);
+        }
+        self.send(json!({"type": "build", "build": self.build}));
+        self.say(welcome, false);
+    }
+
+    /// Whether the files that are missing may come from the others. Asks the player otherwise.
+    pub fn set_fetching(&mut self, fetching: Fetching) {
+        self.fetching = fetching;
+    }
+
+    /// `sets` of what the room wants are not here, or not as the room has them. The others may have
+    /// them. So this takes a seat first, and then gets them if the player wants to.
+    pub fn lack(&mut self, app: &mut Lf2App, sets: Vec<ShareSet>) {
+        let Some(setup) = self.wanted.take() else {
+            return;
+        };
+        // Of the files for guests, those of the whole edition will do.
+        let has = |share: &[ShareSet], set: &ShareSet| {
+            share.contains(set) || share.contains(&ShareSet::Edition(set.edition().to_owned()))
+        };
+        let seats = self.room.as_ref().map(|room| room.seats.as_slice());
+        let in_sight = |set: &ShareSet| match seats {
+            // Whoever has them may still be on the way to saying so.
+            Some(_) => true,
+            None => has(&self.found_share, set),
+        };
+        let missing = sets.iter().find(|set| !in_sight(set));
+        let build = blank_build(app, setup.edition);
+        let program = &build[..PROGRAM_DIGITS];
+        let same_program = |room: &String| room.starts_with(program);
+        let is_old = seats.is_none() && self.room_build.is_none();
+        let none = || {
+            Some(format!(
+                "No files of {} here, for this room.",
+                sets[0].edition()
+            ))
+        };
+        let problem = if !self.room_build.as_ref().is_none_or(same_program) {
+            Some("This room runs another version of the game.".into())
+        } else if sets.iter().all(|set| self.fetched.contains(set)) {
+            Some("Your game data are not those of this room.".into())
+        } else if is_old || self.fetching == Fetching::Never {
+            none()
+        } else {
+            missing.map(|set| format!("Nobody in the room has the files of {}.", set.edition()))
+        };
+        if let Some(problem) = problem {
+            return self.fail(app, problem);
+        }
+        (self.edition, self.guests) = (setup.edition, setup.guests.clone());
+        self.build = build;
+        self.lack = Some(Lack {
+            setup,
+            sets,
+            agreed: self.fetching == Fetching::Always,
+            progress: Progress::default(),
+        });
+        if self.room.is_none() {
+            self.join(app);
+        } else {
+            self.say("", false);
+        }
+    }
+
+    /// What has to come from the others now, and who of them does not have it.
+    pub fn order(&self) -> Option<(&[ShareSet], Vec<u64>)> {
+        let lack = self.lack.as_ref().filter(|lack| lack.agreed)?;
+        let seats = &self.room.as_ref()?.seats;
+        let strangers = seats.iter().filter(|seat| seat.stale);
+        let strangers = strangers.filter_map(|seat| seat.id).collect();
+        self.pass
+            .as_ref()
+            .map(|_| (lack.sets.as_slice(), strangers))
+    }
+
+    /// Stands for the seat where files are passed on, if this relay does so.
+    pub fn pass(&self) -> Option<&str> {
+        self.pass.as_deref()
+    }
+
+    /// How far the files are. Once all of them are here the room has to be loaded.
+    pub fn show_progress(&mut self, progress: Progress) {
+        let Some(lack) = self.lack.as_mut() else {
+            return;
+        };
+        match progress.end.clone() {
+            None => lack.progress = progress,
+            Some(Ok(())) => {
+                self.fetched.extend(lack.sets.iter().cloned());
+                self.wanted = Some(lack.setup.clone());
+            }
+            Some(Err(reason)) => {
+                lack.agreed = false;
+                lack.progress = Progress::default();
+                self.say(reason, true);
+            }
+        }
+    }
+
+    /// Tells the others what they can have from here.
+    pub fn lend(&mut self, share: &[ShareSet]) {
+        if self.share != share && self.pass.is_some() && self.room.is_some() {
+            self.share = share.to_vec();
+            self.send(json!({"type": "share", "share": written(share)}));
+        }
+    }
+
+    /// What the relay wants to have given since the last call.
+    pub fn take_gives(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.gives)
     }
 
     /// Gives up, with the reason for the player.
@@ -733,6 +964,11 @@ impl RoomClient {
         self.game.is_some()
     }
 
+    /// Where the relay is, as the player typed it.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
     /// The number of the room, once there is a seat in it.
     pub fn code(&self) -> Option<&str> {
         self.room.as_ref().map(|room| room.code.as_str())
@@ -749,6 +985,7 @@ impl RoomClient {
 
     fn hang_up(&mut self) {
         self.line = None;
+        self.gives.clear();
         self.open = false;
         self.retry_at = None;
         self.leave_until = None;
@@ -789,10 +1026,18 @@ impl RoomClient {
     }
 
     fn hello(&self, app: &Lf2App, kind: &str) -> Value {
+        // Without the files of the room nobody here knows its fighters.
+        let fighter = match self.lack {
+            Some(_) => 1,
+            None => self.catalog.fighters[0].key.id,
+        };
         let mut hello = json!({
             "v": PROTOCOL, "type": kind, "edition": self.edition.as_str(), "build": self.build,
-            "name": self.name, "fighter": self.catalog.fighters[0].key.id, "hold": HOLD,
+            "name": self.name, "fighter": fighter, "hold": HOLD, "files": FILES,
         });
+        if !self.share.is_empty() {
+            hello["share"] = written(&self.share);
+        }
         // A mod can take the ability away while the game runs, so it is asked every time.
         let rollback = app.rollback_rules();
         if rollback != 0 {
@@ -918,6 +1163,17 @@ impl RoomClient {
         let Some(room) = self.shown().filter(|room| room.phase == Phase::Lobby) else {
             return;
         };
+        if let Some(lack) = self.lack.as_mut() {
+            match item {
+                RoomItem::Fetch => {
+                    lack.agreed = true;
+                    self.say("", false);
+                }
+                RoomItem::Leave => self.leave(app),
+                _ => {}
+            }
+            return;
+        }
         let (host, seat, rules) = (room.slot == 0, &room.seats[room.slot], &room.rules);
         let seats = (room.seats.len() + rules.bots.len()) as i64;
         match item {
@@ -1017,7 +1273,7 @@ impl RoomClient {
                     ..rules.clone()
                 });
             }
-            RoomItem::Team | RoomItem::Start | RoomItem::Sync => {}
+            _ => {}
         }
     }
 
@@ -1370,9 +1626,16 @@ impl RoomClient {
                     return Ok(());
                 }
                 let setup = (Edition::from_key(text("edition"))).zip(read_guests(m));
+                self.room_build = read_build(m);
+                self.found_share = read_share(m);
                 match setup.map(|(edition, guests)| Setup { edition, guests }) {
                     Some(theirs)
-                        if theirs.edition == self.edition && theirs.guests == self.guests =>
+                        if theirs.edition == self.edition
+                            && theirs.guests == self.guests
+                            && self
+                                .room_build
+                                .as_ref()
+                                .is_none_or(|build| *build == self.build) =>
                     {
                         self.join(app);
                     }
@@ -1387,6 +1650,11 @@ impl RoomClient {
                 eprintln!("[lf2-desktop] seated in room {}", drawable(text("code")));
                 self.ticket = Some(text("ticket").to_string());
                 self.rev = m.get("rev").and_then(Value::as_u64).unwrap_or(1);
+                self.pass = m.get("pass").and_then(Value::as_str).map(str::to_owned);
+                if self.pass.is_none() && self.lack.is_some() {
+                    self.fail(app, "This room service does not pass files on.");
+                    return Ok(());
+                }
                 // Summing up the build and the data for the relay held those answers up.
                 self.trips.clear();
                 self.resume_until = None;
@@ -1397,7 +1665,20 @@ impl RoomClient {
             "room" => {
                 let room = Room::read(m, self.edition)
                     .ok_or("The room service sent a room that makes no sense.")?;
-                if room.guests != self.guests {
+                let build = read_build(m);
+                let is_other = room.guests != self.guests;
+                // Somebody without the files has nothing that could be compared.
+                let has_other =
+                    self.lack.is_none() && build.as_ref().is_some_and(|build| *build != self.build);
+                if self.pass.is_some() && room.phase == Phase::Lobby && (is_other || has_other) {
+                    // The host has changed them. That makes it another room in all but the number.
+                    self.room_build = build;
+                    self.draft = Draft::default();
+                    self.wanted = Some(Setup {
+                        edition: self.edition,
+                        guests: room.guests.clone(),
+                    });
+                } else if is_other {
                     let is_old = self.rev < GUESTS_REV && room.guests.is_empty();
                     self.fail(
                         app,
@@ -1438,6 +1719,7 @@ impl RoomClient {
                     self.send(told); // The relay counts it only once.
                 }
             }
+            "give" => self.gives.push(text("id").to_string()),
             "prepare" => self.prepare(app, m)?,
             "ended" => {
                 let result = m.get("result").and_then(Value::as_i64);
@@ -1554,6 +1836,9 @@ impl RoomClient {
         let Some(seat) = self.room.as_ref().map(|room| room.seats[room.slot].clone()) else {
             return;
         };
+        if self.lack.is_some() || self.wanted.is_some() {
+            return; // Its fighters are not known yet.
+        }
         if let Some((fighter, team)) = self.choice.take() {
             let known = |fighter: &ObjectKey| self.catalog.find(*fighter).is_some();
             if let Some(stranger) = fighter.filter(|fighter| !known(fighter)) {
@@ -1569,7 +1854,9 @@ impl RoomClient {
         let Some(room) = self.room.as_ref().filter(|_| self.unattended) else {
             return;
         };
-        if !room.seats[room.slot].ready {
+        if seat.stale {
+            // It is no use before the relay knows that everything is here.
+        } else if !seat.ready {
             self.send(json!({"type": "ready", "ready": true}));
         } else if room.slot == 0
             && room.seats.len() >= 2
@@ -1743,10 +2030,13 @@ impl RoomClient {
         };
         let reported = |seat: usize| self.reported.get(seat).copied().flatten();
         let players = room.seats.iter().enumerate().map(|(i, player)| {
-            let state = match (player.connected, player.ready) {
-                (false, _) => RoomSeatState::Offline,
-                (true, true) => RoomSeatState::Ready,
-                (true, false) => RoomSeatState::NotReady,
+            let state = match player {
+                Seat {
+                    connected: false, ..
+                } => RoomSeatState::Offline,
+                Seat { stale: true, .. } => RoomSeatState::Fetching,
+                Seat { ready: true, .. } => RoomSeatState::Ready,
+                _ => RoomSeatState::NotReady,
             };
             RoomSeat {
                 round_trip_ms: reported(i),
@@ -1787,14 +2077,7 @@ impl RoomClient {
         } else {
             format!("{} frames", rules.delay)
         };
-        // In both languages, as on the page above, unless the sheets of the edition are English.
-        let both = |english: &str, chinese: &str| {
-            if self.edition == Edition::Ntsd {
-                english.to_string()
-            } else {
-                format!("{english} ({chinese})")
-            }
-        };
+        let both = |english: &str, chinese: &str| self.both(english, chinese);
         let may_choose = versus && self.rev >= ROLLBACK_REV;
         let sync = if rules.rollback && may_choose {
             both("Rollback", "回滾")
@@ -1827,17 +2110,30 @@ impl RoomClient {
         rows.retain(|row| host || row.item != RoomItem::Start);
         // Only a versus match looks at the health.
         rows.retain(|row| versus || row.item != RoomItem::Hp);
+        if let Some(lack) = &self.lack {
+            rows = self.rows_about(lack);
+        }
 
         let everybody = room.seats.len() >= 2 && room.seats.iter().all(|s| s.ready && s.connected);
+        let mut others = room.seats.iter().enumerate();
+        let stale = others.find(|(i, seat)| seat.stale && *i != room.slot);
         let hint = if !self.open {
             let left = self
                 .resume_until
                 .map_or(0.0, |until| (until - self.now_ms) / 1000.0);
             format!("Connection lost. Trying again for {} s...", left.ceil())
+        } else if let Some(lack) = &self.lack {
+            match lack.agreed {
+                true if lack.progress.trouble.is_empty() => "Getting the files...".into(),
+                true => lack.progress.trouble.clone(),
+                false => "You need these files to play here.".into(),
+            }
         } else if !lobby {
             "A match is running.".into()
         } else if room.seats.len() < 2 {
             "Tell your friends the room number and the address.".into()
+        } else if let Some((seat, _)) = stale {
+            format!("Player {} has to get files first.", seat + 1)
         } else if !everybody {
             "Everybody has to get ready. Changed rules undo it.".into()
         } else if host {
@@ -1862,10 +2158,80 @@ impl RoomClient {
             seats,
             rows,
             cursor: old.cursor,
-            sync_note: way.err().unwrap_or_default(),
+            sync_note: match self.lack {
+                Some(_) => String::new(),
+                None => way.err().unwrap_or_default(),
+            },
+            progress: (self.lack.as_ref()).and_then(|lack| {
+                let Progress { have, all, .. } = lack.progress;
+                (lack.agreed && all > 0).then(|| (have as u64 * 1000 / all as u64) as u32)
+            }),
             notice,
             notice_is_error,
         })
+    }
+
+    /// A label in both languages, as on the page above, unless the sheets of the edition are
+    /// English.
+    fn both(&self, english: &str, chinese: &str) -> String {
+        if self.catalog.edition == Edition::Ntsd {
+            english.to_string()
+        } else {
+            format!("{english} ({chinese})")
+        }
+    }
+
+    /// What there is to do and to see as long as the room cannot be loaded.
+    fn rows_about(&self, lack: &Lack) -> Vec<RoomRow> {
+        let row = |item, label: String, value: String| RoomRow {
+            item,
+            label,
+            value,
+            adjustable: false,
+            locked: !matches!(item, RoomItem::Fetch | RoomItem::Leave),
+        };
+        let sets = lack.sets.iter().map(|set| match set {
+            ShareSet::Edition(edition) => edition.clone(),
+            ShareSet::Guest(edition) => format!("{edition} fighters"),
+        });
+        let sets: Vec<String> = sets.collect();
+        let missing = row(
+            RoomItem::Missing,
+            self.both("Missing", "缺少"),
+            sets.join(", "),
+        );
+        let leave = row(RoomItem::Leave, "Leave the room".into(), String::new());
+        let progress = self.both("Progress", "進度");
+        if !lack.agreed {
+            let size: u32 = lack.sets.iter().map(size_of).sum();
+            let fetch = row(
+                RoomItem::Fetch,
+                self.both("Get files", "取得檔案"),
+                String::new(),
+            );
+            let size = format!("about {size} MB");
+            let size = row(RoomItem::Progress, self.both("Size", "大小"), size);
+            return vec![fetch, leave, missing, size];
+        }
+        let Progress { have, all, .. } = lack.progress;
+        let come = if all == 0 {
+            "looking for them".into()
+        } else {
+            let mb = |bytes: usize| bytes as f64 / 1e6;
+            format!("{:.1} of {:.1} MB", mb(have), mb(all))
+        };
+        let left = match lack.progress.seconds_left() {
+            Some(left) if left < 90.0 => format!("about {} s", left.ceil()),
+            Some(left) => format!("about {} min", (left / 60.0).ceil()),
+            None => "not known yet".into(),
+        };
+        let left = row(RoomItem::TimeLeft, self.both("Time left", "剩餘時間"), left);
+        vec![
+            leave,
+            missing,
+            row(RoomItem::Progress, progress, come),
+            left,
+        ]
     }
 
     /// Brings the lobby of the room and the notice above the battle up to date.
@@ -2142,7 +2508,7 @@ mod tests {
         assert_eq!(build.len(), 64);
         let join = json!({
             "v": 1, "type": "join", "code": CODE, "edition": "vanilla", "build": build,
-            "name": "Tester", "fighter": 1, "rb": lf2_app::ROLLBACK_RULES, "hold": 1,
+            "name": "Tester", "fighter": 1, "rb": lf2_app::ROLLBACK_RULES, "hold": 1, "files": 1,
         });
         assert_eq!(seated.sent(), [join]);
         assert_eq!(
@@ -3023,6 +3389,306 @@ mod tests {
         let mut seated = Seated::asking(CODE);
         seated.event(LinkEvent::Closed);
         assert_eq!(failed(&seated), "No room service answers at relay.test.");
+    }
+
+    /// A room of `ver3` and `guests`, whose files somebody in it has.
+    fn found_elsewhere(seated: &Seated, guests: &[&str], share: &[&str]) -> Value {
+        let build = blank_build(&seated.app, Edition::Kate3);
+        let build = format!("{}12345678{}", &build[..12], &build[20..]);
+        json!({
+            "type": "found", "edition": "ver3", "code": CODE, "guests": guests, "build": build,
+            "share": share,
+        })
+    }
+
+    fn sets(names: &[&str]) -> Vec<ShareSet> {
+        names.iter().map(|name| name.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn there_is_no_seat_where_the_files_cannot_come_from() {
+        let refused = |found: &dyn Fn(&Seated) -> Value, fetching, lacking: &[&str]| {
+            let mut seated = Seated::asking(CODE);
+            seated.client.set_fetching(fetching);
+            let found = found(&seated);
+            seated.relay(found);
+            let wanted = seated.client.wanted_setup().unwrap();
+            assert_eq!(wanted.edition, Edition::Kate3);
+            seated.sent();
+            seated.client.lack(&mut seated.app, sets(lacking));
+            assert_eq!(seated.sent(), [] as [Value; 0]);
+            match seated.client.end() {
+                Some(RoomEnd::Failed(text)) if text.len() <= 50 => text.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let theirs = |seated: &Seated| found_elsewhere(seated, &["ntsd"], &["ver3", "guest:ntsd"]);
+        let none = "No files of ver3 here, for this room.";
+        assert_eq!(refused(&theirs, Fetching::Never, &["ver3"]), none);
+        let old = |_: &Seated| json!({"type": "found", "edition": "ver3", "code": CODE});
+        assert_eq!(refused(&old, Fetching::Ask, &["ver3"]), none);
+        let less = |seated: &Seated| found_elsewhere(seated, &["ntsd"], &["guest:ver3", "ver1"]);
+        let text = "Nobody in the room has the files of ver3.";
+        assert_eq!(refused(&less, Fetching::Ask, &["ver3"]), text);
+        let text = "Nobody in the room has the files of ntsd.";
+        assert_eq!(refused(&less, Fetching::Always, &["guest:ntsd"]), text);
+        let newer = |seated: &Seated| {
+            let mut found = theirs(seated);
+            let build = found["build"].as_str().unwrap();
+            found["build"] = format!("{}ff{}", &build[..10], &build[12..]).into();
+            found
+        };
+        let text = "This room runs another version of the game.";
+        assert_eq!(refused(&newer, Fetching::Ask, &["ver3"]), text);
+        // The edition is the player's own, but it is not the same.
+        let text = "Your game data are not those of this room.";
+        assert_eq!(refused(&theirs, Fetching::Ask, &[]), text);
+    }
+
+    #[test]
+    fn a_player_without_the_files_takes_a_seat_and_is_asked() {
+        let mut seated = Seated::asking(CODE);
+        // Whoever has the whole edition has what its fighters need elsewhere.
+        let found = found_elsewhere(&seated, &["ntsd"], &["ver3", "ntsd"]);
+        let build = found["build"].as_str().unwrap().to_owned();
+        seated.relay(found);
+        seated.sent();
+        seated
+            .client
+            .lack(&mut seated.app, sets(&["ver3", "guest:ntsd"]));
+        let join = seated.sent().remove(0);
+        assert_eq!(
+            (&join["type"], &join["edition"]),
+            (&json!("join"), &json!("ver3"))
+        );
+        assert_eq!((&join["files"], &join["fighter"]), (&json!(1), &json!(1)));
+        let told = join["build"].as_str().unwrap();
+        assert_eq!((told.len(), &told[..12]), (64, &build[..12]));
+        assert!(told[12..].bytes().all(|digit| digit == b'0'));
+
+        let seat = json!({"type": "seat", "ticket": "t", "code": CODE, "rev": 6, "pass": "p"});
+        seated.relay(seat.clone());
+        let mut state = room("lobby", 1, false);
+        state["edition"] = "ver3".into();
+        state["guests"] = json!(["ntsd"]);
+        state["players"][0]["id"] = 7.into();
+        state["players"][1]["id"] = 8.into();
+        state["players"][1]["stale"] = true.into();
+        seated.relay(state.clone());
+        assert_eq!(seated.app.router.net_lobby.state, NetLobbyState::Room);
+        assert_eq!(seated.client.pass(), Some("p"));
+        assert!(seated.client.order().is_none(), "nobody said yes");
+        let lines = |seated: &Seated| {
+            let rows = seated.view().rows.iter();
+            let rows = rows.map(|row| format!("{}|{}", row.label, row.value));
+            rows.collect::<Vec<_>>()
+        };
+        let missing = "Missing (缺少)|ver3, ntsd fighters";
+        let asked = [
+            "Get files (取得檔案)|",
+            "Leave the room|",
+            missing,
+            "Size (大小)|about 48 MB",
+        ];
+        assert_eq!(lines(&seated), asked);
+        assert_eq!(
+            open_items(seated.view()),
+            [RoomItem::Fetch, RoomItem::Leave]
+        );
+        assert_eq!(seated.view().detail.split("  ").next(), Some("ver3 + ntsd"));
+        assert_eq!(seated.view().seats[1].state, RoomSeatState::Fetching);
+        assert_eq!(seated.view().notice, "You need these files to play here.");
+        assert_eq!(seated.view().progress, None);
+
+        // The rules are not for somebody who does not know them.
+        seated.client.command(&mut seated.app, RoomItem::Ready, 1);
+        assert_eq!(seated.sent(), [] as [Value; 0]);
+        seated.client.command(&mut seated.app, RoomItem::Fetch, 1);
+        seated.pass(0.0);
+        assert_eq!(
+            seated.client.order().unwrap(),
+            (&sets(&["ver3", "guest:ntsd"])[..], vec![8])
+        );
+        let progress = |have, all, speed| Progress {
+            have,
+            all,
+            speed,
+            ..Progress::default()
+        };
+        let leave = "Leave the room|";
+        for (progress, come, left, part) in [
+            (
+                progress(0, 0, None),
+                "looking for them",
+                "not known yet",
+                None,
+            ),
+            (
+                progress(0, 10_000_000, None),
+                "0.0 of 10.0 MB",
+                "not known yet",
+                Some(0),
+            ),
+            (
+                progress(4_000_000, 10_000_000, Some(1e5)),
+                "4.0 of 10.0 MB",
+                "about 60 s",
+                Some(400),
+            ),
+            (
+                progress(1_000_000, 10_000_000, Some(5e4)),
+                "1.0 of 10.0 MB",
+                "about 3 min",
+                Some(100),
+            ),
+        ] {
+            seated.client.show_progress(progress);
+            seated.pass(0.0);
+            let come = format!("Progress (進度)|{come}");
+            let left = format!("Time left (剩餘時間)|{left}");
+            assert_eq!(lines(&seated), [leave, missing, &come, &left]);
+            assert_eq!(seated.view().progress, part);
+            assert_eq!(seated.view().notice, "Getting the files...");
+        }
+
+        // It did not work out, and the player may try again.
+        let end = Some(Err("Nobody can give them.".into()));
+        seated.client.show_progress(Progress {
+            end,
+            ..Progress::default()
+        });
+        seated.pass(0.0);
+        assert!(seated.client.order().is_none());
+        assert_eq!(lines(&seated), asked);
+        assert!(seated.view().notice_is_error);
+        assert_eq!(seated.view().notice, "Nobody can give them.");
+        seated.client.command(&mut seated.app, RoomItem::Fetch, 1);
+
+        // A broken line does not stop it. There is a seat again at once.
+        let resume = seated.lose_line();
+        assert_eq!(
+            (&resume["type"], &resume["build"]),
+            (&json!("resume"), &join["build"])
+        );
+        seated.relay(seat);
+        seated.relay(state.clone());
+        assert!(seated.client.order().is_some());
+
+        // Then everything is here, and is the data of the room.
+        let end = Some(Ok(()));
+        seated.client.show_progress(Progress {
+            end,
+            ..Progress::default()
+        });
+        assert_eq!(
+            seated.client.wanted_setup().unwrap().guests,
+            [Edition::Ntsd]
+        );
+        seated.app = app_with_guests(Edition::Kate3, "ntsd");
+        assert!(!seated.client.has_data_of(&seated.app));
+        seated.client.setup_is_loaded(&mut seated.app);
+        let loaded = json!({"type": "build", "build": seated.app.online_build()});
+        assert!(seated.sent().contains(&loaded));
+        state["players"][1].as_object_mut().unwrap().remove("stale");
+        seated.relay(state);
+        assert!(open_items(seated.view()).contains(&RoomItem::Ready));
+        assert_eq!(seated.view().notice, "Loaded for this room: ver3, ntsd.");
+    }
+
+    #[test]
+    fn files_need_a_relay_that_passes_them_on() {
+        let mut seated = Seated::asking(CODE);
+        seated.relay(found_elsewhere(&seated, &[], &["ver3"]));
+        seated.client.lack(&mut seated.app, sets(&["ver3"]));
+        seated.relay(json!({"type": "seat", "ticket": "t", "code": CODE, "rev": 6}));
+        let text = "This room service does not pass files on.".to_owned();
+        assert_eq!(seated.client.end(), Some(&RoomEnd::Failed(text)));
+    }
+
+    #[test]
+    fn the_guests_of_a_room_can_change_under_a_player() {
+        let mut seated = Seated::asking(CODE);
+        let build = seated.app.online_build();
+        let found = json!({"type": "found", "edition": "vanilla", "code": CODE, "build": build});
+        seated.relay(found);
+        let seat = json!({"type": "seat", "ticket": "t", "code": CODE, "rev": 6, "pass": "p"});
+        seated.relay(seat);
+        let mut state = room("lobby", DAVIS, false);
+        seated.relay(state.clone());
+        seated.client.lend(&sets(&["vanilla"]));
+        seated.client.lend(&sets(&["vanilla"]));
+        let share = json!({"type": "share", "share": ["vanilla"]});
+        let sent = seated.sent();
+        assert_eq!(sent.iter().filter(|sent| **sent == share).count(), 1);
+
+        // The host brings in a guest.
+        let mut mine = app_with_guests(Edition::Vanilla, "ntsd");
+        let build = mine.online_build();
+        state["guests"] = json!(["ntsd"]);
+        state["build"] = build.as_str().into();
+        state["players"][1]["stale"] = true.into();
+        seated.relay(state.clone());
+        let wanted = seated.client.wanted_setup().unwrap().clone();
+        assert_eq!(
+            (wanted.edition, wanted.guests),
+            (Edition::Vanilla, vec![Edition::Ntsd])
+        );
+        assert!(!seated.client.has_data_of(&seated.app));
+        std::mem::swap(&mut seated.app, &mut mine);
+        assert!(seated.client.has_data_of(&seated.app));
+        seated.client.setup_is_loaded(&mut seated.app);
+        // The fighter is one of this edition, and stays.
+        let loaded = json!({"type": "build", "build": build});
+        assert_eq!(seated.sent(), [loaded]);
+        seated.pass(0.0);
+        assert_eq!(seated.view().notice, "Loaded for this room: ntsd.");
+        // The relay sent this before it knew.
+        seated.relay(state.clone());
+        assert!(seated.client.wanted_setup().is_none());
+
+        // Then the host comes back with other files of that guest. They have to come from the room.
+        state["build"] = format!("{}00000000{}", &build[..12], &build[20..]).into();
+        seated.relay(state.clone());
+        assert!(seated.client.wanted_setup().is_some());
+        assert!(!seated.client.has_data_of(&seated.app));
+        seated.client.lack(&mut seated.app, sets(&["guest:ntsd"]));
+        seated.pass(0.0);
+        assert_eq!(
+            open_items(seated.view()),
+            [RoomItem::Fetch, RoomItem::Leave]
+        );
+        seated.relay(state);
+        assert!(seated.client.wanted_setup().is_none(), "it is on its way");
+        let end = Some(Ok(()));
+        seated.client.show_progress(Progress {
+            end,
+            ..Progress::default()
+        });
+        assert!(
+            !seated.client.has_data_of(&seated.app),
+            "but it did not help"
+        );
+        // Once is enough.
+        assert!(seated.client.wanted_setup().is_some());
+        seated.client.lack(&mut seated.app, sets(&["guest:ntsd"]));
+        let text = "Your game data are not those of this room.".to_owned();
+        assert_eq!(seated.client.end(), Some(&RoomEnd::Failed(text)));
+        assert_eq!(seated.sent().last(), Some(&json!({"type": "leave"})));
+    }
+
+    #[test]
+    fn the_others_see_who_has_to_get_files() {
+        let mut seated = Seated::joined();
+        seated.client.set_unattended(true);
+        let mut state = room("lobby", DAVIS, false);
+        state["players"][0]["stale"] = true.into();
+        seated.relay(state.clone());
+        assert_eq!(seated.view().seats[0].state, RoomSeatState::Fetching);
+        assert_eq!(seated.view().notice, "Player 1 has to get files first.");
+        assert_eq!(seated.sent(), [json!({"type": "ready", "ready": true})]);
+        seated.relay(json!({"type": "give", "id": "abc"}));
+        assert_eq!(seated.client.take_gives(), ["abc"]);
+        assert_eq!(seated.client.take_gives(), [] as [&str; 0]);
     }
 
     #[test]
@@ -4224,7 +4890,7 @@ mod tests {
     #[test]
     fn ntsd_has_no_chinese_words_in_a_room() {
         let mut seated = joined_with(3);
-        seated.client.edition = Edition::Ntsd;
+        seated.client.catalog.edition = Edition::Ntsd;
         seated.relay(rollback_room("lobby", 0));
         let sync = seated.row(RoomItem::Sync);
         assert_eq!(

@@ -13,10 +13,16 @@
 
 pub mod app_host;
 pub mod bgm;
+#[cfg(not(target_arch = "wasm32"))]
+mod borrow;
 pub mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clipboard;
+#[cfg(test)]
+mod file_relay_double;
 pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+mod lend;
 pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod netplay;

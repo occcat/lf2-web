@@ -61,7 +61,7 @@ fn main() -> std::process::ExitCode {
 
     // Automated runs do not depend on what the player got in a room some day.
     let borrowed = match &cfg.borrowed_dir {
-        None if !cfg.headless => default_borrowed_dir(),
+        None if !cfg.headless || cfg.room_fetch => default_borrowed_dir(),
         named => named.clone(),
     };
     let library = Library::new(cfg.assets_dir.clone(), cfg.edition, borrowed);

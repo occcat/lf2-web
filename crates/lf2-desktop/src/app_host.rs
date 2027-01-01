@@ -13,13 +13,17 @@ use lf2_app::{HostCallbackEvent, Lf2App, RecentServers, SceneId};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
 use lf2_core::ObjectKey;
+use lf2_data::guest_path;
 use lf2_net::MatchLobby;
+use lf2_stream::ShareSet;
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
+use crate::borrow::Borrowing;
 use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::lend::Lender;
 use crate::library::{Found, Library};
-use crate::room::RoomClient;
+use crate::room::{Fetching, RoomClient};
 use crate::room_host::ROOM_POLL_MS;
 use crate::saved_controls;
 use crate::saved_servers;
@@ -31,6 +35,8 @@ pub(crate) struct Mounted {
     pub(crate) edition: Edition,
     /// The files of the edition came from other players.
     borrowed: bool,
+    /// They have changed on the disk since.
+    outdated: bool,
     files: usize,
     /// The guests whose files are all there.
     pub(crate) guests: Vec<Edition>,
@@ -41,6 +47,7 @@ impl Mounted {
         Self {
             edition,
             borrowed: found.borrowed,
+            outdated: false,
             files: found.files,
             guests: Vec::new(),
         }
@@ -73,7 +80,14 @@ pub struct AppDesktopHost {
     pub(crate) room_seated: bool,
     /// Why such a run got no seat, or lost it.
     pub(crate) room_failure: Option<String>,
-    library: Library,
+    /// Whether the files that a room needs may come from the others in it.
+    pub(crate) room_fetching: Fetching,
+    /// Whether the others in a room can have files from here.
+    pub(crate) room_share: bool,
+    pub(crate) lender: Option<Lender>,
+    /// The files that are on their way, and what they belong to.
+    pub(crate) borrowing: Option<(Vec<ShareSet>, Borrowing)>,
+    pub(crate) library: Library,
     title: String,
     pub(crate) mounted: Mounted,
     /// The files of the edition that the game was started with, while a room plays another one.
@@ -178,6 +192,10 @@ impl AppDesktopHost {
             room_over: false,
             room_seated: false,
             room_failure: None,
+            room_fetching: Fetching::default(),
+            room_share: true,
+            lender: None,
+            borrowing: None,
             title,
             mounted,
             library,
@@ -202,7 +220,7 @@ impl AppDesktopHost {
         edition: Edition,
         guests: &[Edition],
     ) -> Result<(), String> {
-        let is_new = self.mounted.edition != edition;
+        let is_new = self.mounted.edition != edition || self.mounted.outdated;
         if is_new {
             self.mount(edition)?;
             // Each edition has its own controls.
@@ -247,11 +265,36 @@ impl AppDesktopHost {
         };
         let vfs = std::mem::replace(&mut self.app.vfs, vfs);
         let mounted = std::mem::replace(&mut self.mounted, mounted);
-        if mounted.edition == self.library.start() {
+        if mounted.edition == self.library.start() && !mounted.outdated {
             // The player may have changed it, for example with packs.
             self.kept = Some((vfs, mounted));
         }
         Ok(())
+    }
+
+    /// The files of `sets` on the disk are new, so what is mounted of them is not. The next
+    /// [`Self::load_setup`] takes the new ones.
+    pub(crate) fn forget(&mut self, sets: &[ShareSet]) {
+        let names = sets.iter().filter(|set| !self.library.owns(set));
+        let names = names.filter_map(|set| Edition::from_key(set.edition()));
+        let changed: Vec<Edition> = names.collect();
+        let is_changed = |mounted: &Mounted| mounted.borrowed && changed.contains(&mounted.edition);
+        self.kept.take_if(|(_, kept)| is_changed(kept));
+        self.mounted.outdated |= is_changed(&self.mounted);
+        let current = (&mut self.app.vfs, &mut self.mounted);
+        let kept = self.kept.as_mut().map(|(vfs, mounted)| (vfs, mounted));
+        for (vfs, mounted) in std::iter::once(current).chain(kept) {
+            for guest in changed
+                .iter()
+                .filter(|guest| mounted.guests.contains(guest))
+            {
+                let folder = guest_path(*guest, "");
+                let files = vfs.iter().map(|(path, _)| path.to_owned());
+                let files: Vec<String> = files.filter(|path| path.starts_with(&folder)).collect();
+                mounted.files -= files.iter().filter(|path| vfs.unlink(path)).count();
+            }
+            mounted.guests.retain(|guest| !changed.contains(guest));
+        }
     }
 
     /// The guests that play along outside of a room.
@@ -642,7 +685,6 @@ mod tests {
     use lf2_app::{CharSelectPhase, MatchOption, NetLobbyState, VISIBLE_MODES};
     use lf2_core::constants::VirtualKey;
     use lf2_core::{CtrlAction, GameMode, GUEST_ID_SPAN};
-    use lf2_data::guest_path;
     use lf2_render::Rect;
     use lf2_testkit::synthetic::synthetic_vfs;
     use serde_json::{json, Value};

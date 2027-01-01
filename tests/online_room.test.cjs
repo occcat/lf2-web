@@ -72,7 +72,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
     send(message) { line.up.push(message); }
     close() { this.readyState = 3; }
   }
-  const listeners = {}, beats = [], redial = [], ways = [];
+  const listeners = {}, beats = [], redial = [], ways = [], nears = [];
   const window = {addEventListener(name, listener) { listeners[name] = listener; }};
   // The timers of workers, which go on while the page is hidden. The page only gets to know that some time has passed.
   const workers = new Set();
@@ -115,6 +115,18 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
       close() { way.closed = true; },
     };
   };
+  window.openNear = options => {
+    const way = {options, met: null, open: [], heard: [], again: [], asked: [], closed: false};
+    nears.push(way);
+    return {
+      meet(present, wanted) { way.met = [[...present], [...wanted]]; },
+      isOpen: id => way.open.includes(id),
+      ask: (id, ...request) => { way.asked.push([id, ...request]); },
+      hear(id, text) { way.heard.push([id, text]); },
+      again(id) { way.again.push(id); },
+      close() { way.closed = true; },
+    };
+  };
   if (loaded.browser !== 'old') window.RTCPeerConnection = class {};
   const network = window.installOnline({
     game: {getEdition: () => loaded.edition, isReady: () => !loaded.busy, unlockAudio() {}, getState: () => ({scene: 0}),
@@ -145,7 +157,7 @@ function pageOf(rooms, data = DATA, build = BUILD, engine = {}, loaded = {}, kep
   const badge = {textContent: ''};
   elements.get('onlineToggle').querySelector = () => badge;
   return {
-    get, ways, badge: () => badge.textContent, line, files, clock, context, listeners, workers, loaded, kept, network, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
+    get, ways, nears, badge: () => badge.textContent, line, files, clock, context, listeners, workers, loaded, kept, network, beat: () => beats.at(-1)(), notice: () => elements.get('netNotice').textContent,
     // Everything sent so far reaches the relay, or its answers this page. `count` holds the rest back.
     up(count = Infinity) { for (let i = 0; i < count && line.up.length; i++) line.socket.receive(line.up.shift()); },
     down(count = Infinity) { for (let i = 0; i < count && line.down.length; i++) line.socket.onmessage({data: line.down.shift()}); },
@@ -1652,7 +1664,7 @@ test('somebody whose site lacks the edition sits down first and gets it from the
   const [, member] = state.members;
   assert.deepEqual([member.build, member.fighter], ['0100aa63e35d'.padEnd(64, '0'), 1]);
   assert.match(guest.get('netTitle').textContent, /LF2 原版 · 正在取文件/);
-  assert.match(guest.get('netMain').html, /可以传给你/);
+  assert.equal(guest.get('netFrom0').textContent, '可以传给你');
   assert.match(host.get('netMain').html, /客人 还在取这个版本的文件/);
   assert.match(host.get('netMain').html, /还没选/);
   assert.equal(host.files.asked.at(-1).what, '1 2 -1', 'nothing for somebody who has not chosen');
@@ -1971,8 +1983,9 @@ const party = (...others) => gathering({}, ...others);
 async function gathering(...everybody) {
   const {Rooms} = await import(pathToFileURL(path.join(root, 'relay/rooms.mjs')));
   const rooms = new Rooms(), own = ({guests}) => BUILD.slice(0, 12) + (guests.length ? 'feed' : 'beef').padEnd(52, '0');
-  const open = ({files = {}, ...loaded} = {}) =>
-    pageOf(rooms, TOGETHER, own, {}, {edition: 'ver3', known: KNOWN, exchange: files && exchangeOf(files), ...loaded});
+  rooms.stun = 18768;
+  const open = ({files = {}, module = {}, ...loaded} = {}) =>
+    pageOf(rooms, TOGETHER, own, module, {edition: 'ver3', known: KNOWN, exchange: files && exchangeOf(files), ...loaded});
   const pages = everybody.map(open);
   for (const [i, page] of pages.entries()) {
     page.get('onlineToggle').onclick();
@@ -2154,7 +2167,7 @@ test('a host who lacks the guests gets them from somebody in the room first', as
   host.get('netFetch').onclick();
   await settle();
   assert.match(host.get('netTitle').textContent, /正在取文件/);
-  assert.match(host.get('netMain').html, /客人<\/span>\s*<span>可以传给你/);
+  assert.equal(host.get('netFrom1').textContent, '可以传给你');
   host.get('netStay').onclick();
   await settle();
   exchange.takes[0].done();
@@ -2182,4 +2195,61 @@ test('a host who lacks the guests gets them from somebody in the room first', as
   assert.deepEqual([state.guests, builds(), host.loaded.switched, guest.loaded.switched], [['ntsd'], 'feed feed', [['ver3', 'ntsd']], [['ver3', 'ntsd']]]);
   assert.match(host.get('netTitle').textContent, /准备区/);
   assert.match(host.get('netMain').html, /netLeft/);
+});
+
+test('files take the direct way between two pages as long as nobody plays', async () => {
+  const gives = {files: {share: () => ['ver3', 'guest:ntsd']}}, able = {get module() { return rollbackOf().module; }};
+  const {state, pages: [host, guest, old], settle} = await gathering({...gives, module: able.module},
+    {files: {missing: ['guest:ntsd']}, lacks: ['guest:ntsd'], module: able.module}, {files: {missing: ['guest:ntsd']}});
+  const [hosts] = host.nears, [guests] = guest.nears;
+  assert.deepEqual([host.nears.length, guest.nears.length, old.nears.length], [1, 1, 0], 'the third cannot do it');
+  assert.equal(guests.options.stun, 'stun:127.0.0.1:18768');
+  assert.deepEqual([hosts.met, guests.met], [[[2], []], [[1], []]], 'nobody needs anything');
+
+  // The one who needs something looks for a way, and the relay passes on what the two say.
+  host.choose('net-guests', 1);
+  await settle();
+  assert.deepEqual(guests.met, [[1], []], 'nothing before the player has agreed');
+  guest.get('netFetch').onclick();
+  await settle();
+  assert.deepEqual([hosts.met, guests.met], [[[2], []], [[1], [1]]]);
+  guests.options.signal(1, 't0abc');
+  hosts.options.signal(2, 'g0def');
+  await settle();
+  assert.deepEqual([hosts.heard, guests.heard, old.nears.length], [[[2, 't0abc']], [[1, 'g0def']], 0]);
+  assert.equal(hosts.options.answer, host.loaded.exchange.answer);
+  const {share} = host.loaded.exchange;
+  assert.deepEqual([share, () => []].map(share => (host.loaded.exchange.share = share, hosts.options.gives())), [true, false]);
+  host.loaded.exchange.share = share;
+
+  const {exchange} = guest.loaded;
+  assert.deepEqual(exchange.holders('guest:ntsd').map(({id, ask}) => [id, typeof ask]), [[1, 'undefined']]);
+  assert.deepEqual([0, 2].map(i => guest.get('netFrom' + i).textContent), ['可以传给你', '']);
+  guests.open = [1];
+  guest.beat();
+  assert.equal(guest.get('netFrom0').textContent, '直接传给你');
+  exchange.holders('guest:ntsd')[0].ask({want: 'x'}, 'signal');
+  assert.deepEqual(guests.asked, [[1, {want: 'x'}, 'signal']]);
+  exchange.complete = false;
+  exchange.takes[0].done();
+  guest.loaded.getLoading = () => ({borrowed: {files: 9, bytes: 5e6}});
+  await settle();
+  assert.deepEqual(guests.met, [[1], [1]], 'the pictures still have to come');
+  assert.match(guest.get('netLeft').textContent, /正在从房间里直接取图片和声音，还差 5.0 MB/);
+
+  // Somebody leaves and comes back with the same number.
+  const before = guests.again.length;
+  host.cut();
+  await settle();
+  await host.redial();
+  await settle();
+  assert.deepEqual(guests.again.slice(before), [1]);
+  assert.equal(guests.closed, false);
+
+  // During a match the line is for that.
+  state.members.forEach(member => { member.ready = true; });
+  host.get('netStart').onclick();
+  await settle();
+  assert.deepEqual([hosts.closed, guests.closed], [true, true]);
+  assert.equal(exchange.holders('guest:ntsd')[0].ask, undefined);
 });

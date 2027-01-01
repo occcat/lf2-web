@@ -324,8 +324,8 @@ const openPage = (page, url) => (async () => {
   await page.goto(url);
   await page.waitForFunction(() => window.__lf2KateWeb?.isReady(), undefined, {timeout: 60000});
   return page.evaluate(() => {
-    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: [], files: [0, 0]}, now = () => performance.now();
-    // How many bytes of files have come from others, and in how many answers.
+    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: [], files: [0, 0, 0]}, now = () => performance.now();
+    // How many bytes of files have come from others, in how many answers, and how many bytes of that came directly.
     const get = window.fetch;
     window.fetch = async (...request) => {
       const res = await get(...request);
@@ -376,10 +376,20 @@ const openPage = (page, url) => (async () => {
       constructor(options) {
         super(qa.apart ? {iceServers: [], iceTransportPolicy: 'relay'} : options);
         this.way = {peer: this, made: now(), open: null, got: 0, sent: 0};
-        qa.ways.push(this.way);
       }
       createDataChannel(...options) {
         const {way} = this, channel = super.createDataChannel(...options), send = channel.send;
+        if (options[0] === 'files') {
+          channel.addEventListener('message', ({data}) => {
+            if (typeof data === 'string') return void qa.files[1]++;
+            for (const i of [0, 2]) qa.files[i] += data.byteLength - 4;
+            if (qa.plan.near !== 'broken' || qa.files[2] < 4e6) return;
+            qa.apart = true;
+            this.close();
+          });
+          return channel;
+        }
+        qa.ways.push(way);
         channel.addEventListener('open', () => { way.open ??= Math.round(now() - way.made); });
         channel.addEventListener('message', () => { way.got++; });
         channel.send = data => { way.sent++; send.call(channel, data); };
@@ -455,7 +465,8 @@ const openPage = (page, url) => (async () => {
         .filter(f => f.hp > 0);
       const far = f => Math.abs(f.x - me.x) + 3 * Math.abs(f.z - me.z);
       const foe = foes.sort((a, b) => far(a) - far(b))[0];
-      if (!foe) return {hit: true};
+      // In a stage, the next ones come after everybody has gone on to the right. Or the last one is out of sight, on the left.
+      if (!foe) return s.stageMode ? {x: 9, right: beat % 900 < 600, hit: true} : {hit: true};
       // Some hide where the steps below never hit them. When nobody has lost health for long, it jumps about.
       const health = foes.reduce((sum, f) => sum + f.hp, 0), chance = Math.random;
       if (health < calm.health || calm.health === undefined || foes.length !== calm.count) calm = {health, count: foes.length, since: beat};
@@ -491,8 +502,8 @@ const about = (page, cast) => page.evaluate(async ({edition, guests = []}) => {
   return {fighters, maps: maps.map(m => m.id), stages, build: Module.UTF8ToString(Module._lf2_web_online_build())};
 }, cast);
 
-const plan = (page, {lost, direct, reload}) => page.evaluate(plan => { Object.assign(window.qa, {plan, apart: false}); },
-  {lost, direct, reload});
+const plan = (page, {lost, direct, reload, near}) => page.evaluate(plan => { Object.assign(window.qa, {plan, apart: false}); },
+  {lost, direct, reload, near});
 
 // For a page that gets files from others: removes what it has, and waits for what is still missing.
 const forget = async page => {
@@ -504,7 +515,7 @@ const forget = async page => {
 };
 const allHere = page => page.waitForFunction(() => window.__lf2KateWeb.isReady() && !window.__lf2KateWeb.getLoading().borrowed.files,
   undefined, {timeout: 10000}).then(() => true, () => false);
-// How long it took, in seconds, and the bytes and answers.
+// How long it took, in seconds, and the bytes and answers, and the bytes that came directly.
 const taken = page => page.evaluate(() => [Math.round((performance.now() - window.qa.asked) / 1000), ...window.qa.files]);
 // What the page can do with such an edition by itself: whether it starts a stage, and a versus match.
 const alone = page => page.evaluate(async () => {
@@ -716,10 +727,11 @@ games.push(...[
   {edition: 'ver3', players: ['web', 'page', 'mac'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
   {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
   // A page whose site only has the edition in `bare` gets the files from another page in the room. The desktop programs
-  // play along, and give nothing.
-  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], bare: {page: 'ver1'}, what: 'page-takes'},
+  // play along, and give nothing. The direct way for that can be `near: 'broken'` after some megabytes.
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], direct: 'off', bare: {page: 'ver1'}, what: 'page-takes-by-relay'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], near: 'broken', bare: {page: 'ver1'}, what: 'page-takes-half-by-relay'},
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page', 'mac'], bare: {page: 'ver3'}, what: 'page-takes-guests'},
-  {edition: 'ntsd', players: ['mac', 'page', 'web'], bare: {web: 'vanilla'}, what: 'web-takes'},
+  {edition: 'ntsd', players: ['mac', 'page', 'web'], direct: 'off', bare: {web: 'vanilla'}, what: 'web-takes-by-relay'},
   {edition: 'ver1', guests: ['ntsd'], players: ['win', 'page', 'web'], bare: {web: 'ver2'}, what: 'web-takes'},
   // The guests only come when everybody is in the room.
   {edition: 'ntsd', guests: ['ver3'], players: ['web', 'page'], late: true, what: 'late-guests'},
@@ -754,7 +766,7 @@ function rulesOf(game, known) {
 }
 
 async function play(game, line, known) {
-  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, reload, late,
+  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, near, reload, late,
     reason = '对局结束'} = game;
   const others = players.filter(p => p !== 'web'), here = known[castOf(game)], rules = rulesOf(game, here);
   const {lockstep} = args;
@@ -771,7 +783,7 @@ async function play(game, line, known) {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1;
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
-      ? {count: players.length, direct, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay: !!bare.web, late, rules}
+      ? {count: players.length, direct, near, reload: reload === player ? 6 : undefined, ...((bare.page || late) && {bare: bare.page, guests}), stay: !!bare.web, late, rules}
       : {team, via: via[player], without: without[player], ...(!code && {guests, rules, lockstep})})});
     if (late) return hears(player, m => m.seated, 'a seat', 60);
     // Desktop programs that join start without guests, and load the game again once the room has told them.
@@ -785,7 +797,7 @@ async function play(game, line, known) {
     ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`};
   const came = async (code, rules) => {
     if (bare.web) await openBare(bare.web);
-    await browse(plan, {lost: lost.web, direct});
+    await browse(plan, {lost: lost.web, direct, near});
     const room = await browse(enter, {...seat, code, bare: bare.web});
     assert.deepEqual(room.guests, late ? undefined : guests, 'the guests of the room');
     if (late) return room.code;
@@ -875,10 +887,12 @@ async function play(game, line, known) {
     }
   }
   for (const player of Object.keys(bare)) {
-    const {took: [, bytes, , more], local, lacking} = all.find(one => one.player === player);
+    const {took: [, bytes, , straight, more], local, lacking} = all.find(one => one.player === player);
     assert.ok(!lacking?.length, `${player} has begun without ` + lacking);
     assert.ok(bytes > 1e6, `${player} has only got ${bytes} bytes`);
     assert.equal(more, bytes, player + ' has got files again');
+    const ways = direct === 'off' ? straight === 0 : near ? straight >= 4e6 && bytes - straight > 4e6 : straight > 1e6;
+    assert.ok(ways, `${player} has got ${straight} bytes directly`);
     const mine = bare[player] === edition;
     assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');
   }

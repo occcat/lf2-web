@@ -622,6 +622,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       prepare(m);
     } else if (m.type === 'ended') {
       let text = m.reason;
+      // Somebody closed the page or loaded it again. The relay says which seat, the room still has the name.
+      const away = m.result == null && Number.isInteger(m.from) && room?.players[m.from];
+      if (away) text = `${away.name} 离开了对局，本局已结束`;
       if (m.result != null) text = room.config.mode ? (m.result === 1 ? '合作通关' : '挑战结束') :
         (teams[m.result] ? teams[m.result] + '获胜' : '平局');
       stopMatch();
@@ -820,7 +823,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     // This page cannot come back to a rollback match, so the others need not wait for it. Its result still counts.
     if (match?.rollback && rev >= 5 && !over && !finished) {
       finished = true;
-      tell('abort');
+      tell('abort', {away: true}); // An older relay leaves `away` out and calls the match cancelled.
     }
     disconnect();
   });

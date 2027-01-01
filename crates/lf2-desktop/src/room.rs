@@ -1431,10 +1431,17 @@ impl RoomClient {
             "ended" => {
                 let result = m.get("result").and_then(Value::as_i64);
                 let mode = self.room.as_ref().map_or(0, |room| room.rules.mode);
+                // A page that was closed or loaded again. The relay says at which seat it was.
+                let seats = self.room.as_ref().map_or(0, |room| room.seats.len());
+                let gone = m.get("from").and_then(Value::as_u64);
+                let gone = gone.filter(|seat| *seat < seats as u64);
                 let reason = match result {
-                    None => match self.broken.take() {
-                        Some(own) => own,
-                        None => relay_text(text("reason")),
+                    None => match (self.broken.take(), gone) {
+                        (Some(own), _) => own,
+                        (None, Some(seat)) => {
+                            format!("Player {} left the match. The match is over.", seat + 1)
+                        }
+                        (None, None) => relay_text(text("reason")),
                     },
                     Some(1) if mode != 0 => "The stage is cleared.".into(),
                     Some(_) if mode != 0 => "The challenge is over.".into(),
@@ -3655,6 +3662,23 @@ mod tests {
             there.view().notice,
             "A player lost the connection. The match is over."
         );
+
+        // A page that is closed says so, and the relay tells at which seat it was.
+        for (from, notice) in [
+            (json!(1), "Player 2 left the match. The match is over."),
+            (json!(0), "Player 1 left the match. The match is over."),
+            (json!(2), "The match was called off."),
+            (json!(-1), "The match was called off."),
+            (json!("1"), "The match was called off."),
+            (Value::Null, "The match was called off."),
+        ] {
+            let mut pair = Pair::synced();
+            pair.go();
+            let [_, there] = &mut pair.0;
+            there.relay(json!({"type": "ended", "reason": "本局已取消，回到准备区", "from": from}));
+            assert!(there.app.rollback.is_none());
+            assert_eq!(there.view().notice, notice, "{from}");
+        }
 
         // The engine waits for the other player as well, but it is the line that matters.
         for _ in 0..40 {

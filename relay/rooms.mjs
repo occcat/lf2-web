@@ -94,13 +94,14 @@ function buffer(room) {
   return Math.min(8, Math.max(2, Math.ceil((Math.max(...known) + 15) / FRAME)));
 }
 
-function reset(room, reason, result) {
+// `from` is the seat of whoever gave the match up by going away, so that the others can be told who it was.
+function reset(room, reason, result, from) {
   // For somebody who is away and still has the match in memory.
-  if (room.game) room.past = {id: room.game.id, reason, result};
+  if (room.game) room.past = {id: room.game.id, reason, result, from};
   room.game = null;
   room.phase = 'lobby';
   for (const member of room.members) member.ready = false;
-  everyone(room, {type: 'ended', reason, result});
+  everyone(room, {type: 'ended', reason, result, from});
   publish(room);
 }
 
@@ -174,8 +175,8 @@ export class Rooms {
     if (g?.rollback) g.resumed = this.now();
     else if (!g && game && room.past?.id === game) {
       // It ended in the meantime.
-      const {reason, result} = room.past;
-      peer.send({type: 'ended', reason, result});
+      const {reason, result, from} = room.past;
+      peer.send({type: 'ended', reason, result, from});
     }
     publish(room);
     // Perhaps the match began while this player was away. Whoever has begun already pays no attention.
@@ -347,7 +348,10 @@ export class Rooms {
 
     const g = room.game;
     if (msg.game !== g.id || msg.epoch !== g.epoch) return;
-    if (msg.type === 'abort') return reset(room, '本局已取消，回到准备区');
+    // A page that is closed or loaded again says so. Its seat stays, it is the match that it cannot come back to. The
+    // words are those of any cancelled match, for the clients that do not know about the seat.
+    if (msg.type === 'abort')
+      return reset(room, '本局已取消，回到准备区', undefined, msg.away === true ? room.members.indexOf(p) : undefined);
     if (g.rollback) return this.apart(room, p, msg);
     if (msg.type === 'replay' && room.phase === 'sync' && integer(msg.from, 1, g.n)) {
       const to = Math.min(g.n, msg.from + (peer.channel ? 180 : 2048) - 1);

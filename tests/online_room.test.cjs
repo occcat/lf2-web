@@ -884,6 +884,18 @@ test('the result of a rollback match is told once, and the others still get the 
     other.room();
     assert.deepEqual([other.page.notice(), other.page.get('netNotice').dataset.error, other.engine.said()], [reason, 'true', [['end']]]);
   }
+
+  // Somebody closed the page. The relay says which seat, and the page has the name that goes with it.
+  const off = '本局已取消，回到准备区';
+  for (const [from, text] of [[0, '甲 离开了对局，本局已结束'], [1, '乙 离开了对局，本局已结束'], [7, off], [-1, off], ['0', off], [undefined, off]]) {
+    const other = await apart();
+    other.say({type: 'ended', reason: off, from});
+    assert.deepEqual([other.page.notice(), other.page.get('netNotice').dataset.error, other.engine.said()], [text, 'true', [['end']]], `seat ${from}`);
+  }
+  // A result is a result, whoever is named with it.
+  const won = await apart();
+  won.say({type: 'ended', reason: '对局结束', result: 2, from: 0});
+  assert.equal(won.page.notice(), '蓝队获胜');
 });
 
 test('states that differ, a map that is not there and a broken line end a rollback match', async () => {
@@ -1532,7 +1544,8 @@ test('a page that is closed does not let the others wait', async () => {
   guest.listeners.pagehide();
   guest.up();
   await host.settle();
-  assert.deepEqual([state.phase, host.notice()], ['lobby', '本局已取消，回到准备区']);
+  assert.deepEqual([state.phase, host.notice()], ['lobby', '客人 离开了对局，本局已结束']);
+  assert.equal(state.members.length, 2, 'the seat stays for the page that is loaded again');
 
   // Unless it has the result, which the others may find as well.
   const done = await fight();

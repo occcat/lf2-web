@@ -8,9 +8,13 @@
 // `slot` is the seat of this page and `seats` are those of the others who can do the same. `signal(to, text)` passes a
 // text on to one of them, where it goes to `hear`. It may get lost on the way. `receive(from, bytes)` gets the datagrams.
 // `stun` tells a page its own address as others see it.
-window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive}) => {
-  // The first letter of a text tells how many more belong to it. The relay takes 900 letters at once.
-  const LETTERS = 899, TEXTS = 10;
+//
+// A `reliable` one brings everything, in order, and texts as well. Then `closed()` hears of every end of a connection. Its
+// first call has a number after `turn`.
+window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive, reliable = false, turn = 0, closed = () => {}}) => {
+  // The first letter of a text tells how many more belong to it. The relay takes 900 letters at once, and there may be one
+  // in front, see openNear().
+  const LETTERS = 898, TEXTS = 10;
   // Of two players the one in front calls, and calls again if there is no way after so many milliseconds. Every call is a
   // new connection, since what was said about the last one may be lost. The first one of a browser can also hang for long
   // where the next one takes no time.
@@ -19,7 +23,7 @@ window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive}) =>
   const FRESH = 2000;
   // Much more than what is on its way at any time. The rest is not worth the wait: newer datagrams contain it.
   const BACKLOG = 2000;
-  const lines = new Map(seats.map(seat => [seat, {seat, link: null, turn: 0, tries: 0, heard: -Infinity, early: []}]));
+  const lines = new Map(seats.map(seat => [seat, {seat, link: null, turn, tries: 0, heard: -Infinity, early: []}]));
 
   const isOpen = ({link}) => link?.channel.readyState === 'open';
   const isFresh = line => isOpen(line) && performance.now() - line.heard < FRESH;
@@ -34,23 +38,29 @@ window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive}) =>
   function hangUp(line) {
     const {link} = line;
     line.link = null;
-    link?.connection.close();
+    if (!link) return;
+    link.connection.close();
+    closed();
   }
   // Each side opens the same channel by itself, so nobody has to tell the other about it.
   function connect(line, turn) {
     hangUp(line);
     const connection = new RTCPeerConnection({iceServers: stun ? [{urls: stun}] : []});
-    const channel = connection.createDataChannel('dgram', {ordered: false, maxRetransmits: 0, negotiated: true, id: 0});
+    const channel = reliable ? connection.createDataChannel('files', {negotiated: true, id: 0})
+      : connection.createDataChannel('dgram', {ordered: false, maxRetransmits: 0, negotiated: true, id: 0});
     const link = line.link = {connection, channel, described: false};
     const current = work => event => { if (line.link === link) work(event); };
     line.turn = turn;
     channel.binaryType = 'arraybuffer';
     channel.onopen = current(() => { line.tries = 0; });
-    channel.onclose = current(() => callLater(line));
+    channel.onclose = current(() => {
+      if (reliable) hangUp(line); // The other side may be done with it.
+      callLater(line);
+    });
     channel.onmessage = current(({data}) => {
-      if (typeof data === 'string') return;
+      if (typeof data === 'string' && !reliable) return;
       line.heard = performance.now();
-      receive(line.seat, new Uint8Array(data));
+      receive(line.seat, typeof data === 'string' ? data : new Uint8Array(data));
     });
     connection.onconnectionstatechange = current(() => {
       if (connection.connectionState === 'failed') callLater(line);
@@ -106,6 +116,8 @@ window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive}) =>
   for (const line of lines.values()) if (slot < line.seat) call(line);
   return {
     isOpen: seat => lines.has(seat) && isFresh(lines.get(seat)),
+    // The channel itself, if there is one. That is for a `reliable` one, where the sender has to look at what is on its way.
+    channel: seat => lines.has(seat) && isOpen(lines.get(seat)) ? lines.get(seat).link.channel : null,
     send(seat, bytes) {
       const line = lines.get(seat);
       if (!line || !isOpen(line) || line.link.channel.bufferedAmount > BACKLOG) return;
@@ -134,6 +146,174 @@ window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive}) =>
         hangUp(line);
       }
       lines.clear();
+    },
+  };
+};
+
+// Brings files straight from page to page while nobody plays, see docs/online.md. The relay has them as well, but it is
+// much slower. During a match this has to be closed, because the match needs the line more.
+//
+// Players go by the `id` that the relay gives them. `signal(id, text)` passes a text on, where it goes to `hear`. `answer`
+// gets a request from somebody else, and gives what the relay would get for it: a text, a Blob, or nothing.
+window.openNear = ({RTCPeerConnection, stun, signal, answer}) => {
+  // A browser takes at least so much in one message. What waits in the sender holds up everything urgent after it.
+  const PIECE = 16 << 10, FULL = 512 << 10, LOW = 128 << 10;
+  // Somebody may have to get the files from a site first. After so many milliseconds without anything, the relay has to do.
+  const SILENCE = 10000;
+  // Whoever takes files calls whoever gives them. Two pages may do both, and then have two connections. The letter in
+  // front of a text says who speaks.
+  const takers = new Map(), givers = new Map();
+  const silent = new Set(); // They have not answered, so they are not called again.
+  let last = 0;
+
+  function open(id, taking) {
+    const peer = {id, asked: null, giving: null, line: window.openDirect({
+      // Whoever has loaded the page again calls with a higher number than before.
+      RTCPeerConnection, stun, reliable: true, slot: taking ? 0 : 1, seats: [taking ? 1 : 0], turn: taking ? Date.now() : 0,
+      signal: (to, text) => signal(id, (taking ? 't' : 'g') + text),
+      receive: (from, data) => taking ? take(peer, data) : give(peer, data),
+      closed() {
+        peer.giving = null;
+        peer.drained?.();
+        peer.asked?.fail(new Error('the direct way is closed'));
+      },
+    })};
+    (taking ? takers : givers).set(id, peer);
+    return peer;
+  }
+  const channelTo = (peer, seat) => peer?.line.channel(seat) ?? null;
+  function close(peers, id) {
+    peers.get(id).line.close();
+    peers.delete(id);
+  }
+
+  // What comes is `{n, length}`, and then so many bytes in pieces, each behind the number of the request.
+  function take(peer, data) {
+    const {asked} = peer;
+    if (!asked) return;
+    if (typeof data === 'string') {
+      let head;
+      try { head = JSON.parse(data); } catch {}
+      if (head?.n !== asked.n || asked.left !== undefined || !Number.isInteger(head.length) || head.length < 0) return;
+      asked.begin(head.length);
+    } else if (data.length > 4 && asked.left && new DataView(data.buffer).getUint32(0) === asked.n) asked.add(data.subarray(4));
+  }
+
+  async function give(peer, data) {
+    if (typeof data !== 'string') return;
+    let request;
+    try { request = JSON.parse(data); } catch {}
+    const {n, stop} = request ?? {};
+    if (!Number.isInteger(n) || n < 1 || n > 0xffffffff) return;
+    // Nobody waits for two answers, so a new request ends the one before.
+    if (stop) {
+      if (peer.giving === n) peer.giving = null;
+      return;
+    }
+    peer.giving = n;
+    let found = '';
+    try { found = await answer(request) ?? ''; } catch {}
+    try {
+      const content = await new Blob([found]).arrayBuffer();
+      const channel = channelTo(peer, 0), isOver = () => peer.giving !== n || channel.readyState !== 'open';
+      if (!channel || isOver()) return;
+      channel.send(JSON.stringify({n, length: content.byteLength}));
+      for (let at = 0; at < content.byteLength; at += PIECE - 4) {
+        if (channel.bufferedAmount > FULL) {
+          channel.bufferedAmountLowThreshold = LOW;
+          await new Promise(done => { peer.drained = channel.onbufferedamountlow = done; });
+          if (isOver()) return;
+        }
+        const some = new Uint8Array(content, at, Math.min(PIECE - 4, content.byteLength - at)), piece = new Uint8Array(4 + some.length);
+        new DataView(piece.buffer).setUint32(0, n);
+        piece.set(some, 4);
+        channel.send(piece);
+      }
+    } catch {} // The channel has closed in the meantime.
+  }
+
+  // Asks somebody to whom there is a way, and gives a Response like the relay. See createTaker().
+  function ask(id, request, abort) {
+    const peer = takers.get(id), channel = channelTo(peer, 1);
+    if (!channel) return Promise.reject(new Error('there is no direct way'));
+    peer.asked?.fail(new Error('something else is wanted'));
+    return new Promise((done, fail) => {
+      const n = ++last;
+      let body, timer;
+      const tell = message => { if (channel.readyState === 'open') channel.send(JSON.stringify(message)); };
+      const end = () => {
+        clearTimeout(timer);
+        abort?.removeEventListener('abort', quit);
+        if (peer.asked === asked) peer.asked = null;
+      };
+      const quit = () => {
+        tell({n, stop: true});
+        asked.fail(abort.reason);
+      };
+      const wait = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          close(takers, id);
+          silent.add(id);
+        }, SILENCE);
+      };
+      const asked = peer.asked = {
+        n,
+        begin(length) {
+          asked.left = length;
+          const stream = new ReadableStream({
+            start(controller) { body = controller; },
+            cancel() {
+              if (peer.asked === asked) tell({n, stop: true});
+              end();
+            },
+          });
+          done(new Response(stream, {headers: {'Content-Length': length}}));
+          if (length) return wait();
+          body.close();
+          end();
+        },
+        add(bytes) {
+          if (bytes.length > asked.left) return asked.fail(new Error('more than announced'));
+          asked.left -= bytes.length;
+          body.enqueue(bytes);
+          if (asked.left) return wait();
+          body.close();
+          end();
+        },
+        fail(error) {
+          end();
+          body?.error(error);
+          fail(error);
+        },
+      };
+      abort?.addEventListener('abort', quit, {once: true});
+      wait();
+      tell({...request, n});
+    });
+  }
+
+  return {
+    // `present` are all in the room who can do this, and `wanted` those of them who have what this page needs.
+    meet(present, wanted) {
+      for (const id of [...takers.keys()]) if (!wanted.includes(id)) close(takers, id);
+      for (const id of [...givers.keys()]) if (!present.includes(id)) close(givers, id);
+      for (const id of wanted) if (!takers.has(id) && !silent.has(id)) open(id, true);
+    },
+    isOpen: id => !!channelTo(takers.get(id), 1),
+    ask,
+    // From somebody in the room.
+    hear(id, text) {
+      if (text[0] === 'g') takers.get(id)?.line.hear(1, text.slice(1));
+      else if (text[0] === 't') (givers.get(id) ?? open(id, false)).line.hear(0, text.slice(1));
+    },
+    // Somebody is back in the room.
+    again(id) {
+      silent.delete(id);
+      takers.get(id)?.line.again(1);
+    },
+    close() {
+      for (const peers of [takers, givers]) for (const id of [...peers.keys()]) close(peers, id);
     },
   };
 };

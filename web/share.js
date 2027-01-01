@@ -171,7 +171,8 @@
   // not arrived of it is asked for again later.
   //
   // `address` and `pass` are for the relay. `most()` says how many bytes one answer may have by now. `holders(of)` lists the
-  // others in the room who have it, each with the `id` from the relay, and whether they are `away` for a moment.
+  // others in the room who have it, each with the `id` from the relay, and whether they are `away` for a moment. Where there
+  // is a direct way to one, its `ask(request, signal)` gives the same answer as the relay, much faster, see openNear().
   // `isExactly(sha256, bytes)` and `flaw(path, bytes, size)` look at what has come. The latter answers 0 if the engine can
   // open it. See createAssetQueue() for what the errors say.
   window.createTaker = ({fetch, address, pass, most, holders, isExactly, flaw}) => {
@@ -193,6 +194,16 @@
       const known = [...except].filter(id => id > 0);
       const body = JSON.stringify({...request, ...known.length && {except: known}});
       const later = (message, about) => failure(trouble = message, {offline: true, ...about});
+      const near = holders(request.of).find(({id, ask}) => ask && !except.has(id));
+      try {
+        const res = await near?.ask(request, signal);
+        if (res) {
+          trouble = '';
+          return {res, from: near.id};
+        }
+      } catch (cause) {
+        if (signal.aborted) throw cause; // Otherwise the relay can do it.
+      }
       for (let tries = 1; ; tries++) {
         let res, pause = tries;
         try {
@@ -440,11 +451,14 @@
       .filter(([path, {sha256}]) => KINDS.test(path) && sha256).map(([path, info]) => [info.sha256, [path, info]]))});
 
     // What somebody asks for, as the relay wants to have it. What is not here is left out.
-    async function collect({want, of, sha}) {
+    // More than the `limit` is left out, except for the first file.
+    async function collect({want, of, sha, limit = Infinity}) {
       const found = window.lends(share(), of) && await shelf(of);
       if (!found) return '';
       if (want !== 'blobs') return JSON.stringify(listsOf(of, found)[want]);
-      const wanted = sha.filter(name => found.files.has(name));
+      let bytes = 0;
+      const wanted = sha.filter(name => found.files.has(name))
+        .filter((name, i) => (bytes += found.files.get(name)[1].compressedSize) <= limit || !i);
       const contents = new Map(), queue = [...wanted];
       const get = async (name, list) => {
         const [path, info] = list.files.get(name);
@@ -593,6 +607,14 @@
       speed: () => line?.taker?.speed() ?? 0,
       trouble: () => line?.taker?.trouble() ?? '',
 
+      // What somebody else gets who asks this page directly. The relay does not stand in between, so nobody has looked at
+      // the question yet. Nothing is as good an answer as any.
+      async answer({want, of, sha} = {}) {
+        if (!['manifest', 'guests', 'blobs'].includes(want) || typeof of !== 'string') return '';
+        if (want !== 'blobs') return collect({want, of});
+        if (!Array.isArray(sha) || sha.length > NAMES || new Set(sha).size < sha.length) return '';
+        return collect({want, of, sha, limit: 1 << 20});
+      },
       // The relay asks for something that somebody else needs. An empty answer says that it is not to be had here.
       async give(id) {
         if (!line) return;

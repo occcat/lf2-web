@@ -248,6 +248,46 @@ test('whoever gives something else is not asked for it again', async () => {
   }
 });
 
+test('files come from somebody near if there is a way, and else through the relay', async () => {
+  const given = site('ver3', SMALL), asked = [];
+  let answer = request => blobs(has(request));
+  const near = {id: 8, away: false, async ask(request, signal) {
+    assert.ok(signal instanceof AbortSignal);
+    asked.push(request.sha?.length ?? request.want);
+    return answer(request);
+  }};
+  let there = [{id: 7, away: false}, near];
+  const {taker, log, file, has} = taking(given, request => request.sha ? has(request) : new Response(JSON.stringify(given[{manifest: 'manifest', guests: 'guests'}[request.want]]), {headers: {'X-From': 7}}),
+    {holders: () => there});
+  await Promise.all([file('sprite/a.bmp'), file('sprite/b.bmp')]);
+  assert.deepEqual([asked, log], [[2], []]);
+
+  // It breaks before or in the middle. What has come by then stays.
+  answer = () => { throw new Error('closed'); };
+  await file('data/davis.dat');
+  assert.deepEqual([asked.length, log.map(({sha}) => sha)], [2, [['data/davis.dat']]]);
+  answer = request => {
+    near.ask = null;
+    const [first, second] = has(request).map(bytes => record(bytes));
+    return dribble(Buffer.concat([first, second]), 50, first.length + 60);
+  };
+  log.length = 0;
+  await Promise.all([file('sprite/a.bmp'), file('sprite/b.bmp')]);
+  assert.deepEqual(log.map(({sha}) => sha), [['sprite/b.bmp']]);
+
+  // Both lists come from the same player, and whoever has given something wrong is not asked any more, in either way.
+  near.ask = async ({want, sha}) => {
+    asked.push(want);
+    return sha ? blobs([new Uint8Array(700).buffer]) : new Response(want === 'guests' ? '{' : JSON.stringify(given.manifest));
+  };
+  asked.length = log.length = 0;
+  assert.equal((await taker.list('ver3')).manifest.edition, 'ver3');
+  assert.deepEqual([asked, log.map(({want, except}) => [want, except])], [['manifest', 'guests'], [['manifest', [8]], ['guests', [8]]]]);
+  log.length = 0;
+  await file('sprite/a.bmp');
+  assert.deepEqual([asked.at(-1), log.map(({except}) => except)], ['blobs', [[8]]]);
+});
+
 test('a file that the engine cannot open is as good as none', async () => {
   const looked = [];
   const {file, has} = taking(site('ver3', SMALL), request => has(request), {flaw(name, bytes, size) {
@@ -537,6 +577,27 @@ test('nobody gives anything without wanting to, and nothing that is not asked fo
   assert.deepEqual([Object.keys(list.files), list.fileCount, list.totalBytes, list.compressedBytes, 'bgm' in list],
     [['data/data.txt'], 1, 600, 300, false]);
   assert.deepEqual(JSON.parse(await given({want: 'guests', of: 'guest:ver3'})), lossy.guests);
+});
+
+test('whoever asks a page directly gets what the relay would get, and no more', async () => {
+  const sizes = {...SMALL, 'sprite/big1.bmp': 700 * KB, 'sprite/big2.bmp': 600 * KB, 'sprite/big3.bmp': 200 * KB, 'sprite/huge.bmp': 3 * MB};
+  const ver3 = site('ver3', sizes, {paths: ['data/data.txt']}), digest = name => ver3.manifest.files[name].sha256;
+  const {members: [giver, mean]} = await roomOf({sites: [ver3]}, {sites: [ver3], giving: false});
+  const {answer} = giver.exchange, lengthOf = async (...request) => (await new Response(await answer(...request)).arrayBuffer()).byteLength;
+  const blobsOf = (...names) => lengthOf({want: 'blobs', of: 'ver3', sha: names.map(digest)});
+  assert.equal(JSON.parse(await answer({want: 'manifest', of: 'ver3', n: 1})).edition, 'ver3');
+  assert.deepEqual(JSON.parse(await answer({want: 'guests', of: 'guest:ver3'})).paths, ['data/data.txt']);
+  assert.equal(await blobsOf('sprite/a.bmp', 'data/davis.dat'), 1200 + 2 * 36);
+  assert.equal(await blobsOf('sprite/big1.bmp', 'sprite/big3.bmp'), 900 * KB + 2 * 36);
+  assert.equal(await blobsOf('sprite/big1.bmp', 'sprite/big2.bmp'), 700 * KB + 36, 'not everything at once');
+  assert.equal(await blobsOf('sprite/huge.bmp', 'sprite/a.bmp'), 3 * MB + 36);
+
+  const sha = [digest('sprite/a.bmp')];
+  for (const request of [undefined, {}, {want: 'blobs', of: 'ver3'}, {want: 'blobs', of: 'ver3', sha: 'x'}, {want: 'blobs', of: 'ver3', sha: [...sha, ...sha]},
+    {want: 'blobs', of: 'ver3', sha: Array.from({length: 257}, (_, i) => String(i))}, {want: 'blobs', of: 'ver3', sha: [null, {}]},
+    {want: 'blobs', of: 'ntsd', sha}, {want: 'manifest', of: 'ver1'}, {want: 'manifest', of: ['ver3']}, {want: 'constructor', of: 'ver3'}])
+    assert.equal(await lengthOf(request), 0, JSON.stringify(request));
+  assert.equal(await mean.exchange.answer({want: 'manifest', of: 'ver3'}), '');
 });
 
 test('a page that cannot look at files says so', async () => {

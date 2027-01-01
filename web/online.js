@@ -27,7 +27,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   let server = read('server', address);
   let name = read('name', '玩家' + Math.floor(100 + Math.random() * 900));
   let code = '';
-  // Whether the datagrams of a rollback match may take the direct way as well, see direct.js. The others then learn the
+  // Whether the datagrams of a rollback match may take the direct way as well, and files, see direct.js. The others learn the
   // address of this computer, so who does not want that is not asked again.
   let direct = true;
   try { direct = localStorage.getItem('lf2_net_direct') !== 'off'; } catch {}
@@ -51,6 +51,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // relay has to know about the match may then be lost, so the last of it is `told` again. `gone` has the seats of others
   // whose line is broken, and until when the relay waits for them.
   let adrift = false, told = null, links = null, stun;
+  let near = null; // The direct ways for files, see lookNear().
   const gone = new Map();
   // What the room is about: its edition, guests and build, see load(). The site may not have all of it: `lent` names what
   // comes from others then, in the words of share.js. Until the engine can load it, this player has a seat and nothing
@@ -141,7 +142,26 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     return !Number.isFinite(seconds) ? '' : seconds < 55 ? `，大约还要 ${5 * Math.ceil(seconds / 5)} 秒` : `，大约还要 ${Math.ceil(seconds / 60)} 分钟`;
   }
   const holders = of => room.players.filter(({share}, seat) => seat !== room.slot && window.lends(share, of))
-    .map(({id, connected}) => ({id, away: !connected}));
+    .map(({id, connected}) => ({id, away: !connected, ...(near?.isOpen(id) && {ask: (...request) => near.ask(id, ...request)})}));
+  // Files come straight from the others where there is a way, as long as nobody plays. Called whenever somebody comes or
+  // goes, or something else is needed.
+  function lookNear() {
+    const {id, rtc} = room?.players[room.slot] ?? {};
+    if (room?.phase !== 'lobby' || rev < 6 || !rtc || id === undefined) {
+      near?.close();
+      near = null;
+      return;
+    }
+    near ??= window.openNear({
+      RTCPeerConnection: window.RTCPeerConnection, stun: stunAddress(), answer: exchange.answer,
+      signal: (to, data) => send({type: 'signal', to, data}),
+    });
+    const able = room.players.filter(player => player.rtc === rtc && player.id !== undefined && player.id !== id).map(player => player.id);
+    const sets = fetching ? fetching.sets : lent.filter(of => !exchange.isComplete(of));
+    const have = new Set(sets.flatMap(of => holders(of).map(({id}) => id)));
+    near.meet(able, able.filter(id => have.has(id)));
+  }
+  const stunAddress = () => Number.isInteger(stun) && `stun:${new URL(server).hostname}:${stun}`;
   function home() {
     byId('netTitle').textContent = '联机游戏';
     // Without all files of an edition there cannot be a room of one's own.
@@ -289,7 +309,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (room) byId('netTitle').textContent = heading('缺少文件');
     main.innerHTML = `<div class="fetch">
       <b>${room && !own ? '房主改了互联，' : ''}这个网站没有 ${esc(titles(sets))}</b>
-      <span>房间里的人可以传给你，经联机服务转交，最多约 ${whole} MB。</span>
+      <span>房间里的人可以传给你，最多约 ${whole} MB。能直连就直接传，否则经联机服务转交，慢一些。</span>
       <small>先取玩法数据，随后就能${room ? '回到准备区' : '进房间选角色'}，图片和声音在准备的时候接着取。取到的文件存在这个浏览器里，下次不用再传。</small></div>
     <footer><button id="netLeave">${own ? '不打开了' : room ? '退出房间' : '取消连接'}</button><div class="spacer"></div><button id="netFetch" class="primary">${room ? '取文件' : '取文件并加入'}</button></footer>`;
     byId('netLeave').onclick = own ? follow : leave;
@@ -309,7 +329,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     main.innerHTML = `<div class="row"><span>房间号 <strong>${esc(room.code)}</strong></span><div class="spacer"></div><small>${players.length} / 4 人</small></div>
     <div class="seats">${players.map((player, i) => `<div class="seat">
       <b>P${i + 1}</b><span title="${esc(player.name)}">${esc(player.name)}${i === slot ? ' <small>我</small>' : ''}${i ? '' : ' <small>房主</small>'}</span>
-      <span>${fetching.sets.some(of => window.lends(player.share, of)) ? '可以传给你' : ''}</span><span></span>
+      <span>${!fetching.sets.some(of => window.lends(player.share, of)) ? '' : near?.isOpen(player.id) ? '直接传给你' : '可以传给你'}</span><span></span>
       <span><small>${!player.connected ? '掉线' : player.stale ? '取文件' : '已就绪'}</small></span></div>`).join('')}</div>
     <div class="fetch"><b id="netFetchWhat"></b><progress id="netFetchBar" max="1"></progress><small id="netFetchLeft"></small></div>
     <footer><button id="netLeave">退出房间</button><div class="spacer"></div>${giveUp ? '<button id="netStay">不打开了</button>' : ''}</footer>`;
@@ -342,8 +362,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const {bytes} = game.getLoading()?.borrowed ?? {bytes: 0};
     const nobody = lent.some(of => !exchange.isComplete(of) && !holders(of).some(({away}) => !away));
     const trouble = nobody ? '能给的人现在不在房间里' : exchange.trouble();
+    const straight = lent.some(of => holders(of).some(({ask}) => ask));
     place.textContent = !bytes ? '' : trouble ? `图片和声音还差 ${megabytes(bytes)} MB，${trouble}`
-      : `正在从房间里取图片和声音，还差 ${megabytes(bytes)} MB${wait(bytes)}`;
+      : `正在从房间里${straight ? '直接' : ''}取图片和声音，还差 ${megabytes(bytes)} MB${wait(bytes)}`;
   }
   function render() {
     clearTimeout(redraw);
@@ -577,6 +598,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         show();
         if (!await agree(sets, () => fetching === mine)) return;
         Object.assign(mine, {sets, loading: false, begun: false});
+        lookNear();
         render();
         return fetchFiles();
       }
@@ -603,6 +625,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (sets.length) {
         if (!await agree(sets, () => fetching === mine)) return;
         Object.assign(mine, {sets, loading: false});
+        lookNear();
         render();
         await exchange.take(sets, state => {
           Object.assign(mine, state);
@@ -757,6 +780,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         !Array.isArray(msg.slots) || msg.slots.length < 2 || msg.slots.length > 8)
       throw new Error('服务返回的对局设置无效');
     if (match?.rollback) stopMatch();
+    near?.close(); // From now on the line is for the match.
+    near = null;
     pace(false); // What is still waiting belongs to the time before the break.
     broken = undefined;
     const restart = !match || match.game !== msg.game || frame > msg.frame || finished && !over;
@@ -794,7 +819,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (rev < 5 || !rtc) return;
     links = window.openDirect({
       RTCPeerConnection: window.RTCPeerConnection, slot,
-      stun: Number.isInteger(stun) && `stun:${new URL(server).hostname}:${stun}`,
+      stun: stunAddress(),
       seats: players.flatMap((player, seat) => seat !== slot && player.rtc === rtc ? [seat] : []),
       signal: (to, data) => post('signal', {to, data}),
       receive: (from, bytes) => attempt(() => takeIn(from, bytes)),
@@ -880,6 +905,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           m.slot && JSON.stringify(room.config) !== JSON.stringify(m.config)) eager = false;
       room = m;
       busy = adrift = false;
+      if (near) m.players.forEach(({id, connected}) => {
+        if (connected && !before?.players.find(player => player.id === id)?.connected) near.again(id);
+      });
       if (giving() !== gave) game.retryFiles();
       if (moved) {
         follow();
@@ -906,8 +934,11 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
         notice('等待队友重新连接');
         clearInput();
       }
+      lookNear();
       render();
       if (m.phase === 'waiting' || entering && !match?.rollback) show();
+    } else if (m.type === 'signal' && m.game === undefined) {
+      near?.hear(m.from, m.data);
     } else if (m.type === 'give') {
       exchange.give(m.id);
     } else if (m.type === 'prepare') {
@@ -991,6 +1022,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     const part = lent.filter(of => !exchange.isComplete(of));
     exchange.leave();
     farewell = broken = undefined;
+    lookNear();
     lineup = '';
     eager = false;
     store('resume', '');
@@ -1177,6 +1209,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     },
     // All files of the edition have come. If some were from others, this page can pass them on.
     filesHere() {
+      lookNear();
       showLeft();
       if (room && lent.length && !fetching && exchange.reachable()) send({type: 'share', share: exchange.share()});
     },

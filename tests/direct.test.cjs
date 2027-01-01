@@ -9,8 +9,9 @@ const SOURCE = fs.readFileSync(path.resolve(__dirname, '../web/direct.js'), 'utf
 const turn = () => new Promise(setImmediate);
 
 // Browsers in one network. A connection opens once each side has the description and an address of the other one, as in
-// a real one. `reach` tells whether two seats can reach each other at all.
-function world(count, {reach = () => true, length = 600} = {}) {
+// a real one. `reach` tells whether two seats can reach each other at all. With `answer`, they give files to each other
+// instead of datagrams: it is what each of them has for a request.
+function world(count, {reach = () => true, length = 600, answer} = {}) {
   const now = {time: 0, timers: new Map(), last: 0};
   const made = [];
   class Connection {
@@ -19,8 +20,9 @@ function world(count, {reach = () => true, length = 600} = {}) {
       made.push(this);
     }
     createDataChannel(label, options) {
-      assert.deepEqual({...options}, {ordered: false, maxRetransmits: 0, negotiated: true, id: 0});
+      assert.deepEqual({...options}, {...(!answer && {ordered: false, maxRetransmits: 0}), negotiated: true, id: 0});
       const connection = this;
+      if (answer) return this.channel = new Pipe(this);
       return this.channel = {
         readyState: 'connecting', bufferedAmount: 0, sent: 0,
         send(data) {
@@ -62,24 +64,48 @@ function world(count, {reach = () => true, length = 600} = {}) {
       setImmediate(() => other.channel.onclose());
     }
   }
-  const all = {now, made, texts: [], lost: () => false, pages: []};
+  // A channel that keeps everything in order. What it has taken leaves it after a while, `pace` bytes at each turn.
+  class Pipe {
+    constructor(connection) { Object.assign(this, {connection, readyState: 'connecting', bufferedAmount: 0, waiting: [], most: 0, bufferedAmountLowThreshold: 0}); }
+    send(data) {
+      assert.equal(this.readyState, 'open');
+      if (data.byteLength > 16384) throw new Error('too long for some browsers');
+      this.waiting.push(typeof data === 'string' ? data : new Uint8Array(data).buffer);
+      this.bufferedAmount += data.byteLength ?? data.length;
+      this.most = Math.max(this.most, this.bufferedAmount);
+      if (this.waiting.length === 1) setImmediate(() => this.pump());
+    }
+    pump() {
+      for (let left = all.pace; left > 0 && this.waiting.length && this.readyState === 'open';) {
+        const [data] = this.waiting, size = data.byteLength ?? data.length, before = this.bufferedAmount;
+        left -= size;
+        this.waiting.shift();
+        this.bufferedAmount -= size;
+        this.connection.other.channel.onmessage({data});
+        if (before > this.bufferedAmountLowThreshold && this.bufferedAmount <= this.bufferedAmountLowThreshold) this.onbufferedamountlow?.();
+      }
+      if (this.waiting.length && this.readyState === 'open' && all.pace) setImmediate(() => this.pump());
+    }
+  }
+  const all = {now, made, texts: [], lost: () => false, pages: [], pace: 1 << 20};
   all.open = (slot, seats) => {
     const context = vm.createContext({
-      window: {}, btoa, atob, performance: {now: () => now.time},
+      window: {}, btoa, atob, performance: {now: () => now.time}, Date: {now: () => 1e12 + now.time}, Blob, ReadableStream, Response,
       setTimeout: (work, after) => { now.timers.set(++now.last, {at: now.time + after, work}); return now.last; },
       clearTimeout: id => now.timers.delete(id),
     });
     vm.runInContext(SOURCE, context);
-    const page = {got: [], ...context.window.openDirect({
+    const ways = {
       RTCPeerConnection: class { constructor(options) { return new Connection(slot, options); } },
-      stun: 'stun:relay.test:18768', slot, seats,
+      stun: 'stun:relay.test:18768',
       signal(to, text) {
         assert.match(text, /^[\w+/=-]{1,900}$/, 'what the relay passes on');
         all.texts.push([slot, to, text]);
         if (!all.lost(slot, to, text)) setImmediate(() => all.pages[to].hear(slot, text));
       },
-      receive: (from, bytes) => page.got.push([from, ...bytes]),
-    })};
+    };
+    const page = {got: [], ...answer ? context.window.openNear({...ways, answer: request => answer(slot, request)})
+      : context.window.openDirect({...ways, slot, seats, receive: (from, bytes) => page.got.push([from, ...bytes])})};
     all.pages[slot] = page;
   };
   all.settle = async () => { for (let i = 0; i < 30; i++) await turn(); };
@@ -269,4 +295,146 @@ test('a line that does not keep up gets no more datagrams', async () => {
   channel.send = () => { throw new Error('the browser has had enough'); };
   all.pages[0].send(1, Uint8Array.of(1));
   assert.deepEqual(await all.talk(), [[1], []]);
+});
+
+// Files. Each of them has one as long as it is asked for.
+const bytesOf = (size, seed = 0) => Uint8Array.from({length: size}, (_, i) => i * 7 + (i >> 8) + seed);
+const near = (count, answer = (slot, {size, seed}) => new Blob([bytesOf(size, seed)]), options) => world(count, {answer, ...options});
+const read = async (all, response) => {
+  let result;
+  const reading = response.arrayBuffer().then(buffer => { result = Buffer.from(buffer); }, error => { result = error; });
+  for (let i = 0; i < 50 && !result; i++) await all.settle();
+  await reading;
+  return result;
+};
+const met = async (...options) => {
+  const all = near(2, ...options);
+  all.pages[1].meet([0], [0]);
+  all.pages[0].meet([1], []);
+  await all.settle();
+  return all;
+};
+
+test('whoever needs files calls those who have them, and gets what it asks for', async () => {
+  const asked = [], all = await met((slot, request) => (asked.push([slot, request]), request.want === 'manifest' ? '{"名": 1}' : new Blob([bytesOf(request.size)])));
+  assert.deepEqual([all.made.length, all.pages[1].isOpen(0), all.pages[0].isOpen(1)], [2, true, false]);
+  const manifest = await all.pages[1].ask(0, {want: 'manifest', of: 'ver3'});
+  assert.equal(manifest.headers.get('Content-Length'), '10');
+  assert.equal(await manifest.text(), '{"名": 1}');
+  assert.deepEqual(asked.map(([slot, {want, of}]) => [slot, want, of]), [[0, 'manifest', 'ver3']]);
+
+  // More than the browser should have to hold at once.
+  const asking = all.pages[1].ask(0, {want: 'blobs', size: 3 << 20});
+  await all.settle();
+  assert.deepEqual(await read(all, await asking), Buffer.from(bytesOf(3 << 20)));
+  assert.ok(all.made.every(({channel}) => channel.most < 600 << 10), all.made.map(({channel}) => channel.most).join());
+  const nothing = await all.pages[1].ask(0, {want: 'blobs', size: 0});
+  assert.deepEqual([nothing.headers.get('Content-Length'), (await nothing.arrayBuffer()).byteLength], ['0', 0]);
+
+  // Nobody needs anything any more.
+  all.pages[1].meet([0], []);
+  await all.settle();
+  assert.ok(all.made.every(({connectionState}) => connectionState === 'closed'));
+  await assert.rejects(all.pages[1].ask(0, {}));
+  await all.pass(60000);
+  assert.deepEqual([all.made.length, all.now.timers.size], [2, 0]);
+});
+
+test('two pages can give files to each other at the same time', async () => {
+  const all = near(3, (slot, {size}) => new Blob([bytesOf(size, slot)]));
+  for (const [slot, others] of [[0, [1, 2]], [1, [0]], [2, []]]) all.pages[slot].meet([0, 1, 2].filter(id => id !== slot), others);
+  await all.settle();
+  assert.equal(all.made.length, 6);
+  const files = await Promise.all([[0, 1], [1, 0], [0, 2]].map(([slot, from]) => all.pages[slot].ask(from, {size: 9000 + slot}).then(res => read(all, res))));
+  assert.deepEqual(files, [[9000, 1], [9001, 0], [9000, 2]].map(([size, seed]) => Buffer.from(bytesOf(size, seed))));
+  // One of them leaves.
+  for (const slot of [0, 2]) all.pages[slot].meet([0, 2].filter(id => id !== slot), slot ? [] : [2]);
+  all.pages[1].close();
+  await all.settle();
+  assert.deepEqual([all.pages[0].isOpen(1), all.pages[0].isOpen(2)], [false, true]);
+});
+
+test('an answer that is not wanted any more stops, and the next one begins', async () => {
+  const all = await met();
+  all.pace = 64 << 10;
+  const first = new AbortController(), [, giver] = all.made.map(({channel}) => channel).sort((a, b) => a.connection.owner - b.connection.owner).reverse();
+  const long = await all.pages[1].ask(0, {size: 8 << 20}, first.signal);
+  const reading = long.arrayBuffer().catch(error => error);
+  for (let i = 0; i < 5; i++) await turn();
+  first.abort(new Error('something is urgent'));
+  const short = await all.pages[1].ask(0, {size: 5000, seed: 3});
+  assert.deepEqual(await read(all, short), Buffer.from(bytesOf(5000, 3)), 'nothing of the first is in it');
+  assert.match((await reading).message, /something is urgent/);
+  assert.ok(giver.bufferedAmount < 1000, 'the rest was not sent');
+
+  // Whoever reads it can give up as well.
+  const other = await all.pages[1].ask(0, {size: 8 << 20}), reader = other.body.getReader();
+  await reader.read();
+  await reader.cancel();
+  await all.settle();
+  assert.ok(giver.bufferedAmount < 1000);
+  assert.deepEqual(await read(all, await all.pages[1].ask(0, {size: 70000})), Buffer.from(bytesOf(70000)));
+});
+
+test('a way that breaks or is silent does not hold up the files', async () => {
+  const all = await met();
+  all.pace = 64 << 10;
+  const long = await all.pages[1].ask(0, {size: 8 << 20}), reading = long.arrayBuffer().catch(error => error);
+  all.made.find(({owner}) => owner === 0).close();
+  assert.match((await reading).message, /closed/);
+  await all.settle();
+  assert.equal(all.pages[1].isOpen(0), false);
+  await all.pass(4000);
+  assert.equal(all.pages[1].isOpen(0), true, 'it is found again');
+
+  // Nothing comes, although the way is open. The relay has to do until the other one is back in the room.
+  all.pace = 0;
+  const asking = all.pages[1].ask(0, {size: 10}).catch(error => error);
+  await all.pass(9000);
+  assert.equal(all.pages[1].isOpen(0), true);
+  await all.pass(1000);
+  assert.match((await asking).message, /closed/);
+  all.pages[1].meet([0], [0]);
+  await all.pass(60000);
+  assert.equal(all.pages[1].isOpen(0), false);
+  all.pace = 1 << 20;
+  all.pages[1].again(0);
+  all.pages[1].meet([0], [0]);
+  await all.settle();
+  assert.equal((await read(all, await all.pages[1].ask(0, {size: 10}))).length, 10);
+});
+
+test('whoever has loaded the page again finds a new way', async () => {
+  const all = await met();
+  await all.pass(5000);
+  all.open(1);
+  all.pages[1].meet([0], [0]);
+  await all.settle();
+  assert.equal((await read(all, await all.pages[1].ask(0, {size: 10}))).length, 10);
+  assert.ok(all.made.slice(0, 2).some(({connectionState}) => connectionState === 'closed'));
+});
+
+test('nonsense from the other side does no harm', async () => {
+  const answers = [], all = await met((slot, request) => { answers.push(request); throw new Error('no'); });
+  const [taker, giver] = [1, 0].map(slot => all.made.find(({owner}) => owner === slot).channel);
+  for (const data of ['', '{', 'null', '7', '{"n":0}', '{"n":"1"}', '{"n":1.5}', '{"n":4294967296}', '{"stop":true}', '{"n":9,"stop":true}', Uint8Array.of(1, 2, 3)]) taker.send(data);
+  for (const data of ['', 'null', '{"n":1,"length":5}', Uint8Array.of(0, 0, 0, 1, 5)]) giver.send(data);
+  await all.settle();
+  assert.deepEqual(answers, []);
+  assert.equal((await (await all.pages[1].ask(0, {want: 'x'})).arrayBuffer()).byteLength, 0, 'an error is nothing');
+
+  const wrong = [['{"n":2,"length":-1}', '{"n":2,"length":"5"}', '{"n":3,"length":5}', '{"n":2,"length":5}', '{"n":2,"length":1}', Uint8Array.of(0, 0, 0, 3, 9), Uint8Array.of(0, 0, 0, 2, 1, 2), Uint8Array.of(0, 0, 0, 2), Uint8Array.of(0, 0, 0, 2, 3, 4, 5)]];
+  giver.connection.channel.onmessage = () => {}; // Somebody else answers.
+  const asking = all.pages[1].ask(0, {});
+  for (const data of wrong.flat()) giver.send(data);
+  await all.settle();
+  assert.deepEqual([...Buffer.from(await (await asking).arrayBuffer())], [1, 2, 3, 4, 5]);
+  const more = all.pages[1].ask(0, {});
+  giver.send('{"n":3,"length":1}');
+  giver.send(Uint8Array.of(0, 0, 0, 3, 9, 9));
+  await all.settle();
+  await assert.rejects(more.then(res => res.arrayBuffer()), /more than announced/);
+
+  for (const text of ['', 'x', 't', 'g', 'g0', 't0!!', 'g0' + btoa('null')]) for (const id of [0, 5]) all.pages[1].hear(id, text);
+  await all.settle();
 });

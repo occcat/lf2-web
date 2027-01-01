@@ -280,6 +280,7 @@ test('one answer at a time for a player, two for a room and eight in all, and th
   for (const [who, name] of [[a, 'a1'], [a, 'a2'], [b, 'b1'], [c, 'c1'], [b, 'b2'], [a, 'a3'], [a, 'a4']]) await ask(who, name);
   const fifth = await a.want(manifest);
   assert.deepEqual([fifth.status, fifth.headers.get('retry-after'), await fifth.json()], [429, '1', {error: 'busy'}]);
+  await until(() => d.isAsked() >= 2, 'two of them');
   await later(30);
   assert.equal(d.isAsked(), 2);
   const names = ['a1', 'a2', 'b1', 'c1', 'b2', 'a3', 'a4'];
@@ -301,17 +302,18 @@ test('one answer at a time for a player, two for a room and eight in all, and th
   for (let i = 0; i < 2; i++) await d.gives('');
   await Promise.all(coming);
 
-  // Other rooms have their own turns, up to a point.
+  // Other rooms have their own turns, up to a point. Requests that go out together may arrive in any order, so each of them
+  // waits until the one before it is there.
   const teams = [];
   for (let i = 0; i < 5; i++) teams.push(await room([], [], ['ntsd']));
-  const all = teams.flatMap(([x, y]) => [x.want(manifest), y.want(manifest)]);
-  await until(() => s.files.jobs.size === 10, 'all of them');
+  coming.length = 0;
+  for (const [i, [x, y]] of teams.entries()) for (const who of [x, y]) await ask(who, 'room ' + i);
+  const asked = () => teams.map(([,, giver]) => giver.isAsked());
+  await until(() => asked().reduce((a, b) => a + b) >= 8, 'eight of them');
   await later(30);
-  assert.deepEqual(teams.map(([,, giver]) => giver.isAsked()).sort(), [0, 2, 2, 2, 2]);
-  const last = teams.find(([,, giver]) => !giver.isAsked());
-  for (const team of teams) if (team !== last) for (let i = 0; i < 2; i++) await team[2].gives('x');
-  for (let i = 0; i < 2; i++) await last[2].gives('x');
-  for (const res of await Promise.all(all)) assert.equal(res.status, 200);
+  assert.deepEqual(asked(), [2, 2, 2, 2, 0]);
+  for (const [,, giver] of teams) for (let i = 0; i < 2; i++) await giver.gives('x');
+  for (const [name, status] of await Promise.all(coming)) assert.equal(status, 200, name);
 });
 
 test('nobody waits for ever, and nobody holds a place by being slow', async t => {

@@ -133,7 +133,7 @@ impl AppDesktopHost {
                 eprintln!("[lf2-desktop] {err}");
                 if lacking.is_empty() {
                     let text = "What this room plays cannot be loaded.";
-                    return room.fail(&mut self.app, text);
+                    return room.give_up(&mut self.app, text);
                 }
                 self.load_own();
             }

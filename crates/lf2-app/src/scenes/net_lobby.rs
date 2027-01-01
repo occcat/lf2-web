@@ -168,11 +168,15 @@ pub enum RoomItem {
     /// How the players of a match stay in step: rollback or lockstep.
     Sync,
     Computers,
+    /// Other editions whose fighters play along.
+    Guests,
     Ready,
     Start,
     Leave,
     /// Get the files that the room needs from the others.
     Fetch,
+    /// Play on without them.
+    Cancel,
     /// What is missing, how much of it has come, and how long the rest will take. Nothing to change.
     Missing,
     Progress,

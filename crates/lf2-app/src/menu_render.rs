@@ -1707,17 +1707,18 @@ fn room_line(column: usize, line: usize) -> Rect {
     Rect::new(x, 483 + 13 * line as i32, w, 14)
 }
 
-/// The rows of a room below the seats, each with its place: what the player does on the left, and
-/// the rules next to it in as many columns as they need. Seven of them leave the last place free,
+/// The rows of a room below the seats, each with its place: what the player does and the number of
+/// computers on the left, and the rules next to it in as many columns as they need. Seven of them leave the last place free,
 /// for what there is to say about the row to the left of it. The rows for the own seat are left out.
 fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
     let (mut actions, mut rules) = (0, 0);
     rows.iter().filter_map(move |row| {
         let (first, line) = match row.item {
             RoomItem::Fighter | RoomItem::Team => return None,
-            RoomItem::Ready | RoomItem::Start | RoomItem::Fetch | RoomItem::Leave => {
+            RoomItem::Ready | RoomItem::Start | RoomItem::Leave | RoomItem::Computers => {
                 (0, &mut actions)
             }
+            RoomItem::Fetch | RoomItem::Cancel => (0, &mut actions),
             _ => (1, &mut rules),
         };
         // The first four rules are the long ones, such as the name of the map.
@@ -2452,6 +2453,7 @@ mod tests {
             row(RoomItem::Ready, "Ready", "Yes", false, true),
             row(RoomItem::Start, "Start the match", "", false, host),
             row(RoomItem::Leave, "Leave the room", "", false, true),
+            row(RoomItem::Computers, "Computers", "6", true, host),
             row(RoomItem::Mode, "Mode", "Survival", true, host),
             row(RoomItem::Map, "Map", &"m".repeat(24), true, host),
             row(
@@ -2470,7 +2472,7 @@ mod tests {
             ),
             row(RoomItem::Difficulty, "Difficulty", "Difficult", true, host),
             row(RoomItem::Hp, "Starting HP", "5000", true, host),
-            row(RoomItem::Computers, "Computers", "6", true, host),
+            row(RoomItem::Guests, "Guests (客方)", "none (無)", true, host),
         ];
         RoomView {
             title: "ROOM 123456".into(),
@@ -2596,8 +2598,8 @@ mod tests {
         let placed = room_rule_areas(&rows).count();
         assert_eq!(placed, rows.len() - 2, "all but the two of the own seat");
         for (row, area) in room_rule_areas(&rows) {
-            // The label of the choice between rollback and lockstep ends in Chinese.
-            let label = row.label.split('同').next().unwrap();
+            // Some labels end in Chinese.
+            let label = row.label.split(|c: char| !c.is_ascii()).next().unwrap();
             let text = boxes.iter().find(|(text, _)| text.starts_with(label));
             let (text, at) = text.unwrap();
             assert!(at.x >= area.x && at.x + at.w <= area.x + area.w, "{text}");
@@ -2690,7 +2692,9 @@ mod tests {
         let (_, area) = room_rule_areas(&room.rows)
             .find(|(row, _)| row.item == RoomItem::Sync)
             .unwrap();
-        let dots = bars(&picture);
+        // The line next to it is about the guests, in both languages as well.
+        let mut dots = bars(&picture);
+        dots.retain(|&(_, y)| y > area.y && y < area.y + area.h);
         // `Sync (`, four characters, `): < Rollback (`, two characters.
         let words = [(6 * 8, 4 * 12), (21 * 8 + 4 * 12, 2 * 12)];
         for (from, w) in words.map(|(from, w)| (area.x + 8 + from, w)) {
@@ -2701,12 +2705,13 @@ mod tests {
                 assert!(apart || y != area.y + 3, "{text} covers the characters");
             }
         }
-        assert!(dots.iter().all(|&(_, y)| y > area.y && y < area.y + area.h));
-
         // Without the Chinese words, as in NTSD, it is a line like the others.
         for row in &mut room.rows {
-            row.label = row.label.replace(" (同步方式)", "");
-            row.value = row.value.replace(" (回滾)", "");
+            for text in [&mut row.label, &mut row.value] {
+                if !text.is_ascii() {
+                    text.truncate(text.find(" (").unwrap());
+                }
+            }
         }
         let picture = draw_room(room);
         assert_eq!(bars(&picture), []);

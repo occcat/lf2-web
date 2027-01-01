@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::app_host::is_engine_asset_ext;
 
 /// Who plays along with an edition unless the player says otherwise, as on the web page.
-fn usual_guest(edition: Edition) -> Option<Edition> {
+pub(crate) fn usual_guest(edition: Edition) -> Option<Edition> {
     match edition {
         Edition::Vanilla => None,
         Edition::Kate1 | Edition::Kate2 | Edition::Kate3 => Some(Edition::Ntsd),

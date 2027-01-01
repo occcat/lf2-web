@@ -26,6 +26,7 @@ use lf2_stream::ShareSet;
 use serde_json::{json, Value};
 
 use crate::borrow::Progress;
+use crate::library::usual_guest;
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
 
 const PROTOCOL: u32 = 1;
@@ -225,6 +226,8 @@ struct Room {
     phase: Phase,
     rules: Rules,
     guests: Vec<Edition>,
+    /// What the others have to have loaded, if the relay tells.
+    build: Option<String>,
     seats: Vec<Seat>,
     /// The seat of this computer.
     slot: usize,
@@ -246,6 +249,7 @@ impl Room {
             })
         });
         let room = Self {
+            build: read_build(m),
             code: m.get("code")?.as_str()?.to_string(),
             phase: match m.get("phase")?.as_str()? {
                 "lobby" => Phase::Lobby,
@@ -381,6 +385,10 @@ impl Catalog {
     }
 }
 
+fn write_guests(guests: &[Edition]) -> Value {
+    guests.iter().map(|guest| guest.as_str()).collect()
+}
+
 fn names(editions: &[Edition], between: &str) -> String {
     let names: Vec<&str> = editions.iter().map(|edition| edition.as_str()).collect();
     names.join(between)
@@ -399,11 +407,11 @@ fn drawable(text: &str) -> String {
 }
 
 /// The value `steps` places after `current` in `values`, going around.
-fn cycle<T: Copy + PartialEq>(values: &[T], current: T, steps: i32) -> Option<T> {
+fn cycle<T: Clone + PartialEq>(values: &[T], current: T, steps: i32) -> Option<T> {
     let count = values.len() as i32;
-    let at = values.iter().position(|&value| value == current);
+    let at = values.iter().position(|value| *value == current);
     let next = at.map_or(0, |at| (at as i32 + steps).rem_euclid(count.max(1)));
-    values.get(next as usize).copied()
+    values.get(next as usize).cloned()
 }
 
 /// What the relay says in its own language, for a screen that only shows ASCII. Each text fits
@@ -430,6 +438,9 @@ fn relay_text(original: &str) -> String {
         }
         "对战至少需要两支队伍" => "A versus match needs two teams.",
         "当前操作不可用" => "This cannot be done now.",
+        "有人的游戏版本较旧，不能在准备区更换客方" => {
+            "Somebody's game is too old for other guests."
+        }
         "无效消息" => "The room service did not understand.",
         "玩家已离开，重新准备后可开局" => {
             "A player left. Get ready for the next match."
@@ -636,6 +647,12 @@ pub struct RoomClient {
     wanted: Option<Setup>,
     /// The build of the room, if the relay told it.
     room_build: Option<String>,
+    /// The guests are about to be others because the host, who is at this computer, wants that.
+    changing: bool,
+    /// The ping that the relay answers once it has heard of them.
+    guests_until: u32,
+    /// The guests that the player brought along into a new room.
+    brought: Vec<Edition>,
     /// What can be had from those in the room, before there is a seat.
     found_share: Vec<ShareSet>,
     fetching: Fetching,
@@ -732,6 +749,13 @@ impl RoomClient {
             },
             wanted: None,
             room_build: None,
+            changing: false,
+            guests_until: 0,
+            brought: if code.is_empty() {
+                app.guests().collect()
+            } else {
+                Vec::new()
+            },
             found_share: Vec::new(),
             fetching: Fetching::default(),
             lack: None,
@@ -796,13 +820,17 @@ impl RoomClient {
     /// Whether the game data that `app` has loaded are those of the room, as far as that is known.
     pub fn has_data_of(&self, app: &Lf2App) -> bool {
         let build = self.room_build.as_ref();
-        build.is_none_or(|build| *build == app.online_build())
+        self.changing || build.is_none_or(|build| *build == app.online_build())
     }
 
     /// Another edition was loaded, or the same with other guests, so everything about the game is new.
     pub fn setup_is_loaded(&mut self, app: &mut Lf2App) {
         self.wanted = None;
         let lack = self.lack.take();
+        let is_back = self.edition == app.edition() && self.build == app.online_build();
+        if self.room.is_some() && lack.is_none() && is_back && !self.changing {
+            return; // As it was before the host wanted something else.
+        }
         let Some(catalog) = Catalog::read(app) else {
             return self.fail(app, "There are no game data for a room.");
         };
@@ -825,14 +853,28 @@ impl RoomClient {
             self.welcome = welcome;
             return self.join(app);
         };
+        let first = self.catalog.fighters[0].key;
+        if std::mem::take(&mut self.changing) {
+            let rules = self.shown().map(|room| room.rules.write(self.edition));
+            self.send(json!({
+                "type": "guests", "guests": write_guests(&self.guests), "build": self.build,
+                "config": rules, "fighter": first.id,
+            }));
+            self.room_build = Some(self.build.clone());
+            self.draft = Draft::default();
+            self.ping();
+            self.guests_until = self.pings;
+            return self.say(welcome, false);
+        }
         // Everybody begins with the first fighter. Nobody here could say which one that is before.
         let known = lack.is_none() && self.catalog.find(mine.fighter).is_some();
-        let first = self.catalog.fighters[0].key;
         if !known && mine.fighter != first {
             self.change_seat(first, mine.team);
         }
         self.send(json!({"type": "build", "build": self.build}));
-        self.say(welcome, false);
+        if !self.notice_is_error {
+            self.say(welcome, false);
+        }
     }
 
     /// Whether the files that are missing may come from the others. Asks the player otherwise.
@@ -852,9 +894,10 @@ impl RoomClient {
         };
         let seats = self.room.as_ref().map(|room| room.seats.as_slice());
         let in_sight = |set: &ShareSet| match seats {
+            None => has(&self.found_share, set),
+            Some(seats) if self.changing => seats.iter().any(|seat| has(&seat.share, set)),
             // Whoever has them may still be on the way to saying so.
             Some(_) => true,
-            None => has(&self.found_share, set),
         };
         let missing = sets.iter().find(|set| !in_sight(set));
         let build = blank_build(app, setup.edition);
@@ -877,10 +920,12 @@ impl RoomClient {
             missing.map(|set| format!("Nobody in the room has the files of {}.", set.edition()))
         };
         if let Some(problem) = problem {
-            return self.fail(app, problem);
+            return self.give_up(app, problem);
         }
-        (self.edition, self.guests) = (setup.edition, setup.guests.clone());
-        self.build = build;
+        if !self.changing {
+            (self.edition, self.guests) = (setup.edition, setup.guests.clone());
+            self.build = build;
+        }
         self.lack = Some(Lack {
             setup,
             sets,
@@ -892,6 +937,60 @@ impl RoomClient {
         } else {
             self.say("", false);
         }
+    }
+
+    /// What the room plays cannot be loaded here. The host stays with the guests there are.
+    pub fn give_up(&mut self, app: &mut Lf2App, reason: impl Into<String>) {
+        if !self.changing {
+            return self.fail(app, reason);
+        }
+        self.say(reason, true);
+        self.keep_guests();
+    }
+
+    /// The host does without other guests after all.
+    fn keep_guests(&mut self) {
+        self.changing = false;
+        self.lack = None;
+        // Part of the others may have been loaded.
+        self.wanted = Some(Setup {
+            edition: self.edition,
+            guests: self.guests.clone(),
+        });
+    }
+
+    /// Loads what the room plays by now if that is something else than before.
+    fn follow_room(&mut self) {
+        let Some(room) = self.room.as_ref() else {
+            return;
+        };
+        let is_open = self.pass.is_some() && room.phase == Phase::Lobby;
+        if !is_open || self.changing || self.pongs < self.guests_until {
+            return;
+        }
+        // Somebody without the files has nothing that could be compared.
+        let mut build = room.build.iter().filter(|_| self.lack.is_none());
+        if room.guests != self.guests || build.any(|build| *build != self.build) {
+            self.room_build = room.build.clone();
+            self.draft = Draft::default();
+            self.wanted = Some(Setup {
+                edition: self.edition,
+                guests: room.guests.clone(),
+            });
+        }
+    }
+
+    /// What the host can choose from: nobody, those who usually play along, and those who were
+    /// there before.
+    fn guest_choices(&self) -> Vec<Vec<Edition>> {
+        let usual = usual_guest(self.edition).into_iter().collect();
+        let mut choices = vec![Vec::new()];
+        for guests in [usual, self.brought.clone(), self.guests.clone()] {
+            if !choices.contains(&guests) && !guests.contains(&self.edition) {
+                choices.push(guests);
+            }
+        }
+        choices
     }
 
     /// What has to come from the others now, and who of them does not have it.
@@ -986,6 +1085,7 @@ impl RoomClient {
     fn hang_up(&mut self) {
         self.line = None;
         self.gives.clear();
+        self.guests_until = 0;
         self.open = false;
         self.retry_at = None;
         self.leave_until = None;
@@ -1076,8 +1176,7 @@ impl RoomClient {
                 let mut create = self.hello(app, "create");
                 create["config"] = rules.write(self.edition);
                 if !self.guests.is_empty() {
-                    let guests = self.guests.iter().map(|guest| guest.as_str());
-                    create["guests"] = guests.collect();
+                    create["guests"] = write_guests(&self.guests);
                 }
                 self.send(create);
             }
@@ -1169,6 +1268,10 @@ impl RoomClient {
                     lack.agreed = true;
                     self.say("", false);
                 }
+                RoomItem::Cancel if self.changing => {
+                    self.say("", false);
+                    self.keep_guests();
+                }
                 RoomItem::Leave => self.leave(app),
                 _ => {}
             }
@@ -1257,6 +1360,19 @@ impl RoomClient {
                     rollback: !rules.rollback,
                     ..rules.clone()
                 });
+            }
+            RoomItem::Guests if self.pass.is_some() => {
+                let old = room.seats.iter().position(|seat| seat.id.is_none());
+                let guests = cycle(&self.guest_choices(), self.guests.clone(), step);
+                if let Some(player) = old {
+                    let text = format!("The game of player {} is too old for that.", player + 1);
+                    self.say(text, true);
+                } else if let Some(guests) = guests {
+                    let edition = self.edition;
+                    self.changing = true;
+                    self.wanted = Some(Setup { edition, guests });
+                    self.say("", false);
+                }
             }
             RoomItem::Computers => {
                 let mut bots = rules.bots.clone();
@@ -1612,6 +1728,9 @@ impl RoomClient {
                 if self.pongs == self.draft.until {
                     self.draft = Draft::default();
                 }
+                if self.pongs == self.guests_until {
+                    self.follow_room(); // The relay may have said no.
+                }
             }
             "error" => {
                 let error = relay_text(text("error"));
@@ -1665,20 +1784,9 @@ impl RoomClient {
             "room" => {
                 let room = Room::read(m, self.edition)
                     .ok_or("The room service sent a room that makes no sense.")?;
-                let build = read_build(m);
-                let is_other = room.guests != self.guests;
-                // Somebody without the files has nothing that could be compared.
-                let has_other =
-                    self.lack.is_none() && build.as_ref().is_some_and(|build| *build != self.build);
-                if self.pass.is_some() && room.phase == Phase::Lobby && (is_other || has_other) {
-                    // The host has changed them. That makes it another room in all but the number.
-                    self.room_build = build;
-                    self.draft = Draft::default();
-                    self.wanted = Some(Setup {
-                        edition: self.edition,
-                        guests: room.guests.clone(),
-                    });
-                } else if is_other {
+                // The host may change them in the lobby.
+                let may_change = self.pass.is_some() && room.phase == Phase::Lobby;
+                if room.guests != self.guests && !may_change {
                     let is_old = self.rev < GUESTS_REV && room.guests.is_empty();
                     self.fail(
                         app,
@@ -1700,6 +1808,7 @@ impl RoomClient {
                 }
                 let phase = room.phase;
                 self.room = Some(room);
+                self.follow_room();
                 let entered = std::mem::take(&mut self.entering);
                 if entered && !self.in_match() {
                     app.router.net_lobby.show_room();
@@ -2086,6 +2195,13 @@ impl RoomClient {
         };
         let sync_label = both("Sync", "同步方式");
         let computers = rules.bots.len().to_string();
+        let guests = match room.guests.as_slice() {
+            [] => both("none", "無"),
+            [guest] => guest.as_str().into(),
+            // Their names are at the top. There is no room for them here.
+            guests => guests.len().to_string(),
+        };
+        let may_invite = self.pass.is_some() && self.guest_choices().len() > 1;
         let hp = rules.hp.to_string();
         let mut rows = vec![
             row(RoomItem::Fighter, "Fighter", &fighter, true, true),
@@ -2097,6 +2213,8 @@ impl RoomClient {
                 locked: false,
                 ..row(RoomItem::Leave, "Leave the room", "", false, true)
             },
+            // Below the others on the left. The columns for the rules are full.
+            rule(RoomItem::Computers, "Computers", &computers, true),
             rule(RoomItem::Mode, "Mode", mode, true),
             rule(RoomItem::Map, place_label, &place, rules.mode != 2),
             // The first four have the most room, which `Auto` needs.
@@ -2105,7 +2223,12 @@ impl RoomClient {
             rule(RoomItem::Sync, &sync_label, &sync, may_choose),
             rule(RoomItem::Difficulty, "Difficulty", difficulty, true),
             rule(RoomItem::Hp, "Starting HP", &hp, true),
-            rule(RoomItem::Computers, "Computers", &computers, true),
+            rule(
+                RoomItem::Guests,
+                &both("Guests", "客方"),
+                &guests,
+                may_invite,
+            ),
         ];
         rows.retain(|row| host || row.item != RoomItem::Start);
         // Only a versus match looks at the health.
@@ -2126,6 +2249,7 @@ impl RoomClient {
             match lack.agreed {
                 true if lack.progress.trouble.is_empty() => "Getting the files...".into(),
                 true => lack.progress.trouble.clone(),
+                false if self.changing => "You need these files to bring them along.".into(),
                 false => "You need these files to play here.".into(),
             }
         } else if !lobby {
@@ -2188,7 +2312,7 @@ impl RoomClient {
             label,
             value,
             adjustable: false,
-            locked: !matches!(item, RoomItem::Fetch | RoomItem::Leave),
+            locked: !matches!(item, RoomItem::Fetch | RoomItem::Cancel | RoomItem::Leave),
         };
         let sets = lack.sets.iter().map(|set| match set {
             ShareSet::Edition(edition) => edition.clone(),
@@ -2200,7 +2324,10 @@ impl RoomClient {
             self.both("Missing", "缺少"),
             sets.join(", "),
         );
+        let cancel = row(RoomItem::Cancel, "Do without them".into(), String::new());
         let leave = row(RoomItem::Leave, "Leave the room".into(), String::new());
+        // Only the host has the choice. The others play what the room plays.
+        let actions = self.changing.then_some(cancel).into_iter().chain([leave]);
         let progress = self.both("Progress", "進度");
         if !lack.agreed {
             let size: u32 = lack.sets.iter().map(size_of).sum();
@@ -2211,7 +2338,11 @@ impl RoomClient {
             );
             let size = format!("about {size} MB");
             let size = row(RoomItem::Progress, self.both("Size", "大小"), size);
-            return vec![fetch, leave, missing, size];
+            return [fetch]
+                .into_iter()
+                .chain(actions)
+                .chain([missing, size])
+                .collect();
         }
         let Progress { have, all, .. } = lack.progress;
         let come = if all == 0 {
@@ -2226,12 +2357,8 @@ impl RoomClient {
             None => "not known yet".into(),
         };
         let left = row(RoomItem::TimeLeft, self.both("Time left", "剩餘時間"), left);
-        vec![
-            leave,
-            missing,
-            row(RoomItem::Progress, progress, come),
-            left,
-        ]
+        let come = row(RoomItem::Progress, progress, come);
+        actions.chain([missing, come, left]).collect()
     }
 
     /// Brings the lobby of the room and the notice above the battle up to date.
@@ -2344,7 +2471,11 @@ mod tests {
         }
 
         fn asking_with(code: &str, guests: &str) -> Self {
-            let app = app_with_guests(Edition::Vanilla, guests);
+            Self::asking_for(Edition::Vanilla, code, guests)
+        }
+
+        fn asking_for(edition: Edition, code: &str, guests: &str) -> Self {
+            let app = app_with_guests(edition, guests);
             let wire = Rc::new(RefCell::new(Wire::default()));
             let theirs = Rc::clone(&wire);
             let connect: Connect = Box::new(move |address| {
@@ -2767,12 +2898,12 @@ mod tests {
             RoomItem::Ready,
             RoomItem::Start,
             RoomItem::Leave,
+            RoomItem::Computers,
             RoomItem::Mode,
             RoomItem::Map,
             RoomItem::Delay,
             RoomItem::Difficulty,
             RoomItem::Hp,
-            RoomItem::Computers,
         ];
         assert_eq!(open_items(seated.view()), host);
     }
@@ -3676,6 +3807,183 @@ mod tests {
         assert_eq!(seated.sent().last(), Some(&json!({"type": "leave"})));
     }
 
+    /// The host of a room of `ver3`, with somebody who lends `share`, and what the relay says of it.
+    fn hosting(guests: &str, share: &[&str]) -> (Seated, Value) {
+        let mut seated = Seated::asking_for(Edition::Kate3, "", guests);
+        let mut state = room("lobby", DAVIS, false);
+        state["edition"] = "ver3".into();
+        state["build"] = seated.app.online_build().into();
+        state["slot"] = 0.into();
+        if !guests.is_empty() {
+            state["guests"] = guests.split(',').collect();
+        }
+        state["players"][0]["id"] = 1.into();
+        state["players"][1]["id"] = 2.into();
+        state["players"][1]["share"] = json!(share);
+        let seat = json!({"type": "seat", "ticket": "t", "code": CODE, "rev": 6, "pass": "p"});
+        seated.relay(seat);
+        seated.relay(state.clone());
+        seated.sent();
+        (seated, state)
+    }
+
+    fn guests_of(seated: &Seated) -> (&str, bool) {
+        let row = seated.row(RoomItem::Guests);
+        assert_eq!(row.label, "Guests (客方)");
+        (&row.value, !row.locked)
+    }
+
+    /// The relay answers everything that it was told.
+    fn answer_all(seated: &mut Seated) {
+        while seated.client.pongs < seated.client.pings {
+            seated.relay(json!({"type": "pong", "time": 0}));
+        }
+    }
+
+    #[test]
+    fn the_host_changes_the_guests_of_the_room() {
+        let (mut seated, mut state) = hosting("", &[]);
+        assert_eq!(guests_of(&seated), ("none (無)", true));
+        seated.client.command(&mut seated.app, RoomItem::Guests, 1);
+        let wanted = seated.client.wanted_setup().unwrap();
+        assert_eq!(wanted.edition, Edition::Kate3);
+        assert_eq!(wanted.guests, [Edition::Ntsd]);
+        assert_eq!(
+            seated.sent(),
+            [] as [Value; 0],
+            "they have to be here first"
+        );
+        let old = std::mem::replace(&mut seated.app, app_with_guests(Edition::Kate3, "ntsd"));
+        assert!(seated.client.has_data_of(&seated.app));
+        seated.client.setup_is_loaded(&mut seated.app);
+        let build = seated.app.online_build();
+        assert_eq!(
+            seated.sent(),
+            [json!({
+                "type": "guests", "guests": ["ntsd"], "build": build, "config": seated.client
+                    .room.as_ref().unwrap().rules.write(Edition::Kate3),
+                "fighter": seated.client.catalog.fighters[0].key.id,
+            })]
+        );
+        // The relay sent this before it heard of them.
+        seated.relay(state.clone());
+        assert!(seated.client.wanted_setup().is_none());
+        let before = state.clone();
+        state["guests"] = json!(["ntsd"]);
+        state["build"] = build.into();
+        state["players"][1]["stale"] = true.into();
+        seated.relay(state);
+        answer_all(&mut seated);
+        assert!(seated.client.wanted_setup().is_none());
+        assert_eq!(guests_of(&seated), ("ntsd", true));
+        assert_eq!(seated.view().notice, "Loaded for this room: ntsd.");
+
+        // The next one is nobody again. This time the relay says no, and everything stays.
+        seated.client.command(&mut seated.app, RoomItem::Guests, 1);
+        assert_eq!(seated.client.wanted_setup().unwrap().guests, []);
+        let new = std::mem::replace(&mut seated.app, old);
+        seated.client.setup_is_loaded(&mut seated.app);
+        assert_eq!(seated.sent()[0]["guests"], json!([]));
+        seated.relay(json!({"type": "error", "error": "房间规则无效"}));
+        assert!(seated.client.wanted_setup().is_none(), "not sure yet");
+        answer_all(&mut seated);
+        assert_eq!(
+            seated.client.wanted_setup().unwrap().guests,
+            [Edition::Ntsd]
+        );
+        seated.app = new;
+        seated.client.setup_is_loaded(&mut seated.app);
+        assert_eq!(seated.sent()[0]["type"], "build");
+        seated.pass(0.0);
+        assert!(seated.view().notice_is_error);
+
+        // The others only see them. So does a host where they cannot be changed.
+        let (mut seated, _) = hosting("", &[]);
+        let mut state = before;
+        state["slot"] = 1.into();
+        seated.relay(state.clone());
+        assert_eq!(guests_of(&seated), ("none (無)", false));
+        state["slot"] = 0.into();
+        state["players"][1].as_object_mut().unwrap().remove("id");
+        seated.relay(state);
+        seated.client.command(&mut seated.app, RoomItem::Guests, 1);
+        seated.pass(0.0);
+        assert!(seated.client.wanted_setup().is_none());
+        let text = "The game of player 2 is too old for that.";
+        assert_eq!(seated.view().notice, text);
+        seated.client.pass = None;
+        seated.pass(0.0);
+        assert!(!guests_of(&seated).1);
+
+        // Those from the command line can come back, and there is no room for all their names.
+        let (seated, _) = hosting("vanilla,ver1", &[]);
+        assert_eq!(guests_of(&seated), ("2", true));
+        let choices = seated.client.guest_choices();
+        let brought = vec![Edition::Vanilla, Edition::Kate1];
+        assert_eq!(choices, [vec![], vec![Edition::Ntsd], brought]);
+    }
+
+    #[test]
+    fn the_host_can_get_guests_from_the_others_or_do_without() {
+        let (mut seated, mut state) = hosting("", &[]);
+        let invite = |seated: &mut Seated| {
+            seated.client.command(&mut seated.app, RoomItem::Guests, 1);
+            seated.client.lack(&mut seated.app, sets(&["guest:ntsd"]));
+            seated.pass(0.0);
+        };
+        let stays = |seated: &mut Seated| {
+            // What is loaded fits the room, so there is nothing to tell.
+            let wanted = seated.client.wanted_setup().unwrap();
+            assert_eq!(wanted.guests, []);
+            seated.client.setup_is_loaded(&mut seated.app);
+            seated.pass(0.0);
+            assert!(seated.client.wanted_setup().is_none() && seated.client.end().is_none());
+            assert_eq!(seated.sent(), [] as [Value; 0]);
+            assert!(open_items(seated.view()).contains(&RoomItem::Start));
+        };
+        invite(&mut seated);
+        stays(&mut seated);
+        assert!(seated.view().notice_is_error);
+        let text = "Nobody in the room has the files of ntsd.";
+        assert_eq!(seated.view().notice, text);
+
+        state["players"][1]["share"] = json!(["ntsd"]);
+        seated.relay(state.clone());
+        invite(&mut seated);
+        let asked = [RoomItem::Fetch, RoomItem::Cancel, RoomItem::Leave];
+        assert_eq!(open_items(seated.view()), asked);
+        let text = "You need these files to bring them along.";
+        assert_eq!(seated.view().notice, text);
+        seated.client.command(&mut seated.app, RoomItem::Cancel, 1);
+        stays(&mut seated);
+        assert_eq!(guests_of(&seated), ("none (無)", true));
+
+        // The room goes on as it is until they are here.
+        invite(&mut seated);
+        seated.client.command(&mut seated.app, RoomItem::Fetch, 1);
+        seated.relay(state);
+        assert_eq!(
+            seated.client.order(),
+            Some((&sets(&["guest:ntsd"])[..], vec![]))
+        );
+        assert_eq!(
+            open_items(seated.view()),
+            [RoomItem::Cancel, RoomItem::Leave]
+        );
+        let end = Some(Ok(()));
+        seated.client.show_progress(Progress {
+            end,
+            ..Progress::default()
+        });
+        assert_eq!(
+            seated.client.wanted_setup().unwrap().guests,
+            [Edition::Ntsd]
+        );
+        seated.app = app_with_guests(Edition::Kate3, "ntsd");
+        seated.client.setup_is_loaded(&mut seated.app);
+        assert_eq!(seated.sent()[0]["guests"], json!(["ntsd"]));
+    }
+
     #[test]
     fn the_others_see_who_has_to_get_files() {
         let mut seated = Seated::joined();
@@ -3765,6 +4073,7 @@ mod tests {
             "至少需要两名玩家，且所有人都要准备",
             "对战至少需要两支队伍",
             "当前操作不可用",
+            "有人的游戏版本较旧，不能在准备区更换客方",
             "玩家已离开，重新准备后可开局",
             "对局结束",
             "本局已取消，回到准备区",
@@ -3776,7 +4085,7 @@ mod tests {
         let mut texts: Vec<_> = errors.map(relay_text).to_vec();
         assert!(texts.iter().all(|text| *text != unknown), "{texts:?}");
         assert_eq!(
-            texts[20],
+            texts[errors.len() - 1],
             "Out of sync at frame 120. The match was stopped."
         );
         texts.push(unknown);

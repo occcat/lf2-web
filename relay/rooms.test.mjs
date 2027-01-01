@@ -227,7 +227,7 @@ test('a desktop program on TCP and a web page on WS share a room from the lookup
   assert.equal((await stranger.get('pong')).time, 5);
   assert.equal((await stranger.get('error')).error, '找不到这个房间');
   stranger.send({v: 1, type: 'lookup', code});
-  assert.deepEqual(await stranger.get('found'), {type: 'found', edition: 'vanilla', code});
+  assert.deepEqual(await stranger.get('found'), {type: 'found', edition: 'vanilla', code, build});
   stranger.send({...base, build: build.replace('aa63', 'aa64'), type: 'join', code, name: 'Other'});
   assert.equal((await stranger.get('error')).error, '游戏版本、引擎或玩法资源不一致');
 
@@ -1690,8 +1690,9 @@ test('the UDP port tells everybody who asks by STUN the own address', {timeout: 
 });
 
 // A room of ver3 in which the fighters of `guests` play along. The first player has a fighter of the edition itself.
-function hosting(count, guests = ['ntsd'], rules = {bots: []}) {
-  const {rooms, fresh, tick} = players(1), team = Array.from({length: count}, fresh), mine = {...base, edition: 'ver3'};
+function hosting(count, guests = ['ntsd'], rules = {bots: []}, also = {}) {
+  const {rooms, fresh, tick} = players(1), team = Array.from({length: count}, fresh);
+  const mine = {...base, edition: 'ver3', ...also};
   team[0].post({...mine, type: 'create', guests, config: {...config, ...rules}});
   const {code} = team[0].last('seat') ?? {}, room = rooms.rooms.get(code);
   for (const p of team.slice(1)) p.post({...mine, type: 'join', code, fighter: 2, home: guests[0]});
@@ -1703,7 +1704,7 @@ test('the guests of a room are named when it is created, and everybody is told',
   const {team: [a, b], rooms, room, code, fresh, mine} = hosting(2, ['ntsd', 'ver1']);
   const x = fresh();
   x.post({v: 1, type: 'lookup', code});
-  assert.deepEqual(x.last('found'), {type: 'found', edition: 'ver3', code, guests: ['ntsd', 'ver1']});
+  assert.deepEqual(x.last('found'), {type: 'found', edition: 'ver3', code, guests: ['ntsd', 'ver1'], build: base.build});
   for (const p of [a, b]) assert.deepEqual(p.last('room').guests, ['ntsd', 'ver1']);
   a.post({type: 'config', guests: ['vanilla'], config: {...config, bots: [], guests: ['vanilla']}});
   assert.deepEqual([a.last('room').guests, 'guests' in a.last('room').config], [['ntsd', 'ver1'], false], 'they stay');
@@ -1811,15 +1812,120 @@ test('nobody is stuck when the fighter of a guest does not exist', () => {
   assert.equal(room.phase, 'sync', 'with another one it goes on');
 });
 
+const everything = ['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3'].flatMap(edition => [edition, 'guest:' + edition]);
+
+test('everybody hears who lends which files, and a client that does not know about it leaves no trace', () => {
+  const {team: [a, b], rooms, room, code, fresh, mine, tick} = hosting(2), c = fresh(), x = fresh();
+  const shares = p => p.last('room').players.map(({id, share}) => [id, share]);
+  const found = () => { x.post({v: 1, type: 'lookup', code}); return x.last('found').share; };
+  assert.deepEqual([shares(a), found()], [[[undefined, undefined], [undefined, undefined]], undefined]);
+  for (const p of [a, b]) assert(!('pass' in p.last('seat')));
+  a.post({type: 'share', share: ['ver3']});
+  assert(a.last('error') && !a.last('room').players[0].share, 'without `files` there is nothing to lend');
+
+  c.post({...mine, type: 'join', code, files: 1, share: ['ver3', 'guest:ntsd']});
+  assert.deepEqual(shares(a), [[undefined, undefined], [undefined, undefined], [3, ['ver3', 'guest:ntsd']]]);
+  assert.deepEqual(found(), ['ver3', 'guest:ntsd']);
+  for (const [share, heard] of [[['ntsd'], ['ntsd']], [everything, everything], [[], undefined], [undefined, undefined],
+    [['ver3', 'ver3'], undefined], [['ver3', 'ver4'], undefined], [['guest:guest:ntsd'], undefined], ['ver3', undefined],
+    [{length: 1, 0: 'ver3'}, undefined], [[null], undefined], [1, undefined]]) {
+    c.post({type: 'share', share: ['ver1']});
+    c.post({type: 'share', share});
+    assert.deepEqual([shares(b)[2], found()], [[3, heard], heard], JSON.stringify(share));
+  }
+  assert.equal(c.last('error'), undefined);
+
+  // Somebody who is away cannot give anything. The number is that of a person and not of a seat.
+  c.post({type: 'share', share: ['ver1']});
+  const d = fresh();
+  d.post({...mine, type: 'join', code, files: 1, share: ['ver1', 'ver2']});
+  assert.deepEqual(found(), ['ver1', 'ver2']);
+  rooms.detach(d);
+  assert.deepEqual([found(), shares(a)[3]], [['ver1'], [4, ['ver1', 'ver2']]]);
+  b.post({type: 'leave'});
+  assert.deepEqual(shares(a).map(([id]) => id), [undefined, 3, 4]);
+  tick(46000);
+  const e = fresh();
+  e.post({...mine, type: 'join', code, files: 1});
+  assert.deepEqual(shares(a), [[undefined, undefined], [3, ['ver1']], [5, undefined]]);
+  assert.equal(room.members.length, 3);
+});
+
+test('a page hears what others lend only after the match, and the way back tells it anew', () => {
+  const {team: [a, b], rooms, fresh, mine, ready} = hosting(2, ['ntsd'], {}, {files: 1, share: ['ver3']});
+  ready();
+  a.post({type: 'start'});
+  const before = a.events.length, {game, epoch} = a.last('prepare');
+  b.post({type: 'share', share: ['ver3', 'ntsd']});
+  assert.equal(a.events.length, before);
+  a.post({type: 'abort', game, epoch});
+  assert.deepEqual(a.last('room').players[1].share, ['ver3', 'ntsd']);
+  rooms.detach(b);
+  const back = fresh();
+  back.post({...mine, type: 'resume', ticket: b.last('seat').ticket, files: 1, share: ['ver1']});
+  assert.deepEqual(a.last('room').players[1].share, ['ver1']);
+});
+
+test('a pass belongs to a seat, whatever happens to the line', () => {
+  const {team: [a, b], rooms, fresh, mine, tick} = hosting(2, ['ntsd'], {}, {files: 1});
+  const {pass, ticket} = b.last('seat');
+  assert.match(pass, /^[\w-]{32}$/);
+  assert.notEqual(pass, a.last('seat').pass);
+  assert.doesNotMatch(JSON.stringify([a.events, b.events.slice(1)]), new RegExp(pass), 'only the owner hears it');
+  const member = rooms.passes.get(pass);
+  rooms.detach(b);
+  const back = fresh();
+  back.post({...mine, type: 'resume', ticket, files: 1});
+  assert.equal(back.last('seat').pass, pass);
+  assert.equal(rooms.passes.get(pass), member);
+  rooms.detach(back);
+  tick(46000);
+  assert.deepEqual([...rooms.passes.keys()], [a.last('seat').pass]);
+  a.post({type: 'leave'});
+  assert.equal(rooms.passes.size, 0);
+});
+
+test('a relay that passes no files on treats everybody like an older client', () => {
+  const rooms = new Rooms({files: false}), events = [], a = {send: m => events.push(m)};
+  rooms.receive(a, {...base, type: 'create', config, files: 1, share: ['vanilla']});
+  assert.deepEqual(Object.keys(events[0]), ['type', 'ticket', 'code', 'rev']);
+  assert.doesNotMatch(JSON.stringify(events[1]), /share|"id"/);
+  assert.equal(rooms.passes.size, 0);
+});
+
+test('over UDP a room does not say who lends what, and everybody else hears it', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const mine = {...base, name: '霧'.repeat(16), files: 1, share: everything};
+  const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
+  team[0].send({...mine, type: 'create', config});
+  const {code} = await team[0].get('seat');
+  for (const c of team.slice(1)) {
+    c.send({...mine, type: 'join', code});
+    assert((await c.get('seat')).pass);
+  }
+  for (const [i, c] of team.entries()) {
+    let room;
+    do room = await c.get('room'); while (room.players.length < 4);
+    assert.deepEqual(room.players.map(({share}) => share), Array(4).fill(i === 3 ? undefined : everything));
+    assert.deepEqual(room.players.map(({id}) => id), [1, 2, 3, 4]);
+  }
+});
+
 test('a full room with guests fits into one packet over UDP', () => {
   // Ordered gives a line up that would have to carry more.
   const size = data => Buffer.byteLength(JSON.stringify({id: 'x'.repeat(24), seq: 99999, data}));
   const largest = (name, guests, people, computers) => {
     const {team, room, mine, fresh, ready} = hosting(1, guests, {map: 999, hp: 5000, auto: true, rollback: true});
+    room.ids = 9999;
     while (team.length < people) {
       team.push(fresh());
-      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255, rtc: 255});
+      team.at(-1).channel = {}; // This is how the relay knows who is there over UDP.
+      team.at(-1).post({...mine, type: 'join', code: room.code, name, fighter: 65535, home: guests[0], rb: 255, rtc: 255,
+        files: 1, share: everything});
     }
+    team[0].channel = {};
+    Object.assign(room.members[0], {files: 1, id: 9999, share: everything});
     room.members[0].name = room.members[1].name;
     team[0].post({type: 'select', fighter: 65535, home: guests[0], team: 1});
     for (const p of team.slice(1)) p.post({type: 'select', fighter: 65535, home: guests[0], team: 4});

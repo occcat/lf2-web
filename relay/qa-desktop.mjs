@@ -256,7 +256,7 @@ async function desktopHosts(edition) {
     assert.match(code, /^\d{6}$/);
     await web.ready;
     web.send({v: PROTOCOL, type: 'lookup', code});
-    assert.deepEqual(await web.get('found'), {type: 'found', edition, code});
+    assert.deepEqual(await web.get('found'), {type: 'found', edition, code, build});
     web.send({v: PROTOCOL, type: 'join', code, edition, build, name: '网页', fighter: fighters[1]});
     await web.get('seat');
     const {config, players} = await web.until(r => r.players.length === 2);

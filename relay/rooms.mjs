@@ -11,10 +11,18 @@ const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgra
 const token = () => randomBytes(24).toString('base64url');
 const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const uint = n => integer(n, 0, 0xffffffff);
+// What can be lent: all files of an edition, or only those that it needs as a guest.
+const loans = new Set([...editions].flatMap(edition => [edition, 'guest:' + edition]));
+const lending = share => Array.isArray(share) && new Set(share).size === share.length && share.every(of => loans.has(of)) ?
+  share : [];
+// Whoever has all of an edition also has what it needs as a guest.
+const lends = ({share}, of) => share.includes(of) || of.startsWith('guest:') && share.includes(of.slice(6));
 // What a client says it can do, each as the version of the rules for it, or 0 if it cannot: play on its own and correct
-// itself, send to others directly, and keep a rollback match in memory when its line is lost, to go on with it later.
+// itself, send to others directly, keep a rollback match in memory when its line is lost, to go on with it later, and get
+// files from others in the room. Then it also says which ones it lends.
 const version = n => integer(n, 1, 255) ? n : 0;
-const abilities = ({rb, rtc, hold}) => ({rb: version(rb), rtc: version(rtc), hold: version(hold)});
+const abilities = ({rb, rtc, hold, files, share}) => ({rb: version(rb), rtc: version(rtc), hold: version(hold),
+  files: version(files), share: version(files) ? lending(share) : []});
 const input = n => integer(n, 0, 254) && !(n & 1);
 // Who plays: the number of a fighter in the edition it comes from. `home` names that edition if it is not the one of the
 // room but one of its guests. Which fighters there are only the clients know.
@@ -32,11 +40,16 @@ const everyone = (room, message) => room.members.forEach(p => p.peer?.send(messa
 function publish(room) {
   const news = room.news = {
     type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
-    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb, rtc}) =>
-      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb}), ...(rtc && {rtc})})),
+    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb, rtc, files, id, share}) =>
+      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb}), ...(rtc && {rtc}),
+        ...(files && {id}), ...(share.length && {share})})),
   };
+  // What everybody lends would not fit in a packet. Whoever is there over UDP has no way to get files anyway.
+  const short = {...news, players: news.players.map(({share, ...player}) => player)};
   // A line can turn out to be dead when it is written to. By then everybody has been told, and this is old.
-  room.members.forEach((member, slot) => { if (room.news === news) member.peer?.send({...news, slot}); });
+  room.members.forEach((member, slot) => {
+    if (room.news === news) member.peer?.send({...(member.peer.channel ? short : news), slot});
+  });
 }
 const go = g => ({type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
 
@@ -114,12 +127,19 @@ export class Rooms {
   rooms = new Map();
   tickets = new Map();
   spares = new Map(); // Tickets that have been replaced but are still good for a while, see seat().
+  passes = new Map(); // Whoever shows one may get files from the others in the room, see files.mjs.
   stun = 0; // The port at which clients learn their own address, see server.mjs.
-  constructor({now = Date.now, grace = 45000, maxRooms = 128, maxFrames = 216000} = {}) {
+  constructor({now = Date.now, grace = 45000, maxRooms = 128, maxFrames = 216000, files = true} = {}) {
     this.now = now;
+    this.files = files;
     this.grace = grace;
     this.maxRooms = maxRooms;
     this.maxFrames = maxFrames;
+  }
+
+  // Where no files are passed on, everybody is like a client that does not know about it.
+  abilities(msg) {
+    return abilities(this.files ? msg : {...msg, files: 0});
   }
 
   detach(peer) {
@@ -139,6 +159,7 @@ export class Rooms {
     const room = p.room;
     this.tickets.delete(p.ticket);
     this.spares.delete(p.spare);
+    this.passes.delete(p.pass);
     if (p.peer) {
       p.peer.member = null;
       p.peer.send({type: 'left'});
@@ -169,7 +190,10 @@ export class Rooms {
     if (used) this.spares.set(used, {member: p, until: this.now() + this.grace});
     p.peer = peer;
     peer.member = p;
-    peer.send({type: 'seat', ticket: p.ticket, code: room.code, rev: REVISION, ...(this.stun && {stun: this.stun})});
+    // It stays the same for as long as there is the seat. What is being fetched goes on while the line is made anew.
+    if (p.files) this.passes.set(p.pass ??= token(), p);
+    peer.send({type: 'seat', ticket: p.ticket, code: room.code, rev: REVISION, ...(this.stun && {stun: this.stun}),
+      ...(p.files && {pass: p.pass})});
     const g = room.game;
     if (g && !g.rollback && room.members.every(m => m.peer)) return this.prepare(room);
     if (g?.rollback) g.resumed = this.now();
@@ -267,13 +291,16 @@ export class Rooms {
         const old = this.tickets.get(msg.ticket) ?? (spare?.until > this.now() ? spare.member : null);
         if (!old || (!old.peer && old.until <= this.now()) || old.room.build !== msg.build)
           return reject(peer, '房间已过期，或当前游戏版本不一致');
-        Object.assign(old, abilities(msg));
+        Object.assign(old, this.abilities(msg));
         return this.seat(peer, old, msg.ticket, msg.game);
       }
       let room = this.rooms.get(msg.code);
       if (msg.type === 'lookup') {
         if (!room) return reject(peer, '找不到这个房间');
-        return peer.send({type: 'found', edition: room.edition, code: room.code, ...company(room)});
+        // Whoever is about to join can see whether there is anything to fetch, and whether anybody has it.
+        const share = [...new Set(room.members.flatMap(m => m.peer ? m.share : []))];
+        return peer.send({type: 'found', edition: room.edition, code: room.code, ...company(room), build: room.build,
+          ...(share.length && {share})});
       }
       const creating = msg.type === 'create';
       // Where there is no room, that is what the player has to hear, and not that it has no such guest.
@@ -288,7 +315,8 @@ export class Rooms {
         let code;
         do code = String(randomInt(100000, 1000000)); while (this.rooms.has(code));
         // The guests stay as they are for as long as there is the room: `build` covers their data as well.
-        room = {code, config, guests, build: msg.build, edition: msg.edition, phase: 'lobby', members: [], game: null};
+        room = {code, config, guests, build: msg.build, edition: msg.edition, phase: 'lobby', members: [], ids: 0,
+          game: null};
         this.rooms.set(code, room);
       } else if (msg.type !== 'join' || !room) return reject(peer, '找不到这个房间');
       if (msg.build !== room.build || msg.edition !== room.edition) return reject(peer, '游戏版本、引擎或玩法资源不一致');
@@ -296,7 +324,8 @@ export class Rooms {
       if (room.members.length >= 4 || room.members.length + room.config.bots.length >= 8)
         return reject(peer, '房间没有空位');
       // Half of a character that takes two would go out as six letters, and sixteen of them would not fit in a packet.
-      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, ...abilities(msg),
+      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, ...this.abilities(msg),
+        id: ++room.ids, // Unlike the seat it never changes, and nobody else gets it.
         team: room.config.mode ? 1 : room.members.length + 1};
       for (const m of room.members) m.ready = false;
       room.members.push(member);
@@ -306,6 +335,11 @@ export class Rooms {
     const room = p.room;
     const host = room.members[0] === p;
     if (msg.type === 'leave') return this.remove(p);
+    if (msg.type === 'share' && p.files) {
+      // Files may arrive during a match. A page draws the whole room anew for every `room`, so that has time until the end.
+      p.share = lending(msg.share);
+      return room.game ? undefined : publish(room);
+    }
     if (!room.game) {
       // Sent before the news that the match is over. An error would replace the reason on the player's screen.
       if (matchTypes.has(msg.type)) return;

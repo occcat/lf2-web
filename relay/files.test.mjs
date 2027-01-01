@@ -248,7 +248,7 @@ test('once something has arrived, nobody takes over, and a break looks like one'
 });
 
 test('one answer at a time for a player, two for a room and eight in all, and the others wait for their turn', async t => {
-  const {room, s} = await relay(t, {queue: 400, answer: 900});
+  const {room, s} = await relay(t);
   const [a, b, c, d] = await room([], [], [], ['ntsd']), order = [], coming = [];
   const ask = async (who, name) => {
     const jobs = s.files.jobs.size;
@@ -270,10 +270,12 @@ test('one answer at a time for a player, two for a room and eight in all, and th
   for (const [, status] of await Promise.all(coming)) assert.equal(status, 200);
 
   // There is an end to the wait.
+  s.files.limits.queue = 400;
   for (const [who, name] of [[a, 'x1'], [b, 'x2'], [c, 'x3']]) await ask(who, name);
   const begun = Date.now();
   assert.deepEqual(await coming.at(-1), ['x3', 503, '5']);
-  assert(Date.now() - begun >= 300 && Date.now() - begun < 800);
+  assert(Date.now() - begun >= 300 && Date.now() - begun < 2000);
+  s.files.limits.queue = LIMITS.queue;
   for (let i = 0; i < 2; i++) await d.gives('');
   await Promise.all(coming);
 

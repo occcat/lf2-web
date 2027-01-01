@@ -716,7 +716,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.equal(b.events.length, seen);
   assert.deepEqual(ping(b, 9999).rtts, [41, 9999]);
   for (const rtt of [-1, 10000, 12.5, '30', null, NaN, true, [5]]) assert.deepEqual(ping(b, rtt).rtts, [41, 9999], String(rtt));
-  assert.equal(b.last('seat').rev, 5);
+  assert.equal(b.last('seat').rev, 6);
 
   // It stays with the seat, over a lost line as well, and goes with the player.
   x.post({...base, type: 'join', code});
@@ -725,7 +725,7 @@ test('a pong tells the round trip of everybody in the room, and nobody else hear
   assert.deepEqual(ping(a).rtts, [41, 9999, 80]);
   const back = fresh();
   back.post({...base, type: 'resume', ticket: b.last('seat').ticket});
-  assert.equal(back.last('seat').rev, 5);
+  assert.equal(back.last('seat').rev, 6);
   assert.deepEqual(ping(back).rtts, [41, 9999, 80]);
   back.post({type: 'leave'});
   assert.deepEqual(ping(x).rtts, [41, 80]);
@@ -1812,6 +1812,206 @@ test('nobody is stuck when the fighter of a guest does not exist', () => {
   assert.equal(room.phase, 'sync', 'with another one it goes on');
 });
 
+// What the clients of a room call their data: the rules, the edition and the engine come first.
+const engine = '0404aa63e35d', data = digits => (engine + digits).padEnd(64, '0');
+// Players who can get files. `away` says what one of them lacks.
+const modern = (count, guests = ['ntsd'], rules = {bots: []}) =>
+  hosting(count, guests, rules, {files: 1, build: data('11111111')});
+const stale = p => p.last('room').players.map(player => player.stale);
+
+test('whoever lacks the files sits down first and can be ready once they are there', () => {
+  const {team: [a, b], room, rooms, code, fresh, mine, ready, tick} = modern(2);
+  const c = fresh(), refused = {};
+  // What the files do not make up for, and what is no description at all. Older clients have to have everything.
+  for (const [name, hello] of Object.entries({engine: {build: data('').replace('aa63', 'aa64')}, short: {build: engine},
+    none: {build: undefined}, letters: {build: data('').toUpperCase()}, list: {build: [data('')]}, old: {build: data(''), files: undefined},
+    wrong: {build: data(''), files: '1'}, edition: {build: data(''), edition: 'ver2'}})) {
+    const x = fresh();
+    x.post({...mine, type: 'join', code, ...hello});
+    refused[name] = [x.last('seat'), x.last('error')?.error.length > 0];
+  }
+  assert.deepEqual(Object.values(refused), Array(8).fill([undefined, true]));
+  assert.equal(room.members.length, 2);
+
+  for (const p of [a, b]) p.post({type: 'ready', ready: true});
+  c.post({...mine, type: 'join', code, build: data('')});
+  const {pass, ticket} = c.last('seat');
+  assert.match(pass, /./);
+  for (const p of [a, b, c]) assert.deepEqual(stale(p), [undefined, undefined, true]);
+  const team = [a, b, c], all = () => { for (const p of team) p.post({type: 'ready', ready: true}); };
+  all();
+  assert.deepEqual(a.last('room').players.map(p => p.ready), [true, true, false]);
+  assert.equal(c.last('error'), undefined);
+  a.post({type: 'start'});
+  assert.equal(a.last('error').error, '至少需要两名玩家，且所有人都要准备');
+  // It has loaded something else, then nonsense, and then the right thing. The others stay ready.
+  c.post({type: 'build', build: data('22222222')});
+  assert(stale(a)[2] && !c.last('error'));
+  for (const build of [data('11111111').replace('aa63', 'aa64'), 'x', undefined, null, 5]) {
+    c.events.length = 0;
+    c.post({type: 'build', build});
+    assert(c.last('error') && !c.last('room'), String(build));
+  }
+  c.post({type: 'build', build: room.build});
+  assert.deepEqual([stale(b), a.last('room').players.map(p => p.ready)], [[undefined, undefined, undefined], [true, true, false]]);
+  // Whoever has something else again is no longer ready.
+  all();
+  c.post({type: 'build', build: data('')});
+  assert.deepEqual([stale(b)[2], b.last('room').players[2].ready], [true, false]);
+  c.post({type: 'build', build: room.build});
+  all();
+  a.post({type: 'start'});
+  assert.equal(room.phase, 'sync');
+
+  // Nobody can come in the middle of a match, whatever there is to get. That is the reason to be told.
+  const late = fresh();
+  late.post({...mine, type: 'join', code, build: data('')});
+  assert.equal(late.last('error').error, '房间正在对局中');
+  // Coming back to one takes the same data at once. The ticket is still good after that.
+  rooms.detach(c);
+  const back = fresh();
+  for (const build of [data(''), engine, undefined, null, 5, [data('')]]) {
+    back.events.length = 0;
+    back.post({...mine, type: 'resume', ticket, build});
+    assert.deepEqual(back.events, [{type: 'error', error: '房间已过期，或当前游戏版本不一致'}], String(build));
+  }
+  back.post({...mine, type: 'resume', ticket});
+  assert.deepEqual([back.last('seat').pass, room.phase], [pass, 'sync']);
+  const {game, epoch} = back.last('prepare');
+  back.post({type: 'abort', game, epoch});
+
+  // In the lobby there is time. A page that was loaded again does not have to load everything before it has its seat.
+  ready();
+  rooms.detach(back);
+  tick(44000);
+  const again = fresh();
+  for (const build of [engine, undefined, null, 5, [data('')]]) {
+    again.post({...mine, type: 'resume', ticket: back.last('seat').ticket, build});
+    assert(again.last('error') && !again.last('seat'), String(build));
+  }
+  again.post({...mine, type: 'resume', ticket: back.last('seat').ticket, build: data('')});
+  assert.deepEqual([stale(a), a.last('room').players.map(p => p.ready)], [[undefined, undefined, true], [true, true, false]]);
+  // One who was ready before is not any more.
+  rooms.detach(b);
+  const other = fresh();
+  other.post({...mine, type: 'resume', ticket: b.last('seat').ticket, build: data('3')});
+  assert.deepEqual([stale(a), a.last('room').players[1].ready], [[undefined, true, true], false]);
+  again.post({...mine, type: 'leave'});
+  assert.deepEqual(stale(a), [undefined, true]);
+});
+
+test('an older client does not hear of files, and is turned away as before', () => {
+  const {team: [a], rooms, room, fresh, mine, code} = hosting(1), b = fresh(), {ticket} = a.last('seat');
+  b.post({...mine, type: 'join', code, build: data('')});
+  assert.equal(b.last('error').error, '游戏版本、引擎或玩法资源不一致');
+  for (const message of [{type: 'build', build: room.build}, {type: 'guests', guests: [], build: room.build, config, fighter: 1}]) {
+    a.events.length = 0;
+    a.post(message);
+    assert.equal(a.last('error').error, '当前操作不可用');
+  }
+  rooms.detach(a);
+  const back = fresh();
+  back.post({...mine, type: 'resume', ticket, build: 'b'.repeat(64)});
+  assert(back.last('error') && !back.last('seat'));
+  back.post({...mine, type: 'resume', ticket});
+  assert.doesNotMatch(JSON.stringify(back.events), /stale|share|pass|"id"/);
+});
+
+test('the host changes the guests in the lobby, and everybody has to catch up before being ready', () => {
+  const bots = [{fighter: 38, home: 'ntsd', team: 2}, {fighter: 5, team: 3}];
+  const {team: [a, b, c], room, code, fresh, mine, ready} = modern(3, [], {bots: []});
+  for (const p of [b, c]) assert.equal(p.last('error')?.error, undefined);
+  const change = (also, p = a) => p.post({type: 'guests', guests: ['ntsd'], build: data('22222222'), config: {...config, bots}, fighter: 7, ...also});
+  ready();
+  change();
+  for (const p of [a, b, c]) {
+    const {guests, players, config: rules} = p.last('room');
+    assert.deepEqual([guests, rules.bots, stale(p)], [['ntsd'], bots, [undefined, true, true]]);
+    assert(players.every(player => !player.ready));
+  }
+  const x = fresh();
+  x.post({v: 1, type: 'lookup', code});
+  assert.deepEqual([x.last('found').guests, x.last('found').build], [['ntsd'], data('22222222')]);
+  // One of them had it loaded for the guests before. What counts is what it is, and not when it was said.
+  b.post({type: 'build', build: data('11111111')});
+  assert(stale(a)[1]);
+  for (const p of [b, c]) p.post({type: 'build', build: data('22222222')});
+  assert.deepEqual(stale(a), [undefined, undefined, undefined]);
+  b.post({type: 'select', fighter: 38, home: 'ntsd', team: 1});
+  c.post({type: 'select', fighter: 38, team: 4});
+  a.post({type: 'select', fighter: 9, home: 'ntsd', team: 2});
+
+  // Another order is another room, since the numbers of the guests go by it.
+  change({guests: ['ver1', 'ntsd'], build: data('33333333')});
+  for (const p of [b, c]) p.post({type: 'build', build: data('33333333')});
+  ready();
+  a.post({type: 'start'});
+  assert.deepEqual([b.last('prepare').guests, b.last('prepare').slots], [['ver1', 'ntsd'],
+    [9 | 2 << 16 | 2 << 25, 38 | 1 << 16 | 2 << 25, 38 | 4 << 16, 38 | 2 << 16 | 1 << 24 | 2 << 25, 5 | 3 << 16 | 1 << 24]]);
+  // Not during a match.
+  const before = a.events.length;
+  change();
+  b.post({type: 'build', build: data('')});
+  assert.deepEqual([a.events.length, room.guests], [before, ['ver1', 'ntsd']]);
+  const {game, epoch} = b.last('prepare');
+  b.post({type: 'abort', game, epoch});
+
+  // Without them, whoever had chosen one of their fighters gets the one that the host names. Others keep theirs.
+  change({guests: [], build: data('11111111')});
+  const {players, config: rules} = c.last('room');
+  assert(!('guests' in c.last('room')));
+  assert.deepEqual(players.map(({fighter, home, team}) => [fighter, home, team]), [[7, undefined, 2], [7, undefined, 1], [38, undefined, 4]]);
+  assert.deepEqual(rules.bots, [{fighter: 7, team: 2}, {fighter: 5, team: 3}]);
+  assert.doesNotMatch(JSON.stringify([c.last('room'), room.members.map(m => m.home ?? 'none')]), /ntsd|ver1/);
+  // The rules come with it, and with them the teams.
+  change({config: {...config, mode: 1, map: 0, bots: []}});
+  assert.deepEqual(c.last('room').players.map(({team}) => team), [1, 1, 1]);
+  change({config: {...config, bots: []}});
+  assert.deepEqual(c.last('room').players.map(({team}) => team), [1, 2, 3]);
+  // Three and six are more than there are seats.
+  const {guests} = room;
+  change({guests: ['ver1'], config: {...config, bots: Array(6).fill({fighter: 5, team: 1})}});
+  assert.deepEqual([a.last('error').error, room.guests], ['请检查地图和电脑席位', guests]);
+});
+
+test('a change of guests with anything wrong in it changes nothing', () => {
+  const {team: [a, b], rooms, room, code, fresh, mine, ready} = modern(2), good = {type: 'guests', guests: ['ver1'],
+    build: data('22222222'), config: {...config, bots: []}, fighter: 7};
+  ready();
+  const was = JSON.stringify(a.last('room'));
+  const turned = (p, message, name) => {
+    p.events.length = 0;
+    p.post(message);
+    assert.deepEqual(p.events.map(({type}) => type), ['error'], name);
+  };
+  turned(b, good, 'only the host');
+  for (const wrong of [{guests: undefined}, {guests: ['ver3']}, {guests: ['ver1', 'ver1']}, {guests: 'ver1'}, {guests: [null]},
+    {build: undefined}, {build: 'x'}, {build: data('2').replace('aa63', 'aa64')}, {build: [data('2')]},
+    {fighter: undefined}, {fighter: 0}, {fighter: 65536}, {fighter: '7'}, {config: undefined}, {config: null}, {config: []}, {config: 'x'},
+    {config: {...config, bots: undefined}}, {config: {...config, bots: 5}}, {config: {...config, bots: [null]}},
+    {config: {...config, bots: [{fighter: 5, team: 1, home: 'ver2'}]}}, {config: {...config, bots: [{fighter: 0, team: 1, home: 'ver1'}]}},
+    {config: {...config, bots: Array(7).fill({fighter: 5, team: 1})}}, {config: {...config, delay: 9, bots: []}}]) {
+    turned(a, {...good, ...wrong}, JSON.stringify(wrong));
+  }
+  a.post({type: 'ready', ready: true});
+  assert.equal(JSON.stringify(a.last('room')), was);
+
+  // As long as there is an older client, even one that is away, it would be left behind.
+  const old = fresh(), {files, ...older} = mine;
+  old.post({...older, type: 'join', code});
+  for (const gone of [false, true]) {
+    if (gone) rooms.detach(old);
+    turned(a, good);
+    assert.match(a.last('error').error, /版本较旧/);
+  }
+  assert.deepEqual([room.guests, room.members[2].build === room.build], [['ntsd'], true]);
+  const back = fresh();
+  back.post({...older, type: 'resume', ticket: old.last('seat').ticket});
+  back.post({type: 'leave'});
+  a.post(good);
+  assert.deepEqual([room.guests, stale(b)], [['ver1'], [undefined, true]]);
+});
+
 const everything = ['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3'].flatMap(edition => [edition, 'guest:' + edition]);
 
 test('everybody hears who lends which files, and a client that does not know about it leaves no trace', () => {
@@ -1933,13 +2133,15 @@ test('a full room with guests fits into one packet over UDP', () => {
     room.config.bots = Array.from({length: computers}, () => ({fighter: 65535, home: guests[0], team: 4}));
     ready();
     team[0].post({type: 'start'});
-    const told = team.flatMap(p => [p.last('room'), {...p.last('prepare'), epoch: 99999, seed: 0x7fffffff, frame: 216000}]);
+    // Somebody who has to get files first. Nobody starts with all of them, so this is not the same moment as the rest.
+    const waiting = {...team[0].last('room'), players: team[0].last('room').players.map(p => ({...p, stale: true}))};
+    const told = team.flatMap(p => [p.last('room'), waiting, {...p.last('prepare'), epoch: 99999, seed: 0x7fffffff, frame: 216000}]);
     assert.equal(told[0].players.length + told[0].config.bots.length, people + computers);
-    assert(told[1].slots.every(slot => slot >>> 25 === 1) && told[1].slots.length === people + computers);
+    assert(told[2].slots.every(slot => slot >>> 25 === 1) && told[2].slots.length === people + computers);
     return Math.max(...told.map(size));
   };
-  // Eight seats is all there are. The ten of the first are more than can ever be.
-  for (const [people, computers] of [[4, 6], [4, 4], [2, 6]]) {
+  // Eight seats is all there are.
+  for (const [people, computers] of [[4, 4], [2, 6]]) {
     for (const name of ['霧'.repeat(16), '"'.repeat(16), '🥷'.repeat(8), '\ud800'.repeat(16)]) {
       for (const guests of [['ntsd'], ['vanilla', 'ntsd', 'ver1', 'ver2']]) {
         const bytes = largest(name, guests, people, computers);

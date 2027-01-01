@@ -4,8 +4,8 @@ export const PROTOCOL = 1;
 // What the relay can do beyond that, for clients that behave differently with an older one. 2: a check does not hold the
 // match up, and a result may come from a client that plays the frames later than it receives them. 3: rollback matches.
 // 4: fighters of other editions. 5: a rollback match goes on while somebody is away, and clients can find a direct way to
-// each other.
-const REVISION = 5;
+// each other. 6: players get files from each other, and the guests of a room can change.
+const REVISION = 6;
 const editions = new Set(['vanilla', 'ntsd', 'ver1', 'ver2', 'ver3']);
 const matchTypes = new Set(['input', 'check', 'finish', 'replay', 'abort', 'dgram', 'desync', 'signal']);
 const token = () => randomBytes(24).toString('base64url');
@@ -35,14 +35,17 @@ const validGuests = (guests, edition) => Array.isArray(guests) && new Set(guests
 const company = ({guests}) => guests.length ? {guests} : {};
 const validName = s => typeof s === 'string' && s.trim().length && s.length <= 16 && !/[\x00-\x1f\x7f]/.test(s);
 const validBuild = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+// The first letters stand for the rules, the edition and the engine, and the others for the data. No files make up for a
+// difference in the first ones.
+const related = (a, b) => a.slice(0, 12) === b.slice(0, 12);
 const reject = (peer, error) => peer.send({type: 'error', error});
 const everyone = (room, message) => room.members.forEach(p => p.peer?.send(message));
 function publish(room) {
   const news = room.news = {
     type: 'room', code: room.code, edition: room.edition, ...company(room), config: room.config,
-    phase: room.phase, players: room.members.map(({name, team, fighter, home, ready, peer, rb, rtc, files, id, share}) =>
-      ({name, team, ...cast({fighter, home}), ready, connected: !!peer, ...(rb && {rb}), ...(rtc && {rtc}),
-        ...(files && {id}), ...(share.length && {share})})),
+    phase: room.phase, players: room.members.map(m => ({name: m.name, team: m.team, ...cast(m), ready: m.ready,
+      connected: !!m.peer, ...(m.rb && {rb: m.rb}), ...(m.rtc && {rtc: m.rtc}), ...(m.files && {id: m.id}),
+      ...(m.share.length && {share: m.share}), ...(m.build !== room.build && {stale: true})})),
   };
   // What everybody lends would not fit in a packet. Whoever is there over UDP has no way to get files anyway.
   const short = {...news, players: news.players.map(({share, ...player}) => player)};
@@ -50,6 +53,15 @@ function publish(room) {
   room.members.forEach((member, slot) => {
     if (room.news === news) member.peer?.send({...(member.peer.channel ? short : news), slot});
   });
+}
+// Gives a room other rules. Everybody has to look at them before being ready.
+function rule(room, config) {
+  for (const [i, m] of room.members.entries()) {
+    m.ready = false;
+    if (config.mode) m.team = 1;
+    else if (room.config.mode) m.team = i + 1;
+  }
+  room.config = config;
 }
 const go = g => ({type: 'go', game: g.id, epoch: g.epoch, frame: g.n});
 
@@ -140,6 +152,11 @@ export class Rooms {
   // Where no files are passed on, everybody is like a client that does not know about it.
   abilities(msg) {
     return abilities(this.files ? msg : {...msg, files: 0});
+  }
+
+  // Whether somebody with this `build` can have a seat. Whoever can get files may do so after sitting down.
+  fits(room, {build, files}) {
+    return build === room.build || validBuild(build) && related(build, room.build) && !!this.abilities({files}).files;
   }
 
   detach(peer) {
@@ -289,9 +306,12 @@ export class Rooms {
       if (msg.type === 'resume') {
         const spare = this.spares.get(msg.ticket);
         const old = this.tickets.get(msg.ticket) ?? (spare?.until > this.now() ? spare.member : null);
-        if (!old || (!old.peer && old.until <= this.now()) || old.room.build !== msg.build)
+        // A match goes on at once, so there is no time to get anything.
+        if (!old || (!old.peer && old.until <= this.now()) || !this.fits(old.room, msg) ||
+          old.room.game && msg.build !== old.room.build)
           return reject(peer, '房间已过期，或当前游戏版本不一致');
-        Object.assign(old, this.abilities(msg));
+        Object.assign(old, this.abilities(msg), {build: msg.build});
+        if (old.build !== old.room.build) old.ready = false;
         return this.seat(peer, old, msg.ticket, msg.game);
       }
       let room = this.rooms.get(msg.code);
@@ -314,17 +334,18 @@ export class Rooms {
         if (this.rooms.size >= this.maxRooms) return reject(peer, '房间已满，请稍后重试');
         let code;
         do code = String(randomInt(100000, 1000000)); while (this.rooms.has(code));
-        // The guests stay as they are for as long as there is the room: `build` covers their data as well.
+        // `build` covers the data of the guests as well, so the two only change together.
         room = {code, config, guests, build: msg.build, edition: msg.edition, phase: 'lobby', members: [], ids: 0,
           game: null};
         this.rooms.set(code, room);
       } else if (msg.type !== 'join' || !room) return reject(peer, '找不到这个房间');
-      if (msg.build !== room.build || msg.edition !== room.edition) return reject(peer, '游戏版本、引擎或玩法资源不一致');
+      if (!this.fits(room, msg) || msg.edition !== room.edition) return reject(peer, '游戏版本、引擎或玩法资源不一致');
       if (room.game) return reject(peer, '房间正在对局中');
       if (room.members.length >= 4 || room.members.length + room.config.bots.length >= 8)
         return reject(peer, '房间没有空位');
       // Half of a character that takes two would go out as six letters, and sixteen of them would not fit in a packet.
-      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, ...this.abilities(msg),
+      const member = {room, name: msg.name.trim().toWellFormed(), ...cast(msg), ready: false, build: msg.build,
+        ...this.abilities(msg),
         id: ++room.ids, // Unlike the seat it never changes, and nobody else gets it.
         team: room.config.mode ? 1 : room.members.length + 1};
       for (const m of room.members) m.ready = false;
@@ -350,16 +371,31 @@ export class Rooms {
         p.team = room.config.mode ? 1 : msg.team;
         p.ready = false;
       } else if (msg.type === 'ready') {
-        p.ready = msg.ready === true;
+        // The guests may have changed while this was on its way, so it is not worth an error.
+        p.ready = msg.ready === true && p.build === room.build;
+      } else if (msg.type === 'build' && p.files) {
+        if (!validBuild(msg.build) || !related(msg.build, room.build)) return reject(peer, '游戏版本、引擎或玩法资源不一致');
+        p.build = msg.build;
+        if (p.build !== room.build) p.ready = false;
+      } else if (msg.type === 'guests' && host && p.files) {
+        if (!room.members.every(m => m.files)) return reject(peer, '有人的游戏版本较旧，不能在准备区更换客方');
+        const {guests, build, config: rules, fighter} = msg;
+        if (!validGuests(guests, room.edition) || !validBuild(build) || !related(build, room.build) ||
+          !validFighter({fighter}, [])) return reject(peer, '房间规则无效');
+        // Those who have chosen somebody from an edition that is no longer a guest get the fighter that the host names.
+        const settle = who => room.guests.includes(who?.home) && !guests.includes(who.home) ?
+          {...who, fighter, home: undefined} : who;
+        const bots = Array.isArray(rules?.bots) ? rules.bots.map(settle) : undefined;
+        const config = configuration({...rules, bots}, guests);
+        if (!config || room.members.length + config.bots.length > 8) return reject(peer, '请检查地图和电脑席位');
+        for (const m of room.members) Object.assign(m, settle({fighter: m.fighter, home: m.home}));
+        Object.assign(room, {guests, build});
+        p.build = build;
+        rule(room, config);
       } else if (msg.type === 'config' && host) {
         const config = configuration(msg.config, room.guests);
         if (!config || room.members.length + config.bots.length > 8) return reject(peer, '请检查地图和电脑席位');
-        for (const [i, m] of room.members.entries()) {
-          m.ready = false;
-          if (config.mode) m.team = 1;
-          else if (room.config.mode) m.team = i + 1;
-        }
-        room.config = config;
+        rule(room, config);
       } else if (msg.type === 'start' && host) {
         if (room.members.length < 2 || !room.members.every(m => m.peer && m.ready))
           return reject(peer, '至少需要两名玩家，且所有人都要准备');

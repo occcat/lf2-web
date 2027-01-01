@@ -2,9 +2,11 @@
 // them can reach. See docs/testing.md for how to run it. Local game files required on every computer.
 //
 //   node relay/qa-rooms.mjs seat --name win --relay HOST --tcp PORT --udp PORT --control CODE --program FILE --assets DIR
+//   node relay/qa-rooms.mjs seat --name page --relay HOST --web PORT --tcp PORT --control CODE --page URL
 //   node relay/qa-rooms.mjs lead --relay HOST --web PORT --tcp PORT --udp PORT --page URL [--lockstep] [game ...]
 //
 // `lead` runs where the browser is. It prints the number that the others need as CODE, then plays the games with them.
+// A seat with a page instead of a program needs a browser too, on another computer than the first one.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
@@ -19,7 +21,7 @@ const {values: args, positionals} = parseArgs({allowPositionals: true, options: 
   relay: {type: 'string'}, web: {type: 'string', default: '18766'}, tcp: {type: 'string', default: '18767'},
   udp: {type: 'string', default: '18768'}, name: {type: 'string'}, control: {type: 'string'},
   program: {type: 'string'}, assets: {type: 'string'}, page: {type: 'string', default: 'http://127.0.0.1:18765/'},
-  lockstep: {type: 'boolean', default: false},
+  lockstep: {type: 'boolean', default: false}, space: {type: 'string', default: 'lf2 rooms on several computers'},
 }});
 const [role, ...wanted] = positionals;
 const editions = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
@@ -102,21 +104,41 @@ function pressed(frame, host) {
 
 // Stands between a desktop program and the relay. The program only talks TCP and has no keys without a window, so this
 // takes its messages to the relay by `via`, presses the keys, and gives the room that it opens the rules of the game.
-async function between({via, rules, lockstep}, checked) {
+// `without` is an ability that the program has and does not tell the relay about, like an older one.
+// `lost` is when the line breaks, in seconds after the start of the match, and for how many milliseconds. If it is
+// `silent`, both ends still take it for open, and nothing gets through any more.
+async function between({via, rules, lockstep, without, lost}, {checked, back}) {
+  const lines = new Set();
+  let lostAt, until = 0, broken = !lost;
+  const lose = () => {
+    lostAt = Date.now();
+    until = lostAt + lost.ms;
+    for (const line of lines) lost.silent ? line.mute = true : line.link.close();
+  };
   const server = net.createServer(socket => {
-    const link = openLink(via, args.relay, Number(args[via])), early = [];
+    if (Date.now() < until) return void socket.destroy();
+    const link = openLink(via, args.relay, Number(args[via])), early = [], line = {link, mute: false};
+    lines.add(line);
     link.on('open', () => early.splice(0).forEach(m => link.send(m)));
-    link.on('message', m => socket.write(JSON.stringify(m) + '\n'));
-    link.on('close', () => socket.destroy());
-    socket.on('close', link.close).on('error', link.close);
+    link.on('message', m => {
+      if (line.mute) return;
+      if (m.type === 'go' && !broken) broken = setTimeout(lose, lost.at * 1000);
+      if (m.type === 'seat' && lostAt) back(Date.now() - lostAt);
+      socket.write(JSON.stringify(m) + '\n');
+    });
+    link.on('close', () => { lines.delete(line); socket.destroy(); });
+    const hangUp = () => line.mute || link.close();
+    socket.on('close', hangUp).on('error', hangUp);
     let host = false;
-    createInterface({input: socket}).on('line', line => {
-      const m = JSON.parse(line);
+    createInterface({input: socket}).on('line', text => {
+      if (line.mute) return;
+      const m = JSON.parse(text);
       if (m.type === 'create') {
         host = true;
         Object.assign(m.config, rules);
         if (lockstep) delete m.config.rollback;
       }
+      delete m[without];
       if (m.type === 'input') m.keys |= pressed(m.frame, host);
       if (m.type === 'check' || m.type === 'finish') checked(m);
       link.send ? link.send(m) : early.push(m);
@@ -124,17 +146,25 @@ async function between({via, rules, lockstep}, checked) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return {address: '127.0.0.1:' + server.address().port, close: () => server.close()};
+  return {address: '127.0.0.1:' + server.address().port, close: () => {
+    if (lost) clearTimeout(broken);
+    server.close();
+    lines.forEach(line => line.link.close());
+  }};
 }
 
+// How often rollback has corrected something, and how many frames it has played again for that.
+const corrected = ({totalRollbacks, totalResimFrames}) => [totalRollbacks, totalResimFrames];
+
 // Plays one game with the desktop program of this computer and tells `lead` what the program says about it.
-async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep}, tell) {
+async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep, without, lost}, tell) {
   // Whatever comes in, nothing but these goes to the program.
   assert.ok([edition, ...guests ?? [], home ?? edition].every(e => editions.includes(e)));
   assert.ok(code === undefined || /^\d{6}$/.test(code));
   assert.ok(Number.isInteger(fighter) && Number.isInteger(team) && [undefined, 'tcp', 'udp', 'http'].includes(via));
   const checks = [];
-  const middle = via && await between({via, rules, lockstep}, m => checks.push([m.frame, m.hash]));
+  const middle = via && await between({via, rules, lockstep, without, lost},
+    {checked: m => checks.push([m.frame, m.hash]), back: away => tell({id, away})});
   const child = spawn(args.program, ['--headless', '--no-audio', '--assets', args.assets, '--edition', edition,
     '--room-relay', middle?.address ?? args.relay + ':' + args.tcp, '--room-name', args.name, '--room-ready',
     '--room-fighter', home ? `${home}:${fighter}` : String(fighter), '--room-team', String(team),
@@ -148,6 +178,8 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
     say({id, log: line});
     const build = line.match(/room build ([0-9a-f]{64})/)?.[1];
     if (build) tell({id, build});
+    const stats = line.match(/\] rollback (\{.*\})$/)?.[1];
+    if (stats) tell({id, corrected: corrected(JSON.parse(stats))});
     last = line;
   });
   child.on('close', exit => {
@@ -162,21 +194,56 @@ async function seat() {
   say({ready: args.name, platform: process.platform, arch: process.arch});
   const running = new Map();
   try {
+    if (!args.program) await browse(openPage, args.page);
     for (;;) {
       const {from, ...order} = await line.mail.take(m => m.from === 0, 'the next game', 7200);
       if (order.stop) running.get(order.id)?.kill();
-      else running.set(order.id, await join(order, item => line.send(0, item)));
+      else running.set(order.id, await (args.program ? join : visit)(order, item => line.send(0, item)));
     }
   } catch (error) {
     say({over: error.message});
   } finally {
     running.forEach(child => child.kill());
     line.close();
+    if (!args.program) await browse((page, data, task) => task.finish({keep: []})).catch(() => {});
   }
 }
 
-// Everything below runs where the browser is. The functions that take a `page` are sent to ego-browser as text.
-const SPACE = 'lf2 rooms on several computers';
+// Plays one game with the page of this computer, as somebody who joins the room, and tells `lead` about it.
+function visit(order, tell) {
+  const {id, code, count, fighter, home} = order;
+  let stopped = false;
+  (async () => {
+    await browse(plan, order);
+    const room = await browse(enter, {name: args.name, code, direct: order.direct, server: `ws://${args.relay}:${args.web}/ws`});
+    tell({id, build: await browse(page => page.evaluate(() => Module.UTF8ToString(Module._lf2_web_online_build())))});
+    await browse(choose, {seat: {fighter, home}, span: SPAN});
+    tell({id, room: room.code, seated: true});
+    await browse(everybodyHere, count);
+    await browse(ready);
+    if (order.reload) {
+      // It leaves the match, and comes back to the room by itself.
+      tell({id, frame: null, back: await browse(reloaded)});
+      await browse(openPage, args.page);
+      await browse(leave);
+      return tell({id, exit: 0});
+    }
+    const page = await theEnd(() => stopped);
+    tell({id, ...votes(page)});
+    tell({id, corrected: page.corrected, away: page.away, direct: page.direct, still: page.still});
+    tell({id, shown: page.shown.slice(0, 8)});
+    await browse(leave);
+    tell({id, exit: 0, checks: page.checks});
+  })().catch(async error => {
+    say({id, error: error.message});
+    if (!stopped) tell({id, exit: 1, last: error.message.replace(/[^\x20-\x7e]/g, '?').slice(0, 120)});
+    await browse(leave).catch(() => browse(openPage, args.page)).catch(error => say({error: error.message}));
+  });
+  return {kill: () => { stopped = true; }};
+}
+
+// Everything below runs where a browser is. The functions that take a `page` are sent to ego-browser as text.
+const SPACE = args.space;
 let label;
 async function browse(work, data = null) {
   const child = spawn('ego-browser', ['nodejs'], {stdio: ['pipe', 'pipe', 'pipe']});
@@ -201,28 +268,98 @@ const openPage = (page, url) => (async () => {
   await page.goto(url);
   await page.waitForFunction(() => window.__lf2KateWeb?.isReady(), undefined, {timeout: 60000});
   return page.evaluate(() => {
-    const qa = window.qa = {errors: []};
+    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: []}, now = () => performance.now();
     window.WebSocket = class extends WebSocket {
       constructor(address) {
-        super(address);
-        this.addEventListener('message', ({data}) => {
-          const m = JSON.parse(data);
-          if (m.type === 'prepare') Object.assign(qa, {prepare: m, checks: [], pressed: 0, finish: null, ended: null});
-          else if (m.type === 'error') qa.errors.push(m.error);
+        super(now() < qa.until ? 'ws://127.0.0.1:9' : address); // Nobody answers there.
+        qa.line = this;
+        this.addEventListener('message', event => {
+          if (this.mute) return event.stopImmediatePropagation();
+          const m = JSON.parse(event.data);
+          if (m.type === 'prepare') {
+            Object.assign(qa, {prepare: m, checks: [], pressed: 0, finish: null, ended: null, corrected: null, ways: [],
+              away: null, shown: [], seen: null, began: 0, notice: null, still: [0, 0]});
+          } else if (m.type === 'error') qa.errors.push(m.error);
           else if (m.type === 'room') qa.room = m;
-          else if (m.type === 'ended') qa.ended ??= m; // Another one follows when a desktop program leaves after the match.
+          else if (m.type === 'seat' && qa.lostAt) [qa.away, qa.lostAt] = [Math.round(now() - qa.lostAt), 0];
+          else if (m.type === 'ended' && !qa.ended) { // Another one follows when a desktop program leaves after the match.
+            qa.ended = {...m, after: qa.began && Math.round((now() - qa.began) / 100) / 10};
+            setTimeout(() => { qa.notice = document.getElementById('netNotice').textContent; });
+          }
+          else if (m.type === 'go' && !qa.began) {
+            qa.began = now();
+            trouble();
+          }
         });
       }
       send(text) {
+        if (this.mute) return;
         const m = JSON.parse(text);
         if (m.type === 'check') qa.checks.push([m.frame, m.hash]);
-        if (m.type === 'finish') qa.finish = m;
+        if (m.type === 'finish') [qa.finish, qa.corrected] = [m, qa.prepare.rollback ? Module.rollback.stats() : null];
         if (m.type === 'input' && m.keys) qa.pressed++;
         super.send(text);
       }
+      close() {
+        if (!this.mute) super.close();
+      }
     };
+    // The direct connections to other pages, see web/direct.js. Once they are `apart`, new ones do not find a way either.
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(options) {
+        super(qa.apart ? {iceServers: [], iceTransportPolicy: 'relay'} : options);
+        this.way = {peer: this, made: now(), open: null, got: 0, sent: 0};
+        qa.ways.push(this.way);
+      }
+      createDataChannel(...options) {
+        const {way} = this, channel = super.createDataChannel(...options), send = channel.send;
+        channel.addEventListener('open', () => { way.open ??= Math.round(now() - way.made); });
+        channel.addEventListener('message', () => { way.got++; });
+        channel.send = data => { way.sent++; send.call(channel, data); };
+        return channel;
+      }
+    };
+    // What is planned to happen to this page after the start of the match, see `games`.
+    const trouble = () => {
+      const {lost, direct, reload} = qa.plan, after = (seconds, work) => setTimeout(() => qa.ended || work(), seconds * 1000);
+      if (lost) after(lost.at, () => {
+        qa.lostAt = now();
+        qa.until = qa.lostAt + lost.ms;
+        lost.silent ? qa.line.mute = true : qa.line.close();
+      });
+      if (reload) after(reload, () => location.reload());
+      if (direct === undefined) return;
+      const toggle = document.getElementById('onlineToggle');
+      const look = () => {
+        toggle.click();
+        qa.seen = (qa.seen ?? []).concat([0, 1, 2, 3].map(i => document.getElementById('netWay' + i)?.textContent).filter(Boolean).join());
+        document.getElementById('netBack').click();
+      };
+      after(3, look);
+      if (direct !== 'broken') return;
+      after(5, () => {
+        qa.apart = true;
+        for (const {peer} of qa.ways) peer.close();
+      });
+      after(9, look);
+    };
+    // Whatever the button of the room has said during the match, without the seconds that are left. And how often the
+    // match has stood still for more than a tenth of a second, and for how long altogether.
+    let last = {};
+    setInterval(() => {
+      if (!qa.began || qa.ended) return void (last = {});
+      const text = document.querySelector('#onlineToggle span').textContent.replace(/ · .*/, '');
+      if (qa.shown.at(-1) !== text) qa.shown.push(text);
+      const frame = window.__lf2KateWeb.getState().onlineFrame, time = now();
+      if (frame !== last.frame) last = {frame, time};
+      else if (time - last.time > 100) {
+        if (!last.told) qa.still[0]++;
+        qa.still[1] += time - (last.told ?? last.time);
+        last.told = time;
+      }
+    }, 50);
     const held = new Set();
-    let beat = 0, plan = {};
+    let beat = 0, plan = {}, calm = {};
     // Like a real one, a key that is held repeats itself. The page forgets all keys when its window loses the focus.
     const key = (code, down) => {
       const repeat = held.has(code) === down;
@@ -236,6 +373,7 @@ const openPage = (page, url) => (async () => {
       const s = window.__lf2KateWeb.getState();
       const me = s?.inBattle && s.fighters.find(f => f.slot === s.localSlot);
       if (!me) return {};
+      if (me.hp <= 0) return {hit: true}; // The attack key also closes the score board.
       // Of the enemies of a stage, only the bar above the head is known. So it goes up and down to meet them.
       const sweep = beat % 96 < 48 ? 15 : -15;
       const foes = [...s.fighters.filter(f => f.team !== me.team), ...s.opponents
@@ -243,7 +381,13 @@ const openPage = (page, url) => (async () => {
         .filter(f => f.hp > 0);
       const far = f => Math.abs(f.x - me.x) + 3 * Math.abs(f.z - me.z);
       const foe = foes.sort((a, b) => far(a) - far(b))[0];
-      if (!foe) return {hit: true}; // The attack key also ends the match.
+      if (!foe) return {hit: true};
+      // Some hide where the steps below never hit them. When nobody has lost health for long, it jumps about.
+      const health = foes.reduce((sum, f) => sum + f.hp, 0), chance = Math.random;
+      if (health < calm.health || calm.health === undefined || foes.length !== calm.count) calm = {health, count: foes.length, since: beat};
+      if (beat - calm.since > 300 && chance() < .4) {
+        return {x: 3 + 9 * chance(), right: chance() < .5, z: 6 * chance(), down: chance() < .5, jump: true, hit: true};
+      }
       const x = foe.x - me.x, z = foe.z - me.z, away = Math.abs(x);
       const luck = .5 + Math.random(); // Without it, the same few steps to and fro can go on for ever.
       const steps = {z: Math.abs(z) < 8 ? 0 : luck * Math.abs(z) / 4, down: z > 0, hit: away < 80 && Math.abs(z) < 20};
@@ -254,12 +398,13 @@ const openPage = (page, url) => (async () => {
     setInterval(() => {
       const at = beat++ % 12;
       if (!at) plan = think();
-      const {x = 0, z = 0, right, down, hit} = plan;
+      const {x = 0, z = 0, right, down, hit, jump} = plan;
       key('KeyD', at < x && right);
       key('KeyA', at < x && !right);
       key('KeyS', at < z && down);
       key('KeyW', at < z && !down);
-      key('KeyJ', !!hit && at >= Math.max(x, z) && at % 4 < 2);
+      key('KeyK', !!jump && at < 2);
+      key('KeyJ', !!hit && at >= (jump ? 5 : Math.max(x, z)) && at % 4 < 2);
     }, 40);
     return {browser: navigator.userAgent, hidden: document.hidden};
   });
@@ -272,11 +417,15 @@ const about = (page, cast) => page.evaluate(async ({edition, guests = []}) => {
   return {fighters, maps: maps.map(m => m.id), stages, build: Module.UTF8ToString(Module._lf2_web_online_build())};
 }, cast);
 
+const plan = (page, {lost, direct, reload}) => page.evaluate(plan => { Object.assign(window.qa, {plan, apart: false}); },
+  {lost, direct, reload});
+
 // Takes a seat with the panel of the page, in a new room if there is no `code`. Returns the number of the room.
-const enter = async (page, {name, edition, guests, code, server}) => {
+const enter = async (page, {name, edition, guests, code, server, direct}) => {
   if (!await page.evaluate(() => document.getElementById('onlineModal').open)) await page.click('#onlineToggle');
   await page.waitForSelector('#netCreate');
   await page.evaluate(() => { document.querySelector('#netMain details').open = true; });
+  if (await page.evaluate(() => document.getElementById('netDirect').checked) !== (direct !== 'off')) await page.click('#netDirect');
   await page.fill('#netName', name);
   await page.fill('#netServer', server);
   if (code) await page.fill('#netCode', code);
@@ -299,7 +448,7 @@ const choose = async (page, {rules, seat, lockstep, span}) => {
   const {slot, players: {length}, guests = []} = await page.evaluate(() => window.qa.room);
   const listed = ({fighter, home}) => String(fighter + span * (guests.indexOf(home) + 1));
   if (rules) {
-    for (const key of ['mode', 'map', 'difficulty']) await page.selectOption('#net-' + key, String(rules[key]));
+    for (const key of ['mode', 'map', 'difficulty', 'hp']) await page.selectOption('#net-' + key, String(rules[key]));
     if (lockstep && !rules.mode) await page.selectOption('#net-sync', '0');
     for (const [i, bot] of rules.bots.entries()) {
       await page.click('#netBot');
@@ -323,16 +472,38 @@ const start = async page => {
   await page.click('#netStart');
 };
 const outcome = page => page.evaluate(() => {
-  const {ended, finish, checks, pressed, prepare, errors, room} = window.qa;
+  const {ended, finish, checks, pressed, prepare, errors, room, corrected, away, shown, ways, seen, notice, still} = window.qa;
   const {onlineFrame, fighters} = window.__lf2KateWeb.getState();
   return {ended, finish, checks: checks?.length, pressed, delay: prepare?.config.delay, rollback: !!prepare?.rollback, errors,
-    phase: room?.phase, at: onlineFrame, hp: fighters.map(f => f.hp), hidden: document.hidden};
+    phase: room?.phase, at: onlineFrame, hp: fighters.map(f => f.hp), hidden: document.hidden, corrected, away, shown, seen,
+    direct: ways.map(({open, got, sent}) => [open, got, sent]), notice, still: still?.map(Math.round)};
 });
+// Waits until the match has ended, or until there is no point in it.
+async function theEnd(stopped) {
+  for (;;) {
+    await browse(page => page.waitForFunction(() => window.qa.ended, undefined, {timeout: 10000}).catch(() => {}));
+    const page = await browse(outcome);
+    if (page.ended) return {...page, corrected: page.corrected && corrected(page.corrected)};
+    if (stopped()) fail('the match was stopped');
+  }
+}
+// Waits until the page has loaded itself again, and tells what it shows then.
+const reloaded = async page => {
+  await page.waitForFunction(() => !window.qa && window.__lf2KateWeb?.isReady() && document.getElementById('netReady'),
+    undefined, {timeout: 90000});
+  return page.evaluate(() => [document.querySelector('#onlineToggle span').textContent, document.getElementById('netReady').textContent,
+    document.getElementById('netNotice').textContent]);
+};
+const votes = ({ended, finish}) => ({frame: finish?.frame ?? null, hash: finish?.hash, result: ended.result ?? null, reason: ended.reason});
 const leave = async page => {
   if (!await page.evaluate(() => document.getElementById('onlineModal').open)) await page.click('#onlineToggle');
   if (await page.evaluate(() => !!document.getElementById('netLeave'))) await page.click('#netLeave');
   await page.waitForSelector('#netCreate', {timeout: 20000});
-  await page.evaluate(() => Object.assign(window.qa, {ended: null, finish: null, prepare: null, checks: [], errors: []}));
+  await page.evaluate(() => {
+    const direct = document.getElementById('netDirect');
+    if (!direct.checked) direct.click(); // The browser remembers it.
+    Object.assign(window.qa, {ended: null, finish: null, prepare: null, checks: [], errors: []});
+  });
 };
 
 // The games. `players` sit in this order, so the first is the host. `web` is the page, the others are the names that
@@ -363,17 +534,57 @@ games.push(...[
   {edition: 'ver3', players: ['win', 'mac', 'web'], mode: 2, bots: 0},
   {edition: 'ver1', players: ['mac', 'web', 'win'], mode: 1, bots: 0},
   {edition: 'ver1', players: ['web', 'mac', 'win'], mode: 2, bots: 1},
+  {edition: 'ver1', players: ['win', 'web'], mode: 0, bots: 2},
   {edition: 'ver2', players: ['win', 'web', 'mac'], mode: 1, bots: 0},
   {edition: 'ver2', players: ['mac', 'win', 'web'], mode: 2, bots: 0},
+  {edition: 'ver2', players: ['win', 'mac'], mode: 0, bots: 2},
   {edition: 'ntsd', players: ['web', 'win', 'mac'], mode: 0, bots: 3},
   {edition: 'ntsd', players: ['win', 'web', 'mac'], mode: 1, bots: 0},
   {edition: 'ntsd', players: ['mac', 'web', 'win'], mode: 2, bots: 0},
 ].map(game => ({guests: [game.edition === 'ntsd' ? 'ver3' : 'ntsd'], stage: 0, ...game})));
+// Matches with rollback in which something goes wrong. `what` is the last part of the name. `lost` tells for each player
+// when the line breaks, in seconds after the start, and for how many milliseconds, see `between`. `without` is a player
+// whose client does not tell an ability, and `reload` one whose page is loaded again. `direct` says that two pages are
+// expected to find the direct way, or that it is 'broken' after a while, or turned 'off'. `reason` is what the others are
+// told when the match is not decided. The health gives time for all that.
+const LOST = '有玩家断线，本局已结束', LEFT = '玩家已离开，重新准备后可开局', OFF = '本局已取消，回到准备区', AWAY = {at: 4, ms: 4000};
+const ENGLISH = { // As the desktop program tells them.
+  [LOST]: 'A player lost the connection. The match is over.', [LEFT]: 'A player left. Get ready for the next match.',
+  [OFF]: 'The match was called off.',
+};
+games.push(...[
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'win'], lost: {web: AWAY}, what: 'web-away'},
+  {edition: 'ver1', players: ['mac', 'web'], lost: {web: AWAY}, what: 'web-away'},
+  {edition: 'vanilla', players: ['web', 'win'], lost: {win: AWAY}, what: 'win-away'},
+  {edition: 'ntsd', guests: ['ver3'], players: ['win', 'mac', 'web'], lost: {win: AWAY}, what: 'win-away'},
+  {edition: 'ver2', players: ['web', 'mac'], lost: {mac: AWAY}, what: 'mac-away'},
+  {edition: 'ver2', guests: ['ntsd'], players: ['mac', 'win'], lost: {mac: AWAY}, what: 'mac-away'},
+  {edition: 'ver3', players: ['web', 'win', 'mac'], lost: {web: {at: 4, ms: 6000}}, what: 'web-away'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['win', 'web', 'mac'], lost: {mac: {at: 4, ms: 6000}}, what: 'mac-away'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'mac'], lost: {web: AWAY, mac: {at: 13, ms: 4000}}, what: 'both-away'},
+  {edition: 'ntsd', players: ['win', 'web'], lost: {win: AWAY, web: {at: 13, ms: 4000}}, what: 'both-away'},
+  {edition: 'vanilla', players: ['web', 'win', 'mac'], lost: {win: {at: 4, ms: 12000, silent: true}}, what: 'win-silent'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'mac', 'win'], lost: {web: {at: 4, ms: 12000, silent: true}}, what: 'web-silent'},
+  // These end early.
+  {edition: 'ver2', guests: ['ntsd'], players: ['web', 'win', 'mac'], lost: {win: {at: 4, ms: 70000}}, reason: LEFT, what: 'win-gone'},
+  {edition: 'ver1', players: ['web', 'win', 'mac'], lost: {mac: AWAY}, without: {mac: 'hold'}, reason: LOST, what: 'mac-without-hold'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'mac', 'page'], reload: 'page', reason: OFF, what: 'page-reload'},
+  // Without the ability to play with rollback, everybody goes back to lockstep.
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'win', 'mac'], without: {mac: 'rb'}, what: 'mac-without-rb'},
+  // Two pages.
+  {edition: 'vanilla', players: ['web', 'page'], direct: 'on', what: 'direct'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page', 'mac'], direct: 'on', what: 'direct'},
+  {edition: 'ntsd', guests: ['ver3'], players: ['mac', 'page', 'web'], direct: 'on', what: 'direct'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['web', 'mac', 'page'], direct: 'broken', what: 'direct-broken'},
+  {edition: 'ver2', guests: ['ntsd'], players: ['web', 'page'], direct: 'off', what: 'direct-off'},
+  {edition: 'ver3', players: ['web', 'page', 'mac'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
+].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
-  const {players, mode, via} = game;
+  const {players, mode, via, what} = game;
   Object.assign(game, {n, name: [castOf(game), players.join('+'), ['versus', 'stage', 'survival'][mode] ?? 'plain',
-    ...(via ? [players.map(p => via[p]).join('+')] : [])].join('/')});
+    ...(via ? [players.map(p => via[p]).join('+')] : []), ...(what ? [what] : [])].join('/')});
 }
 
 const some = (list, k) => list[k % list.length];
@@ -385,21 +596,23 @@ function pick({n, guests}, {fighters}, seat, k) {
 }
 
 function rulesOf(game, known) {
-  const {n, mode, bots, players, stage} = game, {maps, stages} = known;
+  const {n, mode, bots, players, stage, hp = 500} = game, {maps, stages} = known;
   if (mode === undefined) return;
   // Behind the last stage comes the ending, so that a match which is not lost does not go on for an hour.
-  return {mode, map: mode === 2 ? 50 : mode ? stage ?? stages.at(-1) : some(maps, n), difficulty: -1,
+  return {mode, map: mode === 2 ? 50 : mode ? stage ?? stages.at(-1) : some(maps, n), difficulty: -1, hp,
     bots: Array.from({length: bots}, (_, i) =>
       ({...pick(game, known, players.length + i, 7 * n + 3 * i + 5), team: mode ? 1 : i % 4 + 1}))};
 }
 
 async function play(game, line, known) {
-  const {n, edition, guests, players, mode, via = {}} = game, others = players.filter(p => p !== 'web');
-  const here = known[castOf(game)], rules = rulesOf(game, here);
+  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, direct, reload, reason = '对局结束'} = game;
+  const others = players.filter(p => p !== 'web'), here = known[castOf(game)], rules = rulesOf(game, here);
   const {lockstep} = args;
-  // Somebody has to give the rules to a desktop program that opens the room. And a stage may never end while a player
-  // stands still where no enemy comes.
-  for (const player of others) if (mode || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
+  // Somebody has to give the rules to a desktop program that opens the room, and to break its line. And a stage may never
+  // end while a player stands still where no enemy comes.
+  for (const player of others) {
+    if (mode || lost[player] || without[player] || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
+  }
   const seatOf = player => pick(game, here, players.indexOf(player), n + 11 * players.indexOf(player));
   const from = player => m => m.id === n && m.from === line.players.indexOf(player);
   const hears = (player, test, what, seconds) => line.mail.take(m => from(player)(m) && (test(m) || m.exit !== undefined),
@@ -407,25 +620,28 @@ async function play(game, line, known) {
   const sit = async (player, code) => {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1;
-    line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), team,
-      via: via[player], ...(!code && {guests, rules, lockstep})});
-    // Those who join start without guests, and load the game again once the room has told them.
-    for (const {build} of code && guests ? [known[edition], here] : [here]) {
+    line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
+      ? {count: players.length, direct, reload: reload === player ? 6 : undefined}
+      : {team, via: via[player], without: without[player], ...(!code && {guests, rules, lockstep})})});
+    // Desktop programs that join start without guests, and load the game again once the room has told them.
+    for (const {build} of code && guests && player !== 'page' ? [known[edition], here] : [here]) {
       const told = await hears(player, m => m.build, 'its build', 60);
       assert.equal(told.build, build, player + ' has another build than the page');
     }
     return (await hears(player, m => m.seated, 'a seat', 60)).room;
   };
   const came = async (code, rules) => {
-    const room = await browse(enter, {name: 'web', edition, guests, code, server: via.web
+    await browse(plan, {lost: lost.web, direct});
+    const room = await browse(enter, {name: 'web', edition, guests, code, direct, server: via.web
       ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`});
     assert.deepEqual(room.guests, guests, 'the guests of the room');
     await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
     return room.code;
   };
-  const began = Date.now(), web = players.includes('web');
-  const code = players[0] === 'web' ? await came(undefined, rules) : await sit(players[0]);
-  // A desktop program that is the host starts as soon as all who are there are ready, so the page has to be there first.
+  const web = players.includes('web'), decided = reason === '对局结束';
+  const began = Date.now(), code = players[0] === 'web' ? await came(undefined, rules) : await sit(players[0]);
+  // A desktop program that is the host starts as soon as all who are there are ready, so the pages have to be there first.
+  // They wait for the others before they are ready.
   if (web && players[0] !== 'web') await came(code);
   for (const player of others) if (player !== players[0]) await sit(player, code);
   if (web) {
@@ -433,38 +649,85 @@ async function play(game, line, known) {
     await browse(ready);
     if (players[0] === 'web') await browse(start);
   }
+  // Whoever is to blame that the match has not been decided need not know why.
+  const blamed = player => !decided && (lost[player] || reload === player);
   const ends = Promise.all(others.map(async player => {
-    const {frame, hash, result, reason} = await hears(player, m => m.frame !== undefined, 'the end of the match', 1200);
+    if (blamed(player) && reload !== player) return {player};
+    const said = await hears(player, m => m.frame !== undefined, 'the end of the match', 1200);
+    const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown'].some(key => key in m);
     const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', 60);
     assert.equal(exit, 0, player + ' failed');
-    return {player, frame, hash, result, checks, reason};
+    for (;;) {
+      const more = await line.mail.take(left, 'more', 0).catch(() => null);
+      if (!more) break;
+      Object.assign(notes, more);
+    }
+    return {player, ...said, checks, ...notes};
   }));
   let page;
   if (web) {
     let failed;
     ends.catch(error => { failed = error; });
-    do {
-      await browse(page => page.waitForFunction(() => window.qa.ended, undefined, {timeout: 10000}).catch(() => {}));
-      page = await browse(outcome);
-      if (failed && !page.ended) throw failed;
-    } while (!page.ended);
-    assert.equal(page.ended.reason, '对局结束', 'the page was told: ' + page.ended.reason);
+    page = await theEnd(() => { if (failed) throw failed; });
+    assert.equal(page.ended.reason, reason, 'the page was told: ' + page.ended.reason);
+    assert.equal(page.phase, 'lobby', 'the page is not back in the room');
   }
-  const votes = await ends;
-  if (web) votes.unshift({player: 'web', ...page.finish});
-  const [{frame, hash, result}] = votes;
-  assert.ok(Number.isInteger(result), 'nobody won: ' + votes[0].reason);
-  for (const vote of votes) assert.deepEqual([vote.frame, vote.hash, vote.result], [frame, hash, result], vote.player);
+  const all = await ends;
+  if (web) all.unshift({player: 'web', ...votes(page), corrected: page.corrected, away: page.away, direct: page.direct,
+    shown: page.shown, still: page.still});
+  for (const player of others.filter(blamed)) line.send(line.players.indexOf(player), {id: n, stop: true});
+  const by = key => Object.fromEntries(all.filter(one => one[key]?.length || one[key] > 0).map(one => [one.player, one[key]]));
+  const told = {seconds: Math.round((Date.now() - began) / 1000), after: page?.ended.after, seen: page?.seen,
+    ...Object.fromEntries(['corrected', 'still', 'away', 'shown', 'direct'].map(key => [key, by(key)]))};
+  const seen = all.filter(one => one.player === 'web' || one.player === 'page');
+  if (!decided) {
+    for (const {player, reason: said} of all) {
+      if (!blamed(player)) assert.ok([reason, ENGLISH[reason]].includes(said), player + ' was told: ' + said);
+    }
+    assert.equal(page.notice, reason, 'what the page shows');
+    say({game: game.name, reason, ...told, back: all.find(one => one.back)?.back});
+    return;
+  }
+  const [{frame, hash, result}] = all;
+  assert.ok(Number.isInteger(result), 'nobody won: ' + all[0].reason);
+  for (const one of all) assert.deepEqual([one.frame, one.hash, one.result], [frame, hash, result], one.player);
   assert.ok(!page || !lockstep || !page.rollback, 'the match was not in lockstep');
+  if (Object.values(without).includes('rb')) assert.ok(!page.rollback, 'the match was with rollback');
+  else if (game.what) assert.ok(all.every(one => one.corrected), 'the match was not with rollback');
   // In lockstep the relay has compared everybody at the start and every 60 frames since, or the match would not have gone on.
   assert.ok(!page || page.rollback || page.checks === Math.floor((frame - 1) / 60) + 1, 'the page has left out a comparison');
-  say({game: game.name, frame, hash, result, checks: Math.floor((frame - 1) / 60), seconds: Math.round((Date.now() - began) / 1000),
-    ...(page && {rollback: page.rollback, delay: page.delay, pressed: page.pressed})});
+  for (const [player, {ms, silent}] of Object.entries(lost)) {
+    assert.ok(all.find(one => one.player === player).away >= ms, player + ' has not come back');
+    // The pages say who is missing. Nobody is as long as the relay takes a silent line for open.
+    for (const one of seen) {
+      const text = one.player === player ? '重连中' : `P${players.indexOf(player) + 1} 掉线`;
+      if (one.player === player || !silent) assert.ok(one.shown.includes(text), `${one.player} does not say ${text}: ` + one.shown);
+    }
+  }
+  if (direct) {
+    // With nobody but pages, the match does not need the relay to go on.
+    for (const {player, still} of direct === 'on' && others.length === 1 ? seen : []) {
+      assert.ok(still[1] < 2000, player + ' stood still: ' + still);
+    }
+    for (const {player, direct: ways} of seen) {
+      if (direct === 'off') assert.deepEqual(ways, [], player + ' has tried the direct way');
+      else assert.ok(ways[0][0] !== null && ways[0][1] > 0, player + ' has not found the direct way');
+    }
+    const [first, second] = page.seen;
+    const expected = direct === 'off' ? [] : others.map(player => player === 'page' ? '直连' : '中继');
+    assert.equal(first, expected.join(), 'the way of each seat');
+    if (direct === 'broken') assert.equal(second, others.map(() => '中继').join(), 'the way of each seat without the direct one');
+  }
+  say({game: game.name, frame, hash, result, checks: Math.floor((frame - 1) / 60), ...told,
+    ...(page && {rollback: page.rollback, ...(!page.rollback && {delay: page.delay, pressed: page.pressed})})});
 }
 
 const bridges = {};
 async function lead() {
-  const chosen = games.filter(({name}) => !wanted.length || wanted.some(part => ('/' + name).includes(part)));
+  // The whole name of a game means that one only. Those with a second page need another seat, so they have to be asked for.
+  const names = new Set(games.map(({name}) => name));
+  const chosen = games.filter(({name, players}) => wanted.length
+    ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page'));
   assert.ok(chosen.length, 'no such game; there are\n' + games.map(({name}) => name).join('\n'));
   const children = [];
   let line, failures = 0, left = 0;
@@ -516,6 +779,6 @@ async function lead() {
   process.exitCode = failures || left ? 1 : 0;
 }
 
-if (role === 'seat' && args.name && args.control && args.program && args.assets && args.relay) await seat();
+if (role === 'seat' && args.name && args.control && args.relay && (args.program ? args.assets : args.name === 'page')) await seat();
 else if (role === 'lead' && args.relay) await lead();
 else fail('See the first lines of ' + fileURLToPath(import.meta.url));

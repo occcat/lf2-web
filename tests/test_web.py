@@ -241,7 +241,7 @@ class WebTests(unittest.TestCase):
         self.run_build_engine("--qa")
         record = self.root / "target/builds.json"
         builds = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "direct.js", "online.js", "qa.wasm"})
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "share.js", "direct.js", "online.js", "qa.wasm"})
         self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
         self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
 
@@ -434,18 +434,23 @@ class WebTests(unittest.TestCase):
         const assert = require('node:assert/strict');
         // Like the real engine: it starts with the original game, and only loading applies the choice.
         let engineStarted, chosen, loaded, loads;
-        const load = () => { loaded = chosen; loads++; };
-        const Module = {_lf2_web_set_edition_index: index => { chosen = index; }, callMain: load, _lf2_web_reload_edition: load};
+        let good = 1;
+        const load = () => { loaded = [chosen, lent]; loads++; return good; };
+        let lent;
+        const Module = {_lf2_web_set_edition_index: index => { chosen = index; }, setBorrowed: borrowed => { lent = !!borrowed; },
+          callMain: load, _lf2_web_reload_edition: load};
         assert.deepEqual(Object.keys(EDITION_INDEX), ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd']);
         for (const [first, index] of Object.entries(EDITION_INDEX)) {
           for (const [second, other] of Object.entries(EDITION_INDEX)) {
             [engineStarted, chosen, loaded, loads] = [false, 0, null, 0];
             loadInEngine(first);
-            assert.deepEqual([engineStarted, loaded, loads], [true, index, 1], `${first} opened directly`);
-            loadInEngine(second);
-            assert.deepEqual([loaded, loads], [other, 2], `${first}, then ${second}`);
+            assert.deepEqual([engineStarted, loaded, loads], [true, [index, false], 1], `${first} opened directly`);
+            loadInEngine(second, true);
+            assert.deepEqual([loaded, loads], [[other, true], 2], `${first}, then ${second} from another player`);
           }
         }
+        good = 0;
+        assert.throws(() => loadInEngine('ver1'), /不能载入/);
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 
@@ -489,6 +494,8 @@ class WebTests(unittest.TestCase):
         rules = [re.search(rf"^  (?:async )?function {name}\(.*?^  }}$", html, re.S | re.M)[0]
                  for name in ("renewLinks", "download", "fetchFile", "laterFiles", "expectFiles", "mountEdition")]
         rules += [re.search(rf"^  const {name} = .*$", html, re.M)[0] for name in ("siteFile", "engineId")]
+        rules.append(re.search(r"^  const readList = .*?^  };$", html, re.S | re.M)[0])
+        rules.append(re.search(r"^  const genuine = .*?^  };$", html, re.S | re.M)[0])
         cache = "const window = {};\n" + (ROOT / "web/assets.js").read_text(encoding="utf-8")
         page = """
         const assert = require('node:assert/strict');
@@ -503,7 +510,7 @@ class WebTests(unittest.TestCase):
         Object.assign(window, {__lf2BgmStop: nothing, __lf2KateWeb: {getState: () => ({waitingForFiles: waiting}), isReady: () => ready}});
         const localStorage = {getItem: nothing, setItem: nothing};
         const EDITION_FAMILY = {ver1: 'kate'}, familyNames = {kate: 'Kate'}, BUILD_VER = '1';
-        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio, showInterlink, showInterlinkInAddress] = Array(11).fill(nothing);
+        const [renderEditionChrome, setLoading, renderCombos, useMusicOf, selectMusic, renderCharacterMoves, restoreKeys, syncKeys, unlockAudio, showInterlink, showInterlinkInAddress, takeStock, showFaces] = Array(13).fill(nothing);
         const guestsFor = () => [], guestEditions = () => [], roster = () => [];
         let interlink = false;
         let mountingPromise, activeEdition, lastKateEdition, lastStatus, activeManifest, kateMusicActive, renewing, queue, steered, givenUp;
@@ -517,6 +524,20 @@ class WebTests(unittest.TestCase):
         const ensureFsDir = nothing;
         const written = [];
         const unlinked = [];
+        // What the site does not have and others have given.
+        let gone = [], lent = null;
+        const forgotten = [];
+        const brought = [], exchange = {
+          isGone: async path => gone.includes(path), lend: of => lent, hasten: nothing, tidy: nothing,
+          forget: async sets => { forgotten.push(...sets); },
+          async bring(edition, path) {
+            brought.push([edition, path]);
+            if (path.endsWith('.bmp')) throw Object.assign(new Error('nobody'), {offline: true, lent: true});
+            return new ArrayBuffer(1);
+          },
+        };
+        let filesHere = 0;
+        const network = {filesHere() { filesHere++; }};
         const Module = {
           FS: {writeFile: path => written.push(path), unlink: path => unlinked.push(path)},
           expectFiles(paths) { expected = paths; },
@@ -545,7 +566,8 @@ class WebTests(unittest.TestCase):
           if (status === 'never') await new Promise((_, fail) => signal.addEventListener('abort', () => fail(signal.reason)));
           if (status === 'lost') throw new TypeError('Failed to fetch');
           const body = async value => { await wait(); if (status === 'cut') throw new TypeError('network error'); return value; };
-          return {ok: !(status >= 400), status: Number(status) || 200, json: () => body(manifest()), arrayBuffer: () => body(new ArrayBuffer(status === 'part' ? 0 : 1))};
+          const headers = new Headers({'Content-Type': status === 'page' ? 'text/html; charset=utf-8' : 'application/json'});
+          return {ok: !(status >= 400), status: Number(status) || 200, headers, json: () => body(manifest()), arrayBuffer: () => body(new ArrayBuffer(status === 'part' ? 0 : 1))};
         };
         const mount = async (rule, keep) => {
           [answer, asked, written.length, loads] = [rule, [], 0, 0];
@@ -576,6 +598,8 @@ class WebTests(unittest.TestCase):
           assert.equal(bootSub.textContent, '资源清单 manifests/ver1.json 下载失败。' + again);
           assert.equal(await mount(() => 404), false);
           assert.equal(bootSub.textContent, '服务器没有提供资源清单 manifests/ver1.json（HTTP 404）。' + again);
+          assert.equal(await mount(() => 'page'), false); // Some sites answer like that instead of with an error.
+          assert.equal(bootSub.textContent, '服务器没有提供资源清单 manifests/ver1.json。' + again);
           assert.equal(await mount(url => url.startsWith('cas/') ? 'lost' : 200), false);
           assert.match(bootSub.textContent, /^游戏文件 data\\/\\d+\\.dat 下载失败。/);
 
@@ -654,9 +678,29 @@ class WebTests(unittest.TestCase):
           await all();
           assert.equal(written.length, 207);
 
+          // An edition that another player has given starts without its pictures. They only come in a room.
+          assert.equal(filesHere > 0, true);
+          filesHere = toasts.length = 0;
+          waiting = false;
+          gone = ['manifests/ver1.json'];
+          const given = (path, sha256) => [path, {url: 'cas/' + sha256, size: 1, sha256, borrowed: true}];
+          lent = {paths: [], manifest: {borrowed: true, key: 'borrowed/ver1@7', files: Object.fromEntries([given('data/a.dat', 'a1'), given('ui.bmp', 'b2')])}};
+          const keys = [], {begin} = assets;
+          assets.begin = async (key, ...rest) => { keys.push(key); return begin(key, ...rest); };
+          assert.equal(await mount(() => 200), true);
+          for (let i = 0; i < 20; i++) await wait();
+          assert.deepEqual([asked, written, ready], [[], ['/data/a.dat'], true]);
+          assert.deepEqual([keys, brought[0], filesHere, toasts], [['borrowed/ver1@7'], ['ver1', 'data/a.dat'], 0, []]);
+
+          // The engine may not be able to use what somebody has given. The same would happen every time.
           broken = new Error('unreachable');
           assert.equal(await mount(() => 200), false);
+          assert.deepEqual(forgotten.splice(0), ['ver1']);
+          [gone, lent] = [[], null];
+
+          assert.equal(await mount(() => 200), false);
           assert.equal(bootSub.textContent, '游戏启动失败（unreachable）。请刷新页面重试。');
+          assert.deepEqual(forgotten, []);
         })().catch(error => { console.error(error); process.exit(1); });
         """
         subprocess.run(["node"], input="\n".join([cache, page, *rules, checks]), encoding="utf-8", check=True, timeout=20)
@@ -737,6 +781,7 @@ class WebTests(unittest.TestCase):
         rules = [re.search(rf"^  const {name} = .*?}};$", html, re.S | re.M)[0]
                  for name in ("EDITION_FAMILY", "editionActions", "familyNames", "guides")]
         rules.append(re.search(r"^  function renderEditionChrome\(.*?^  }$", html, re.S | re.M)[0])
+        rules.append(re.search(r"^  function stageAt\(.*?^  }$", html, re.S | re.M)[0])
         checks = """
         const assert = require('node:assert/strict');
         const elements = new Map();
@@ -794,6 +839,8 @@ class WebTests(unittest.TestCase):
             for (const [, id, label] of shown) {
               fighters = [];
               const [there, ...rest] = buttons[label];
+              activeEdition = edition;
+              assert.equal(stageAt(id), rest[0] === 'stage' ? there ?? edition : undefined, 'whether it is a stage, and of which edition');
               assert.deepEqual(await click(edition, id), [there ?? edition, ...rest], `${edition}: ${label}`);
             }
           }

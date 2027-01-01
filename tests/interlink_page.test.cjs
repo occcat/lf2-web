@@ -32,7 +32,7 @@ function pageAt(address, {supported = true} = {}) {
   });
   vm.runInContext([
     'let activeEdition, activeManifest;',
-    ...['const GUESTS_OF = ', 'const guestLabel = ', 'let interlink = ', 'function interlinkProblem(', 'const guestsFor = ', 'function showInterlink(', 'function readInterlink(',
+    ...['const GUESTS_OF = ', 'const guestLabel = ', 'let interlink = ', 'function interlinkProblem(', 'const guestsFor = ', 'const stock = ', 'const lacksFiles = ', 'function showInterlink(', 'function readInterlink(',
       'let addressFollows = ', 'function showInterlinkInAddress(', 'const GUEST_ID_SPAN = ', 'const guestEditions = ', 'const roster = ',
       'const engineId = ', 'const keyOf = ', 'const homeOf = ', 'const plays = ', 'function visibleCharacter(',
       "document.getElementById('btnInterlink').onclick = "].map(piece),
@@ -166,4 +166,76 @@ test('the window for rooms knows how the engine numbers fighters', () => {
   const [, given] = PAGE.match(/window\.installOnline\(\{\n(.*?)\n  \}\);/s);
   assert.match(given, /\bspan: GUEST_ID_SPAN\b/);
   assert.doesNotMatch(PAGE, /联机房间暂不支持互联/);
+});
+
+// What the page shows of editions that it cannot open. `where` is what exchange.stock() says of each, or else `site`.
+function chromeOf(where = {}, {edition = 'ver1', gone = []} = {}) {
+  const pill = (dataset, extra) => ({dataset, disabled: false, title: '', ...extra});
+  const families = ['kate', 'ntsd', 'vanilla'].map(family => pill({family}));
+  const modes = ['ver1', 'ver2', 'ver3'].map(mode => pill({mode}, {textContent: '模式 ' + mode}));
+  const quick = ['qaStage1', 'qaKateVs', 'qaStage57', 'qaNtsdStage1', 'qaVanStage1'].map(id => pill({}, {id}));
+  const mounted = [], toasts = [];
+  const context = vm.createContext({
+    mounted, toasts, toast: text => toasts.push(text),
+    document: {
+      querySelectorAll: query => ({'.family-pill': families, '.mode-pill': modes, '#quickActionGroup button': quick})[query],
+      querySelector: query => modes.find(({dataset}) => query === `[data-mode="${dataset.mode}"]`),
+    },
+    exchange: {stock: async of => where[of] ?? 'site', isGone: async path => Object.hasOwn(where, path.match(/(\w+)\.json/)[1]) && where.asked !== false},
+    showInterlink() {}, mountingPromise: null,
+    async mountEdition(key) {
+      mounted.push(key);
+      if (gone.includes(key)) throw Object.assign(new Error('HTTP 404'), {gone: true});
+    },
+  });
+  vm.runInContext([`let activeEdition = '${edition}';`,
+    ...['const EDITION_INDEX = ', 'const EDITION_FAMILY = ', 'const GUESTS_OF = ', 'const stock = ', 'const lacksFiles = ', 'const familyNames = ',
+      'function stageAt(', 'function showStock(', 'async function takeStock(', 'async function openEdition('].map(piece)].join('\n'), context);
+  const barred = list => list.filter(({disabled}) => disabled).map(({dataset, id}) => id ?? dataset.family ?? dataset.mode);
+  return {run: code => vm.runInContext(code, context), mounted, toasts, families, modes, quick,
+    barred: () => [barred(families), barred(modes), barred(quick)]};
+}
+
+test('editions without files cannot be chosen, and borrowed ones have no stages outside of a room', async () => {
+  const page = chromeOf({ver2: 'none', ver3: 'part', ntsd: 'whole', vanilla: 'none', 'guest:ntsd': 'whole'});
+  page.run('showStock()');
+  assert.deepEqual(page.barred(), [[], [], []], 'nothing is known yet');
+  await page.run('takeStock()');
+  assert.deepEqual(page.barred(), [['vanilla'], ['ver2', 'ver3'], ['qaStage57', 'qaNtsdStage1', 'qaVanStage1']]);
+  assert.match(page.modes[1].title, /这个网站没有这个版本的文件/);
+  assert.match(page.modes[2].title, /还没有取齐/);
+  assert.match(page.quick[3].title, /只能在联机房间里闯关/);
+  assert.equal(page.run("lacksFiles('guest:ntsd')"), false);
+  // A button that leads to another edition depends on that one.
+  page.run("activeEdition = 'ver3'; showStock()");
+  assert.deepEqual(page.barred()[2], ['qaStage57', 'qaNtsdStage1', 'qaVanStage1']);
+});
+
+test('the page opens an edition that is there', async () => {
+  for (const [where, options, wanted, mounted, told] of [
+    [{}, {}, 'ver1', ['ver1'], []],
+    [{ver1: 'none', asked: false}, {gone: ['ver1']}, 'ver1', ['ver1', 'vanilla'], ['这个网站没有凯特大改版的模式 ver1，已打开别的版本']],
+    [{ver3: 'part'}, {}, 'ver3', ['vanilla'], ['这个网站没有凯特大改版的模式 ver3，已打开别的版本']],
+    [{ver3: 'whole'}, {}, 'ver3', ['ver3'], []],
+    [{vanilla: 'none', ver1: 'none', ver2: 'whole', ver3: 'none', ntsd: 'none'}, {}, 'ntsd', ['ver2'], ['这个网站没有火影忍者版，已打开别的版本']],
+  ]) {
+    const page = chromeOf(where, options);
+    await page.run(`openEdition('${wanted}')`);
+    assert.deepEqual([page.mounted, page.toasts], [mounted, told]);
+  }
+  // There is nothing at all, and the page says why.
+  const none = chromeOf(Object.fromEntries(['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'].map(key => [key, 'none'])), {gone: ['ver1']});
+  await assert.rejects(none.run("openEdition('ver1')"), /404/);
+  // A site that cannot be reached is no reason to open another edition.
+  const away = chromeOf();
+  away.run("mountEdition = async () => { throw new Error('offline'); }");
+  await assert.rejects(away.run("openEdition('ver1')"), /offline/);
+});
+
+test('the switch is off when the files of the guests are missing', () => {
+  const page = pageAt('?ed=ver1');
+  page.run("stock['guest:ntsd'] = 'part'; mount('ver1')");
+  assert.deepEqual(plain(page.run('[document.getElementById(\'btnInterlink\').disabled]')), [true]);
+  page.run("stock['guest:ntsd'] = 'whole'; showInterlink()");
+  assert.deepEqual(plain(page.run('[document.getElementById(\'btnInterlink\').disabled]')), [false]);
 });

@@ -10,8 +10,10 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
+import http from 'node:http';
 import net from 'node:net';
 import {createInterface} from 'node:readline';
+import {setTimeout as pause} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {openLink} from './link.mjs';
@@ -21,7 +23,7 @@ const {values: args, positionals} = parseArgs({allowPositionals: true, options: 
   relay: {type: 'string'}, web: {type: 'string', default: '18766'}, tcp: {type: 'string', default: '18767'},
   udp: {type: 'string', default: '18768'}, name: {type: 'string'}, control: {type: 'string'},
   program: {type: 'string'}, assets: {type: 'string'}, page: {type: 'string', default: 'http://127.0.0.1:18765/'},
-  lockstep: {type: 'boolean', default: false}, space: {type: 'string', default: 'lf2 rooms on several computers'},
+  bare: {type: 'string', default: '18769'}, lockstep: {type: 'boolean', default: false}, space: {type: 'string', default: 'lf2 rooms on several computers'},
 }});
 const [role, ...wanted] = positionals;
 const editions = ['vanilla', 'ver1', 'ver2', 'ver3', 'ntsd'];
@@ -205,17 +207,60 @@ async function seat() {
   } finally {
     running.forEach(child => child.kill());
     line.close();
+    thin?.close();
     if (!args.program) await browse((page, data, task) => task.finish({keep: []})).catch(() => {});
   }
 }
 
+// The site at `--page`, but with the lists of one edition only. It has its own port and with that its own storage in the
+// browser, where nothing of the others is.
+let thin;
+async function bareSite(edition) {
+  const {href, host} = new URL(args.page);
+  if (!thin) {
+    thin = http.createServer((req, res) => {
+      const [, asked = thin.edition] = req.url.match(/^\/(?:manifests|guests)\/(\w+)\.json/) ?? [];
+      if (asked !== thin.edition) return void res.writeHead(404).end();
+      http.request(new URL(req.url, href), {method: req.method, headers: {...req.headers, host}}, from => {
+        res.writeHead(from.statusCode, from.headers);
+        from.pipe(res);
+      }).on('error', () => res.destroy()).end();
+    }).listen(Number(args.bare), '127.0.0.1');
+    await once(thin, 'listening');
+  }
+  thin.edition = edition;
+  return `http://127.0.0.1:${args.bare}/`;
+}
+// Opens that one without anything that others have given before.
+async function openBare(edition) {
+  const site = await bareSite(edition);
+  await browse(openPage, site);
+  await browse(forget);
+  await browse(openPage, site);
+}
+// After a match with files from others: waits for the rest of them, and sees what they are good for. That is another visit
+// to the room without a transfer, and a versus match without a relay, but no stage.
+async function useTaken(seat) {
+  while (!await browse(allHere));
+  const took = await browse(taken);
+  await browse(leave);
+  await browse(enter, seat);
+  while (!await browse(allHere));
+  const more = (await browse(taken))[1];
+  await browse(leave);
+  await browse(openPage, `http://127.0.0.1:${args.bare}/?ed=${seat.edition}${seat.guests ? '&guest=' + seat.guests : ''}`);
+  return {took: [...took, more], local: await browse(alone)};
+}
+
 // Plays one game with the page of this computer, as somebody who joins the room, and tells `lead` about it.
 function visit(order, tell) {
-  const {id, code, count, fighter, home} = order;
+  const {id, edition, guests, code, count, fighter, home, bare} = order;
+  const seat = {name: args.name, edition, guests, code, direct: order.direct, server: `ws://${args.relay}:${args.web}/ws`};
   let stopped = false;
   (async () => {
+    if (bare) await openBare(bare);
     await browse(plan, order);
-    const room = await browse(enter, {name: args.name, code, direct: order.direct, server: `ws://${args.relay}:${args.web}/ws`});
+    const room = await browse(enter, {...seat, bare});
     tell({id, build: await browse(page => page.evaluate(() => Module.UTF8ToString(Module._lf2_web_online_build())))});
     await browse(choose, {seat: {fighter, home}, span: SPAN});
     tell({id, room: room.code, seated: true});
@@ -232,7 +277,13 @@ function visit(order, tell) {
     tell({id, ...votes(page)});
     tell({id, corrected: page.corrected, away: page.away, direct: page.direct, still: page.still});
     tell({id, shown: page.shown.slice(0, 8)});
-    await browse(leave);
+    if (bare) {
+      tell({id, ...await useTaken(seat)});
+      await browse(openPage, args.page);
+    } else {
+      while (order.stay && !stopped) await pause(500); // Somebody may still need files.
+      await browse(leave);
+    }
     tell({id, exit: 0, checks: page.checks});
   })().catch(async error => {
     say({id, error: error.message});
@@ -268,7 +319,17 @@ const openPage = (page, url) => (async () => {
   await page.goto(url);
   await page.waitForFunction(() => window.__lf2KateWeb?.isReady(), undefined, {timeout: 60000});
   return page.evaluate(() => {
-    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: []}, now = () => performance.now();
+    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: [], files: [0, 0]}, now = () => performance.now();
+    // How many bytes of files have come from others, and in how many answers.
+    const get = window.fetch;
+    window.fetch = async (...request) => {
+      const res = await get(...request);
+      if (/\/files\/want$/.test(res.url) && res.ok) {
+        qa.files[0] += Number(res.headers.get('Content-Length'));
+        qa.files[1]++;
+      }
+      return res;
+    };
     window.WebSocket = class extends WebSocket {
       constructor(address) {
         super(now() < qa.until ? 'ws://127.0.0.1:9' : address); // Nobody answers there.
@@ -420,8 +481,31 @@ const about = (page, cast) => page.evaluate(async ({edition, guests = []}) => {
 const plan = (page, {lost, direct, reload}) => page.evaluate(plan => { Object.assign(window.qa, {plan, apart: false}); },
   {lost, direct, reload});
 
-// Takes a seat with the panel of the page, in a new room if there is no `code`. Returns the number of the room.
-const enter = async (page, {name, edition, guests, code, server, direct}) => {
+// For a page that gets files from others: removes what it has, and waits for what is still missing.
+const forget = async page => {
+  await page.evaluate(() => {
+    localStorage.removeItem('lf2_net_fetch');
+    document.getElementById('btnClearAssets').click();
+  });
+  await page.waitForFunction(() => /^已清空|没有保存/.test(document.getElementById('toast').textContent), undefined, {timeout: 20000});
+};
+const allHere = page => page.waitForFunction(() => window.__lf2KateWeb.isReady() && !window.__lf2KateWeb.getLoading().borrowed.files,
+  undefined, {timeout: 10000}).then(() => true, () => false);
+// How long it took, in seconds, and the bytes and answers.
+const taken = page => page.evaluate(() => [Math.round((performance.now() - window.qa.asked) / 1000), ...window.qa.files]);
+// What the page can do with such an edition by itself: whether it starts a stage, and a versus match.
+const alone = page => page.evaluate(async () => {
+  const {borrowed} = window.__lf2KateWeb.getState();
+  const stage = Module._lf2_web_quick_stage(1, 0);
+  const {fighters: [{id}]} = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
+  Module._lf2_web_quick_vs(id, id, 2);
+  for (let i = 0; i < 80 && !window.__lf2KateWeb.getState().inBattle; i++) await new Promise(done => setTimeout(done, 100));
+  return [borrowed, stage, window.__lf2KateWeb.getState().inBattle];
+});
+
+// Takes a seat with the panel of the page, in a new room if there is no `code`. Returns the room. A page with a `bare`
+// site is asked before it gets the files, and has the seat for itself once the data are here.
+const enter = async (page, {name, edition, guests, code, server, direct, bare}) => {
   if (!await page.evaluate(() => document.getElementById('onlineModal').open)) await page.click('#onlineToggle');
   await page.waitForSelector('#netCreate');
   await page.evaluate(() => { document.querySelector('#netMain details').open = true; });
@@ -434,7 +518,13 @@ const enter = async (page, {name, edition, guests, code, server, direct}) => {
     if (await page.evaluate(() => document.getElementById('netGuests').checked) !== !!guests) await page.click('#netGuests');
   }
   await page.click(code ? '#netJoin' : '#netCreate');
+  if (bare) {
+    await page.waitForSelector('#netFetch', {timeout: 30000});
+    await page.evaluate(() => { window.qa.asked = performance.now(); });
+    await page.click('#netFetch');
+  }
   await page.waitForSelector('.invite strong', {timeout: 60000});
+  await page.waitForFunction(() => !window.qa.room.players[window.qa.room.slot].stale, undefined, {timeout: 120000});
   return page.evaluate(() => window.qa.room);
 };
 
@@ -461,7 +551,7 @@ const choose = async (page, {rules, seat, lockstep, span}) => {
 };
 
 const everybodyHere = (page, count) => page.waitForFunction(count => window.qa.room.players.length === count, count,
-  {timeout: 60000});
+  {timeout: 180000});
 const ready = async page => {
   await page.click('#netReady');
   await page.waitForFunction(() => window.qa.room.players[window.qa.room.slot].ready || window.qa.room.phase !== 'lobby',
@@ -579,6 +669,12 @@ games.push(...[
   {edition: 'ver2', guests: ['ntsd'], players: ['web', 'page'], direct: 'off', what: 'direct-off'},
   {edition: 'ver3', players: ['web', 'page', 'mac'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
   {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
+  // A page whose site only has the edition in `bare` gets the files from another page in the room. The desktop programs
+  // play along, and give nothing.
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], bare: {page: 'ver1'}, what: 'page-takes'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page', 'mac'], bare: {page: 'ver3'}, what: 'page-takes-guests'},
+  {edition: 'ntsd', players: ['mac', 'page', 'web'], bare: {web: 'vanilla'}, what: 'web-takes'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['win', 'page', 'web'], bare: {web: 'ver2'}, what: 'web-takes'},
 ].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
@@ -605,7 +701,8 @@ function rulesOf(game, known) {
 }
 
 async function play(game, line, known) {
-  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, direct, reload, reason = '对局结束'} = game;
+  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, reload,
+    reason = '对局结束'} = game;
   const others = players.filter(p => p !== 'web'), here = known[castOf(game)], rules = rulesOf(game, here);
   const {lockstep} = args;
   // Somebody has to give the rules to a desktop program that opens the room, and to break its line. And a stage may never
@@ -621,19 +718,21 @@ async function play(game, line, known) {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1;
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
-      ? {count: players.length, direct, reload: reload === player ? 6 : undefined}
+      ? {count: players.length, direct, reload: reload === player ? 6 : undefined, ...(bare.page && {bare: bare.page, guests}), stay: !!bare.web}
       : {team, via: via[player], without: without[player], ...(!code && {guests, rules, lockstep})})});
     // Desktop programs that join start without guests, and load the game again once the room has told them.
     for (const {build} of code && guests && player !== 'page' ? [known[edition], here] : [here]) {
-      const told = await hears(player, m => m.build, 'its build', 60);
+      const told = await hears(player, m => m.build, 'its build', bare[player] ? 240 : 60);
       assert.equal(told.build, build, player + ' has another build than the page');
     }
     return (await hears(player, m => m.seated, 'a seat', 60)).room;
   };
+  const seat = {name: 'web', edition, guests, direct, server: via.web
+    ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`};
   const came = async (code, rules) => {
+    if (bare.web) await openBare(bare.web);
     await browse(plan, {lost: lost.web, direct});
-    const room = await browse(enter, {name: 'web', edition, guests, code, direct, server: via.web
-      ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`});
+    const room = await browse(enter, {...seat, code, bare: bare.web});
     assert.deepEqual(room.guests, guests, 'the guests of the room');
     await browse(choose, {rules, lockstep, seat: seatOf('web'), span: SPAN});
     return room.code;
@@ -642,8 +741,11 @@ async function play(game, line, known) {
   const began = Date.now(), code = players[0] === 'web' ? await came(undefined, rules) : await sit(players[0]);
   // A desktop program that is the host starts as soon as all who are there are ready, so the pages have to be there first.
   // They wait for the others before they are ready.
+  // A page that gets its files there needs the one that has them.
+  const coming = others.filter(player => player !== players[0]);
+  if (bare.web) await sit(coming.shift(), code);
   if (web && players[0] !== 'web') await came(code);
-  for (const player of others) if (player !== players[0]) await sit(player, code);
+  for (const player of coming) await sit(player, code);
   if (web) {
     await browse(everybodyHere, players.length);
     await browse(ready);
@@ -654,8 +756,8 @@ async function play(game, line, known) {
   const ends = Promise.all(others.map(async player => {
     if (blamed(player) && reload !== player) return {player};
     const said = await hears(player, m => m.frame !== undefined, 'the end of the match', 1200);
-    const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown'].some(key => key in m);
-    const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', 60);
+    const notes = {}, left = m => from(player)(m) && ['corrected', 'away', 'direct', 'shown', 'took'].some(key => key in m);
+    const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', Object.keys(bare).length ? 900 : 60);
     assert.equal(exit, 0, player + ' failed');
     for (;;) {
       const more = await line.mail.take(left, 'more', 0).catch(() => null);
@@ -671,14 +773,19 @@ async function play(game, line, known) {
     page = await theEnd(() => { if (failed) throw failed; });
     assert.equal(page.ended.reason, reason, 'the page was told: ' + page.ended.reason);
     assert.equal(page.phase, 'lobby', 'the page is not back in the room');
+    if (bare.web) {
+      try { Object.assign(page, await useTaken({...seat, code})); } finally {
+        line.send(line.players.indexOf('page'), {id: n, stop: true});
+      }
+    }
   }
   const all = await ends;
   if (web) all.unshift({player: 'web', ...votes(page), corrected: page.corrected, away: page.away, direct: page.direct,
-    shown: page.shown, still: page.still});
+    shown: page.shown, still: page.still, took: page.took, local: page.local});
   for (const player of others.filter(blamed)) line.send(line.players.indexOf(player), {id: n, stop: true});
   const by = key => Object.fromEntries(all.filter(one => one[key]?.length || one[key] > 0).map(one => [one.player, one[key]]));
   const told = {seconds: Math.round((Date.now() - began) / 1000), after: page?.ended.after, seen: page?.seen,
-    ...Object.fromEntries(['corrected', 'still', 'away', 'shown', 'direct'].map(key => [key, by(key)]))};
+    ...Object.fromEntries(['corrected', 'still', 'away', 'shown', 'direct', 'took'].map(key => [key, by(key)]))};
   const seen = all.filter(one => one.player === 'web' || one.player === 'page');
   if (!decided) {
     // The relay tells the seat of a page that was loaded again, in the words of any cancelled match. The others show
@@ -707,6 +814,13 @@ async function play(game, line, known) {
       const text = one.player === player ? '重连中' : `P${players.indexOf(player) + 1} 掉线`;
       if (one.player === player || !silent) assert.ok(one.shown.includes(text), `${one.player} does not say ${text}: ` + one.shown);
     }
+  }
+  for (const player of Object.keys(bare)) {
+    const {took: [, bytes, , more], local} = all.find(one => one.player === player);
+    assert.ok(bytes > 1e6, `${player} has only got ${bytes} bytes`);
+    assert.equal(more, bytes, player + ' has got files again');
+    const mine = bare[player] === edition;
+    assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');
   }
   if (direct) {
     // With nobody but pages, the match does not need the relay to go on.
@@ -769,6 +883,7 @@ async function lead() {
           say({game: game.name, error: error.message});
           for (const player of game.players) if (player !== 'web') line.send(line.players.indexOf(player), {id: game.n, stop: true});
         }
+        if (game.bare?.web) await browse(openPage, args.page).catch(error => say({error: error.message}));
         if (game.players.includes('web')) await browse(leave).catch(error => say({error: error.message}));
       }
     };
@@ -777,6 +892,7 @@ async function lead() {
     say({played: chosen.length - left, failures, ...(left && {left, why: line.mail.closed()})});
   } finally {
     line?.close();
+    thin?.close();
     children.forEach(child => child.kill());
     await browse((page, data, task) => task.finish({keep: []})).catch(() => {});
   }

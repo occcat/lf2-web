@@ -1,7 +1,8 @@
 'use strict';
 
 // `span` is how far the numbers of fighters are moved for each guest, the other editions whose fighters play along.
-window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather, span}) => {
+// `exchange` gets files from others in the room, see createExchange().
+window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, gather, span, exchange}) => {
   const byId = id => document.getElementById(id);
   const toggle = byId('onlineToggle');
   const modal = byId('onlineModal');
@@ -13,6 +14,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   const teams = ['', '红队', '蓝队', '绿队', '黄队'];
   // What the fighters of a versus match can start with. A service older than the choice names none.
   const health = {500: '500', 1000: '1000', 2000: '2000', 5000: '5000'};
+  // About how many megabytes each edition has, and what it needs as a guest.
+  const weights = {vanilla: 12, ver1: 21, ver2: 25, ver3: 27, ntsd: 30,
+    'guest:vanilla': 9, 'guest:ver1': 14, 'guest:ver2': 14, 'guest:ver3': 14, 'guest:ntsd': 21};
   const address = location.protocol === 'https:' ? 'wss://' + location.host + '/ws' : 'ws://127.0.0.1:18766/ws';
   const read = (key, fallback) => {
     try { return sessionStorage.getItem('lf2.net.' + key) || fallback; } catch { return fallback; }
@@ -27,6 +31,13 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // address of this computer, so who does not want that is not asked again.
   let direct = true;
   try { direct = localStorage.getItem('lf2_net_direct') !== 'off'; } catch {}
+  // Whether others in the room may get from here what their sites do not have, and for what this player has agreed to get
+  // files from others.
+  let sharing = true, agreed = [];
+  try {
+    sharing = localStorage.getItem('lf2_net_share') !== 'off';
+    agreed = localStorage.getItem('lf2_net_fetch')?.split(',') ?? [];
+  } catch {}
   let room, catalog, fighters, socket, resume, retry, heartbeat;
   let guests = []; // Of the room, and of the engine as long as there is a room.
   let busy = false, lastMessage = 0, deadline = 0, leaving = null;
@@ -41,6 +52,15 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // whose line is broken, and until when the relay waits for them.
   let adrift = false, told = null, links = null, stun;
   const gone = new Map();
+  // What the room is about: its edition, guests and build, see load(). The site may not have all of it: `lent` names what
+  // comes from others then, in the words of share.js. Until the engine can load it, this player has a seat and nothing
+  // else, and `fetching` says how far that is. `asking` is before the player has agreed to it.
+  let target = {}, lent = [], fetching = null, asking = null;
+  let opened = null; // What the relay can do about files, see createExchange().
+  let build = '', settled = true; // What this page has loaded, and whether the relay has heard of it if that took a while.
+  // What was played before the room, to go back to if what others gave is not complete. That takes a while, and the page
+  // is `astray` until then.
+  let before = null, returning = Promise.resolve(), astray = false;
   let draft = {}, pings = 0, pongs = 0;
   // What the relay knows: from 2 on it does not wait for the comparison of the states, so that frames can be played
   // later than they arrive, and it finds an input delay by itself from the round trips that the players report. From 3
@@ -110,11 +130,22 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     ...(seat.fighter >= span && {home: guests[Math.floor(seat.fighter / span) - 1]})});
   const inward = ({home, ...seat}) => ({...seat, fighter: seat.fighter + span * (guests.indexOf(home) + 1)});
   const same = (some = [], others = []) => some.join() === others.join();
+  const titles = sets => sets.map(of => of.startsWith('guest:') ? editions[of.slice(6)] + ' 的角色' : editions[of]).join('、');
+  const megabytes = bytes => (bytes / 1e6).toFixed(1);
+  // How long so many bytes from others will take, if that is known.
+  function wait(bytes) {
+    const seconds = bytes / exchange.speed();
+    return !Number.isFinite(seconds) ? '' : seconds < 55 ? `，大约还要 ${5 * Math.ceil(seconds / 5)} 秒` : `，大约还要 ${Math.ceil(seconds / 60)} 分钟`;
+  }
+  const holders = of => room.players.filter(({share}, seat) => seat !== room.slot && window.lends(share, of))
+    .map(({id, connected}) => ({id, away: !connected}));
   function home() {
     byId('netTitle').textContent = '联机游戏';
+    // Without all files of an edition there cannot be a room of one's own.
+    const here = Object.fromEntries(Object.entries(editions).filter(([key]) => !game.lacksFiles(key)));
     main.innerHTML = `<div class="fields">
       <label>昵称<input id="netName" maxlength="16" autocomplete="off" value="${esc(name)}"></label>
-      <label>创建房间的版本${select('edition', '游戏版本', editions, game.getEdition())}</label>
+      <label>创建房间的版本${select('edition', '游戏版本', here, game.getEdition())}</label>
       <label class="check"><input id="netGuests" type="checkbox"><span id="netGuestsLabel"></span></label>
     </div>
     <button class="primary" id="netCreate">创建房间</button>
@@ -128,7 +159,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       <input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}">
       <label class="check"><input id="netDirect" type="checkbox"><span>尽量直连</span></label>
       <small>回滚对局中同时与队友、对手的网页直接收发，延迟通常更低。他们能看到你的网络地址。关掉后只经过联机服务。</small>
+      <label class="check"><input id="netShare" type="checkbox"><span>把游戏文件传给缺少的人</span></label>
+      <small>房间里有人的网站没有这个版本时，由你的网页经联机服务传给他。会占用你的上传带宽，最多约 30 MB。</small>
     </details>`;
+    byId('netShare').checked = sharing;
+    byId('netShare').onchange = ({target}) => {
+      sharing = target.checked;
+      try { localStorage.setItem('lf2_net_share', sharing ? 'on' : 'off'); } catch {}
+    };
     byId('netDirect').checked = direct;
     byId('netDirect').onchange = ({target}) => {
       direct = target.checked;
@@ -139,7 +177,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     let wish = game.getGuests().length > 0;
     along.onchange = () => { wish = along.checked; };
     edition.onchange = () => {
-      along.disabled = !game.guestsFor(edition.value).length;
+      const others = game.guestsFor(edition.value);
+      along.disabled = !others.length || others.some(key => game.lacksFiles('guest:' + key));
       along.checked = wish && !along.disabled;
       byId('netGuestsLabel').textContent = '带上' + (game.guestLabel(edition.value) ?? '别的版本的角色');
     };
@@ -184,7 +223,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // ready. One who is `eager` has asked to be, and will be as soon as the files are here.
   function collect() {
     const {players, config: {mode, map, bots}} = view();
-    const ids = [...new Set([...players, ...bots].map(seat => seat.fighter))];
+    // Who is still getting files has not chosen yet.
+    const ids = [...new Set([...players.filter(({stale}) => !stale), ...bots].map(seat => seat.fighter))];
     const wanted = [mode ? 'stage' : 'map', map, ...ids].join();
     if (wanted === lineup) return;
     lineup = wanted;
@@ -228,6 +268,58 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (new Set(players.map(p => p.rb)).size > 1) return {why: '各人的回滚版本不同，本局改用锁步。'};
     return {rollback: true};
   }
+  // What is missing, before this player gets it from the others.
+  function renderAsking() {
+    const {sets} = asking, whole = sets.reduce((sum, of) => sum + weights[of], 0);
+    main.innerHTML = `<div class="fetch">
+      <b>这个网站没有 ${esc(titles(sets))}</b>
+      <span>房间里的人可以传给你，经联机服务转交，最多约 ${whole} MB。</span>
+      <small>先取玩法数据，随后就能进房间选角色，图片和声音在准备的时候接着取。取到的文件存在这个浏览器里，下次不用再传。</small></div>
+    <footer><button id="netLeave">取消连接</button><div class="spacer"></div><button id="netFetch" class="primary">取文件并加入</button></footer>`;
+    byId('netLeave').onclick = leave;
+    byId('netFetch').onclick = () => {
+      const {done} = asking;
+      asking = null;
+      agreed = [...new Set([...agreed, ...sets])];
+      try { localStorage.setItem('lf2_net_fetch', agreed.join()); } catch {}
+      render();
+      done();
+    };
+  }
+  // The room, as long as this page cannot play in it yet.
+  function renderFetching() {
+    const {players, slot} = room;
+    byId('netTitle').textContent = [target.edition, ...guests].map(key => editions[key]).join(' ＋ ') + ' · 正在取文件';
+    main.innerHTML = `<div class="row"><span>房间号 <strong>${esc(room.code)}</strong></span><div class="spacer"></div><small>${players.length} / 4 人</small></div>
+    <div class="seats">${players.map((player, i) => `<div class="seat">
+      <b>P${i + 1}</b><span title="${esc(player.name)}">${esc(player.name)}${i === slot ? ' <small>我</small>' : ''}${i ? '' : ' <small>房主</small>'}</span>
+      <span>${fetching.sets.some(of => window.lends(player.share, of)) ? '可以传给你' : ''}</span><span></span>
+      <span><small>${!player.connected ? '掉线' : player.stale ? '取文件' : '已就绪'}</small></span></div>`).join('')}</div>
+    <div class="fetch"><b id="netFetchWhat"></b><progress id="netFetchBar" max="1"></progress><small id="netFetchLeft"></small></div>
+    <footer><button id="netLeave">退出房间</button></footer>`;
+    byId('netLeave').onclick = leave;
+    showFetching();
+  }
+  function showFetching() {
+    const what = byId('netFetchWhat'), bar = byId('netFetchBar'), left = byId('netFetchLeft');
+    if (!what || !fetching) return;
+    const {of, here = 0, total = 0, loading, sets} = fetching;
+    what.textContent = loading ? '玩法数据已到齐，正在载入' : `正在取 ${titles([of ?? sets[0]])} 的玩法数据`;
+    const trouble = exchange.trouble();
+    left.textContent = loading ? '' : trouble ? `${trouble}，会自动再试` : total ? `${megabytes(here)} / ${megabytes(total)} MB${here < total ? wait(total - here) : ''}` : '正在读取文件清单';
+    if (total && !loading) bar.value = here / total;
+    else bar.removeAttribute('value');
+  }
+  // The pictures and sounds that come behind the room.
+  function showLeft() {
+    const place = byId('netLeft');
+    if (!place) return;
+    const {bytes} = game.getLoading()?.borrowed ?? {bytes: 0};
+    const nobody = lent.some(of => !exchange.isComplete(of) && !holders(of).some(({away}) => !away));
+    const trouble = nobody ? '能给的人现在不在房间里' : exchange.trouble();
+    place.textContent = !bytes ? '' : trouble ? `图片和声音还差 ${megabytes(bytes)} MB，${trouble}`
+      : `正在从房间里取图片和声音，还差 ${megabytes(bytes)} MB${wait(bytes)}`;
+  }
   function render() {
     clearTimeout(redraw);
     // A button that is replaced while it is held down never gets its click, and neither does the new one. News from the
@@ -236,12 +328,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       redraw = setTimeout(render, 30);
       return;
     }
+    if (asking) return renderAsking();
     if (busy) {
       main.innerHTML = '<footer><button id="netLeave">取消连接</button></footer>';
       byId('netLeave').onclick = leave;
       return;
     }
     if (!room) return home();
+    if (fetching) return renderFetching();
     const current = view(), {slot, players, config: c, phase, edition} = current;
     const {rollback, why, only} = syncing(current);
     const lobby = phase === 'lobby';
@@ -258,20 +352,21 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       const num = i - players.length;
       const tag = bot ? '电脑' : esc(player.name) + (own ? ' <small>我</small>' : '');
       const state = bot ? (editable ? `<button class="remove" data-remove="${num}">移除</button>` : '<small>电脑</small>')
-        : '<span>' + (!player.connected ? '<small>掉线</small>' : links && !own ? `<small id="netWay${i}"></small>` :
+        : '<span>' + (!player.connected ? '<small>掉线</small>' : player.stale ? '<small>取文件</small>' : links && !own ? `<small id="netWay${i}"></small>` :
             player.ready ? '<small class="ready">已准备</small>' : '<small>未准备</small>') +
           (rev >= 2 ? `<small class="trip" id="netTrip${i}" title="往返延迟，20 次里有 19 次不超过"></small>` : '') + '</span>';
       const team = c.mode ? '同队' : teams[player.team];
       return `<div class="seat">
         <b>${bot ? 'AI' : 'P' + (i + 1)}</b><span title="${esc(player.name || '电脑')}">${tag}${i === 0 ? ' <small>房主</small>' : ''}</span>
-        ${editable ? cast('fighter-' + i, '角色 ' + (i + 1), player.fighter) : '<span>' + esc(fighters[player.fighter] ?? '未知角色') + '</span>'}
+        ${editable ? cast('fighter-' + i, '角色 ' + (i + 1), player.fighter) : '<span>' + esc(player.stale ? '还没选' : fighters[player.fighter] ?? '未知角色') + '</span>'}
         ${editable && !c.mode ? select('team-' + i, '队伍 ' + (i + 1), {1:teams[1],2:teams[2],3:teams[3],4:teams[4]}, player.team) : '<span>' + team + '</span>'}
         ${state}</div>`;
     });
     const ready = players.length >= 2 && players.every(p => p.ready && p.connected);
     const away = esc(players.filter(p => !p.connected).map(p => p.name).join('、'));
+    const late = esc(players.filter(p => p.stale && p !== mine).map(p => p.name).join('、'));
     const status = match?.rollback && away ? `${away} 掉线了，对局最多再等 45 秒` :
-      lobby ? (eager ? '对局文件到齐后自动准备' : players.length < 2 ? '点击房间号复制，邀请朋友加入' :
+      lobby ? (eager ? '对局文件到齐后自动准备' : players.length < 2 ? '点击房间号复制，邀请朋友加入' : late ? `${late} 还在取这个版本的文件` :
       ready ? (host ? '全员已准备' : '等待房主开始') : '选好角色后请准备，修改规则需重新准备') :
       phase === 'waiting' ? '对局已暂停，掉线席位保留 45 秒' : '每位玩家使用自己的 1P 键位。打开面板时停止本机输入。';
     main.innerHTML = `<div class="row">
@@ -288,6 +383,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     <div class="seats">${seats.join('')}</div>
     <div class="row"><small>${status}</small><div class="spacer"></div>
       ${host && lobby && seats.length < 8 && c.bots.length < 6 ? '<button id="netBot">＋ 添加电脑</button>' : ''}</div>
+    ${lent.length ? '<small id="netLeft"></small>' : ''}
     <footer><button id="netLeave">退出房间</button><div class="spacer"></div>
       ${lobby ? `<button id="netReady"></button>
       ${host ? `<button id="netStart" class="primary" ${ready ? '' : 'disabled'}>开始游戏</button>` : ''}` :
@@ -299,6 +395,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     };
     byId('netLeave').onclick = leave;
     showTrips();
+    showLeft();
     if (!lobby) {
       byId('netBack').onclick = hide;
       return;
@@ -347,26 +444,90 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
   // A room is compatible only when its engine and gameplay data match. The engine says what stands for both, the
   // same way in a browser and on a desktop, so that the two can share a room. It reads the game data themselves:
   // where the files come from and how they were packed makes no difference. The relay only compares it.
-  // The guests count as well, in the order that the room has them in.
-  async function load(edition, along) {
-    if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
-    if (along.length && !same(along, game.guestsFor(edition)))
-      throw new Error(`房间带着“${along.map(key => editions[key] ?? key).join('、')}”的角色，当前网页不支持`);
-    if (game.getEdition() !== edition || !same(along, game.getGuests()) || !game.isReady()) await game.switchEdition(edition, along);
+  // The guests count as well, in the order that the room has them in. `anew`: the files are others than before.
+  async function load({edition, guests: along = []}, anew = false) {
+    if (anew || game.getEdition() !== edition || !same(along, game.getGuests()) || !game.isReady()) await game.switchEdition(edition, along);
     if (!Module._lf2_web_online_play) throw new Error('引擎未更新，请重新构建游戏');
     catalog = JSON.parse(Module.UTF8ToString(Module._lf2_web_online_options()));
     if (!same(along, catalog.guests)) throw new Error('引擎还不能带着别的版本的角色联机，请重新构建游戏');
-    guests = along;
     const data = manifest();
     fighters = Object.fromEntries(catalog.fighters.map(id => {
       const {characters} = id < span ? data : data.guests[Math.floor(id / span) - 1];
       const entry = characters.find(c => c.id === id % span);
       return [id, entry?.nameZh || entry?.name || '角色 ' + id];
     }));
-    const build = Module.UTF8ToString(Module._lf2_web_online_build());
+    build = ownBuild();
+  }
+  const ownBuild = () => Module.UTF8ToString(Module._lf2_web_online_build());
+  // What this page says about itself when it takes a seat.
+  function hello(build, fighter) {
     const rb = Module.rollback?.rules?.(); // The version of its rollback, if it has any that a room can use.
-    return {v: 1, edition, build, name, fighter: catalog.fighters[0], hold: 1, ...(rb && {rb}),
-      ...(rb && direct && window.RTCPeerConnection && {rtc: 1})};
+    return {v: 1, edition: target.edition, build, name, fighter, hold: 1, ...(rb && {rb}),
+      ...(rb && direct && window.RTCPeerConnection && {rtc: 1}), ...(exchange.reachable() && {files: 1, share: exchange.share()})};
+  }
+
+  // Finds out what this page has to get from others before it can play in the room, and loads the edition if that is
+  // nothing. `found` is what the relay says about a room that somebody is about to enter.
+  async function lacking(found) {
+    const {edition, guests = [], build: theirs} = target;
+    const sets = await exchange.lacks(edition, guests, !theirs);
+    // The engine is there in any case, and what stands for it. Files cannot make up for another one.
+    const fits = own => !theirs || own.slice(0, 2) === theirs.slice(0, 2) && own.slice(4, 12) === theirs.slice(4, 12);
+    const stranger = () => new Error('你的网页与房间的引擎版本不同，不能一起玩。请双方都更新到最新');
+    if (!sets.length) {
+      await load(target);
+      if (!theirs || build === theirs) return [];
+      if (!fits(build)) throw stranger();
+      // What others gave may be from another time than what the room has.
+      sets.push(...await exchange.given(edition, guests));
+      if (!sets.length) throw new Error(`这个网站的 ${titles([edition, ...guests.map(guest => 'guest:' + guest)])} 与房间的玩法数据不同，不能一起玩`);
+    } else if (!theirs) throw new Error(`这个网站没有 ${titles(sets)}。先加入有它的房间，把文件取齐`);
+    else if (!fits(ownBuild())) throw stranger();
+    const missing = `这个网站没有 ${titles(sets)}，`;
+    if (!exchange.reachable()) throw new Error(missing + '这个联机服务也不能转交文件');
+    if (exchange.problem()) throw new Error(missing + '也不能向别人取。' + exchange.problem());
+    if (!found) return sets;
+    const none = sets.filter(of => !window.lends(found.share, of));
+    if (none.length) throw new Error(`这个网站没有 ${titles(none)}，房间里现在也没有人能给`);
+    return sets;
+  }
+  // Gets what the engine has to have, and then sits down for good.
+  async function fetchFiles() {
+    const mine = fetching;
+    if (mine.begun) return;
+    mine.begun = true;
+    try {
+      await exchange.take(mine.sets, state => {
+        Object.assign(mine, state);
+        showFetching();
+      });
+      if (fetching !== mine) return;
+      mine.loading = true;
+      showFetching();
+      await load(target, true);
+      if (fetching !== mine) return;
+      if (build !== target.build) {
+        await exchange.forget(mine.sets); // Or it would be the same the next time.
+        throw new Error('取来的文件与房间的玩法数据还是不同，不能一起玩');
+      }
+      fetching = null;
+      if (room && !busy) enterRoom();
+    } catch (error) {
+      if (fetching !== mine || leaving) return;
+      // While the line is broken, the relay hears of it as soon as this page is back.
+      farewell = error.message;
+      if (busy) return;
+      notice(farewell, true);
+      depart();
+    }
+  }
+  // The relay still takes this player for one without the files. The fighter it has for now may not even exist.
+  function enterRoom() {
+    settled = true;
+    send({type: 'select', team: room.players[room.slot].team, fighter: catalog.fighters[0]});
+    send({type: 'build', build});
+    collect();
+    render();
   }
 
   function send(data) {
@@ -555,7 +716,12 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     over = finished = false;
   }
   function receive(m) {
-    if (farewell && m.type !== 'left') return;
+    if (farewell && m.type !== 'left') {
+      // It may have come up while the line was broken. With its seat back, this page can leave.
+      if (m.type === 'seat') depart();
+      else if (m.type === 'error' && !leaving) reset(farewell);
+      return;
+    }
     if (m.type === 'pong') {
       trips = [...trips.slice(-39), (now() - m.time) >>> 0];
       if (m.rtts) reported = m.rtts;
@@ -570,8 +736,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       notice(m.error, true);
       show();
     } else if (m.type === 'seat') {
-      resume = {ticket: m.ticket, edition: game.getEdition(), ...(guests.length && {guests})};
+      resume = {ticket: m.ticket, ...target};
       store('resume', JSON.stringify(resume));
+      exchange.enter({pass: m.pass, holders, most: () => room?.phase === 'lobby' ? 1 << 20 : 256 << 10});
       rev = m.rev ?? 1;
       stun = m.stun;
       trips = []; // Until now this page was busy with loading the edition, which is not the fault of the line.
@@ -589,6 +756,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       }
       m = {...m, players: m.players.map(inward), config: {...m.config, bots: m.config.bots.map(inward)}};
       const entering = busy || adrift, before = room;
+      const giving = () => lent.filter(of => holders(of).some(({away}) => !away)).join(), gave = room && !entering ? giving() : '';
       if (room && m.players.length > room.players.length) notice();
       if (room?.players.length !== m.players.length) reported = []; // The seats have moved up.
       // Everybody has to look at new rules or players before being ready. The host has seen the rules already.
@@ -596,7 +764,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
           m.slot && JSON.stringify(room.config) !== JSON.stringify(m.config)) eager = false;
       room = m;
       busy = adrift = false;
-      if (m.phase === 'lobby') {
+      if (giving() !== gave) game.retryFiles();
+      if (fetching) fetchFiles();
+      else if (!settled) enterRoom();
+      if (m.phase === 'lobby' && !fetching) {
         collect();
         // Another player has changed fighter after this one was ready. A change of one's own is on the way until the relay
         // has answered.
@@ -618,6 +789,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       }
       render();
       if (m.phase === 'waiting' || entering && !match?.rollback) show();
+    } else if (m.type === 'give') {
+      exchange.give(m.id);
     } else if (m.type === 'prepare') {
       prepare(m);
     } else if (m.type === 'ended') {
@@ -694,7 +867,9 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     disconnect();
     stopMatch();
     adrift = false;
-    resume = room = null;
+    resume = room = asking = fetching = opened = null;
+    const part = lent.filter(of => !exchange.isComplete(of));
+    exchange.leave();
     farewell = broken = undefined;
     lineup = '';
     eager = false;
@@ -705,6 +880,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     render();
     notice(error, !!error);
     if (unseen) show();
+    if (lent.length) {
+      astray = true;
+      returning = goBack(part).catch(() => {}).finally(() => { astray = false; });
+    }
+    lent = [];
+  }
+  // Without the room nothing more comes from the others, and a part of an edition is not worth playing.
+  async function goBack(part) {
+    if (game.isReady() && !game.getLoading()?.borrowed.bytes) return;
+    await game.switchEdition(before.edition, before.guests);
+    if (!room && !busy && part.length && !message.textContent) notice(`${titles(part)} 还没有取齐，已换回原来的版本。下次进有它的房间时接着取`);
   }
   function leave() {
     if (!room || socket?.readyState !== WebSocket.OPEN) return reset();
@@ -734,9 +920,10 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       render();
       show();
     }
-    retry = setTimeout(() => connect('resume', resume.edition, resume.guests), 1200);
+    retry = setTimeout(() => connect('resume', resume), 1200);
   }
-  function connect(type, edition, along = []) {
+  // `aim` is the room that this page wants to have or comes back to. Of one that it enters the relay tells more.
+  function connect(type, aim) {
     disconnect();
     let ws;
     try {
@@ -746,13 +933,42 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     } catch { return reset('请输入有效的 ws:// 或 wss:// 服务地址'); }
     store('server', server);
     lastMessage = Date.now();
-    const join = async (action, key, along) => {
+    const join = async ({edition, guests: along = [], build: theirs}, found) => {
       try {
-        notice('正在校验 ' + editions[key] + ' 的游戏数据…');
-        const base = await load(key, along);
+        if (!Object.hasOwn(editions, edition)) throw new Error('无法识别的游戏版本');
+        if (along.length && !same(along, game.guestsFor(edition)))
+          throw new Error(`房间带着“${along.map(key => editions[key] ?? key).join('、')}”的角色，当前网页不支持`);
+        notice('正在校验 ' + editions[edition] + ' 的游戏数据…');
+        // Going back may still need something that is complete, which does not count in a room, see lend().
+        await returning;
         if (socket !== ws) return;
-        if (action === 'resume') send({...base, type: action, ticket: resume.ticket, ...(match?.rollback && {game: match.game})});
-        else if (action === 'join') send({...base, type: action, code});
+        await (opened ??= exchange.prepare(server, sharing));
+        if (socket !== ws) return;
+        guests = along;
+        target = {edition, ...(along.length && {guests}), ...(theirs && {build: theirs})};
+        lent = await exchange.given(edition, along);
+        if (socket !== ws) return;
+        // What has begun before the line broke goes on.
+        const sets = fetching ? [] : await lacking(found);
+        if (socket !== ws) return;
+        if (sets.length) {
+          if (!sets.every(of => agreed.includes(of))) {
+            notice();
+            await new Promise(done => {
+              asking = {sets, done};
+              render();
+            });
+            if (socket !== ws) return;
+          }
+          notice('正在加入房间…');
+          fetching = {sets};
+        } else if (!fetching) target.build = build;
+        settled = !fetching;
+        // The relay lets somebody in whose game data are still to come. For them there are only zeros.
+        const base = fetching ? hello(ownBuild().slice(0, 2) + theirs.slice(2, 4) + ownBuild().slice(4, 12).padEnd(60, '0'), 1)
+          : hello(build, catalog.fighters[0]);
+        if (type === 'resume') send({...base, type, ticket: resume.ticket, ...(match?.rollback && {game: match.game})});
+        else if (type === 'join') send({...base, type, code});
         else send({...base, type:'create', ...(guests.length && {guests}), config:{mode:0, map:defaultMap(0), difficulty:1, delay:3, auto:true, hp:500, bots:[], rollback:true}});
       } catch (err) {
         if (socket === ws) reset(err.message);
@@ -762,14 +978,14 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (socket !== ws) return;
       beat();
       if (type === 'join') send({v:1, type:'lookup', code});
-      else join(type, edition, along);
+      else join(aim);
     };
     ws.onmessage = event => {
       if (socket !== ws) return;
       lastMessage = Date.now();
       attempt(() => {
         const m = JSON.parse(event.data);
-        if (m.type === 'found' && type === 'join' && busy && code === m.code) join('join', m.edition, m.guests ?? []);
+        if (m.type === 'found' && type === 'join' && busy && code === m.code) join(m, m);
         else receive(m);
       });
     };
@@ -782,6 +998,8 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       if (Date.now() - lastMessage > 9000) return reconnect();
       beat();
       keepUp();
+      showLeft();
+      showFetching();
     }, 500);
   }
   // For a page that is not hidden and is not drawn either, or the last frames would never be played.
@@ -799,11 +1017,12 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     if (type === 'join' && !/^\d{6}$/.test(code)) return notice('请输入 6 位房间号', true);
     store('name', name);
     busy = true;
+    if (!astray) before = {edition: game.getEdition(), guests: game.getGuests()};
     lock(true);
     game.unlockAudio();
     notice('正在连接联机服务…');
     render();
-    connect(type, edition, along);
+    connect(type, {edition, guests: along});
   }
   toggle.onclick = window.__lf2OpenOnline = () => {
     if (!game.isReady()) return;
@@ -835,11 +1054,17 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
       try { resume = JSON.parse(read('resume','null')); } catch {}
       if (!resume) return;
       busy = true;
+      before = {edition: game.getEdition(), guests: game.getGuests()};
       lock(true);
       notice('正在恢复联机房间…');
       render();
       show();
-      connect('resume', resume.edition, resume.guests);
+      connect('resume', resume);
+    },
+    // All files of the edition have come. If some were from others, this page can pass them on.
+    filesHere() {
+      showLeft();
+      if (room && lent.length && !fetching && exchange.reachable()) send({type: 'share', share: exchange.share()});
     },
   };
 };

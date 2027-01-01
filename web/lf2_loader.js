@@ -314,6 +314,36 @@
     return [];
   };
 
+  // Whether the engine can look at files that other players give, and can tell a borrowed edition from one of the page's own.
+  Module.canBorrow = function canBorrow() {
+    return !!wasmExports && typeof wasmExports.lf2_web_check_file === 'function' && typeof wasmExports.lf2_web_set_borrowed === 'function';
+  };
+
+  // Says before each loading whether the files of the edition have come from other players. Those of its guests do not
+  // count. An engine that does not know about it never gets such files.
+  Module.setBorrowed = function setBorrowed(borrowed) {
+    if (wasmExports.lf2_web_set_borrowed) wasmExports.lf2_web_set_borrowed(borrowed ? 1 : 0);
+  };
+
+  // What keeps the engine from opening a file that somebody has given: 0 if nothing does, see docs/loading.md. `path` is
+  // that in the manifest, `size` the length there, and `bytes` an ArrayBuffer.
+  Module.checkGiven = function checkGiven(path, bytes, size) {
+    return withTempBytes(enc.encode(path), function (at, len) {
+      return withTempBytes(new Uint8Array(bytes), function (ptr, count) {
+        return wasmExports.lf2_web_check_file(at, len, ptr, count, size);
+      });
+    });
+  };
+
+  // The SHA-256 of an ArrayBuffer in hexadecimal digits, for pages where the browser does not compute it. Null if the
+  // engine cannot either.
+  Module.sha256 = function sha256(bytes) {
+    if (!wasmExports || typeof wasmExports.lf2_web_sha256 !== 'function') return null;
+    return withTempBytes(new Uint8Array(bytes), function (ptr, len) {
+      return utf8ToString(wasmExports.lf2_web_sha256(ptr, len));
+    });
+  };
+
   // What the game needs when, see docs/loading.md. Paths are those of the manifests.
   Module.assetLayers = function assetLayers() {
     return JSON.parse(utf8ToString(wasmExports.lf2_web_asset_layers()));

@@ -465,8 +465,8 @@ const openPage = (page, url) => (async () => {
         .filter(f => f.hp > 0);
       const far = f => Math.abs(f.x - me.x) + 3 * Math.abs(f.z - me.z);
       const foe = foes.sort((a, b) => far(a) - far(b))[0];
-      // In a stage, the next ones come after everybody has gone on to the right.
-      if (!foe) return s.stageMode ? {x: 9, right: true, hit: true} : {hit: true};
+      // In a stage, the next ones come after everybody has gone on to the right. Or the last one is out of sight, on the left.
+      if (!foe) return s.stageMode ? {x: 9, right: beat % 900 < 600, hit: true} : {hit: true};
       // Some hide where the steps below never hit them. When nobody has lost health for long, it jumps about.
       const health = foes.reduce((sum, f) => sum + f.hp, 0), chance = Math.random;
       if (health < calm.health || calm.health === undefined || foes.length !== calm.count) calm = {health, count: foes.length, since: beat};

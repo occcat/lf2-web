@@ -227,10 +227,10 @@ impl Lines {
     pub fn stop(&self, line: Line) {
         self.wish(Wish::Stop(line));
     }
-}
 
-impl Drop for Lines {
-    fn drop(&mut self) {
+    /// Closes the lines, after everything that was asked for so far. Nothing of what [`Self::way`]
+    /// says changes any more.
+    pub fn finish(&mut self) {
         self.wish(Wish::End);
         // The others should hear of it even if the program ends now. The last one to let go may be
         // the thread itself.
@@ -238,6 +238,12 @@ impl Drop for Lines {
         if let Some(thread) = thread.filter(|t| t.thread().id() != std::thread::current().id()) {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Lines {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 

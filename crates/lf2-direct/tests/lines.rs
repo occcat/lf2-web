@@ -125,6 +125,23 @@ fn datagrams_go_both_ways() {
 }
 
 #[test]
+fn the_end_comes_after_everything_that_was_to_be_sent() {
+    let mut pair = Pair::new(Kind::Datagrams);
+    pair.open();
+    let caller = &mut pair.caller;
+    for n in 0..30u8 {
+        caller.lines.datagram(caller.line, vec![n; 48]);
+    }
+    caller.lines.finish();
+    let sent = caller.lines.way(caller.line).unwrap().sent;
+    assert_eq!((sent.messages, sent.bytes), (30, 30 * 48));
+    // It can still be asked for more, in vain.
+    caller.lines.datagram(caller.line, vec![1]);
+    caller.lines.finish();
+    assert_eq!(caller.lines.way(caller.line).unwrap().sent, sent);
+}
+
+#[test]
 fn an_answer_arrives_in_order_behind_its_length() {
     let mut pair = Pair::new(Kind::Files);
     pair.open();

@@ -159,7 +159,6 @@ impl TitleScene {
                 || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Attack)
                 || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
                 || input.is_vk_just_pressed(VirtualKey::Escape)
-                || input.is_mouse_lbutton_just_pressed()
             {
                 self.about_open = false;
                 actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
@@ -299,5 +298,27 @@ mod tests {
         assert!(!title.about_open);
         assert!(!actions.contains(&HostAction::RequestQuit));
         assert!(tap(&mut title, VirtualKey::Escape).contains(&HostAction::RequestQuit));
+    }
+
+    #[test]
+    fn a_click_does_not_close_the_text_about_the_game() {
+        let ctrl = ControlConfig::authentic_defaults();
+        let slots = [CharSlotUi::default(); 8];
+        let mut title = TitleScene::new();
+        let mut input = InputState::new();
+        title.about_open = true;
+        // Wherever it is, see `crate::scenes`.
+        for (x, y) in [(20, 20), (400, 300), (780, 560)] {
+            input.on_mouse_move(x, y);
+            input.on_mouse_left(true);
+            input.on_mouse_left(false);
+            let actions = title.update(Edition::Kate1, false, &mut input, &ctrl, &slots);
+            input.end_tick();
+            assert!(title.about_open, "a click at ({x}, {y}) closed it");
+            assert_eq!(actions, vec![]);
+        }
+        input.on_key_down(VirtualKey::Escape.as_u8(), false);
+        title.update(Edition::Kate1, false, &mut input, &ctrl, &slots);
+        assert!(!title.about_open);
     }
 }

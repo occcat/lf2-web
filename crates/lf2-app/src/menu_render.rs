@@ -462,7 +462,7 @@ pub fn render_title(
     }
 
     if title.about_open {
-        let hint = "Enter, Esc or click to close";
+        let hint = "Enter or Esc to close";
         render_text_panel(renderer, about_lines(edition), hint);
     }
 }

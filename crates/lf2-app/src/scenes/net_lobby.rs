@@ -756,7 +756,8 @@ impl NetLobbyScene {
             self.state,
             NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting
         ) {
-            if k_defend || input.is_mouse_lbutton_just_pressed() {
+            // A click on the empty page is not a way back, see `crate::scenes`.
+            if k_defend {
                 return self.cancel_and_exit();
             }
             return Vec::new();
@@ -764,7 +765,7 @@ impl NetLobbyScene {
 
         if self.state == NetLobbyState::ClientIpInput {
             // The keys of the players type here, only Escape, Enter and the arrows are free.
-            if is_escape(input, ctrl) || input.is_mouse_lbutton_just_pressed() {
+            if is_escape(input, ctrl) {
                 self.state = NetLobbyState::Menu;
                 return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
             }
@@ -860,6 +861,78 @@ mod tests {
         let actions = lobby.update(false, input, &ctrl, &slots);
         input.end_tick();
         actions
+    }
+
+    /// Clicks at `(x, y)`, then runs one tick.
+    fn click_at(
+        lobby: &mut NetLobbyScene,
+        input: &mut InputState,
+        (x, y): (i16, i16),
+    ) -> Vec<HostAction> {
+        let ctrl = ControlConfig::authentic_defaults();
+        let slots = [CharSlotUi::default(); 8];
+        input.on_mouse_move(x, y);
+        input.on_mouse_left(true);
+        input.on_mouse_left(false);
+        let actions = lobby.update(false, input, &ctrl, &slots);
+        input.end_tick();
+        actions
+    }
+
+    #[test]
+    fn a_click_on_the_empty_page_is_not_a_way_back() {
+        const ENTER: u8 = VirtualKey::Return.as_u8();
+        const ESCAPE: u8 = VirtualKey::Escape.as_u8();
+        const EMPTY: [(i16, i16); 3] = [(20, 20), (400, 560), (780, 300)];
+        let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+
+        // Next to the choices of the menu.
+        for at in EMPTY {
+            assert_eq!(click_at(&mut lobby, &mut input, at), vec![]);
+            assert_eq!(lobby.state, NetLobbyState::Menu);
+        }
+
+        // While an address is typed, and what was typed stays.
+        lobby.cursor = 1;
+        tap(&mut lobby, &mut input, ENTER);
+        for vk in [b'1', b'0'] {
+            tap(&mut lobby, &mut input, vk);
+        }
+        for at in EMPTY {
+            assert_eq!(click_at(&mut lobby, &mut input, at), vec![]);
+            assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
+            assert_eq!(lobby.ip_input.text, "10");
+        }
+        assert_eq!(tap(&mut lobby, &mut input, ESCAPE), vec![cancel]);
+        assert_eq!(lobby.state, NetLobbyState::Menu);
+
+        // While the other side is waited for.
+        for waiting in [NetLobbyState::HostWaiting, NetLobbyState::ClientConnecting] {
+            lobby.state = waiting;
+            for at in EMPTY {
+                assert_eq!(click_at(&mut lobby, &mut input, at), vec![]);
+                assert_eq!(lobby.state, waiting);
+            }
+            let left = tap(&mut lobby, &mut input, ESCAPE);
+            assert!(left.contains(&HostAction::NetCancelAndExit), "{left:?}");
+            assert_eq!(lobby.state, NetLobbyState::Menu);
+        }
+
+        // On the pages of a room.
+        for page in [
+            NetLobbyState::RoomServerInput,
+            NetLobbyState::RoomCodeInput,
+            NetLobbyState::RoomConnecting,
+            NetLobbyState::Room,
+        ] {
+            lobby.state = page;
+            for at in EMPTY {
+                assert_eq!(click_at(&mut lobby, &mut input, at), vec![]);
+                assert_eq!(lobby.state, page);
+            }
+        }
     }
 
     #[test]

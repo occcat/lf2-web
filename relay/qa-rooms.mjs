@@ -8,7 +8,7 @@
 // `lead` runs where the browser is. It prints the number that the others need as CODE, then plays the games with them.
 // A seat with a page instead of a program needs a browser too, on another computer than the first one.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
 import {readdirSync, statSync} from 'node:fs';
 import http from 'node:http';
@@ -18,6 +18,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as pause} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
+import {addressTowards, openDetour} from './detour.mjs';
 import {openLink} from './link.mjs';
 import {onlyHas} from './one-edition.mjs';
 import {PROTOCOL} from './rooms.mjs';
@@ -112,10 +113,12 @@ function pressed(frame, host) {
 // What the program asks for by HTTP, which are the files of others, goes through as it is.
 // `without` is an ability that the program has and does not tell the relay about, like an older one.
 // `lost` is when the line breaks, in seconds after the start of the match, and for how many milliseconds. If it is
-// `silent`, both ends still take it for open, and nothing gets through any more.
-async function between({via, rules, lockstep, without, lost}, {checked, back}) {
-  const lines = new Set();
-  let lostAt, until = 0, broken = !lost;
+// `silent`, both ends still take it for open, and nothing gets through any more. `cut` does the same to the direct ways of
+// the program and leaves the line alone: in the `match` after five seconds, or while `files` come, after some megabytes.
+// Nobody here answers when the program asks for its own address, so others only find it in the same network.
+async function between({via, rules, lockstep, without, lost, cut}, {checked, back, seen}) {
+  const lines = new Set(), detour = cut && openDetour({address: await addressTowards(args.relay), most: cut === 'files' ? 4e6 : Infinity});
+  let lostAt, until = 0, broken = !lost, players = [], trips;
   const lose = () => {
     lostAt = Date.now();
     until = lostAt + lost.ms;
@@ -137,8 +140,14 @@ async function between({via, rules, lockstep, without, lost}, {checked, back}) {
     link.on('message', m => {
       if (line.mute) return;
       if (m.type === 'go' && !broken) broken = setTimeout(lose, lost.at * 1000);
+      if (m.type === 'go' && cut === 'match') setTimeout(detour.cut, 5000);
       if (m.type === 'seat' && lostAt) back(Date.now() - lostAt);
-      socket.write(JSON.stringify(m) + '\n');
+      if (m.type === 'room') ({players} = m);
+      if (m.type === 'prepare') seen({able: players.map(({rtc}) => Number(!!rtc))});
+      if (m.type === 'pong' && m.rtts) trips = m.rtts;
+      const write = m => socket.write(JSON.stringify(m) + '\n');
+      if (m.type === 'signal' && detour) detour.pass(m, false, write);
+      else write(m);
     });
     link.on('close', () => { lines.delete(line); socket.destroy(); });
     const hangUp = () => line.mute || link.close();
@@ -155,13 +164,16 @@ async function between({via, rules, lockstep, without, lost}, {checked, back}) {
       delete m[without];
       if (m.type === 'input') m.keys |= pressed(m.frame, host);
       if (m.type === 'check' || m.type === 'finish') checked(m);
-      link.send ? link.send(m) : early.push(m);
+      if (m.type === 'signal' && detour) detour.pass(m, true, link.send);
+      else link.send ? link.send(m) : early.push(m);
     }).on('error', () => {}); // The program may reset the line when it exits, and readline reports that once more.
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {address: '127.0.0.1:' + server.address().port, close: () => {
     if (lost) clearTimeout(broken);
+    if (trips) seen({trips});
+    detour?.close();
     server.close();
     lines.forEach(line => line.link.close());
   }};
@@ -170,6 +182,8 @@ async function between({via, rules, lockstep, without, lost}, {checked, back}) {
 // How often rollback has corrected something, and how many frames it has played again for that.
 const corrected = ({totalRollbacks, totalResimFrames}) => [totalRollbacks, totalResimFrames];
 
+const rounded = ms => ms === null ? null : Math.round(ms);
+
 // How many bytes the files in `folder` have.
 const sizeOf = folder => readdirSync(folder, {recursive: true}).map(name => statSync(path.join(folder, name)))
   .reduce((sum, file) => sum + (file.isFile() ? file.size : 0), 0);
@@ -177,20 +191,25 @@ const sizeOf = folder => readdirSync(folder, {recursive: true}).map(name => stat
 // Plays one game with the desktop program of this computer and tells `lead` what the program says about it. With `bare`
 // the program has the files of that edition only, and gets the others from the room. With `stay` somebody else may still
 // need files after the match, so it comes back and sits there until `lead` stops it. If there is no page to keep the room
-// (`apart`), it opens another one for that, and `lead` tells the others.
-async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep, without, lost, bare, stay, apart}, tell) {
+// (`apart`), it opens another one for that. One that `waits` is told by `lead` where to come back for the rest of its
+// files. The `direct` ways can be turned 'off'.
+async function join({id, edition, guests, code, fighter, home, team, via, rules, lockstep, without, lost, cut, direct, bare, stay, apart,
+  waits}, tell) {
   // Whatever comes in, nothing but these goes to the program.
   assert.ok([edition, ...guests ?? [], home ?? edition, bare ?? edition].every(e => editions.includes(e)));
   assert.ok(code === undefined || /^\d{6}$/.test(code));
   assert.ok(Number.isInteger(fighter) && Number.isInteger(team) && [undefined, 'tcp', 'udp', 'http'].includes(via));
   const checks = [], place = bare && onlyHas(args.assets, bare), began = performance.now();
-  const middle = via && await between({via, rules, lockstep, without, lost},
-    {checked: m => checks.push([m.frame, m.hash]), back: away => tell({id, away})});
+  const middle = via && await between({via, rules, lockstep, without, lost, cut},
+    {checked: m => checks.push([m.frame, m.hash]), back: away => tell({id, away}), seen: notes => tell({id, ...notes})});
   let child, stopped = false, room = code, last = '', whole, stranger, move;
+  let straight = null; // How many bytes of files came directly, in all visits. Older programs do not tell.
   const moved = new Promise(done => { move = done; });
   // `hear` gets every line that the program says about its room, and `read` those of its log.
   const run = (relay, more, hear = () => {}, read = () => {}) => {
+    let before = 0;
     child = spawn(args.program, ['--headless', '--no-audio', ...(place ? place.args : ['--assets', args.assets]),
+      ...(direct === 'off' && canBeOff() ? ['--no-direct'] : []),
       '--edition', bare ?? edition, '--room-relay', relay, '--room-name', args.name,
       '--room-fighter', `${home ?? edition}:${fighter}`, '--room-team', String(team), ...more],
       {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
@@ -198,18 +217,28 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
     createInterface({input: child.stderr}).on('line', line => {
       say({id, log: line});
       if (/ got [\d.]+ MB of files in /.test(line)) whole ??= Math.round((performance.now() - began) / 1000);
+      const ways = JSON.parse(line.match(/\] ways (\{.*\})$/)?.[1] ?? '{}');
+      for (const {seat, open, via, trip, direct, relay} of ways.seats ?? []) {
+        tell({id, way: [seat, open.slice(0, 6).map(rounded), via, rounded(trip), ...direct, ...relay]});
+      }
+      if (ways.for === 'files') {
+        const {took, gave, open, via, trip} = ways;
+        straight += took[0] - before; // It counts from the beginning of this visit.
+        [before] = took;
+        tell({id, near: [open.slice(0, 6).map(rounded), via, rounded(trip)], gave});
+      }
       read(line);
       last = line;
     });
     return once(child, 'close').then(([exit]) => exit);
   };
-  const direct = args.relay + ':' + args.tcp;
+  const there = args.relay + ':' + args.tcp;
   // After a match with files from others: gets the rest of them in another visit to the room, and sees in a third one that
   // nothing has to come any more.
   const useTaken = async () => {
     const visit = async (done, seconds) => {
       let asked = false;
-      const exit = run(direct, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
+      const exit = run(there, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
       exit.then(() => { child.gone = true; });
       for (const end = Date.now() + seconds * 1000; !done() && Date.now() < end && !child.gone && !stopped;) await pause(200);
       assert.ok(!child.gone, 'the program ended early: ' + last);
@@ -218,7 +247,7 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
       return asked;
     };
     let visits = 1;
-    if (apart) room = await moved;
+    if (waits) room = await moved;
     if (whole === undefined) {
       visits++;
       await visit(() => whole !== undefined, 600);
@@ -226,10 +255,10 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
     assert.ok(whole !== undefined, 'the files have not all come');
     const bytes = sizeOf(place.borrowed), since = Date.now();
     assert.ok(!await visit(() => Date.now() > since + 8000, 20), 'it has asked for files again');
-    return {took: [whole, bytes, visits, 0, sizeOf(place.borrowed)]};
+    return {took: [whole, bytes, visits, straight, sizeOf(place.borrowed)]};
   };
   const create = [...(guests ? ['--guests', guests.join()] : []), '--room-create'];
-  run(middle?.address ?? direct, ['--room-ready', ...(code ? ['--room-join', code] : create)], said => {
+  run(middle?.address ?? there, ['--room-ready', ...(code ? ['--room-join', code] : create)], said => {
     room = said.room;
     tell({id, ...said});
   }, line => {
@@ -249,15 +278,22 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
       [exit, last] = [1, error.message];
     }
     tell({id, exit, checks: checks.length, last: last.replace(/[^\x20-\x7e]/g, '?').slice(0, 120)});
-    if (stay && !stopped) await run(direct, apart ? create : ['--room-join', room], ({room}) => tell({id, again: room}));
+    if (stay && !stopped) await run(there, apart ? create : ['--room-join', room], ({room}) => tell({id, again: room}));
     place?.remove();
   }).catch(error => say({id, error: error.message}));
   return {kill: () => { stopped = true; child.kill(); }, move};
 }
 
+// Whether the program knows how to do without the direct way. Before it did, there was none.
+let help;
+const canBeOff = () => {
+  help ??= spawnSync(args.program, ['--help'], {encoding: 'utf8', windowsHide: true, timeout: 20000}).stdout ?? '';
+  return help.includes('--no-direct');
+};
+
 async function seat() {
   const line = await control(args.name, args.control);
-  say({ready: args.name, platform: process.platform, arch: process.arch});
+  say({ready: args.name, platform: process.platform, arch: process.arch, ...(args.program && {canBeOff: canBeOff()})});
   const running = new Map();
   try {
     if (!args.program) await browse(openPage, args.page);
@@ -307,14 +343,14 @@ async function openBare(edition) {
 // to the room without a transfer, and a versus match without a relay, but no stage.
 async function useTaken(seat) {
   while (!await browse(allHere));
-  const took = await browse(taken);
+  const took = await browse(taken), ways = await browse(passed);
   await browse(leave);
   await browse(enter, seat);
   while (!await browse(allHere));
   const more = (await browse(taken))[1];
   await browse(leave);
   await browse(openPage, `http://127.0.0.1:${args.bare}/?ed=${seat.edition}${seat.guests ? '&guest=' + seat.guests : ''}`);
-  return {took: [...took, more], local: await browse(alone)};
+  return {took: [...took, more], ...ways, local: await browse(alone)};
 }
 
 // Plays one game with the page of this computer, as somebody who joins the room, and tells `lead` about it.
@@ -345,7 +381,8 @@ function visit(order, tell) {
     }
     const page = await theEnd(() => stopped);
     tell({id, ...votes(page)});
-    tell({id, corrected: page.corrected, away: page.away, direct: page.direct, still: page.still});
+    tell({id, corrected: page.corrected, away: page.away, still: page.still});
+    for (const way of page.ways) tell({id, way});
     tell({id, shown: page.shown.slice(0, 8)});
     if (page.lacking.length) tell({id, lacking: page.lacking.slice(0, 8)});
     if (bare) {
@@ -353,6 +390,7 @@ function visit(order, tell) {
       await browse(openPage, args.page);
     } else {
       while (order.stay && !stopped) await pause(500); // Somebody may still need files.
+      tell({id, ...await browse(passed)});
       await browse(leave);
     }
     tell({id, exit: 0, checks: page.checks});
@@ -390,18 +428,38 @@ const openPage = (page, url) => (async () => {
   await page.goto(url);
   await page.waitForFunction(() => window.__lf2KateWeb?.isReady(), undefined, {timeout: 60000});
   return page.evaluate(() => {
-    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: [], files: [0, 0, 0], gave: 0}, now = () => performance.now();
-    // How many bytes of files have come from others, in how many answers, and how many bytes of that came directly. And
-    // how many this page has given to others by the relay.
+    // `files` tells how many bytes of files have come from others, in how many answers, and how many bytes of that came
+    // directly. `gave` is what this page has given to others, directly and by the relay. `ways` has the direct connections
+    // of the match, `near` those for files, and `relay` what has come from each seat by the relay and has gone there.
+    const qa = window.qa = {errors: [], plan: {}, until: 0, ways: [], near: [], relay: {}, trips: [], files: [0, 0, 0], gave: [0, 0]};
+    const now = () => performance.now();
     const get = window.fetch;
     window.fetch = async (...request) => {
       const res = await get(...request);
-      if (/\/files\/give$/.test(res.url) && res.ok) qa.gave += new Blob([request[1].body]).size;
+      if (/\/files\/give$/.test(res.url) && res.ok) qa.gave[1] += new Blob([request[1].body]).size;
       if (/\/files\/want$/.test(res.url) && res.ok) {
         qa.files[0] += Number(res.headers.get('Content-Length'));
         qa.files[1]++;
       }
       return res;
+    };
+    // Counts a datagram and its bytes.
+    const passed = (seat, at, data) => {
+      const counts = qa.relay[seat] ??= [0, 0, 0, 0];
+      counts[at]++;
+      counts[at + 1] += Math.floor(data.replace(/=+$/, '').length * 3 / 4);
+    };
+    // A page describes a connection to whom it is for, so this tells where each of them leads. The description comes in
+    // several texts, see web/direct.js. Those about files have one more letter in front.
+    let described = '';
+    const leads = ({game, to, data}) => {
+      const text = game === undefined ? data.slice(1) : data;
+      described += text.slice(1);
+      if (text[0] !== '0') return;
+      const {sdp} = JSON.parse(atob(described.replace(/-/g, '+').replace(/_/g, '/')));
+      described = '';
+      const way = sdp && [...qa.ways, ...qa.near].find(({peer}) => peer.localDescription?.sdp === sdp);
+      if (way) way.to = to;
     };
     window.WebSocket = class extends WebSocket {
       constructor(address) {
@@ -411,10 +469,14 @@ const openPage = (page, url) => (async () => {
           if (this.mute) return event.stopImmediatePropagation();
           const m = JSON.parse(event.data);
           if (m.type === 'prepare') {
-            Object.assign(qa, {prepare: m, checks: [], pressed: 0, finish: null, ended: null, corrected: null, ways: [],
-              away: null, shown: [], seen: null, began: 0, notice: null, still: [0, 0]});
+            Object.assign(qa, {prepare: m, checks: [], pressed: 0, finish: null, ended: null, corrected: null, ways: [], relay: {},
+              trips: [], rtts: null, away: null, shown: [], seen: null, began: 0, notice: null, still: [0, 0]});
           } else if (m.type === 'error') qa.errors.push(m.error);
           else if (m.type === 'room') qa.room = m;
+          else if (m.type === 'pong') {
+            qa.trips.push(Math.round(now() - m.time));
+            qa.rtts = m.rtts;
+          } else if (m.type === 'dgram') for (const data of m.data) passed(m.from, 0, data);
           else if (m.type === 'seat' && qa.lostAt) [qa.away, qa.lostAt] = [Math.round(now() - qa.lostAt), 0];
           else if (m.type === 'ended' && !qa.ended) { // Another one follows when a desktop program leaves after the match.
             qa.ended = {...m, after: qa.began && Math.round((now() - qa.began) / 100) / 10};
@@ -433,37 +495,57 @@ const openPage = (page, url) => (async () => {
         if (m.type === 'check') qa.checks.push([m.frame, m.hash]);
         if (m.type === 'finish') [qa.finish, qa.corrected] = [m, qa.prepare.rollback ? Module.rollback.stats() : null];
         if (m.type === 'input' && m.keys) qa.pressed++;
+        if (m.type === 'dgram') for (const [to, data] of m.out) passed(to, 2, data);
+        if (m.type === 'signal') leads(m);
         super.send(text);
       }
       close() {
         if (!this.mute) super.close();
       }
     };
-    // The direct connections to other pages, see web/direct.js. Once they are `apart`, new ones do not find a way either.
+    // The direct connections to others, see web/direct.js. Once they are `apart`, new ones do not find a way either.
     window.RTCPeerConnection = class extends RTCPeerConnection {
       constructor(options) {
         super(qa.apart ? {iceServers: [], iceTransportPolicy: 'relay'} : options);
-        this.way = {peer: this, made: now(), open: null, got: 0, sent: 0};
+        this.way = {peer: this, made: now(), open: null, via: null, trips: [], counts: [0, 0, 0, 0]};
       }
       createDataChannel(...options) {
-        const {way} = this, channel = super.createDataChannel(...options), send = channel.send;
-        if (options[0] === 'files') {
-          channel.addEventListener('message', ({data}) => {
-            if (typeof data === 'string') return void qa.files[1]++;
-            for (const i of [0, 2]) qa.files[i] += data.byteLength - 4;
-            if (qa.plan.near !== 'broken' || qa.files[2] < 4e6) return;
-            qa.apart = true;
-            this.close();
-          });
-          return channel;
-        }
-        qa.ways.push(way);
-        channel.addEventListener('open', () => { way.open ??= Math.round(now() - way.made); });
-        channel.addEventListener('message', () => { way.got++; });
-        channel.send = data => { way.sent++; send.call(channel, data); };
+        const {way} = this, channel = super.createDataChannel(...options), send = channel.send, files = options[0] === 'files';
+        qa[files ? 'near' : 'ways'].push(way);
+        channel.addEventListener('open', () => {
+          way.open ??= Math.round(now() - way.made);
+          measure(way);
+        });
+        // Of files only the content counts, which comes in pieces behind a number.
+        const count = (at, data) => {
+          const size = typeof data === 'string' ? 0 : data.byteLength - (files ? 4 : 0);
+          way.counts[at]++;
+          way.counts[at + 1] += size;
+          if (!files) return;
+          if (at) qa.gave[0] += size;
+          else if (size) for (const i of [0, 2]) qa.files[i] += size;
+          else if (/"length"/.test(data)) qa.files[1]++;
+          if (qa.plan.near !== 'broken' || way.counts[1] + way.counts[3] < 4e6) return;
+          qa.apart = true;
+          setTimeout(() => this.close());
+        };
+        channel.addEventListener('message', ({data}) => count(0, data));
+        channel.send = data => {
+          send.call(channel, data);
+          count(2, data);
+        };
         return channel;
       }
     };
+    // What kind of address the other side has, and how long it takes there and back. The first packets may have gone elsewhere.
+    const measure = async way => {
+      const stats = await way.peer.getStats(), transport = [...stats.values()].find(({type}) => type === 'transport');
+      const pair = stats.get(transport?.selectedCandidatePairId);
+      if (!pair) return;
+      way.via = stats.get(pair.remoteCandidateId)?.candidateType ?? null;
+      if (pair.currentRoundTripTime) way.trips.push(Math.round(pair.currentRoundTripTime * 1000));
+    };
+    setInterval(() => [...qa.ways, ...qa.near].filter(({peer}) => peer.connectionState === 'connected').forEach(measure), 1000);
     // What is not here of the enemies in this chapter of a stage, or in a survival game. Music can be late.
     const lacking = ({mode, map}) => {
       const isHere = path => { try { return !!Module.FS.readFile(path); } catch { return false; } };
@@ -488,6 +570,7 @@ const openPage = (page, url) => (async () => {
         document.getElementById('netBack').click();
       };
       after(3, look);
+      if (direct === 'silent') after(9, look);
       if (direct !== 'broken') return;
       after(5, () => {
         qa.apart = true;
@@ -570,8 +653,9 @@ const about = (page, cast) => page.evaluate(async ({edition, guests = []}) => {
   return {fighters, maps: maps.map(m => m.id), stages, build: Module.UTF8ToString(Module._lf2_web_online_build())};
 }, cast);
 
-const plan = (page, {lost, direct, reload, near}) => page.evaluate(plan => { Object.assign(window.qa, {plan, apart: false, gave: 0}); },
-  {lost, direct, reload, near});
+const plan = (page, {lost, direct, reload, near}) => page.evaluate(plan => {
+  Object.assign(window.qa, {plan, apart: false, near: [], gave: [0, 0]});
+}, {lost, direct, reload, near});
 
 // For a page that gets files from others: removes what it has, and waits for what is still missing.
 const forget = async page => {
@@ -585,6 +669,11 @@ const allHere = page => page.waitForFunction(() => window.__lf2KateWeb.isReady()
   undefined, {timeout: 10000}).then(() => true, () => false);
 // How long it took, in seconds, and the bytes and answers, and the bytes that came directly.
 const taken = page => page.evaluate(() => [Math.round((performance.now() - window.qa.asked) / 1000), ...window.qa.files]);
+// The last direct way for files that it had, and how much it has given to others.
+const passed = page => page.evaluate(() => {
+  const {near, gave} = window.qa, {via = null, trips = []} = near.findLast(({open}) => open !== null) ?? {};
+  return {near: near.length ? [near.slice(0, 6).map(({open}) => open), via, trips.length ? Math.min(...trips) : null] : [], gave};
+});
 // What the page can do with such an edition by itself: whether it starts a stage, and a versus match.
 const alone = page => page.evaluate(async () => {
   const {borrowed} = window.__lf2KateWeb.getState();
@@ -596,12 +685,15 @@ const alone = page => page.evaluate(async () => {
 });
 
 // Takes a seat with the panel of the page, in a new room if there is no `code`. Returns the room. A page with a `bare`
-// site is asked before it gets the files, and has the seat for itself once the data are here.
-const enter = async (page, {name, edition, guests, code, server, direct, bare, late}) => {
+// site is asked before it gets the files, and has the seat for itself once the data are here. One that `keeps` its files
+// gives the others none.
+const enter = async (page, {name, edition, guests, code, server, direct, bare, late, keeps}) => {
   if (!await page.evaluate(() => document.getElementById('onlineModal').open)) await page.click('#onlineToggle');
   await page.waitForSelector('#netCreate');
   await page.evaluate(() => { document.querySelector('#netMain details').open = true; });
-  if (await page.evaluate(() => document.getElementById('netDirect').checked) !== (direct !== 'off')) await page.click('#netDirect');
+  for (const [name, on] of [['netDirect', direct !== 'off'], ['netShare', !keeps]]) {
+    if (await page.evaluate(name => document.getElementById(name).checked, name) !== on) await page.click('#' + name);
+  }
   await page.fill('#netName', name);
   await page.fill('#netServer', server);
   if (code) await page.fill('#netCode', code);
@@ -697,6 +789,8 @@ const gone = async page => {
 const everybodyHere = (page, count) => page.waitForFunction(count => window.qa.room.players.length === count, count,
   {timeout: 180000});
 const ready = async page => {
+  // The page is also told that it is over when somebody leaves the room before the match.
+  await page.evaluate(() => { window.qa.ended = null; });
   await page.click('#netReady');
   await page.waitForFunction(() => window.qa.room.players[window.qa.room.slot].ready || window.qa.room.phase !== 'lobby',
     undefined, {timeout: 120000});
@@ -706,11 +800,20 @@ const start = async (page, seconds) => {
   await page.click('#netStart');
 };
 const outcome = page => page.evaluate(() => {
-  const {ended, finish, checks, pressed, prepare, errors, room, corrected, away, shown, ways, seen, notice, still, lacking} = window.qa;
+  const {ended, finish, checks, pressed, prepare, errors, room, corrected, away, shown, ways, relay, trips, rtts, seen, notice, still,
+    lacking} = window.qa;
+  // For each other seat: how long it took to open each direct connection in milliseconds, by what kind of address it goes,
+  // and how long that takes there and back. Then the datagrams that came directly and their bytes, those that went that
+  // way, and the same four numbers for the relay.
+  const middle = numbers => numbers.sort((a, b) => a - b)[numbers.length >> 1] ?? null;
+  const seats = [...new Set([...Object.keys(relay).map(Number), ...ways.map(({to}) => to).filter(Number.isInteger)])].sort();
+  const some = seat => ways.filter(({to}) => to === seat);
   const {onlineFrame, fighters} = window.__lf2KateWeb.getState();
   return {ended, finish, checks: checks?.length, pressed, delay: prepare?.config.delay, rollback: !!prepare?.rollback, errors,
     phase: room?.phase, at: onlineFrame, hp: fighters.map(f => f.hp), hidden: document.hidden, corrected, away, shown, seen,
-    direct: ways.map(({open, got, sent}) => [open, got, sent]), notice, still: still?.map(Math.round), lacking};
+    ways: seats.map(seat => [seat, some(seat).slice(0, 6).map(({open}) => open), some(seat).findLast(({via}) => via)?.via ?? null,
+      middle(some(seat).flatMap(({trips}) => trips)), ...[0, 1, 2, 3].map(i => some(seat).reduce((sum, {counts}) => sum + counts[i], 0)),
+      ...relay[seat] ?? [0, 0, 0, 0]]), trip: middle(trips), trips: rtts, notice, still: still?.map(Math.round), lacking};
 });
 // Waits until the match has ended, or until there is no point in it.
 async function theEnd(stopped) {
@@ -734,8 +837,10 @@ const leave = async page => {
   if (await page.evaluate(() => !!document.getElementById('netLeave'))) await page.click('#netLeave');
   await page.waitForSelector('#netCreate', {timeout: 20000});
   await page.evaluate(() => {
-    const direct = document.getElementById('netDirect');
-    if (!direct.checked) direct.click(); // The browser remembers it.
+    for (const name of ['netDirect', 'netShare']) {
+      const box = document.getElementById(name);
+      if (!box.checked) box.click(); // The browser remembers it.
+    }
     Object.assign(window.qa, {ended: null, finish: null, prepare: null, checks: [], errors: []});
   });
 };
@@ -778,8 +883,9 @@ games.push(...[
 ].map(game => ({guests: [game.edition === 'ntsd' ? 'ver3' : 'ntsd'], stage: 0, ...game})));
 // Matches with rollback in which something goes wrong. `what` is the last part of the name. `lost` tells for each player
 // when the line breaks, in seconds after the start, and for how many milliseconds, see `between`. `without` is a player
-// whose client does not tell an ability, and `reload` one whose page is loaded again. `direct` says that two pages are
-// expected to find the direct way, or that it is 'broken' after a while, or turned 'off'. `reason` is what the others are
+// whose client does not tell an ability, and `reload` one whose page is loaded again. `direct` says that everybody who can
+// is expected to find the direct way, or that a page has 'broken' it after a while, or that it falls 'silent', see
+// `between`, or that it is turned 'off'. `off` is a single player who has turned it off. `reason` is what the others are
 // told when the match is not decided. The health gives time for all that. `quits` tells who leaves the room before the
 // match, and after how many seconds there. `dropped` says that the host sends the guests away again once everybody has
 // chosen, and `steady` that a versus match is in lockstep.
@@ -816,7 +922,7 @@ games.push(...[
   {edition: 'ver3', players: ['web', 'page', 'mac'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
   {edition: 'ver1', guests: ['ntsd'], players: ['web', 'page'], direct: 'on', lost: {page: {at: 5, ms: 6000}}, what: 'direct-page-away'},
   // Who only has the edition in `bare` gets the files from somebody else in the room, here from the other page. The
-  // direct way for that can be `near: 'broken'` after some megabytes.
+  // direct way for that can be `near: 'broken'` or 'silent' after some megabytes. Who `keeps` its files gives none.
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], direct: 'off', bare: {page: 'ver1'}, what: 'page-takes-by-relay'},
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page'], near: 'broken', bare: {page: 'ver1'}, what: 'page-takes-half-by-relay'},
   {edition: 'ver3', guests: ['ntsd'], players: ['web', 'page', 'mac'], bare: {page: 'ver3'}, what: 'page-takes-guests'},
@@ -846,6 +952,33 @@ games.push(...[
   {edition: 'ver3', guests: ['ntsd'], players: ['win', 'mac'], bare: {mac: 'ver1'}, what: 'mac-takes'},
   // Everybody else at once from the only one who has them.
   {edition: 'vanilla', players: ['web', 'mac', 'win', 'extra'], bare: {mac: 'ver1', win: 'ver1', extra: 'ver1'}, what: 'three-take'},
+  {edition: 'ver3', players: ['web', 'mac', 'win', 'extra'], bare: {mac: 'ver1', win: 'ver1', extra: 'ntsd'}, what: 'three-take'},
+  // Desktop programs find the direct way to a page, and to each other. Whoever opens the room only does so in the same
+  // network, see `between`. `extra` is on the computer of `mac`, and `older` is a program from before it could.
+  {edition: 'vanilla', players: ['web', 'mac'], direct: 'on', what: 'direct'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['mac', 'web'], direct: 'on', what: 'direct'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'win'], direct: 'on', what: 'direct'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'win'], direct: 'off', what: 'direct-off'},
+  {edition: 'ntsd', guests: ['ver3'], players: ['web', 'mac', 'win'], direct: 'on', what: 'direct'},
+  {edition: 'ver2', players: ['mac', 'extra'], direct: 'on', what: 'direct'},
+  {edition: 'ver2', players: ['mac', 'extra'], direct: 'off', what: 'direct-off'},
+  {edition: 'vanilla', players: ['web', 'mac', 'win'], direct: 'on', off: 'mac', what: 'direct-without-mac'},
+  {edition: 'ver1', players: ['web', 'mac', 'older'], direct: 'on', what: 'direct-with-older'},
+  {edition: 'ver3', players: ['web', 'mac'], direct: 'broken', what: 'direct-broken'},
+  {edition: 'ver2', guests: ['ntsd'], players: ['web', 'mac'], direct: 'silent', what: 'direct-silent'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['mac', 'extra'], direct: 'silent', what: 'direct-silent'},
+  {edition: 'ver3', players: ['web', 'mac'], direct: 'on', lost: {mac: {at: 5, ms: 6000}}, what: 'direct-mac-away'},
+  {edition: 'vanilla', players: ['web', 'mac'], direct: 'on', lost: {web: {at: 5, ms: 6000}}, what: 'direct-web-away'},
+  // The same for files.
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'mac'], direct: 'off', bare: {mac: 'ver1'}, what: 'mac-takes-by-relay'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'mac'], near: 'broken', bare: {mac: 'ver1'}, what: 'mac-takes-half-by-relay'},
+  {edition: 'ver1', guests: ['ntsd'], players: ['mac', 'web'], near: 'silent', bare: {web: 'ver2'}, what: 'web-takes-half-by-relay'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['mac', 'extra'], near: 'silent', bare: {extra: 'ver1'}, what: 'extra-takes-half-by-relay'},
+  {edition: 'ver1', players: ['mac', 'extra'], bare: {extra: 'vanilla'}, what: 'extra-takes'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'win', 'mac'], keeps: 'web', bare: {mac: 'ver1'}, what: 'mac-takes-from-win'},
+  {edition: 'ver1', players: ['web', 'mac', 'win'], keeps: 'web', bare: {win: 'vanilla'}, what: 'win-takes-from-mac'},
+  {edition: 'ver3', guests: ['ntsd'], players: ['web', 'older', 'mac'], keeps: 'web', bare: {mac: 'ver1'}, what: 'mac-takes-from-older'},
+  {edition: 'ver1', players: ['web', 'mac', 'older'], keeps: 'web', bare: {older: 'vanilla'}, what: 'older-takes-from-mac'},
 ].map(game => ({mode: 0, bots: 2, stage: 0, hp: 1000, ...game})));
 const castOf = ({edition, guests = []}) => [edition, ...guests].join('+');
 for (const [n, game] of games.entries()) {
@@ -873,14 +1006,15 @@ function rulesOf(game, known) {
 }
 
 async function play(game, line, known) {
-  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, near, reload, late,
-    quits = {}, dropped, reason = '对局结束'} = game;
+  const {n, edition, guests, players, mode, via = {}, lost = {}, without = {}, bare = {}, direct, off, near, reload, late,
+    quits = {}, dropped, keeps, reason = '对局结束'} = game;
   const others = players.filter(p => p !== 'web'), here = known[castOf(game)], rules = rulesOf(game, here);
   const lockstep = args.lockstep || !!game.steady;
-  // Somebody has to give the rules to a desktop program that opens the room, and to break its line. And a stage may never
-  // end while a player stands still where no enemy comes.
+  // Somebody has to give the rules to a desktop program that opens the room, and to break its line or its direct ways. And
+  // a stage may never end while a player stands still where no enemy comes.
+  const silent = direct === 'silent' ? 'match' : near === 'silent' && 'files', cutter = silent && others.find(player => !isPage(player));
   for (const player of others) {
-    if (mode || lost[player] || without[player] || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
+    if (mode || lost[player] || without[player] || player === cutter || player === players[0] && (rules || lockstep)) via[player] ??= 'tcp';
   }
   // Whoever needs files gets them from the others, who are in the room until the last one has them.
   const needy = new Set(Object.keys(bare));
@@ -894,16 +1028,20 @@ async function play(game, line, known) {
     const seat = players.indexOf(player), k = n + 11 * seat;
     return late && !isPage(player) ? pick({n}, known[edition], seat, k) : pick(game, here, seat, k);
   };
+  // Whoever still needs files comes back after the match, and has to wait for the one who gives them.
+  const giver = apart ? players[0] : keeps && others.find(player => !bare[player]);
   const from = player => m => m.id === n && m.from === line.players.indexOf(player);
   const hears = (player, test, what, seconds) => line.mail.take(m => from(player)(m) && (test(m) || m.exit !== undefined),
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
   const sit = async (player, code) => {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player];
-    line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player], ...(player === 'page'
-      ? {count: players.length - Object.keys(quits).length, direct, near, reload: reload === player ? 6 : undefined,
+    line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player],
+      direct: off === player ? 'off' : direct, ...(player === 'page'
+      ? {count: players.length - Object.keys(quits).length, near, reload: reload === player ? 6 : undefined,
         ...((bare.page || late) && {bare: bare.page, guests}), stay, late, dropped, rules}
-      : {team, via: via[player], without: without[player], bare: bare[player], stay, apart, ...(!code && {guests, rules, lockstep})})});
+      : {team, via: via[player], without: without[player], bare: bare[player], stay, apart, waits: !!giver,
+        ...(player === cutter && {cut: silent}), ...(!code && {guests, rules, lockstep})})});
     if (late) return hears(player, m => m.seated, 'a seat', 60);
     // Desktop programs that join start without guests, and load the game again once the room has told them. So do those
     // that have only got another edition.
@@ -913,7 +1051,7 @@ async function play(game, line, known) {
     }
     return (await hears(player, m => m.seated, 'a seat', 60)).room;
   };
-  const seat = {name: 'web', edition, guests, late, direct, server: via.web
+  const seat = {name: 'web', edition, guests, late, keeps: keeps === 'web', direct: off === 'web' ? 'off' : direct, server: via.web
     ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`};
   const came = async (code, rules) => {
     if (bare.web) await openBare(bare.web);
@@ -925,6 +1063,7 @@ async function play(game, line, known) {
     return room.code;
   };
   const web = players.includes('web'), decided = reason === '对局结束';
+  let able; // Who can find a direct way, by seat and by what the relay says.
   const began = Date.now(), code = players[0] === 'web' ? await came(undefined, rules) : await sit(players[0]);
   // A desktop program that is the host starts as soon as all who are there are ready, so the pages have to be there first.
   // They wait for the others before they are ready.
@@ -949,6 +1088,7 @@ async function play(game, line, known) {
       others.splice(others.indexOf(player), 1);
       await browse(everybodyHere, 1 + others.length);
     }
+    able = await browse(page => page.evaluate(() => window.qa.room.players.map(({rtc}) => Number(!!rtc))));
     await browse(ready);
     // Nobody is ready before all that this match needs has come, and several may be waiting for that.
     if (players[0] === 'web') await browse(start, needy.size ? 300 : 60);
@@ -959,18 +1099,20 @@ async function play(game, line, known) {
   const ends = Promise.all(others.map(async player => {
     if (blamed(player) && reload !== player) return {player};
     const said = await hears(player, m => m.frame !== undefined, 'the end of the match', 1200);
-    const notes = {}, left = m => from(player)(m) && ['corrected', 'waited', 'away', 'direct', 'shown', 'took', 'lacking'].some(key => key in m);
+    const notes = {ways: []}, left = m => from(player)(m) &&
+      ['corrected', 'waited', 'away', 'way', 'near', 'gave', 'able', 'trips', 'shown', 'took', 'lacking'].some(key => key in m);
     const {exit, checks} = await line.mail.take(m => from(player)(m) && m.exit !== undefined, player + ' to exit', Object.keys(bare).length ? 900 : 60);
     assert.equal(exit, 0, player + ' failed');
     release(player);
-    if (apart && player === players[0]) {
-      const {again} = await line.mail.take(m => from(player)(m) && m.again, player + ' to open another room', 60);
+    if (player === giver) {
+      const {again} = await line.mail.take(m => from(player)(m) && m.again, player + ' to be in a room again', 60);
       for (const other of Object.keys(bare)) line.send(line.players.indexOf(other), {id: n, room: again});
     }
     for (;;) {
       const more = await line.mail.take(left, 'more', 0).catch(() => null);
       if (!more) break;
-      Object.assign(notes, more);
+      if (more.way) notes.ways.push(more.way);
+      else Object.assign(notes, more);
     }
     return {player, ...said, checks, ...notes};
   }));
@@ -986,13 +1128,24 @@ async function play(game, line, known) {
     }
   }
   const all = await ends;
-  if (web) page.gave = await browse(page => page.evaluate(() => window.qa.gave));
-  if (web) all.unshift({player: 'web', ...votes(page), corrected: page.corrected, away: page.away, direct: page.direct,
-    shown: page.shown, still: page.still, took: page.took, gave: page.gave, local: page.local, lacking: page.lacking});
+  if (web) all.unshift({player: 'web', ...votes(page), corrected: page.corrected, away: page.away, ways: page.ways, trips: page.trips,
+    ...(page.near ? {near: page.near, gave: page.gave} : await browse(passed)), shown: page.shown, still: page.still, took: page.took,
+    local: page.local, lacking: page.lacking});
   for (const player of others.filter(blamed)) line.send(line.players.indexOf(player), {id: n, stop: true});
-  const by = key => Object.fromEntries(all.filter(one => one[key]?.length || one[key] > 0).map(one => [one.player, one[key]]));
+  const by = key => Object.fromEntries(all.filter(one => Array.isArray(one[key]) ? one[key].some(Boolean) : one[key] > 0)
+    .map(one => [one.player, one[key]]));
+  // Somebody who has left before the match had a seat of their own until then.
+  const seats = players.filter(player => !quits[player]);
+  able ??= all.find(one => one.able)?.able;
+  for (const one of all) {
+    one.ways = Object.fromEntries((one.ways ?? []).map(([seat, open, via, trip, ...counts]) =>
+      [seats[seat], {open, via, trip, direct: counts.slice(0, 4), relay: counts.slice(4)}]));
+  }
+  const trips = all.find(one => one.trips)?.trips;
   const told = {seconds: Math.round((Date.now() - began) / 1000), before, after: page?.ended.after, seen: page?.seen,
-    ...Object.fromEntries(['corrected', 'still', 'waited', 'away', 'shown', 'direct', 'took', 'gave'].map(key => [key, by(key)]))};
+    ...Object.fromEntries(['corrected', 'still', 'waited', 'away', 'shown', 'near', 'took', 'gave'].map(key => [key, by(key)])),
+    ...(trips && {trips: Object.fromEntries(trips.map((trip, i) => [seats[i], trip]))}),
+    ways: Object.fromEntries(all.filter(({ways}) => Object.keys(ways).length).map(one => [one.player, one.ways]))};
   const seen = all.filter(one => isPage(one.player));
   if (!decided) {
     // The relay tells the seat of a page that was loaded again, in the words of any cancelled match. The others show
@@ -1023,35 +1176,48 @@ async function play(game, line, known) {
     }
   }
   for (const player of Object.keys(quits)) {
-    const [, bytes] = all.find(one => one.took).took;
-    assert.ok(page.gave > 1e6 && page.gave < bytes - 1e6, `the page has given ${page.gave} bytes of ${bytes}, so what about ${player}?`);
+    const [, bytes] = all.find(one => one.took).took, [, gave] = all[0].gave;
+    assert.ok(gave > 1e6 && gave < bytes - 1e6, `the page has given ${gave} bytes of ${bytes}, so what about ${player}?`);
+  }
+  // In these games it is clear who can find a direct way. In the others that depends on the programs.
+  const strict = direct || off || near || players.includes('older');
+  const isAble = player => !!able?.[seats.indexOf(player)];
+  for (const player of strict ? seats : []) {
+    assert.equal(isAble(player), direct !== 'off' && player !== off && player !== 'older', player + ' can find a direct way');
   }
   for (const player of Object.keys(bare)) {
     const {took: [, bytes, , straight, more], local, lacking} = all.find(one => one.player === player);
     assert.ok(!lacking?.length, `${player} has begun without ` + lacking);
     assert.ok(bytes > 1e6, `${player} has only got ${bytes} bytes`);
     assert.equal(more, bytes, player + ' has got files again');
-    // A desktop program has no direct way, and nothing that it could be asked to play by itself without a window.
-    if (!isPage(player)) continue;
-    const ways = direct === 'off' || !others.includes('page') ? straight === 0
-      : near ? straight >= 4e6 && bytes - straight > 4e6 : straight > 1e6;
-    assert.ok(ways, `${player} has got ${straight} bytes directly`);
+    // Only one who has the files and can find the way gives them directly.
+    const close = isAble(player) && seats.some(other => isAble(other) && !bare[other] && other !== keeps);
+    const ways = !close ? straight === 0 : near ? straight > 3e6 && bytes - straight > 1e6 : straight > 1e6;
+    if (straight !== null || strict && isAble(player)) assert.ok(ways, `${player} has got ${straight} of ${bytes} bytes directly`);
+    if (!isPage(player)) continue; // Nobody can ask it to play by itself without a window.
     const mine = bare[player] === edition;
     assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');
   }
   if (direct) {
-    // With nobody but pages, the match does not need the relay to go on.
-    for (const {player, still} of direct === 'on' && others.length === 1 ? seen : []) {
-      assert.ok(still[1] < 2000, player + ' stood still: ' + still);
+    const linked = (one, other) => isAble(one) && isAble(other);
+    for (const {player, ways, still, waited} of all) {
+      for (const other of seats) {
+        if (other === player || !isAble(player) && !Object.keys(ways).length) continue; // An older program does not tell.
+        const {open = [], direct: [got] = [0]} = ways[other] ?? {};
+        if (!linked(player, other)) assert.deepEqual(open, [], `${player} has tried the direct way to ${other}`);
+        else assert.ok(open.some(ms => ms !== null) && got > 0, `${player} has not found the direct way to ${other}`);
+      }
+      // With a direct way to everybody, the match does not need the relay to go on.
+      if (direct !== 'on' || !seats.every(other => other === player || linked(player, other))) continue;
+      assert.ok(!(still?.[1] >= 2000) && !(waited?.[0] >= 60), `${player} stood still: ` + (still ?? waited));
     }
-    for (const {player, direct: ways} of seen) {
-      if (direct === 'off') assert.deepEqual(ways, [], player + ' has tried the direct way');
-      else assert.ok(ways[0][0] !== null && ways[0][1] > 0, player + ' has not found the direct way');
+    if (web) {
+      // A page that has turned it off itself does not say anything about that.
+      const [first, second] = page.seen;
+      const way = broken => isAble('web') ? others.map(other => linked('web', other) && !broken ? '直连' : '中继').join() : '';
+      assert.equal(first, way(false), 'the way of each seat');
+      if (['broken', 'silent'].includes(direct)) assert.equal(second, way(true), 'the way of each seat without the direct one');
     }
-    const [first, second] = page.seen;
-    const expected = direct === 'off' ? [] : others.map(player => player === 'page' ? '直连' : '中继');
-    assert.equal(first, expected.join(), 'the way of each seat');
-    if (direct === 'broken') assert.equal(second, others.map(() => '中继').join(), 'the way of each seat without the direct one');
   }
   say({game: game.name, frame, hash, result, checks: Math.floor((frame - 1) / 60), ...told,
     ...(page && {rollback: page.rollback, ...(!page.rollback && {delay: page.delay, pressed: page.pressed})})});
@@ -1059,11 +1225,11 @@ async function play(game, line, known) {
 
 const bridges = {};
 async function lead() {
-  // The whole name of a game means that one only. Those with a second page need another seat, and those in which files
-  // are passed on take long, so they have to be asked for.
+  // The whole name of a game means that one only. Those with a second page or about the direct way need other seats, and
+  // those in which files are passed on take long, so they have to be asked for.
   const names = new Set(games.map(({name}) => name));
-  const chosen = games.filter(({name, players, bare, late}) => wanted.length
-    ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page') && !bare && !late);
+  const chosen = games.filter(({name, players, bare, late, direct}) => wanted.length
+    ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page') && !bare && !late && !direct);
   assert.ok(chosen.length, 'no such game; there are\n' + games.map(({name}) => name).join('\n'));
   const children = [];
   let line, failures = 0, left = 0;

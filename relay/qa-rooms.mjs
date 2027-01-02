@@ -1291,13 +1291,15 @@ async function lead() {
     const web = game => game.players.includes('web');
     await Promise.all([lane(chosen.filter(web)), lane(chosen.filter(game => !web(game)))]);
     say({played: chosen.length - left, failures, ...(left && {left, why: line.mail.closed()})});
+    process.exitCode = failures || left ? 1 : 0;
   } finally {
+    // Sometimes a connection stays open. Whoever waits for the end of this should not wait forever.
+    setTimeout(() => process.exit(process.exitCode ?? 1), 30000).unref();
     line?.close();
     thin?.close();
     children.forEach(child => child.kill());
     await browse((page, data, task) => task.finish({keep: []})).catch(() => {});
   }
-  process.exitCode = failures || left ? 1 : 0;
 }
 
 if (role === 'seat' && args.name && args.control && args.relay && (args.program ? args.assets : args.name === 'page')) await seat();

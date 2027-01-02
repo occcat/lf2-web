@@ -74,8 +74,10 @@ fn main() -> std::process::ExitCode {
             if !cfg.headless {
                 if let Some(dir) = saved_controls::default_dir() {
                     host.keep_controls_in(dir.clone());
-                    host.keep_lobby_in(dir);
+                    host.keep_lobby_in(dir.clone());
+                    host.keep_interpolation_in(dir, cfg.interpolate);
                 }
+                host.app_mut().offer_subtick_interpolation();
             }
             for pack_src in &cfg.mount_packs {
                 host.mount_pack_async(pack_src);

@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lf2_app::{HostCallbackEvent, Lf2App, RecentServers, SceneId};
 use lf2_core::constants::Edition;
@@ -25,8 +25,8 @@ use crate::lend::Lender;
 use crate::library::{Found, Library};
 use crate::room::{Fetching, RoomClient};
 use crate::room_host::ROOM_POLL_MS;
+use crate::saved_choice::Choice;
 use crate::saved_controls;
-use crate::saved_direct;
 use crate::saved_servers;
 use crate::sfx::SfxSender;
 
@@ -107,6 +107,15 @@ pub struct AppDesktopHost {
     lobby_dir: Option<PathBuf>,
     kept_servers: RecentServers,
     kept_direct: bool,
+    /// Where it is kept whether movement is drawn between the ticks, and what was last said about it.
+    kept_interpolation: Option<(PathBuf, bool)>,
+}
+
+/// What cannot be written down lasts for this run.
+fn report_unwritten(file: &Path, written: std::io::Result<()>) {
+    if let Err(err) = written {
+        eprintln!("[lf2-desktop] cannot write {}: {err}", file.display());
+    }
 }
 
 impl AppDesktopHost {
@@ -211,6 +220,7 @@ impl AppDesktopHost {
             lobby_dir: None,
             kept_servers: RecentServers::default(),
             kept_direct: true,
+            kept_interpolation: None,
         };
         host.drain_app_events();
         host
@@ -405,8 +415,8 @@ impl AppDesktopHost {
         let recent = RecentServers::parse(&text.unwrap_or_default());
         self.kept_servers = recent.clone();
         self.app.router.net_lobby.set_recent(recent);
-        self.kept_direct = saved_direct::read(&dir).unwrap_or_else(|err| {
-            let file = saved_direct::file(&dir);
+        self.kept_direct = Choice::Direct.read(&dir).unwrap_or_else(|err| {
+            let file = Choice::Direct.file(&dir);
             eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
             false // It may say so, and then the others must not see the address.
         });
@@ -424,22 +434,44 @@ impl AppDesktopHost {
     fn keep_lobby(&mut self) {
         let lobby = &self.app.router.net_lobby;
         let (recent, direct) = (&lobby.recent, lobby.direct);
-        let failed = |file: PathBuf, written: std::io::Result<()>| {
-            if let Err(err) = written {
-                eprintln!("[lf2-desktop] cannot write {}: {err}", file.display());
-            }
-        };
         if *recent != self.kept_servers {
             self.kept_servers = recent.clone();
             if let Some(dir) = &self.lobby_dir {
                 let written = saved_servers::write(dir, &recent.to_text());
-                failed(saved_servers::file(dir), written);
+                report_unwritten(&saved_servers::file(dir), written);
             }
         }
         if direct != self.kept_direct {
             self.kept_direct = direct;
             if let Some(dir) = &self.lobby_dir {
-                failed(saved_direct::file(dir), saved_direct::write(dir, direct));
+                let written = Choice::Direct.write(dir, direct);
+                report_unwritten(&Choice::Direct.file(dir), written);
+            }
+        }
+    }
+
+    /// Draws movement between the ticks if the player wanted it in an earlier run, and keeps it in
+    /// the same directory when that changes in the menu. What the command line `said` comes first,
+    /// for now and not in the next run.
+    pub fn keep_interpolation_in(&mut self, dir: PathBuf, said: Option<bool>) {
+        let on = said.unwrap_or_else(|| {
+            Choice::Interpolation.read(&dir).unwrap_or_else(|err| {
+                let file = Choice::Interpolation.file(&dir);
+                eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
+                true
+            })
+        });
+        self.app.set_subtick_interpolation(on);
+        self.kept_interpolation = Some((dir, on));
+    }
+
+    fn keep_interpolation(&mut self) {
+        let on = self.app.subtick_interpolation();
+        if let Some((dir, kept)) = self.kept_interpolation.as_mut() {
+            if *kept != on {
+                *kept = on;
+                let written = Choice::Interpolation.write(dir, on);
+                report_unwritten(&Choice::Interpolation.file(dir), written);
             }
         }
     }
@@ -565,6 +597,7 @@ impl DesktopEngineHost for AppDesktopHost {
         }
         self.drain_app_events();
         self.keep_lobby();
+        self.keep_interpolation();
         self.bring_usual_guests_back();
         keep && !self.room_over
     }
@@ -720,7 +753,6 @@ mod tests {
     use lf2_testkit::synthetic::synthetic_vfs;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     #[test]
     fn app_desktop_host_loads_empty_dir_and_ticks_cleanly() {
@@ -1144,12 +1176,61 @@ mod tests {
         assert!(is_direct(&start(&root)));
 
         // Nobody knows what was meant here, and a directory cannot be read.
-        let file = saved_direct::file(&root);
+        let file = Choice::Direct.file(&root);
         fs::write(&file, "of").unwrap();
         assert!(!is_direct(&start(&root)));
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
         assert!(!is_direct(&start(&root)));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn smooth_motion_is_chosen_in_the_menu_and_stays_that_way() {
+        let root = std::env::temp_dir().join(format!("lf2_smooth_test_{}", std::process::id()));
+        let start = |said: Option<bool>| {
+            let mut host =
+                AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Kate1)
+                    .expect("graceful startup without assets");
+            host.keep_interpolation_in(root.clone(), said);
+            host.app.offer_subtick_interpolation();
+            host.app.router.change_scene(SceneId::Options, None);
+            host
+        };
+        let change = |host: &mut AppDesktopHost| {
+            host.on_key(VirtualKey::Left.as_u8(), true);
+            host.on_key(VirtualKey::Left.as_u8(), false);
+            assert!(host.tick(33.0));
+        };
+        let is_smooth = |host: &AppDesktopHost| {
+            let on = host.app.subtick_interpolation();
+            assert_eq!(host.app.router.options.interpolation, Some(on));
+            on
+        };
+
+        // Nobody has chosen anything yet, and looking at the page is no choice.
+        let mut host = start(None);
+        assert!(is_smooth(&host) && host.tick(33.0) && !root.exists());
+        change(&mut host);
+        assert!(!is_smooth(&host) && !is_smooth(&start(None)));
+        change(&mut host);
+        assert!(is_smooth(&host) && is_smooth(&start(None)));
+
+        // The command line is about one run.
+        let mut host = start(Some(false));
+        assert!(host.tick(33.0) && !is_smooth(&host) && is_smooth(&start(None)));
+        // Two changes in such a run end where it began, and that is what the player wants now.
+        change(&mut host);
+        change(&mut host);
+        assert!(!is_smooth(&host) && !is_smooth(&start(None)));
+        let mut host = start(Some(true));
+        assert!(host.tick(33.0) && is_smooth(&host) && !is_smooth(&start(None)));
+
+        // What cannot be read says nothing.
+        let file = Choice::Interpolation.file(&root);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(is_smooth(&start(None)));
         fs::remove_dir_all(&root).unwrap();
     }
 }

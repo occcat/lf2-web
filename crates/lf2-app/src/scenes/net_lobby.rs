@@ -330,11 +330,6 @@ fn type_address(text: &mut String, vk: u8, replace: bool) -> bool {
     true
 }
 
-/// Left and Right of the keyboard. Those of the players may be digits, which are typed.
-fn is_sideways(input: &InputState) -> bool {
-    input.is_vk_just_pressed(VirtualKey::Left) || input.is_vk_just_pressed(VirtualKey::Right)
-}
-
 /// Down asks for the next recent address (`1`), Up for the one before (`-1`).
 fn recent_step(input: &InputState) -> i32 {
     i32::from(input.is_vk_just_pressed(VirtualKey::Down))
@@ -602,7 +597,7 @@ impl NetLobbyScene {
             {
                 self.enter_room()
             }
-            NetLobbyState::RoomCodeInput if is_sideways(input) => {
+            NetLobbyState::RoomCodeInput if input.is_sideways() => {
                 self.direct = !self.direct;
                 vec![ok]
             }

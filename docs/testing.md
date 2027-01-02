@@ -213,7 +213,7 @@ PR 改动 `lf2-gameplay`、`lf2-core`、`lf2-data`、`lf2-lua` 或游戏数据�
    n = Module._lf2_frame_serial(); setTimeout(() => console.log(Module._lf2_frame_serial() - n), 1000);
    ```
 
-   桌面端开窗口时默认补帧，`--no-interpolate` 关掉，单机、回滚和锁步都一样。在 macOS 上，系统能把每张画面的间隔写进日志，不用改程序。先[装成应用](../README.md#4-装成-mac-应用可选)，再开一局：
+   桌面端开窗口时默认补帧，单机、回滚和锁步都一样。在 **Control Settings** 里把 `Smooth motion (補幀)` 换成 `Off (關)` 就关掉，重新打开后仍是关的。带着 `--no-interpolate` 或 `--interpolate` 启动时只有这一次听它的，不改存下的选择。在 macOS 上，系统能把每张画面的间隔写进日志，不用改程序。先[装成应用](../README.md#4-装成-mac-应用可选)，再开一局：
 
    ```bash
    open -n --stderr ~/Desktop/hud.log --env MTL_HUD_ENABLED=1 --env MTL_HUD_LOG_ENABLED=1 ~/Applications/"LF2 Kate.app"

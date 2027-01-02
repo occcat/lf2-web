@@ -4,7 +4,7 @@
 
 use lf2_app::scenes::options::{
     key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
-    FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
+    FULLSCREEN_BUTTON, INTERPOLATION_BOX, KEY_ROWS, SAVE_BUTTON,
 };
 use lf2_app::scenes::title::TitleScene;
 use lf2_app::{HostCallbackEvent, Lf2App, SceneId};
@@ -220,6 +220,71 @@ fn every_button_works() {
     assert_eq!(app.router.control_cfg, before);
     open(&mut app, CONTROLS_ROW);
     assert_eq!(app.router.options.cfg.players, before.players);
+}
+
+#[test]
+fn smooth_motion_changes_at_once_and_only_where_it_is_offered() {
+    let (left, right) = (VirtualKey::Left.as_u8(), VirtualKey::Right.as_u8());
+    // The web page has a button for it, and tests without a window do not ask.
+    for is_web in [true, false] {
+        let mut app = app(Edition::Kate1, is_web);
+        open(&mut app, CONTROLS_ROW);
+        click(&mut app, INTERPOLATION_BOX);
+        press(&mut app, left);
+        assert!(!app.subtick_interpolation());
+        app.set_subtick_interpolation(true);
+        assert_eq!(app.router.options.interpolation, None);
+        click(&mut app, INTERPOLATION_BOX);
+        press(&mut app, right);
+        assert!(app.subtick_interpolation());
+    }
+
+    let mut app = app(Edition::Kate1, false);
+    app.set_subtick_interpolation(true);
+    app.offer_subtick_interpolation();
+    open(&mut app, CONTROLS_ROW);
+    let is_on = |app: &Lf2App| {
+        let on = app.subtick_interpolation();
+        assert_eq!(app.router.options.interpolation, Some(on));
+        assert_eq!(app.router.scene, SceneId::Options);
+        on
+    };
+    assert!(is_on(&app));
+    click(&mut app, INTERPOLATION_BOX);
+    assert!(!is_on(&app));
+    for key in [left, right] {
+        let before = is_on(&app);
+        for _ in 0..5 {
+            app.send_vk_down(key); // Held down, which is one press.
+            app.step_one_tick();
+        }
+        app.send_vk_up(key);
+        app.step_one_tick();
+        assert_ne!(is_on(&app), before);
+    }
+    let Rect { x, y, w, h } = INTERPOLATION_BOX;
+    for (x, y) in [(x - 1, y), (x, y - 1), (x + w, y), (x, y + h)] {
+        click_at(&mut app, x, y);
+        assert!(!is_on(&app), "{x} {y}");
+    }
+
+    // As a new key for a fighter it is nothing else.
+    click(&mut app, key_box(0, 4));
+    press(&mut app, left);
+    assert!(!is_on(&app) && !app.router.options.is_rebinding());
+
+    // It does not wait for "SAVE", and the other page has no line for it.
+    press(&mut app, right);
+    click(&mut app, CANCEL_BUTTON);
+    assert!(app.subtick_interpolation());
+    open(&mut app, PROFILE_ROW);
+    click(&mut app, INTERPOLATION_BOX);
+    press(&mut app, right);
+    assert!(is_on(&app));
+
+    // The next match is drawn that way.
+    app.quick_vs(11, 10, 5);
+    assert!(app.is_interpolating());
 }
 
 #[test]

@@ -21,7 +21,7 @@ use crate::scenes::net_lobby::{
 };
 use crate::scenes::options::{
     key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON, CANCEL_BUTTON,
-    DEFAULTS_BUTTON, FULLSCREEN_BUTTON, KEY_ROWS, SAVE_BUTTON,
+    DEFAULTS_BUTTON, FULLSCREEN_BUTTON, INTERPOLATION_BOX, KEY_ROWS, SAVE_BUTTON,
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
@@ -899,9 +899,16 @@ pub fn render_loading(
 
 /// Renders `SceneId::Options` (`options.cpp::render`): control rebind table, player name boxes,
 /// and profile / display tabs.
-pub fn render_options(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
+pub fn render_options(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    options: &OptionsUi,
+    edition: Edition,
+) {
     match options.substate {
-        OptionsSubstate::ControlSettings => render_options_control_screen(renderer, vfs, options),
+        OptionsSubstate::ControlSettings => {
+            render_options_control_screen(renderer, vfs, options, edition)
+        }
         OptionsSubstate::ProfileSettings => render_options_profile_screen(renderer, vfs, options),
         OptionsSubstate::DisplaySettings => render_options_display_screen(renderer),
     }
@@ -923,12 +930,18 @@ fn draw_box(renderer: &mut Lf2Renderer, area: Rect, fill: [u8; 4], outline: [u8;
     }
 }
 
-fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
+fn render_options_control_screen(
+    renderer: &mut Lf2Renderer,
+    vfs: &MemoryVfs,
+    options: &OptionsUi,
+    edition: Edition,
+) {
     render_options_backdrop(renderer, vfs);
 
-    // Semi-transparent main panel
-    renderer.draw_rect(40, 40, 714, 460, 10, 20, 50, 220, true);
-    renderer.draw_rect(40, 40, 714, 460, 70, 110, 190, 255, false);
+    // Semi-transparent main panel, longer if there is one more line in it
+    let more = options.interpolation.map_or(0, |_| 32);
+    renderer.draw_rect(40, 40, 714, 460 + more, 10, 20, 50, 220, true);
+    renderer.draw_rect(40, 40, 714, 460 + more, 70, 110, 190, 255, false);
 
     // Header bar
     renderer.draw_rect(40, 40, 714, 45, 25, 55, 120, 255, true);
@@ -1026,17 +1039,42 @@ fn render_options_control_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, op
         let (x, y) = (area.x + inset, area.y + 8);
         renderer.draw_text(label, x, y, 255, 255, 255, 1, true);
     }
+    if let Some(on) = options.interpolation {
+        render_interpolation_choice(renderer, on, edition);
+    }
 
     renderer.draw_text(
         "Click any key cell to rebind. Press ESC to cancel. Backspace edits names.",
         140,
-        485,
+        485 + more,
         160,
         190,
         230,
         1,
         true,
     );
+}
+
+/// Whether movement is drawn between the ticks, and what that means.
+fn render_interpolation_choice(renderer: &mut Lf2Renderer, on: bool, edition: Edition) {
+    let choice = match (on, edition.is_ntsd()) {
+        (true, false) => "Smooth motion (補幀): < On (開) >",
+        (false, false) => "Smooth motion (補幀): < Off (關) >",
+        // The pictures of this edition have no Chinese words either.
+        (true, true) => "Smooth motion: < On >",
+        (false, true) => "Smooth motion: < Off >",
+    };
+    let note = if on {
+        "Movement follows the display's refresh rate."
+    } else {
+        "30 pictures a second, for a lower CPU load."
+    };
+    let area = INTERPOLATION_BOX;
+    draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
+    let text_y = area.y + 9;
+    draw_room_text(renderer, choice, area.x + 15, text_y, [220, 240, 255]);
+    let note_x = area.x + area.w + 15;
+    renderer.draw_text(note, note_x, text_y, 160, 190, 230, 1, true);
 }
 
 fn render_options_profile_screen(renderer: &mut Lf2Renderer, vfs: &MemoryVfs, options: &OptionsUi) {
@@ -2147,7 +2185,7 @@ pub fn render_non_battle_scene(
             i32::from(router.input.mouse_x),
             i32::from(router.input.mouse_y),
         ),
-        SceneId::Options => render_options(renderer, ctx.vfs, &router.options),
+        SceneId::Options => render_options(renderer, ctx.vfs, &router.options, router.edition),
         SceneId::Tournament => render_tournament(
             renderer,
             ctx.vfs,
@@ -2794,6 +2832,59 @@ mod tests {
     }
 
     #[test]
+    fn smooth_motion_has_its_own_line_below_the_controls() {
+        let page = |interpolation: Option<bool>, edition: Edition| {
+            let mut options = OptionsUi::new();
+            options.interpolation = interpolation;
+            drawn(|r, vfs| render_options(r, vfs, &options, edition))
+        };
+        let plain = page(None, Edition::Kate1);
+        let above = |text: &&(&str, i32, i32, u32)| text.2 < INTERPOLATION_BOX.y;
+        for (on, edition, words) in [
+            (
+                true,
+                Edition::Kate1,
+                ["Smooth motion (", "): < On (", ") >"].as_slice(),
+            ),
+            (
+                false,
+                Edition::Vanilla,
+                &["Smooth motion (", "): < Off (", ") >"],
+            ),
+            (true, Edition::Ntsd, &["Smooth motion: < On >"]),
+            (false, Edition::Ntsd, &["Smooth motion: < Off >"]),
+        ] {
+            let picture = page(Some(on), edition);
+            let found = texts(&picture);
+            let choice = found
+                .iter()
+                .filter(|text| INTERPOLATION_BOX.contains(text.1, text.2));
+            assert_eq!(choice.map(|text| text.0).collect::<Vec<_>>(), words);
+            // The rest of the page is as it is without the line, except for the hint that makes room.
+            assert!(found
+                .iter()
+                .filter(above)
+                .eq(texts(&plain).iter().filter(above)));
+            let panel = picture
+                .0
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { x: 40, y, h, .. } => Some(y + h),
+                    _ => None,
+                });
+            let bottom = panel.expect("the panel");
+            for (text, x, y, _) in found.iter().filter(|text| !above(text)) {
+                let right = x + 8 * text.len() as i32;
+                assert!(right <= 754 && y + 8 < bottom, "{text}");
+            }
+            let hint = found.last().expect("the hint");
+            assert!(hint.0.starts_with("Click") && hint.2 > INTERPOLATION_BOX.y + 26);
+        }
+        assert!(texts(&plain).iter().all(|text| !text.0.contains("Smooth")));
+    }
+
+    #[test]
     fn the_options_light_up_inside_their_panel() {
         for mode in [GameMode::Vs, GameMode::Stage] {
             let mut scene = selection(mode, b"JJJKKKKKJJJ");
@@ -3068,12 +3159,12 @@ mod tests {
             .options
             .set_substate(OptionsSubstate::ProfileSettings);
         renderer.begin_frame();
-        render_options(&mut renderer, &vfs, &router.options);
+        render_options(&mut renderer, &vfs, &router.options, router.edition);
         router
             .options
             .set_substate(OptionsSubstate::DisplaySettings);
         renderer.begin_frame();
-        render_options(&mut renderer, &vfs, &router.options);
+        render_options(&mut renderer, &vfs, &router.options, router.edition);
         let mgr = &mut world.tournament_mgr;
         mgr.state = TournamentState::Victory;
         mgr.contestants[0].progress = 7;

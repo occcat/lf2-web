@@ -33,6 +33,8 @@ pub const FULLSCREEN_BUTTON: Rect = Rect::new(200, 440, 160, 32);
 pub const SAVE_BUTTON: Rect = Rect::new(550, 440, 95, 32);
 pub const CANCEL_BUTTON: Rect = Rect::new(660, 440, 95, 32);
 pub const BACK_BUTTON: Rect = Rect::new(340, 440, 110, 32);
+/// Below the buttons on the left, and as wide as the two of them.
+pub const INTERPOLATION_BOX: Rect = Rect::new(70, 480, 290, 26);
 
 pub const fn player_column(player: usize) -> Rect {
     Rect::new(70 + player as i32 * 175, 95, 155, 330)
@@ -57,6 +59,11 @@ pub struct OptionsUi {
     pub editing_profile_field: usize,
     pub cursor_blink_ticks: u32,
     pub cursor_visible: bool,
+    /// Whether movement is drawn between the ticks, or `None` where this page does not ask: the web
+    /// page has a button of its own, and a run without a window is a test. What counts is in
+    /// `Lf2App`, which keeps this up to date. A change is made at once, like that of the full
+    /// screen, and does not wait for "SAVE".
+    pub interpolation: Option<bool>,
     /// The key that ended the last edit, until it is released. While it is held down the system
     /// keeps repeating it, which must not count as a new key press.
     held_key: Option<u8>,
@@ -79,6 +86,7 @@ impl OptionsUi {
             editing_profile_field: 0,
             cursor_blink_ticks: 0,
             cursor_visible: true,
+            interpolation: None,
             held_key: None,
         }
     }
@@ -288,6 +296,9 @@ impl OptionsUi {
                 if hit(FULLSCREEN_BUTTON) {
                     return vec![HostAction::ToggleFullscreen, ok];
                 }
+                if self.interpolation.is_some() && hit(INTERPOLATION_BOX) {
+                    return vec![HostAction::ToggleInterpolation, ok];
+                }
                 if hit(SAVE_BUTTON) {
                     return vec![
                         HostAction::SaveControlConfig(Box::new(self.cfg.clone())),
@@ -338,6 +349,12 @@ impl OptionsUi {
                 self.cfg = live_cfg.clone();
                 actions.push(HostAction::PlayUiSound(UiSoundId::Cancel));
                 actions.push(HostAction::ChangeScene(SceneId::Title));
+            } else if self.interpolation.is_some()
+                && self.substate == OptionsSubstate::ControlSettings
+                && input.is_sideways()
+            {
+                actions.push(HostAction::ToggleInterpolation);
+                actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
             }
         }
         actions

@@ -31,8 +31,8 @@ pub struct CliConfig {
     pub linear_filter: bool,
     /// Keep the original 16-bit ground fill colour instead of matching it to the ground tiles.
     pub no_ground_blend: bool,
-    /// Whether movement between logic ticks is drawn, as often as the display shows a picture, if
-    /// the player said so. See [`Self::interpolates`].
+    /// Whether movement between logic ticks is drawn in this run, as often as the display shows a
+    /// picture, if the command line says so. See [`Self::interpolates`].
     pub interpolate: Option<bool>,
     /// Start in borderless fullscreen mode.
     pub fullscreen: bool,
@@ -326,8 +326,9 @@ impl CliConfig {
         self.guests.clone().or_else(|| plain.then(Vec::new))
     }
 
-    /// Windows show the movement between logic ticks unless the player does not want it. Runs
-    /// without one are tests, and their pictures are those of whole ticks.
+    /// Windows show the movement between logic ticks unless the player does not want it, here or in
+    /// the menu of an earlier run. Runs without one are tests, and their pictures are those of whole
+    /// ticks.
     pub fn interpolates(&self) -> bool {
         self.interpolate.unwrap_or(!self.headless)
     }
@@ -381,9 +382,10 @@ impl CliConfig {
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
            --no-ground-blend      Paint ground fills like the original (differs on custom maps only)\n\
-           --no-interpolate       Draw at most 30 pictures a second instead of as many as the\n\
-         \x20                         display shows, which moves less smoothly but uses less CPU\n\
-           --interpolate          The opposite, which is the default except with --headless\n\
+           --no-interpolate       Draw at most 30 pictures a second in this run instead of as many\n\
+         \x20                         as the display shows, which is less smooth but uses less CPU\n\
+           --interpolate          The opposite. Without either, a window does what Control Settings\n\
+         \x20                         says (default: on), and --headless does not interpolate\n\
            --fullscreen           Start in borderless fullscreen (Alt+Enter switches)\n\
            --no-audio             Disable OS audio device output\n\
            --seed <SEED>          Get the same random players and maps in every run\n\

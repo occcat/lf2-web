@@ -347,6 +347,20 @@ impl Lf2App {
         if !self.visual_interp.enabled {
             self.visual_interp.reset();
         }
+        if let Some(shown) = &mut self.router.options.interpolation {
+            *shown = enabled;
+        }
+    }
+
+    /// Whether movement is drawn between the ticks, see [`Self::set_subtick_interpolation`].
+    #[inline]
+    pub fn subtick_interpolation(&self) -> bool {
+        self.subtick_interpolation
+    }
+
+    /// From now on the page with the controls has a line for it.
+    pub fn offer_subtick_interpolation(&mut self) {
+        self.router.options.interpolation = Some(self.subtick_interpolation);
     }
 
     #[inline]
@@ -2774,6 +2788,9 @@ impl Lf2App {
                 }
                 HostAction::ToggleFullscreen => {
                     self.host_events.push(HostCallbackEvent::ToggleFullscreen);
+                }
+                HostAction::ToggleInterpolation => {
+                    self.set_subtick_interpolation(!self.subtick_interpolation);
                 }
                 HostAction::ChangeScene(SceneId::Loading) | HostAction::StartDemoBattle => {
                     self.enter_battle_from_loading(false);

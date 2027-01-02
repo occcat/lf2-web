@@ -366,6 +366,10 @@ def main(argv=None) -> int:
             missing += 1
             print(f"[ICONS] {source.label}图标没有生成：{err}", file=sys.stderr, flush=True)
             continue
+        except OSError as err:
+            # `target/` can be a link to a disk that is not there.
+            print(f"[ICONS] 写不进输出目录：{err}。可以用 --out 和 --dist 换个位置", file=sys.stderr, flush=True)
+            return 1
         written = f"{args.out} 和 {args.dist / 'icons'}" if name == "lf2" else args.out
         print(f"[ICONS] {source.label}图标：{picture.side}×{picture.side}，已写入 {written}"
               f"{'' if mac else '（没有 iconutil，不含 macOS 的）'}", flush=True)

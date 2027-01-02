@@ -166,6 +166,14 @@ class BuildIconsTest(unittest.TestCase):
         self.assertEqual([p.name for p in (self.root / "out/windows").iterdir()], ["lf2.ico"])
         self.assertEqual([p.name for p in (self.root / "out/android").iterdir()], ["lf2"])
 
+    def test_an_output_folder_that_cannot_be_written_is_explained(self) -> None:
+        # Like a `target/` that links to a disk which is not there: something is in the way, but it is no folder.
+        blocked = self.file("target", b"")
+        code, said = self.run_tool("--out", blocked / "icons", "--dist", self.root / "dist", "--lf2", self.file("a.ico", old_ico(32)))
+        self.assertEqual(code, 1)
+        self.assertIn("写不进输出目录", said)
+        self.assertIn("--out", said)
+
     def test_files_that_are_no_icons_are_refused(self) -> None:
         good = old_ico(32)
         empty = io.BytesIO()

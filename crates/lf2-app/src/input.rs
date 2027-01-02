@@ -609,6 +609,12 @@ impl InputState {
         self.is_key_just_pressed(vk.as_u8())
     }
 
+    /// Left and Right of the keyboard, for a choice next to an input box. Those of the players may
+    /// be digits or letters, which are typed there.
+    pub(crate) fn is_sideways(&self) -> bool {
+        self.is_vk_just_pressed(VirtualKey::Left) || self.is_vk_just_pressed(VirtualKey::Right)
+    }
+
     #[inline]
     pub fn is_mouse_lbutton_just_pressed(&self) -> bool {
         self.mouse_lbutton && !self.prev_mouse_lbutton

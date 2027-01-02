@@ -1,4 +1,4 @@
-//! Text about online rooms that has Chinese words in it.
+//! Text about online rooms, and on other pages in their style, that has Chinese words in it.
 //!
 //! The page of the character selection names its lines in both languages, like `Player (玩家):`. The
 //! font of the game has no Chinese characters, so the few that a room needs are kept here as dots.
@@ -18,7 +18,7 @@ const GLYPH_W: i32 = 12;
 type Glyph = [&'static str; 12];
 
 /// Every Chinese character that is used.
-const GLYPHS: [(char, Glyph); 31] = [
+const GLYPHS: [(char, Glyph); 33] = [
     (
         '同',
         [
@@ -546,6 +546,40 @@ const GLYPHS: [(char, Glyph); 31] = [
             "#..#..#..##.",
         ],
     ),
+    (
+        '補',
+        [
+            "#......#.#..",
+            ".#.....#..#.",
+            "###.#######.",
+            "..#....#....",
+            ".#..#######.",
+            ".##.#..#..#.",
+            "##..#######.",
+            ".##.#..#..#.",
+            ".#..#######.",
+            ".#..#..#..#.",
+            ".#..#..#..#.",
+            ".#..#....##.",
+        ],
+    ),
+    (
+        '幀',
+        [
+            "..#.....#...",
+            "..#.....###.",
+            "#####...#...",
+            "#.#.#.#####.",
+            "#.#.#.#...#.",
+            "#.#.#.#####.",
+            "#.#.#.#...#.",
+            "#.#.#.#####.",
+            "#.#.#.#...#.",
+            "#.###.#####.",
+            "..#....#.#..",
+            "..#...#...#.",
+        ],
+    ),
 ];
 
 fn glyph(c: char) -> Option<&'static Glyph> {
@@ -611,6 +645,7 @@ mod tests {
             "直連",
             "開",
             "關",
+            "補幀",
         ] {
             assert!(word.chars().all(|c| glyph(c).is_some()), "{word}");
         }

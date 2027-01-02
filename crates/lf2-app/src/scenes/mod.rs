@@ -106,6 +106,8 @@ pub enum HostAction {
     /// Title row 4 ("Official Website") on Web builds -> `window.__lf2ShowKateModal()`.
     ShowKateModal,
     ToggleFullscreen,
+    /// See [`options::OptionsUi::interpolation`].
+    ToggleInterpolation,
     SaveControlConfig(Box<ControlConfig>),
     RequestQuit,
     StartReplay(String),

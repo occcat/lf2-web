@@ -153,18 +153,21 @@ impl ReplayBrowserScene {
 
             let mx = input.mouse_x as i32;
             let my = input.mouse_y as i32;
+            let mut hovered = false;
             if (140..=654).contains(&mx) {
                 let shown = count.min(10);
                 for i in 0..shown {
                     let ry = 120 + i * 34;
                     if my >= ry && my <= ry + 28 {
                         self.cursor = i;
+                        hovered = true;
                         break;
                     }
                 }
             }
 
-            if trig.attack || input.is_mouse_lbutton_just_pressed() {
+            // A click next to the list does nothing, see `crate::scenes`.
+            if trig.attack || (hovered && input.is_mouse_lbutton_just_pressed()) {
                 if let Some(path) = self.selected_path() {
                     actions.push(HostAction::PlayUiSound(UiSoundId::Ok));
                     actions.push(HostAction::StartReplay(path));
@@ -224,5 +227,39 @@ mod tests {
         assert_eq!(ctrl.players[0].name, "Alice");
         assert_eq!(ctrl.profile_name, "AliceP");
         assert!(browser.backup.is_none());
+    }
+
+    #[test]
+    fn only_a_click_on_a_recording_plays_it() {
+        let mut vfs = MemoryVfs::new();
+        vfs.write_file("recording/20260101_000001_VS.lfr", vec![1, 2, 3]);
+        vfs.write_file("recording/20261224_120000_Stage.lfr", vec![4, 5, 6]);
+        let mut browser = ReplayBrowserScene::new();
+        browser.refresh_from_vfs(&vfs);
+        let ctrl = ControlConfig::authentic_defaults();
+        let slots = [CharSlotUi::default(); 8];
+        let mut input = InputState::new();
+        let mut click = |browser: &mut ReplayBrowserScene, x: i16, y: i16| {
+            input.on_mouse_move(x, y);
+            input.on_mouse_left(true);
+            input.on_mouse_left(false);
+            let actions = browser.update(&mut input, &ctrl, &slots);
+            input.end_tick();
+            actions
+        };
+
+        // Next to the list, below its last line, and in the corners. See `crate::scenes`.
+        for (x, y) in [
+            (20, 130),
+            (700, 130),
+            (400, 120 + 2 * 34 + 5),
+            (20, 20),
+            (780, 580),
+        ] {
+            assert_eq!(click(&mut browser, x, y), vec![], "a click at ({x}, {y})");
+        }
+        let played = click(&mut browser, 400, 120 + 34 + 5);
+        let second = HostAction::StartReplay("recording/20260101_000001_VS.lfr".into());
+        assert!(played.contains(&second), "{played:?}");
     }
 }

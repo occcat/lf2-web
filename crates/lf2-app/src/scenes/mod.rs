@@ -1,4 +1,8 @@
 //! All 10 LF2 scenes (`SceneId` `0..=9`), shared host callbacks, slot UI state, and roster helpers.
+//!
+//! What a click may do is the same on every page: it acts on what it is on, a line of a menu or a
+//! button. A click on the empty part of a page does nothing, and above all it is not a way back:
+//! back is Escape, the key to defend, "Back" of a gamepad, or a button that says so.
 
 pub mod battle_setup;
 pub mod char_select;

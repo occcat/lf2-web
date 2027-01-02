@@ -956,11 +956,6 @@
   document.getElementById('btnEasterEgg').onclick = window.__lf2ShowKateModal;
   document.getElementById('btnCloseModal').onclick = () => kateModal.close();
   kateModal.onclose = () => canvas.focus();
-  kateModal.onclick = e => {
-    if (e.target !== kateModal) return;
-    const bounds = kateModal.getBoundingClientRect();
-    if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) kateModal.close();
-  };
 
   // 2. HTML5 MP3 BGM Bridge + Master Volume Sync
   const bgmAudio = new Audio();

@@ -84,6 +84,7 @@ class InstallMacAppTest(unittest.TestCase):
         self.assertEqual(info["CFBundleExecutable"], "lf2-launcher")
         self.assertEqual(info["CFBundleIdentifier"], "com.github.occcat.lf2-web.lf2-kate")
         self.assertEqual(info["CFBundleVersion"], "abc1234")
+        self.assertIn("局域网", info["NSLocalNetworkUsageDescription"])
         launcher = app / "Contents" / "MacOS" / info["CFBundleExecutable"]
         if os.name == "posix":
             self.assertTrue(os.access(launcher, os.X_OK))

@@ -34,6 +34,7 @@ EDITION_LABELS = {
     "ntsd": "NTSD 2.4",
 }
 KATE_EDITIONS = ("ver1", "ver2", "ver3")
+LOCAL_NETWORK_REASON = "和同一个局域网里的人直接联机、互传文件时要用到。不允许也能一起玩，只是要经过联机服务中转。"
 BUILD_HINT = "python tools/build_engine.py --release --no-web --desktop"
 ASSETS_HINT = "python tools/build_assets.py"
 GUESTS_HINT = "python tools/build_assets.py --guests-only"
@@ -217,6 +218,8 @@ def install_app(
             "LSApplicationCategoryType": "public.app-category.action-games",
             "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,
+            # macOS 15 and later ask before an app may reach other computers in the same network, and show this.
+            "NSLocalNetworkUsageDescription": LOCAL_NETWORK_REASON,
         }
         with open(partial / "Contents" / "Info.plist", "wb") as out:
             plistlib.dump(info, out)

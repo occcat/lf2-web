@@ -4,11 +4,12 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lf2_app::TouchPhase;
 use lf2_core::constants::{Edition, MAX_ACCUMULATOR_LAG_MS, TICK_STEP_BATTLE_MS};
 use lf2_core::hash::fnv1a64;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, Touch, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::KeyCode;
 use winit::window::{Fullscreen, Window, WindowId};
@@ -21,9 +22,9 @@ use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
 use crate::gamepads::{Gamepads, PadEvent};
 use crate::gpu::{AdapterChoice, DesktopGpu};
-use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
+use crate::host::{DesktopEngineHost, WindowArea, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::icon;
-use crate::input::{map_cursor_to_logical, physical_key_to_vk};
+use crate::input::{letterbox_rect, map_cursor_to_logical, physical_key_to_vk};
 use crate::on_time::OnTime;
 use crate::pacing::{sleep_ms, PresentGate};
 use crate::system::System;
@@ -229,6 +230,37 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         self.pass_on(events);
         self.release_all_keys();
         self.host.on_focus_lost();
+    }
+
+    /// The window has another size, or the system enlarges it in another way.
+    fn on_window_changed(&mut self, win: &Window, size: (u32, u32)) {
+        let area = WindowArea::whole(size, win.scale_factor());
+        self.host.on_window(area);
+        self.gate.invalidate();
+    }
+
+    /// The mouse is somewhere else, or one of its buttons is.
+    fn pass_on_mouse(&mut self) {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return;
+        };
+        let (w, h) = gpu.surface_size();
+        let picture = self.host.picture_rect();
+        let picture = picture.unwrap_or_else(|| letterbox_rect(w, h));
+        let (x, y) = self.last_cursor_phys;
+        let (x, y) = map_cursor_to_logical(x, y, picture);
+        self.host.on_mouse(x, y, self.mouse_buttons);
+    }
+
+    fn pass_on_finger(&mut self, touch: &Touch) {
+        let phase = match touch.phase {
+            winit::event::TouchPhase::Started => TouchPhase::Down,
+            winit::event::TouchPhase::Moved => TouchPhase::Move,
+            winit::event::TouchPhase::Ended => TouchPhase::Up,
+            winit::event::TouchPhase::Cancelled => TouchPhase::Cancel,
+        };
+        let (x, y) = (touch.location.x as f32, touch.location.y as f32);
+        self.host.on_finger(touch.id, phase, x, y);
     }
 
     fn edition(&self) -> Edition {
@@ -495,6 +527,10 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                     event_loop.exit();
                     return;
                 }
+                let size = win.inner_size();
+                self.on_window_changed(&win, (size.width, size.height));
+                // Nobody knows where the mouse is before it moves, and a phone has none.
+                self.host.on_mouse(-1, -1, 0);
                 self.window = Some(win);
                 self.last_instant = Instant::now();
             }
@@ -530,8 +566,18 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(new_size.width, new_size.height);
                 }
-                self.gate.invalidate();
+                if let Some(win) = self.window.clone() {
+                    self.on_window_changed(&win, (new_size.width, new_size.height));
+                }
             }
+            // The size in pixels comes with an event of its own, if it changes.
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(win) = self.window.clone() {
+                    let size = win.inner_size();
+                    self.on_window_changed(&win, (size.width, size.height));
+                }
+            }
+            WindowEvent::Touch(touch) => self.pass_on_finger(&touch),
             WindowEvent::Occluded(occluded) => self.gate.set_occluded(occluded),
             WindowEvent::ModifiersChanged(modifiers) => {
                 let state = modifiers.state();
@@ -582,11 +628,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_cursor_phys = (position.x, position.y);
-                if let Some(gpu) = self.gpu.as_ref() {
-                    let (w, h) = gpu.surface_size();
-                    let (lx, ly) = map_cursor_to_logical(position.x, position.y, w, h);
-                    self.host.on_mouse(lx, ly, self.mouse_buttons);
-                }
+                self.pass_on_mouse();
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let bit = match button {
@@ -601,16 +643,7 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                     } else {
                         self.mouse_buttons &= !bit;
                     }
-                    if let Some(gpu) = self.gpu.as_ref() {
-                        let (w, h) = gpu.surface_size();
-                        let (lx, ly) = map_cursor_to_logical(
-                            self.last_cursor_phys.0,
-                            self.last_cursor_phys.1,
-                            w,
-                            h,
-                        );
-                        self.host.on_mouse(lx, ly, self.mouse_buttons);
-                    }
+                    self.pass_on_mouse();
                 }
             }
             WindowEvent::RedrawRequested => {

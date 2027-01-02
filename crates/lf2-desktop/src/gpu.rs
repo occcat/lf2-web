@@ -11,6 +11,7 @@ use crate::compositor::Compositor;
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::input::letterbox_rect;
 use crate::offscreen::read_rgba;
+use crate::overlay::Overlay;
 use crate::scaler::Scaler;
 
 /// What happened to one [`DesktopGpu::render`] call.
@@ -75,6 +76,7 @@ pub struct DesktopGpu {
     /// Draws the picture. Without it, the software rasterizer does.
     compositor: Option<Compositor>,
     scaler: Scaler,
+    overlay: Overlay,
     /// Host picture (see `DesktopEngineHost::frame_serial`) that `picture` shows.
     shown_serial: Option<u32>,
     /// First error the driver reported outside of a call, e.g. a lost device.
@@ -183,7 +185,7 @@ impl DesktopGpu {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[sampled_format],
         });
-        let mut scaler = Scaler::new(
+        let scaler = Scaler::new(
             &device,
             surface_format,
             &picture.create_view(&wgpu::TextureViewDescriptor {
@@ -194,7 +196,7 @@ impl DesktopGpu {
             (FB_WIDTH, FB_HEIGHT),
             linear_filter,
         );
-        scaler.set_rect(&queue, letterbox_rect(win_w, win_h));
+        let overlay = Overlay::new(&device, surface_format);
 
         let gpu = Self {
             surface,
@@ -205,6 +207,7 @@ impl DesktopGpu {
             picture,
             compositor: None,
             scaler,
+            overlay,
             shown_serial: None,
             failure,
             adapter_name,
@@ -288,12 +291,11 @@ impl DesktopGpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        self.scaler
-            .set_rect(&self.queue, letterbox_rect(width, height));
     }
 
-    /// Shows the current picture of `host`. `serial` identifies it; nothing but the enlarging is done
-    /// if it is still the last one. After an error this instance is of no use any more.
+    /// Shows the current picture of `host` and what it draws over it. `serial` identifies the picture;
+    /// nothing but the enlarging is done for it if it is still the last one. After an error this
+    /// instance is of no use any more.
     pub fn render(
         &mut self,
         host: &mut dyn DesktopEngineHost,
@@ -330,6 +332,14 @@ impl DesktopGpu {
             self.shown_serial = Some(serial);
         }
 
+        let size = self.surface_size();
+        let rect = host
+            .picture_rect()
+            .unwrap_or_else(|| letterbox_rect(size.0, size.1));
+        self.scaler.set_rect(&self.queue, rect.within(size));
+        self.overlay
+            .set(&self.device, &self.queue, size, host.overlay());
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -350,6 +360,7 @@ impl DesktopGpu {
                 ..Default::default()
             });
             self.scaler.draw(&mut pass);
+            self.overlay.draw(&mut pass);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));

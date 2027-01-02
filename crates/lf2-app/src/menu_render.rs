@@ -18,7 +18,11 @@ use crate::scenes::char_select::{
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{
     NetLobbyScene, NetLobbyState, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SeatWay,
-    LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y, ROOM_SEATS,
+    LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y, ROOM_CODE_LEN, ROOM_SEATS,
+};
+use crate::scenes::net_places::{
+    room_line, room_rule_areas, room_seat_line, room_seat_pos, InputSpot, INPUT_LEFT, INPUT_WIDTH,
+    ROOM_LEFT, ROOM_LINES, ROOM_PAGE_UP, ROOM_RIGHT,
 };
 use crate::scenes::options::{
     device_box, key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON,
@@ -1647,18 +1651,22 @@ pub fn render_net_lobby(
     net_lobby: &NetLobbyScene,
     roster: &[RosterEntry],
     edition: Edition,
+    has_keys: bool,
 ) {
     if net_lobby.state == NetLobbyState::Room {
-        return render_room(renderer, vfs, &net_lobby.room, roster);
+        return render_room(renderer, vfs, &net_lobby.room, roster, has_keys);
     }
+    let panel = net_lobby.panel();
+    // Where something is in the panel, from what it is in the one of the menu.
+    let at = |y: i32| y - 90 + panel.y;
     renderer.draw_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 18, 37, 101, 255, true);
-    renderer.draw_rect(170, 90, 454, 340, 12, 24, 64, 235, true);
-    renderer.draw_rect(170, 90, 454, 340, 150, 190, 255, 255, false);
-    renderer.draw_text("NETWORK GAME LOBBY", 295, 118, 255, 220, 120, 1, true);
+    draw_box(renderer, panel, [12, 24, 64, 235], [150, 190, 255, 255]);
+    let title = at(118);
+    renderer.draw_text("NETWORK GAME LOBBY", 295, title, 255, 220, 120, 1, true);
     renderer.draw_text(
         &format!("Your IP: {}", net_lobby.local_ip),
-        220,
-        160,
+        INPUT_LEFT,
+        at(160),
         180,
         230,
         255,
@@ -1670,16 +1678,23 @@ pub fn render_net_lobby(
     // yet is marked like selected text: typing replaces it.
     let fresh = net_lobby.input_fresh;
     let input_box = |renderer: &mut Lf2Renderer, prompt: &str, text: &str, hints: [&str; 2]| {
-        renderer.draw_text(prompt, 220, 220, 255, 255, 255, 1, true);
-        renderer.draw_rect(220, 248, 354, 32, 30, 50, 110, 255, true);
-        renderer.draw_rect(220, 248, 354, 32, 255, 215, 0, 255, false);
+        let left = INPUT_LEFT;
+        renderer.draw_text(prompt, left, at(220), 255, 255, 255, 1, true);
+        let input = Rect::new(left, at(248), INPUT_WIDTH, 32);
+        draw_box(renderer, input, [30, 50, 110, 255], [255, 215, 0, 255]);
         if fresh {
             let marked = (text.len() as i32 - 1) * 8 + 4;
-            renderer.draw_rect(229, 254, marked, 20, 70, 110, 210, 255, true);
+            renderer.draw_rect(229, at(254), marked, 20, 70, 110, 210, 255, true);
         }
-        renderer.draw_text(text, 232, 259, 255, 255, 255, 1, true);
-        renderer.draw_text(hints[0], 220, 296, 180, 200, 235, 1, true);
-        renderer.draw_text(hints[1], 220, 314, 180, 200, 235, 1, true);
+        renderer.draw_text(text, 232, at(259), 255, 255, 255, 1, true);
+        // The first one is about the keyboard.
+        for (y, hint) in [296, 314]
+            .into_iter()
+            .zip(hints)
+            .skip(usize::from(!has_keys))
+        {
+            renderer.draw_text(hint, left, at(y), 180, 200, 235, 1, true);
+        }
     };
     match net_lobby.state {
         NetLobbyState::ClientIpInput => {
@@ -1690,7 +1705,7 @@ pub fn render_net_lobby(
             let keys = "Enter: connect   Esc: back   Ctrl/Cmd+V: paste";
             let port = format!("Port {} unless you add :port", net_lobby.default_port);
             input_box(renderer, "Enter Host IP:", &txt, [keys, &port]);
-            render_recent_servers(renderer, &net_lobby.recent.hosts, net_lobby.recent_at);
+            render_input_spots(renderer, net_lobby, has_keys);
         }
         NetLobbyState::RoomServerInput => {
             let text = format!("{}_", net_lobby.room_server);
@@ -1698,22 +1713,30 @@ pub fn render_net_lobby(
             let port = "Port 18767 unless you add :port";
             let prompt = "Address of the room service:";
             input_box(renderer, prompt, &text, [keys, port]);
-            render_recent_servers(renderer, &net_lobby.recent.rooms, net_lobby.recent_at);
+            render_input_spots(renderer, net_lobby, has_keys);
         }
         NetLobbyState::RoomCodeInput => {
             let text = format!("{}_", net_lobby.room_code);
             let keys = "Enter: join   Esc: back   Ctrl/Cmd+V: paste";
             let prompt = "Room number (empty: a new room):";
-            let arrows = "Left/Right: change what is below";
+            let arrows = if has_keys {
+                "Left/Right: change what is below"
+            } else {
+                "Tap to change:"
+            };
             input_box(renderer, prompt, &text, [keys, arrows]);
-            render_direct_choice(renderer, net_lobby.direct, edition);
+            render_direct_choice(renderer, net_lobby.direct, edition, at(348));
+            render_input_spots(renderer, net_lobby, has_keys);
         }
         NetLobbyState::HostWaiting
         | NetLobbyState::ClientConnecting
         | NetLobbyState::RoomConnecting => {
             renderer.draw_text(&net_lobby.status_msg, 220, 240, 255, 255, 180, 1, true);
             renderer.draw_text(&net_lobby.hint, 220, 265, 255, 140, 140, 1, true);
-            renderer.draw_text("Press ESC to cancel", 300, 300, 180, 200, 235, 1, true);
+            if has_keys {
+                renderer.draw_text("Press ESC to cancel", 220, 318, 180, 200, 235, 1, true);
+            }
+            render_input_spots(renderer, net_lobby, has_keys);
         }
         NetLobbyState::Menu
         | NetLobbyState::Connected
@@ -1755,7 +1778,7 @@ pub fn render_net_lobby(
 }
 
 /// Whether the player wants direct ways to the others in a room, and what that means.
-fn render_direct_choice(renderer: &mut Lf2Renderer, direct: bool, edition: Edition) {
+fn render_direct_choice(renderer: &mut Lf2Renderer, direct: bool, edition: Edition, y: i32) {
     let choice = match (direct, edition.is_ntsd()) {
         (true, false) => "Direct (直連): < On (開) >",
         (false, false) => "Direct (直連): < Off (關) >",
@@ -1774,85 +1797,73 @@ fn render_direct_choice(renderer: &mut Lf2Renderer, direct: bool, edition: Editi
             "is slower. Nobody else sees your IP address.",
         ]
     };
-    draw_room_text(renderer, choice, 220, 348, [255, 255, 180]);
-    for (y, note) in [370, 388].into_iter().zip(notes) {
-        renderer.draw_text(note, 220, y, 180, 200, 235, 1, true);
+    draw_room_text(renderer, choice, INPUT_LEFT, y, [255, 255, 180]);
+    for (y, note) in [y + 22, y + 40].into_iter().zip(notes) {
+        renderer.draw_text(note, INPUT_LEFT, y, 180, 200, 235, 1, true);
     }
 }
 
-/// How many recent addresses fit below an input box of the lobby.
-const RECENT_LINES: usize = 4;
-
-/// The addresses that worked before, below an input box of the lobby. `chosen` is in the box.
-fn render_recent_servers(renderer: &mut Lf2Renderer, list: &[String], chosen: Option<usize>) {
-    if list.is_empty() {
-        return;
-    }
-    renderer.draw_text("Recent, Up/Down to pick:", 220, 340, 180, 200, 235, 1, true);
-    // The chosen one stays in sight when the list is longer than the room for it.
-    let first = chosen.map_or(0, |at| at.saturating_sub(RECENT_LINES - 1));
-    let shown = list.iter().enumerate().skip(first).take(RECENT_LINES);
-    for (line, (i, address)) in shown.enumerate() {
-        let y = 358 + line as i32 * 16;
-        if chosen == Some(i) {
-            renderer.draw_text(">", 220, y, 255, 255, 180, 1, true);
-            renderer.draw_text(address, 236, y, 255, 255, 180, 1, true);
+/// What can be clicked below an input box of the lobby: the addresses that worked before, the digits
+/// of the number of a room, and the way back and on. And what there is while the player waits.
+fn render_input_spots(renderer: &mut Lf2Renderer, net_lobby: &NetLobbyScene, has_keys: bool) {
+    const YELLOW: [u8; 3] = [255, 255, 180];
+    let recent = net_lobby.recent_servers();
+    if !recent.is_empty() {
+        let hint = if has_keys {
+            "Recent, Up/Down to pick:"
         } else {
-            renderer.draw_text(address, 236, y, 200, 220, 255, 1, true);
-        }
-    }
-}
-
-/// How far the page of the character selection is moved up in a room, for the rules below it.
-const ROOM_PAGE_UP: i32 = 31;
-/// Left and right edge of what is drawn below that page.
-const ROOM_LEFT: i32 = 40;
-const ROOM_RIGHT: i32 = 745;
-
-/// Where the picture of a seat is in a room. Its three lines are below it.
-fn room_seat_pos(seat: usize) -> (i32, i32) {
-    let (x, y) = CharSelectScene::card_pos(seat);
-    (x, y - ROOM_PAGE_UP)
-}
-
-/// One of the three lines of a seat: the name, the fighter or the team. All 16 characters of a
-/// name fit into it.
-fn room_seat_line(seat: usize, line: i32) -> Rect {
-    let (x, y) = room_seat_pos(seat);
-    Rect::new(x - 4, y + 124 + 22 * line, 128, 18)
-}
-
-/// How many rows fit into a column below the page of a room.
-const ROOM_LINES: usize = 4;
-/// Left edge and width of these columns.
-const ROOM_COLUMNS: [(i32, i32); 3] = [(ROOM_LEFT, 170), (216, 296), (518, 227)];
-
-/// The place of a row in one of the columns below the page of a room.
-fn room_line(column: usize, line: usize) -> Rect {
-    let (x, w) = ROOM_COLUMNS[column];
-    Rect::new(x, 483 + 13 * line as i32, w, 14)
-}
-
-/// The rows of a room below the seats, each with its place: what the player does and the number of
-/// computers on the left, and the rules next to it in as many columns as they need. Seven of them leave the last place free,
-/// for what there is to say about the row to the left of it. The rows for the own seat are left out.
-fn room_rule_areas(rows: &[RoomRow]) -> impl Iterator<Item = (&RoomRow, Rect)> {
-    let (mut actions, mut rules) = (0, 0);
-    rows.iter().filter_map(move |row| {
-        let (first, line) = match row.item {
-            RoomItem::Fighter | RoomItem::Team => return None,
-            RoomItem::Ready | RoomItem::Start | RoomItem::Leave | RoomItem::Computers => {
-                (0, &mut actions)
-            }
-            RoomItem::Fetch | RoomItem::Cancel => (0, &mut actions),
-            _ => (1, &mut rules),
+            "Recent:"
         };
-        // The first four rules are the long ones, such as the name of the map.
-        let column = first + *line / ROOM_LINES;
-        let area = (column < ROOM_COLUMNS.len()).then(|| room_line(column, *line % ROOM_LINES))?;
-        *line += 1;
-        Some((row, area))
-    })
+        renderer.draw_text(hint, INPUT_LEFT, 338, 180, 200, 235, 1, true);
+    }
+    let pointed = net_lobby.input_spot_at(net_lobby.pointer);
+    for (spot, area) in net_lobby.input_spots() {
+        let is_pointed = pointed == Some(spot);
+        let digit;
+        let (text, scale, is_open) = match spot {
+            InputSpot::Recent(at) => {
+                let is_chosen = net_lobby.recent_at == Some(at);
+                let [r, g, b] = if is_chosen || is_pointed {
+                    YELLOW
+                } else {
+                    [200, 220, 255]
+                };
+                let y = area.y + 4;
+                if is_chosen {
+                    renderer.draw_text(">", area.x, y, r, g, b, 1, true);
+                }
+                renderer.draw_text(&recent[at], area.x + 16, y, r, g, b, 1, true);
+                continue;
+            }
+            // That has its own look.
+            InputSpot::Direct => continue,
+            InputSpot::Digit(number) => {
+                digit = number.to_string();
+                (digit.as_str(), 2, net_lobby.room_code.len() < ROOM_CODE_LEN)
+            }
+            InputSpot::Delete => ("Delete", 1, !net_lobby.room_code.is_empty()),
+            InputSpot::Back if net_lobby.is_waiting() => ("Cancel", 1, true),
+            InputSpot::Back => ("Back", 1, true),
+            InputSpot::Enter => {
+                let text = match net_lobby.state {
+                    NetLobbyState::ClientIpInput => "Connect",
+                    NetLobbyState::RoomServerInput => "Next",
+                    _ if net_lobby.room_code.is_empty() => "New room",
+                    _ => "Join",
+                };
+                (text, 1, net_lobby.can_enter())
+            }
+        };
+        let (fill, outline, [r, g, b]) = match (is_open, is_pointed) {
+            (true, true) => ([45, 75, 165, 230], [255, 215, 0, 255], YELLOW),
+            (true, false) => ([24, 42, 90, 230], [90, 120, 190, 255], [200, 220, 255]),
+            (false, _) => ([18, 32, 76, 230], [50, 70, 120, 255], [100, 120, 160]),
+        };
+        draw_box(renderer, area, fill, outline);
+        let x = area.x + (area.w - 8 * scale * text.len() as i32) / 2;
+        let y = area.y + (area.h - 8 * scale) / 2;
+        renderer.draw_text(text, x, y, r, g, b, scale, true);
+    }
 }
 
 /// The frame of a seat and the name of its team.
@@ -1878,13 +1889,16 @@ fn render_room(
     vfs: &MemoryVfs,
     room: &RoomView,
     roster: &[RosterEntry],
+    has_keys: bool,
 ) {
     renderer.fill_color_rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
     if let Some(page) = renderer.load_texture(vfs, "data/ui/CHARMENU.bmp", false) {
         renderer.draw_sprite(page, None, 40, 33 - ROOM_PAGE_UP, false, 255);
     }
     // On both sides of the heading of the page.
-    renderer.draw_text(&room.title, 56, 36, 255, 220, 120, 1, true);
+    // The button for the menu can be in that corner.
+    let title_x = if has_keys { 56 } else { 112 };
+    renderer.draw_text(&room.title, title_x, 36, 255, 220, 120, 1, true);
     let detail_x = 730 - 8 * room.detail.len() as i32;
     renderer.draw_text(&room.detail, detail_x, 36, 180, 200, 235, 1, true);
 
@@ -1950,7 +1964,11 @@ fn render_room(
         (255, 255, 180)
     };
     renderer.draw_text(&room.notice, ROOM_LEFT, 538, r, g, b, 1, false);
-    let keys = "Up/Down  Left/Right  Attack  Esc";
+    let keys = if has_keys {
+        "Up/Down  Left/Right  Attack  Esc"
+    } else {
+        "Tap to choose, slide to change"
+    };
     let keys_x = ROOM_RIGHT - 8 * keys.len() as i32;
     renderer.draw_text(keys, keys_x, 538, 140, 160, 200, 1, false);
 }
@@ -2260,20 +2278,25 @@ pub fn render_non_battle_scene(
         }
         SceneId::NetLobby => {
             let edition = router.edition();
-            render_net_lobby(renderer, ctx.vfs, &router.net_lobby, ctx.roster, edition);
+            let has_keys = !router.input.devices.is_touching;
+            let lobby = &router.net_lobby;
+            render_net_lobby(renderer, ctx.vfs, lobby, ctx.roster, edition, has_keys);
         }
         SceneId::ReplayBrowser => render_replay_browser(renderer, &router.replay_browser),
         SceneId::Battle => unreachable!(),
     }
 
     render_volume_and_notify_osd(renderer, &router.input, ctx.recording);
-    render_menu_cursor(
-        renderer,
-        ctx.vfs,
-        router.scene,
-        i32::from(router.input.mouse_x),
-        i32::from(router.input.mouse_y),
-    );
+    // A finger hides what it points to, and there is nothing to see once it is gone.
+    if !router.input.devices.is_touching {
+        render_menu_cursor(
+            renderer,
+            ctx.vfs,
+            router.scene,
+            i32::from(router.input.mouse_x),
+            i32::from(router.input.mouse_y),
+        );
+    }
     true
 }
 
@@ -2630,7 +2653,7 @@ mod tests {
         lobby.show_room();
         lobby.room = room;
         let roster = roster_with_faces();
-        drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster, Edition::Vanilla))
+        drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster, Edition::Vanilla, true))
     }
 
     /// The outlines of a color, for example the one of the cursor.
@@ -2874,15 +2897,24 @@ mod tests {
             (false, Edition::Ntsd, &["Direct: < Off >"]),
         ] {
             lobby.direct = direct;
-            let picture = drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster, edition));
+            let picture = drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster, edition, true));
             let found = texts(&picture);
-            let is_choice = |y: i32| (340..360).contains(&y);
+            let is_choice = |y: i32| (280..300).contains(&y);
             let choice = found.iter().filter(|text| is_choice(text.2));
             assert_eq!(choice.map(|text| text.0).collect::<Vec<_>>(), words);
-            // Everything is in the panel, and each line has its own place.
+            // Everything is in the panel, and each line has its own place. The keys are below.
+            let keys = lobby.input_spots();
+            let top = keys
+                .iter()
+                .map(|(_, area)| area.y)
+                .filter(|y| *y > 300)
+                .min();
+            let (keys, found): (Vec<_>, Vec<_>) =
+                found.into_iter().partition(|text| text.2 >= top.unwrap());
+            assert_eq!(keys.len(), 10 + 3);
             for (i, (text, x, y, _)) in found.iter().enumerate() {
                 let right = x + 8 * text.len() as i32;
-                assert!(*x >= 220 && right <= 624 && y + 8 < 430, "{text}");
+                assert!(*x >= 220 && right <= 624 && *y > 30, "{text}");
                 let mut others = found[..i].iter();
                 assert!(others.all(|other| other.2 == *y || (other.2 - y).abs() > 10));
             }

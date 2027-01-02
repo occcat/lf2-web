@@ -150,23 +150,20 @@ pub fn letterbox_rect(win_w: u32, win_h: u32) -> PictureRect {
     }
 }
 
-/// Map physical window cursor coordinates into clamped `794x550` logical coordinates, respecting
-/// aspect-ratio letterboxing/pillarboxing.
-pub fn map_cursor_to_logical(phys_x: f64, phys_y: f64, win_w: u32, win_h: u32) -> (i32, i32) {
-    if win_w == 0 || win_h == 0 {
-        return (0, 0);
-    }
-    let [sx, sy] = letterbox_ndc_scale(win_w, win_h);
-    let view_w = (win_w as f64) * (sx as f64);
-    let view_h = (win_h as f64) * (sy as f64);
-    let off_x = ((win_w as f64) - view_w) * 0.5;
-    let off_y = ((win_h as f64) - view_h) * 0.5;
-
-    let nx = ((phys_x - off_x) / view_w).clamp(0.0, 1.0);
-    let ny = ((phys_y - off_y) / view_h).clamp(0.0, 1.0);
-    let lx = ((nx * (FB_WIDTH as f64)).floor() as i32).clamp(0, (FB_WIDTH - 1) as i32);
-    let ly = ((ny * (FB_HEIGHT as f64)).floor() as i32).clamp(0, (FB_HEIGHT - 1) as i32);
-    (lx, ly)
+/// The pixel of the picture under a pixel of the window, or the nearest one. `picture` is where the
+/// window shows it.
+pub fn map_cursor_to_logical(x: f64, y: f64, picture: PictureRect) -> (i32, i32) {
+    let along = |at: f64, from: u32, len: u32, pixels: u32| {
+        if len == 0 {
+            return 0;
+        }
+        let part = ((at - f64::from(from)) / f64::from(len)).clamp(0.0, 1.0);
+        ((part * f64::from(pixels)) as i32).min(pixels as i32 - 1)
+    };
+    (
+        along(x, picture.x, picture.w, FB_WIDTH),
+        along(y, picture.y, picture.h, FB_HEIGHT),
+    )
 }
 
 #[cfg(test)]
@@ -190,15 +187,25 @@ mod tests {
         // 1920x1080 pillarboxed around 794:550 (~1559.13 x 1080 centered at x=180.44..1739.56)
         let [sx, sy] = letterbox_ndc_scale(1920, 1080);
         assert!(sx < 1.0 && (sy - 1.0).abs() < 1e-6);
-        let center = map_cursor_to_logical(960.0, 540.0, 1920, 1080);
+        let map = |x, y| map_cursor_to_logical(x, y, letterbox_rect(1920, 1080));
+        let center = map(960.0, 540.0);
         assert!((center.0 - 397).abs() <= 1);
         assert!((center.1 - 275).abs() <= 1);
-        assert_eq!(map_cursor_to_logical(0.0, 0.0, 1920, 1080), (0, 0));
+        assert_eq!(map(0.0, 0.0), (0, 0));
+        assert_eq!(map(1920.0, 1080.0), (793, 549));
+        // The picture makes room for the keys of a touch screen.
+        let aside = PictureRect {
+            x: 10,
+            ..letterbox_rect(1920, 1080)
+        };
+        let moved = map_cursor_to_logical(960.0 - 170.0, 540.0, aside);
+        assert!((moved.0 - 397).abs() <= 1, "{moved:?}");
         assert_eq!(
-            map_cursor_to_logical(1920.0, 1080.0, 1920, 1080),
-            (793, 549)
+            map_cursor_to_logical(5.0, 5.0, PictureRect::default()),
+            (0, 0)
         );
     }
+
     #[test]
     fn picture_fills_the_window_in_whole_pixels() {
         let rect = |x, y, w, h| PictureRect { x, y, w, h };

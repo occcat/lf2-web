@@ -51,6 +51,7 @@ pub use menu_render::{
     render_volume_and_notify_osd, LoadingRenderState, MenuRenderContext, RecordingNotifyKind,
     RecordingNotifyState,
 };
+pub use room_label::chinese_glyph;
 pub use scenes::battle_setup::{
     cycle_battle_multiplier_next, cycle_battle_multiplier_prev, format_battle_formation,
     format_battle_multiplier, is_ntsd_forbidden_unit_id, BattleSetupScene, BattleTeamSetup,
@@ -79,7 +80,7 @@ pub use state_json::{
     OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
 pub use stream_mount::PackStagingSession;
-pub use touch::{TouchLayout, TouchPhase, TouchSettings};
+pub use touch::{TouchLayout, TouchPhase, TouchSettings, TouchView};
 
 use devices::{adopt_controls, part_key, Device, TOUCH};
 use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, UiSoundId, VisualRng};

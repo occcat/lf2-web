@@ -6,8 +6,12 @@
 
 use crate::devices::{PAD_BACK, PAD_START, PUSHED_FULLY, TOUCH};
 use crate::engine::Lf2App;
+use crate::scenes::char_select::CharSelectPhase;
+use crate::scenes::net_lobby::NetLobbyState;
 use crate::scenes::SceneId;
+use lf2_core::constants::VirtualKey;
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
+use lf2_gameplay::tournament::TournamentState;
 use std::fmt::Write;
 
 /// Fingers that touch at the same time. More than these do nothing.
@@ -89,6 +93,24 @@ pub struct TouchLayout {
     pub pause: Area,
     /// In place of the stick while there is a menu.
     pub back: Area,
+}
+
+/// What is to be seen of the keys at the moment, in the places of [`TouchLayout`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TouchView {
+    /// The stick and the three keys are there. Otherwise this is a menu.
+    pub in_match: bool,
+    /// Where the knob is, seen from the middle of the stick.
+    pub knob: (f32, f32),
+    /// The stick is far enough out for running.
+    pub runs: bool,
+    /// Attack, jump and defend.
+    pub keys_down: [bool; 3],
+    pub has_pause: bool,
+    pub has_back: bool,
+    /// The fighters in this menu change when a finger slides over it, and the player has not done
+    /// that yet.
+    pub explains_sliding: bool,
 }
 
 // The sizes on a screen that is 412 high, like that of most phones. A larger one has larger keys, but
@@ -223,6 +245,8 @@ pub struct TouchScreen {
     size: (f32, f32),
     layout: TouchLayout,
     fingers: Vec<(i64, Role)>,
+    /// The player knows that sliding does something in a menu.
+    has_slid: bool,
 }
 
 impl TouchScreen {
@@ -337,13 +361,22 @@ impl Lf2App {
     }
 
     /// The button that is there beside the one for the menu. A match of a room does not pause, and
-    /// nothing comes before the title.
+    /// nothing comes before the title. A room has a line for leaving it, next to others which the
+    /// button must not cover.
     fn other_button(&self) -> Option<Button> {
         if self.is_match() {
-            (!self.is_online()).then_some(Button::Pause)
-        } else {
-            (self.router.scene != SceneId::Title).then_some(Button::Back)
+            return (!self.is_online()).then_some(Button::Pause);
         }
+        let TouchLayout { back, picture, .. } = self.touch.layout;
+        let in_room = self.router.net_lobby.state == NetLobbyState::Room;
+        let covers = back.x + back.w > picture.x && back.y < picture.y + picture.h;
+        let is_there = match self.router.scene {
+            // The text about the game covers it.
+            SceneId::Title => self.router.title.about_open,
+            SceneId::NetLobby => !(in_room && covers),
+            _ => true,
+        };
+        is_there.then_some(Button::Back)
     }
 
     /// Something happens to a finger. Returns whether the player asks for the menu of the host.
@@ -372,12 +405,20 @@ impl Lf2App {
                 let role = match self.touch.fingers[at].1 {
                     Role::Stick(..) => Role::Stick(x - layout.stick.x, y - layout.stick.y),
                     Role::Key(_) => Role::Key(layout.key_at(x, y)),
-                    Role::Mouse(from_x, from_y) | Role::Swipe(from_x, from_y) => {
-                        let Some(button) = self.touch.step(x - from_x, y - from_y) else {
+                    role @ (Role::Mouse(from_x, from_y) | Role::Swipe(from_x, from_y)) => {
+                        let only_sideways =
+                            matches!(role, Role::Swipe(..)) && self.has_close_lines();
+                        let dy = if only_sideways { 0.0 } else { y - from_y };
+                        let step = self.touch.step(x - from_x, dy);
+                        let Some(button) = step.filter(|&button| self.means_step(button)) else {
+                            if matches!(role, Role::Mouse(..)) && self.has_close_lines() {
+                                self.point_at(x, y, 0);
+                            }
                             return false;
                         };
                         self.router.input.mouse_leaves();
                         self.tap(button);
+                        self.touch.has_slid = true;
                         Role::Swipe(x, y)
                     }
                     role => role,
@@ -385,8 +426,10 @@ impl Lf2App {
                 self.touch.fingers[at].1 = role;
             }
             (TouchPhase::Up | TouchPhase::Cancel, Some(at)) => {
+                let is_exact = self.has_close_lines();
                 match self.touch.fingers.swap_remove(at).1 {
-                    Role::Mouse(x, y) => {
+                    Role::Mouse(from_x, from_y) => {
+                        let (x, y) = if is_exact { (x, y) } else { (from_x, from_y) };
                         if phase == TouchPhase::Up {
                             self.point_at(x, y, 1);
                             self.point_at(x, y, 0);
@@ -413,6 +456,15 @@ impl Lf2App {
         }
         self.follow_fingers();
         asks_for_menu
+    }
+
+    /// Presses and releases a key of the keyboard for a player who touches something that stands for
+    /// it. The keys on the screen stay.
+    pub fn tap_key(&mut self, key: VirtualKey) {
+        let is_touching = self.router.input.devices.is_touching;
+        self.send_vk_down(key.as_u8());
+        self.send_vk_up(key.as_u8());
+        self.router.input.devices.is_touching = is_touching;
     }
 
     /// Lets go of everything, because the screen is not for the game any more.
@@ -461,21 +513,61 @@ impl Lf2App {
         );
     }
 
+    /// Whether the lines of this menu are so close to each other that a finger may come down on the
+    /// wrong one. It can move to the right one then before it leaves the screen.
+    fn has_close_lines(&self) -> bool {
+        let lobby = &self.router.net_lobby;
+        self.router.scene == SceneId::NetLobby
+            && (lobby.state == NetLobbyState::Room || lobby.takes_text())
+    }
+
+    /// Whether sliding in the direction of this button does something else than finding a line.
+    fn means_step(&self, button: u8) -> bool {
+        let in_room = self.router.net_lobby.state == NetLobbyState::Room;
+        !self.has_close_lines() || (in_room && matches!(button, 14 | 15))
+    }
+
+    /// Whether this menu has fighters to choose, which can only be pointed to one after the other.
+    fn slides_fighters(&self) -> bool {
+        match self.router.scene {
+            SceneId::CharSelect => matches!(
+                self.router.char_select.phase,
+                CharSelectPhase::Players | CharSelectPhase::Computers
+            ),
+            SceneId::Tournament => self.world.tournament_mgr.state == TournamentState::Select,
+            _ => false,
+        }
+    }
+
+    /// What to draw in the places of [`Self::touch_layout`].
+    pub fn touch_view(&self) -> TouchView {
+        let (touch, in_match, other) = (&self.touch, self.is_match(), self.other_button());
+        TouchView {
+            in_match,
+            knob: touch.knob(),
+            runs: self.router.input.stick(TOUCH).is_pushed_fully(),
+            keys_down: [0, 1, 2].map(|key| touch.is_key_down(key)),
+            has_pause: other == Some(Button::Pause),
+            has_back: other == Some(Button::Back),
+            explains_sliding: !touch.has_slid && self.slides_fighters(),
+        }
+    }
+
     /// All that a page needs to draw the keys, for a screen of this size. `pause` and `back` are
     /// `null` while they are not there.
     pub fn touch_json(&mut self, width: f32, height: f32) -> String {
         self.set_touch_size(width, height);
-        let (touch, layout) = (&self.touch, &self.touch.layout);
+        let (layout, view) = (&self.touch.layout, self.touch_view());
         let area =
             |area: Area| format!("[{:.1},{:.1},{:.1},{:.1}]", area.x, area.y, area.w, area.h);
-        let (dx, dy) = touch.knob();
+        let (dx, dy) = view.knob;
         let mut out = format!(
             "{{\"shown\":{},\"inMatch\":{},\"opacity\":{:.2},\"picture\":{},\"stick\":{{\"x\":{:.1},\
              \"y\":{:.1},\"r\":{:.1},\"run\":{:.1},\"knobR\":{:.1},\"dx\":{:.1},\"dy\":{:.1},\
              \"running\":{}}},\"keys\":[",
             self.shows_touch_keys(),
-            self.is_match(),
-            touch.settings.opacity_percent as f32 / 100.0,
+            view.in_match,
+            self.touch.settings.opacity_percent as f32 / 100.0,
             area(layout.picture),
             layout.stick.x,
             layout.stick.y,
@@ -484,7 +576,7 @@ impl Lf2App {
             layout.knob,
             dx,
             dy,
-            self.router.input.stick(TOUCH).is_pushed_fully(),
+            view.runs,
         );
         for (at, name) in ["attack", "jump", "defend"].into_iter().enumerate() {
             let Circle { x, y, r } = layout.keys[at];
@@ -492,18 +584,21 @@ impl Lf2App {
             let _ = write!(
                 out,
                 "{comma}{{\"action\":\"{name}\",\"x\":{x:.1},\"y\":{y:.1},\"r\":{r:.1},\"down\":{}}}",
-                touch.is_key_down(at),
+                view.keys_down[at],
             );
         }
-        let other = self.other_button();
-        let if_there = |button, place| match other == Some(button) {
+        let if_there = |is_there, place| match is_there {
             true => area(place),
             false => "null".to_string(),
         };
         let menu = area(layout.menu);
-        let pause = if_there(Button::Pause, layout.pause);
-        let back = if_there(Button::Back, layout.back);
-        let _ = write!(out, "],\"menu\":{menu},\"pause\":{pause},\"back\":{back}}}");
+        let pause = if_there(view.has_pause, layout.pause);
+        let back = if_there(view.has_back, layout.back);
+        let _ = write!(
+            out,
+            "],\"menu\":{menu},\"pause\":{pause},\"back\":{back},\"explainsSliding\":{}}}",
+            view.explains_sliding
+        );
         out
     }
 }

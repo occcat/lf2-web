@@ -105,6 +105,14 @@ impl AppDesktopHost {
         }
     }
 
+    /// Gives the seat back, also during a match.
+    pub(crate) fn leave_room(&mut self) {
+        if let Some(room) = self.room.as_mut() {
+            room.leave(&mut self.app);
+            self.settle_room();
+        }
+    }
+
     /// Lets the room work, `dt_ms` after the last call.
     pub(crate) fn poll_room(&mut self, dt_ms: f64) {
         if let Some(room) = self.room.as_mut() {

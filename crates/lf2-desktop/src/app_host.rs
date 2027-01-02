@@ -658,7 +658,7 @@ impl DesktopEngineHost for AppDesktopHost {
         self.app.software_picture().as_rgba_bytes()
     }
 
-    fn gpu_drawing(&mut self) -> Option<&mut Lf2App> {
+    fn game(&mut self) -> Option<&mut Lf2App> {
         Some(&mut self.app)
     }
 

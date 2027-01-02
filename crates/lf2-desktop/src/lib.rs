@@ -69,6 +69,8 @@ pub mod scaler;
 #[cfg(not(target_arch = "wasm32"))]
 mod start;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod system;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod watcher;
 
 #[cfg(not(target_arch = "wasm32"))]

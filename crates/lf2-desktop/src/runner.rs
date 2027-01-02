@@ -9,7 +9,7 @@ use lf2_core::hash::fnv1a64;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::KeyCode;
 use winit::window::{Fullscreen, Window, WindowId};
 
@@ -25,6 +25,7 @@ use crate::icon;
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
 use crate::on_time::OnTime;
 use crate::pacing::{sleep_ms, PresentGate};
+use crate::system::System;
 use crate::watcher::HotReloadWatcher;
 
 /// Give up after the graphics driver has failed this often.
@@ -41,11 +42,11 @@ pub struct HeadlessSummary {
 }
 
 /// Run the desktop host either in headless smoke mode (`--headless` / `--test`) or in full
-/// windowed GPU + audio mode. Only the second one needs the event loop that `make_event_loop` gives.
+/// windowed GPU + audio mode. `system` is what the second one runs on.
 pub fn run_with_host<H: DesktopEngineHost>(
     cfg: CliConfig,
     host: H,
-    make_event_loop: impl FnOnce() -> Result<EventLoop<()>, String>,
+    mut system: Box<dyn System>,
 ) -> Result<(), String> {
     if cfg.headless {
         let summary = run_headless(&cfg, host)?;
@@ -66,14 +67,15 @@ pub fn run_with_host<H: DesktopEngineHost>(
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
     let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
-    let event_loop = make_event_loop()?;
+    let event_loop = system.event_loop()?;
     let mut app = DesktopApp {
         cfg,
         host,
         audio_sink,
         sfx_mix_buf: vec![0.0f32; TARGET_QUEUED_SFX_FRAMES * 2],
         watcher,
-        pads: Gamepads::of_system(),
+        pads: system.gamepads(),
+        system,
         _audio: audio,
         window: None,
         title: String::new(),
@@ -171,6 +173,7 @@ struct DesktopApp<H: DesktopEngineHost> {
     audio_sink: Arc<Mutex<AudioSink>>,
     sfx_mix_buf: Vec<f32>,
     watcher: HotReloadWatcher,
+    system: Box<dyn System>,
     pads: Gamepads,
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
@@ -276,7 +279,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         for choice in choices {
             match DesktopGpu::new(Arc::clone(win), choice, self.cfg.linear_filter) {
                 Ok(mut gpu) => {
-                    let drawing = match self.host.gpu_drawing() {
+                    let drawing = match self.host.game() {
                         None => "CPU".to_string(),
                         Some(app) if self.cfg.cpu_drawing => {
                             app.set_gpu_drawing(false);
@@ -347,6 +350,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
         let events = self.pads.poll();
         self.pass_on(events);
+        self.system.attend(&mut self.host);
         let serial = self.host.frame_serial();
         let keep_going = self.host.tick(dt_ms.min(MAX_ACCUMULATOR_LAG_MS as f64));
         if self.host.frame_serial() != serial {

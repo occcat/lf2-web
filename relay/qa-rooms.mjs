@@ -237,14 +237,22 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
   // nothing has to come any more.
   const useTaken = async () => {
     const visit = async (done, seconds) => {
-      let asked = false;
-      const exit = run(there, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
-      exit.then(() => { child.gone = true; });
-      for (const end = Date.now() + seconds * 1000; !done() && Date.now() < end && !child.gone && !stopped;) await pause(200);
-      assert.ok(!child.gone, 'the program ended early: ' + last);
-      child.kill();
-      await exit;
-      return asked;
+      for (const until = Date.now() + 60000; ;) {
+        let asked = false;
+        const began = Date.now(), end = began + seconds * 1000;
+        const exit = run(there, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
+        exit.then(() => { child.gone = true; });
+        while (!done(began) && Date.now() < end && !child.gone && !stopped) await pause(200);
+        // The relay keeps the seat of a program that was killed for a while, and there may not be another one.
+        if (child.gone && /The room is full/.test(last) && Date.now() < until) {
+          await pause(3000);
+          continue;
+        }
+        assert.ok(!child.gone, 'the program ended early: ' + last);
+        child.kill();
+        await exit;
+        return asked;
+      }
     };
     let visits = 1;
     if (waits) room = await moved;
@@ -253,8 +261,8 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
       await visit(() => whole !== undefined, 600);
     }
     assert.ok(whole !== undefined, 'the files have not all come');
-    const bytes = sizeOf(place.borrowed), since = Date.now();
-    assert.ok(!await visit(() => Date.now() > since + 8000, 20), 'it has asked for files again');
+    const bytes = sizeOf(place.borrowed);
+    assert.ok(!await visit(began => Date.now() > began + 8000, 20), 'it has asked for files again');
     return {took: [whole, bytes, visits, straight, sizeOf(place.borrowed)]};
   };
   const create = [...(guests ? ['--guests', guests.join()] : []), '--room-create'];
@@ -1033,14 +1041,17 @@ async function play(game, line, known) {
   const from = player => m => m.id === n && m.from === line.players.indexOf(player);
   const hears = (player, test, what, seconds) => line.mail.take(m => from(player)(m) && (test(m) || m.exit !== undefined),
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
+  const seated = []; // In this order, which is not always that of `players`.
   const sit = async (player, code) => {
+    seated.push(player);
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
-    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player];
+    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player] || undefined;
+    // A message has little room. What is undefined takes none, unlike what is false.
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player],
       direct: off === player ? 'off' : direct, ...(player === 'page'
       ? {count: players.length - Object.keys(quits).length, near, reload: reload === player ? 6 : undefined,
         ...((bare.page || late) && {bare: bare.page, guests}), stay, late, dropped, rules}
-      : {team, via: via[player], without: without[player], bare: bare[player], stay, apart, waits: !!giver,
+      : {team, via: via[player], without: without[player], bare: bare[player], stay, apart: apart || undefined, waits: giver && true,
         ...(player === cutter && {cut: silent}), ...(!code && {guests, rules, lockstep})})});
     if (late) return hears(player, m => m.seated, 'a seat', 60);
     // Desktop programs that join start without guests, and load the game again once the room has told them. So do those
@@ -1054,6 +1065,7 @@ async function play(game, line, known) {
   const seat = {name: 'web', edition, guests, late, keeps: keeps === 'web', direct: off === 'web' ? 'off' : direct, server: via.web
     ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`};
   const came = async (code, rules) => {
+    seated.push('web');
     if (bare.web) await openBare(bare.web);
     await browse(plan, {lost: lost.web, direct, near});
     const room = await browse(enter, {...seat, code, bare: bare.web});
@@ -1135,14 +1147,14 @@ async function play(game, line, known) {
   const by = key => Object.fromEntries(all.filter(one => Array.isArray(one[key]) ? one[key].some(Boolean) : one[key] > 0)
     .map(one => [one.player, one[key]]));
   // Somebody who has left before the match had a seat of their own until then.
-  const seats = players.filter(player => !quits[player]);
+  const seats = seated.filter(player => !quits[player]);
   able ??= all.find(one => one.able)?.able;
   for (const one of all) {
     one.ways = Object.fromEntries((one.ways ?? []).map(([seat, open, via, trip, ...counts]) =>
       [seats[seat], {open, via, trip, direct: counts.slice(0, 4), relay: counts.slice(4)}]));
   }
   const trips = all.find(one => one.trips)?.trips;
-  const told = {seconds: Math.round((Date.now() - began) / 1000), before, after: page?.ended.after, seen: page?.seen,
+  const told = game.told = {seconds: Math.round((Date.now() - began) / 1000), before, after: page?.ended.after, seen: page?.seen,
     ...Object.fromEntries(['corrected', 'still', 'waited', 'away', 'shown', 'near', 'took', 'gave'].map(key => [key, by(key)])),
     ...(trips && {trips: Object.fromEntries(trips.map((trip, i) => [seats[i], trip]))}),
     ways: Object.fromEntries(all.filter(({ways}) => Object.keys(ways).length).map(one => [one.player, one.ways]))};
@@ -1171,7 +1183,7 @@ async function play(game, line, known) {
     assert.ok(all.find(one => one.player === player).away >= ms, player + ' has not come back');
     // The pages say who is missing. Nobody is as long as the relay takes a silent line for open.
     for (const one of seen) {
-      const text = one.player === player ? '重连中' : `P${players.indexOf(player) + 1} 掉线`;
+      const text = one.player === player ? '重连中' : `P${seats.indexOf(player) + 1} 掉线`;
       if (one.player === player || !silent) assert.ok(one.shown.includes(text), `${one.player} does not say ${text}: ` + one.shown);
     }
   }
@@ -1192,8 +1204,11 @@ async function play(game, line, known) {
     assert.equal(more, bytes, player + ' has got files again');
     // Only one who has the files and can find the way gives them directly.
     const close = isAble(player) && seats.some(other => isAble(other) && !bare[other] && other !== keeps);
-    const ways = !close ? straight === 0 : near ? straight > 3e6 && bytes - straight > 1e6 : straight > 1e6;
-    if (straight !== null || strict && isAble(player)) assert.ok(ways, `${player} has got ${straight} of ${bytes} bytes directly`);
+    // A program that is stopped before everything is here does not say what has come until then. Who gave it does.
+    const given = all.reduce((sum, {gave}) => sum + (gave?.[0] ?? 0), 0);
+    const got = straight !== null && Object.keys(bare).length === 1 ? Math.max(straight, given) : straight;
+    const ways = !close ? got === 0 : near ? got > 3e6 && bytes - got > 1e6 : got > 1e6;
+    if (got !== null || strict && isAble(player)) assert.ok(ways, `${player} has got ${got} of ${bytes} bytes directly`);
     if (!isPage(player)) continue; // Nobody can ask it to play by itself without a window.
     const mine = bare[player] === edition;
     assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');
@@ -1214,7 +1229,7 @@ async function play(game, line, known) {
     if (web) {
       // A page that has turned it off itself does not say anything about that.
       const [first, second] = page.seen;
-      const way = broken => isAble('web') ? others.map(other => linked('web', other) && !broken ? '直连' : '中继').join() : '';
+      const way = broken => isAble('web') ? seats.filter(other => other !== 'web').map(other => linked('web', other) && !broken ? '直连' : '中继').join() : '';
       assert.equal(first, way(false), 'the way of each seat');
       if (['broken', 'silent'].includes(direct)) assert.equal(second, way(true), 'the way of each seat without the direct one');
     }
@@ -1231,6 +1246,8 @@ async function lead() {
   const chosen = games.filter(({name, players, bare, late, direct}) => wanted.length
     ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page') && !bare && !late && !direct);
   assert.ok(chosen.length, 'no such game; there are\n' + games.map(({name}) => name).join('\n'));
+  const needed = [...new Set(chosen.flatMap(({players}) => players).filter(player => player !== 'web'))];
+  assert.ok(needed.length < 4, 'these games need ' + needed.join(', ') + ', and the room that leads them has three seats; ask for fewer');
   const children = [];
   let line, failures = 0, left = 0;
   try {
@@ -1251,7 +1268,7 @@ async function lead() {
       children.push(spawn(process.execPath, [fileURLToPath(new URL('bridge.mjs', import.meta.url)), via, args.relay, port,
         String(bridges[via])], {stdio: 'ignore'}));
     }
-    line = await control('web', undefined, new Set(chosen.flatMap(game => game.players).filter(p => p !== 'web')).size);
+    line = await control('web', undefined, needed.length);
     say({seats: line.players});
     // There is only one page, but the desktop programs can play among themselves meanwhile.
     const lane = async list => {
@@ -1264,7 +1281,7 @@ async function lead() {
           await play(game, line, known);
         } catch (error) {
           failures++;
-          say({game: game.name, error: error.message});
+          say({game: game.name, error: error.message, ...game.told});
           for (const player of game.players) if (player !== 'web') line.send(line.players.indexOf(player), {id: game.n, stop: true});
         }
         if (game.bare?.web) await browse(openPage, args.page).catch(error => say({error: error.message}));

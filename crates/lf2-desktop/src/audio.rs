@@ -237,6 +237,21 @@ impl DesktopAudio {
         self.silent_fallback
     }
 
+    /// Stops the sound where it is, for a game that waits, or goes on with it.
+    pub fn set_paused(&self, is_paused: bool) {
+        let Some(stream) = &self._stream else {
+            return;
+        };
+        let done = if is_paused {
+            stream.pause()
+        } else {
+            stream.play()
+        };
+        if let Err(err) = done {
+            eprintln!("[lf2-desktop] the sound cannot pause or go on: {err}");
+        }
+    }
+
     /// Command queue of the mixer inside the callback, while the callback is consuming it.
     pub fn sfx_mut(&mut self) -> Option<&mut SfxSender> {
         self.sfx.as_mut().filter(|sfx| sfx.is_open())

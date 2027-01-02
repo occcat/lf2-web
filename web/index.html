@@ -672,7 +672,7 @@
       <h2>画面</h2>
       <button id="btnSmoothing" class="active" aria-pressed="true" title="平滑角色和特效的斜向边缘，关闭后保留原始像素"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edge"/></svg>平滑轮廓<i class="switch"></i></button>
       <button id="btnGroundBlend" class="active" aria-pressed="true" title="让自制地图的地面底色与贴图一致，消除地上的矩形色块。自带地图开关前后相同。关闭后为原版画面"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-blend"/></svg>消除地面色块<i class="switch"></i></button>
-      <button id="btnSubtick" aria-pressed="false" title="在两个逻辑帧之间补出移动过程，高刷新率屏幕上更流畅，但会增加 CPU 占用。不影响判定和操作"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-motion"/></svg>高刷补帧<i class="switch"></i></button>
+      <button id="btnSubtick" class="active" aria-pressed="true" title="在两个逻辑帧之间补出移动过程，移动更流畅，屏幕刷新率越高越明显。关闭后每秒最多画 30 次，少占一些 CPU。不影响判定和操作"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-motion"/></svg>高刷补帧<i class="switch"></i></button>
     </section>
     <div class="look">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sun"/></svg>外观
@@ -2412,8 +2412,8 @@ function icon(name) {
         let groundEnabled = true;
         try { groundEnabled = localStorage.getItem('lf2_ground_blend') !== 'off'; } catch (_) {}
         applyGroundBlend(groundEnabled);
-        let subtickEnabled = false;
-        try { subtickEnabled = localStorage.getItem('lf2_subtick') === 'on'; } catch (_) {}
+        let subtickEnabled = true;
+        try { subtickEnabled = localStorage.getItem('lf2_subtick') !== 'off'; } catch (_) {}
         applySubtick(subtickEnabled);
         showRenderPath();
       }

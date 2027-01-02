@@ -1204,8 +1204,11 @@ async function play(game, line, known) {
     assert.equal(more, bytes, player + ' has got files again');
     // Only one who has the files and can find the way gives them directly.
     const close = isAble(player) && seats.some(other => isAble(other) && !bare[other] && other !== keeps);
-    const ways = !close ? straight === 0 : near ? straight > 3e6 && bytes - straight > 1e6 : straight > 1e6;
-    if (straight !== null || strict && isAble(player)) assert.ok(ways, `${player} has got ${straight} of ${bytes} bytes directly`);
+    // A program that is stopped before everything is here does not say what has come until then. Who gave it does.
+    const given = all.reduce((sum, {gave}) => sum + (gave?.[0] ?? 0), 0);
+    const got = straight !== null && Object.keys(bare).length === 1 ? Math.max(straight, given) : straight;
+    const ways = !close ? got === 0 : near ? got > 3e6 && bytes - got > 1e6 : got > 1e6;
+    if (got !== null || strict && isAble(player)) assert.ok(ways, `${player} has got ${got} of ${bytes} bytes directly`);
     if (!isPage(player)) continue; // Nobody can ask it to play by itself without a window.
     const mine = bare[player] === edition;
     assert.deepEqual(local, [!mine, Number(mine), true], player + ' by itself: borrowed, a stage, a versus match');

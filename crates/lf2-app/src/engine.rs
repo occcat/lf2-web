@@ -146,6 +146,8 @@ pub struct Lf2App {
     pub rollback: Option<RollbackMatchSession>,
     /// How the last rollback match of a room ended, until the next one begins.
     room_outcome: Option<RoomOutcome>,
+    /// The player wants to see the movement between two logic ticks.
+    pub(crate) subtick_interpolation: bool,
     pub visual_interp: VisualInterpState,
     pub render_subtick_alpha: f32,
     pub(crate) present: PresentState,
@@ -233,6 +235,7 @@ impl Lf2App {
             room_ways: [None; 8],
             rollback: None,
             room_outcome: None,
+            subtick_interpolation: false,
             visual_interp: VisualInterpState::new(false),
             render_subtick_alpha: 1.0,
             present: PresentState::new(),
@@ -334,11 +337,15 @@ impl Lf2App {
     /// simulation hitboxes & integer coordinates 100% unchanged).
     #[inline]
     pub fn set_subtick_interpolation(&mut self, enabled: bool) {
-        self.visual_interp.enabled = enabled;
+        self.subtick_interpolation = enabled;
+        // A rollback match softens its corrections even if nothing is drawn between its ticks.
+        self.visual_interp.enabled = enabled || self.rollback.is_some();
         self.request_redraw();
         if !enabled {
-            self.visual_interp.reset();
             self.render_subtick_alpha = 1.0;
+        }
+        if !self.visual_interp.enabled {
+            self.visual_interp.reset();
         }
     }
 
@@ -2096,19 +2103,12 @@ impl Lf2App {
             game: self.game_identity(),
         };
 
-        let saved_interp = self.visual_interp.enabled;
         self.visual_interp.enabled = true;
         self.visual_interp.reset();
         self.capture_drawn_places();
 
         self.rollback = Some(RollbackMatchSession::new(
-            sim,
-            transport,
-            cfg,
-            mask,
-            seed,
-            saved,
-            saved_interp,
+            sim, transport, cfg, mask, seed, saved,
         ));
         // Again, now that the match counts as online and must not stop for a Loading scene later.
         self.begin_battle_prewarm();
@@ -2443,11 +2443,11 @@ impl Lf2App {
     /// Returns JSON telemetry for the active GGPO rollback session (`lf2_web_rollback_stats_json`).
     pub fn rollback_stats_json(&self) -> String {
         if let Some(rb) = self.rollback.as_ref() {
-            rb.stats_json(self.visual_interp.enabled)
+            rb.stats_json(self.subtick_interpolation)
         } else {
             format!(
                 "{{\"active\":false,\"subtickInterp\":{}}}",
-                self.visual_interp.enabled
+                self.subtick_interpolation
             )
         }
     }
@@ -2457,7 +2457,7 @@ impl Lf2App {
         let Some(rb) = self.rollback.take() else {
             return;
         };
-        self.visual_interp.enabled = rb.saved_interp;
+        self.visual_interp.enabled = self.subtick_interpolation;
         self.visual_interp.reset();
         if rb.is_room() {
             return self.leave_room_battle(rb.saved);
@@ -2870,7 +2870,7 @@ impl Lf2App {
             }
         }
         self.prewarm_during_battle();
-        self.render_subtick_alpha = if self.visual_interp.enabled {
+        self.render_subtick_alpha = if self.subtick_interpolation {
             (self.accumulator_ms / step).clamp(0.0, 1.0) as f32
         } else {
             1.0

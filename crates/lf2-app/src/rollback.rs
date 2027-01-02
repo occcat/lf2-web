@@ -22,6 +22,8 @@ use crate::online::SavedSetup;
 /// remain 100% integer-exact at 30.3 Hz.
 #[derive(Clone, Debug)]
 pub struct VisualInterpState {
+    /// Places are remembered and drawn. Whether that also happens between two logic ticks is for
+    /// the player to say, see `Lf2App::set_subtick_interpolation`.
     pub enabled: bool,
     prev_valid: [bool; MAX_OBJECTS],
     /// Which object was in the slot, see [`Object::births`](lf2_gameplay::Object::births).
@@ -253,7 +255,6 @@ pub struct RollbackMatchSession {
     /// The match is set up, but the room has not started it.
     held_back: bool,
     pub saved: SavedSetup,
-    pub saved_interp: bool,
 }
 
 impl RollbackMatchSession {
@@ -265,7 +266,6 @@ impl RollbackMatchSession {
         player_mask: u8,
         seed: u32,
         saved: SavedSetup,
-        saved_interp: bool,
     ) -> Self {
         Self {
             held_back: sim.is_room(),
@@ -279,7 +279,6 @@ impl RollbackMatchSession {
             held_tracks: Vec::new(),
             closing: None,
             saved,
-            saved_interp,
         }
     }
 

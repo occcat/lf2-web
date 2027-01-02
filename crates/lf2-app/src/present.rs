@@ -66,7 +66,7 @@ impl Lf2App {
     /// Whether every display frame shows different (interpolated) positions.
     #[inline]
     pub fn is_interpolating(&self) -> bool {
-        self.visual_interp.enabled && self.in_battle()
+        self.subtick_interpolation && self.in_battle()
     }
 
     /// Number of pictures drawn so far (wrapping). Compare for equality only.

@@ -903,3 +903,42 @@ fn subtick_interpolation_and_rollback_smoothing_preserve_integer_simulation() {
     app.visual_interp.step_render_smoothing();
     assert_eq!(app.visual_interp.smoothing_frames_remaining(0), 0);
 }
+
+/// Each side alone says whether its display shows the movement between the ticks of a match.
+#[test]
+fn a_rollback_match_is_drawn_between_ticks_only_for_players_who_want_it() {
+    /// Pictures of half a second of a 120 Hz display, in which nothing comes from the other side.
+    fn pictures(app: &mut Lf2App) -> (u32, u32) {
+        app.tick_with_dt_ms(0.0);
+        let (serial, tick) = (app.frame_serial(), app.frame_counter);
+        for _ in 0..60 {
+            app.tick_with_dt_ms(1000.0 / 120.0);
+        }
+        (app.frame_serial() - serial, app.frame_counter - tick)
+    }
+    fn says(app: &Lf2App) -> bool {
+        let stats: serde_json::Value = serde_json::from_str(&app.rollback_stats_json()).unwrap();
+        stats["subtickInterp"].as_bool().unwrap()
+    }
+
+    for wanted in [false, true] {
+        let mut app = build_app_with_fighters();
+        app.set_subtick_interpolation(wanted);
+        assert!(app.rollback_begin(0, 99, 1, 0xCAFE_BABE, 0, 0b11));
+        let (drawn, ticks) = pictures(&mut app);
+        assert!((14..=16).contains(&ticks), "{ticks}");
+        assert_eq!(drawn, if wanted { 60 } else { ticks });
+        assert_eq!(says(&app), wanted);
+        // The places are remembered either way, because corrections are softened with them.
+        assert!(app.visual_interp.enabled);
+
+        // The player can change it during the match, and it stays like that afterwards.
+        app.set_subtick_interpolation(!wanted);
+        let (drawn, ticks) = pictures(&mut app);
+        assert_eq!(drawn, if wanted { ticks } else { 60 });
+        assert!(app.visual_interp.enabled);
+        app.rollback_end();
+        assert_eq!(says(&app), !wanted);
+        assert_eq!(app.visual_interp.enabled, !wanted);
+    }
+}

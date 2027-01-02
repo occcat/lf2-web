@@ -406,6 +406,25 @@ cargo test -p lf2-app --locked --test character_selection --test match_start
 
 `match_start` 从菜单或联机房间走到开战，固定每名角色的槽位、`owner`、队伍、头顶标签和结算表标签。另从开战走到结算，确认四名键盘玩家不论是否参战都能关闭结算榜，电脑不能，演示局会自动接下一局。槽位规则与原版相同：第 N 席的真人在 N 号槽位，电脑在 N+10 号，照抄原版的判断才成立。黄金场景不经过开战流程，发现不了开战时的分配错误。注释里以 `Original:` 开头的是移植版与原版仍不相同的地方。
 
+### 手柄和触屏
+
+改动键位、装置、摇杆、触屏布局或控制设定时，先跑下面的用例，数秒完成，不需要游戏资源，也不需要手柄：
+
+```bash
+cargo test -p lf2-app --locked --lib devices
+cargo test -p lf2-app --locked --lib touch
+cargo test -p lf2-app --locked --test devices --test options_mouse
+cargo test -p lf2-app --locked --test room_rollback a_gamepad
+cargo test -p lf2-desktop --locked gamepads
+```
+
+- `devices` 像外壳那样报告手柄和手指，由引擎的逐帧推进完成其余部分：手柄走完菜单、每个手柄各是一名玩家、推到底真的跑起来、Start 和 Back、拔掉时松开一切、在控制设定里选装置改键存盘再读回，以及越界编号、NaN 和多余手指不起作用。
+- `touch` 检查 20:9、16:9、4:3 和竖着拿的屏幕，各配大中小三种键和左右互换：全部在屏幕里、互不重叠、画面尽量大。
+- `room_rollback` 里的那一条用键盘、手柄和触屏各打同一局，回滚和锁步下每一帧发出的输入和状态摘要都要相同。
+- `gamepads` 是桌面端从系统到引擎的那一段：同一件事说两遍只算一次，窗口不在最前面时不听。
+
+**这些不经过真手柄。** `gilrs` 读系统手柄的那一小段只有按键对照表有用例。发布前最好接一个真手柄走一遍：插拔、菜单、对局、切到别的窗口再切回来。Windows 自带的输入注入接口（`InputInjector`）造出的手柄 `gilrs` 看不到，不能代替。Windows 只把手柄的输入给最前面的窗口，先确认那是游戏。
+
 ## 联机回归
 
 - L1 在根目录执行 `npm ci --prefix relay --ignore-scripts --no-fund --no-audit`、`npm test --prefix relay` 和 `node --check web/online.js`。单机临时端口的四协议同房、桌面端与网页同房、重连、超时、不同步、乱序和模拟延迟测试只用合成命令，无需游戏数据，安装后约一秒。中继的发帧节拍、状态核对、延迟上报和自动输入缓冲用假时钟测试，结果与机器快慢无关：

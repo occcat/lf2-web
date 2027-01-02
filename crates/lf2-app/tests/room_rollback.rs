@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use lf2_app::{Lf2App, RollbackMatchSession, RoomOutcome, RoomPhase, RoomSetup, SceneId};
+use lf2_app::{
+    Lf2App, RollbackMatchSession, RoomOutcome, RoomPhase, RoomSetup, SceneId, TouchPhase,
+};
 use lf2_core::{Edition, VirtualKey, GUEST_ID_SPAN};
 use lf2_data::{encrypt_dat, guest_path};
 use lf2_gameplay::starting_slot;
@@ -175,12 +177,126 @@ struct Weather {
     outages: Vec<(usize, usize, Range<u32>)>,
 }
 
+/// Something to run, in the direction that comes with it. No key of a match has this bit.
+const RUN: u8 = 0x01;
+
+/// What a player holds in their hands. All of them do the same with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hands {
+    Keyboard,
+    Pad,
+    Touch,
+}
+
+/// How far somebody is with pressing a direction twice, and the keys that are down.
+#[derive(Default)]
+struct Fingers {
+    is_running: bool,
+    steps: u8,
+    down: u8,
+}
+
+impl Hands {
+    /// Does to the devices what a player does who wants `keys` in the next tick.
+    fn press(self, app: &mut Lf2App, fingers: &mut Fingers, keys: u8) {
+        let side =
+            |more: u8, less: u8| f32::from(i8::from(keys & more != 0) - i8::from(keys & less != 0));
+        let (x, y) = (side(RIGHT, LEFT), side(DOWN, UP));
+        let far = if keys & RUN != 0 { 1.0 } else { 0.6 } / x.hypot(y).max(1.0);
+        match self {
+            Self::Keyboard => {
+                let runs = keys & RUN != 0;
+                let ran = std::mem::replace(&mut fingers.is_running, runs);
+                if runs && !ran {
+                    fingers.steps = 3;
+                }
+                let mut wanted = keys & !RUN;
+                if fingers.steps > 0 {
+                    if fingers.steps.is_multiple_of(2) {
+                        wanted &= !(LEFT | RIGHT);
+                    }
+                    fingers.steps -= 1;
+                }
+                let codes = app.router.control_cfg.players[0].keys;
+                for (action, &code) in codes.iter().enumerate().take(8).skip(1) {
+                    let bit = (0x100u32 >> action) as u8;
+                    if (wanted ^ fingers.down) & bit == 0 {
+                        continue;
+                    }
+                    if wanted & bit != 0 {
+                        app.send_vk_down(code as u8);
+                    } else {
+                        app.send_vk_up(code as u8);
+                    }
+                }
+                fingers.down = wanted;
+            }
+            Self::Pad => {
+                app.pad_stick(7, far * x, far * y);
+                for (bit, button) in [(ATTACK, 2), (JUMP, 0), (DEFEND, 1)] {
+                    app.pad_button(7, button, keys & bit != 0);
+                }
+            }
+            Self::Touch => {
+                app.set_touch_size(915.0, 412.0);
+                let layout = *app.touch_layout();
+                let (stick, reach) = (layout.stick, far * layout.stick.r);
+                // The ring where one runs begins before the edge.
+                let places = [
+                    (
+                        x != 0.0 || y != 0.0,
+                        stick.x + reach * x,
+                        stick.y + reach * y,
+                    ),
+                    (keys & ATTACK != 0, layout.keys[0].x, layout.keys[0].y),
+                    (keys & JUMP != 0, layout.keys[1].x, layout.keys[1].y),
+                    (keys & DEFEND != 0, layout.keys[2].x, layout.keys[2].y),
+                ];
+                for (finger, (is_down, x, y)) in places.into_iter().enumerate() {
+                    let bit = 1 << finger;
+                    let phase = match (is_down, fingers.down & bit != 0) {
+                        (true, false) => TouchPhase::Down,
+                        (true, true) => TouchPhase::Move,
+                        (false, true) => TouchPhase::Up,
+                        (false, false) => continue,
+                    };
+                    fingers.down ^= if phase == TouchPhase::Move { 0 } else { bit };
+                    app.touch(finger as i64, phase, x, y);
+                }
+            }
+        }
+    }
+}
+
+/// Like [`fight`], and begins every other second with a run.
+fn fight_and_run(app: &Lf2App, seat: usize) -> u8 {
+    let world = &app.world;
+    match world.tick_count % 60 {
+        0..2 => 0,
+        2..14 => {
+            // Away from the nearer edge, which does not change on the way.
+            let way = if (world.tick_count / 60).is_multiple_of(2) {
+                RIGHT
+            } else {
+                LEFT
+            };
+            RUN | way | if world.tick_count % 60 > 8 { ATTACK } else { 0 }
+        }
+        14..18 => 0,
+        18..22 => JUMP,
+        22..26 => DEFEND,
+        _ => fight(app, seat),
+    }
+}
+
 struct Room {
     /// The seat of the player for each client.
     clients: Vec<(usize, Lf2App)>,
     weather: Weather,
     board_keys: BoardKeys,
     fight_keys: FightKeys,
+    /// What the first player plays with. Without this the keys get there by themselves.
+    hands: Option<(Hands, Fingers)>,
     /// Whether anybody touches the keys before the score board comes up.
     fighting: bool,
     round: u32,
@@ -211,6 +327,7 @@ impl Room {
             weather: Weather::default(),
             board_keys: nobody_says_anything,
             fight_keys: fight,
+            hands: None,
             fighting: true,
             round: 0,
             random: 0x2545_F491,
@@ -288,7 +405,10 @@ impl Room {
             } else {
                 0
             };
-            app.rollback.as_mut().unwrap().held = keys;
+            match self.hands.as_mut().filter(|_| *seat == 0) {
+                Some((hands, fingers)) => hands.press(app, fingers, keys),
+                None => app.rollback.as_mut().unwrap().held = keys & !RUN,
+            }
             app.step_one_tick();
         }
         self.send()
@@ -433,6 +553,76 @@ fn host_leaves(seat: usize, tick: i32) -> u8 {
 fn two_players_get_the_result_of_lockstep() {
     let outcome = play_and_compare(versus(DUEL, 500), bad_weather(), host_leaves);
     assert!([1, 2].contains(&outcome.result), "{outcome:?}");
+}
+
+/// The ticks of a match that the first player plays with `hands`, and its result.
+fn rollback_match(hands: Hands, weather: Weather) -> (Vec<SpectatorFrame>, RoomOutcome) {
+    let setup = versus(DUEL, 500);
+    let mut room = Room::started(setup);
+    (room.weather, room.fight_keys) = (weather, fight_and_run);
+    (room.hands, room.board_keys) = (Some((hands, Fingers::default())), host_leaves);
+    let outcome = room.play();
+    let mut ticks = room.certain_ticks(0);
+    ticks.truncate(outcome.frame as usize);
+    (ticks, outcome)
+}
+
+/// The same in lockstep: the inputs of the first player, and the state after each of them.
+fn lockstep_match(hands: Hands) -> (Vec<(u8, u32)>, i32) {
+    let setup = versus(DUEL, 500);
+    let (mut app, mut fingers) = (app_for(&setup), Fingers::default());
+    begin_lockstep(&mut app, &setup);
+    let mut ticks = Vec::new();
+    loop {
+        let board = app.world.round_counter >= BOARD;
+        let keys = |seat: usize| match board {
+            true => host_leaves(seat, ticks.len() as i32),
+            false => fight_and_run(&app, seat),
+        };
+        let (first, second) = (keys(0), keys(1) & !RUN);
+        hands.press(&mut app, &mut fingers, first);
+        let sent = app.online_input();
+        let frame = ticks.len() as u32 + 1;
+        let result = app.online_step(frame, [sent as u32, u32::from(second), 0, 0]);
+        ticks.push((sent as u8, app.world.state_hash32()));
+        if result != 1 {
+            assert_eq!(result, 2, "frame {frame}");
+            return (ticks, app.online.result);
+        }
+        assert!(frame < 8000, "no result");
+    }
+}
+
+/// Nobody can tell from a match what somebody played it with.
+#[test]
+fn a_gamepad_and_a_touch_screen_play_the_match_of_a_keyboard() {
+    let ran = |ticks: &[u8]| {
+        let taps = |ticks: &[u8], way: u8| ticks.iter().map(|bits| bits & way).eq([way, 0, way]);
+        let taps = |ticks: &&[u8]| taps(ticks, LEFT) || taps(ticks, RIGHT);
+        ticks.windows(3).filter(taps).count()
+    };
+    let lockstep = lockstep_match(Hands::Keyboard);
+    let sent: Vec<u8> = lockstep.0.iter().map(|&(sent, _)| sent).collect();
+    assert!(ran(&sent) > 3, "{} ticks without a run", sent.len());
+    let windy = || Weather {
+        latency: 2,
+        jitter: 2,
+        ..Weather::default()
+    };
+    let (ticks, outcome) = rollback_match(Hands::Keyboard, windy());
+    for hands in [Hands::Pad, Hands::Touch] {
+        let (theirs, result) = lockstep_match(hands);
+        for (frame, (theirs, ours)) in (1..).zip(theirs.iter().zip(&lockstep.0)) {
+            assert_eq!(theirs, ours, "{hands:?} in lockstep, frame {frame}");
+        }
+        assert_eq!((theirs.len(), result), (lockstep.0.len(), lockstep.1));
+
+        let (theirs, result) = rollback_match(hands, windy());
+        for (theirs, ours) in theirs.iter().zip(&ticks) {
+            assert_eq!(theirs, ours, "{hands:?} with rollback");
+        }
+        assert_eq!((theirs.len(), result), (ticks.len(), outcome));
+    }
 }
 
 /// Seats with a gap, teams, computers on both sides, and more health than usual.

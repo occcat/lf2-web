@@ -183,12 +183,17 @@ impl OnlineRoomState {
         i32::from(mask)
     }
 
+    /// Whether the player can do anything in the match now.
+    pub(crate) fn takes_input(&self) -> bool {
+        !self.catching_up && self.result == 0
+    }
+
     /// Records a local P1 action key transition into the 7-bit online action mask (`0x80..0x02`).
     ///
     /// Bit mapping matches `InputState::from_packed_byte` and `tools/online/engine.inc`:
     /// `action 1..=7` -> `0x100 >> action` (`Up=0x80, Down=0x40, Left=0x20, Right=0x10, A=0x08, J=0x04, D=0x02`).
     pub fn on_local_key(&mut self, vk: u8, down: bool, p1_keys: &[i32]) {
-        if self.catching_up || self.result != 0 {
+        if !self.takes_input() {
             return;
         }
         for action in 1..=7usize {

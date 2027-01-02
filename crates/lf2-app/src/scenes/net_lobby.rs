@@ -331,9 +331,23 @@ fn type_address(text: &mut String, vk: u8, replace: bool) -> bool {
 }
 
 /// Down asks for the next recent address (`1`), Up for the one before (`-1`).
-fn recent_step(input: &InputState) -> i32 {
-    i32::from(input.is_vk_just_pressed(VirtualKey::Down))
-        - i32::from(input.is_vk_just_pressed(VirtualKey::Up))
+fn recent_step(input: &InputState, ctrl: &ControlConfig) -> i32 {
+    let pressed =
+        |key, action| input.is_vk_just_pressed(key) || input.is_any_pad_just_pressed(ctrl, action);
+    i32::from(pressed(VirtualKey::Down, CtrlAction::Down))
+        - i32::from(pressed(VirtualKey::Up, CtrlAction::Up))
+}
+
+/// Whether the player leaves an input box or a room. Most keys are text there.
+fn is_escape(input: &InputState, ctrl: &ControlConfig) -> bool {
+    input.is_vk_just_pressed(VirtualKey::Escape)
+        || input.is_any_pad_just_pressed(ctrl, CtrlAction::Defend)
+}
+
+/// Whether the player is done with an input box.
+fn is_enter(input: &InputState, ctrl: &ControlConfig) -> bool {
+    input.is_vk_just_pressed(VirtualKey::Return)
+        || input.is_any_pad_just_pressed(ctrl, CtrlAction::Attack)
 }
 
 fn type_room_code(text: &mut String, vk: u8) {
@@ -568,12 +582,17 @@ impl NetLobbyScene {
     }
 
     /// Steps the lobby while it has to do with a room.
-    fn update_room(&mut self, input: &InputState, trig: MenuTriggers) -> Vec<HostAction> {
-        let escape = input.is_vk_just_pressed(VirtualKey::Escape);
-        let enter = input.is_vk_just_pressed(VirtualKey::Return);
+    fn update_room(
+        &mut self,
+        input: &InputState,
+        ctrl: &ControlConfig,
+        trig: MenuTriggers,
+    ) -> Vec<HostAction> {
+        let escape = is_escape(input, ctrl);
+        let enter = is_enter(input, ctrl);
         let ok = HostAction::PlayUiSound(UiSoundId::Ok);
         let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
-        let recent = recent_step(input);
+        let recent = recent_step(input, ctrl);
         match self.state {
             // The keys of the players type here, only Escape, Enter and the arrows are free.
             NetLobbyState::RoomServerInput if escape => {
@@ -597,7 +616,7 @@ impl NetLobbyScene {
             {
                 self.enter_room()
             }
-            NetLobbyState::RoomCodeInput if input.is_sideways() => {
+            NetLobbyState::RoomCodeInput if input.is_sideways(ctrl) => {
                 self.direct = !self.direct;
                 vec![ok]
             }
@@ -730,7 +749,7 @@ impl NetLobbyScene {
                 attack: k_attack,
                 ..trig
             };
-            return self.update_room(input, keys);
+            return self.update_room(input, ctrl, keys);
         }
 
         if matches!(
@@ -745,17 +764,16 @@ impl NetLobbyScene {
 
         if self.state == NetLobbyState::ClientIpInput {
             // The keys of the players type here, only Escape, Enter and the arrows are free.
-            if input.is_vk_just_pressed(VirtualKey::Escape) || input.is_mouse_lbutton_just_pressed()
-            {
+            if is_escape(input, ctrl) || input.is_mouse_lbutton_just_pressed() {
                 self.state = NetLobbyState::Menu;
                 return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
             }
-            let recent = recent_step(input);
+            let recent = recent_step(input, ctrl);
             if recent != 0 {
                 self.show_recent(recent);
                 return Vec::new();
             }
-            if !self.ip_input.active || input.is_vk_just_pressed(VirtualKey::Return) {
+            if !self.ip_input.active || is_enter(input, ctrl) {
                 let address = self.ip_input.text.trim().to_string();
                 if address.is_empty() {
                     self.ip_input.active = true;

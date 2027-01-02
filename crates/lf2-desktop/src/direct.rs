@@ -19,14 +19,17 @@ use crate::lend::Lender;
 pub const RTC: u64 = 1;
 
 /// Keeps a mistake in those threads of `lf2_direct` from ending the program, which only loses the
-/// direct ways then. Anywhere else it ends at once, without a player seeing what comes of it.
+/// direct ways then. The same goes for those that listen to gamepads, which start anew. Anywhere
+/// else it ends at once, without a player seeing what comes of it.
 pub fn outlive_mistakes() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         usual(info);
         let thread = std::thread::current();
-        let is_direct = |name: &str| name.starts_with(lf2_direct::THREAD);
-        if !thread.name().is_some_and(is_direct) {
+        let goes_on = |name: &str| {
+            name.starts_with(lf2_direct::THREAD) || crate::gamepads::outlives_mistake(name)
+        };
+        if !thread.name().is_some_and(goes_on) {
             std::process::abort();
         }
     }));

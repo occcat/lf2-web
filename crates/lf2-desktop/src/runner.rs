@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lf2_core::constants::{MAX_ACCUMULATOR_LAG_MS, TICK_STEP_BATTLE_MS};
+use lf2_core::constants::{Edition, MAX_ACCUMULATOR_LAG_MS, TICK_STEP_BATTLE_MS};
 use lf2_core::hash::fnv1a64;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -18,8 +18,10 @@ use crate::audio::{
 };
 use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
+use crate::gamepads::{Gamepads, PadEvent};
 use crate::gpu::{AdapterChoice, DesktopGpu};
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
+use crate::icon;
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
 use crate::on_time::OnTime;
 use crate::pacing::{sleep_ms, PresentGate};
@@ -67,6 +69,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         audio_sink,
         sfx_mix_buf: vec![0.0f32; TARGET_QUEUED_SFX_FRAMES * 2],
         watcher,
+        pads: Gamepads::of_system(),
         _audio: audio,
         window: None,
         title: String::new(),
@@ -164,6 +167,7 @@ struct DesktopApp<H: DesktopEngineHost> {
     audio_sink: Arc<Mutex<AudioSink>>,
     sfx_mix_buf: Vec<f32>,
     watcher: HotReloadWatcher,
+    pads: Gamepads,
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
     /// What the window is called at the moment.
@@ -208,6 +212,16 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         self.held_vks.clear();
         self.alt_down = false;
         self.paste_key_down = false;
+    }
+
+    fn edition(&self) -> Edition {
+        self.host.edition().unwrap_or(self.cfg.edition)
+    }
+
+    fn pass_on(&mut self, events: Vec<PadEvent>) {
+        for event in events {
+            self.host.on_pad(event);
+        }
     }
 
     fn pump_audio_ring(&mut self) {
@@ -306,6 +320,8 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         if !changed.is_empty() {
             self.host.on_files_changed(&changed);
         }
+        let events = self.pads.poll();
+        self.pass_on(events);
         let serial = self.host.frame_serial();
         let keep_going = self.host.tick(dt_ms.min(MAX_ACCUMULATOR_LAG_MS as f64));
         if self.host.frame_serial() != serial {
@@ -322,6 +338,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         {
             self.title = self.host.window_title().to_string();
             win.set_title(&self.title);
+            icon::change(win, self.edition());
         }
         while let Some(cmd) = self.host.take_bgm_command() {
             if let Ok(mut sink) = self.audio_sink.lock() {
@@ -415,6 +432,9 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
             .with_title(&*self.title)
             .with_inner_size(LogicalSize::new(size(FB_WIDTH), size(FB_HEIGHT)))
             .with_min_inner_size(LogicalSize::new(FB_WIDTH / 2, FB_HEIGHT / 2));
+        let screen = event_loop.primary_monitor();
+        let ui_scale = screen.map_or(1.0, |screen| screen.scale_factor());
+        attrs = icon::with_icon(attrs, self.edition(), ui_scale);
         if self.cfg.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -445,9 +465,13 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => {
-                self.release_all_keys();
-                self.host.on_focus_lost();
+            WindowEvent::Focused(is_focused) => {
+                let events = self.pads.set_focused(is_focused);
+                self.pass_on(events);
+                if !is_focused {
+                    self.release_all_keys();
+                    self.host.on_focus_lost();
+                }
             }
             WindowEvent::Resized(new_size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
@@ -587,7 +611,6 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
 mod tests {
     use super::*;
     use crate::host::DemoHost;
-    use lf2_core::constants::Edition;
 
     #[test]
     fn headless_runner_completes_30_frames_deterministically() {

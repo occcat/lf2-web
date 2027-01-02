@@ -423,18 +423,22 @@ impl CharSelectScene {
 
     /// Everybody who joined can press the keys that count for all.
     fn shared_keys(&self, input: &InputState, ctrl: &ControlConfig) -> Keys {
-        let pressed = |action| {
-            (0..LOCAL_SEATS)
-                .filter(|&seat| self.slots[seat].joined && self.slots[seat].is_human)
-                .any(|seat| input.is_player_key_just_pressed(ctrl, seat, action))
+        let players = || {
+            let seats = 0..LOCAL_SEATS;
+            seats.filter(|&seat| self.slots[seat].joined && self.slots[seat].is_human)
         };
+        let pressed =
+            |action| players().any(|seat| input.is_player_key_just_pressed(ctrl, seat, action));
+        let back = || players().any(|seat| steps_back(input, ctrl, seat));
         Keys {
             up: pressed(CtrlAction::Up) || input.is_vk_just_pressed(VirtualKey::Up),
             down: pressed(CtrlAction::Down) || input.is_vk_just_pressed(VirtualKey::Down),
             left: pressed(CtrlAction::Left) || input.is_vk_just_pressed(VirtualKey::Left),
             right: pressed(CtrlAction::Right) || input.is_vk_just_pressed(VirtualKey::Right),
             attack: pressed(CtrlAction::Attack) || input.is_vk_just_pressed(VirtualKey::Return),
-            jump: pressed(CtrlAction::Jump) || input.is_vk_just_pressed(VirtualKey::Escape),
+            jump: pressed(CtrlAction::Jump)
+                || input.is_vk_just_pressed(VirtualKey::Escape)
+                || back(),
         }
     }
 
@@ -460,7 +464,7 @@ impl CharSelectScene {
                 left: pressed(CtrlAction::Left),
                 right: pressed(CtrlAction::Right),
                 attack: pressed(CtrlAction::Attack) || clicked,
-                jump: pressed(CtrlAction::Jump),
+                jump: pressed(CtrlAction::Jump) || steps_back(input, ctrl, seat),
             };
             match self.seat_step(seat) {
                 SeatStep::Empty if keys.attack => {
@@ -792,6 +796,12 @@ impl CharSelectScene {
             }
         }
     }
+}
+
+/// Whether a player takes a step back with a gamepad. They do it with the same buttons in every menu,
+/// while on the keyboard this page has a key of its own for it.
+fn steps_back(input: &InputState, ctrl: &ControlConfig, seat: usize) -> bool {
+    input.is_pad_just_pressed(ctrl, seat, CtrlAction::Defend)
 }
 
 /// What there is to choose from.

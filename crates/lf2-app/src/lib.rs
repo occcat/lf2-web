@@ -6,6 +6,7 @@
 pub mod asset_query;
 pub mod audio_stream;
 pub mod battle_render;
+pub mod devices;
 pub mod engine;
 pub mod gpu;
 mod ice;
@@ -26,6 +27,7 @@ pub mod scenes;
 mod stage_hud;
 pub mod state_json;
 pub mod stream_mount;
+pub mod touch;
 
 pub use battle_render::{
     compute_world_visible_opponents, object_to_render_view, render_battle_world, BattleRenderConfig,
@@ -77,7 +79,9 @@ pub use state_json::{
     OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
 pub use stream_mount::PackStagingSession;
+pub use touch::{TouchLayout, TouchPhase, TouchSettings};
 
+use devices::{adopt_controls, part_key, Device, TOUCH};
 use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, UiSoundId, VisualRng};
 use lf2_data::{BackgroundDef, RosterEntry};
 use lf2_gameplay::{TournamentMatchType, WorldState};
@@ -144,8 +148,15 @@ impl MenuRouter {
         self.p1_preset = preset_id;
         match self.saved_controls() {
             Some(saved) if !matches!(preset_id, 0 | 1) => self.control_cfg = saved.clone(),
-            _ => self.control_cfg.apply_web_preset(preset_id, vfs),
+            _ => {
+                self.control_cfg.apply_web_preset(preset_id, vfs);
+                // The file of an edition asks for the gamepads of whoever made it.
+                for player in &mut self.control_cfg.players {
+                    Device::Keyboard.give_to(player);
+                }
+            }
         }
+        adopt_controls(&mut self.control_cfg);
         self.options.cfg = self.control_cfg.clone();
         self.input.reset();
     }
@@ -198,6 +209,7 @@ impl MenuRouter {
     /// Dispatches a raw Win32 key-down across Options / NetLobby IP widget / global `InputState`.
     pub fn on_key_down(&mut self, vk: u8, shift_down: bool, caps_lock: bool) -> Vec<HostAction> {
         if self.scene == SceneId::Options {
+            self.options.devices = self.input.devices.clone();
             let (consumed, acts) =
                 self.options
                     .handle_key_down(vk, shift_down, caps_lock, &self.control_cfg);
@@ -226,6 +238,24 @@ impl MenuRouter {
         self.input.on_key_up(vk);
     }
 
+    /// A button of a gamepad or of the screen went down or up. While the controls screen waits for
+    /// one, it takes it and nothing else does.
+    pub(crate) fn on_part(&mut self, unit: usize, button: u8, is_down: bool) {
+        let asks = self.scene == SceneId::Options && is_down;
+        if asks && unit != TOUCH {
+            self.options.devices = self.input.devices.clone();
+            if self.options.handle_pad_button(button) {
+                return;
+            }
+        }
+        let key = part_key(unit, usize::from(button));
+        if is_down {
+            self.input.press(key);
+        } else {
+            self.input.release(key);
+        }
+    }
+
     /// Steps the currently active non-battle scene by one tick and flushes sub-tick input latches.
     pub fn tick_menu(
         &mut self,
@@ -234,6 +264,7 @@ impl MenuRouter {
         world: &mut WorldState,
         vfs: Option<&MemoryVfs>,
     ) -> Vec<HostAction> {
+        self.input.stop_runs();
         let actions = match self.scene {
             SceneId::Title => self.title.update(
                 self.edition,
@@ -261,6 +292,7 @@ impl MenuRouter {
                 &mut world.rng,
             ),
             SceneId::Options => {
+                self.options.devices = self.input.devices.clone();
                 self.options
                     .update(&mut self.input, &self.control_cfg, &self.char_select.slots)
             }
@@ -385,9 +417,8 @@ impl MenuRouter {
         snap.borrowed = self.mode_select.borrowed;
         snap.p1_preset = self.p1_preset;
         snap.p1_up_vk = self.control_cfg.players[0].keys[1];
-        snap.player_keys = std::array::from_fn(|player| {
-            std::array::from_fn(|action| self.control_cfg.players[player].keys[action + 1])
-        });
+        snap.player_keys =
+            std::array::from_fn(|player| (self.input.devices).key_codes(&self.control_cfg, player));
         snap.in_battle = self.scene == SceneId::Battle;
         snap.stage_mode = self.char_select.selected_mode == GameMode::Stage;
         snap.lf2net = self.input.cheat_lf2net;

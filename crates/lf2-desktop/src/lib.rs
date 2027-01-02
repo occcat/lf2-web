@@ -5,6 +5,7 @@
 //!
 //! 100% pure Rust with zero C/C++ runtime dependencies:
 //! - Windowing & input: `winit 0.30`
+//! - Gamepads: `gilrs 0.11` on Windows and macOS
 //! - Presentation: `wgpu 30` draws the `794x550` picture (or uploads the one of the software
 //!   rasterizer) and enlarges it to the window
 //! - Low-latency audio: `cpal 0.18` (`128`-frame buffer with graceful silent fallback)
@@ -23,6 +24,7 @@ pub mod direct;
 #[cfg(test)]
 mod file_relay_double;
 pub mod host;
+mod icon;
 #[cfg(not(target_arch = "wasm32"))]
 mod incoming;
 #[cfg(not(target_arch = "wasm32"))]
@@ -49,6 +51,7 @@ pub use library::Library;
 pub mod audio;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compositor;
+pub mod gamepads;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]

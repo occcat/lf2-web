@@ -247,6 +247,8 @@ pub struct RollbackMatchSession {
     pub seed: u32,
     pub held: u8,
     pub pressed: u8,
+    /// What the other devices of the player do in the next tick that runs, in the same bits.
+    pub(crate) devices: Option<u8>,
     pub last_report: TickReport,
     /// Sounds serving as music whose tick is not confirmed yet.
     pub(crate) held_tracks: Vec<RollbackAudioTrigger>,
@@ -275,6 +277,7 @@ impl RollbackMatchSession {
             seed,
             held: 0,
             pressed: 0,
+            devices: None,
             last_report: TickReport::default(),
             held_tracks: Vec::new(),
             closing: None,
@@ -311,6 +314,7 @@ impl RollbackMatchSession {
     pub fn clear_input(&mut self) {
         self.held = 0;
         self.pressed = 0;
+        self.devices = None;
     }
 
     /// Whether the match belongs to a room, which starts and ends it.
@@ -354,10 +358,11 @@ impl RollbackMatchSession {
             // Whatever nobody has taken yet is contained in what follows.
             self.session.transport.forget_outgoing();
         }
-        let bits = self.held | self.pressed;
+        let bits = self.held | self.pressed | self.devices.unwrap_or(0);
         let report = self.session.advance_tick(&[(self.local_slot, bits)]);
         if report.stall.is_none() {
             self.pressed = 0;
+            self.devices = None;
         }
         self.last_report = report.clone();
         report

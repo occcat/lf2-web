@@ -3,6 +3,7 @@
 //!
 //! Parity: `lf2.exe` `0x0043B3D0`, `0x00431B70`, `0x00431C70`, `0x004028A0`.
 
+use crate::devices::{Devices, TABLE};
 use crate::scenes::CharSlotUi;
 use lf2_core::{ControlConfig, CtrlAction, VirtualKey};
 
@@ -72,19 +73,23 @@ pub struct KeyDownOutcome {
 
 /// Authentic 256-key input state with `<33ms` sub-tick tap preservation, Phase-0 F-key latches,
 /// non-colliding 7-bit menu rising-edge detector, cheat FSMs, and F11/F12 volume control.
+///
+/// The table of the keys goes on behind those of the keyboard, see [`crate::devices`].
 #[derive(Clone, Debug)]
 pub struct InputState {
     /// Current 256-byte Win32 VK state table (`b'd'` pressed, `b'u'` released).
-    pub key_states: [u8; 256],
+    pub key_states: [u8; TABLE],
     /// Previous tick's 256-byte Win32 VK state table for edge detection.
-    pub prev_key_states: [u8; 256],
+    pub prev_key_states: [u8; TABLE],
     /// Sub-tick latch: `true` if key transitioned to pressed since the last [`Self::end_tick`].
-    pub key_pressed_since_update: [bool; 256],
+    pub key_pressed_since_update: [bool; TABLE],
     /// Sub-tick deferred release: `true` if key went down and back up within the same `<33ms` tick.
-    pub key_pending_up: [bool; 256],
+    pub key_pending_up: [bool; TABLE],
     /// Tracks keys released since the last [`Self::poll_menu_input`] so back-to-back `<33ms` taps
     /// re-arm only the released action without disturbing concurrently held actions.
-    key_released_since_poll: [bool; 256],
+    key_released_since_poll: [bool; TABLE],
+    /// Who has which gamepad, and where its stick is.
+    pub devices: Devices,
 
     pub mouse_x: i16,
     pub mouse_y: i16,
@@ -93,6 +98,8 @@ pub struct InputState {
     pub prev_mouse_lbutton: bool,
     pub mouse_lbutton_pressed_since_update: bool,
     pub mouse_lbutton_pending_up: bool,
+    /// Nothing points anywhere once the button is up.
+    mouse_leaves: bool,
 
     /// Phase-0 battle function-key latches (`index 0..9` = `F1..=F9`, `0..12` = `F1..=F12`).
     pub fkey_latched: [bool; 12],
@@ -128,11 +135,12 @@ impl Default for InputState {
 impl InputState {
     pub fn new() -> Self {
         Self {
-            key_states: [KEY_UP; 256],
-            prev_key_states: [KEY_UP; 256],
-            key_pressed_since_update: [false; 256],
-            key_pending_up: [false; 256],
-            key_released_since_poll: [false; 256],
+            key_states: [KEY_UP; TABLE],
+            prev_key_states: [KEY_UP; TABLE],
+            key_pressed_since_update: [false; TABLE],
+            key_pending_up: [false; TABLE],
+            key_released_since_poll: [false; TABLE],
+            devices: Devices::default(),
             mouse_x: 0,
             mouse_y: 0,
             mouse_lbutton: false,
@@ -140,6 +148,7 @@ impl InputState {
             prev_mouse_lbutton: false,
             mouse_lbutton_pressed_since_update: false,
             mouse_lbutton_pending_up: false,
+            mouse_leaves: false,
             fkey_latched: [false; 12],
             menu_join_latch: [0; 8],
             menu_triggers: MenuTriggers::default(),
@@ -163,6 +172,7 @@ impl InputState {
         self.key_pressed_since_update.fill(false);
         self.key_pending_up.fill(false);
         self.key_released_since_poll.fill(false);
+        self.reset_sticks();
         self.mouse_lbutton = false;
         self.mouse_rbutton = false;
         self.prev_mouse_lbutton = false;
@@ -274,12 +284,7 @@ impl InputState {
     /// - Toggles `frame_debugger_active` on `F10` once `"ABC"` dev mode is unlocked.
     /// - Adjusts master volume on `F11` (`-50`) / `F12` (`+50`) within `0..=1000` (`timer = 100`).
     pub fn on_key_down(&mut self, vk: u8, in_battle: bool) -> KeyDownOutcome {
-        let idx = vk as usize;
-        if self.key_states[idx] != KEY_DOWN {
-            self.key_pressed_since_update[idx] = true;
-        }
-        self.key_pending_up[idx] = false;
-        self.key_states[idx] = KEY_DOWN;
+        self.press(usize::from(vk));
 
         let mut outcome = self.on_device_key(vk);
 
@@ -517,7 +522,21 @@ impl InputState {
     /// Defers the release to [`Self::end_tick`] if the key was pressed in the current tick.
     #[inline]
     pub fn on_key_up(&mut self, vk: u8) {
-        let idx = vk as usize;
+        self.release(usize::from(vk));
+    }
+
+    /// Notes that an entry of the table went down.
+    pub(crate) fn press(&mut self, idx: usize) {
+        if self.key_states[idx] != KEY_DOWN {
+            self.key_pressed_since_update[idx] = true;
+        }
+        self.key_pending_up[idx] = false;
+        self.key_states[idx] = KEY_DOWN;
+    }
+
+    /// Notes that an entry of the table went up, which takes effect after the next tick if that has
+    /// not seen it down yet.
+    pub(crate) fn release(&mut self, idx: usize) {
         if self.key_pressed_since_update[idx] {
             self.key_pending_up[idx] = true;
         } else {
@@ -526,10 +545,32 @@ impl InputState {
         }
     }
 
+    /// Decides what the next tick sees, whatever happened since the last one.
+    pub(crate) fn put(&mut self, idx: usize, is_down: bool) {
+        self.key_states[idx] = if is_down { KEY_DOWN } else { KEY_UP };
+        self.key_pressed_since_update[idx] = false;
+        self.key_pending_up[idx] = false;
+    }
+
+    pub(crate) fn release_after_tick(&mut self, idx: usize) {
+        self.key_pending_up[idx] = true;
+    }
+
+    /// Whether an entry of the table is down and was not released since then.
+    pub(crate) fn is_entry_held(&self, idx: usize) -> bool {
+        self.key_states[idx] == KEY_DOWN && !self.key_pending_up[idx]
+    }
+
     #[inline]
     pub fn on_mouse_move(&mut self, x: i16, y: i16) {
         self.mouse_x = x;
         self.mouse_y = y;
+        self.mouse_leaves = false;
+    }
+
+    /// The finger that was the mouse is gone. The next tick still finds out what it has pressed.
+    pub(crate) fn mouse_leaves(&mut self) {
+        self.mouse_leaves = true;
     }
 
     /// Handles left mouse button press/release with the same `<33ms` sub-tick latch.
@@ -558,7 +599,7 @@ impl InputState {
         self.prev_key_states = self.key_states;
         self.prev_mouse_lbutton = self.mouse_lbutton;
 
-        for k in 0..256 {
+        for k in 0..TABLE {
             self.key_pressed_since_update[k] = false;
             if self.key_pending_up[k] {
                 self.key_states[k] = KEY_UP;
@@ -575,6 +616,9 @@ impl InputState {
             self.mouse_lbutton = false;
             self.prev_mouse_lbutton = false;
             self.mouse_lbutton_pending_up = false;
+        }
+        if self.mouse_leaves && !self.mouse_lbutton {
+            self.on_mouse_move(-1, -1);
         }
     }
 
@@ -595,7 +639,10 @@ impl InputState {
 
     #[inline]
     pub fn is_key_just_pressed(&self, vk: u8) -> bool {
-        let idx = vk as usize;
+        self.is_entry_just_pressed(usize::from(vk))
+    }
+
+    pub(crate) fn is_entry_just_pressed(&self, idx: usize) -> bool {
         self.key_states[idx] == KEY_DOWN && self.prev_key_states[idx] != KEY_DOWN
     }
 
@@ -609,10 +656,13 @@ impl InputState {
         self.is_key_just_pressed(vk.as_u8())
     }
 
-    /// Left and Right of the keyboard, for a choice next to an input box. Those of the players may
-    /// be digits or letters, which are typed there.
-    pub(crate) fn is_sideways(&self) -> bool {
-        self.is_vk_just_pressed(VirtualKey::Left) || self.is_vk_just_pressed(VirtualKey::Right)
+    /// Left and Right of the keyboard or of a gamepad, for a choice next to an input box. The keys
+    /// of the players may be digits or letters, which are typed there.
+    pub(crate) fn is_sideways(&self, ctrl: &ControlConfig) -> bool {
+        self.is_vk_just_pressed(VirtualKey::Left)
+            || self.is_vk_just_pressed(VirtualKey::Right)
+            || self.is_any_pad_just_pressed(ctrl, CtrlAction::Left)
+            || self.is_any_pad_just_pressed(ctrl, CtrlAction::Right)
     }
 
     #[inline]
@@ -627,12 +677,8 @@ impl InputState {
         player_idx: usize,
         action: CtrlAction,
     ) -> bool {
-        let vk = ctrl.action_key(player_idx, action);
-        if (0..=255).contains(&vk) {
-            self.is_key_down(vk as u8)
-        } else {
-            false
-        }
+        let mut sources = self.sources(ctrl, player_idx, action);
+        sources.any(|idx| self.key_states[idx] == KEY_DOWN)
     }
 
     #[inline]
@@ -642,12 +688,8 @@ impl InputState {
         player_idx: usize,
         action: CtrlAction,
     ) -> bool {
-        let vk = ctrl.action_key(player_idx, action);
-        if (0..=255).contains(&vk) {
-            self.is_key_just_pressed(vk as u8)
-        } else {
-            false
-        }
+        let mut sources = self.sources(ctrl, player_idx, action);
+        sources.any(|idx| self.is_entry_just_pressed(idx))
     }
 
     pub fn is_any_player_key_just_pressed(&self, ctrl: &ControlConfig, action: CtrlAction) -> bool {
@@ -661,17 +703,16 @@ impl InputState {
         player_idx: usize,
         action: CtrlAction,
     ) -> bool {
-        let vk = ctrl.action_key(player_idx, action);
-        if (0..=255).contains(&vk) {
-            self.key_states[vk as usize] == KEY_DOWN && self.key_released_since_poll[vk as usize]
-        } else {
-            false
-        }
+        let mut sources = self.sources(ctrl, player_idx, action);
+        sources.any(|idx| self.is_entry_rearmed(idx))
     }
 
     #[inline]
     fn is_vk_rearmed(&self, vk: VirtualKey) -> bool {
-        let idx = vk.as_u8() as usize;
+        self.is_entry_rearmed(usize::from(vk.as_u8()))
+    }
+
+    fn is_entry_rearmed(&self, idx: usize) -> bool {
         self.key_states[idx] == KEY_DOWN && self.key_released_since_poll[idx]
     }
 

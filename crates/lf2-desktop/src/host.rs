@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use lf2_app::Lf2App;
 use lf2_core::constants::{Edition, WINDOW_HEIGHT, WINDOW_WIDTH};
 
+use crate::gamepads::PadEvent;
 use crate::sfx::SfxSender;
 
 /// Logical framebuffer width (`794 px`).
@@ -36,6 +37,9 @@ pub enum BgmCommand {
 pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
+
+    /// Something happened to a gamepad.
+    fn on_pad(&mut self, _event: PadEvent) {}
 
     /// The window no longer gets the keys. Those that were down have been let go of.
     fn on_focus_lost(&mut self) {}
@@ -113,6 +117,11 @@ pub trait DesktopEngineHost: 'static {
 
     /// Handle hot-reloaded asset or Lua script paths reported by `notify` at a tick boundary.
     fn on_files_changed(&mut self, paths: &[PathBuf]);
+
+    /// What is played right now, if that is not what the program was started for.
+    fn edition(&self) -> Option<Edition> {
+        None
+    }
 
     /// Optional window title override.
     fn window_title(&self) -> &str {

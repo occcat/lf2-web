@@ -96,6 +96,35 @@ python tools/build_engine.py --release
 
 `resources/` 不进仓库，这些图只在本机。放进去的图片版权归各自的作者，公开部署前自己确认能不能用。
 
+## 应用图标
+
+各端的图标都来自游戏自己的图标，由 [tools/build_icons.py](../tools/build_icons.py) 从本机文件生成。它们和其他游戏素材一样不进仓库。
+
+| 图标 | 来源 | 用在 |
+| --- | --- | --- |
+| 原版，32×32，白底 | `LF2-decomp/decompiled/resources/icon/lf2.ico` | 网页、`LF2 Kate` 应用、其他含原版或凯特版本的应用 |
+| 火影版，48×48，黑底 | `resources/downloads/ntsd-versions/NTSD_2.4.zip` 里 `NTSD.exe` 的图标资源。只在内存里读，不运行，也不解到磁盘 | 只装 NTSD 的应用 |
+
+平时不用单独运行它。`tools/build_engine.py` 编译网页时会顺便生成网页的图标，`tools/install_mac_app.py` 安装时会顺便生成应用的图标。需要全部图标，或者给别处编译好的 `dist/` 补上图标时：
+
+```bash
+python tools/build_icons.py
+```
+
+| 输出 | 内容 |
+| --- | --- |
+| `dist/icons/` | `favicon.ico`（16、32）、`apple-touch-icon.png`（180）、网页清单用的 192、512 和可裁切的 512。[index.html](../web/index.html) 和 [app.webmanifest](../web/app.webmanifest) 引用它们 |
+| `target/icons/macos/<图标>.icns` | 16 到 1024 各档，圆角底板。用系统自带的 `iconutil` 生成，在其他系统上跳过 |
+| `target/icons/windows/<图标>.ico` | 原版含 16、32、64、128、256，火影版含 16、32、48、96、256。其余大小由 Windows 自己缩放 |
+| `target/icons/android/<图标>/res/` | 自适应图标的前景（五种密度）、底色和 `mipmap-anydpi-v26/ic_launcher.xml`，可以直接当资源目录用 |
+
+`<图标>` 是 `lf2` 或 `ntsd`。来源放在别处时用 `--lf2 <文件>` 和 `--ntsd <文件>` 指定，`.ico`、`.exe` 和含 `NTSD.exe` 的 `.zip` 都行。`resources/` 的位置同样听 `LF2_RESOURCES`，输出位置用 `--out` 和 `--dist` 改。
+
+- **不重画。** 比原图大的各档只把每个点放大整数倍，放不满的地方补底色。只有比原图小的几档取平均。火影版的图细节多，缩到 16 像素后只看得出一团红橙色。
+- **没有来源也能用。** 缺哪个文件就不生成哪个图标，编译网页和安装应用照常完成，并说明缺了什么。浏览器请求不到 `icons/` 里的文件时显示默认图标，已经生成过的 `dist/icons/` 会留着。单独运行 `build_icons.py` 时，少了任何一个来源都以状态 1 退出。
+- **macOS 的底板**是圆角的，占整张图的 824/1024，与其他应用一样大。macOS 27 会自己把方图裁成圆角，较早的系统照原样显示，所以直接做成圆角。
+- **Android 的前景**放在中间三分之二，也就是系统无论裁成什么形状都可能显示的范围。
+
 ## 压缩
 
 打包默认用 Zstandard 压缩，内容没有损失，五个版本合计从约 690 MB 减到约 60 MB。需要先安装 `requirements.txt` 里的 `zstandard`，没有它时脚本报错退出，不会悄悄改成不压缩。确实需要未压缩的文件时，运行 `python tools/build_assets.py --compress none`，或设置 `LF2_ASSET_COMPRESS=none`。

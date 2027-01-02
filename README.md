@@ -69,7 +69,7 @@ python tools/build_engine.py --release
 python tools/build_engine.py --release --qa --desktop
 ```
 
-编译成功后，`dist/` 中应有 `index.html`、`assets.js`、`share.js`、`direct.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。单独验证编译可以到此为止。
+编译成功后，`dist/` 中应有 `index.html`、`app.webmanifest`、`assets.js`、`share.js`、`direct.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。本机有原版图标时还会生成 `icons/`，没有也不影响游戏，浏览器显示默认图标，见[应用图标](docs/resources.md#应用图标)。单独验证编译可以到此为止。
 
 发布前请安装 [Binaryen](https://github.com/WebAssembly/binaryen) 并确保 `wasm-opt` 在 `PATH` 中，构建脚本会自动用它优化产物。缺少时仍能构建，但脚本会警告产物未经优化。每次构建都会打印 Wasm 的原始大小、gzip 大小和优化情况。桌面端可执行文件位于 `target/desktop/`。
 
@@ -102,7 +102,7 @@ python tools/install_mac_app.py
 | `--dist <目录>`、`--binary <文件>` | 资源和桌面端的来源，默认是当前检出的 `dist/` 和 `target/desktop/lf2-desktop` |
 | `--game-args="<选项>"` | 每次启动都传给桌面端的选项，例如 `--game-args="--scale 2 --no-interpolate"`。等号不能省，否则只写一个选项时脚本会报错 |
 
-例如 `python tools/install_mac_app.py --editions ntsd --name "LF2 NTSD"` 再装一个只有 NTSD 的应用。应用使用系统默认图标，键位仍存放在[桌面端的设置目录](#切换-p1-键位)。
+例如 `python tools/install_mac_app.py --editions ntsd --name "LF2 NTSD"` 再装一个只有 NTSD 的应用。应用的图标取自游戏本身：只有 NTSD 的应用用火影版的，其余用原版《小朋友齐打交 2》的。本机没有[图标的来源文件](docs/resources.md#应用图标)时照常安装，显示系统默认图标。键位仍存放在[桌面端的设置目录](#切换-p1-键位)。
 
 ## 快速上手
 
@@ -176,7 +176,7 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 联机时只有 F10、F11 和 F12 可用。它们只改变自己这一端的画面和音量，不影响队友和战局。
 
-更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`assets.js`、`share.js`、`direct.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
+更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`app.webmanifest`、`assets.js`、`share.js`、`direct.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
 
 ### 直接进入某个版本
 

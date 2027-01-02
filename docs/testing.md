@@ -55,6 +55,7 @@ Python 脚本读写文本、与子进程交换文本时都要显式指定 `encod
 ```bash
 python tools/build_engine.py --release --qa --desktop-check
 cmp web/index.html dist/index.html
+cmp web/app.webmanifest dist/app.webmanifest
 cmp web/assets.js dist/assets.js
 cmp web/share.js dist/share.js
 cmp web/direct.js dist/direct.js

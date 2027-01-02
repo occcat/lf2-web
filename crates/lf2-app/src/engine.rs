@@ -1098,7 +1098,7 @@ impl Lf2App {
                 self.request_redraw();
             }
         }
-        let p1_keys = self.first_player_keys();
+        let p1_keys = self.online_keys();
         if let Some(rb) = self.rollback.as_mut() {
             rb.on_local_key(vk, true, &p1_keys);
             if vk == VirtualKey::Escape.as_u8() && rb.can_leave() {
@@ -1136,7 +1136,7 @@ impl Lf2App {
     }
 
     pub fn send_vk_up(&mut self, vk: u8) {
-        let p1_keys = self.first_player_keys();
+        let p1_keys = self.online_keys();
         if let Some(rb) = self.rollback.as_mut() {
             rb.on_local_key(vk, false, &p1_keys);
             return;

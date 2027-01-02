@@ -418,6 +418,7 @@ cargo test -p lf2-app --locked --lib devices
 cargo test -p lf2-app --locked --lib touch
 cargo test -p lf2-app --locked --test devices --test options_mouse
 cargo test -p lf2-app --locked --test room_rollback a_gamepad
+cargo test -p lf2-app --locked --test room_rollback every_device
 cargo test -p lf2-app --locked --test room_rollback letting_go
 cargo test -p lf2-desktop --locked gamepads
 node --test tests/gamepads.test.cjs
@@ -425,7 +426,7 @@ node --test tests/gamepads.test.cjs
 
 - `devices` 像外壳那样报告手柄和手指，由引擎的逐帧推进完成其余部分：手柄走完菜单、每个手柄各是一名玩家、推到底真的跑起来、Start 和 Back、拔掉时松开一切、在控制设定里选装置改键存盘再读回，以及越界编号、NaN 和多余手指不起作用。
 - `touch` 检查 20:9、16:9、4:3 和竖着拿的屏幕，各配大中小三种键和左右互换：全部在屏幕里、互不重叠、画面尽量大。
-- `room_rollback` 的 `a_gamepad…` 用键盘、手柄和触屏各打同一局，回滚和锁步下每一帧发出的输入和状态摘要都要相同。`letting_go…` 检查对局被面板盖住时：清输入后一直推着的摇杆和按着的手指都不再起作用，外壳再报告一次才重新生效。
+- `room_rollback` 的 `a_gamepad…` 用键盘、手柄和触屏各打同一局，回滚和锁步下每一帧发出的输入和状态摘要都要相同。`every_device…` 检查联机时四个手柄、键盘和触屏都控制本机的人物，不管设定里怎么选。`letting_go…` 检查对局被面板盖住时：清输入后一直推着的摇杆和按着的手指都不再起作用，外壳再报告一次才重新生效。
 - `gamepads` 是桌面端从系统到引擎的那一段：同一件事说两遍只算一次，窗口不在最前面时不听。
 - `gamepads.test.cjs` 是[网页](../web/gamepads.js)从浏览器到引擎的那一段：谁先用谁排前面，总停在一头的轴不算数，被面板盖住或切走时全部松开，回来后方向接着走、攻击要重按，以及拔掉和换一个。浏览器和引擎都是假的。[逐场景截图](#逐场景截图)的 `gamepad` 组在真实浏览器里塞一个假手柄，走菜单、对局、控制设定和联机房间。
 

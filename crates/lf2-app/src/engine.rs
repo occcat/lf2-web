@@ -9,6 +9,7 @@ use crate::asset_query::{
 use crate::battle_render::{
     compute_world_visible_opponents, render_battle_world, BattleRenderConfig,
 };
+use crate::devices::adopt_controls;
 use crate::gpu::GpuState;
 use crate::late_files::LateFiles;
 use crate::match_sim::{MatchSim, RoomOutcome};
@@ -863,7 +864,8 @@ impl Lf2App {
     pub fn restore_controls(&mut self, text: &str) -> bool {
         self.request_redraw();
         match ControlConfig::parse_saved(text) {
-            Ok(cfg) => {
+            Ok(mut cfg) => {
+                adopt_controls(&mut cfg);
                 self.router.save_controls(cfg);
                 true
             }
@@ -1084,6 +1086,7 @@ impl Lf2App {
     }
 
     pub fn send_vk_down(&mut self, vk: u8) {
+        self.router.input.devices.is_touching = false;
         if self.is_online() {
             let before = self.battle_key_overlays();
             self.router.input.on_device_key(vk);
@@ -1092,8 +1095,8 @@ impl Lf2App {
                 self.request_redraw();
             }
         }
+        let p1_keys = self.first_player_keys();
         if let Some(rb) = self.rollback.as_mut() {
-            let p1_keys = self.router.control_cfg.players[0].keys;
             rb.on_local_key(vk, true, &p1_keys);
             if vk == VirtualKey::Escape.as_u8() && rb.can_leave() {
                 self.rollback_end();
@@ -1101,7 +1104,6 @@ impl Lf2App {
             return;
         }
         if self.online.active {
-            let p1_keys = self.router.control_cfg.players[0].keys;
             self.online.on_local_key(vk, true, &p1_keys);
             return;
         }
@@ -1131,13 +1133,12 @@ impl Lf2App {
     }
 
     pub fn send_vk_up(&mut self, vk: u8) {
+        let p1_keys = self.first_player_keys();
         if let Some(rb) = self.rollback.as_mut() {
-            let p1_keys = self.router.control_cfg.players[0].keys;
             rb.on_local_key(vk, false, &p1_keys);
             return;
         }
         if self.online.active {
-            let p1_keys = self.router.control_cfg.players[0].keys;
             self.online.on_local_key(vk, false, &p1_keys);
             return;
         }
@@ -1951,11 +1952,20 @@ impl Lf2App {
     }
 
     pub fn online_input(&mut self) -> i32 {
-        self.online.consume_input()
+        let others = self.take_device_bits();
+        let keys = self.online.consume_input();
+        if self.online.takes_input() {
+            keys | i32::from(others)
+        } else {
+            keys
+        }
     }
 
     pub fn online_clear_input(&mut self) {
         self.online.clear_input();
+        if self.online.active {
+            self.router.input.reset();
+        }
     }
 
     pub fn online_catchup(&mut self, enabled: bool) {
@@ -2221,6 +2231,7 @@ impl Lf2App {
     pub fn rollback_clear_input(&mut self) {
         if let Some(rb) = self.rollback.as_mut() {
             rb.clear_input();
+            self.router.input.reset();
         }
     }
 
@@ -2338,6 +2349,14 @@ impl Lf2App {
             }
         }
         self.capture_drawn_places();
+        if self
+            .rollback
+            .as_ref()
+            .is_some_and(|rb| rb.devices.is_none())
+        {
+            let bits = self.take_device_bits();
+            self.rollback.as_mut().expect("checked").devices = Some(bits);
+        }
 
         let (report, emitted_audio, world_events, simulated, bg_changed) = {
             let rb = self.rollback.as_mut().expect("checked");
@@ -2497,17 +2516,16 @@ impl Lf2App {
     // =========================================================================
 
     fn sample_player_input(&self, player_idx: usize) -> InputState {
-        let ctrl = &self.router.control_cfg.players[player_idx];
-        let down =
-            |k: i32| -> bool { (0..256).contains(&k) && self.router.input.is_key_down(k as u8) };
+        let (input, ctrl) = (&self.router.input, &self.router.control_cfg);
+        let down = |action| input.is_player_key_down(ctrl, player_idx, action);
         InputState {
-            up: down(ctrl.keys[CtrlAction::Up as usize]),
-            down: down(ctrl.keys[CtrlAction::Down as usize]),
-            left: down(ctrl.keys[CtrlAction::Left as usize]),
-            right: down(ctrl.keys[CtrlAction::Right as usize]),
-            attack: down(ctrl.keys[CtrlAction::Attack as usize]),
-            jump: down(ctrl.keys[CtrlAction::Jump as usize]),
-            defend: down(ctrl.keys[CtrlAction::Defend as usize]),
+            up: down(CtrlAction::Up),
+            down: down(CtrlAction::Down),
+            left: down(CtrlAction::Left),
+            right: down(CtrlAction::Right),
+            attack: down(CtrlAction::Attack),
+            jump: down(CtrlAction::Jump),
+            defend: down(CtrlAction::Defend),
         }
     }
 
@@ -2737,6 +2755,9 @@ impl Lf2App {
                     self.reset_bg_anim();
                     self.enter_battle_from_loading(true);
                     return None;
+                }
+                if !self.world.battle_paused {
+                    self.router.input.step_sticks();
                 }
                 let frame_in = self.build_local_frame_input();
                 let rec = self.step_world_tick_inner(&frame_in, observer, false);

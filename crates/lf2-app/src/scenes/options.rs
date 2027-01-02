@@ -2,6 +2,7 @@
 //!
 //! Parity: `lf2.exe` `0x004246B0` + `keep_live_app_controls` + `options_virtual_key_exit_p6`.
 
+use crate::devices::{set_pad_button, Device, Devices, ACTIONS, MAX_PADS, PAD_BACK, PAD_START};
 use crate::input::InputState;
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, MemoryVfs, UiSoundId, VirtualKey};
@@ -17,15 +18,7 @@ pub enum OptionsSubstate {
 }
 
 /// The seven rows of a player's column, from top to bottom.
-pub const KEY_ROWS: [CtrlAction; 7] = [
-    CtrlAction::Up,
-    CtrlAction::Down,
-    CtrlAction::Left,
-    CtrlAction::Right,
-    CtrlAction::Attack,
-    CtrlAction::Jump,
-    CtrlAction::Defend,
-];
+pub const KEY_ROWS: [CtrlAction; 7] = ACTIONS;
 
 // The boxes of both screens, used for drawing them and for finding out what was clicked.
 pub const DEFAULTS_BUTTON: Rect = Rect::new(70, 440, 110, 32);
@@ -42,6 +35,12 @@ pub const fn player_column(player: usize) -> Rect {
 
 pub const fn name_box(player: usize) -> Rect {
     Rect::new(player_column(player).x + 5, 105, 145, 28)
+}
+
+/// The box with what the player plays with. Its left half goes back to the choice before, its right
+/// half on to the next one.
+pub const fn device_box(player: usize) -> Rect {
+    Rect::new(player_column(player).x + 5, 137, 145, 22)
 }
 
 /// The box with the key of `KEY_ROWS[row]`.
@@ -64,6 +63,8 @@ pub struct OptionsUi {
     /// `Lf2App`, which keeps this up to date. A change is made at once, like that of the full
     /// screen, and does not wait for "SAVE".
     pub interpolation: Option<bool>,
+    /// What there is to play with at the moment. [`crate::MenuRouter`] keeps it up to date.
+    pub devices: Devices,
     /// The key that ended the last edit, until it is released. While it is held down the system
     /// keeps repeating it, which must not count as a new key press.
     held_key: Option<u8>,
@@ -87,6 +88,7 @@ impl OptionsUi {
             cursor_blink_ticks: 0,
             cursor_visible: true,
             interpolation: None,
+            devices: Devices::default(),
             held_key: None,
         }
     }
@@ -160,6 +162,64 @@ impl OptionsUi {
         }
     }
 
+    /// Whether the boxes of a player are about a gamepad. While it is not there they are about the
+    /// keys that the player has instead.
+    pub fn shows_pad(&self, player: usize) -> bool {
+        matches!(Device::of(&self.cfg.players[player]), Device::Pad(_))
+            && !self.devices.has_keyboard(&self.cfg, player)
+    }
+
+    /// What a player can play with: the keyboard, every gamepad that is there, and the screen if
+    /// somebody has touched it. The first gamepad can also be chosen before it is plugged in.
+    fn device_choices(&self) -> Vec<Device> {
+        let chosen = self.cfg.players.iter().map(Device::of);
+        let chosen = chosen.filter_map(|device| match device {
+            Device::Pad(pad) => Some(pad + 1),
+            _ => None,
+        });
+        let pads = chosen.fold(self.devices.pad_places().max(1), usize::max);
+        let pads = (0..pads.min(MAX_PADS)).map(Device::Pad);
+        let touch = self.devices.has_touch().then_some(Device::Touch);
+        let choices = [Device::Keyboard].into_iter();
+        choices.chain(pads).chain(touch).collect()
+    }
+
+    /// Gives a player the next device, or the one before. Whoever had it goes back to the keyboard.
+    pub fn step_device(&mut self, player: usize, step: isize) {
+        let choices = self.device_choices();
+        let current = Device::of(&self.cfg.players[player]);
+        let at = choices.iter().position(|&choice| choice == current);
+        let at = at.unwrap_or(0) as isize + step;
+        let device = choices[at.rem_euclid(choices.len() as isize) as usize];
+        if device != Device::Keyboard {
+            for (other, control) in self.cfg.players.iter_mut().enumerate() {
+                if other != player && Device::of(control) == device {
+                    Device::Keyboard.give_to(control);
+                }
+            }
+        }
+        device.give_to(&mut self.cfg.players[player]);
+        self.reset_edit_state();
+    }
+
+    /// A button of a gamepad went down. Returns whether this page was waiting for something, which
+    /// means that the button must not do anything else.
+    pub fn handle_pad_button(&mut self, button: u8) -> bool {
+        if let (Some(player), Some(action)) = (self.rebind_player, self.rebind_action) {
+            match button {
+                PAD_BACK => self.cancel_rebind(),
+                PAD_START => {}
+                _ if self.shows_pad(player) => {
+                    set_pad_button(&mut self.cfg.players[player], action, button);
+                    self.cancel_rebind();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        self.is_editing_name()
+    }
+
     pub fn start_editing_name(&mut self, player_idx: usize) {
         if player_idx < 4 {
             self.editing_player_name = Some(player_idx);
@@ -209,6 +269,12 @@ impl OptionsUi {
             if vk == VirtualKey::Escape.as_u8() {
                 self.cancel_rebind();
                 self.held_key = Some(vk);
+                return (true, actions);
+            }
+            if self
+                .rebind_player
+                .is_some_and(|player| self.shows_pad(player))
+            {
                 return (true, actions);
             }
             if vk != 0 {
@@ -284,6 +350,12 @@ impl OptionsUi {
                         self.start_editing_name(p);
                         return Vec::new();
                     }
+                    let device = device_box(p);
+                    if hit(device) {
+                        let is_left = mx < device.x + device.w / 2;
+                        self.step_device(p, if is_left { -1 } else { 1 });
+                        return Vec::new();
+                    }
                     if let Some(row) = (0..KEY_ROWS.len()).find(|&row| hit(key_box(p, row))) {
                         self.start_rebind(p, KEY_ROWS[row]);
                         return Vec::new();
@@ -351,7 +423,7 @@ impl OptionsUi {
                 actions.push(HostAction::ChangeScene(SceneId::Title));
             } else if self.interpolation.is_some()
                 && self.substate == OptionsSubstate::ControlSettings
-                && input.is_sideways()
+                && input.is_sideways(live_cfg)
             {
                 actions.push(HostAction::ToggleInterpolation);
                 actions.push(HostAction::PlayUiSound(UiSoundId::Ok));

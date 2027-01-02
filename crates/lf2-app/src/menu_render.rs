@@ -4,9 +4,10 @@
 //!
 //! Parity: `patched_src/app/{app.cpp, options.cpp, tournament.cpp, hud_overlays.cpp}`.
 
+use crate::devices::{pad_button, pad_button_name, Device};
 use crate::input::InputState;
 use crate::option_label::{draw_label, HP_LABEL, HP_LABEL_PLAIN};
-use crate::room_label::draw_room_text;
+use crate::room_label::{draw_room_text, room_text_width};
 use crate::scenes::battle_setup::{
     format_battle_multiplier, layout, BattleSetupScene, ROW_DEFENSE, ROW_FIGHT, ROW_FORMATION,
     ROW_TEAM,
@@ -20,8 +21,8 @@ use crate::scenes::net_lobby::{
     LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y, ROOM_SEATS,
 };
 use crate::scenes::options::{
-    key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON, CANCEL_BUTTON,
-    DEFAULTS_BUTTON, FULLSCREEN_BUTTON, INTERPOLATION_BOX, KEY_ROWS, SAVE_BUTTON,
+    device_box, key_box, name_box, player_column, OptionsSubstate, OptionsUi, BACK_BUTTON,
+    CANCEL_BUTTON, DEFAULTS_BUTTON, FULLSCREEN_BUTTON, INTERPOLATION_BOX, KEY_ROWS, SAVE_BUTTON,
 };
 use crate::scenes::replay_browser::ReplayBrowserScene;
 use crate::scenes::title::{about_lines, TitleScene, TITLE_ITEMS};
@@ -989,11 +990,10 @@ fn render_options_control_screen(
             true,
         );
 
-        // The original lets the player choose a gamepad here. There is no support for them, so every
-        // player uses the keyboard, whatever device a `data/control.txt` asks for.
-        renderer.draw_text("KEYBOARD", column.x + 45, 146, 170, 195, 235, 1, true);
+        render_device_choice(renderer, options, p, edition);
 
         // 7 Action rows
+        let shows_pad = options.shows_pad(p);
         for (row, &action) in KEY_ROWS.iter().enumerate() {
             let area = key_box(p, row);
             let text_y = area.y + 6;
@@ -1013,10 +1013,15 @@ fn render_options_control_screen(
             if is_rebind {
                 let pulse = if options.cursor_visible { 255 } else { 120 };
                 draw_box(renderer, area, [180, 60, 60, 255], [pulse, pulse, 255, 255]);
-                renderer.draw_text("PRESS KEY", area.x + 5, text_y, 255, 255, 255, 1, true);
+                let wanted = if shows_pad { "BUTTON..." } else { "PRESS KEY" };
+                renderer.draw_text(wanted, area.x + 5, text_y, 255, 255, 255, 1, true);
             } else {
                 draw_box(renderer, area, [25, 45, 95, 255], [80, 110, 180, 255]);
-                let kname = VirtualKey::key_name(player.keys[action as usize]);
+                let kname = if shows_pad {
+                    pad_button_name(pad_button(player, action)).into()
+                } else {
+                    VirtualKey::key_name(player.keys[action as usize])
+                };
                 renderer.draw_text(&kname, area.x + 7, text_y, 230, 240, 255, 1, true);
             }
         }
@@ -1053,6 +1058,60 @@ fn render_options_control_screen(
         1,
         true,
     );
+}
+
+/// What a player plays with. The line below it is about a gamepad that plays for them as well, or
+/// one that is missing.
+fn render_device_choice(
+    renderer: &mut Lf2Renderer,
+    options: &OptionsUi,
+    player: usize,
+    edition: Edition,
+) {
+    let name = |device| match (device, edition.is_ntsd()) {
+        (Device::Keyboard, false) => "Keyboard (鍵盤)".into(),
+        (Device::Pad(pad), false) => format!("Gamepad {} (手把)", pad + 1),
+        (Device::Touch, false) => "Touch (觸控)".into(),
+        (Device::Keyboard, true) => "Keyboard".into(),
+        (Device::Pad(pad), true) => format!("Gamepad {}", pad + 1),
+        (Device::Touch, true) => "Touch".into(),
+    };
+    let area = device_box(player);
+    draw_box(renderer, area, [35, 60, 120, 255], [100, 150, 220, 255]);
+    let (chosen, text_y) = (Device::of(&options.cfg.players[player]), area.y + 7);
+    let text = name(chosen);
+    let text_x = area.x + (area.w - room_text_width(&text)) / 2;
+    for (text, x) in [
+        ("<", area.x + 4),
+        (text.as_str(), text_x),
+        (">", area.x + area.w - 12),
+    ] {
+        draw_room_text(renderer, text, x, text_y, [220, 240, 255]);
+    }
+
+    let note_y = area.y + area.h + 7;
+    match chosen {
+        Device::Keyboard => {
+            if let Some(pad) = options.devices.pad_of(&options.cfg, player) {
+                let text = format!("+ {}", name(Device::Pad(pad)));
+                let x = area.x + (area.w - room_text_width(&text)) / 2;
+                draw_room_text(renderer, &text, x, note_y, [170, 195, 235]);
+            }
+        }
+        Device::Pad(_) if !options.shows_pad(player) => {
+            renderer.draw_text(
+                "NOT PLUGGED IN",
+                area.x + 16,
+                note_y,
+                255,
+                150,
+                130,
+                1,
+                true,
+            );
+        }
+        Device::Pad(_) | Device::Touch => {}
+    }
 }
 
 /// Whether movement is drawn between the ticks, and what that means.
@@ -2221,7 +2280,6 @@ pub fn render_non_battle_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room_label::room_text_width;
     use crate::scenes::default_fallback_roster;
     use lf2_core::VirtualKey;
     use lf2_gameplay::WorldState;
@@ -2838,7 +2896,6 @@ mod tests {
             options.interpolation = interpolation;
             drawn(|r, vfs| render_options(r, vfs, &options, edition))
         };
-        let plain = page(None, Edition::Kate1);
         let above = |text: &&(&str, i32, i32, u32)| text.2 < INTERPOLATION_BOX.y;
         for (on, edition, words) in [
             (
@@ -2854,7 +2911,7 @@ mod tests {
             (true, Edition::Ntsd, &["Smooth motion: < On >"]),
             (false, Edition::Ntsd, &["Smooth motion: < Off >"]),
         ] {
-            let picture = page(Some(on), edition);
+            let (picture, plain) = (page(Some(on), edition), page(None, edition));
             let found = texts(&picture);
             let choice = found
                 .iter()
@@ -2880,8 +2937,58 @@ mod tests {
             }
             let hint = found.last().expect("the hint");
             assert!(hint.0.starts_with("Click") && hint.2 > INTERPOLATION_BOX.y + 26);
+            assert!(texts(&plain).iter().all(|text| !text.0.contains("Smooth")));
         }
-        assert!(texts(&plain).iter().all(|text| !text.0.contains("Smooth")));
+    }
+
+    #[test]
+    fn a_player_sees_what_they_play_with() {
+        let mut app = crate::Lf2App::new(Edition::Kate1, false);
+        app.connect_pad(5);
+        let page = |choose: &[(usize, Device)], edition| {
+            let mut options = OptionsUi::new();
+            options.devices = app.router.input.devices.clone();
+            for &(player, device) in choose {
+                device.give_to(&mut options.cfg.players[player]);
+            }
+            let picture = drawn(|r, vfs| render_options(r, vfs, &options, edition));
+            // What the boxes of the devices say, the line below each, and its first key.
+            [0, 1, 2, 3].map(|player| {
+                let (device, key) = (device_box(player), key_box(player, 0));
+                let column = player_column(player);
+                let mut found = ["".to_string(), "".to_string(), "".to_string()];
+                for (text, x, y, _) in texts(&picture) {
+                    let right = x + 8 * text.len() as i32;
+                    let line = match y {
+                        _ if x < column.x || x >= column.x + column.w => continue,
+                        _ if device.contains(x, y) => {
+                            assert!(right <= device.x + device.w, "{text}");
+                            0
+                        }
+                        y if y > device.y && y < key.y => 1,
+                        y if y < key.y + key.h && x >= key.x => 2,
+                        _ => continue,
+                    };
+                    if y > device.y {
+                        found[line] += text;
+                    }
+                }
+                found
+            })
+        };
+        let keyboard = |key: &str| ["<Keyboard ()>".into(), String::new(), key.to_string()];
+        let found = page(&[], Edition::Kate1);
+        assert_eq!(found[0], ["<Keyboard ()>", "+ Gamepad 1 ()", "Keypad: 8"]);
+        assert_eq!(found[1], keyboard("W"));
+
+        let chosen = [(0, Device::Pad(1)), (1, Device::Pad(0)), (3, Device::Touch)];
+        let found = page(&chosen, Edition::Kate1);
+        assert_eq!(found[0], ["<Gamepad 2 ()>", "NOT PLUGGED IN", "Keypad: 8"]);
+        assert_eq!(found[1], ["<Gamepad 1 ()>", "", "D-UP"]);
+        assert_eq!(found[3][0], "<Touch ()>");
+        let found = page(&chosen, Edition::Ntsd);
+        assert_eq!(found[1][0], "<Gamepad 1>");
+        assert_eq!(found[2][0], "<Keyboard>");
     }
 
     #[test]

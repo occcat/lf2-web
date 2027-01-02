@@ -104,6 +104,16 @@ python tools/install_mac_app.py
 
 例如 `python tools/install_mac_app.py --editions ntsd --name "LF2 NTSD"` 再装一个只有 NTSD 的应用。应用的图标取自游戏本身：只有 NTSD 的应用用火影版的，其余用原版《小朋友齐打交 2》的。本机没有[图标的来源文件](docs/resources.md#应用图标)时照常安装，显示系统默认图标。键位仍存放在[桌面端的设置目录](#切换-p1-键位)。
 
+### 5. 装到 Android 手机（可选）
+
+完成资源打包后，可以把游戏打成两个安装包，一个含凯特三个模式，一个只有 NTSD：
+
+```bash
+python tools/build_android.py
+```
+
+需要先装好 Android 的编译工具。版本、安装方法和在手机上的操作见 [Android 应用](docs/android.md)。
+
 ## 快速上手
 
 在项目根目录启动本地服务器。Windows 下也可以运行 [start-web.cmd](start-web.cmd)。
@@ -216,7 +226,7 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 ### 用手柄玩
 
-网页、Windows 和 macOS 的桌面端都支持手柄，随时可以插拔。插上就能用，不用先设置：第一个手柄给 1P，第二个给 2P，最多四个，键盘同时可用。网页上先用到的排在前面，第一次按键后页面底部写着「手柄已接上」。Linux 桌面端还不支持。
+网页、Windows 和 macOS 的桌面端以及 Android 应用都支持手柄，随时可以插拔。插上就能用，不用先设置：第一个手柄给 1P，第二个给 2P，最多四个，键盘同时可用。网页上先用到的排在前面，第一次按键后页面底部写着「手柄已接上」。Linux 桌面端还不支持。
 
 | 手柄 | 对局里 | 菜单里 |
 | --- | --- | --- |

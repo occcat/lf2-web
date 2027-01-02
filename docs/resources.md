@@ -110,7 +110,7 @@ python tools/build_engine.py --release
 - `installer.ico` 是 24 位色，肤色和棕色高光都在。它由官方 2.0a 的安装程序装到游戏目录的 `stuff/` 里，要自己复制到上面的位置。
 - `lf2.ico` 取自 `lf2.exe`，只有 16 色，脸是纯黄的。退回到它时，工具会说明缺了什么。
 
-平时不用单独运行它。`tools/build_engine.py` 编译网页时会顺便生成网页的图标，`tools/install_mac_app.py` 安装时会顺便生成应用的图标。需要全部图标，或者给别处编译好的 `dist/` 补上图标时：
+平时不用单独运行它。`tools/build_engine.py` 编译网页时会顺便生成网页的图标，`tools/install_mac_app.py` 和 `tools/build_android.py` 会顺便生成应用的图标。需要全部图标，或者给别处编译好的 `dist/` 补上图标时：
 
 ```bash
 python tools/build_icons.py
@@ -121,7 +121,7 @@ python tools/build_icons.py
 | `dist/icons/` | `favicon.ico`（16、32）、`apple-touch-icon.png`（180）、网页清单用的 192、512 和可裁切的 512。[index.html](../web/index.html) 和 [app.webmanifest](../web/app.webmanifest) 引用它们 |
 | `target/icons/macos/<图标>.icns` | 16 到 1024 各档，圆角底板。用系统自带的 `iconutil` 生成，在其他系统上跳过 |
 | `target/icons/windows/<图标>.ico` | 原版含 16、32、64、128、256，火影版含 16、32、48、96、256。其余大小由 Windows 自己缩放。[编译 Windows 桌面端时](#windows-程序的图标)嵌进程序 |
-| `target/icons/android/<图标>/res/` | 自适应图标的前景（五种密度）、底色和 `mipmap-anydpi-v26/ic_launcher.xml`，可以直接当资源目录用 |
+| `target/icons/android/<图标>/res/` | 自适应图标的前景（五种密度）、底色和 `mipmap-anydpi-v26/ic_launcher.xml`，可以直接当资源目录用。[打包 Android 应用](android.md)时，编译的电脑上没有来源文件的话，把整个 `target/icons/` 带过去，用 `--icons` 指定 |
 
 `<图标>` 是 `lf2` 或 `ntsd`。来源放在别处时用 `--lf2 <文件>` 和 `--ntsd <文件>` 指定，`.ico`、`.exe` 和含 `NTSD.exe` 的 `.zip` 都行。`resources/` 的位置同样听 `LF2_RESOURCES`，输出位置用 `--out` 和 `--dist` 改。
 

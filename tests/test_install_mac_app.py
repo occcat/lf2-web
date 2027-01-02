@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 import install_mac_app
+from game_files import GameFilesError
 
 
 def make_dist(root: pathlib.Path) -> pathlib.Path:
@@ -67,7 +68,7 @@ class InstallMacAppTest(unittest.TestCase):
         report = self.install()
         app = self.dest / "LF2 Kate.app"
         self.assertEqual(report["app"], app)
-        self.assertEqual(report["editions"], ["ver1", "ver2"])
+        self.assertEqual(report["game"].editions, ["ver1", "ver2"])
         assets = app / "Contents" / "Resources" / "dist"
         self.assertEqual(sorted(p.name for p in (assets / "manifests").iterdir()), ["ver1.json", "ver2.json"])
         self.assertEqual(
@@ -75,10 +76,10 @@ class InstallMacAppTest(unittest.TestCase):
         )
         # Without the list of files for other editions, the fighters of an edition stay at home.
         self.assertEqual([p.name for p in (assets / "guests").iterdir()], ["ver1.json"])
-        self.assertEqual(report["withoutGuests"], ["ver2"])
+        self.assertEqual(report["game"].without_guests, ["ver2"])
         # The original music stands in for the silent tracks of the Kate editions.
         self.assertEqual(sorted(p.name for p in (assets / "bgm").iterdir()), ["kate", "vanilla"])
-        self.assertEqual(report["bgmFamilies"], ["kate", "vanilla"])
+        self.assertEqual(report["game"].missing_music, [])
         self.assertEqual((app / "Contents" / "MacOS" / "lf2-desktop").read_bytes(), b"client")
         self.assertFalse((self.dest / ".LF2 Kate.app.partial").exists())
 
@@ -197,9 +198,9 @@ class InstallMacAppTest(unittest.TestCase):
 
     def test_missing_inputs_are_named_before_anything_is_written(self) -> None:
         (self.dist / "cas" / "two.dat.zst").unlink()
-        with self.assertRaisesRegex(install_mac_app.InstallError, "two.dat.zst"):
+        with self.assertRaisesRegex(GameFilesError, "two.dat.zst"):
             self.install()
-        with self.assertRaisesRegex(install_mac_app.InstallError, "vanilla"):
+        with self.assertRaisesRegex(GameFilesError, "vanilla"):
             self.install(editions=["vanilla"])
         with self.assertRaisesRegex(install_mac_app.InstallError, "build_engine.py"):
             self.install(binary=self.root / "absent")
@@ -210,7 +211,7 @@ class InstallMacAppTest(unittest.TestCase):
         body = json.loads(path.read_text(encoding="utf-8"))
         body["files"]["data/evil.dat"] = {"url": "cas/../../secret"}
         path.write_text(json.dumps(body), encoding="utf-8")
-        with self.assertRaisesRegex(install_mac_app.InstallError, "不在 cas/ 下"):
+        with self.assertRaisesRegex(GameFilesError, "不在 cas/ 下"):
             self.install()
 
     def test_names_that_would_break_the_launcher_are_refused(self) -> None:

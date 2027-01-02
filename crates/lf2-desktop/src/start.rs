@@ -1,7 +1,5 @@
 //! Starts the game with everything that belongs to it, whatever the system is.
 
-use winit::event_loop::EventLoop;
-
 use crate::app_host::AppDesktopHost;
 use crate::cli::CliConfig;
 use crate::library::Library;
@@ -9,15 +7,12 @@ use crate::netplay::clock_seed;
 use crate::notice::NoticeHost;
 use crate::places::Places;
 use crate::runner::run_with_host;
+use crate::system::System;
 
-/// Runs the game until the player leaves it. `make_event_loop` is called when it gets a window.
+/// Runs the game on `system` until the player leaves it.
 ///
 /// Why it could not run is printed, and returned for those who show it in another way.
-pub fn run_game(
-    cfg: CliConfig,
-    places: &Places,
-    make_event_loop: impl FnOnce() -> Result<EventLoop<()>, String>,
-) -> Result<(), String> {
+pub fn run_game(cfg: CliConfig, places: &Places, system: Box<dyn System>) -> Result<(), String> {
     // Automated runs do not depend on what the player got in a room some day.
     let borrowed = match &cfg.borrowed_dir {
         None if !cfg.headless || cfg.room_fetch => places.borrowed.clone(),
@@ -28,11 +23,11 @@ pub fn run_game(
     match AppDesktopHost::load_from(library.clone(), cfg.guests_to_load().as_deref()) {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             prepare(&mut host, &cfg, places)
-                .and_then(|()| run_with_host(cfg, host, make_event_loop).map_err(fatal))
+                .and_then(|()| run_with_host(cfg, host, system).map_err(fatal))
         }
         Ok(_) => {
             let host = NoticeHost::missing_assets(&library);
-            run_with_host(cfg, host, make_event_loop).map_err(fatal)
+            run_with_host(cfg, host, system).map_err(fatal)
         }
         Err(err) => {
             // Now, and not when the player has closed the window.
@@ -44,7 +39,7 @@ pub fn run_game(
                     err.clone(),
                 ];
                 let title = "LF2 · game files cannot be read".into();
-                let _ = run_with_host(cfg, NoticeHost::new(title, &lines), make_event_loop);
+                let _ = run_with_host(cfg, NoticeHost::new(title, &lines), system);
             }
             return Err(err);
         }
@@ -88,7 +83,10 @@ fn prepare(host: &mut AppDesktopHost, cfg: &CliConfig, places: &Places) -> Resul
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use winit::event_loop::EventLoop;
+
     use super::*;
+    use crate::gamepads::Gamepads;
     use crate::saved_choice::Choice;
 
     #[test]
@@ -117,9 +115,19 @@ mod tests {
 
     #[test]
     fn a_run_without_a_window_asks_for_no_event_loop() {
+        struct NoScreen;
+        impl System for NoScreen {
+            fn event_loop(&mut self) -> Result<EventLoop<()>, String> {
+                Err("no screen".into())
+            }
+
+            fn gamepads(&mut self) -> Gamepads {
+                Gamepads::new(|| None)
+            }
+        }
         let run = |args: &[&str]| {
             let cfg = CliConfig::parse_args(args.iter().copied()).unwrap();
-            run_game(cfg, &Places::default(), || Err("no screen".into()))
+            run_game(cfg, &Places::default(), Box::new(NoScreen))
         };
         let nowhere = Path::new("/nonexistent-lf2-dir").to_string_lossy();
         let args = ["--no-audio", "--assets", &*nowhere, "--frames", "2"];

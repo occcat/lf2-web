@@ -98,8 +98,8 @@ pub trait DesktopEngineHost: 'static {
     /// Return the current `794 x 550` RGBA8888 picture (`1,746,800` bytes), drawn by the CPU.
     fn rgba_framebuffer(&mut self) -> &[u8];
 
-    /// The game, if a GPU may draw its pictures (see `lf2_app::gpu`).
-    fn gpu_drawing(&mut self) -> Option<&mut Lf2App> {
+    /// The game itself, if there is one. A GPU can draw its pictures, see `lf2_app::gpu`.
+    fn game(&mut self) -> Option<&mut Lf2App> {
         None
     }
 

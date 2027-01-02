@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import plistlib
 import re
 import shlex
@@ -22,25 +21,15 @@ from pathlib import Path
 
 from build_icons import IconError, load, write_mac
 from console import use_utf8_output
+from game_files import EDITION_LABELS, KATE_EDITIONS, GameFilesError, collect, print_gaps
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARY_NAME = "lf2-desktop"
 LAUNCHER_NAME = "lf2-launcher"
 ICON_NAME = "AppIcon"
 BUNDLE_ID_PREFIX = "com.github.occcat.lf2-web."
-# In the order of the dialog. The names are those of the web page.
-EDITION_LABELS = {
-    "vanilla": "官方原版",
-    "ver1": "凯特原版模式",
-    "ver2": "凯特隐藏模式 I",
-    "ver3": "凯特隐藏模式 II",
-    "ntsd": "NTSD 2.4",
-}
-KATE_EDITIONS = ("ver1", "ver2", "ver3")
 LOCAL_NETWORK_REASON = "和同一个局域网里的人直接联机、互传文件时要用到。不允许也能一起玩，只是要经过联机服务中转。"
 BUILD_HINT = "python tools/build_engine.py --release --no-web --desktop"
-ASSETS_HINT = "python tools/build_assets.py"
-GUESTS_HINT = "python tools/build_assets.py --guests-only"
 # Where the desktop client keeps what came from other players, see
 # crates/lf2-desktop/src/places.rs. Seen from the home folder.
 BORROWED_DIR = "Library/Application Support/lf2-desktop/borrowed"
@@ -62,35 +51,6 @@ def check_name(name: str) -> None:
         raise InstallError(f"应用名不能为空、以点开头或带首尾空格：{name!r}")
     if any(ch in "/\\\"'" or ord(ch) < 0x20 for ch in name):
         raise InstallError(f"应用名不能含斜杠、引号或控制字符：{name!r}")
-
-
-def read_manifest(dist: Path, edition: str) -> dict:
-    path = dist / "manifests" / f"{edition}.json"
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except OSError as err:
-        raise InstallError(f"找不到 {edition} 的清单 {path}，先运行 {ASSETS_HINT}") from err
-    except ValueError as err:
-        raise InstallError(f"{path} 不是有效的清单：{err}") from err
-
-
-def manifest_needs(manifest: dict) -> tuple[set[str], set[str]]:
-    """The files in `cas/` and the folders in `bgm/` that an edition reads."""
-    cas = set()
-    for logical, entry in manifest.get("files", {}).items():
-        folder, _, name = str(entry.get("url", "")).partition("/")
-        if folder != "cas" or not name or "/" in name or name in (".", ".."):
-            raise InstallError(f"清单里 {logical} 的地址不在 cas/ 下：{entry.get('url')!r}")
-        cas.add(name)
-    # Silent tracks are replaced by those of another family, so that family is needed as well.
-    silent = manifest.get("silentBgm", {})
-    tracks = [*manifest.get("bgm", {}).values(), *silent.keys(), *silent.values()]
-    families = set()
-    for track in tracks:
-        parts = str(track).split("/")
-        if len(parts) == 3 and parts[0] == "bgm" and parts[1] not in ("", ".", ".."):
-            families.add(parts[1])
-    return cas, families
 
 
 def launcher_script(name: str, editions: list[str], game_args: list[str]) -> str:
@@ -165,23 +125,9 @@ def install_app(
     earlier is replaced, anything else under that name is left alone. Without an .icns file in `icon`
     macOS shows its default icon."""
     check_name(name)
-    editions = [ed for ed in EDITION_LABELS if ed in editions]
-    if not editions:
-        raise InstallError(f"至少选一个版本：{' '.join(EDITION_LABELS)}")
     if not binary.is_file():
         raise InstallError(f"找不到桌面端 {binary}，先运行 {BUILD_HINT}")
-
-    cas: set[str] = set()
-    families: set[str] = set()
-    for edition in editions:
-        needed_cas, needed_families = manifest_needs(read_manifest(dist, edition))
-        cas |= needed_cas
-        families |= needed_families
-    missing = sorted(file for file in cas if not (dist / "cas" / file).is_file())
-    if missing:
-        raise InstallError(
-            f"清单列出的 {len(missing)} 个文件不在 {dist / 'cas'}，例如 {missing[0]}，先运行 {ASSETS_HINT}"
-        )
+    game = collect(dist, editions)
 
     app = dest / f"{name}.app"
     if app.exists() and not is_ours(app):
@@ -195,29 +141,17 @@ def install_app(
         macos = partial / "Contents" / "MacOS"
         assets = partial / "Contents" / "Resources" / "dist"
         macos.mkdir(parents=True)
-        (assets / "manifests").mkdir(parents=True)
-        (assets / "cas").mkdir()
 
         shutil.copy2(binary, macos / BINARY_NAME)
         (macos / BINARY_NAME).chmod(0o755)
         launcher = macos / LAUNCHER_NAME
-        launcher.write_text(launcher_script(name, editions, game_args or []), encoding="utf-8", newline="\n")
+        launcher.write_text(launcher_script(name, game.editions, game_args or []), encoding="utf-8", newline="\n")
         launcher.chmod(0o755)
 
-        for edition in editions:
-            shutil.copy2(dist / "manifests" / f"{edition}.json", assets / "manifests" / f"{edition}.json")
-        # Which files the fighters of an edition need elsewhere. They play along in the other editions
-        # of the app, and the others in an online room can have them from here.
-        with_guests = [ed for ed in editions if (dist / "guests" / f"{ed}.json").is_file()]
-        for edition in with_guests:
-            (assets / "guests").mkdir(exist_ok=True)
-            shutil.copy2(dist / "guests" / f"{edition}.json", assets / "guests" / f"{edition}.json")
-        for file in cas:
-            shutil.copy2(dist / "cas" / file, assets / "cas" / file)
-        # A missing folder only costs the music, as it does when playing from dist/.
-        copied_families = sorted(family for family in families if (dist / "bgm" / family).is_dir())
-        for family in copied_families:
-            shutil.copytree(dist / "bgm" / family, assets / "bgm" / family)
+        for file, source in game.files.items():
+            target = assets / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
 
         info = {
             "CFBundleName": name,
@@ -247,15 +181,7 @@ def install_app(
         if partial.exists():
             shutil.rmtree(partial)
 
-    return {
-        "app": app,
-        "editions": editions,
-        "casFiles": len(cas),
-        "withoutGuests": [ed for ed in editions if ed not in with_guests],
-        "bgmFamilies": copied_families,
-        "missingBgmFamilies": sorted(families - set(copied_families)),
-        "bytes": size,
-    }
+    return {"app": app, "game": game, "bytes": size}
 
 
 def source_version() -> str:
@@ -301,20 +227,17 @@ def main(argv=None) -> int:
                 dist=args.dist, binary=args.binary, dest=args.dest.expanduser(), name=args.name,
                 editions=args.editions, game_args=shlex.split(args.game_args), version=source_version(), icon=icon,
             )
-        except InstallError as err:
+        except (InstallError, GameFilesError) as err:
             print(f"[MAC-APP] {err}", file=sys.stderr)
             return 1
 
-    labels = "、".join(EDITION_LABELS[ed] for ed in report["editions"])
+    game = report["game"]
+    labels = "、".join(EDITION_LABELS[ed] for ed in game.editions)
     print(f"[MAC-APP] 已安装 {report['app']}", flush=True)
-    print(f"[MAC-APP] 版本：{labels}；{report['casFiles']} 个资源文件，共 {report['bytes'] / 1e6:.1f} MB", flush=True)
+    print(f"[MAC-APP] 版本：{labels}；{game.cas_files} 个资源文件，共 {report['bytes'] / 1e6:.1f} MB", flush=True)
     if no_icon:
         print(f"[MAC-APP] 没有做出图标，用系统默认的：{no_icon}", flush=True)
-    if report["withoutGuests"]:
-        print(f"[MAC-APP] 没有客方名单，这些版本的角色不能到别的版本里出场，联机时也不能单独借给别人："
-              f"{' '.join(report['withoutGuests'])}。需要的话先运行 {GUESTS_HINT}，再重新安装", flush=True)
-    if report["missingBgmFamilies"]:
-        print(f"[MAC-APP] 没有找到这些配乐目录，对应的音乐不会播放：{' '.join(report['missingBgmFamilies'])}", flush=True)
+    print_gaps(game, "MAC-APP")
     return 0
 
 

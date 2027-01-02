@@ -9,8 +9,8 @@ fn main() -> std::process::ExitCode {
 
     use lf2_desktop::cli::CliConfig;
     use lf2_desktop::places::Places;
+    use lf2_desktop::system::Computer;
     use lf2_net::UdpRoomRelay;
-    use winit::event_loop::EventLoop;
 
     lf2_desktop::direct::outlive_mistakes();
     let cfg = match CliConfig::parse_env() {
@@ -57,9 +57,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    let make_event_loop =
-        || EventLoop::new().map_err(|err| format!("winit EventLoop::new failed: {err}"));
-    match lf2_desktop::run_game(cfg, &Places::of_system(), make_event_loop) {
+    match lf2_desktop::run_game(cfg, &Places::of_system(), Box::new(Computer)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         // It is printed already.
         Err(_) => std::process::ExitCode::FAILURE,

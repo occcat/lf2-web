@@ -31,6 +31,23 @@ pub struct BgmPlayer {
     volume: f32,
     looping: bool,
     paused: bool,
+    /// Counts what was asked for. What was read for an earlier one is not played.
+    asked: u64,
+}
+
+/// A track that [`BgmPlayer::begin`] needs the samples of. Reading them takes longer than the game can
+/// wait.
+pub struct WantedTrack {
+    file: PathBuf,
+    asked: u64,
+}
+
+impl WantedTrack {
+    /// What belongs into [`BgmPlayer::finish`].
+    pub fn read(&self) -> Option<DecodedStereoTrack> {
+        let track = decode_audio_file(&self.file).ok()?;
+        (!track.samples.is_empty()).then_some(track)
+    }
 }
 
 impl BgmPlayer {
@@ -45,6 +62,7 @@ impl BgmPlayer {
             volume: 0.85,
             looping: true,
             paused: false,
+            asked: 0,
         }
     }
 
@@ -72,36 +90,54 @@ impl BgmPlayer {
     /// Resolve a logical BGM path (such as `bgm/main.wma` or `bgm/vanilla/main.mp3`) under
     /// `assets_root` and decode it via pure-Rust `symphonia`.
     pub fn play(&mut self, logical_path: &str, volume_pct: u8, looping: bool) -> bool {
+        if let Some(wanted) = self.begin(logical_path, volume_pct, looping) {
+            let track = wanted.read();
+            self.finish(&wanted, track);
+        }
+        self.track.is_some()
+    }
+
+    /// The same without waiting for the samples. It is silent until [`Self::finish`] brings them, unless
+    /// the track is there already.
+    pub fn begin(
+        &mut self,
+        logical_path: &str,
+        volume_pct: u8,
+        looping: bool,
+    ) -> Option<WantedTrack> {
         self.volume = (volume_pct.min(100) as f32) / 100.0;
         self.looping = looping;
         self.paused = false;
-
-        if self.current_path.as_deref() == Some(logical_path) && self.track.is_some() {
-            return true;
+        if self.current_path.as_deref() == Some(logical_path) {
+            return None;
         }
 
-        let Some(disk_path) = resolve_bgm_file(&self.assets_root, self.edition, logical_path)
-        else {
+        self.forget_track();
+        let file = resolve_bgm_file(&self.assets_root, self.edition, logical_path)?;
+        self.current_path = Some(logical_path.to_string());
+        Some(WantedTrack {
+            file,
+            asked: self.asked,
+        })
+    }
+
+    /// The samples of a track are there, or cannot be had.
+    pub fn finish(&mut self, wanted: &WantedTrack, track: Option<DecodedStereoTrack>) {
+        if wanted.asked != self.asked {
+            return;
+        }
+        if track.is_none() {
+            // It is tried again the next time.
             self.current_path = None;
-            self.track = None;
-            self.cursor_frames = 0.0;
-            return false;
-        };
-
-        match decode_audio_file(&disk_path) {
-            Ok(decoded) if !decoded.samples.is_empty() => {
-                self.current_path = Some(logical_path.to_string());
-                self.track = Some(decoded);
-                self.cursor_frames = 0.0;
-                true
-            }
-            _ => {
-                self.current_path = None;
-                self.track = None;
-                self.cursor_frames = 0.0;
-                false
-            }
         }
+        self.track = track;
+    }
+
+    fn forget_track(&mut self) {
+        self.asked += 1;
+        self.current_path = None;
+        self.track = None;
+        self.cursor_frames = 0.0;
     }
 
     /// Load an already-decoded track directly (used by unit tests and custom providers).
@@ -112,18 +148,16 @@ impl BgmPlayer {
         volume_pct: u8,
         looping: bool,
     ) {
+        self.forget_track();
         self.current_path = Some(name.into());
         self.track = Some(track);
-        self.cursor_frames = 0.0;
         self.volume = (volume_pct.min(100) as f32) / 100.0;
         self.looping = looping;
         self.paused = false;
     }
 
     pub fn stop(&mut self) {
-        self.current_path = None;
-        self.track = None;
-        self.cursor_frames = 0.0;
+        self.forget_track();
         self.paused = false;
     }
 
@@ -183,9 +217,7 @@ impl BgmPlayer {
         }
 
         if ended {
-            self.track = None;
-            self.current_path = None;
-            self.cursor_frames = 0.0;
+            self.forget_track();
         }
     }
 }
@@ -370,6 +402,49 @@ mod tests {
         let mut silent = [0.0f32; 4];
         player.mix_into(&mut silent);
         assert_eq!(silent, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_track_that_comes_late_is_not_played() {
+        let tmp = std::env::temp_dir().join(format!("lf2_bgm_late_{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("bgm/vanilla")).unwrap();
+        for name in ["main.mp3", "boss1.mp3"] {
+            std::fs::write(tmp.join("bgm/vanilla").join(name), b"no music").unwrap();
+        }
+        let track = || {
+            Some(DecodedStereoTrack {
+                sample_rate: 44_100,
+                samples: vec![0.5; 8],
+            })
+        };
+        let mut player = BgmPlayer::new(tmp.clone(), Edition::Vanilla, 44_100);
+        let main = player.begin("bgm/main.wma", 100, true).unwrap();
+        assert!(!player.is_playing());
+        // The game asks again while the file is being read.
+        assert!(player.begin("bgm/main.wma", 100, true).is_none());
+        let boss = player.begin("bgm/boss1.wma", 100, true).unwrap();
+        player.finish(&main, track());
+        assert!(!player.is_playing());
+        player.finish(&boss, track());
+        assert!(player.is_playing());
+        assert!(player.begin("bgm/boss1.wma", 50, true).is_none());
+
+        let main = player.begin("bgm/main.wma", 100, true).unwrap();
+        player.stop();
+        player.finish(&main, track());
+        assert!(!player.is_playing());
+
+        // One that cannot be read is tried again the next time, and paused is paused.
+        let broken = player.begin("bgm/main.wma", 100, true).unwrap();
+        player.finish(&broken, broken.read());
+        assert_eq!(player.current_path(), None);
+        let again = player.begin("bgm/main.wma", 100, true).unwrap();
+        player.set_paused(true);
+        player.finish(&again, track());
+        assert!(!player.is_playing());
+        player.set_paused(false);
+        assert!(player.is_playing());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

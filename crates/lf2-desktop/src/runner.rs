@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lf2_core::constants::{MAX_ACCUMULATOR_LAG_MS, TICK_STEP_BATTLE_MS};
+use lf2_core::constants::{Edition, MAX_ACCUMULATOR_LAG_MS, TICK_STEP_BATTLE_MS};
 use lf2_core::hash::fnv1a64;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -21,6 +21,7 @@ use crate::cli::CliConfig;
 use crate::gamepads::{Gamepads, PadEvent};
 use crate::gpu::{AdapterChoice, DesktopGpu};
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
+use crate::icon;
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
 use crate::on_time::OnTime;
 use crate::pacing::{sleep_ms, PresentGate};
@@ -213,6 +214,10 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         self.paste_key_down = false;
     }
 
+    fn edition(&self) -> Edition {
+        self.host.edition().unwrap_or(self.cfg.edition)
+    }
+
     fn pass_on(&mut self, events: Vec<PadEvent>) {
         for event in events {
             self.host.on_pad(event);
@@ -333,6 +338,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         {
             self.title = self.host.window_title().to_string();
             win.set_title(&self.title);
+            icon::change(win, self.edition());
         }
         while let Some(cmd) = self.host.take_bgm_command() {
             if let Ok(mut sink) = self.audio_sink.lock() {
@@ -426,6 +432,9 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
             .with_title(&*self.title)
             .with_inner_size(LogicalSize::new(size(FB_WIDTH), size(FB_HEIGHT)))
             .with_min_inner_size(LogicalSize::new(FB_WIDTH / 2, FB_HEIGHT / 2));
+        let screen = event_loop.primary_monitor();
+        let ui_scale = screen.map_or(1.0, |screen| screen.scale_factor());
+        attrs = icon::with_icon(attrs, self.edition(), ui_scale);
         if self.cfg.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -602,7 +611,6 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
 mod tests {
     use super::*;
     use crate::host::DemoHost;
-    use lf2_core::constants::Edition;
 
     #[test]
     fn headless_runner_completes_30_frames_deterministically() {

@@ -118,6 +118,11 @@ pub trait DesktopEngineHost: 'static {
     /// Handle hot-reloaded asset or Lua script paths reported by `notify` at a tick boundary.
     fn on_files_changed(&mut self, paths: &[PathBuf]);
 
+    /// What is played right now, if that is not what the program was started for.
+    fn edition(&self) -> Option<Edition> {
+        None
+    }
+
     /// Optional window title override.
     fn window_title(&self) -> &str {
         "LF2 · Pure Rust 64-Bit"

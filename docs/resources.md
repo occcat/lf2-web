@@ -115,7 +115,7 @@ python tools/build_icons.py
 | --- | --- |
 | `dist/icons/` | `favicon.ico`（16、32）、`apple-touch-icon.png`（180）、网页清单用的 192、512 和可裁切的 512。[index.html](../web/index.html) 和 [app.webmanifest](../web/app.webmanifest) 引用它们 |
 | `target/icons/macos/<图标>.icns` | 16 到 1024 各档，圆角底板。用系统自带的 `iconutil` 生成，在其他系统上跳过 |
-| `target/icons/windows/<图标>.ico` | 原版含 16、32、64、128、256，火影版含 16、32、48、96、256。其余大小由 Windows 自己缩放 |
+| `target/icons/windows/<图标>.ico` | 原版含 16、32、64、128、256，火影版含 16、32、48、96、256。其余大小由 Windows 自己缩放。[编译 Windows 桌面端时](#windows-程序的图标)嵌进程序 |
 | `target/icons/android/<图标>/res/` | 自适应图标的前景（五种密度）、底色和 `mipmap-anydpi-v26/ic_launcher.xml`，可以直接当资源目录用 |
 
 `<图标>` 是 `lf2` 或 `ntsd`。来源放在别处时用 `--lf2 <文件>` 和 `--ntsd <文件>` 指定，`.ico`、`.exe` 和含 `NTSD.exe` 的 `.zip` 都行。`resources/` 的位置同样听 `LF2_RESOURCES`，输出位置用 `--out` 和 `--dist` 改。
@@ -124,6 +124,19 @@ python tools/build_icons.py
 - **没有来源也能用。** 缺哪个文件就不生成哪个图标，编译网页和安装应用照常完成，并说明缺了什么。浏览器请求不到 `icons/` 里的文件时显示默认图标，已经生成过的 `dist/icons/` 会留着。单独运行 `build_icons.py` 时，少了任何一个来源都以状态 1 退出。
 - **macOS 的底板**是圆角的，占整张图的 824/1024，与其他应用一样大。macOS 27 会自己把方图裁成圆角，较早的系统照原样显示，所以直接做成圆角。
 - **Android 的前景**放在中间三分之二，也就是系统无论裁成什么形状都可能显示的范围。
+
+### Windows 程序的图标
+
+编译 Windows 桌面端（MSVC 工具链）时，[build.rs](../crates/lf2-desktop/build.rs) 把 `target/icons/windows/` 里的两个图标做成资源嵌进程序，不需要 Windows SDK 的 `rc.exe`。文件管理器显示第一个，也就是原版的。窗口和任务栏的图标跟着正在玩的版本走，火影版用它自己的。
+
+先生成图标再编译：
+
+```bash
+python tools/build_icons.py
+cargo build -p lf2-desktop --profile desktop --locked
+```
+
+图标放在别处时用环境变量 `LF2_WINDOWS_ICONS` 指定目录。编译机上没有来源文件时，在别的电脑上生成后把这两个 `.ico` 带过去即可。一个都没有时照常编译，显示系统默认图标。后来才生成图标的，再编译一次就会带上。
 
 ## 压缩
 

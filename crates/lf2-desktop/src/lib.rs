@@ -24,6 +24,7 @@ pub mod direct;
 #[cfg(test)]
 mod file_relay_double;
 pub mod host;
+mod icon;
 #[cfg(not(target_arch = "wasm32"))]
 mod incoming;
 #[cfg(not(target_arch = "wasm32"))]

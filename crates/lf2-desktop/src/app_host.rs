@@ -728,6 +728,10 @@ impl DesktopEngineHost for AppDesktopHost {
         }
     }
 
+    fn edition(&self) -> Option<Edition> {
+        Some(self.app.edition())
+    }
+
     fn window_title(&self) -> &str {
         &self.title
     }

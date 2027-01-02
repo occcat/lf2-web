@@ -32,6 +32,8 @@ notify = { version = "9", default-features = false, features = ["macos_kqueue"] 
 [target.'cfg(target_os = "android")'.dependencies]
 # 给没有 Vulkan 或驱动不合用的手机。
 wgpu = { version = "30", default-features = false, features = ["gles"] }
+# 声音走系统的低延迟通道。
+cpal = { version = "0.18", features = ["realtime"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # 联机时请系统不要放慢看不见的窗口。winit 和 arboard 已经带入这两个包。

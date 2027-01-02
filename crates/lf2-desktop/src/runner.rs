@@ -9,12 +9,13 @@ use lf2_core::hash::fnv1a64;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::KeyCode;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio::{
-    AudioSink, DesktopAudio, SharedAudioState, TARGET_AUDIO_BUFFER_FRAMES, TARGET_QUEUED_SFX_FRAMES,
+    direct_music, AudioSink, DesktopAudio, SharedAudioState, TARGET_AUDIO_BUFFER_FRAMES,
+    TARGET_QUEUED_SFX_FRAMES,
 };
 use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
@@ -25,6 +26,7 @@ use crate::icon;
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
 use crate::on_time::OnTime;
 use crate::pacing::{sleep_ms, PresentGate};
+use crate::system::System;
 use crate::watcher::HotReloadWatcher;
 
 /// Give up after the graphics driver has failed this often.
@@ -41,11 +43,11 @@ pub struct HeadlessSummary {
 }
 
 /// Run the desktop host either in headless smoke mode (`--headless` / `--test`) or in full
-/// windowed GPU + audio mode. Only the second one needs the event loop that `make_event_loop` gives.
+/// windowed GPU + audio mode. `system` is what the second one runs on.
 pub fn run_with_host<H: DesktopEngineHost>(
     cfg: CliConfig,
     host: H,
-    make_event_loop: impl FnOnce() -> Result<EventLoop<()>, String>,
+    mut system: Box<dyn System>,
 ) -> Result<(), String> {
     if cfg.headless {
         let summary = run_headless(&cfg, host)?;
@@ -66,14 +68,15 @@ pub fn run_with_host<H: DesktopEngineHost>(
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
     let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
-    let event_loop = make_event_loop()?;
+    let event_loop = system.event_loop()?;
     let mut app = DesktopApp {
         cfg,
         host,
         audio_sink,
         sfx_mix_buf: vec![0.0f32; TARGET_QUEUED_SFX_FRAMES * 2],
         watcher,
-        pads: Gamepads::of_system(),
+        pads: system.gamepads(),
+        system,
         _audio: audio,
         window: None,
         title: String::new(),
@@ -171,6 +174,7 @@ struct DesktopApp<H: DesktopEngineHost> {
     audio_sink: Arc<Mutex<AudioSink>>,
     sfx_mix_buf: Vec<f32>,
     watcher: HotReloadWatcher,
+    system: Box<dyn System>,
     pads: Gamepads,
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
@@ -237,7 +241,20 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
+    /// Plays the sound on what there is now, after the system has taken away what it was played on.
+    fn reopen_audio(&mut self) {
+        if let Some(sfx) = self._audio.sfx_mut() {
+            // The game takes back what it has lent to the old one.
+            sfx.close();
+            self.host.stream_sfx(sfx);
+        }
+        self._audio = DesktopAudio::start(Arc::clone(&self.audio_sink), self.cfg.no_audio);
+    }
+
     fn pump_audio_ring(&mut self) {
+        if self._audio.is_lost() {
+            self.reopen_audio();
+        }
         if self._audio.is_silent() {
             return;
         }
@@ -276,7 +293,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         for choice in choices {
             match DesktopGpu::new(Arc::clone(win), choice, self.cfg.linear_filter) {
                 Ok(mut gpu) => {
-                    let drawing = match self.host.gpu_drawing() {
+                    let drawing = match self.host.game() {
                         None => "CPU".to_string(),
                         Some(app) if self.cfg.cpu_drawing => {
                             app.set_gpu_drawing(false);
@@ -347,6 +364,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
         let events = self.pads.poll();
         self.pass_on(events);
+        self.system.attend(&mut self.host);
         let serial = self.host.frame_serial();
         let keep_going = self.host.tick(dt_ms.min(MAX_ACCUMULATOR_LAG_MS as f64));
         if self.host.frame_serial() != serial {
@@ -366,9 +384,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
             icon::change(win, self.edition());
         }
         while let Some(cmd) = self.host.take_bgm_command() {
-            if let Ok(mut sink) = self.audio_sink.lock() {
-                sink.apply_bgm_command(cmd);
-            }
+            direct_music(&self.audio_sink, cmd);
         }
         keep_going
     }
@@ -415,7 +431,8 @@ fn start_scale(event_loop: &ActiveEventLoop, requested: u32) -> f64 {
     let screen = monitor.size();
     let ui_scale = monitor.scale_factor();
     let scale = fitting_scale(requested, (screen.width, screen.height), ui_scale);
-    if scale < f64::from(requested) {
+    // A phone has one size for everything.
+    if scale < f64::from(requested) && !cfg!(target_os = "android") {
         let px = |px: u32| (f64::from(px * requested) * ui_scale).round();
         eprintln!(
             "[lf2-desktop] --scale {requested} needs {}x{} pixels at a display scaling of {:.0}%, the screen has {}x{}. Using {scale:.2}",

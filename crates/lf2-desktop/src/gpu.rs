@@ -320,7 +320,7 @@ impl DesktopGpu {
             .create_view(&wgpu::TextureViewDescriptor::default());
 
         if self.shown_serial != Some(serial) {
-            let composed = match (&self.compositor, host.gpu_drawing()) {
+            let composed = match (&self.compositor, host.game()) {
                 (Some(compositor), Some(app)) => self.compose(compositor, app),
                 _ => false,
             };

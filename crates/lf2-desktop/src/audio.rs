@@ -5,10 +5,11 @@
 //! BGM, and the PCM ring of hosts without a command stream, sit behind a mutex that the callback
 //! only ever tries to take: contention costs one block of music, never a sound effect.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
+use cpal::{BufferSize, ErrorKind, SampleFormat, Stream, StreamConfig};
 
 use crate::bgm::BgmPlayer;
 use crate::host::{BgmCommand, DesktopEngineHost};
@@ -105,6 +106,33 @@ impl AudioSink {
             *s = s.clamp(-1.0, 1.0);
         }
     }
+}
+
+/// Does what the game asks for its music. A track is read on a thread of its own: the game goes on, and
+/// so does the sound.
+pub fn direct_music(sink: &Arc<Mutex<AudioSink>>, cmd: BgmCommand) {
+    let Ok(mut held) = sink.lock() else {
+        return;
+    };
+    let BgmCommand::Play {
+        path,
+        volume,
+        looping,
+    } = cmd
+    else {
+        return held.apply_bgm_command(cmd);
+    };
+    let Some(wanted) = held.bgm.begin(&path, volume, looping) else {
+        return;
+    };
+    drop(held);
+    let sink = Arc::clone(sink);
+    std::thread::spawn(move || {
+        let track = wanted.read();
+        if let Ok(mut sink) = sink.lock() {
+            sink.bgm.finish(&wanted, track);
+        }
+    });
 }
 
 /// Everything the `cpal` callback owns.
@@ -207,6 +235,8 @@ pub struct DesktopAudio {
     sample_rate: u32,
     channels: u16,
     silent_fallback: bool,
+    /// The system has taken away what it was played on, like headphones that were pulled out.
+    is_lost: Arc<AtomicBool>,
 }
 
 impl DesktopAudio {
@@ -230,7 +260,13 @@ impl DesktopAudio {
             sample_rate: 44_100,
             channels: 2,
             silent_fallback: true,
+            is_lost: Arc::default(),
         }
+    }
+
+    /// Whether there was a sound that can no longer be heard. Another start finds what there is now.
+    pub fn is_lost(&self) -> bool {
+        self.is_lost.load(Ordering::Relaxed)
     }
 
     pub fn is_silent(&self) -> bool {
@@ -293,12 +329,20 @@ impl DesktopAudio {
             buffer_size: BufferSize::Default,
         };
 
+        let is_lost = Arc::new(AtomicBool::new(false));
         let open = |config| {
             let (sender, renderer) = sfx_channel(sample_rate);
             let mixer = CallbackMixer::new(renderer, Arc::clone(&sink));
-            build_typed_stream(&device, sample_format, config, mixer).map(|stream| (stream, sender))
+            let lost = Arc::clone(&is_lost);
+            build_typed_stream(&device, sample_format, config, mixer, lost)
+                .map(|stream| (stream, sender))
         };
-        let (stream, sfx) = open(preferred_cfg).or_else(|_| open(fallback_cfg))?;
+        // Android knows best what its devices need, and is quick with that.
+        let (stream, sfx) = if cfg!(target_os = "android") {
+            open(fallback_cfg)?
+        } else {
+            open(preferred_cfg).or_else(|_| open(fallback_cfg))?
+        };
         stream
             .play()
             .map_err(|e| format!("audio stream play failed: {e}"))?;
@@ -309,6 +353,7 @@ impl DesktopAudio {
             sample_rate,
             channels,
             silent_fallback: false,
+            is_lost,
         })
     }
 }
@@ -318,9 +363,18 @@ fn build_typed_stream(
     sample_format: SampleFormat,
     config: StreamConfig,
     mut mixer: CallbackMixer,
+    is_lost: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let ch = config.channels as usize;
-    let err_fn = |err| eprintln!("[lf2-desktop] audio stream error: {err}");
+    let err_fn = move |err: cpal::Error| {
+        eprintln!("[lf2-desktop] audio stream error: {err}");
+        if matches!(
+            err.kind(),
+            ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated
+        ) {
+            is_lost.store(true, Ordering::Relaxed);
+        }
+    };
 
     match sample_format {
         SampleFormat::F32 => device

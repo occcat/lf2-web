@@ -12,6 +12,7 @@
 //! - MP3 BGM playback: `symphonia` (`mp3` + `pcm`, pure Rust)
 //! - Hot-reload watcher: `notify 9`
 
+pub mod android_pads;
 pub mod app_host;
 pub mod bgm;
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,6 +69,8 @@ pub mod runner;
 pub mod scaler;
 #[cfg(not(target_arch = "wasm32"))]
 mod start;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod system;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watcher;
 

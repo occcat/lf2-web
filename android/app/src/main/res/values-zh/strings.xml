@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="unpacking">正在解出游戏文件… %1$d%%</string>
+    <string name="unpacking_failed">游戏文件没能解出来</string>
+    <string name="unpacking_failed_because">可能是空间不够，现在还剩 %1$s。\n\n%2$s</string>
+    <string name="again">再试一次</string>
+    <string name="close">关闭</string>
+    <string name="choose">选择要玩的版本</string>
+    <string name="borrowed">%1$s（联机得到）</string>
+    <string name="type">输入文字</string>
+    <string name="cannot_run">游戏无法运行</string>
+
+    <string name="edition_vanilla">官方原版</string>
+    <string name="edition_ver1">凯特原版模式</string>
+    <string name="edition_ver2">凯特隐藏模式 I</string>
+    <string name="edition_ver3">凯特隐藏模式 II</string>
+    <string name="edition_ntsd">NTSD 2.4</string>
+</resources>

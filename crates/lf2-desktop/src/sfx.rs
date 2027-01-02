@@ -73,6 +73,11 @@ pub fn sfx_channel(output_sample_rate: u32) -> (SfxSender, SfxRenderer) {
 }
 
 impl SfxSender {
+    /// Nobody listens to the callback any more.
+    pub fn close(&mut self) {
+        self.closed = true;
+    }
+
     /// False once the callback has stopped consuming, e.g. because the device disappeared.
     pub fn is_open(&self) -> bool {
         !self.closed

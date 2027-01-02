@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use lf2_stream::{ShareSet, Want};
 use serde_json::{json, Value};
 
-use crate::lend::Shelf;
+use crate::lend::{Shelf, Through};
 use crate::library::Library;
 
 /// What came to the relay.
@@ -76,7 +76,8 @@ impl Answer {
 /// What the player `from` would answer with the files of `library`.
 pub fn give(library: &Library, from: u64, request: &Request) -> Answer {
     let (want, set) = request.want();
-    let content = Shelf::open(library, &set).map(|shelf| shelf.answer(&want));
+    let shelf = Shelf::open(library, &set);
+    let content = shelf.map(|shelf| shelf.answer(&want, Through::Relay).content);
     match content.filter(|content| !content.is_empty() && !request.excepts(from)) {
         Some(content) => Answer::given(from, content),
         None => Answer::json(404, json!({"error": "nobody"})),

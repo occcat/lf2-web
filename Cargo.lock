@@ -1496,6 +1496,7 @@ dependencies = [
  "lf2-audio",
  "lf2-core",
  "lf2-data",
+ "lf2-direct",
  "lf2-golden",
  "lf2-net",
  "lf2-render",
@@ -1517,6 +1518,7 @@ version = "0.1.0"
 dependencies = [
  "dimpl",
  "hmac",
+ "lf2-testkit",
  "mio",
  "p256",
  "serde_json",

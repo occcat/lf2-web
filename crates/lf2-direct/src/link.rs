@@ -98,7 +98,7 @@ impl Link {
             .clear_codecs()
             .set_sctp_max_buffered_amount(2 * FULL)
             .set_sctp_max_message_size(MOST_MESSAGE)
-            .set_stats_interval(Some(Duration::from_secs(1)))
+            .set_stats_interval(Some(Duration::from_millis(200)))
             .build(now);
         let mut sockets = Vec::new();
         for ip in addresses::own(relay.ip) {
@@ -189,6 +189,7 @@ impl Link {
 
     /// Takes the call of the other side, and returns what that has to know.
     pub fn accept(&mut self, kind: Kind, offer: &str) -> Option<String> {
+        self.name_all(offer);
         let offer = SdpOffer::from_sdp_string(offer).ok()?;
         let answer = self.rtc.sdp_api().accept_offer(offer).ok()?;
         self.settle();
@@ -204,6 +205,7 @@ impl Link {
 
     /// The other side has taken the call.
     pub fn accepted(&mut self, answer: &str) -> Option<()> {
+        self.name_all(answer);
         let answer = SdpAnswer::from_sdp_string(answer).ok()?;
         let pending = self.offer.take()?;
         let taken = self.rtc.sdp_api().accept_answer(pending, answer);
@@ -212,16 +214,34 @@ impl Link {
         taken.ok()
     }
 
+    /// Remembers what kind of address this is, if that is of any use.
+    fn name(&mut self, candidate: &Candidate) -> bool {
+        let is_useful = self.named.len() < MOST_CANDIDATES && candidate.proto() == Protocol::Udp;
+        if is_useful {
+            let is_own = candidate.kind() == CandidateKind::Host;
+            let via = if is_own { Via::Host } else { Via::Srflx };
+            self.named.push((candidate.addr(), via));
+        }
+        is_useful
+    }
+
+    /// The same for the addresses in a description, which are used without that.
+    fn name_all(&mut self, description: &str) {
+        let lines = description.lines();
+        for line in lines.filter_map(|line| line.strip_prefix("a=")) {
+            if let Ok(candidate) = Candidate::from_sdp_string(line) {
+                self.name(&candidate);
+            }
+        }
+    }
+
     /// The other side may be reached at this address. Browsers hide those of the local network
     /// behind a name, which is of no use here. They will call from there.
     pub fn add_candidate(&mut self, line: &str) {
         let Ok(candidate) = Candidate::from_sdp_string(line) else {
             return;
         };
-        if self.named.len() < MOST_CANDIDATES && candidate.proto() == Protocol::Udp {
-            let is_own = candidate.kind() == CandidateKind::Host;
-            let via = if is_own { Via::Host } else { Via::Srflx };
-            self.named.push((candidate.addr(), via));
+        if self.name(&candidate) {
             self.rtc.add_remote_candidate(candidate);
             self.settle();
         }

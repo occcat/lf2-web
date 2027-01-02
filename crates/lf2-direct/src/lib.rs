@@ -16,10 +16,16 @@ mod addresses;
 mod crypto;
 mod lines;
 mod link;
+mod near;
 mod stun;
 mod words;
 
 pub use lines::{Line, Lines, News, Tally, Way, FRESH};
+pub use near::{Answer, Given, Giver, Near, Taker};
+
+/// What the names of all threads in here begin with. They survive a mistake in what they do, if the
+/// program lets them: `panic = "unwind"`, and no hook that ends it.
+pub const THREAD: &str = "lf2-direct";
 
 /// Where the other players are talked to otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

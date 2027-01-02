@@ -18,6 +18,8 @@ mod borrow;
 pub mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clipboard;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod direct;
 #[cfg(test)]
 mod file_relay_double;
 pub mod host;

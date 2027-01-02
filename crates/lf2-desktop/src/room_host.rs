@@ -40,6 +40,7 @@ impl AppDesktopHost {
         }
         self.room_run = cfg.headless;
         self.room_share = cfg.room_share;
+        self.room_direct = cfg.direct;
         self.room_fetching = match (cfg.room_fetch, cfg.headless) {
             (true, _) => Fetching::Always,
             (false, true) => Fetching::Never,
@@ -73,6 +74,7 @@ impl AppDesktopHost {
                     Ok(mut room) => {
                         room.set_unattended(self.room_unattended);
                         room.set_fetching(self.room_fetching);
+                        room.direct_mut().is_on = self.room_direct;
                         if let Some((fighter, team)) = self.room_choice.take() {
                             room.set_choice(fighter, team);
                         }
@@ -156,9 +158,12 @@ impl AppDesktopHost {
         };
         let address = with_default_port(room.server());
         if self.room_share {
+            let traffic = room.direct().shortcut().traffic();
             let lender = self.lender.get_or_insert_with(|| {
                 let relay = FileRelay::new(&address);
-                Lender::new(self.library.clone(), relay)
+                let lender = Lender::new(self.library.clone(), relay, traffic.clone());
+                room.direct().give_from(lender.clone());
+                lender
             });
             if let Some(lends) = lender.lends() {
                 room.lend(lends);
@@ -176,6 +181,7 @@ impl AppDesktopHost {
             };
             self.incoming = Some(Incoming::start(Order {
                 relay: FileRelay::new(&address),
+                shortcut: room.direct().shortcut().clone(),
                 pass,
                 sets: sets.clone(),
                 except,
@@ -307,9 +313,11 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    use crate::direct::tests::giver;
+    use crate::direct::Direct;
     use crate::file_relay_double::{give, serve, Answer, Request};
     use crate::host::{BgmCommand, DesktopEngineHost};
-    use crate::lend::Shelf;
+    use crate::lend::{Shelf, Through};
     use crate::library::tests::{write_packed, LATE_FILES};
     use crate::library::Library;
     use crate::saved_controls;
@@ -821,7 +829,8 @@ mod tests {
                     return busy;
                 }
                 let shelf = Shelf::open(&theirs, &set).unwrap();
-                Answer::given(1, shelf.answer(&Want::Files(names)))
+                let answer = shelf.answer(&Want::Files(names), Through::Relay);
+                Answer::given(1, answer.content)
             };
             (listener, move || serve(files, answer))
         };
@@ -993,6 +1002,93 @@ mod tests {
         let (_relay, join) = enter(&mut host, &listener, found(&[]), &[]);
         assert_eq!(join["build"], build);
         assert_eq!(host.app.edition(), Edition::Kate3);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn files_come_straight_from_another_player_until_a_match_begins() {
+        let root = std::env::temp_dir().join(format!("lf2_room_direct_{}", std::process::id()));
+        write_packed(&root.join("own"), &["vanilla"], 1);
+        write_packed(&root.join("theirs"), &["ver3"], 2);
+        let theirs = Library::new(root.join("theirs"), Edition::Kate3, None);
+        let other = AppDesktopHost::load_from(theirs.clone(), Some(&[])).unwrap();
+        let build = other.app.online_build();
+        let borrowed = Some(root.join("borrowed"));
+        let library = Library::new(root.join("own"), Edition::Vanilla, borrowed);
+        let mut host = AppDesktopHost::load_from(library, None).unwrap();
+        host.app.set_gpu_drawing(true);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let found = json!({
+            "type": "found", "edition": "ver3", "code": "135790", "build": build,
+            "share": ["ver3"],
+        });
+        let (mut relay, join) = enter(&mut host, &listener, found, &["--room-fetch"]);
+        assert_eq!(join["rtc"], 1);
+        // The relay has no time for files.
+        serve(listener.try_clone().unwrap(), |_| {
+            let mut busy = Answer::json(503, json!({"error": "busy"}));
+            busy.headers = "Retry-After: 1\r\n".into();
+            busy
+        });
+        let mut other = giver(&theirs, &listener.local_addr().unwrap().to_string());
+        other.meet(vec![4], Vec::new());
+        relay.says(json!({"type": "seat", "ticket": "t", "code": "1", "rev": 6, "pass": "p"}));
+        let mut state = room("135790");
+        state["edition"] = "ver3".into();
+        state["config"]["map"] = 0.into();
+        let mut player = state["players"][0].clone();
+        (player["id"], player["rtc"], player["share"]) = (7.into(), 1.into(), json!(["ver3"]));
+        state["players"].as_array_mut().unwrap().push(player);
+        (state["players"][0]["id"], state["players"][0]["rtc"]) = (4.into(), 1.into());
+        state["players"][0]["stale"] = true.into();
+        relay.says(state.clone());
+
+        let pass_on = |host: &mut AppDesktopHost, relay: &mut Relay, other: &mut Direct| {
+            host.tick(1.0);
+            let mut line = String::new();
+            while relay.0.read_line(&mut line).is_ok_and(|read| read > 0) {
+                let message: Value = serde_json::from_str(&line).unwrap();
+                line.clear();
+                if message["type"] == "signal" {
+                    assert_eq!(message["to"], 7);
+                    assert_eq!(message.as_object().unwrap().len(), 3);
+                    other.hear(4, message["data"].as_str().unwrap());
+                }
+            }
+            for (to, text) in other.said() {
+                assert_eq!(to, 4);
+                relay.says(json!({"type": "signal", "from": 7, "data": text}));
+            }
+        };
+        let ver3: ShareSet = "ver3".parse().unwrap();
+        poll_until("the files", || {
+            pass_on(&mut host, &mut relay, &mut other);
+            (host.library.has(&ver3) && host.incoming.is_none()).then_some(())
+        });
+        assert_eq!(host.app.edition(), Edition::Kate3);
+
+        // Nothing more is needed from there. Now it is the other way round.
+        poll_until("the end of the way", || {
+            pass_on(&mut host, &mut relay, &mut other);
+            (!other.is_open(4)).then_some(())
+        });
+        other.meet(vec![4], vec![(4, vec!["ver3".into()])]);
+        poll_until("a way back", || {
+            pass_on(&mut host, &mut relay, &mut other);
+            other.is_open(4).then_some(())
+        });
+
+        // The match needs the line for itself.
+        relay.says(json!({
+            "type": "prepare", "game": "match", "epoch": 1, "seed": 77, "frame": 0,
+            "config": state["config"], "slots": [5 | 1 << 16, 5 | 2 << 16], "slot": 0,
+        }));
+        poll_until("the end of the way back", || {
+            pass_on(&mut host, &mut relay, &mut other);
+            (!other.is_open(4)).then_some(())
+        });
+        assert!(host.room.as_ref().unwrap().in_match());
         fs::remove_dir_all(&root).unwrap();
     }
 }

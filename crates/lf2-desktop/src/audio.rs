@@ -242,6 +242,21 @@ impl DesktopAudio {
         self.sfx.as_mut().filter(|sfx| sfx.is_open())
     }
 
+    /// Stops asking for sound, for a game that nobody sees.
+    pub fn set_paused(&self, paused: bool) {
+        let Some(stream) = self._stream.as_ref() else {
+            return;
+        };
+        let done = if paused {
+            stream.pause()
+        } else {
+            stream.play()
+        };
+        if let Err(err) = done {
+            eprintln!("[lf2-desktop] audio cannot pause or go on: {err}");
+        }
+    }
+
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
@@ -283,7 +298,16 @@ impl DesktopAudio {
             let mixer = CallbackMixer::new(renderer, Arc::clone(&sink));
             build_typed_stream(&device, sample_format, config, mixer).map(|stream| (stream, sender))
         };
-        let (stream, sfx) = open(preferred_cfg).or_else(|_| open(fallback_cfg))?;
+        // Android chooses the size that the device does well with, and cpal tunes it.
+        let own_size =
+            cfg!(not(target_os = "android")) || std::env::var_os("LF2_AUDIO_FIXED").is_some();
+        let opened = if own_size {
+            open(preferred_cfg).or_else(|_| open(fallback_cfg))
+        } else {
+            open(fallback_cfg)
+        };
+        let (stream, sfx) = opened?;
+        eprintln!("[lf2-desktop] audio: {channels} channels, {sample_rate} Hz, {sample_format:?}, own size {own_size}, buffer {:?}", stream.buffer_size());
         stream
             .play()
             .map_err(|e| format!("audio stream play failed: {e}"))?;

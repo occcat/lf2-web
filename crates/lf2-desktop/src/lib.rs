@@ -66,4 +66,4 @@ pub mod scaler;
 pub mod watcher;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use runner::{run_headless, run_with_host, HeadlessSummary};
+pub use runner::{run_headless, run_in_window, run_with_host, HeadlessSummary};

@@ -14,6 +14,7 @@ members = [
     "crates/lf2-app",
     "crates/lf2-wasm",
     "crates/lf2-desktop",
+    "crates/lf2-android",
     "crates/lf2-testkit",
     "crates/lf2-golden",
     "crates/lf2-bench",

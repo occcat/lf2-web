@@ -5,6 +5,9 @@ const MAX_CHARS: usize = 512;
 
 /// The text on the clipboard of the system, or `None` if it holds none or cannot be read.
 pub fn read_text() -> Option<String> {
+    #[cfg(target_os = "android")]
+    let text = String::new();
+    #[cfg(not(target_os = "android"))]
     let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
     Some(text.chars().take(MAX_CHARS).collect())
 }

@@ -63,7 +63,19 @@ impl DesktopGpu {
         let win_w = size.width.max(1);
         let win_h = size.height.max(1);
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle();
+        let on_android = cfg!(target_os = "android");
+        if on_android {
+            // There is no software implementation: OpenGL ES is the second choice. Not both at once,
+            // because a surface of Vulkan keeps OpenGL ES from the window, even without a device.
+            let gl = choice == AdapterChoice::Software || std::env::var_os("LF2_GL").is_some();
+            wanted.backends = if gl {
+                wgpu::Backends::GL
+            } else {
+                wgpu::Backends::VULKAN
+            };
+        }
+        let instance = wgpu::Instance::new(wanted);
         let surface = instance
             .create_surface(window)
             .map_err(|e| format!("wgpu create_surface failed: {e}"))?;
@@ -71,7 +83,7 @@ impl DesktopGpu {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
-            force_fallback_adapter: choice == AdapterChoice::Software,
+            force_fallback_adapter: choice == AdapterChoice::Software && !on_android,
             apply_limit_buckets: false,
         }))
         .map_err(|e| format!("wgpu request_adapter failed: {e}"))?;
@@ -83,7 +95,9 @@ impl DesktopGpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("lf2-desktop-device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            // The shaders ask for no more than WebGL 2, which is what an old phone has.
+            required_limits:
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,

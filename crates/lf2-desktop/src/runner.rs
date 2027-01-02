@@ -8,7 +8,7 @@ use lf2_core::constants::{MAX_ACCUMULATOR_LAG_MS, TICK_STEP_BATTLE_MS};
 use lf2_core::hash::fnv1a64;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::KeyCode;
 use winit::window::{Fullscreen, Window, WindowId};
@@ -55,12 +55,21 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         return Ok(());
     }
 
+    let event_loop = EventLoop::new().map_err(|e| format!("winit EventLoop::new failed: {e}"))?;
+    run_in_window(cfg, host, event_loop)
+}
+
+/// Like [`run_with_host`] with a window, on an event loop that the caller made.
+pub fn run_in_window<H: DesktopEngineHost>(
+    cfg: CliConfig,
+    host: H,
+    event_loop: EventLoop<()>,
+) -> Result<(), String> {
     let bgm = BgmPlayer::new(cfg.assets_dir.clone(), cfg.edition, 44_100);
     let audio_sink = Arc::new(Mutex::new(AudioSink::new(bgm)));
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
     let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
-    let event_loop = EventLoop::new().map_err(|e| format!("winit EventLoop::new failed: {e}"))?;
     let mut app = DesktopApp {
         cfg,
         host,
@@ -82,6 +91,9 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         paste_key_down: false,
         mouse_buttons: 0,
         last_cursor_phys: (0.0, 0.0),
+        finger: None,
+        times: FrameTimes::default(),
+        asleep: false,
     };
 
     event_loop
@@ -184,6 +196,60 @@ struct DesktopApp<H: DesktopEngineHost> {
     paste_key_down: bool,
     mouse_buttons: u32,
     last_cursor_phys: (f64, f64),
+    /// The finger that stands in for the mouse.
+    finger: Option<u64>,
+    times: FrameTimes,
+    /// The system took the window's surface away, as Android does in the background.
+    asleep: bool,
+}
+
+/// What M4a measures: how long pictures take, printed every five seconds.
+#[derive(Default)]
+struct FrameTimes {
+    since: Option<Instant>,
+    last: Option<Instant>,
+    gaps_us: Vec<u32>,
+    work_us: Vec<u32>,
+    any: bool,
+}
+
+impl FrameTimes {
+    fn add(&mut self, began: Instant) {
+        let now = Instant::now();
+        if !self.any {
+            self.any = true;
+            eprintln!("[lf2-times] first picture presented");
+        }
+        if let Some(last) = self.last.replace(now) {
+            self.gaps_us.push((now - last).as_micros() as u32);
+        }
+        self.work_us.push((now - began).as_micros() as u32);
+        let since = *self.since.get_or_insert(now);
+        if (now - since).as_secs_f64() < 5.0 {
+            return;
+        }
+        let line = |name: &str, all: &mut Vec<u32>| {
+            all.sort_unstable();
+            let at = |part: f64| {
+                let i = ((all.len() - 1) as f64 * part) as usize;
+                f64::from(all[i]) / 1000.0
+            };
+            let text = format!(
+                "{name} p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms",
+                at(0.5),
+                at(0.95),
+                at(0.99),
+                at(1.0)
+            );
+            all.clear();
+            text
+        };
+        let count = self.work_us.len() as f64 / (now - since).as_secs_f64();
+        let gaps = line("between", &mut self.gaps_us);
+        let work = line("work", &mut self.work_us);
+        eprintln!("[lf2-times] {count:.1} pictures/s, {gaps}; {work}");
+        self.since = Some(now);
+    }
 }
 
 impl<H: DesktopEngineHost> DesktopApp<H> {
@@ -279,6 +345,22 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         Err(errors.join("; "))
     }
 
+    /// Opens the graphics device again that [`ApplicationHandler::suspended`] closed.
+    fn wake(&mut self, event_loop: &ActiveEventLoop, win: &Arc<Window>) {
+        if !std::mem::take(&mut self.asleep) {
+            return;
+        }
+        let began = Instant::now();
+        if let Err(err) = self.start_gpu(win) {
+            self.gpu_error = Some(err);
+            event_loop.exit();
+            return;
+        }
+        self._audio.set_paused(false);
+        self.last_instant = Instant::now();
+        eprintln!("[lf2-life] awake, {} ms", began.elapsed().as_millis());
+    }
+
     /// Replaces the graphics device after an error. The game keeps its state.
     fn restart_gpu(&mut self, err: &str) -> Result<(), String> {
         // The window can only have one surface at a time.
@@ -333,6 +415,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
 
     /// Paints the window. Called only when [`PresentGate`] or the OS asked for it.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let began = Instant::now();
         // A picture drawn by a logic tick just now goes out as it is. Otherwise this display
         // frame is the moment to draw menu input or interpolated movement.
         if self.gate.is_shown(self.host.frame_serial())
@@ -347,7 +430,12 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         };
         let serial = self.host.frame_serial();
         match gpu.render(&mut self.host, serial) {
-            Ok(outcome) => self.gate.finish(serial, outcome),
+            Ok(outcome) => {
+                self.gate.finish(serial, outcome);
+                if outcome == crate::gpu::PresentOutcome::Presented {
+                    self.times.add(began);
+                }
+            }
             Err(err) => {
                 if let Err(err) = self.restart_gpu(&err) {
                     self.gpu_error = Some(err);
@@ -404,7 +492,8 @@ fn fitting_scale(requested: u32, screen: (u32, u32), ui_scale: f64) -> f64 {
 
 impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if let Some(win) = self.window.clone() {
+            self.wake(event_loop, &win);
             return;
         }
         self.title = self.host.window_title().to_string();
@@ -435,6 +524,21 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 event_loop.exit();
             }
         }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if std::env::var_os("LF2_KEEP_RUNNING").is_some() {
+            return;
+        }
+        let began = Instant::now();
+        self.asleep = true;
+        self.release_all_keys();
+        self.host.on_focus_lost();
+        self.finger = None;
+        // The surface belongs to a window that is gone after this.
+        self.gpu = None;
+        self._audio.set_paused(true);
+        eprintln!("[lf2-life] suspended, {} ms", began.elapsed().as_millis());
     }
 
     fn window_event(
@@ -536,6 +640,26 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                     }
                 }
             }
+            WindowEvent::Touch(touch) => {
+                let down = match touch.phase {
+                    TouchPhase::Started if self.finger.is_none() => {
+                        self.finger = Some(touch.id);
+                        true
+                    }
+                    TouchPhase::Moved if self.finger == Some(touch.id) => true,
+                    TouchPhase::Ended | TouchPhase::Cancelled if self.finger == Some(touch.id) => {
+                        self.finger = None;
+                        false
+                    }
+                    _ => return,
+                };
+                if let Some(gpu) = self.gpu.as_ref() {
+                    let (w, h) = gpu.surface_size();
+                    let (x, y) = map_cursor_to_logical(touch.location.x, touch.location.y, w, h);
+                    eprintln!("[lf2-touch] {:?} {x},{y}", touch.phase);
+                    self.host.on_mouse(x, y, u32::from(down));
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.redraw(event_loop);
             }
@@ -547,6 +671,10 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         let Some(win) = self.window.clone() else {
             return;
         };
+        if self.asleep {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         let reached_limit = |app: &Self| {
             app.cfg
                 .max_frames

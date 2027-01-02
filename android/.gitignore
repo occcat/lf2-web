@@ -1,0 +1,6 @@
+/.gradle/
+/build/
+/app/build/
+# 由 cargo ndk 生成
+/app/src/main/jniLibs/
+/local.properties

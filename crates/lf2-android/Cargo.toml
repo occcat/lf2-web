@@ -1,0 +1,16 @@
+[package]
+name = "lf2-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The entry of the desktop client on Android: a library that the activity of android/ loads"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+lf2-desktop = { path = "../lf2-desktop" }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-game-activity"] }
+
+[lints]
+workspace = true

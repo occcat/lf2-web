@@ -22,9 +22,17 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 wgpu = { version = "30", default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl"] }
 pollster = "1"
 cpal = "0.18"
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 # 只读写文字，不带图片解码。
 arboard = { version = "3.6", default-features = false }
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# 没有 Vulkan 或驱动不合用的手机。
+wgpu = { version = "30", default-features = false, features = ["gles"] }
+# 没有它，cpal 不向 Android 要低延迟的声音。
+cpal = { version = "0.18", features = ["realtime"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # 联机时请系统不要放慢看不见的窗口。winit 和 arboard 已经带入这两个包。

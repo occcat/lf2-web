@@ -4,8 +4,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
+#[cfg(not(target_os = "android"))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(target_os = "android")]
+type RecommendedWatcher = ();
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 const WATCHED_EXTENSIONS: &[&str] = &["lua", "dat", "txt", "bmp", "wav", "mp3", "json"];
 
 /// Background hot-reload file watcher forwarding modified asset/script paths to the game loop.
@@ -19,6 +23,7 @@ impl HotReloadWatcher {
     /// Start watching `root` recursively. Fails gracefully into a no-op channel if `root` does
     /// not exist or OS watcher limits are reached.
     pub fn start(root: &Path) -> Self {
+        #[cfg_attr(target_os = "android", allow(unused_variables))]
         let (tx, rx) = mpsc::channel::<PathBuf>();
         let watched_root = root.to_path_buf();
 
@@ -30,6 +35,9 @@ impl HotReloadWatcher {
             };
         }
 
+        #[cfg(target_os = "android")]
+        let watcher = None;
+        #[cfg(not(target_os = "android"))]
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             let Ok(event) = res else { return };
             if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
@@ -72,6 +80,7 @@ impl HotReloadWatcher {
     }
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn is_watched_asset(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

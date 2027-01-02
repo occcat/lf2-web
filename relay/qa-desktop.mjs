@@ -301,7 +301,8 @@ async function apart(edition, kind, host, trip, trouble) {
   const there = [];
   const web = page(server, kind, msg => {
     if (msg.type === 'room' && msg.phase === 'playing') there.push(msg.players[1 - slot].connected);
-    if (msg.type === 'ended') late(() => { ended = msg; });
+    // The relay says so again for the desktop program, which leaves as soon as it has heard it.
+    if (msg.type === 'ended') late(() => { ended ??= msg; });
     else if (msg.type === 'dgram') late(() => {
       received += msg.data.length;
       for (const data of msg.data) assert.ok(engine.receive(msg.from, Buffer.from(data, 'base64')), 'refused by the page');

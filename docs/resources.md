@@ -102,8 +102,13 @@ python tools/build_engine.py --release
 
 | 图标 | 来源 | 用在 |
 | --- | --- | --- |
-| 原版，32×32，白底 | `LF2-decomp/decompiled/resources/icon/lf2.ico` | 网页、`LF2 Kate` 应用、其他含原版或凯特版本的应用 |
+| 原版，32×32，白底 | `resources/downloads/lf2-original/installer.ico`，没有时用 `LF2-decomp/decompiled/resources/icon/lf2.ico` | 网页、`LF2 Kate` 应用、其他含原版或凯特版本的应用 |
 | 火影版，48×48，黑底 | `resources/downloads/ntsd-versions/NTSD_2.4.zip` 里 `NTSD.exe` 的图标资源。只在内存里读，不运行，也不解到磁盘 | 只装 NTSD 的应用 |
+
+原版的两个来源是同一张头像：
+
+- `installer.ico` 是 24 位色，肤色和棕色高光都在。它由官方 2.0a 的安装程序装到游戏目录的 `stuff/` 里，要自己复制到上面的位置。
+- `lf2.ico` 取自 `lf2.exe`，只有 16 色，脸是纯黄的。退回到它时，工具会说明缺了什么。
 
 平时不用单独运行它。`tools/build_engine.py` 编译网页时会顺便生成网页的图标，`tools/install_mac_app.py` 安装时会顺便生成应用的图标。需要全部图标，或者给别处编译好的 `dist/` 补上图标时：
 

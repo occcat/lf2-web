@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use lf2_direct::{Given, Giver, Line, Near, Relay, Taker, Via, Way};
+use lf2_direct::{Given, Giver, Kind, Line, Lines, Near, News, Relay, Taker, Tally, Via, Way};
 use lf2_stream::relay::{Answer, MOST_FILES};
 use lf2_stream::{ShareSet, Want};
 use serde_json::{json, Value};
@@ -178,6 +178,65 @@ impl Giver for Counter {
     }
 }
 
+/// The relay passes on no longer datagrams than this, so there is nothing of use in longer ones.
+const LONGEST_DATAGRAM: usize = 300;
+/// So many datagrams wait for the game. That is more than half a minute of a full room.
+const MOST_WAITING: usize = 4096;
+
+/// How things are with somebody in a match, by the seat.
+#[derive(Clone, Copy, Default)]
+struct Relayed {
+    got: Tally,
+    sent: Tally,
+}
+
+/// The ways of one match. A datagram does not say which match it belongs to, so they end with it.
+struct Duel {
+    lines: Option<Lines>,
+    /// The seat of this computer.
+    slot: u64,
+    /// The seats of all the others, and what came and went there by way of the relay.
+    others: Vec<(u64, Relayed)>,
+    arrived: Receiver<(u64, Vec<u8>)>,
+    said: Receiver<(u64, String)>,
+}
+
+impl Duel {
+    fn line(&self, seat: u64) -> Line {
+        Line {
+            peer: seat,
+            calls: self.slot < seat,
+        }
+    }
+
+    fn way(&self, seat: u64) -> Option<Way> {
+        self.lines.as_ref()?.way(self.line(seat))
+    }
+
+    fn relayed(&mut self, seat: u64) -> Option<&mut Relayed> {
+        let mut others = self.others.iter_mut();
+        others
+            .find(|(other, _)| *other == seat)
+            .map(|(_, relayed)| relayed)
+    }
+
+    /// How the datagrams went to and from everybody, for the log.
+    fn ways(&self) -> Value {
+        let four =
+            |got: Tally, sent: Tally| json!([got.messages, got.bytes, sent.messages, sent.bytes]);
+        let seats = self.others.iter().map(|(seat, relayed)| {
+            let way = self.way(*seat);
+            let mut about = way_json(way.iter());
+            let way = way.unwrap_or_default();
+            about["seat"] = json!(seat);
+            about["direct"] = four(way.got, way.sent);
+            about["relay"] = four(relayed.got, relayed.sent);
+            about
+        });
+        json!({"for": "match", "seats": seats.collect::<Vec<_>>()})
+    }
+}
+
 /// Somebody in the room who has what is needed here, and which sets of it.
 pub type Holder = (u64, Vec<String>);
 
@@ -188,6 +247,7 @@ pub struct Direct {
     relay: Option<Relay>,
     shortcut: Shortcut,
     near: Option<Near>,
+    duel: Option<Duel>,
     /// Who was there the last time.
     met: (Vec<u64>, Vec<Holder>),
     say: Sender<(u64, String)>,
@@ -202,6 +262,7 @@ impl Default for Direct {
             relay: None,
             shortcut: Shortcut::default(),
             near: None,
+            duel: None,
             met: Default::default(),
             say,
             said,
@@ -276,6 +337,116 @@ impl Direct {
         if let Some(near) = &self.near {
             near.again(id);
         }
+    }
+
+    /// A match with rollback begins, in which this computer has seat `slot`. Others can have it with
+    /// this one, and those of `seats` can be reached without the relay. None of them has to be.
+    pub fn begin(&mut self, slot: u64, others: impl Iterator<Item = u64>, seats: &[u64]) {
+        self.part();
+        let (say, said) = channel();
+        // Nobody waits in the thread of the lines. What does not fit is lost, like so much else.
+        let (arrive, arrived) = sync_channel(MOST_WAITING);
+        let news = move |news| match news {
+            News::Say(line, text) => {
+                let _ = say.send((line.peer, text));
+            }
+            News::Bytes(line, bytes) if bytes.len() <= LONGEST_DATAGRAM => {
+                let _ = arrive.try_send((line.peer, bytes));
+            }
+            _ => {}
+        };
+        let relay = self.relay.filter(|_| self.is_on && !seats.is_empty());
+        let lines = relay.and_then(|relay| match Lines::start(Kind::Datagrams, relay, news) {
+            Ok(lines) => Some(lines),
+            Err(err) => {
+                eprintln!("[lf2-desktop] no direct ways: {err}");
+                None
+            }
+        });
+        let duel = Duel {
+            lines,
+            slot,
+            others: others.map(|seat| (seat, Relayed::default())).collect(),
+            arrived,
+            said,
+        };
+        if let Some(lines) = &duel.lines {
+            for seat in seats {
+                lines.open(duel.line(*seat), 0);
+            }
+        }
+        self.duel = Some(duel);
+    }
+
+    /// The match is over. Writes into the log how the datagrams went.
+    pub fn end(&mut self) {
+        if let Some(ways) = self.ways() {
+            eprintln!("[lf2-desktop] ways {ways}");
+        }
+        self.duel = None;
+    }
+
+    /// How the datagrams of the running match went to and from everybody.
+    pub fn ways(&self) -> Option<Value> {
+        self.duel.as_ref().map(Duel::ways)
+    }
+
+    /// Sends a datagram of the match, if there is a way.
+    pub fn send(&self, seat: u64, datagram: &[u8]) {
+        if let Some((duel, lines)) = self.playing() {
+            lines.datagram(duel.line(seat), datagram.to_vec());
+        }
+    }
+
+    /// The datagrams that came straight from the others, with the seat of each.
+    pub fn arrived(&self) -> Vec<(u64, Vec<u8>)> {
+        let duel = self.duel.iter();
+        duel.flat_map(|duel| duel.arrived.try_iter()).collect()
+    }
+
+    /// A datagram of `bytes` bytes came from `seat` by way of the relay.
+    pub fn came_by_relay(&mut self, seat: u64, bytes: usize) {
+        if let Some(relayed) = self.duel.as_mut().and_then(|duel| duel.relayed(seat)) {
+            relayed.got.add(bytes);
+        }
+    }
+
+    /// The relay was given a datagram of `bytes` bytes for `seat`.
+    pub fn went_by_relay(&mut self, seat: u64, bytes: usize) {
+        if let Some(relayed) = self.duel.as_mut().and_then(|duel| duel.relayed(seat)) {
+            relayed.sent.add(bytes);
+        }
+    }
+
+    fn playing(&self) -> Option<(&Duel, &Lines)> {
+        let duel = self.duel.as_ref()?;
+        Some((duel, duel.lines.as_ref()?))
+    }
+
+    /// Somebody in the match said this by way of the relay.
+    pub fn hear_in_match(&self, seat: u64, text: &str) {
+        if let Some((duel, lines)) = self.playing() {
+            lines.hear(duel.line(seat), text.to_owned());
+        }
+    }
+
+    /// Somebody is back in the match, or this computer is.
+    pub fn again_in_match(&self, seat: u64) {
+        if let Some((duel, lines)) = self.playing() {
+            lines.again(duel.line(seat));
+        }
+    }
+
+    /// What is to be said to which seat in the match by way of the relay.
+    pub fn said_in_match(&self) -> Vec<(u64, String)> {
+        let duel = self.duel.iter();
+        duel.flat_map(|duel| duel.said.try_iter()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn is_open_in_match(&self, seat: u64) -> bool {
+        let way = self.duel.as_ref().and_then(|duel| duel.way(seat));
+        way.is_some_and(|way| way.is_open)
     }
 
     #[cfg(test)]

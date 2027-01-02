@@ -41,8 +41,8 @@ LOCAL_NETWORK_REASON = "和同一个局域网里的人直接联机、互传文�
 BUILD_HINT = "python tools/build_engine.py --release --no-web --desktop"
 ASSETS_HINT = "python tools/build_assets.py"
 GUESTS_HINT = "python tools/build_assets.py --guests-only"
-# Where the desktop client keeps what came from other players, see `default_borrowed_dir` in
-# crates/lf2-desktop/src/library.rs. Seen from the home folder.
+# Where the desktop client keeps what came from other players, see
+# crates/lf2-desktop/src/places.rs. Seen from the home folder.
 BORROWED_DIR = "Library/Application Support/lf2-desktop/borrowed"
 
 

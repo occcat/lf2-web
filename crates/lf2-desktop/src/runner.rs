@@ -41,8 +41,12 @@ pub struct HeadlessSummary {
 }
 
 /// Run the desktop host either in headless smoke mode (`--headless` / `--test`) or in full
-/// windowed GPU + audio mode.
-pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<(), String> {
+/// windowed GPU + audio mode. Only the second one needs the event loop that `make_event_loop` gives.
+pub fn run_with_host<H: DesktopEngineHost>(
+    cfg: CliConfig,
+    host: H,
+    make_event_loop: impl FnOnce() -> Result<EventLoop<()>, String>,
+) -> Result<(), String> {
     if cfg.headless {
         let summary = run_headless(&cfg, host)?;
         println!(
@@ -62,7 +66,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
     let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
-    let event_loop = EventLoop::new().map_err(|e| format!("winit EventLoop::new failed: {e}"))?;
+    let event_loop = make_event_loop()?;
     let mut app = DesktopApp {
         cfg,
         host,

@@ -62,11 +62,16 @@ pub mod offscreen;
 mod on_time;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pacing;
+pub mod places;
 pub mod runner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scaler;
+#[cfg(not(target_arch = "wasm32"))]
+mod start;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watcher;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use runner::{run_headless, run_with_host, HeadlessSummary};
+#[cfg(not(target_arch = "wasm32"))]
+pub use start::run_game;

@@ -493,10 +493,10 @@ impl AppDesktopHost {
 
     /// Spawns a non-blocking background thread to stream, verify (all 4 security guards),
     /// decode, and enqueue a content-addressed pack into `Lf2App::mount_queue()` for
-    /// zero-frame-drop tick-boundary mounting.
+    /// zero-frame-drop tick-boundary mounting. What was fetched stays below `cache_dir`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn mount_pack_async(&self, url_or_path: &str) {
-        let cas_root = std::env::temp_dir().join("lf2-cas-v1");
+    pub fn mount_pack_async(&self, url_or_path: &str, cache_dir: &Path) {
+        let cas_root = cache_dir.join("lf2-cas-v1");
         let cache = CasDiskCache::new(&cas_root).ok();
         let loader = NativePackLoader::new(cache);
         let queue = self.app.mount_queue();

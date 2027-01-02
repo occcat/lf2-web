@@ -256,10 +256,10 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
-    /// Opens the window's graphics device, falling back to a software implementation. After repeated
-    /// failures the software implementation comes first.
+    /// Opens the window's graphics device, falling back to the second choice of the system. After
+    /// repeated failures that one comes first.
     fn start_gpu(&mut self, win: &Arc<Window>) -> Result<(), String> {
-        let mut choices = [AdapterChoice::Hardware, AdapterChoice::Software];
+        let mut choices = AdapterChoice::of_system();
         if self.gpu_failures > 1 {
             choices.reverse();
         }

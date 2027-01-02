@@ -25,10 +25,40 @@ pub enum PresentOutcome {
 /// Which graphics adapter to use.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AdapterChoice {
-    /// The fastest graphics card.
+    /// The fastest graphics card. On Android with Vulkan.
     Hardware,
+    /// The graphics card with OpenGL ES, for phones whose Vulkan is missing or does not work.
+    OpenGlEs,
     /// The system's software implementation (WARP on Windows, llvmpipe on Linux), if it has one.
     Software,
+}
+
+impl AdapterChoice {
+    /// What can work on this system, the best first.
+    pub const fn of_system() -> [Self; 2] {
+        if cfg!(target_os = "android") {
+            // It has no software implementation.
+            [Self::Hardware, Self::OpenGlEs]
+        } else {
+            [Self::Hardware, Self::Software]
+        }
+    }
+
+    fn backends(self) -> wgpu::Backends {
+        match self {
+            Self::OpenGlEs => wgpu::Backends::GL,
+            // Not OpenGL ES at the same time: once Vulkan has the window, OpenGL ES cannot draw there,
+            // even if Vulkan has no device for it.
+            Self::Hardware if cfg!(target_os = "android") => wgpu::Backends::VULKAN,
+            Self::Hardware | Self::Software => wgpu::Backends::all(),
+        }
+    }
+}
+
+/// What the shaders and textures here need: no more than WebGL 2 has, so that old phones do too.
+/// Windows can be as large as `adapter` allows.
+pub(crate) fn needed_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
 }
 
 /// The game's pixels as they are, without any colour conversion.
@@ -63,7 +93,10 @@ impl DesktopGpu {
         let win_w = size.width.max(1);
         let win_h = size.height.max(1);
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: choice.backends(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let surface = instance
             .create_surface(window)
             .map_err(|e| format!("wgpu create_surface failed: {e}"))?;
@@ -83,7 +116,7 @@ impl DesktopGpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("lf2-desktop-device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            required_limits: needed_limits(&adapter),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,

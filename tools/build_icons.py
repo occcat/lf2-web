@@ -50,7 +50,8 @@ class Picture:
 @dataclass(frozen=True)
 class Source:
     label: str
-    default: Path
+    places: tuple[Path, ...]
+    """The files that can have it, the best picture first."""
     ground: tuple[int, int, int]
 
 
@@ -60,10 +61,14 @@ def resources_dir() -> Path:
 
 
 def sources() -> dict[str, Source]:
-    """Where the icon of each app comes from. `lf2` is for the original and the Kate editions."""
+    """Where the icon of each app comes from. `lf2` is for the original and the Kate editions. Its first file is
+    the one that the official setup of 2.0a installs as stuff/installer.ico. The other is out of lf2.exe and shows
+    the same face in 16 colours, which leaves the skin plain yellow."""
+    downloads = resources_dir() / "downloads"
     return {
-        "lf2": Source("原版", ROOT / "LF2-decomp/decompiled/resources/icon/lf2.ico", (255, 255, 255)),
-        "ntsd": Source("火影版", resources_dir() / "downloads/ntsd-versions/NTSD_2.4.zip", (0, 0, 0)),
+        "lf2": Source("原版", (downloads / "lf2-original/installer.ico",
+                               ROOT / "LF2-decomp/decompiled/resources/icon/lf2.ico"), (255, 255, 255)),
+        "ntsd": Source("火影版", (downloads / "ntsd-versions/NTSD_2.4.zip",), (0, 0, 0)),
     }
 
 
@@ -145,9 +150,20 @@ def read_icon(path: Path, ground: tuple[int, int, int]) -> Picture:
 
 
 def load(name: str, path: Path | None = None) -> Picture:
-    """The icon of an app, `lf2` or `ntsd`, from where it is kept or from another file."""
+    """The icon of an app, `lf2` or `ntsd`, from the first file that has it or from another file. Says so when
+    it is not the best one."""
     source = sources()[name]
-    return read_icon(path or source.default, source.ground)
+    problems: list[str] = []
+    for place in (path,) if path else source.places:
+        try:
+            picture = read_icon(place, source.ground)
+        except IconError as err:
+            problems.append(str(err))
+            continue
+        if problems:
+            print(f"[ICONS] {source.label}图标改用 {place}，颜色较少：{'；'.join(problems)}", flush=True)
+        return picture
+    raise IconError("；".join(problems))
 
 
 # ---- Sizes

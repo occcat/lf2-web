@@ -166,6 +166,33 @@ class BuildIconsTest(unittest.TestCase):
         self.assertEqual([p.name for p in (self.root / "out/windows").iterdir()], ["lf2.ico"])
         self.assertEqual([p.name for p in (self.root / "out/android").iterdir()], ["lf2"])
 
+    def test_the_icon_with_all_colours_comes_before_the_one_of_the_program(self) -> None:
+        best = self.root / "resources/downloads/lf2-original/installer.ico"
+        plain = self.root / "LF2-decomp/decompiled/resources/icon/lf2.ico"
+        for path, colour in ((best, (200, 150, 110)), (plain, (255, 255, 0))):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(build_icons.ico([[bytes(colour) * 32] * 32]))
+
+        def made() -> tuple[bytes, str]:
+            _, said = self.run_tool("--out", self.root / "out", "--dist", self.root / "dist")
+            return build_icons.read_icon(self.root / "out/windows/lf2.ico", WHITE).rows[0][:3], said
+
+        colour, said = made()
+        self.assertEqual(colour, bytes((200, 150, 110)))
+        self.assertNotIn("改用", said)
+        # A file that cannot be read is like one that is not there, and both are explained.
+        for prepare, reason in ((lambda: best.write_bytes(b"not an icon"), "不是图标"), (best.unlink, f"没有 {best}")):
+            prepare()
+            colour, said = made()
+            self.assertEqual(colour, bytes((255, 255, 0)))
+            self.assertIn(f"原版图标改用 {plain}", said)
+            self.assertIn(reason, said)
+        # A file that somebody asks for has no substitute.
+        code, said = self.run_tool("--out", self.root / "out", "--dist", self.root / "dist", "--lf2", best)
+        self.assertEqual(code, 1)
+        self.assertIn("原版图标没有生成", said)
+        self.assertNotIn("改用", said)
+
     def test_an_output_folder_that_cannot_be_written_is_explained(self) -> None:
         # Like a `target/` that links to a disk which is not there: something is in the way, but it is no folder.
         blocked = self.file("target", b"")

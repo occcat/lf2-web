@@ -1043,12 +1043,13 @@ async function play(game, line, known) {
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
   const sit = async (player, code) => {
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
-    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player];
+    const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player] || undefined;
+    // A message has little room. What is undefined takes none, unlike what is false.
     line.send(line.players.indexOf(player), {id: n, edition, code, ...seatOf(player), lost: lost[player],
       direct: off === player ? 'off' : direct, ...(player === 'page'
       ? {count: players.length - Object.keys(quits).length, near, reload: reload === player ? 6 : undefined,
         ...((bare.page || late) && {bare: bare.page, guests}), stay, late, dropped, rules}
-      : {team, via: via[player], without: without[player], bare: bare[player], stay, apart, waits: !!giver,
+      : {team, via: via[player], without: without[player], bare: bare[player], stay, apart: apart || undefined, waits: giver && true,
         ...(player === cutter && {cut: silent}), ...(!code && {guests, rules, lockstep})})});
     if (late) return hears(player, m => m.seated, 'a seat', 60);
     // Desktop programs that join start without guests, and load the game again once the room has told them. So do those

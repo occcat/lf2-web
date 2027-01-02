@@ -138,7 +138,7 @@ def check_node_syntax(run: "Runner") -> None:
 
 
 def check_artifacts(run: "Runner") -> None:
-    for source, built in (*((name, name) for name in ("index.html", "assets.js", "share.js", "direct.js", "online.js")), ("lf2_loader.js", "lf2_kate.js")):
+    for source, built in (*((name, name) for name in ("index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js")), ("lf2_loader.js", "lf2_kate.js")):
         if not filecmp.cmp(ROOT / "web" / source, ROOT / "dist" / built, shallow=False):
             raise StepFailed(f"dist/{built} 与 web/{source} 不同")
     for script in ("dist/lf2_kate.js", "target/qa/qa.cjs", "target/qa/qa_skills.cjs"):

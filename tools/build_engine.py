@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+from build_icons import IconError, load, write_web
 from console import use_utf8_output
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,8 @@ WASM_LIB = "lf2_wasm.wasm"
 # QA 版另用一个继承 release 的 profile。两版输出目录不同，交替构建时不会互相触发全量 LTO。
 WASM_QA_PROFILE = "wasm-qa"
 DESKTOP_PROFILE = "desktop"
+# 原样复制进 dist/ 的网页文件。加载器另外改名为 lf2_kate.js。
+WEB_FILES = ("index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js")
 WASM_OPT_FLAGS = [
     "-Oz",
     "--enable-bulk-memory",
@@ -342,11 +345,17 @@ def build_web(cargo: str, release: bool, use_wasm_opt: bool, dist_dir: Path):
     report = build_wasm(cargo, dist_dir / "lf2_kate.wasm", "release", release, use_wasm_opt)
 
     shutil.copyfile(ROOT / "web" / "lf2_loader.js", dist_dir / "lf2_kate.js")
-    for name in ("index.html", "assets.js", "share.js", "direct.js", "online.js"):
+    for name in WEB_FILES:
         shutil.copyfile(ROOT / "web" / name, dist_dir / name)
 
     print(f"[WEB] lf2_kate.wasm：{report}", flush=True)
     print(f"[WEB] lf2_kate.js：{(dist_dir / 'lf2_kate.js').stat().st_size / 1024:.1f} KB", flush=True)
+    try:
+        write_web(load("lf2"), dist_dir / "icons")
+        print("[WEB] icons/：原版图标", flush=True)
+    except IconError as err:
+        # 图标属于游戏资源，没有它网页照常能用。之前生成过的留着不动。
+        print(f"[WEB] 没有更新网页图标：{err}", flush=True)
 
 
 def build_qa(cargo: str, release: bool, use_wasm_opt: bool, qa_dir: Path):
@@ -388,7 +397,7 @@ def main(argv=None):
     source = describe_source()
     if not args.no_web:
         build_web(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, dist_dir=args.dist)
-        record_build(source, [args.dist / name for name in ("lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "share.js", "direct.js", "online.js")])
+        record_build(source, [args.dist / name for name in ("lf2_kate.wasm", "lf2_kate.js", *WEB_FILES)])
     if args.qa:
         build_qa(cargo, release=release, use_wasm_opt=not args.no_wasm_opt, qa_dir=args.qa_dir)
         record_build(source, [args.qa_dir / "qa.wasm"])

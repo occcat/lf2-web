@@ -22,6 +22,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".wav": "audio/wav",
         ".png": "image/png",
         ".zst": "application/zstd",
+        ".webmanifest": "application/manifest+json",
     }
     def log_message(self, format, *args):
         pass

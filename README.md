@@ -100,7 +100,7 @@ python tools/install_mac_app.py
 | `--name <应用名>` | 应用的名字，默认 `LF2 Kate`。不同名字的应用互不覆盖 |
 | `--dest <目录>` | 安装到哪个目录，默认 `~/Applications` |
 | `--dist <目录>`、`--binary <文件>` | 资源和桌面端的来源，默认是当前检出的 `dist/` 和 `target/desktop/lf2-desktop` |
-| `--game-args "<选项>"` | 每次启动都传给桌面端的选项，例如 `"--scale 2 --interpolate"` |
+| `--game-args="<选项>"` | 每次启动都传给桌面端的选项，例如 `--game-args="--scale 2 --no-interpolate"`。等号不能省，否则只写一个选项时脚本会报错 |
 
 例如 `python tools/install_mac_app.py --editions ntsd --name "LF2 NTSD"` 再装一个只有 NTSD 的应用。应用使用系统默认图标，键位仍存放在[桌面端的设置目录](#切换-p1-键位)。
 

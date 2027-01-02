@@ -1,7 +1,8 @@
 'use strict';
 
-// Brings the datagrams of a rollback match straight from page to page, see docs/online.md. The relay carries all of them
-// as well. So nothing depends on this: whatever goes wrong in here, only the shorter way is missing.
+// Brings the datagrams of a rollback match straight to the other players, see docs/online.md. Those may have a page or the
+// desktop program, which does the same. The relay carries all of them as well. So nothing depends on this: whatever goes
+// wrong in here, only the shorter way is missing.
 //
 // It is for one match and has to be closed with it, because a datagram does not say which match it belongs to.
 //
@@ -150,7 +151,7 @@ window.openDirect = ({RTCPeerConnection, stun, slot, seats, signal, receive, rel
   };
 };
 
-// Brings files straight from page to page while nobody plays, see docs/online.md. The relay has them as well, but it is
+// Brings files straight from one to another while nobody plays, see docs/online.md. The relay has them as well, but it is
 // much slower. During a match this has to be closed, because the match needs the line more.
 //
 // Players go by the `id` that the relay gives them. `signal(id, text)` passes a text on, where it goes to `hear`. `gives()`
@@ -162,7 +163,7 @@ window.openNear = ({RTCPeerConnection, stun, signal, gives, answer}) => {
   // The relay has to do if there is less than this in so many milliseconds of waiting. Somebody may have to get the files
   // from a site first. Nobody has to keep more than `MOST` for somebody else.
   const SPAN = 10000, LEAST = 640 << 10, MOST = 16 << 20;
-  // Whoever takes files calls whoever gives them. Two pages may do both, and then have two connections. The letter in
+  // Whoever takes files calls whoever gives them. Two players may do both, and then have two connections. The letter in
   // front of a text says who speaks.
   const takers = new Map(), givers = new Map();
   const slow = new Set(); // These are not called again.

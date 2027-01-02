@@ -181,7 +181,7 @@ window.installOnline = ({game, manifest, canvas, escapeText: esc, beforeOpen, ga
     <details><summary>联机服务</summary>
       <input id="netServer" aria-label="联机服务地址" spellcheck="false" value="${esc(server)}">
       <label class="check"><input id="netDirect" type="checkbox"><span>尽量直连</span></label>
-      <small>回滚对局中同时与队友、对手的网页直接收发，延迟通常更低。在准备区里取和给文件也直接传，快得多。他们能看到你的网络地址。关掉后只经过联机服务。</small>
+      <small>回滚对局中同时与队友、对手直接收发，延迟通常更低。在准备区里取和给文件也直接传，快得多。他们能看到你的网络地址。关掉后只经过联机服务。</small>
       <label class="check"><input id="netShare" type="checkbox"><span>把游戏文件传给缺少的人</span></label>
       <small>房间里有人的网站没有这个版本时，由你的网页传给他。会占用你的上传带宽，最多约 30 MB。</small>
     </details>`;

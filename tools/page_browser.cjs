@@ -152,6 +152,8 @@ class Browser {
     const page = new Page(this, sessionId, browserContextId, targetId);
     this.listeners.set(sessionId, (method, params) => page.receive(method, params));
     await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable', 'Log.enable'].map(name => page.send(name)));
+    // The pictures show whole ticks. `smooth` and `paths` turn the movement in between on by themselves.
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: "try { localStorage.lf2_subtick ??= 'off'; } catch {}"});
     return page;
   }
 

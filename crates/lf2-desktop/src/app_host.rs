@@ -26,6 +26,7 @@ use crate::library::{Found, Library};
 use crate::room::{Fetching, RoomClient};
 use crate::room_host::ROOM_POLL_MS;
 use crate::saved_controls;
+use crate::saved_direct;
 use crate::saved_servers;
 use crate::sfx::SfxSender;
 
@@ -84,8 +85,6 @@ pub struct AppDesktopHost {
     pub(crate) room_fetching: Fetching,
     /// Whether the others in a room can have files from here.
     pub(crate) room_share: bool,
-    /// Whether the others in a room may be reached without the relay.
-    pub(crate) room_direct: bool,
     pub(crate) lender: Option<Lender>,
     /// The files that are on their way from the others in a room.
     pub(crate) incoming: Option<Incoming>,
@@ -103,9 +102,11 @@ pub struct AppDesktopHost {
     fullscreen_toggle: bool,
     /// Where the player's control settings are kept. Without a place they last for this run.
     controls_dir: Option<PathBuf>,
-    /// Where the addresses of the lobby are kept, and what is written there.
-    servers_dir: Option<PathBuf>,
+    /// Where the lobby keeps the addresses and whether the player wants direct ways, and what is
+    /// written there.
+    lobby_dir: Option<PathBuf>,
     kept_servers: RecentServers,
+    kept_direct: bool,
 }
 
 impl AppDesktopHost {
@@ -196,7 +197,6 @@ impl AppDesktopHost {
             room_failure: None,
             room_fetching: Fetching::default(),
             room_share: true,
-            room_direct: true,
             lender: None,
             incoming: None,
             title,
@@ -208,8 +208,9 @@ impl AppDesktopHost {
             pending_bgm: VecDeque::new(),
             fullscreen_toggle: false,
             controls_dir: None,
-            servers_dir: None,
+            lobby_dir: None,
             kept_servers: RecentServers::default(),
+            kept_direct: true,
         };
         host.drain_app_events();
         host
@@ -393,9 +394,9 @@ impl AppDesktopHost {
         }
     }
 
-    /// Offers the addresses that the player connected to in earlier runs, and keeps new ones in
-    /// the same directory.
-    pub fn keep_servers_in(&mut self, dir: PathBuf) {
+    /// Goes back to what the player did in the lobby in earlier runs, and keeps what is new in the
+    /// same directory: the addresses, and whether there can be direct ways.
+    pub fn keep_lobby_in(&mut self, dir: PathBuf) {
         let text = saved_servers::read(&dir).unwrap_or_else(|err| {
             let file = saved_servers::file(&dir);
             eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
@@ -404,20 +405,41 @@ impl AppDesktopHost {
         let recent = RecentServers::parse(&text.unwrap_or_default());
         self.kept_servers = recent.clone();
         self.app.router.net_lobby.set_recent(recent);
-        self.servers_dir = Some(dir);
+        self.kept_direct = saved_direct::read(&dir).unwrap_or_else(|err| {
+            let file = saved_direct::file(&dir);
+            eprintln!("[lf2-desktop] cannot read {}: {err}", file.display());
+            false // It may say so, and then the others must not see the address.
+        });
+        self.app.router.net_lobby.direct = self.kept_direct;
+        self.lobby_dir = Some(dir);
     }
 
-    /// Writes the addresses of the lobby down when there is a new one.
-    fn keep_servers(&mut self) {
-        let recent = &self.app.router.net_lobby.recent;
-        if *recent == self.kept_servers {
-            return;
-        }
-        self.kept_servers = recent.clone();
-        if let Some(dir) = &self.servers_dir {
-            if let Err(err) = saved_servers::write(dir, &recent.to_text()) {
-                let file = saved_servers::file(dir);
+    /// Reaches the others in a room by way of the relay only, for now and not in the next run.
+    pub(crate) fn do_without_direct(&mut self) {
+        self.app.router.net_lobby.direct = false;
+        self.kept_direct = false;
+    }
+
+    /// Writes down what has changed in the lobby and is meant to last.
+    fn keep_lobby(&mut self) {
+        let lobby = &self.app.router.net_lobby;
+        let (recent, direct) = (&lobby.recent, lobby.direct);
+        let failed = |file: PathBuf, written: std::io::Result<()>| {
+            if let Err(err) = written {
                 eprintln!("[lf2-desktop] cannot write {}: {err}", file.display());
+            }
+        };
+        if *recent != self.kept_servers {
+            self.kept_servers = recent.clone();
+            if let Some(dir) = &self.lobby_dir {
+                let written = saved_servers::write(dir, &recent.to_text());
+                failed(saved_servers::file(dir), written);
+            }
+        }
+        if direct != self.kept_direct {
+            self.kept_direct = direct;
+            if let Some(dir) = &self.lobby_dir {
+                failed(saved_direct::file(dir), saved_direct::write(dir, direct));
             }
         }
     }
@@ -542,7 +564,7 @@ impl DesktopEngineHost for AppDesktopHost {
             room.exchange(&mut self.app);
         }
         self.drain_app_events();
-        self.keep_servers();
+        self.keep_lobby();
         self.bring_usual_guests_back();
         keep && !self.room_over
     }
@@ -1020,7 +1042,7 @@ mod tests {
             let mut host =
                 AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Kate1)
                     .expect("graceful startup without assets");
-            host.keep_servers_in(dir.to_path_buf());
+            host.keep_lobby_in(dir.to_path_buf());
             host.app.router.change_scene(SceneId::NetLobby, None);
             host
         };
@@ -1086,6 +1108,48 @@ mod tests {
         assert!(host.tick(33.0));
         assert_eq!(host.app.router.net_lobby.recent.hosts, ["10.7.3.9"]);
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn whoever_does_without_direct_ways_does_so_in_the_next_run_too() {
+        let root = std::env::temp_dir().join(format!("lf2_direct_test_{}", std::process::id()));
+        let start = |dir: &Path| {
+            let mut host =
+                AppDesktopHost::load(PathBuf::from("/nonexistent-lf2-dir"), Edition::Kate1)
+                    .expect("graceful startup without assets");
+            host.keep_lobby_in(dir.to_path_buf());
+            host.app.router.change_scene(SceneId::NetLobby, None);
+            host.app.router.net_lobby.state = NetLobbyState::RoomCodeInput;
+            host
+        };
+        let change = |host: &mut AppDesktopHost| {
+            host.on_key(VirtualKey::Right.as_u8(), true);
+            host.on_key(VirtualKey::Right.as_u8(), false);
+            assert!(host.tick(33.0));
+        };
+        let is_direct = |host: &AppDesktopHost| host.app.router.net_lobby.direct;
+
+        let mut host = start(&root);
+        assert!(is_direct(&host) && host.tick(33.0) && !root.exists());
+        change(&mut host);
+        assert!(!is_direct(&host) && !is_direct(&start(&root)));
+        change(&mut host);
+        assert!(is_direct(&host) && is_direct(&start(&root)));
+
+        // The command line says no for one run.
+        let mut host = start(&root);
+        host.do_without_direct();
+        assert!(host.tick(33.0) && !is_direct(&host));
+        assert!(is_direct(&start(&root)));
+
+        // Nobody knows what was meant here, and a directory cannot be read.
+        let file = saved_direct::file(&root);
+        fs::write(&file, "of").unwrap();
+        assert!(!is_direct(&start(&root)));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(!is_direct(&start(&root)));
         fs::remove_dir_all(&root).unwrap();
     }
 }

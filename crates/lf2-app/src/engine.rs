@@ -29,6 +29,7 @@ use crate::scenes::{
     char_select::START_HP_CHOICES,
     default_fallback_roster,
     demo::{DemoMatch, DEMO_MP},
+    net_lobby::SeatWay,
     random_arena, standard_heroes, CharSlotUi, HostAction, SceneId,
 };
 use crate::state_json::{
@@ -139,6 +140,9 @@ pub struct Lf2App {
     /// What the host of the game has to tell the player during a room match, with its text color
     /// (red, green, blue). Drawn where a rollback match reports its connection.
     pub room_notice: Option<(String, [u8; 3])>,
+    /// How the keys of each player get here during a room match, if there is something to say about
+    /// it. Drawn in their panels.
+    pub room_ways: [Option<SeatWay>; 8],
     pub rollback: Option<RollbackMatchSession>,
     /// How the last rollback match of a room ended, until the next one begins.
     room_outcome: Option<RoomOutcome>,
@@ -226,6 +230,7 @@ impl Lf2App {
             prewarm: BattlePrewarm::new(),
             online: OnlineRoomState::default(),
             room_notice: None,
+            room_ways: [None; 8],
             rollback: None,
             room_outcome: None,
             visual_interp: VisualInterpState::new(false),
@@ -2938,6 +2943,7 @@ impl Lf2App {
                     visual_overrides,
                     visual_camera_dx,
                     host_decides: self.in_room_match(),
+                    seat_ways: self.room_ways,
                     ..Default::default()
                 };
                 render_battle_world(

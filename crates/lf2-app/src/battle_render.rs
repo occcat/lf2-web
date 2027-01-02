@@ -21,13 +21,14 @@ use lf2_core::{
 use lf2_data::{AssetDb, BackgroundDef};
 use lf2_gameplay::{Object, WorldState};
 use lf2_render::{
-    compute_opponent_hp, get_spark_subrect, EntityRenderView, HudPanelSlot, Lf2Renderer, Rect,
-    TextureId, VisibleOpponent,
+    compute_hud_panel_metrics, compute_opponent_hp, get_spark_subrect, EntityRenderView,
+    HudPanelSlot, Lf2Renderer, Rect, TextureId, VisibleOpponent,
 };
 
 use crate::ice;
 use crate::option_label::draw_label;
 use crate::round_end_label::{AGAIN_LINE, HOST_LINE, LEAVE_LINE, REVIVE_LINE};
+use crate::scenes::net_lobby::SeatWay;
 use crate::stage_hud::draw_stage_hud;
 
 /// Whether a `picture` drawn over a fighter hides his HP bar as well.
@@ -95,6 +96,8 @@ pub struct BattleRenderConfig {
     pub visual_camera_dx: i32,
     /// In a room: only its host chooses what follows a versus match, and the score board says so.
     pub host_decides: bool,
+    /// In a room: how the keys of each player get here.
+    pub seat_ways: [Option<SeatWay>; 8],
 }
 
 impl BattleRenderConfig {
@@ -103,6 +106,19 @@ impl BattleRenderConfig {
             .iter()
             .find(|&&(s, _, _, _)| s == slot)
             .map(|&(_, vx, vy, vz)| (vx, vy, vz))
+    }
+}
+
+/// Says in the panels of the other players how their keys get here. The words are above the health,
+/// where the frames of all editions are empty, and end with it.
+fn draw_seat_ways(renderer: &mut Lf2Renderer, ways: &[Option<SeatWay>; 8]) {
+    for (panel, way) in ways.iter().enumerate() {
+        let Some((text, [r, g, b])) = way.map(SeatWay::label) else {
+            continue;
+        };
+        let panel = compute_hud_panel_metrics(panel as u32, None, None, 0);
+        let x = panel.panel_x + 181 - 8 * text.len() as i32;
+        renderer.draw_text(text, x, panel.panel_y + 4, r, g, b, 1, true);
     }
 }
 
@@ -460,6 +476,7 @@ pub fn render_battle_world(
             (pri, fb)
         });
         renderer.draw_hud_panels(vfs, &panels, world.counter_12);
+        draw_seat_ways(renderer, &cfg.seat_ways);
     }
 
     // 5. Pause, Demo & Function-Key banners (0x0041bc90). A pause hides everything else that lies
@@ -905,6 +922,40 @@ id: 435 type: 3 file: data\eye.dat
         let (view_x, mut names) = sight(&abroad, 0);
         names.reverse();
         assert_eq!((view_x, names), (0, as_ntsd_does.1));
+    }
+
+    #[test]
+    fn the_panels_of_the_others_say_how_their_keys_get_here() {
+        let mut world = WorldState::new(Edition::Vanilla);
+        let mut seat_ways = [None; 8];
+        (seat_ways[1], seat_ways[6]) = (Some(SeatWay::Direct), Some(SeatWay::Relay));
+        let config = BattleRenderConfig {
+            seat_ways,
+            ..BattleRenderConfig::default()
+        };
+        let mut words = |is_visible| {
+            world.hud_visible = is_visible;
+            let mut renderer = Lf2Renderer::new();
+            renderer.begin_frame();
+            let (db, vfs) = (AssetDb::empty(Edition::Vanilla), MemoryVfs::new());
+            render_battle_world(&world, &db, &vfs, None, &mut renderer, &config);
+            let commands = renderer.commands().iter();
+            let words = commands.filter_map(|command| match command {
+                RenderCommand::DrawText { text, x, y, .. } => Some((text.clone(), *x, *y)),
+                _ => None,
+            });
+            words
+                .filter(|(text, ..)| ["DIRECT", "RELAY"].contains(&text.as_str()))
+                .collect::<Vec<_>>()
+        };
+        // The second panel of the upper row and the third of the lower one. The health ends 181
+        // pixels from the left edge of a panel.
+        let places = [
+            ("DIRECT".to_string(), 198 + 181 - 48, 4),
+            ("RELAY".to_string(), 2 * 198 + 181 - 40, 54 + 4),
+        ];
+        assert_eq!(words(true), places);
+        assert_eq!(words(false), [], "the panels are hidden");
     }
 
     #[test]

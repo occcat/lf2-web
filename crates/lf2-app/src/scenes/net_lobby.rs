@@ -221,6 +221,25 @@ pub enum RoomSeatState {
     Computer,
 }
 
+/// Which way things come from somebody else in the room.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SeatWay {
+    /// Straight from their computer.
+    Direct,
+    /// By way of the room service.
+    Relay,
+}
+
+impl SeatWay {
+    /// What it says at the seat, and in which color.
+    pub(crate) const fn label(self) -> (&'static str, [u8; 3]) {
+        match self {
+            Self::Direct => ("DIRECT", [96, 255, 120]),
+            Self::Relay => ("RELAY", [180, 200, 235]),
+        }
+    }
+}
+
 /// Somebody who takes part in the next match.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RoomSeat {
@@ -234,6 +253,8 @@ pub struct RoomSeat {
     pub state: RoomSeatState,
     /// How long the room service takes to answer this player, in milliseconds.
     pub round_trip_ms: Option<u32>,
+    /// How the files that are on their way go between this computer and that one.
+    pub way: Option<SeatWay>,
     pub is_host: bool,
     /// The seat of this computer. [`RoomItem::Fighter`] and [`RoomItem::Team`] are about it.
     pub is_mine: bool,
@@ -309,6 +330,11 @@ fn type_address(text: &mut String, vk: u8, replace: bool) -> bool {
     true
 }
 
+/// Left and Right of the keyboard. Those of the players may be digits, which are typed.
+fn is_sideways(input: &InputState) -> bool {
+    input.is_vk_just_pressed(VirtualKey::Left) || input.is_vk_just_pressed(VirtualKey::Right)
+}
+
 /// Down asks for the next recent address (`1`), Up for the one before (`-1`).
 fn recent_step(input: &InputState) -> i32 {
     i32::from(input.is_vk_just_pressed(VirtualKey::Down))
@@ -338,6 +364,9 @@ pub struct NetLobbyScene {
     pub room_server: String,
     /// The number of the room that the player wants to join.
     pub room_code: String,
+    /// The player wants to reach the others without the room service where that is possible. They
+    /// get to know the address of this computer then.
+    pub direct: bool,
     pub room: RoomView,
     /// The addresses that worked before, to pick from with Up and Down.
     pub recent: RecentServers,
@@ -368,6 +397,7 @@ impl NetLobbyScene {
             default_port: DEFAULT_NET_PORT,
             room_server: String::from("127.0.0.1"),
             room_code: String::new(),
+            direct: true,
             room: RoomView::default(),
             recent: RecentServers::default(),
             recent_at: None,
@@ -571,6 +601,10 @@ impl NetLobbyScene {
                 if enter && matches!(self.room_code.len(), 0 | ROOM_CODE_LEN) =>
             {
                 self.enter_room()
+            }
+            NetLobbyState::RoomCodeInput if is_sideways(input) => {
+                self.direct = !self.direct;
+                vec![ok]
             }
             NetLobbyState::RoomConnecting if escape => {
                 self.state = NetLobbyState::Menu;
@@ -912,6 +946,30 @@ mod tests {
             tap(&mut lobby, &mut input, ENTER),
             vec![ok, HostAction::Room(enter)]
         );
+    }
+
+    #[test]
+    fn direct_ways_are_turned_off_next_to_the_number_of_a_room() {
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        let (left, right) = (VirtualKey::Left.as_u8(), VirtualKey::Right.as_u8());
+        lobby.open_address_input(NetLobbyState::RoomServerInput);
+        assert_eq!(tap(&mut lobby, &mut input, left), vec![]);
+        assert!(lobby.direct, "only where it is shown");
+        lobby.state = NetLobbyState::RoomCodeInput;
+        let ok = HostAction::PlayUiSound(UiSoundId::Ok);
+        assert_eq!(tap(&mut lobby, &mut input, left), vec![ok.clone()]);
+        assert!(!lobby.direct);
+
+        // The second player goes left and right with digits, which belong to the number here.
+        for digit in [4, 6] {
+            let vk = VirtualKey::Numpad0.as_u8() + digit;
+            assert_eq!(tap(&mut lobby, &mut input, vk), vec![]);
+        }
+        assert_eq!((lobby.room_code.as_str(), lobby.direct), ("46", false));
+        assert_eq!(tap(&mut lobby, &mut input, right), vec![ok]);
+        assert!(lobby.direct);
+        assert_eq!(lobby.state, NetLobbyState::RoomCodeInput);
     }
 
     #[test]

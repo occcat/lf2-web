@@ -38,6 +38,7 @@ mod room_host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod room_link;
 pub mod saved_controls;
+pub mod saved_direct;
 pub mod saved_servers;
 pub mod sfx;
 

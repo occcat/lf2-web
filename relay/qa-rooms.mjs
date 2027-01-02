@@ -1041,7 +1041,9 @@ async function play(game, line, known) {
   const from = player => m => m.id === n && m.from === line.players.indexOf(player);
   const hears = (player, test, what, seconds) => line.mail.take(m => from(player)(m) && (test(m) || m.exit !== undefined),
     `${player}: ${what}`, seconds).then(m => test(m) ? m : fail(`${player} ended before ${what}: ${m.last}`));
+  const seated = []; // In this order, which is not always that of `players`.
   const sit = async (player, code) => {
+    seated.push(player);
     // Those who only stand there are in one team, as nobody would win if they were the last ones. The page is in another.
     const team = mode === undefined ? 1 : players.indexOf(player) + 1, stay = needy.size > 0 && !bare[player] || undefined;
     // A message has little room. What is undefined takes none, unlike what is false.
@@ -1063,6 +1065,7 @@ async function play(game, line, known) {
   const seat = {name: 'web', edition, guests, late, keeps: keeps === 'web', direct: off === 'web' ? 'off' : direct, server: via.web
     ? `ws://127.0.0.1:${bridges[via.web]}/ws` : `ws://${args.relay}:${args.web}/ws`};
   const came = async (code, rules) => {
+    seated.push('web');
     if (bare.web) await openBare(bare.web);
     await browse(plan, {lost: lost.web, direct, near});
     const room = await browse(enter, {...seat, code, bare: bare.web});
@@ -1144,7 +1147,7 @@ async function play(game, line, known) {
   const by = key => Object.fromEntries(all.filter(one => Array.isArray(one[key]) ? one[key].some(Boolean) : one[key] > 0)
     .map(one => [one.player, one[key]]));
   // Somebody who has left before the match had a seat of their own until then.
-  const seats = players.filter(player => !quits[player]);
+  const seats = seated.filter(player => !quits[player]);
   able ??= all.find(one => one.able)?.able;
   for (const one of all) {
     one.ways = Object.fromEntries((one.ways ?? []).map(([seat, open, via, trip, ...counts]) =>
@@ -1180,7 +1183,7 @@ async function play(game, line, known) {
     assert.ok(all.find(one => one.player === player).away >= ms, player + ' has not come back');
     // The pages say who is missing. Nobody is as long as the relay takes a silent line for open.
     for (const one of seen) {
-      const text = one.player === player ? '重连中' : `P${players.indexOf(player) + 1} 掉线`;
+      const text = one.player === player ? '重连中' : `P${seats.indexOf(player) + 1} 掉线`;
       if (one.player === player || !silent) assert.ok(one.shown.includes(text), `${one.player} does not say ${text}: ` + one.shown);
     }
   }
@@ -1223,7 +1226,7 @@ async function play(game, line, known) {
     if (web) {
       // A page that has turned it off itself does not say anything about that.
       const [first, second] = page.seen;
-      const way = broken => isAble('web') ? others.map(other => linked('web', other) && !broken ? '直连' : '中继').join() : '';
+      const way = broken => isAble('web') ? seats.filter(other => other !== 'web').map(other => linked('web', other) && !broken ? '直连' : '中继').join() : '';
       assert.equal(first, way(false), 'the way of each seat');
       if (['broken', 'silent'].includes(direct)) assert.equal(second, way(true), 'the way of each seat without the direct one');
     }

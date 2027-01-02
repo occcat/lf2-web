@@ -207,7 +207,7 @@ PR 改动 `lf2-gameplay`、`lf2-core`、`lf2-data`、`lf2-lua` 或游戏数据�
    lose.restoreContext(); // 等一秒再执行
    ```
 
-4. “高刷补帧”默认关闭，此时每秒最多重绘 30 次左右。打开后重绘次数等于屏幕刷新率，对局速度、判定和操作不变。下面这行打印一秒内的重绘次数：
+4. “高刷补帧”默认打开，对局中的重绘次数等于屏幕刷新率。关掉后每秒最多重绘 30 次左右，对局速度、判定和操作不变。下面这行打印一秒内的重绘次数：
 
    ```js
    n = Module._lf2_frame_serial(); setTimeout(() => console.log(Module._lf2_frame_serial() - n), 1000);
@@ -218,7 +218,7 @@ PR 改动 `lf2-gameplay`、`lf2-core`、`lf2-data`、`lf2-lua` 或游戏数据�
 
 #### 逐场景截图
 
-`tools/page_shots.cjs` 用真实的 Chrome 打开构建好的网页，用鼠标和键盘走到各个场景，截图并自动核对。改动菜单、背景、网页布局、加载器或渲染时，跑相关的几组代替手工点击：
+`tools/page_shots.cjs` 用真实的 Chrome 打开构建好的网页，用鼠标和键盘走到各个场景，截图并自动核对。工具会先关掉“高刷补帧”，让每张图都是完整的逻辑帧，只有 `smooth` 和 `paths` 自己打开它。改动菜单、背景、网页布局、加载器或渲染时，跑相关的几组代替手工点击：
 
 ```bash
 node tools/page_shots.cjs menus,options --out target/shots

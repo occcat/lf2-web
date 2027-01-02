@@ -14,8 +14,9 @@ use str0m::config::DtlsVersion;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, CandidateKind, Event, IceConnectionState, Input, Output, Rtc, RtcError};
 
+use crate::addresses::{self, Own};
 use crate::stun::Question;
-use crate::{addresses, crypto, Kind, Relay, Via};
+use crate::{crypto, Kind, Relay, Via};
 
 /// A browser takes at least so much in one message, the number of the request included. What waits
 /// to be sent holds up everything that is more urgent.
@@ -55,6 +56,7 @@ struct Answer {
 struct Socket {
     socket: UdpSocket,
     address: SocketAddr,
+    own: Own,
     token: Token,
     question: Option<Question>,
 }
@@ -101,8 +103,8 @@ impl Link {
             .set_stats_interval(Some(Duration::from_millis(200)))
             .build(now);
         let mut sockets = Vec::new();
-        for ip in addresses::own(relay.ip) {
-            let bound = StdSocket::bind((ip, 0)).and_then(|socket| {
+        for own in addresses::own(relay.ip) {
+            let bound = StdSocket::bind((own.ip, 0)).and_then(|socket| {
                 socket.set_nonblocking(true)?;
                 let address = socket.local_addr()?;
                 let (mut socket, token) = (UdpSocket::from_std(socket), token());
@@ -117,10 +119,12 @@ impl Link {
             };
             rtc.add_local_candidate(candidate);
             let server = relay.stun.map(|port| SocketAddr::new(relay.ip, port));
-            let server = server.filter(|server| server.is_ipv4() == address.is_ipv4());
+            let server = server
+                .filter(|server| server.is_ipv4() == address.is_ipv4() && own.reaches(server.ip()));
             sockets.push(Socket {
                 socket,
                 address,
+                own,
                 token,
                 question: server.map(|server| Question::new(server, random_id(), now)),
             });
@@ -274,6 +278,7 @@ impl Link {
             let Socket {
                 socket,
                 address,
+                own,
                 question,
                 ..
             } = &mut self.sockets[i];
@@ -284,6 +289,9 @@ impl Link {
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return false,
             };
+            if !own.reaches(source.ip()) {
+                continue;
+            }
             let base = *address;
             let question = question.as_mut();
             if let Some(seen) = question.and_then(|question| question.answer(source, packet)) {
@@ -341,7 +349,8 @@ impl Link {
                 Ok(Output::Transmit(packet)) => {
                     let mut sockets = self.sockets.iter();
                     let from = sockets.find(|socket| socket.address == packet.source);
-                    if let Some(from) = from {
+                    let to = packet.destination.ip();
+                    if let Some(from) = from.filter(|from| from.own.reaches(to)) {
                         // What does not go out now is lost like any other packet.
                         let _ = from.socket.send_to(&packet.contents, packet.destination);
                     }

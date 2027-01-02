@@ -1218,8 +1218,18 @@ impl RoomClient {
         self.direct.meet(present, holders);
     }
 
-    /// Calls those again who were away, in the room as it was.
-    fn find_returned(&self, old: Option<Room>) {
+    /// Calls those again who were away, in the room as it was. `is_back` is for this computer: what
+    /// the others have said in the meantime is lost.
+    fn find_returned(&self, old: Option<Room>, is_back: bool) {
+        if self.uses_rollback() {
+            let seats = self.room.iter().flat_map(|room| &room.seats);
+            for (seat, _) in seats.enumerate().filter(|(_, player)| player.connected) {
+                let before = old.as_ref().and_then(|old| old.seats.get(seat));
+                if is_back || !before.is_some_and(|before| before.connected) {
+                    self.direct.again_in_match(seat as u64);
+                }
+            }
+        }
         let was_here = |id: u64| {
             let mut seats = old.iter().flat_map(|old| &old.seats);
             seats.any(|seat| seat.id == Some(id) && seat.connected)
@@ -1233,10 +1243,26 @@ impl RoomClient {
         }
     }
 
+    /// Looks for ways straight to the others for the match that has been set up.
+    fn connect_directly(&mut self, slot: u64) {
+        let seats = self.room.iter().flat_map(|room| &room.seats);
+        let seats: Vec<(u64, u64)> = (0..).zip(seats.map(|seat| seat.rtc)).collect();
+        // The relay may be one that does not tell the others about this computer.
+        let can_it = |seat: u64| seats.contains(&(seat, RTC));
+        let others = seats.iter().map(|(seat, _)| *seat);
+        let others = others.filter(|seat| *seat != slot);
+        let direct = others.clone().filter(|seat| can_it(slot) && can_it(*seat));
+        let direct: Vec<u64> = direct.collect();
+        self.direct.begin(slot, others, &direct);
+    }
+
     /// Passes on what is needed to get through to the others.
     fn speak(&mut self) {
         for (to, text) in self.direct.said() {
             self.send(json!({"type": "signal", "to": to, "data": text}));
+        }
+        for (to, text) in self.direct.said_in_match() {
+            self.post("signal", json!({"to": to, "data": text}));
         }
     }
 
@@ -1308,7 +1334,7 @@ impl RoomClient {
         fields["type"] = kind.into();
         fields["game"] = game.id.as_str().into();
         fields["epoch"] = game.epoch.into();
-        if game.rollback && kind != "dgram" {
+        if game.rollback && !matches!(kind, "dgram" | "signal") {
             self.told = Some(fields.clone());
         }
         self.send(fields);
@@ -1643,6 +1669,7 @@ impl RoomClient {
         if let Some(game) = self.game.take() {
             if game.rollback {
                 eprintln!("[lf2-desktop] rollback {}", app.rollback_stats_json());
+                self.direct.end();
                 app.rollback_end();
             } else {
                 app.online_end();
@@ -1742,8 +1769,16 @@ impl RoomClient {
         if !self.uses_rollback() || self.finished {
             return;
         }
-        let datagrams = std::iter::from_fn(|| app.rollback_take_datagram()).collect();
-        if self.now_ms - self.last_message_ms < QUIET_MS {
+        let datagrams: Vec<_> = std::iter::from_fn(|| app.rollback_take_datagram()).collect();
+        // They take every way there is, and the first one to arrive counts.
+        let relay_answers = self.open && self.now_ms - self.last_message_ms < QUIET_MS;
+        for (to, datagram) in &datagrams {
+            self.direct.send(u64::from(*to), datagram);
+            if relay_answers {
+                self.direct.went_by_relay(u64::from(*to), datagram.len());
+            }
+        }
+        if relay_answers {
             for message in dgram_messages(datagrams) {
                 self.post("dgram", message);
             }
@@ -1890,6 +1925,9 @@ impl RoomClient {
                 "[lf2-desktop] room match started as player {} (seed {seed:#x}, {way})",
                 local + 1
             );
+            if rollback != 0 {
+                self.connect_directly(local as u64);
+            }
             let is_music = lf2_audio::is_kate_music_track_path;
             let late: Vec<&str> = app.missing_files().filter(|path| !is_music(path)).collect();
             if !late.is_empty() {
@@ -2029,9 +2067,9 @@ impl RoomClient {
                 self.eager &= self.room.as_ref().is_some_and(is_same);
                 let phase = room.phase;
                 let old = self.room.replace(room);
-                self.find_returned(old);
-                self.follow_room();
                 let entered = std::mem::take(&mut self.entering);
+                self.find_returned(old, entered);
+                self.follow_room();
                 if entered && !self.in_match() {
                     app.router.net_lobby.show_room();
                 }
@@ -2056,6 +2094,11 @@ impl RoomClient {
                 self.look_around();
                 if let Some(from) = m.get("from").and_then(Value::as_u64) {
                     self.direct.hear(from, text("data"));
+                }
+            }
+            "signal" if self.is_current(m) => {
+                if let Some(from) = m.get("from").and_then(Value::as_u64) {
+                    self.direct.hear_in_match(from, text("data"));
                 }
             }
             "prepare" => self.prepare(app, m)?,
@@ -2130,7 +2173,9 @@ impl RoomClient {
                 for datagram in data.into_iter().flatten().filter_map(Value::as_str) {
                     // The engine leaves out what is not for this match.
                     let datagram = decode_base64(datagram).unwrap_or_default();
-                    app.rollback_receive(number("from"), &datagram);
+                    let from = number("from");
+                    self.direct.came_by_relay(from.into(), datagram.len());
+                    app.rollback_receive(from, &datagram);
                 }
             }
             "go" if self.is_current(m) => {
@@ -2224,6 +2269,9 @@ impl RoomClient {
                     self.stop_on_error(app, received);
                 }
             }
+        }
+        for (from, datagram) in self.direct.arrived() {
+            app.rollback_receive(from as u32, &datagram);
         }
         let played = self.play(app);
         self.stop_on_error(app, played);
@@ -2630,13 +2678,16 @@ impl Drop for RoomClient {
 mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::net::Ipv4Addr;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     use lf2_app::NetLobbyState;
     use lf2_core::constants::Edition;
     use lf2_data::guest_path;
     use lf2_golden::assets::synthetic_vfs;
     use lf2_render::RenderCommand;
+    use lf2_testkit::wait::poll_until;
 
     use super::*;
 
@@ -2737,6 +2788,14 @@ mod tests {
             seated.relay(room("lobby", DAVIS, false));
             seated.sent();
             seated
+        }
+
+        /// The player agrees to be called without the relay, which is at this computer.
+        fn reachable(mut self) -> Self {
+            let direct = self.client.direct_mut();
+            direct.is_on = true;
+            direct.set_relay(Some(Ipv4Addr::LOCALHOST.into()), None);
+            self
         }
 
         fn event(&mut self, event: LinkEvent) {
@@ -4475,6 +4534,15 @@ mod tests {
         state
     }
 
+    /// The same with players who can be called without the relay.
+    fn direct_room(phase: &str, slot: usize) -> Value {
+        let mut state = rollback_room(phase, slot);
+        for player in state["players"].as_array_mut().unwrap() {
+            player["rtc"] = RTC.into();
+        }
+        state
+    }
+
     /// What the relay tells a room in a phase, as a seat hears of it.
     type RoomState = fn(&str, usize) -> Value;
 
@@ -4503,12 +4571,18 @@ mod tests {
                 seated.relay(prepare);
             }
             let mut pair = Self(computers, room);
-            let [host, guest] = pair.0.each_mut().map(|seated| {
-                let check = (0..2000).find_map(|_| {
-                    seated.pass(5.0);
-                    seated.sent().pop()
-                });
-                check.expect("a check before the match begins")
+            let mut told = [Vec::new(), Vec::new()];
+            for _ in 0..2000 {
+                if told.iter().all(|told| !told.is_empty()) {
+                    break;
+                }
+                for (told, more) in told.iter_mut().zip(pair.pass(5.0)) {
+                    told.extend(more);
+                }
+            }
+            let [host, guest] = told.map(|mut told| {
+                assert!(told.len() <= 1, "{told:?}");
+                told.pop().expect("a check before the match begins")
             });
             assert_eq!(host, guest, "both have the same match");
             assert_eq!(
@@ -4527,21 +4601,63 @@ mod tests {
             }
         }
 
-        /// Gives both of them a frame of time and passes their datagrams on. Returns what else they
-        /// told the relay.
+        /// Gives both of them a frame of time, see [`Self::pass`].
         fn frame(&mut self) -> [Vec<Value>; 2] {
+            self.pass(33.0)
+        }
+
+        /// Lets time pass for both of them and passes on what they have for each other. Returns what
+        /// else they told the relay.
+        fn pass(&mut self, ms: f64) -> [Vec<Value>; 2] {
             let mut told = [Vec::new(), Vec::new()];
             for (slot, told) in told.iter_mut().enumerate() {
-                self.0[slot].pass(33.0);
+                self.0[slot].pass(ms);
                 for message in self.0[slot].sent() {
-                    if message["type"] != "dgram" {
-                        told.push(message);
-                        continue;
+                    match message["type"].as_str() {
+                        Some("dgram") => self.0[1 - slot].relay(relayed(&message, slot)),
+                        Some("signal") => {
+                            assert_eq!(message["to"], 1 - slot, "nobody else is there");
+                            let fields = json!({"from": slot, "data": message["data"]});
+                            self.0[1 - slot].relay(game("signal", fields));
+                        }
+                        _ => told.push(message),
                     }
-                    self.0[1 - slot].relay(relayed(&message, slot));
                 }
             }
             told
+        }
+
+        /// The same for two who do not mind to be called without the relay. They have got through to
+        /// each other.
+        fn synced_directly() -> Self {
+            let slots = [7 | 1 << 16, DAVIS as u32 | 2 << 16];
+            let computers = [0, 1].map(|_| joined_with(5).reachable());
+            let mut pair = Self::synced_in(direct_room, computers, &slots);
+            pair.get_through();
+            pair
+        }
+
+        fn get_through(&mut self) {
+            poll_until("a direct way", || {
+                assert_eq!(self.pass(0.0).concat(), [] as [Value; 0]);
+                let mut seats = self.0.iter().enumerate();
+                let is_open = |(slot, seated): (usize, &Seated)| {
+                    seated.client.direct().is_open_in_match(1 - slot as u64)
+                };
+                seats.all(is_open).then_some(())
+            });
+        }
+
+        /// What both of them know for certain of the match, which has to be the same.
+        fn compare(&mut self, frame: u64) {
+            let [first, second] = self.0.each_mut().map(|seated| {
+                let session = &mut seated.app.rollback.as_mut().unwrap().session;
+                assert!(session.confirmed_tick() as u64 > frame);
+                let certain = std::iter::from_fn(|| session.spectator.pop_ready(frame as _));
+                certain.map(|tick| tick.state_hash32).collect::<Vec<_>>()
+            });
+            assert!(first.len() as u64 > frame - frame / 10);
+            assert_eq!(first, second);
         }
 
         /// Plays on until both have told the relay the result. The host is unattended and leaves the
@@ -4656,6 +4772,147 @@ mod tests {
             seated.pass(33.0);
             seated.sent();
         }
+    }
+
+    /// How many datagrams a computer got and sent, straight and by way of the relay.
+    fn counts(seated: &Seated) -> [[u64; 2]; 2] {
+        let ways = seated.client.direct().ways().unwrap();
+        let seats = ways["seats"].as_array().unwrap();
+        assert_eq!((&ways["for"], seats.len()), (&json!("match"), 1));
+        ["direct", "relay"].map(|way| [0, 2].map(|what| seats[0][way][what].as_u64().unwrap()))
+    }
+
+    #[test]
+    fn datagrams_take_every_way_and_one_is_enough() {
+        let mut pair = Pair::synced_directly();
+        pair.go();
+        let confirmed = |pair: &Pair| {
+            let sessions = pair
+                .0
+                .iter()
+                .map(|s| &s.app.rollback.as_ref().unwrap().session);
+            sessions
+                .map(|session| session.confirmed_tick())
+                .min()
+                .unwrap() as u64
+        };
+        for _ in 0..20 {
+            assert_eq!(pair.frame().concat(), [] as [Value; 0]);
+        }
+        assert!(confirmed(&pair) > 15, "the relay is enough");
+        for seated in &pair.0 {
+            let [direct, relay] = counts(seated);
+            assert!(direct[1] >= 19 && relay[0] >= 19, "{direct:?} {relay:?}");
+            assert_eq!(direct[1], relay[1]);
+        }
+
+        // Nobody hears of the relay any more, and nobody has to wait.
+        let by_relay = pair.0.each_ref().map(|seated| counts(seated)[1]);
+        for seated in &mut pair.0 {
+            seated.event(LinkEvent::Closed);
+        }
+        poll_until("the match to go on", || {
+            assert_eq!(pair.frame().concat(), [] as [Value; 0]);
+            std::thread::sleep(Duration::from_millis(1));
+            (confirmed(&pair) > 80).then_some(())
+        });
+        assert_eq!(pair.0.each_ref().map(|seated| counts(seated)[1]), by_relay);
+        pair.compare(80);
+
+        // Nothing in the log tells where somebody is.
+        let ways = pair.0[1].client.direct().ways().unwrap();
+        let seat = ways["seats"][0].as_object().unwrap();
+        assert_eq!(seat["seat"], 0);
+        assert!(seat["open"][0].is_u64());
+        let keys: Vec<_> = seat.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["direct", "open", "relay", "seat", "trip", "via"]);
+
+        for (slot, seated) in pair.0.iter_mut().enumerate() {
+            seated.call_again();
+            seated.relay(json!({"type": "seat", "ticket": "second", "code": CODE, "rev": 5}));
+            seated.relay(direct_room("playing", slot));
+            seated.relay(game("go", json!({"frame": 0})));
+            assert_eq!(seated.told(), [] as [Value; 0], "the way is still there");
+            seated.relay(json!({"type": "ended", "reason": "本局已取消，回到准备区"}));
+            assert!(seated.client.direct().ways().is_none());
+        }
+    }
+
+    #[test]
+    fn somebody_who_is_back_is_called_at_once() {
+        let mut pair = Pair::synced_directly();
+        pair.go();
+        let old = counts(&pair.0[0])[0][0];
+        // The game of the guest was started again, or something else has cut them off.
+        pair.0[1].client.direct_mut().end();
+        poll_until("the end of the way", || {
+            assert_eq!(
+                pair.0[0].client.direct().ways().unwrap()["seats"][0]["open"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let is_open = pair.0[0].client.direct().is_open_in_match(1);
+            (!is_open).then_some(())
+        });
+        let mut away = direct_room("playing", 0);
+        away["players"][1]["connected"] = false.into();
+        let host = &mut pair.0[0];
+        host.relay(away);
+        host.sent();
+        let since = Instant::now();
+        host.relay(direct_room("playing", 0));
+        let call = poll_until("a call", || {
+            host.pass(0.0);
+            host.told().pop()
+        });
+        assert!(
+            since.elapsed() < Duration::from_secs(3),
+            "not only when it is due"
+        );
+        assert_eq!((&call["type"], &call["to"]), (&json!("signal"), &json!(1)));
+        assert_eq!(
+            (&call["game"], &call["epoch"]),
+            (&json!("match"), &json!(1))
+        );
+        assert_eq!(counts(host)[0][0], old);
+    }
+
+    #[test]
+    fn nobody_is_called_who_cannot_be_reached() {
+        let slots = [7 | 1 << 16, DAVIS as u32 | 2 << 16];
+        for (is_on, room) in [
+            (false, direct_room as RoomState),
+            (true, rollback_room),
+            (true, |phase, slot| without_rtc(phase, slot, 0)),
+            (true, |phase, slot| without_rtc(phase, slot, 1)),
+        ] {
+            let computers = [0, 1].map(|_| {
+                let mut seated = joined_with(5).reachable();
+                seated.client.direct_mut().is_on = is_on;
+                seated
+            });
+            let mut pair = Pair::synced_in(room, computers, &slots);
+            pair.go();
+            for _ in 0..10 {
+                pair.frame();
+            }
+            for seated in &pair.0 {
+                let ways = seated.client.direct().ways().unwrap();
+                assert_eq!(ways["seats"][0]["open"], json!([]));
+                let [direct, relay] = counts(seated);
+                assert_eq!(direct, [0, 0]);
+                assert!(relay[0] >= 9 && relay[1] >= 9, "{relay:?}");
+            }
+        }
+    }
+
+    fn without_rtc(phase: &str, slot: usize, seat: usize) -> Value {
+        let mut state = direct_room(phase, slot);
+        let player = state["players"][seat].as_object_mut().unwrap();
+        player.remove("rtc");
+        state
     }
 
     #[test]
@@ -5471,14 +5728,7 @@ mod tests {
             }
             assert_eq!(pair.frame().concat(), [] as [Value; 0], "only datagrams");
         }
-        let [first, second] = pair.0.each_mut().map(|seated| {
-            let session = &mut seated.app.rollback.as_mut().unwrap().session;
-            assert!(session.confirmed_tick() > 100);
-            let certain = std::iter::from_fn(|| session.spectator.pop_ready(100));
-            certain.map(|tick| tick.state_hash32).collect::<Vec<_>>()
-        });
-        assert!(first.len() > 90);
-        assert_eq!(first, second);
+        pair.compare(100);
     }
 
     /// The relay does not know the fighters, so it starts matches that nobody can play.

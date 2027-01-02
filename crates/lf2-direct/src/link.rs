@@ -235,8 +235,7 @@ impl Link {
         }
     }
 
-    /// The other side may be reached at this address. Browsers hide those of the local network
-    /// behind a name, which is of no use here. They will call from there.
+    /// The other side may be reached at this address.
     pub fn add_candidate(&mut self, line: &str) {
         let Ok(candidate) = Candidate::from_sdp_string(line) else {
             return;

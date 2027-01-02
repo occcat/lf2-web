@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +13,7 @@ use mio::{Events, Poll, Token, Waker};
 
 use crate::link::{Happening, Link};
 use crate::words::{encode, Ear, Word};
-use crate::{Kind, Relay, Via, THREAD};
+use crate::{names, Kind, Relay, Via, THREAD};
 
 /// Of two players one calls, and calls again if there is no way after so long. Every call is a new
 /// connection, since what was said about the last one may be lost.
@@ -28,6 +29,8 @@ pub const FRESH: Duration = Duration::from_secs(2);
 const LEAST_BETWEEN_CALLS: Duration = Duration::from_millis(200);
 /// What the other side says about a call that has not come yet.
 const MOST_EARLY: usize = 64;
+/// A browser has one name for each kind of address. Names that do not exist take a while.
+const MOST_LOOKUPS: usize = 4;
 /// How many packets are read before others have their turn.
 const PACKETS: usize = 256;
 /// The other side can call as often as it likes.
@@ -105,6 +108,8 @@ enum Wish {
     Open(Line, u64),
     Close(Line),
     Hear(Line, String),
+    /// What a name in that call stands for, as the other side would have said it.
+    Found(Line, u64, Vec<String>),
     Again(Line),
     Text(Line, String),
     Datagram(Line, Vec<u8>),
@@ -116,7 +121,7 @@ enum Wish {
 /// Lines to the others. They are closed when this is dropped.
 pub struct Lines {
     wishes: Sender<Wish>,
-    waker: Waker,
+    waker: Arc<Waker>,
     ways: Ways,
     thread: Option<JoinHandle<()>>,
 }
@@ -128,16 +133,27 @@ impl Lines {
         relay: Relay,
         news: impl FnMut(News) + Send + 'static,
     ) -> io::Result<Self> {
+        Self::start_with(kind, relay, names::look_up, news)
+    }
+
+    fn start_with(
+        kind: Kind,
+        relay: Relay,
+        look_up: fn(&str) -> Vec<IpAddr>,
+        news: impl FnMut(News) + Send + 'static,
+    ) -> io::Result<Self> {
         let poll = Poll::new()?;
-        let waker = Waker::new(poll.registry(), WAKER)?;
+        let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
         let (wishes, heard) = channel();
         let ways = Ways::default();
         let mut board = Board {
             kind,
             poll,
             wishes: heard,
+            own: (wishes.clone(), Arc::clone(&waker)),
             news,
             relay,
+            look_up,
             ends: HashMap::new(),
             ways: Arc::clone(&ways),
             sockets: HashMap::new(),
@@ -239,6 +255,8 @@ struct End {
     ear: Ear,
     /// Addresses may be here before the connection knows whom it is for.
     early: Vec<(u64, String)>,
+    /// How many names of the other side are being looked up.
+    lookups: usize,
     link: Option<Link>,
 }
 
@@ -246,8 +264,11 @@ struct Board<F> {
     kind: Kind,
     poll: Poll,
     wishes: Receiver<Wish>,
+    /// For those who look something up.
+    own: (Sender<Wish>, Arc<Waker>),
     news: F,
     relay: Relay,
+    look_up: fn(&str) -> Vec<IpAddr>,
     ends: HashMap<Line, End>,
     ways: Ways,
     /// Whose sockets they are.
@@ -328,6 +349,7 @@ impl<F: FnMut(News)> Board<F> {
                     called: None,
                     ear: Ear::default(),
                     early: Vec::new(),
+                    lookups: 0,
                     link: None,
                 };
                 self.ends.insert(line, end);
@@ -342,6 +364,14 @@ impl<F: FnMut(News)> Board<F> {
                 let end = self.ends.get_mut(&line);
                 if let Some((turn, word)) = end.and_then(|end| end.ear.hear(&text)) {
                     self.take(line, turn, word);
+                }
+            }
+            Wish::Found(line, turn, addresses) => {
+                if let Some(end) = self.ends.get_mut(&line) {
+                    end.lookups = end.lookups.saturating_sub(1);
+                }
+                for address in addresses {
+                    self.take(line, turn, Word::Candidate(address));
                 }
             }
             Wish::Again(line) => {
@@ -464,6 +494,12 @@ impl<F: FnMut(News)> Board<F> {
             return;
         };
         match word {
+            Word::Candidate(address) if names::hidden(&address).is_some() => {
+                if turn >= end.turn && end.lookups < MOST_LOOKUPS {
+                    end.lookups += 1;
+                    self.look_up(line, turn, address);
+                }
+            }
             Word::Candidate(address) => {
                 let link = end.link.as_mut().filter(|link| link.is_described);
                 match link.filter(|_| turn == end.turn) {
@@ -500,6 +536,25 @@ impl<F: FnMut(News)> Board<F> {
             }
         }
         self.report(line);
+    }
+
+    /// Finds the address behind the name in `candidate`, without waiting for it.
+    fn look_up(&self, line: Line, turn: u64, candidate: String) {
+        let ((wishes, waker), look_up) = (self.own.clone(), self.look_up);
+        let thread = std::thread::Builder::new().name(THREAD.into());
+        let _ = thread.spawn(move || {
+            let Some(name) = names::hidden(&candidate) else {
+                return;
+            };
+            let found = look_up(name).into_iter();
+            let found = found.map(|ip| candidate.replacen(name, &ip.to_string(), 1));
+            if wishes
+                .send(Wish::Found(line, turn, found.collect()))
+                .is_ok()
+            {
+                let _ = waker.wake();
+            }
+        });
     }
 
     fn add_early(&mut self, line: Line) {
@@ -620,5 +675,109 @@ impl<F: FnMut(News)> Board<F> {
         if is_over || is_broken {
             self.call_later(line);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+    use crate::addresses;
+
+    const NAME: &str = "0f3b2c1d-8a7e-4c55-9b1f-00aa11bb22cc.local";
+    const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// Passes on what a side says as if it were a browser: no address is in the description, and
+    /// those that it has are behind a name.
+    fn hide(ear: &mut Ear, text: &str, mut hear: impl FnMut(String)) {
+        let Some((turn, word)) = ear.hear(text) else {
+            return;
+        };
+        let Word::Description(sdp) = word else {
+            return;
+        };
+        let mark = "a=candidate:";
+        let (named, rest): (Vec<&str>, Vec<&str>) = sdp
+            .split_inclusive("\r\n")
+            .partition(|l| l.starts_with(mark));
+        let mut say = |word| encode(turn, &word).into_iter().for_each(&mut hear);
+        say(Word::Description(rest.concat()));
+        for line in named {
+            let mut words: Vec<&str> = line.trim_end()[2..].split(' ').collect();
+            words[4] = NAME;
+            say(Word::Candidate(words.join(" ")));
+        }
+    }
+
+    /// Whether two sides find each other that only know these names, if `look_up` knows them.
+    fn do_meet(look_up: fn(&str) -> Vec<IpAddr>, patience: Duration) -> bool {
+        let relay = Relay {
+            ip: HERE,
+            stun: None,
+        };
+        let line = |calls| Line { peer: 1, calls };
+        let (tell, news) = channel();
+        let lines = [true, false].map(|calls| {
+            let tell = tell.clone();
+            let tell = move |news| tell.send((calls, news)).unwrap_or_default();
+            let lines = Lines::start_with(Kind::Datagrams, relay, look_up, tell).unwrap();
+            lines.open(line(calls), 0);
+            lines
+        });
+        let mut ears = [Ear::default(), Ear::default()];
+        let end = Instant::now() + patience;
+        while let Ok((calls, news)) = news.recv_timeout(end - Instant::now().min(end)) {
+            let (from, to) = (usize::from(!calls), usize::from(calls));
+            match news {
+                News::Say(_, text) => {
+                    hide(&mut ears[from], &text, |t| lines[to].hear(line(!calls), t));
+                }
+                News::Open(_) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn addresses_behind_names_are_found() {
+        let know = |name: &str| {
+            assert_eq!(name, NAME);
+            addresses::own(HERE)
+        };
+        assert!(do_meet(know, Duration::from_secs(20)));
+        // They would not have met without.
+        assert!(!do_meet(|_| Vec::new(), Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn nobody_keeps_this_computer_looking_for_names() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let relay = Relay {
+            ip: HERE,
+            stun: None,
+        };
+        let look_up = |_: &str| {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(60));
+            Vec::new()
+        };
+        let lines = Lines::start_with(Kind::Files, relay, look_up, |_| {}).unwrap();
+        let line = Line {
+            peer: 1,
+            calls: false,
+        };
+        lines.open(line, 0);
+        let said = format!("candidate:1 1 udp 9 {NAME} 5 typ host");
+        for turn in 1..50 {
+            for text in encode(turn, &Word::Candidate(said.clone())) {
+                lines.hear(line, text);
+            }
+        }
+        // It does not wait for them either.
+        drop(lines);
+        assert!(ASKED.load(Ordering::SeqCst) <= MOST_LOOKUPS);
     }
 }

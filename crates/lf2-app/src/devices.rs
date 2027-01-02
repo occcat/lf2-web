@@ -390,10 +390,21 @@ impl InputState {
         (0..PLAYERS).any(|player| self.is_pad_just_pressed(ctrl, player, action))
     }
 
-    /// The actions of a player as the byte that online matches are played with.
-    pub(crate) fn player_bits(&self, ctrl: &ControlConfig, player: usize) -> u8 {
-        let down = ACTIONS.into_iter();
-        let down = down.filter(|&action| self.is_player_key_down(ctrl, player, action));
+    /// What is down on all devices but the keyboard, as the byte that online matches are played
+    /// with. They have one fighter on this computer, so it does not matter which player somebody
+    /// chose a gamepad for. That only says what its buttons do.
+    fn online_bits(&self, ctrl: &ControlConfig) -> u8 {
+        let owners = self.devices.owners(ctrl);
+        let is_down = |action: CtrlAction| {
+            let by_host = (0..PLAYERS).map(|player| action_key(player, action));
+            let by_parts = (0..UNITS).flat_map(|unit| {
+                let control = &ctrl.players[owners[unit].unwrap_or(0)];
+                let parts = (0..PARTS).filter(move |&part| does(control, unit, part, action));
+                parts.map(move |part| part_key(unit, part))
+            });
+            by_host.chain(by_parts).any(|key| self.is_entry_down(key))
+        };
+        let down = ACTIONS.into_iter().filter(|&action| is_down(action));
         down.fold(0, |bits, action| bits | (0x100 >> action as u32) as u8)
     }
 
@@ -615,7 +626,7 @@ impl Lf2App {
                 self.send_vk_up(key.as_u8());
             }
             if is_down && self.is_match() {
-                let key = self.match_key(unit, button)?;
+                let key = self.match_key(button)?;
                 self.router.input.devices.pressing[unit][system] = Some(key);
                 let was_touching = self.router.input.devices.is_touching;
                 self.send_vk_down(key.as_u8());
@@ -631,11 +642,10 @@ impl Lf2App {
         None
     }
 
-    /// The key that Back or Start stands for during a match. Only player 1 plays online.
-    fn match_key(&self, unit: usize, button: u8) -> Option<VirtualKey> {
-        let owner = self.router.input.devices.owners(&self.router.control_cfg)[unit];
+    /// The key that Back or Start stands for during a match. One online does not pause.
+    fn match_key(&self, button: u8) -> Option<VirtualKey> {
         if self.is_online() {
-            return (button == PAD_BACK && owner == Some(0)).then_some(VirtualKey::Escape);
+            return (button == PAD_BACK).then_some(VirtualKey::Escape);
         }
         Some(match button {
             PAD_START => VirtualKey::F1,
@@ -665,24 +675,20 @@ impl Lf2App {
         }
     }
 
-    /// What player 1 does in the next tick of an online match, apart from the keys of the keyboard.
-    /// Those of it do not get into the table during one.
+    /// What the player on this computer does in the next tick of an online match, apart from the keys
+    /// of the keyboard. Those do not get into the table during one.
     pub(crate) fn take_device_bits(&mut self) -> u8 {
         let router = &mut self.router;
         router.input.step_sticks();
-        let bits = router.input.player_bits(&router.control_cfg, 0);
+        let bits = router.input.online_bits(&router.control_cfg);
         router.input.end_tick();
         bits
     }
 
-    /// The keys that player 1 has on the keyboard. Nobody can press the key -1.
-    pub(crate) fn first_player_keys(&self) -> [i32; 11] {
-        let ctrl = &self.router.control_cfg;
-        if self.router.input.devices.has_keyboard(ctrl, 0) {
-            ctrl.players[0].keys
-        } else {
-            [-1; 11]
-        }
+    /// The keys of the keyboard for an online match: those of player 1, also if they have chosen
+    /// something else to play with.
+    pub(crate) fn online_keys(&self) -> [i32; 11] {
+        self.router.control_cfg.players[0].keys
     }
 }
 
@@ -705,7 +711,7 @@ mod tests {
         let seen = (0..count).map(|tick| {
             push(&mut input, tick);
             input.step_sticks();
-            let bits = input.player_bits(&ctrl, 0);
+            let bits = input.online_bits(&ctrl);
             input.end_tick();
             match bits & 0x30 {
                 0x10 => '>',
@@ -784,7 +790,7 @@ mod tests {
             let (x, y) = angle(degrees);
             input.move_stick(0, x, y, true);
             input.step_sticks();
-            let bits = input.player_bits(&ctrl, 0);
+            let bits = input.online_bits(&ctrl);
             input.end_tick();
             bits
         };
@@ -803,7 +809,7 @@ mod tests {
         let mut at = |x: f32| {
             input.move_stick(0, x, 0.0, true);
             input.step_sticks();
-            let bits = input.player_bits(&ctrl, 0);
+            let bits = input.online_bits(&ctrl);
             input.end_tick();
             bits
         };

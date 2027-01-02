@@ -562,6 +562,11 @@ impl InputState {
     }
 
     #[inline]
+    pub(crate) fn is_entry_down(&self, idx: usize) -> bool {
+        self.key_states[idx] == KEY_DOWN
+    }
+
+    #[inline]
     pub fn on_mouse_move(&mut self, x: i16, y: i16) {
         self.mouse_x = x;
         self.mouse_y = y;
@@ -678,7 +683,7 @@ impl InputState {
         action: CtrlAction,
     ) -> bool {
         let mut sources = self.sources(ctrl, player_idx, action);
-        sources.any(|idx| self.key_states[idx] == KEY_DOWN)
+        sources.any(|idx| self.is_entry_down(idx))
     }
 
     #[inline]

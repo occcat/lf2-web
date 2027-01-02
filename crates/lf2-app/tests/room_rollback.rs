@@ -3,10 +3,11 @@
 
 use std::ops::Range;
 
+use lf2_app::devices::{set_pad_button, Device};
 use lf2_app::{
     Lf2App, RollbackMatchSession, RoomOutcome, RoomPhase, RoomSetup, SceneId, TouchPhase,
 };
-use lf2_core::{Edition, VirtualKey, GUEST_ID_SPAN};
+use lf2_core::{CtrlAction, Edition, PlayerControl, VirtualKey, GUEST_ID_SPAN};
 use lf2_data::{encrypt_dat, guest_path};
 use lf2_gameplay::starting_slot;
 use lf2_net::{InputDatagram, RollbackSim, SpectatorFrame, MAX_ROLLBACK_FRAMES};
@@ -1160,34 +1161,117 @@ fn letting_go_of_all_keys_covers_what_was_tapped() {
     assert_eq!(inputs, [0, RIGHT, 0]);
 }
 
+/// A match like that of [`alone`], and what the player does in each tick of it.
+fn alone_in(rollback: bool) -> (Lf2App, impl FnMut(&mut Lf2App) -> u8) {
+    let mut app = alone();
+    if rollback {
+        assert!(app.rollback_start());
+    } else {
+        app.rollback_end();
+        let mut slots = [0; 8];
+        slots[0] = fighter(DAVIS, 1);
+        slots[4] = fighter(FREEZE, 2) | COMPUTER;
+        begin_lockstep(&mut app, &versus(slots, 5000));
+    }
+    let mut frame = 0;
+    let tick = move |app: &mut Lf2App| {
+        frame += 1;
+        if !rollback {
+            let keys = app.online_input() as u8;
+            assert_eq!(app.online_step(frame, [u32::from(keys), 0, 0, 0]), 1);
+            return keys;
+        }
+        app.step_one_tick();
+        let feed = &mut app.rollback.as_mut().unwrap().session.spectator;
+        let tick = std::iter::from_fn(|| feed.pop_ready(u32::MAX)).last();
+        tick.expect("nobody else is in the match").inputs[0]
+    };
+    (app, tick)
+}
+
+/// There is one fighter for everybody at this computer, whatever the players have chosen.
+#[test]
+fn every_device_plays_the_one_fighter_of_a_room() {
+    type Choose = fn(&mut [PlayerControl; 4]);
+    let choices: [(&str, Choose); 5] = [
+        ("nobody chose anything", |_| {}),
+        ("player 1 has the first gamepad", |players| {
+            Device::Pad(0).give_to(&mut players[0]);
+        }),
+        ("player 2 has the first gamepad", |players| {
+            Device::Pad(0).give_to(&mut players[1]);
+        }),
+        ("player 1 has the last gamepad", |players| {
+            Device::Pad(3).give_to(&mut players[0]);
+        }),
+        ("everybody has the screen", |players| {
+            for player in players {
+                Device::Touch.give_to(player);
+            }
+        }),
+    ];
+    for (rollback, (choice, choose)) in [false, true]
+        .into_iter()
+        .flat_map(|rollback| choices.map(|choice| (rollback, choice)))
+    {
+        let (mut app, mut tick) = alone_in(rollback);
+        choose(&mut app.router.control_cfg.players);
+        app.set_touch_size(915.0, 412.0);
+        for pad in 1..=4 {
+            app.connect_pad(pad);
+        }
+        let mut expect = |app: &mut Lf2App, keys: u8, device: &str| {
+            assert_eq!(tick(app), keys, "{device}, {choice}, rollback: {rollback}");
+        };
+        // Twice, because somebody may take up another device and then the first one again.
+        for _ in 0..2 {
+            for pad in 1..=4 {
+                app.pad_stick(pad, 0.6, 0.0);
+                app.pad_button(pad, 2, true);
+                expect(&mut app, RIGHT | ATTACK, &format!("gamepad {pad}"));
+                app.pad_stick(pad, 0.0, 0.0);
+                app.pad_button(pad, 2, false);
+                expect(&mut app, 0, &format!("gamepad {pad}"));
+            }
+            app.send_vk_down(b'D');
+            app.send_vk_down(b'K');
+            expect(&mut app, RIGHT | JUMP, "the keyboard");
+            app.send_vk_up(b'D');
+            app.send_vk_up(b'K');
+            let defend = app.touch_layout().keys[2];
+            app.touch(1, TouchPhase::Down, defend.x, defend.y);
+            expect(&mut app, DEFEND, "the screen");
+            app.touch(1, TouchPhase::Up, defend.x, defend.y);
+            expect(&mut app, 0, "the screen");
+        }
+        // All of them together. The keys of the other players stay out of it.
+        app.pad_button(4, 0, true);
+        app.pad_button(3, 1, true);
+        app.send_vk_down(b'D');
+        app.send_vk_down(VirtualKey::Up.as_u8());
+        expect(&mut app, RIGHT | JUMP | DEFEND, "everything");
+        for pad in [3, 4] {
+            assert_eq!(app.pad_button(pad, 9, true), None, "nothing pauses it");
+            assert_eq!(app.pad_button(pad, 8, true), Some(VirtualKey::Escape));
+            app.pad_button(pad, 8, false);
+        }
+    }
+
+    // The buttons of a gamepad do what its player has made of them.
+    let (mut app, mut tick) = alone_in(true);
+    let players = &mut app.router.control_cfg.players;
+    Device::Pad(0).give_to(&mut players[1]);
+    set_pad_button(&mut players[1], CtrlAction::Attack, 3);
+    app.pad_button(1, 3, true);
+    assert_eq!(tick(&mut app), ATTACK);
+}
+
 /// A page lets go of everything again and again while it covers the match with something else. It
 /// does not say where the sticks and the fingers are in the meantime.
 #[test]
 fn letting_go_covers_every_device_until_the_page_tells_about_it_again() {
     for rollback in [false, true] {
-        let mut app = alone();
-        if rollback {
-            assert!(app.rollback_start());
-        } else {
-            app.rollback_end();
-            let mut slots = [0; 8];
-            slots[0] = fighter(DAVIS, 1);
-            slots[4] = fighter(FREEZE, 2) | COMPUTER;
-            begin_lockstep(&mut app, &versus(slots, 5000));
-        }
-        let mut frame = 0;
-        let mut tick = |app: &mut Lf2App| {
-            frame += 1;
-            if !rollback {
-                let keys = app.online_input() as u8;
-                assert_eq!(app.online_step(frame, [u32::from(keys), 0, 0, 0]), 1);
-                return keys;
-            }
-            app.step_one_tick();
-            let feed = &mut app.rollback.as_mut().unwrap().session.spectator;
-            let tick = std::iter::from_fn(|| feed.pop_ready(u32::MAX)).last();
-            tick.expect("nobody else is in the match").inputs[0]
-        };
+        let (mut app, mut tick) = alone_in(rollback);
         app.set_touch_size(915.0, 412.0);
         let (attack, pause) = (app.touch_layout().keys[0], app.touch_layout().pause);
         let touch = |app: &mut Lf2App, phase| app.touch(1, phase, attack.x, attack.y);

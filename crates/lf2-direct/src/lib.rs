@@ -16,6 +16,7 @@ mod addresses;
 mod crypto;
 mod lines;
 mod link;
+mod names;
 mod near;
 mod stun;
 mod words;

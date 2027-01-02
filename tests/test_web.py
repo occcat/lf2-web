@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EDITIONS = ("vanilla", "ntsd", "ver1", "ver2", "ver3")
 
 
-def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> bytes:
-    """Build a minimal valid Win32 PE32 binary embedding named RT_BITMAP (type 2) DIB resources."""
+def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]], kind: int = 2) -> bytes:
+    """Build a minimal valid Win32 PE32 binary embedding named DIB resources, by default RT_BITMAP (type 2)."""
     rsrc_rva = 0x2000
     rsrc_file_off = 0x200
 
@@ -61,9 +61,9 @@ def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> byt
             dib_blobs += b"\x00"
 
     rsrc = bytearray()
-    # Level 1: 0 named, 1 ID entry (type = 2 -> lvl2)
+    # Level 1: 0 named, 1 ID entry (the type -> lvl2)
     rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
-    rsrc += struct.pack("<II", 2, 0x80000000 | lvl2_off)
+    rsrc += struct.pack("<II", kind, 0x80000000 | lvl2_off)
     # Level 2: N named entries, 0 ID entries
     rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, n, 0)
     for i in range(n):

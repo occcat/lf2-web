@@ -15,7 +15,8 @@ const LETTER_W: i32 = 8;
 /// The width of a Chinese character, and its height.
 const GLYPH_W: i32 = 12;
 
-type Glyph = [&'static str; 12];
+/// The dots of a character: lines of `#` and `.`.
+pub type Glyph = [&'static str; 12];
 
 /// Every Chinese character that is used.
 const GLYPHS: [(char, Glyph); 39] = [
@@ -684,14 +685,15 @@ const GLYPHS: [(char, Glyph); 39] = [
     ),
 ];
 
-fn glyph(c: char) -> Option<&'static Glyph> {
+/// The dots of `c`, if one of the texts here needs it. For hosts that write something themselves.
+pub fn chinese_glyph(c: char) -> Option<&'static Glyph> {
     let known = GLYPHS.iter().find(|(known, _)| *known == c);
     known.map(|(_, dots)| dots)
 }
 
 /// How wide [`draw_room_text`] makes `text`.
 pub(crate) fn room_text_width(text: &str) -> i32 {
-    let width = |c| glyph(c).map_or(LETTER_W, |_| GLYPH_W);
+    let width = |c| chinese_glyph(c).map_or(LETTER_W, |_| GLYPH_W);
     text.chars().map(width).sum()
 }
 
@@ -706,12 +708,14 @@ pub(crate) fn draw_room_text(
     let mut rest = text;
     while !rest.is_empty() {
         // A run of letters is one command, as elsewhere.
-        let end = rest.find(|c| glyph(c).is_some()).unwrap_or(rest.len());
+        let end = rest
+            .find(|c| chinese_glyph(c).is_some())
+            .unwrap_or(rest.len());
         let (letters, others) = rest.split_at(end);
         renderer.draw_text(letters, x, y, r, g, b, 1, false);
         x += room_text_width(letters);
         let mut others = others.chars();
-        if let Some(dots) = others.next().and_then(glyph) {
+        if let Some(dots) = others.next().and_then(chinese_glyph) {
             // The letters are 8 dots high. The characters stand out on both sides, as on the page.
             draw_label(renderer, dots, x, y - 2, (r, g, b));
             x += GLYPH_W;
@@ -752,7 +756,7 @@ mod tests {
             "手把",
             "觸控",
         ] {
-            assert!(word.chars().all(|c| glyph(c).is_some()), "{word}");
+            assert!(word.chars().all(|c| chinese_glyph(c).is_some()), "{word}");
         }
         assert_eq!(room_text_width("Sync (同步方式): "), 9 * 8 + 4 * 12);
         assert_eq!(room_text_width("Sync: "), 6 * 8);

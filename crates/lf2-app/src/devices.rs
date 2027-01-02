@@ -580,6 +580,15 @@ impl Lf2App {
         }
     }
 
+    /// Lets go of everything, because the player has to do with the host instead of the game now.
+    pub fn let_go_of_everything(&mut self) {
+        self.online_clear_input();
+        self.rollback_clear_input();
+        if !self.is_online() {
+            self.release_devices();
+        }
+    }
+
     /// Lets go of all that is down on any device, also of a stick that stays where it is. It counts
     /// again when the host tells about it again. A finger has to touch the screen again.
     pub(crate) fn release_devices(&mut self) {

@@ -296,6 +296,11 @@ impl Lf2App {
         self.online.active || self.rollback.is_some()
     }
 
+    /// Whether Escape leaves an online match that has no room, because the other player is gone.
+    pub fn can_leave_match(&self) -> bool {
+        self.rollback.as_ref().is_some_and(|rb| rb.can_leave())
+    }
+
     /// The seat of this computer during a match of a room, whichever way it stays in step.
     fn room_seat(&self) -> Option<usize> {
         if self.online.active {

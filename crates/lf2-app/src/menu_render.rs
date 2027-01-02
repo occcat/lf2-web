@@ -2267,13 +2267,16 @@ pub fn render_non_battle_scene(
     }
 
     render_volume_and_notify_osd(renderer, &router.input, ctx.recording);
-    render_menu_cursor(
-        renderer,
-        ctx.vfs,
-        router.scene,
-        i32::from(router.input.mouse_x),
-        i32::from(router.input.mouse_y),
-    );
+    // A finger hides what it points to, and there is nothing to see once it is gone.
+    if !router.input.devices.is_touching {
+        render_menu_cursor(
+            renderer,
+            ctx.vfs,
+            router.scene,
+            i32::from(router.input.mouse_x),
+            i32::from(router.input.mouse_y),
+        );
+    }
     true
 }
 

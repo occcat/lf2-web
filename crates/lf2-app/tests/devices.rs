@@ -8,7 +8,7 @@ use lf2_app::scenes::title::TitleScene;
 use lf2_app::touch::TouchLayout;
 use lf2_app::{HostCallbackEvent, Lf2App, OptionsSubstate, SceneId, TouchPhase};
 use lf2_core::{CtrlAction, Edition, VirtualKey};
-use lf2_render::Rect;
+use lf2_render::{encode_bmp_24bpp_dims, Rect};
 use lf2_testkit::synthetic::synthetic_vfs;
 
 const FIREN: i32 = 7;
@@ -514,6 +514,14 @@ fn sliding_over_a_menu_is_a_direction() {
     let slot = |phone: &Phone| phone.app.router.char_select.slots[0];
     assert!(slot(&phone).joined);
     let before = slot(&phone).roster_idx;
+    let explains = |phone: &mut Phone| {
+        assert_eq!(
+            phone.json()["explainsSliding"],
+            phone.app.touch_view().explains_sliding
+        );
+        phone.app.touch_view().explains_sliding
+    };
+    assert!(explains(&mut phone), "nobody has slid yet");
     // Back and forth, in one go. It ends where it began, but it is no click any more.
     let mut seen = Vec::new();
     phone.touch(1, TouchPhase::Down, card);
@@ -530,6 +538,7 @@ fn sliding_over_a_menu_is_a_direction() {
         "{seen:?}"
     );
     assert_eq!(seen, [before, first, first, second, first, before]);
+    assert!(!explains(&mut phone), "the player knows now");
     let step = |phone: &Phone| phone.app.router.char_select.seat_step(0);
     assert_eq!(step(&phone), SeatStep::Fighter, "not confirmed");
     // The same place without sliding confirms, unless the system takes the finger away.
@@ -539,6 +548,27 @@ fn sliding_over_a_menu_is_a_direction() {
     assert_eq!(step(&phone), SeatStep::Fighter);
     phone.tap(card);
     assert_eq!(step(&phone), SeatStep::Team);
+}
+
+/// It would stay where the finger was last, which says nothing.
+#[test]
+fn a_finger_has_no_cursor() {
+    let mut app = app();
+    let cursor = encode_bmp_24bpp_dims(16, 16, &[255; 16 * 16 * 4]).unwrap();
+    app.vfs.write_file("data/ui/LF2_CURSOR.bmp", cursor);
+    let mut phone = Phone::new(app);
+    let drawn = |phone: &mut Phone| {
+        phone.app.step_one_tick();
+        phone.app.render();
+        phone.app.renderer.commands().len()
+    };
+    phone.app.set_mouse(300, 20, 0);
+    let with_cursor = drawn(&mut phone);
+    let same = phone.on_picture(300, 20);
+    phone.touch(1, TouchPhase::Down, same);
+    assert_eq!(drawn(&mut phone), with_cursor - 1);
+    phone.touch(1, TouchPhase::Up, same);
+    assert_eq!(drawn(&mut phone), with_cursor - 1);
 }
 
 #[test]
@@ -611,6 +641,31 @@ fn a_screen_that_turns_has_no_fingers() {
     let stick = phone.app.touch_layout().stick;
     phone.touch(1, TouchPhase::Down, (stick.x + 0.5 * stick.r, stick.y));
     assert!(phone.is_down(CtrlAction::Right));
+}
+
+#[test]
+fn a_host_with_something_else_to_do_takes_the_fingers_off() {
+    let mut phone = Phone::new(fight());
+    let (stick, attack) = (phone.layout.stick, phone.layout.keys[0]);
+    phone.touch(1, TouchPhase::Down, (stick.x + 0.9 * stick.r, stick.y));
+    phone.touch(2, TouchPhase::Down, (attack.x, attack.y));
+    phone.app.step_one_tick();
+    let view = phone.app.touch_view();
+    assert!(view.in_match && view.runs && view.has_pause && !view.has_back);
+    assert_eq!(view.keys_down, [true, false, false]);
+    assert!(!view.explains_sliding);
+    phone.app.let_go_of_everything();
+    for _ in 0..2 {
+        let view = phone.app.touch_view();
+        assert!(!view.runs && view.knob == (0.0, 0.0));
+        assert_eq!(view.keys_down, [false; 3]);
+        assert!(!phone.is_down(CtrlAction::Attack));
+        phone.app.step_one_tick();
+    }
+    // What the host does for the finger is no reason to hide the keys.
+    phone.app.tap_key(VirtualKey::F1);
+    ticks_until(&mut phone.app, |app| app.world.battle_paused);
+    assert!(phone.app.shows_touch_keys());
 }
 
 /// What is not there is not drawn, and a finger finds nothing in its place.

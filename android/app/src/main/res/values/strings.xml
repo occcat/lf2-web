@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="unpacking">Unpacking the game files… %1$d%%</string>
+    <string name="unpacking_failed">The game files could not be unpacked</string>
+    <string name="unpacking_failed_because">Maybe there is not enough space: %1$s are free.\n\n%2$s</string>
+    <string name="again">Try again</string>
+    <string name="close">Close</string>
+    <string name="choose">Which version do you want to play?</string>
+    <string name="borrowed">%1$s (from an online room)</string>
+    <string name="type">Type here</string>
+    <string name="cannot_run">The game cannot run</string>
+
+    <string name="edition_vanilla">Official original</string>
+    <string name="edition_ver1">Kate: classic mode</string>
+    <string name="edition_ver2">Kate: hidden mode I</string>
+    <string name="edition_ver3">Kate: hidden mode II</string>
+    <string name="edition_ntsd">NTSD 2.4</string>
+</resources>

@@ -431,7 +431,8 @@ fn start_scale(event_loop: &ActiveEventLoop, requested: u32) -> f64 {
     let screen = monitor.size();
     let ui_scale = monitor.scale_factor();
     let scale = fitting_scale(requested, (screen.width, screen.height), ui_scale);
-    if scale < f64::from(requested) {
+    // A phone has one size for everything.
+    if scale < f64::from(requested) && !cfg!(target_os = "android") {
         let px = |px: u32| (f64::from(px * requested) * ui_scale).round();
         eprintln!(
             "[lf2-desktop] --scale {requested} needs {}x{} pixels at a display scaling of {:.0}%, the screen has {}x{}. Using {scale:.2}",

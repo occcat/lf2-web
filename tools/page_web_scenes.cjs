@@ -645,6 +645,121 @@ async function online({page, album, edition, url, browser}) {
   }
 }
 
+// Plays with a gamepad that the page is made to believe in: the menus, a match, buttons of its own, and a room.
+async function gamepad({page, album, edition, url, browser}) {
+  const A = 0, X = 2, BACK = 8, START = 9, RIGHT = 15;
+  const hold = (button, down) => page.run((button, down) => { window.__pad.buttons[button].pressed = down; }, button, down);
+  const tap = async button => {
+    await hold(button, true);
+    await sleep(70);
+    await hold(button, false);
+    await sleep(90);
+  };
+  const push = x => page.run(x => { window.__pad.axes[0] = x; }, x);
+  const where = async () => (await page.state()).fighters.find(({owner}) => owner === 0)?.x;
+  // How far the first player goes in half a second.
+  const moved = async () => {
+    const from = await where();
+    await sleep(500);
+    return Math.abs(await where() - from);
+  };
+  const walks = async (name, wanted) => {
+    const way = await moved();
+    await album.game(page, name, [way > 5 !== wanted && `the fighter moved by ${way}`]);
+  };
+  const plugIn = () => page.run(() => {
+    const buttons = Array.from({length: 17}, () => ({pressed: false, touched: false, value: 0}));
+    window.__pad = {index: 0, id: 'made up', connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons};
+    navigator.getGamepads = () => [window.__pad, null, null, null];
+  });
+  const guide = () => page.run(`document.getElementById('keyGuide').innerText.replace(/\\s+/g, '')`);
+
+  await page.start(url);
+  await plugIn();
+  await tap(X);
+  await inScene(page, 'modes');
+  await pageShot(page, album, 'plugged in', [await textOf(page, '#toast') !== '手柄已接上' && 'the page does not say so']);
+  await tap(X);
+  await inScene(page, 'players');
+  for (const button of [X, X, RIGHT, X, A, A, A, A, A]) await tap(button);
+  await addComputers(page, 1, 'vs');
+  await page.click(...option('fight', true));
+  await inScene(page, 'battle');
+  await sleep(1000);
+  await push(1);
+  await sleep(200);
+  await walks('the stick is pushed', true);
+  await push(0);
+  await tap(START);
+  await album.game(page, 'Start pauses', [!(await page.state()).paused && 'the match goes on']);
+  await page.run('window.__lf2ShowKateModal()');
+  await tap(START);
+  await pageShot(page, album, 'the page covers the match', [!(await page.state()).paused && 'the match goes on']);
+  await tap(BACK);
+  await pageShot(page, album, 'Back closes what covers it', [await page.run('!!document.querySelector("dialog[open]")') && 'it is still open',
+    !(await page.state()).inBattle && 'it ends the match as well']);
+  await tap(BACK);
+  await page.until('!window.__lf2KateWeb.getState().inBattle', 'the end of the match', 8000);
+
+  await page.start(url);
+  await plugIn();
+  await tap(RIGHT);
+  const keyboard = await guide();
+  await page.click(...titleRow(edition, 2));
+  await inScene(page, 'options');
+  await page.click(200, 148); // The right half of what player 1 plays with.
+  await album.game(page, 'player 1 takes the gamepad');
+  await page.click(597, 456);
+  await sleep(400);
+  const own = await guide();
+  await pageShot(page, album, 'the keys of the gamepad', [keyboard !== '移动WASD攻击J跳跃K防御L' && `the keys were ${keyboard}`,
+    own !== '手柄1移动↑←↓→攻击X跳跃A防御B' && `the keys are ${own}`]);
+
+  const relay = await startRelay(), guest = await browser.open();
+  try {
+    await guest.start(url);
+    for (const sync of ['rollback', 'lockstep']) {
+      await page.start(url);
+      await plugIn();
+      await enterRoom(page, relay, '手柄');
+      await inLobby(page);
+      if (sync === 'lockstep') {
+        await page.run(`const sync = document.getElementById('net-sync'); sync.value = 0; sync.dispatchEvent(new Event('change'))`);
+        await page.until(`document.getElementById('net-sync').value === '0'`, 'the rules', 5000);
+      }
+      await enterRoom(guest, relay, '客人', await textOf(page, '#netCopy strong'));
+      await inLobby(guest);
+      await sleep(400);
+      for (const who of [guest, page]) await who.clickOn('#netReady');
+      await page.until('!document.getElementById("netStart").disabled', 'everybody to be ready', 30000);
+      await page.send('Page.bringToFront');
+      await page.clickOn('#netStart');
+      await page.until('!document.getElementById("onlineModal").open && window.__lf2KateWeb.getState().scene === 4', 'the match', 60000);
+      await sleep(1000);
+      await push(-0.6); // All the way is running, which goes on by itself.
+      await sleep(300);
+      await walks(`${sync}: the stick is pushed`, true);
+      await tap(BACK);
+      await sleep(700);
+      const stopped = await moved();
+      await pageShot(page, album, `${sync}: Back opens the room`, [!await page.run('document.getElementById("onlineModal").open') && 'it does not',
+        stopped > 5 && `the fighter moved by ${stopped} behind it`]);
+      await tap(BACK);
+      await sleep(300);
+      await walks(`${sync}: Back again, and it goes on walking`, true);
+      await push(0);
+      await page.clickOn('#onlineToggle');
+      await page.clickOn('#netLeave');
+      for (const who of [page, guest]) await who.until('document.getElementById("netCreate") || document.getElementById("netLeave")', 'the end of the match', 10000);
+      await guest.run('document.getElementById("netLeave")?.click()');
+      await guest.until('document.getElementById("netCreate")', 'the first window', 10000);
+    }
+  } finally {
+    await guest.close();
+    await Promise.race([relay.close().catch(() => {}), sleep(1000)]);
+  }
+}
+
 // How online matches end, for both sides: decided, lost, after a break in the connection, and because somebody is gone.
 async function netplay({page, album, url, browser}) {
   // The clock of the relay sets the pace of the matches, so this can hurry them or hold them.
@@ -852,4 +967,4 @@ async function netplay({page, album, url, browser}) {
   }
 }
 
-module.exports = {boot, layout, panels, paths, controls, accidents, online, netplay};
+module.exports = {boot, layout, panels, paths, controls, accidents, online, netplay, gamepad};

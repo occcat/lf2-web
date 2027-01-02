@@ -242,7 +242,7 @@ class WebTests(unittest.TestCase):
         self.run_build_engine("--qa")
         record = self.root / "target/builds.json"
         builds = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js", "qa.wasm"})
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js", "gamepads.js", "qa.wasm"})
         self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
         self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
 
@@ -890,7 +890,8 @@ class WebTests(unittest.TestCase):
         rules = re.findall(rf"^  function (?:{names})\(.*?^  }}$", html, re.S | re.M)
         self.assertEqual(len(rules), 8)
         rules.append(re.search(r"^  const KEY_NAMES = .*?^  };$", html, re.S | re.M)[0])
-        rules.append(re.search(r"^  let playerKeys = .*?;$", html, re.M)[0])
+        rules += re.findall(r"^  (?:let player(?:Keys|Devices)|const (?:PAD_KEY_NAMES|padName)) = .*?;$", html, re.M)
+        self.assertEqual(len(rules), 13)
         checks = """
         const assert = require('node:assert/strict');
         const elements = {keyGuide: {}, keyPresetSelect: {value: '0'}};
@@ -921,8 +922,19 @@ class WebTests(unittest.TestCase):
         syncKeys({p1Preset: 2, playerKeys: [wasd, ...vanilla.slice(1)]});
         assert.equal(redrawn, 4);
         assert.equal(guide(), '|移动 [W][A][S][D]||攻击 [J]||跳跃 [K]||防御 [L]|');
-        syncKeys({p1Preset: 2, playerKeys: [[0, 1003, ...wasd.slice(2)], ...vanilla.slice(1)]});
-        assert.equal(getPlayerKeySummary(0), '未设置 A 手柄 4 D 移动 ｜ J 攻 / K 跳 / L 防');
+        syncKeys({p1Preset: 2, playerKeys: [[0, ...wasd.slice(1)], ...vanilla.slice(1)]});
+        assert.equal(getPlayerKeySummary(0), '未设置 A S D 移动 ｜ J 攻 / K 跳 / L 防');
+
+        // The buttons of a gamepad have the names that the controls screen has for them.
+        const pad = [1012, 1013, 1014, 1015, 1002, 1000, 1005];
+        const mixed = {p1Preset: 2, playerKeys: [pad, wasd], playerDevices: ['pad2', 'keyboard', 'keyboard', 'keyboard']};
+        redrawn = 0;
+        syncKeys(mixed);
+        syncKeys(structuredClone(mixed));
+        assert.equal(redrawn, 2);
+        assert.equal(guide(), '|手柄 2||移动 [↑][←][↓][→]||攻击 [X]||跳跃 [A]||防御 [RB]|');
+        assert.deepEqual([0, 1].map(getPlayerKeySummary), ['手柄 2：↑←↓→ 移动 ｜ X 攻 / A 跳 / RB 防', 'WASD 移动 ｜ J 攻 / K 跳 / L 防']);
+        assert.equal(commandKeys('防 → 前 攻').replace(/<.*?>/g, ''), 'RB → → X');
         """
         subprocess.run(["node"], input="\n".join(rules) + checks, encoding="utf-8", check=True, timeout=10)
 

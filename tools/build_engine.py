@@ -21,7 +21,7 @@ WASM_LIB = "lf2_wasm.wasm"
 WASM_QA_PROFILE = "wasm-qa"
 DESKTOP_PROFILE = "desktop"
 # 原样复制进 dist/ 的网页文件。加载器另外改名为 lf2_kate.js。
-WEB_FILES = ("index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js")
+WEB_FILES = ("index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js", "gamepads.js")
 WASM_OPT_FLAGS = [
     "-Oz",
     "--enable-bulk-memory",

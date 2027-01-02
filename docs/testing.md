@@ -33,6 +33,7 @@ node --check web/assets.js
 node --check web/share.js
 node --check web/direct.js
 node --check web/online.js
+node --check web/gamepads.js
 for script in relay/*.mjs tests/qa_*.cjs tools/*.cjs crates/*/*.cjs; do node --check "$script"; done
 npm ci --prefix relay --ignore-scripts --no-audit --no-fund
 npm test --prefix relay
@@ -60,6 +61,7 @@ cmp web/assets.js dist/assets.js
 cmp web/share.js dist/share.js
 cmp web/direct.js dist/direct.js
 cmp web/online.js dist/online.js
+cmp web/gamepads.js dist/gamepads.js
 cmp web/lf2_loader.js dist/lf2_kate.js
 node --check dist/lf2_kate.js
 node --check target/qa/qa.cjs
@@ -242,6 +244,7 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 | `backgrounds` | 全部背景的两端、中间、前景角落和动画阶段，与按数据文件独立合成的参照逐像素比较 |
 | `layout`、`panels`、`controls` | 桌面到手机的窗口尺寸、真实像素比、各个面板、快速开始、功能键和三套键位 |
 | `paths`、`accidents` | 三条渲染路径互相比较，开关来回切换、显卡重置、切换标签页和改变窗口大小 |
+| `gamepad` | 用假手柄从标题走到对局、暂停和退出，给 1P 选手柄之后页面上的键位，联机时用 Back 打开和关上房间面板，回滚和锁步各一局，自动在本机启动一个联机服务 |
 | `online` | 联机窗口、从一人到满员的房间、没下载完就点准备、版本不同、断线，自动在本机启动一个联机服务 |
 | `netplay` | 连接慢时在准备区紧接着改两次，联机对局的结算、掉线后恢复、中途退出，两端各自控制自己的角色，对局停在同一帧时比较两端的画面。这些都用锁步。另有一局回滚，客人掉线时两端都留在对局里，连回来以后打到出结果 |
 | `fights` | 每名角色的头像与血条，2 至 8 人的对局和结算榜，对局中的全部功能键 |
@@ -253,7 +256,7 @@ node tools/page_shots.cjs backgrounds --out target/shots --editions ver1 --only 
 | `stages` | 每一关每一小关的开场、过关箭头、换章和谢幕，需要 `--qa` |
 | `others` | 生存各波、闯关失败、演示、淘汰赛、混战、两间点唱机房间，生存需要 `--qa` |
 
-- 需要有独立显卡或核显的机器，没有真实显卡时会报「GPU 没有画这个画面」。`online` 还需要先安装 `relay` 的依赖。Chrome 不在默认位置时用环境变量 `CHROME_PATH` 指定。
+- 需要有独立显卡或核显的机器，没有真实显卡时会报「GPU 没有画这个画面」。`online` 和 `gamepad` 还需要先安装 `relay` 的依赖。Chrome 不在默认位置时用环境变量 `CHROME_PATH` 指定。
 - 本机 `dist/` 要有网页构建产物。游戏资源不在同一个目录时用 `--assets` 指定。
 - 第一行输出写明网页和引擎是从哪个提交构建的、在不在 `main` 上，`<组>.run.json` 里也有一份，报告问题时照抄。依据是 `tools/build_engine.py` 构建时写的 `target/builds.json`；构建之后切换过提交不影响，产物被换过就显示 `an unknown commit`。文件里的 `loaded` 是引擎实际载入过的版本。
 - 随机角色、随机地图和菜单壁纸由种子决定，默认 `--seed 1`。种子相同时出场的角色和地图相同，对局里每张截图停在哪一帧仍可能差几帧。
@@ -417,12 +420,14 @@ cargo test -p lf2-app --locked --test devices --test options_mouse
 cargo test -p lf2-app --locked --test room_rollback a_gamepad
 cargo test -p lf2-app --locked --test room_rollback letting_go
 cargo test -p lf2-desktop --locked gamepads
+node --test tests/gamepads.test.cjs
 ```
 
 - `devices` 像外壳那样报告手柄和手指，由引擎的逐帧推进完成其余部分：手柄走完菜单、每个手柄各是一名玩家、推到底真的跑起来、Start 和 Back、拔掉时松开一切、在控制设定里选装置改键存盘再读回，以及越界编号、NaN 和多余手指不起作用。
 - `touch` 检查 20:9、16:9、4:3 和竖着拿的屏幕，各配大中小三种键和左右互换：全部在屏幕里、互不重叠、画面尽量大。
 - `room_rollback` 的 `a_gamepad…` 用键盘、手柄和触屏各打同一局，回滚和锁步下每一帧发出的输入和状态摘要都要相同。`letting_go…` 检查对局被面板盖住时：清输入后一直推着的摇杆和按着的手指都不再起作用，外壳再报告一次才重新生效。
 - `gamepads` 是桌面端从系统到引擎的那一段：同一件事说两遍只算一次，窗口不在最前面时不听。
+- `gamepads.test.cjs` 是[网页](../web/gamepads.js)从浏览器到引擎的那一段：谁先用谁排前面，总停在一头的轴不算数，被面板盖住或切走时全部松开，回来后方向接着走、攻击要重按，以及拔掉和换一个。浏览器和引擎都是假的。[逐场景截图](#逐场景截图)的 `gamepad` 组在真实浏览器里塞一个假手柄，走菜单、对局、控制设定和联机房间。
 
 **这些不经过真手柄。** `gilrs` 读系统手柄的那一小段只有按键对照表有用例。发布前最好接一个真手柄走一遍：插拔、菜单、对局、切到别的窗口再切回来。Windows 自带的输入注入接口（`InputInjector`）造出的手柄 `gilrs` 看不到，不能代替。Windows 只把手柄的输入给最前面的窗口，先确认那是游戏。
 

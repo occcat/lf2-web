@@ -1925,6 +1925,8 @@
     if (!rafRunning) return;
     rafId = global.requestAnimationFrame(frameStep);
     if (!wasmExports || framesHeld) return;
+    // What the gamepads do now is for the frames that follow.
+    if (typeof Module.readDevices === 'function') Module.readDevices();
     // An online room plays the frames whose time has come, so that they are in this picture.
     if (typeof Module.beforeFrame === 'function') Module.beforeFrame(nowMs);
     if (typeof wasmExports.lf2_frame_tick === 'function') {

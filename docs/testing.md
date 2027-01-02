@@ -415,12 +415,13 @@ cargo test -p lf2-app --locked --lib devices
 cargo test -p lf2-app --locked --lib touch
 cargo test -p lf2-app --locked --test devices --test options_mouse
 cargo test -p lf2-app --locked --test room_rollback a_gamepad
+cargo test -p lf2-app --locked --test room_rollback letting_go
 cargo test -p lf2-desktop --locked gamepads
 ```
 
 - `devices` 像外壳那样报告手柄和手指，由引擎的逐帧推进完成其余部分：手柄走完菜单、每个手柄各是一名玩家、推到底真的跑起来、Start 和 Back、拔掉时松开一切、在控制设定里选装置改键存盘再读回，以及越界编号、NaN 和多余手指不起作用。
 - `touch` 检查 20:9、16:9、4:3 和竖着拿的屏幕，各配大中小三种键和左右互换：全部在屏幕里、互不重叠、画面尽量大。
-- `room_rollback` 里的那一条用键盘、手柄和触屏各打同一局，回滚和锁步下每一帧发出的输入和状态摘要都要相同。
+- `room_rollback` 的 `a_gamepad…` 用键盘、手柄和触屏各打同一局，回滚和锁步下每一帧发出的输入和状态摘要都要相同。`letting_go…` 检查对局被面板盖住时：清输入后一直推着的摇杆和按着的手指都不再起作用，外壳再报告一次才重新生效。
 - `gamepads` 是桌面端从系统到引擎的那一段：同一件事说两遍只算一次，窗口不在最前面时不听。
 
 **这些不经过真手柄。** `gilrs` 读系统手柄的那一小段只有按键对照表有用例。发布前最好接一个真手柄走一遍：插拔、菜单、对局、切到别的窗口再切回来。Windows 自带的输入注入接口（`InputInjector`）造出的手柄 `gilrs` 看不到，不能代替。Windows 只把手柄的输入给最前面的窗口，先确认那是游戏。

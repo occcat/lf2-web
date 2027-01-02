@@ -6,6 +6,7 @@
 
 use crate::devices::{PAD_BACK, PAD_START, PUSHED_FULLY, TOUCH};
 use crate::engine::Lf2App;
+use crate::scenes::SceneId;
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use std::fmt::Write;
 
@@ -242,15 +243,10 @@ impl TouchScreen {
         self.button_area(button).is_near(x, y, margin)
     }
 
-    fn role(&self, x: f32, y: f32, in_match: bool) -> Role {
-        let corner = if in_match {
-            Button::Pause
-        } else {
-            Button::Back
-        };
-        let buttons = [Button::Menu, corner].into_iter();
-        if let Some(button) = (buttons.into_iter()).find(|&button| self.is_on_button(button, x, y))
-        {
+    /// `other` is the button that is there beside the one for the menu.
+    fn role(&self, x: f32, y: f32, in_match: bool, other: Option<Button>) -> Role {
+        let mut buttons = [Some(Button::Menu), other].into_iter().flatten();
+        if let Some(button) = buttons.find(|&button| self.is_on_button(button, x, y)) {
             return Role::Button(button);
         }
         let layout = &self.layout;
@@ -318,11 +314,15 @@ impl Lf2App {
     }
 
     /// How large the screen is, or the part of it that nothing else covers. Fingers and the picture
-    /// are where [`Self::touch_layout`] says from then on.
+    /// are where [`Self::touch_layout`] says from then on. A finger that is down when the size
+    /// changes does nothing more until it touches the screen again.
     pub fn set_touch_size(&mut self, width: f32, height: f32) {
         if self.touch.size != (width, height) {
             self.touch.size = (width, height);
             self.touch.arrange();
+            if !self.touch.fingers.is_empty() {
+                self.release_fingers();
+            }
         }
     }
 
@@ -336,6 +336,16 @@ impl Lf2App {
         self.router.input.devices.is_touching
     }
 
+    /// The button that is there beside the one for the menu. A match of a room does not pause, and
+    /// nothing comes before the title.
+    fn other_button(&self) -> Option<Button> {
+        if self.is_match() {
+            (!self.is_online()).then_some(Button::Pause)
+        } else {
+            (self.router.scene != SceneId::Title).then_some(Button::Back)
+        }
+    }
+
     /// Something happens to a finger. Returns whether the player asks for the menu of the host.
     ///
     /// During a match there are the stick and the keys. In a menu of the game a finger is the mouse,
@@ -346,12 +356,12 @@ impl Lf2App {
             return false;
         }
         self.router.input.devices.touch();
-        let in_match = self.is_match();
+        let (in_match, other) = (self.is_match(), self.other_button());
         let known = self.touch.fingers.iter().position(|&(id, _)| id == finger);
         let mut asks_for_menu = false;
         match (phase, known) {
             (TouchPhase::Down, None) if self.touch.fingers.len() < MAX_FINGERS => {
-                let role = self.touch.role(x, y, in_match);
+                let role = self.touch.role(x, y, in_match, other);
                 self.touch.fingers.push((finger, role));
                 if let Role::Mouse(..) = role {
                     self.point_at(x, y, 0);
@@ -384,8 +394,11 @@ impl Lf2App {
                         // There is no pointer over the page when nobody touches it.
                         self.router.input.mouse_leaves();
                     }
+                    // The button may be gone by now.
                     Role::Button(button)
-                        if phase == TouchPhase::Up && self.touch.is_on_button(button, x, y) =>
+                        if phase == TouchPhase::Up
+                            && (button == Button::Menu || other == Some(button))
+                            && self.touch.is_on_button(button, x, y) =>
                     {
                         match button {
                             Button::Menu => asks_for_menu = true,
@@ -404,7 +417,11 @@ impl Lf2App {
 
     /// Lets go of everything, because the screen is not for the game any more.
     pub fn release_fingers(&mut self) {
-        self.touch.fingers.clear();
+        let fingers = std::mem::take(&mut self.touch.fingers);
+        let is_mouse = |role: &Role| matches!(role, Role::Mouse(..) | Role::Swipe(..));
+        if fingers.iter().any(|(_, role)| is_mouse(role)) {
+            self.router.input.mouse_leaves();
+        }
         self.router.input.on_mouse_left(false);
         self.follow_fingers();
         self.router.input.stop_runs();
@@ -444,7 +461,8 @@ impl Lf2App {
         );
     }
 
-    /// All that a page needs to draw the keys, for a screen of this size.
+    /// All that a page needs to draw the keys, for a screen of this size. `pause` and `back` are
+    /// `null` while they are not there.
     pub fn touch_json(&mut self, width: f32, height: f32) -> String {
         self.set_touch_size(width, height);
         let (touch, layout) = (&self.touch, &self.touch.layout);
@@ -477,7 +495,14 @@ impl Lf2App {
                 touch.is_key_down(at),
             );
         }
-        let (menu, pause, back) = (area(layout.menu), area(layout.pause), area(layout.back));
+        let other = self.other_button();
+        let if_there = |button, place| match other == Some(button) {
+            true => area(place),
+            false => "null".to_string(),
+        };
+        let menu = area(layout.menu);
+        let pause = if_there(Button::Pause, layout.pause);
+        let back = if_there(Button::Back, layout.back);
         let _ = write!(out, "],\"menu\":{menu},\"pause\":{pause},\"back\":{back}}}");
         out
     }

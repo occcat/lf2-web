@@ -419,6 +419,8 @@ impl MenuRouter {
         snap.p1_up_vk = self.control_cfg.players[0].keys[1];
         snap.player_keys =
             std::array::from_fn(|player| (self.input.devices).key_codes(&self.control_cfg, player));
+        snap.player_devices =
+            std::array::from_fn(|player| (self.input.devices).in_use(&self.control_cfg, player));
         snap.in_battle = self.scene == SceneId::Battle;
         snap.stage_mode = self.char_select.selected_mode == GameMode::Stage;
         snap.lf2net = self.input.cheat_lf2net;
@@ -514,7 +516,7 @@ mod tests {
         let crate::state_json::tests::TestJson::Obj(obj) = parsed else {
             panic!("expected top-level JSON object");
         };
-        assert_eq!(obj.len(), 56);
+        assert_eq!(obj.len(), 57);
         assert_eq!(
             obj["scene"],
             crate::state_json::tests::TestJson::Int(SceneId::BattleSetup.as_i32() as i64)

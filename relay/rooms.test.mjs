@@ -981,14 +981,14 @@ test('a rollback match takes two hours at most', () => {
   assert.equal(team[0].last('ended').reason, '达到本局时长上限');
 });
 
-// A rollback match of four players, each on another transport.
-async function mixed(t) {
+// A rollback match of four players, each on another transport. All of them can do what `also` says.
+async function mixed(t, also = {rtc: 1}) {
   const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
   t.after(s.close);
   const team = await Promise.all(['ws', 'http', 'tcp', 'udp'].map((k, i) => client(t, k, [s.port, s.port, s.tcpPort, s.udpPort][i])));
   let code;
   for (const [i, c] of team.entries()) {
-    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, rtc: 1, config: {...config, bots: [], rollback: true}});
+    c.send({...base, type: i ? 'join' : 'create', code, rb: 1, ...also, config: {...config, bots: [], rollback: true}});
     const seat = await c.get('seat');
     code ??= seat.code;
   }
@@ -1701,6 +1701,30 @@ test('the longest signal goes through every transport', {timeout: 10000}, async 
     c.send({type: 'signal', game, epoch, to, data});
     assert.deepEqual(await team[to].get('signal'), {type: 'signal', game, epoch, from, data});
   }
+});
+
+test('calls to everybody at once, and from everybody at once, get through over every transport', {timeout: 20000}, async t => {
+  // A page takes up to ten texts for a description, and another message for every address, see web/direct.js.
+  const {team, game, epoch, room} = await mixed(t, {rtc: 1, files: 1}), peers = room.members.map(m => m.peer);
+  const text = (from, n) => from + String(n).padStart(2, '0') + letters(897);
+  const call = (from, to, n) => team[from].send({type: 'signal', game, epoch, to, data: text(from, n)});
+  const hears = async (to, all, count) => {
+    const next = new Map(all.map(from => [from, 0]));
+    for (let n = 0; n < count * all.length; n++) {
+      const {from, data} = await team[to].get('signal');
+      assert.equal(data, text(from, next.get(from)), `${to} from ${from}`);
+      next.set(from, next.get(from) + 1);
+    }
+  };
+  for (const me of team.keys()) {
+    const others = [0, 1, 2, 3].filter(i => i !== me);
+    for (let n = 0; n < 25; n++) for (const to of others) call(me, to, n);
+    await Promise.all(others.map(to => hears(to, [me], 25)));
+    // No more than 48 can be on their way to somebody over UDP.
+    for (let n = 0; n < 14; n++) for (const from of others) call(from, me, n);
+    await hears(me, others, 14);
+  }
+  assert(room.game?.id === game && room.members.every((m, i) => m.peer === peers[i]));
 });
 
 // Sends a packet and returns the answer, or null if there is none until another request is answered.

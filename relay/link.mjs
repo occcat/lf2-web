@@ -87,11 +87,20 @@ export function openLink(transport, host, port) {
       return res.json();
     };
     destroy = () => { if (token) request('DELETE').catch(() => {}); };
+    // The relay takes no more than 4096 bytes in one request, and four long messages are as much.
+    const some = () => {
+      const commands = [];
+      for (let size = 0; queue.length && commands.length < 8; commands.push(queue.shift())) {
+        size += Buffer.byteLength(JSON.stringify(queue[0])) + 1;
+        if (commands.length && size > 4000) break;
+      }
+      return commands;
+    };
     const poll = async () => {
       if (active || stopped) return;
       active = true;
       try {
-        const {events} = await request('POST', {ack, commands: queue.splice(0, 8)});
+        const {events} = await request('POST', {ack, commands: some()});
         for (const item of events) {
           if (item.id !== ack + 1) return link.close();
           ack = item.id;

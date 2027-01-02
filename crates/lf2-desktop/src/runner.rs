@@ -14,7 +14,8 @@ use winit::keyboard::KeyCode;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio::{
-    AudioSink, DesktopAudio, SharedAudioState, TARGET_AUDIO_BUFFER_FRAMES, TARGET_QUEUED_SFX_FRAMES,
+    direct_music, AudioSink, DesktopAudio, SharedAudioState, TARGET_AUDIO_BUFFER_FRAMES,
+    TARGET_QUEUED_SFX_FRAMES,
 };
 use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
@@ -240,7 +241,20 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
+    /// Plays the sound on what there is now, after the system has taken away what it was played on.
+    fn reopen_audio(&mut self) {
+        if let Some(sfx) = self._audio.sfx_mut() {
+            // The game takes back what it has lent to the old one.
+            sfx.close();
+            self.host.stream_sfx(sfx);
+        }
+        self._audio = DesktopAudio::start(Arc::clone(&self.audio_sink), self.cfg.no_audio);
+    }
+
     fn pump_audio_ring(&mut self) {
+        if self._audio.is_lost() {
+            self.reopen_audio();
+        }
         if self._audio.is_silent() {
             return;
         }
@@ -370,9 +384,7 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
             icon::change(win, self.edition());
         }
         while let Some(cmd) = self.host.take_bgm_command() {
-            if let Ok(mut sink) = self.audio_sink.lock() {
-                sink.apply_bgm_command(cmd);
-            }
+            direct_music(&self.audio_sink, cmd);
         }
         keep_going
     }

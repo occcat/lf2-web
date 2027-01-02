@@ -1694,13 +1694,82 @@ test('a signal that names no match goes by the number of the player, between tho
   assert.deepEqual(heard(), [[], [], []]);
 });
 
-test('the longest signal goes through every transport', {timeout: 10000}, async t => {
-  const {team, game, epoch} = await mixed(t);
+test('the longest signal of both kinds goes from every transport to every other one', {timeout: 20000}, async t => {
+  const {team, game, epoch} = await mixed(t, {rtc: 1, files: 1});
   for (const [from, c] of team.entries()) {
-    const to = (from + 1) % 4, data = letters(900, 'abcd'[from]);
-    c.send({type: 'signal', game, epoch, to, data});
-    assert.deepEqual(await team[to].get('signal'), {type: 'signal', game, epoch, from, data});
+    for (const [to, other] of team.entries()) {
+      if (to === from) continue;
+      const data = letters(899, 'abcd'[from]) + to;
+      // One of the match goes by the seat, and one about files by the number of the player, which begins with 1 here.
+      c.send({type: 'signal', game, epoch, to, data});
+      c.send({type: 'signal', to: to + 1, data});
+      assert.deepEqual(await other.get('signal'), {type: 'signal', game, epoch, from, data});
+      assert.deepEqual(await other.get('signal'), {type: 'signal', from: from + 1, data});
+    }
   }
+});
+
+test('signals about files take both, a direct way and files, and those of a match only the former', () => {
+  const able = [{rtc: 1, files: 1}, {rtc: 1}, {files: 1}, {rtc: 1, files: 1}];
+  const {team, prepare} = apart([1, 1, 1, 1], {}, {}, i => able[i]);
+  // Whoever has no files has no number, so nobody can even name him.
+  assert.deepEqual(team[0].last('room').players.map(p => [p.rtc, p.id]), [[1, 1], [1, undefined], [undefined, 3], [1, 4]]);
+  const reached = message => {
+    const pairs = [];
+    for (const [from, p] of team.entries()) {
+      for (const to of team.keys()) {
+        for (const q of team) q.events.length = 0;
+        p.post({...message, type: 'signal', to: message.game ? to : to + 1, data: 'AAAA'});
+        for (const [i, q] of team.entries()) {
+          if (q.last('signal')) pairs.push([from, i]);
+          assert.equal(q.last('error'), undefined, 'nobody is told');
+        }
+      }
+    }
+    return pairs;
+  };
+  assert.deepEqual(reached({}), [[0, 3], [3, 0]]);
+  const g = prepare();
+  assert.deepEqual(reached({}), [[0, 3], [3, 0]]);
+  assert.deepEqual(reached(g), [[0, 1], [0, 3], [1, 0], [1, 3], [3, 0], [3, 1]]);
+});
+
+test('over every transport everybody hears who can send to others directly, also after coming back', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  const open = transport => client(t, transport, {ws: s.port, http: s.port, tcp: s.tcpPort, udp: s.udpPort}[transport]);
+  const hears = async (c, wanted) => {
+    let room;
+    do room = await c.get('room'); while (JSON.stringify(room.players.map(p => [p.rtc ?? 0, p.id ?? 0])) !== JSON.stringify(wanted));
+  };
+  for (const transport of ['tcp', 'udp']) {
+    const [a, b] = [await open(transport), await open(transport)];
+    a.send({...base, type: 'create', config, rtc: 1, files: 1});
+    const {code} = await a.get('seat');
+    b.send({...base, type: 'join', code, rtc: 1});
+    const {ticket} = await b.get('seat'), page = await open('ws');
+    page.send({...base, type: 'join', code, rtc: 1, files: 1});
+    // Only those who can get files have a number.
+    for (const c of [a, b, page]) await hears(c, [[1, 1], [1, 0], [1, 3]]);
+    // What the last one says counts, and the number stays.
+    const again = await open(transport);
+    again.send({...base, type: 'resume', ticket, files: 1});
+    for (const c of [a, again, page]) await hears(c, [[1, 1], [0, 2], [1, 3]]);
+    const {ticket: next} = await again.get('seat'), last = await open(transport);
+    last.send({...base, type: 'resume', ticket: next, rtc: 1, files: 1});
+    for (const c of [a, last, page]) await hears(c, [[1, 1], [1, 2], [1, 3]]);
+  }
+});
+
+test('a signal always fits into one packet over UDP, in both directions', () => {
+  // Otherwise Ordered would give the line up, or the relay would never see the packet. The numbers are larger than any that
+  // there can be.
+  const most = Number.MAX_SAFE_INTEGER, match = {game: letters(12), epoch: most};
+  for (const end of [{from: most}, {to: most}]) {
+    const packet = {id: letters(24), seq: most, data: {type: 'signal', ...match, ...end, data: letters(900)}};
+    assert(Buffer.byteLength(JSON.stringify(packet)) <= 1062, String(Buffer.byteLength(JSON.stringify(packet))));
+  }
+  assert(MAX_DATAGRAM - 1062 >= 170);
 });
 
 test('calls to everybody at once, and from everybody at once, get through over every transport', {timeout: 20000}, async t => {
@@ -1727,11 +1796,29 @@ test('calls to everybody at once, and from everybody at once, get through over e
   assert(room.game?.id === game && room.members.every((m, i) => m.peer === peers[i]));
 });
 
+test('two hundred messages at once are fine, and far more cost the line', {timeout: 10000}, async t => {
+  const s = await listen({port: 0, tcpPort: 0, udpPort: 0});
+  t.after(s.close);
+  for (const [transport, port] of [['tcp', s.tcpPort], ['ws', s.port]]) {
+    const c = await client(t, transport, port);
+    c.send({...base, type: 'create', config, rtc: 1});
+    const {code} = await c.get('seat'), [member] = s.rooms.rooms.get(code).members;
+    for (let n = 0; n < 190; n++) c.send({type: 'signal', to: 1, data: letters(900)});
+    c.send({type: 'ping', time: 7});
+    assert.equal((await c.get('pong')).time, 7);
+    assert(member.peer, transport);
+    for (let n = 0; n < 1000; n++) c.send({type: 'signal', to: 1, data: 'AAAA'});
+    for (const end = Date.now() + 4000; member.peer && Date.now() < end;) await new Promise(done => setTimeout(done, 5));
+    assert.equal(member.peer, null, transport);
+  }
+});
+
 // Sends a packet and returns the answer, or null if there is none until another request is answered.
 async function binding(socket, port, packet) {
   const ask = id => Buffer.concat([Buffer.from('000100002112a442', 'hex'), Buffer.alloc(12, id)]);
   const got = [];
   const done = new Promise(resolve => socket.on('message', function take(m) {
+    if (m[0] === 0x7b) return; // That is not STUN.
     if (!m.subarray(8, 20).equals(Buffer.alloc(12, 0xee))) return void got.push(m);
     socket.off('message', take);
     resolve();
@@ -1766,6 +1853,28 @@ test('the UDP port tells everybody who asks by STUN the own address', {timeout: 
     return packet;
   };
   for (const length of [20, 24, 548]) assert.equal((await binding(socket, s.udpPort, request(length)))?.length, 32, String(length));
+  // A program that keeps one socket for everything asks again and again, and with what its library adds to a request: here a
+  // name (RFC 5389, SOFTWARE) and a checksum (FINGERPRINT), which nobody checks.
+  for (let n = 1; n < 20; n++) {
+    const answer = await binding(socket, s.udpPort, request(40, p => {
+      p.fill(n, 8, 20);
+      p.write('80220006' + '6c66322d78780000' + '80280004' + 'deadbeef', 20, 'hex');
+    }));
+    assert(answer.subarray(8, 20).equals(Buffer.alloc(12, n)));
+    assert.equal(answer.readUInt16BE(26) ^ 0x2112, socket.address().port);
+  }
+  // The same socket can have a line to the relay as well. Neither gets in the way of the other.
+  const nonce = letters(24), hears = [], take = m => m[0] === 0x7b && hears.push(JSON.parse(m));
+  socket.on('message', take);
+  const says = async message => {
+    hears.length = 0;
+    socket.send(JSON.stringify(message), s.udpPort, '127.0.0.1');
+    assert.equal((await binding(socket, s.udpPort)).readUInt16BE(26) ^ 0x2112, socket.address().port);
+    return hears;
+  };
+  const [{challenge: id}] = await says({hello: nonce, pad: '.'.repeat(48)});
+  assert.deepEqual(await says({open: nonce, id}), [{accepted: id}]);
+  assert.deepEqual(await says({id, seq: 1, data: {type: 'ping', time: 5}}), [{id, ack: 1}, {id, seq: 1, data: {type: 'pong', time: 5}}]);
   for (const [what, packet] of Object.entries({
     'cut short': request(16), 'one byte': request(1).fill(0), 'odd length': request(22), 'too long': request(552),
     'an answer': request(20, p => p.write('0101', 0, 'hex')), 'an indication': request(20, p => p.write('0011', 0, 'hex')),

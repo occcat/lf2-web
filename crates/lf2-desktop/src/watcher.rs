@@ -2,15 +2,20 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(not(target_os = "android"))]
+type SystemWatcher = notify::RecommendedWatcher;
+/// The files of an installed app do not change.
+#[cfg(target_os = "android")]
+type SystemWatcher = std::convert::Infallible;
 
+#[cfg(any(test, not(target_os = "android")))]
 const WATCHED_EXTENSIONS: &[&str] = &["lua", "dat", "txt", "bmp", "wav", "mp3", "json"];
 
 /// Background hot-reload file watcher forwarding modified asset/script paths to the game loop.
 pub struct HotReloadWatcher {
-    _watcher: Option<RecommendedWatcher>,
+    _watcher: Option<SystemWatcher>,
     rx: Receiver<PathBuf>,
     watched_root: PathBuf,
 }
@@ -20,37 +25,10 @@ impl HotReloadWatcher {
     /// not exist or OS watcher limits are reached.
     pub fn start(root: &Path) -> Self {
         let (tx, rx) = mpsc::channel::<PathBuf>();
-        let watched_root = root.to_path_buf();
-
-        if !root.exists() {
-            return Self {
-                _watcher: None,
-                rx,
-                watched_root,
-            };
-        }
-
-        let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            let Ok(event) = res else { return };
-            if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                return;
-            }
-            for path in event.paths {
-                if is_watched_asset(&path) {
-                    let _ = tx.send(path);
-                }
-            }
-        })
-        .ok()
-        .and_then(|mut w| {
-            w.watch(root, RecursiveMode::Recursive).ok()?;
-            Some(w)
-        });
-
         Self {
-            _watcher: watcher,
+            _watcher: root.exists().then(|| watch(root, tx)).flatten(),
             rx,
-            watched_root,
+            watched_root: root.to_path_buf(),
         }
     }
 
@@ -72,6 +50,32 @@ impl HotReloadWatcher {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+fn watch(root: &Path, changes: Sender<PathBuf>) -> Option<SystemWatcher> {
+    use notify::{Event, EventKind, RecursiveMode, Watcher};
+
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        let Ok(event) = res else { return };
+        if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+            return;
+        }
+        for path in event.paths {
+            if is_watched_asset(&path) {
+                let _ = changes.send(path);
+            }
+        }
+    })
+    .ok()?;
+    watcher.watch(root, RecursiveMode::Recursive).ok()?;
+    Some(watcher)
+}
+
+#[cfg(target_os = "android")]
+fn watch(_root: &Path, _changes: Sender<PathBuf>) -> Option<SystemWatcher> {
+    None
+}
+
+#[cfg(any(test, not(target_os = "android")))]
 fn is_watched_asset(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

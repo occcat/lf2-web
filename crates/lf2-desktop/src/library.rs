@@ -10,7 +10,6 @@
 //!    `guest/<edition>/`.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,23 +29,6 @@ pub(crate) fn usual_guest(edition: Edition) -> Option<Edition> {
         Edition::Kate1 | Edition::Kate2 | Edition::Kate3 => Some(Edition::Ntsd),
         Edition::Ntsd => Some(Edition::Kate3),
     }
-}
-
-/// Where the files from other players stay, unless the system does not name a place for this user.
-pub fn default_borrowed_dir() -> Option<PathBuf> {
-    borrowed_dir_for(std::env::consts::OS, |name| std::env::var_os(name))
-}
-
-fn borrowed_dir_for(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    // A relative path would depend on where the game was started.
-    let dir = |name| var(name).map(PathBuf::from).filter(|dir| dir.is_absolute());
-    let base = match os {
-        // Not the folder that follows the user to other computers: this can be 100 MB.
-        "windows" => dir("LOCALAPPDATA"),
-        "macos" => dir("HOME").map(|home| home.join("Library/Application Support")),
-        _ => dir("XDG_DATA_HOME").or_else(|| dir("HOME").map(|home| home.join(".local/share"))),
-    };
-    base.map(|base| base.join("lf2-desktop").join("borrowed"))
 }
 
 /// The files of a whole edition, once they are mounted.
@@ -753,26 +735,5 @@ pub(crate) mod tests {
         // Nothing says what these files are, so nobody gets them.
         assert_eq!(library.lends(), []);
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn borrowed_files_stay_on_this_computer() {
-        let dir = |os, names: &[&str]| {
-            borrowed_dir_for(os, |name| {
-                let path = if cfg!(windows) { "C:\\u" } else { "/u" };
-                names.contains(&name).then(|| path.into())
-            })
-        };
-        let ends = |dir: Option<PathBuf>, end: &str| dir.unwrap().ends_with(end);
-        let all = ["HOME", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"];
-        assert!(ends(dir("windows", &all), "lf2-desktop/borrowed"));
-        assert_eq!(dir("windows", &["APPDATA"]), None);
-        let mac = "Library/Application Support/lf2-desktop/borrowed";
-        assert!(ends(dir("macos", &all), mac));
-        assert!(ends(
-            dir("linux", &["HOME"]),
-            ".local/share/lf2-desktop/borrowed"
-        ));
-        assert_eq!(dir("linux", &[]), None);
     }
 }

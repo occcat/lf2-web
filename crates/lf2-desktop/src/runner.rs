@@ -41,8 +41,12 @@ pub struct HeadlessSummary {
 }
 
 /// Run the desktop host either in headless smoke mode (`--headless` / `--test`) or in full
-/// windowed GPU + audio mode.
-pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<(), String> {
+/// windowed GPU + audio mode. Only the second one needs the event loop that `make_event_loop` gives.
+pub fn run_with_host<H: DesktopEngineHost>(
+    cfg: CliConfig,
+    host: H,
+    make_event_loop: impl FnOnce() -> Result<EventLoop<()>, String>,
+) -> Result<(), String> {
     if cfg.headless {
         let summary = run_headless(&cfg, host)?;
         println!(
@@ -62,7 +66,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
     let watcher = HotReloadWatcher::start(&cfg.assets_dir);
     let audio = DesktopAudio::start(Arc::clone(&audio_sink), cfg.no_audio);
 
-    let event_loop = EventLoop::new().map_err(|e| format!("winit EventLoop::new failed: {e}"))?;
+    let event_loop = make_event_loop()?;
     let mut app = DesktopApp {
         cfg,
         host,
@@ -172,6 +176,7 @@ struct DesktopApp<H: DesktopEngineHost> {
     window: Option<Arc<Window>>,
     /// What the window is called at the moment.
     title: String,
+    /// Not there while the system has the window put away. The game waits then.
     gpu: Option<DesktopGpu>,
     gpu_failures: u32,
     gpu_error: Option<String>,
@@ -214,6 +219,14 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         self.paste_key_down = false;
     }
 
+    /// The player uses something else from now on.
+    fn let_go_of_input(&mut self) {
+        let events = self.pads.set_focused(false);
+        self.pass_on(events);
+        self.release_all_keys();
+        self.host.on_focus_lost();
+    }
+
     fn edition(&self) -> Edition {
         self.host.edition().unwrap_or(self.cfg.edition)
     }
@@ -252,10 +265,10 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
-    /// Opens the window's graphics device, falling back to a software implementation. After repeated
-    /// failures the software implementation comes first.
+    /// Opens the window's graphics device, falling back to the second choice of the system. After
+    /// repeated failures that one comes first.
     fn start_gpu(&mut self, win: &Arc<Window>) -> Result<(), String> {
-        let mut choices = [AdapterChoice::Hardware, AdapterChoice::Software];
+        let mut choices = AdapterChoice::of_system();
         if self.gpu_failures > 1 {
             choices.reverse();
         }
@@ -305,6 +318,18 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         }
     }
 
+    /// The window is in front again after [`ApplicationHandler::suspended`].
+    fn go_on(&mut self, event_loop: &ActiveEventLoop, win: &Arc<Window>) {
+        if let Err(err) = self.start_gpu(win) {
+            self.gpu_error = Some(err);
+            event_loop.exit();
+            return;
+        }
+        self._audio.set_paused(false);
+        // The game did not go on in the meantime.
+        self.last_instant = Instant::now();
+    }
+
     fn ms_since_tick(&self) -> f64 {
         self.last_instant.elapsed().as_secs_f64() * 1000.0
     }
@@ -350,6 +375,9 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
 
     /// Paints the window. Called only when [`PresentGate`] or the OS asked for it.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gpu.is_none() {
+            return;
+        }
         // A picture drawn by a logic tick just now goes out as it is. Otherwise this display
         // frame is the moment to draw menu input or interpolated movement.
         if self.gate.is_shown(self.host.frame_serial())
@@ -421,7 +449,10 @@ fn fitting_scale(requested: u32, screen: (u32, u32), ui_scale: f64) -> f64 {
 
 impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if let Some(win) = self.window.clone() {
+            if self.gpu.is_none() {
+                self.go_on(event_loop, &win);
+            }
             return;
         }
         self.title = self.host.window_title().to_string();
@@ -457,6 +488,14 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         }
     }
 
+    /// Only phones do this, when another app is in front. What was drawn on is gone afterwards, and a
+    /// game that nobody sees has to leave the processor alone.
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.let_go_of_input();
+        self.gpu = None;
+        self._audio.set_paused(true);
+    }
+
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -465,13 +504,10 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(is_focused) => {
-                let events = self.pads.set_focused(is_focused);
+            WindowEvent::Focused(false) => self.let_go_of_input(),
+            WindowEvent::Focused(true) => {
+                let events = self.pads.set_focused(true);
                 self.pass_on(events);
-                if !is_focused {
-                    self.release_all_keys();
-                    self.host.on_focus_lost();
-                }
             }
             WindowEvent::Resized(new_size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
@@ -571,6 +607,10 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
         let Some(win) = self.window.clone() else {
             return;
         };
+        if self.gpu.is_none() {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         let reached_limit = |app: &Self| {
             app.cfg
                 .max_frames

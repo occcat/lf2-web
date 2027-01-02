@@ -19,6 +19,7 @@ use lf2_stream::ShareSet;
 #[cfg(not(target_arch = "wasm32"))]
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
+use crate::gamepads::PadEvent;
 use crate::host::{BgmCommand, DesktopEngineHost};
 use crate::incoming::Incoming;
 use crate::lend::Lender;
@@ -569,6 +570,24 @@ impl DesktopEngineHost for AppDesktopHost {
         self.drain_app_events();
     }
 
+    fn on_pad(&mut self, event: PadEvent) {
+        match event {
+            PadEvent::Connected(pad) => self.app.connect_pad(pad),
+            PadEvent::Disconnected(pad) => self.app.disconnect_pad(pad),
+            PadEvent::Button {
+                pad,
+                button,
+                is_down,
+            } => {
+                if let Some(key) = self.app.pad_button(pad, button, is_down) {
+                    self.room_key(key as u8, is_down);
+                }
+            }
+            PadEvent::Stick { pad, x, y } => self.app.pad_stick(pad, x, y),
+        }
+        self.drain_app_events();
+    }
+
     fn on_focus_lost(&mut self) {
         if let Some(room) = self.room.as_ref() {
             room.clear_input(&mut self.app);
@@ -745,7 +764,8 @@ fn window_title(app: &Lf2App) -> String {
 mod tests {
     use super::*;
     use crate::host::FB_BYTE_LEN;
-    use lf2_app::scenes::options::{key_box, FULLSCREEN_BUTTON, SAVE_BUTTON};
+    use lf2_app::devices::Device;
+    use lf2_app::scenes::options::{device_box, key_box, FULLSCREEN_BUTTON, SAVE_BUTTON};
     use lf2_app::{CharSelectPhase, MatchOption, NetLobbyState, VISIBLE_MODES};
     use lf2_core::constants::VirtualKey;
     use lf2_core::{CtrlAction, GameMode, GUEST_ID_SPAN};
@@ -1063,6 +1083,65 @@ mod tests {
         let mut host = start(Edition::Kate1, &file);
         change_up_to_t(&mut host);
         assert!(notice(&host).unwrap().contains("could not be stored"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_gamepad_is_chosen_for_the_next_run_too() {
+        let root = std::env::temp_dir().join(format!("lf2_pads_test_{}", std::process::id()));
+        let start = || {
+            let nowhere = PathBuf::from("/nonexistent-lf2-dir");
+            let mut host = AppDesktopHost::load(nowhere, Edition::Kate1)
+                .expect("graceful startup without assets");
+            host.keep_controls_in(root.clone());
+            // Another number each time, as systems do it.
+            host.on_pad(PadEvent::Connected(std::process::id() as i32));
+            host
+        };
+        let press = |host: &mut AppDesktopHost, button: u8| {
+            for is_down in [true, false] {
+                host.on_pad(PadEvent::Button {
+                    pad: std::process::id() as i32,
+                    button,
+                    is_down,
+                });
+            }
+            assert!(host.tick(33.0));
+        };
+        let device = |host: &AppDesktopHost| Device::of(&host.app.router.control_cfg.players[0]);
+        let attack = |host: &AppDesktopHost| {
+            let input = &host.app.router.input;
+            input.is_player_key_just_pressed(&host.app.router.control_cfg, 0, CtrlAction::Attack)
+        };
+
+        let mut host = start();
+        assert_eq!(device(&host), Device::Keyboard);
+        host.app.router.change_scene(SceneId::Options, None);
+        for area in [device_box(0), key_box(0, 4)] {
+            for buttons in [1, 0] {
+                host.on_mouse(area.x + area.w - 2, area.y + 2, buttons);
+                assert!(host.tick(33.0));
+            }
+        }
+        press(&mut host, 3);
+        for buttons in [1, 0] {
+            host.on_mouse(SAVE_BUTTON.x, SAVE_BUTTON.y, buttons);
+            assert!(host.tick(33.0));
+        }
+        assert_eq!(host.app.router.scene, SceneId::Title);
+
+        let mut host = start();
+        assert_eq!(device(&host), Device::Pad(0));
+        for (button, attacks) in [(2, false), (3, true)] {
+            let pad = std::process::id() as i32;
+            let is_down = true;
+            host.on_pad(PadEvent::Button {
+                pad,
+                button,
+                is_down,
+            });
+            assert_eq!(attack(&host), attacks, "button {button}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use lf2_app::Lf2App;
 use lf2_core::constants::{Edition, WINDOW_HEIGHT, WINDOW_WIDTH};
 
+use crate::gamepads::PadEvent;
 use crate::sfx::SfxSender;
 
 /// Logical framebuffer width (`794 px`).
@@ -36,6 +37,9 @@ pub enum BgmCommand {
 pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
     fn on_key(&mut self, vk: u8, down: bool);
+
+    /// Something happened to a gamepad.
+    fn on_pad(&mut self, _event: PadEvent) {}
 
     /// The window no longer gets the keys. Those that were down have been let go of.
     fn on_focus_lost(&mut self) {}

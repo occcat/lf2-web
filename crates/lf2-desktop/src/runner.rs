@@ -18,6 +18,7 @@ use crate::audio::{
 };
 use crate::bgm::BgmPlayer;
 use crate::cli::CliConfig;
+use crate::gamepads::{Gamepads, PadEvent};
 use crate::gpu::{AdapterChoice, DesktopGpu};
 use crate::host::{DesktopEngineHost, FB_BYTE_LEN, FB_HEIGHT, FB_WIDTH};
 use crate::input::{map_cursor_to_logical, physical_key_to_vk};
@@ -67,6 +68,7 @@ pub fn run_with_host<H: DesktopEngineHost>(cfg: CliConfig, host: H) -> Result<()
         audio_sink,
         sfx_mix_buf: vec![0.0f32; TARGET_QUEUED_SFX_FRAMES * 2],
         watcher,
+        pads: Gamepads::of_system(),
         _audio: audio,
         window: None,
         title: String::new(),
@@ -164,6 +166,7 @@ struct DesktopApp<H: DesktopEngineHost> {
     audio_sink: Arc<Mutex<AudioSink>>,
     sfx_mix_buf: Vec<f32>,
     watcher: HotReloadWatcher,
+    pads: Gamepads,
     _audio: DesktopAudio,
     window: Option<Arc<Window>>,
     /// What the window is called at the moment.
@@ -208,6 +211,12 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         self.held_vks.clear();
         self.alt_down = false;
         self.paste_key_down = false;
+    }
+
+    fn pass_on(&mut self, events: Vec<PadEvent>) {
+        for event in events {
+            self.host.on_pad(event);
+        }
     }
 
     fn pump_audio_ring(&mut self) {
@@ -306,6 +315,8 @@ impl<H: DesktopEngineHost> DesktopApp<H> {
         if !changed.is_empty() {
             self.host.on_files_changed(&changed);
         }
+        let events = self.pads.poll();
+        self.pass_on(events);
         let serial = self.host.frame_serial();
         let keep_going = self.host.tick(dt_ms.min(MAX_ACCUMULATOR_LAG_MS as f64));
         if self.host.frame_serial() != serial {
@@ -445,9 +456,13 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => {
-                self.release_all_keys();
-                self.host.on_focus_lost();
+            WindowEvent::Focused(is_focused) => {
+                let events = self.pads.set_focused(is_focused);
+                self.pass_on(events);
+                if !is_focused {
+                    self.release_all_keys();
+                    self.host.on_focus_lost();
+                }
             }
             WindowEvent::Resized(new_size) => {
                 if let Some(gpu) = self.gpu.as_mut() {

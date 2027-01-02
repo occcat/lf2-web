@@ -31,6 +31,10 @@ notify = { version = "9", default-features = false, features = ["macos_kqueue"] 
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
+# Linux 上它要多装 libudev 的开发库，先不带。
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+gilrs = "0.11"
+
 [dev-dependencies]
 lf2-golden.workspace = true
 lf2-testkit.workspace = true

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import pathlib
@@ -7,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 import install_mac_app
@@ -139,6 +142,42 @@ class InstallMacAppTest(unittest.TestCase):
         self.assertIn('set modes to {"NTSD 2.4", "凯特隐藏模式 II（联机得到）"}\n', asked)
         self.assertIn('default items {"NTSD 2.4"}', asked)
         self.assertEqual(started[2:4], ["--edition", "ver3"])
+
+    def test_the_app_has_an_icon_when_there_is_one(self) -> None:
+        contents = self.dest / "LF2 Kate.app" / "Contents"
+        icns = self.root / "made.icns"
+        icns.write_bytes(b"icns")
+        self.install(icon=icns)
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIconFile"], "AppIcon")
+        self.assertEqual((contents / "Resources" / "AppIcon.icns").read_bytes(), b"icns")
+        # The files of the game it comes from are not on every computer.
+        self.install()
+        self.assertNotIn("CFBundleIconFile", plistlib.loads((contents / "Info.plist").read_bytes()))
+        self.assertEqual([p.name for p in (contents / "Resources").iterdir()], ["dist"])
+
+    def test_only_an_app_with_nothing_but_ntsd_gets_the_icon_of_ntsd(self) -> None:
+        made = []
+        with (
+            patch.object(install_mac_app, "load", lambda name: name),
+            patch.object(install_mac_app, "write_mac", lambda picture, path: made.append(picture) or True),
+        ):
+            for editions in (["ntsd"], ["ver1", "ver2", "ver3"], ["vanilla"], ["ver1", "ntsd"]):
+                install_mac_app.make_icon(editions, self.root / "AppIcon.icns")
+        self.assertEqual(made, ["ntsd", "lf2", "lf2", "lf2"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "installs on macOS only")
+    def test_a_missing_icon_does_not_stop_the_installation(self) -> None:
+        said = io.StringIO()
+        args = ["--dist", str(self.dist), "--binary", str(self.binary), "--dest", str(self.dest), "--editions", "ver1"]
+        with (
+            patch.object(install_mac_app, "load", side_effect=install_mac_app.IconError("没有 lf2.ico")),
+            patch.object(install_mac_app, "use_utf8_output"),
+            redirect_stdout(said),
+        ):
+            self.assertEqual(install_mac_app.main(args), 0)
+        self.assertIn("没有做出图标，用系统默认的：没有 lf2.ico", said.getvalue())
+        self.assertTrue((self.dest / "LF2 Kate.app" / "Contents" / "MacOS" / "lf2-launcher").is_file())
 
     def test_an_earlier_install_is_replaced(self) -> None:
         self.install()

@@ -104,17 +104,10 @@ impl AppDesktopHost {
         if !has_size || !self.has_touch_keys() {
             return None;
         }
-        let [x, y, w, h] = self.touch_look().rect(self.app.touch_layout().picture);
-        // Not a pixel further than the window.
-        let (left, top) = (x.max(0.0) as u32, y.max(0.0) as u32);
-        let window = &self.touch.window;
-        let (right, bottom) = (window.x + window.w, window.y + window.h);
-        Some(PictureRect {
-            x: left,
-            y: top,
-            w: (w as u32).min((right as u32).saturating_sub(left)),
-            h: (h as u32).min((bottom as u32).saturating_sub(top)),
-        })
+        let picture = self.touch_look().rect(self.app.touch_layout().picture);
+        let [x, y, w, h] = picture.map(|length| length.max(0.0) as u32);
+        // Rounding may have made it a pixel larger than the window.
+        Some(PictureRect { x, y, w, h }.within(self.touch.window.size))
     }
 
     fn touch_look(&self) -> Look {
@@ -257,6 +250,14 @@ impl AppDesktopHost {
             PanelAct::Direct(on) => self.app.router.net_lobby.direct = on,
         }
         self.drain_app_events();
+    }
+
+    /// The player uses something else. Fingers that are still there have to come again.
+    pub(crate) fn lift_fingers(&mut self) {
+        self.app.release_fingers();
+        if let Some(panel) = self.touch.panel.as_mut() {
+            panel.cancel_all();
+        }
     }
 
     /// A key while the menu is open. Returns false if the game should have it.
@@ -497,6 +498,25 @@ mod tests {
             host.on_finger(1, TouchPhase::Up, x, y);
         }
         tick(&mut host, 1);
+    }
+
+    #[test]
+    fn a_window_that_others_cover_has_no_fingers() {
+        let mut host = fight();
+        let key = host.app.touch_layout().keys[0];
+        let at = (key.x * 3.0, key.y * 3.0);
+        host.on_finger(1, TouchPhase::Down, at.0, at.1);
+        tick(&mut host, 1);
+        host.on_focus_lost();
+        tick(&mut host, 1);
+        assert!(!attacks(&host));
+
+        open_menu(&mut host);
+        let pause = targets(&host.panel_state(), host.touch_canvas(), "Pause")[0];
+        host.on_finger(1, TouchPhase::Down, pause.0, pause.1);
+        host.on_focus_lost();
+        host.on_finger(1, TouchPhase::Up, pause.0, pause.1);
+        assert!(host.touch.panel.is_some());
     }
 
     #[test]

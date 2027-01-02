@@ -57,6 +57,7 @@ fn prepare(host: &mut AppDesktopHost, cfg: &CliConfig, places: &Places) -> Resul
             host.keep_controls_in(dir.clone());
             host.keep_lobby_in(dir.clone());
             host.keep_interpolation_in(dir.clone(), cfg.interpolate);
+            host.keep_touch_in(dir.clone());
         }
         host.app_mut().offer_subtick_interpolation();
     }

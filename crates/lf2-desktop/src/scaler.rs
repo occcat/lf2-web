@@ -48,12 +48,25 @@ struct Uniform {
 }
 
 /// Where the picture goes, in pixels of the render target.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PictureRect {
     pub x: u32,
     pub y: u32,
     pub w: u32,
     pub h: u32,
+}
+
+impl PictureRect {
+    /// The part of it that is on a target of this size. Graphics cards refuse to draw beside one.
+    pub fn within(self, (width, height): (u32, u32)) -> Self {
+        let (x, y) = (self.x.min(width), self.y.min(height));
+        Self {
+            x,
+            y,
+            w: self.w.min(width - x),
+            h: self.h.min(height - y),
+        }
+    }
 }
 
 pub struct Scaler {
@@ -63,6 +76,7 @@ pub struct Scaler {
     bind_groups: [wgpu::BindGroup; 2],
     size: (u32, u32),
     soft: bool,
+    /// Nothing to begin with.
     rect: PictureRect,
 }
 
@@ -174,16 +188,15 @@ impl Scaler {
             bind_groups,
             size,
             soft,
-            rect: PictureRect {
-                x: 0,
-                y: 0,
-                w: size.0,
-                h: size.1,
-            },
+            rect: PictureRect::default(),
         }
     }
 
+    /// Where [`Self::draw`] draws the picture from now on.
     pub fn set_rect(&mut self, queue: &wgpu::Queue, rect: PictureRect) {
+        if self.rect == rect {
+            return;
+        }
         self.rect = rect;
         let uniform = Uniform {
             rect: [rect.x, rect.y, rect.w, rect.h].map(|v| v as f32),
@@ -294,6 +307,15 @@ mod tests {
         }
         queue.submit([encoder.finish()]);
         Some(read_rgba(&device, &queue, &output))
+    }
+
+    #[test]
+    fn nothing_is_drawn_beside_the_target() {
+        let rect = |x, y, w, h| PictureRect { x, y, w, h };
+        let inside = rect(3, 4, 10, 20);
+        assert_eq!(inside.within((13, 24)), inside);
+        assert_eq!(inside.within((12, 10)), rect(3, 4, 9, 6));
+        assert_eq!(inside.within((2, 2)), rect(2, 2, 0, 0));
     }
 
     #[test]

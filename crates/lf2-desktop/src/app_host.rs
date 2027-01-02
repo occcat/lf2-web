@@ -604,6 +604,7 @@ impl DesktopEngineHost for AppDesktopHost {
         if let Some(room) = self.room.as_ref() {
             room.clear_input(&mut self.app);
         }
+        self.lift_fingers();
     }
 
     fn takes_text(&self) -> bool {

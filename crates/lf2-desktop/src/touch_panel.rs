@@ -335,6 +335,10 @@ impl Panel {
         self.finger.take_if(|(id, _)| *id == finger);
     }
 
+    pub fn cancel_all(&mut self) {
+        self.finger = None;
+    }
+
     pub fn key(&mut self, state: &PanelState, key: PanelKey) -> Option<PanelAct> {
         let lines = state.lines();
         let chosen = self.chosen.min(lines.len() - 1);

@@ -237,14 +237,22 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
   // nothing has to come any more.
   const useTaken = async () => {
     const visit = async (done, seconds) => {
-      let asked = false;
-      const exit = run(there, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
-      exit.then(() => { child.gone = true; });
-      for (const end = Date.now() + seconds * 1000; !done() && Date.now() < end && !child.gone && !stopped;) await pause(200);
-      assert.ok(!child.gone, 'the program ended early: ' + last);
-      child.kill();
-      await exit;
-      return asked;
+      for (const until = Date.now() + 60000; ;) {
+        let asked = false;
+        const began = Date.now(), end = began + seconds * 1000;
+        const exit = run(there, ['--room-join', room], undefined, line => { asked ||= / MB are still to come/.test(line); });
+        exit.then(() => { child.gone = true; });
+        while (!done(began) && Date.now() < end && !child.gone && !stopped) await pause(200);
+        // The relay keeps the seat of a program that was killed for a while, and there may not be another one.
+        if (child.gone && /The room is full/.test(last) && Date.now() < until) {
+          await pause(3000);
+          continue;
+        }
+        assert.ok(!child.gone, 'the program ended early: ' + last);
+        child.kill();
+        await exit;
+        return asked;
+      }
     };
     let visits = 1;
     if (waits) room = await moved;
@@ -253,8 +261,8 @@ async function join({id, edition, guests, code, fighter, home, team, via, rules,
       await visit(() => whole !== undefined, 600);
     }
     assert.ok(whole !== undefined, 'the files have not all come');
-    const bytes = sizeOf(place.borrowed), since = Date.now();
-    assert.ok(!await visit(() => Date.now() > since + 8000, 20), 'it has asked for files again');
+    const bytes = sizeOf(place.borrowed);
+    assert.ok(!await visit(began => Date.now() > began + 8000, 20), 'it has asked for files again');
     return {took: [whole, bytes, visits, straight, sizeOf(place.borrowed)]};
   };
   const create = [...(guests ? ['--guests', guests.join()] : []), '--room-create'];
@@ -1142,7 +1150,7 @@ async function play(game, line, known) {
       [seats[seat], {open, via, trip, direct: counts.slice(0, 4), relay: counts.slice(4)}]));
   }
   const trips = all.find(one => one.trips)?.trips;
-  const told = {seconds: Math.round((Date.now() - began) / 1000), before, after: page?.ended.after, seen: page?.seen,
+  const told = game.told = {seconds: Math.round((Date.now() - began) / 1000), before, after: page?.ended.after, seen: page?.seen,
     ...Object.fromEntries(['corrected', 'still', 'waited', 'away', 'shown', 'near', 'took', 'gave'].map(key => [key, by(key)])),
     ...(trips && {trips: Object.fromEntries(trips.map((trip, i) => [seats[i], trip]))}),
     ways: Object.fromEntries(all.filter(({ways}) => Object.keys(ways).length).map(one => [one.player, one.ways]))};
@@ -1231,6 +1239,8 @@ async function lead() {
   const chosen = games.filter(({name, players, bare, late, direct}) => wanted.length
     ? wanted.some(part => names.has(part) ? part === name : ('/' + name).includes(part)) : !players.includes('page') && !bare && !late && !direct);
   assert.ok(chosen.length, 'no such game; there are\n' + games.map(({name}) => name).join('\n'));
+  const needed = [...new Set(chosen.flatMap(({players}) => players).filter(player => player !== 'web'))];
+  assert.ok(needed.length < 4, 'these games need ' + needed.join(', ') + ', and the room that leads them has three seats; ask for fewer');
   const children = [];
   let line, failures = 0, left = 0;
   try {
@@ -1251,7 +1261,7 @@ async function lead() {
       children.push(spawn(process.execPath, [fileURLToPath(new URL('bridge.mjs', import.meta.url)), via, args.relay, port,
         String(bridges[via])], {stdio: 'ignore'}));
     }
-    line = await control('web', undefined, new Set(chosen.flatMap(game => game.players).filter(p => p !== 'web')).size);
+    line = await control('web', undefined, needed.length);
     say({seats: line.players});
     // There is only one page, but the desktop programs can play among themselves meanwhile.
     const lane = async list => {
@@ -1264,7 +1274,7 @@ async function lead() {
           await play(game, line, known);
         } catch (error) {
           failures++;
-          say({game: game.name, error: error.message});
+          say({game: game.name, error: error.message, ...game.told});
           for (const player of game.players) if (player !== 'web') line.send(line.players.indexOf(player), {id: game.n, stop: true});
         }
         if (game.bare?.web) await browse(openPage, args.page).catch(error => say({error: error.message}));

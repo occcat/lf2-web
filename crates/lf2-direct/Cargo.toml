@@ -1,0 +1,21 @@
+[package]
+name = "lf2-direct"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ways straight from one player of an online room to another: WebRTC data channels like those of web/direct.js, without an async runtime"
+
+[dependencies]
+serde_json.workspace = true
+mio = { version = "1", features = ["net", "os-poll"] }
+# 不带运行时的 WebRTC。它自带的 rust-crypto 开关会经 rcgen 编译 aws-lc 的 C 代码，所以不开，
+# 由 crypto.rs 用下面几个纯 Rust 的 crate 提供加密。
+str0m = { version = "0.26", default-features = false }
+dimpl = { version = "0.9", default-features = false, features = ["rust-crypto"] }
+hmac = "0.13"
+p256 = "0.14"
+sha1 = "0.11"
+sha2 = "0.11"
+
+[lints]
+workspace = true

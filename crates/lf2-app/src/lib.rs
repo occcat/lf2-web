@@ -27,6 +27,7 @@ pub mod scenes;
 mod stage_hud;
 pub mod state_json;
 pub mod stream_mount;
+pub mod touch;
 
 pub use battle_render::{
     compute_world_visible_opponents, object_to_render_view, render_battle_world, BattleRenderConfig,
@@ -78,6 +79,7 @@ pub use state_json::{
     OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
 pub use stream_mount::PackStagingSession;
+pub use touch::{TouchLayout, TouchPhase, TouchSettings};
 
 use devices::{adopt_controls, part_key, Device, TOUCH};
 use lf2_core::{ControlConfig, Edition, GameMode, MemoryVfs, UiSoundId, VisualRng};

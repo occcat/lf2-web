@@ -17,7 +17,7 @@ pub use lf2_app::battle_render::{
     BattleRenderConfig,
 };
 pub use lf2_app::{HostCallbackEvent, Lf2App};
-use lf2_app::{RoomOutcome, RoomSetup};
+use lf2_app::{RoomOutcome, RoomSetup, TouchPhase, TouchSettings};
 use lf2_audio::{AudioCommand, RealtimeMixer, SampleFormat, STREAM_ABI_VERSION};
 pub use lf2_core::Edition;
 use lf2_net::DATAGRAM_BYTES;
@@ -714,6 +714,94 @@ pub extern "C" fn lf2_web_send_vk(vk: i32, is_down: i32) {
 #[no_mangle]
 pub extern "C" fn lf2_web_set_mouse(x: i32, y: i32, buttons: u32) {
     with_host(|host| host.app.set_mouse(x, y, buttons));
+}
+
+// =============================================================================
+// Gamepads And The Touch Screen (`lf2_app::devices` and `lf2_app::touch`)
+// =============================================================================
+
+/// A gamepad is there. `id` is any number that the page knows it by.
+#[no_mangle]
+pub extern "C" fn lf2_web_pad_connect(id: i32) {
+    with_host(|host| host.app.connect_pad(id));
+}
+
+#[no_mangle]
+pub extern "C" fn lf2_web_pad_disconnect(id: i32) {
+    with_host(|host| host.app.disconnect_pad(id));
+}
+
+/// `button` counts like the `buttons` of a gamepad with the standard mapping. Returns the key that
+/// the button is for the game at this moment, such as `F1` for Start during a match, or 0. The game
+/// has pressed it already. This is for pages that do something of their own with that key.
+#[no_mangle]
+pub extern "C" fn lf2_web_pad_button(id: i32, button: i32, is_down: i32) -> i32 {
+    let Ok(button) = u8::try_from(button) else {
+        return 0;
+    };
+    with_host(|host| {
+        let key = host.app.pad_button(id, button, is_down != 0);
+        key.map_or(0, |key| key as i32)
+    })
+}
+
+/// The left stick, like the first two `axes` of a gamepad: from -1 to 1, and down is positive.
+#[no_mangle]
+pub extern "C" fn lf2_web_pad_stick(id: i32, x: f32, y: f32) {
+    with_host(|host| host.app.pad_stick(id, x, y));
+}
+
+/// What the player has chosen. The size is from 60 to 160 percent.
+#[no_mangle]
+pub extern "C" fn lf2_web_touch_settings(size_percent: i32, opacity_percent: i32, is_swapped: i32) {
+    with_host(|host| {
+        host.app.set_touch_settings(TouchSettings {
+            size_percent,
+            opacity_percent,
+            is_swapped: is_swapped != 0,
+        });
+    });
+}
+
+/// A finger comes down (0), moves (1), leaves the screen (2), or is taken away by the system (3).
+/// The place is in the unit of the last [`lf2_web_touch_json`]. Returns 1 if the player asks for the
+/// menu of the page.
+#[no_mangle]
+pub extern "C" fn lf2_web_touch(id: i32, phase: i32, x: f32, y: f32) -> i32 {
+    let phase = match phase {
+        0 => TouchPhase::Down,
+        1 => TouchPhase::Move,
+        2 => TouchPhase::Up,
+        3 => TouchPhase::Cancel,
+        _ => return 0,
+    };
+    with_host(|host| i32::from(host.app.touch(i64::from(id), phase, x, y)))
+}
+
+/// Lets go of everything, as when the page opens something over the game.
+#[no_mangle]
+pub extern "C" fn lf2_web_touch_release() {
+    with_host(|host| host.app.release_fingers());
+}
+
+/// Where the picture and the keys are on a screen of this size, and how they look right now. The
+/// size is that of the part that nothing covers, in CSS pixels.
+#[no_mangle]
+pub extern "C" fn lf2_web_touch_json(width: f32, height: f32) -> *const c_char {
+    with_host(|host| {
+        let json = host.app.touch_json(width, height);
+        host.app.store_cstr(&json).as_ptr().cast::<c_char>()
+    })
+}
+
+/// A player (0 to 3) does something, whatever their keys are: 1 to 4 are up, down, left and right,
+/// 5 is attack, 6 is jump and 7 is defend.
+#[no_mangle]
+pub extern "C" fn lf2_web_player_action(player: i32, action: i32, is_down: i32) {
+    let (Ok(player), Ok(action)) = (usize::try_from(player), usize::try_from(action)) else {
+        return;
+    };
+    with_host(|host| host.app.player_action(player, action, is_down != 0));
 }
 
 #[no_mangle]

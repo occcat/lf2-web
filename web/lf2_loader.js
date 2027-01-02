@@ -43,7 +43,16 @@
     'lf2_web_online_catchup',
     'lf2_web_online_hash',
     'lf2_web_online_end',
-    'lf2_web_set_mouse'
+    'lf2_web_set_mouse',
+    'lf2_web_pad_connect',
+    'lf2_web_pad_disconnect',
+    'lf2_web_pad_button',
+    'lf2_web_pad_stick',
+    'lf2_web_touch_settings',
+    'lf2_web_touch',
+    'lf2_web_touch_release',
+    'lf2_web_touch_json',
+    'lf2_web_player_action'
   ];
 
   var CODE_TO_VK = {

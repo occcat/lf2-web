@@ -2,9 +2,11 @@
 //! rest. What a whole match looks like with them is in `room_rollback.rs`.
 
 use lf2_app::devices::{Device, PAD_BACK, PAD_START};
+use lf2_app::scenes::char_select::{CharSelectScene, SeatStep};
 use lf2_app::scenes::options::{device_box, key_box, SAVE_BUTTON};
 use lf2_app::scenes::title::TitleScene;
-use lf2_app::{HostCallbackEvent, Lf2App, OptionsSubstate, SceneId};
+use lf2_app::touch::TouchLayout;
+use lf2_app::{HostCallbackEvent, Lf2App, OptionsSubstate, SceneId, TouchPhase};
 use lf2_core::{CtrlAction, Edition, VirtualKey};
 use lf2_render::Rect;
 use lf2_testkit::synthetic::synthetic_vfs;
@@ -224,6 +226,11 @@ fn what_makes_no_sense_changes_nothing() {
     for (player, action) in [(4, 1), (usize::MAX, 1), (0, 0), (0, 8), (0, usize::MAX)] {
         app.player_action(player, action, true);
     }
+    for finger in 0..40 {
+        app.touch(finger, TouchPhase::Down, f32::NAN, 1.0);
+        app.touch(finger, TouchPhase::Down, 1e30, -1e30);
+        app.touch(finger + 100, TouchPhase::Up, 5.0, 5.0);
+    }
     app.step_one_tick();
     assert!(app.in_battle());
 }
@@ -377,4 +384,218 @@ fn hosts_learn_the_buttons_of_a_player_who_chose_a_gamepad() {
     assert_eq!(keys(&app), 1000 + i64::from(WEST));
     app.disconnect_pad(0);
     assert_eq!(keys(&app), before);
+}
+
+/// A phone that is held sideways.
+struct Phone {
+    app: Lf2App,
+    layout: TouchLayout,
+}
+
+impl Phone {
+    fn new(mut app: Lf2App) -> Self {
+        app.set_touch_size(915.0, 412.0);
+        let layout = *app.touch_layout();
+        Self { app, layout }
+    }
+
+    fn touch(&mut self, finger: i64, phase: TouchPhase, (x, y): (f32, f32)) -> bool {
+        self.app.touch(finger, phase, x, y)
+    }
+
+    fn tap(&mut self, at: (f32, f32)) -> bool {
+        assert!(!self.touch(1, TouchPhase::Down, at));
+        self.app.step_one_tick();
+        let asks = self.touch(1, TouchPhase::Up, at);
+        self.app.step_one_tick();
+        asks
+    }
+
+    /// Where a point of the picture is.
+    fn on_picture(&self, x: i32, y: i32) -> (f32, f32) {
+        let picture = self.layout.picture;
+        let scale = picture.w / 794.0;
+        let at = |from: f32, at: i32| from + (at as f32 + 0.5) * scale;
+        (at(picture.x, x), at(picture.y, y))
+    }
+
+    fn is_down(&self, action: CtrlAction) -> bool {
+        let router = &self.app.router;
+        router
+            .input
+            .is_player_key_down(&router.control_cfg, 0, action)
+    }
+
+    fn json(&mut self) -> serde_json::Value {
+        serde_json::from_str(&self.app.touch_json(915.0, 412.0)).unwrap()
+    }
+}
+
+fn middle(area: lf2_app::touch::Area) -> (f32, f32) {
+    (area.x + area.w / 2.0, area.y + area.h / 2.0)
+}
+
+#[test]
+fn a_finger_is_the_mouse_of_a_menu() {
+    let mut phone = Phone::new(app());
+    let title = TitleScene::layout(Edition::Vanilla);
+    let first = phone.on_picture(400, title.hit_base_y + 5);
+    assert!(!phone.tap(first));
+    assert_eq!(phone.app.router.scene, SceneId::ModeSelect);
+    // It does not keep pointing at something, or the next device could not choose anything else.
+    assert!(phone.app.router.input.mouse_x < 0);
+    // Shorter than a tick.
+    let survival = phone.on_picture(400, 208 + 5);
+    phone.touch(1, TouchPhase::Down, survival);
+    phone.touch(1, TouchPhase::Up, survival);
+    phone.app.step_one_tick();
+    assert_eq!(phone.app.router.scene, SceneId::CharSelect);
+
+    let back = middle(phone.layout.back);
+    phone.tap(back);
+    assert_eq!(phone.app.router.scene, SceneId::ModeSelect);
+    // A finger that slides away has changed its mind.
+    phone.touch(1, TouchPhase::Down, back);
+    phone.touch(1, TouchPhase::Up, (400.0, 400.0));
+    phone.app.step_one_tick();
+    assert_eq!(phone.app.router.scene, SceneId::ModeSelect);
+    let menu = middle(phone.layout.menu);
+    assert!(phone.tap(menu));
+    // Beside the picture there is nothing.
+    phone.tap((60.0, 200.0));
+    assert_eq!(phone.app.router.scene, SceneId::ModeSelect);
+}
+
+/// The next fighter is not on the page, so nobody can point to them.
+#[test]
+fn sliding_over_a_menu_is_a_direction() {
+    let mut phone = Phone::new(app());
+    tap(&mut phone.app, 0, PAD_START);
+    tap(&mut phone.app, 0, PAD_START);
+    assert_eq!(phone.app.router.scene, SceneId::CharSelect);
+    let (x, y) = CharSelectScene::card_pos(0);
+    let card = phone.on_picture(x + 60, y + 90);
+    phone.tap(card);
+    let slot = |phone: &Phone| phone.app.router.char_select.slots[0];
+    assert!(slot(&phone).joined);
+    let before = slot(&phone).roster_idx;
+    // Back and forth, in one go. It ends where it began, but it is no click any more.
+    let mut seen = Vec::new();
+    phone.touch(1, TouchPhase::Down, card);
+    for step in [10.0, 40.0, 50.0, 80.0, 40.0, 0.0] {
+        phone.touch(1, TouchPhase::Move, (card.0 + step, card.1 + step / 4.0));
+        phone.app.step_one_tick();
+        seen.push(slot(&phone).roster_idx);
+    }
+    phone.touch(1, TouchPhase::Up, card);
+    phone.app.step_one_tick();
+    let (first, second) = (seen[1], seen[3]);
+    assert!(
+        before != first && first != second && second != before,
+        "{seen:?}"
+    );
+    assert_eq!(seen, [before, first, first, second, first, before]);
+    let step = |phone: &Phone| phone.app.router.char_select.seat_step(0);
+    assert_eq!(step(&phone), SeatStep::Fighter, "not confirmed");
+    // The same place without sliding confirms, unless the system takes the finger away.
+    phone.touch(1, TouchPhase::Down, card);
+    phone.touch(1, TouchPhase::Cancel, card);
+    phone.app.step_one_tick();
+    assert_eq!(step(&phone), SeatStep::Fighter);
+    phone.tap(card);
+    assert_eq!(step(&phone), SeatStep::Team);
+}
+
+#[test]
+fn several_fingers_fight() {
+    let mut phone = Phone::new(fight());
+    let stick = phone.layout.stick;
+    let keys = phone.layout.keys.map(|key| (key.x, key.y));
+    phone.touch(1, TouchPhase::Down, (stick.x + 0.5 * stick.r, stick.y));
+    phone.touch(2, TouchPhase::Down, keys[0]);
+    let down = |phone: &Phone| {
+        let actions = [
+            CtrlAction::Right,
+            CtrlAction::Attack,
+            CtrlAction::Jump,
+            CtrlAction::Defend,
+        ];
+        actions.map(|action| phone.is_down(action))
+    };
+    assert_eq!(down(&phone), [true, true, false, false]);
+    let json = phone.json();
+    assert_eq!(json["keys"][0]["down"], true);
+    assert_eq!(json["keys"][1]["down"], false);
+    assert_eq!(json["stick"]["running"], false);
+    phone.app.step_one_tick();
+    // From one key to the next without leaving the screen, and a third finger on top.
+    phone.touch(2, TouchPhase::Move, keys[1]);
+    phone.touch(3, TouchPhase::Down, keys[2]);
+    assert_eq!(down(&phone), [true, false, true, true]);
+    phone.app.step_one_tick();
+    phone.touch(2, TouchPhase::Up, keys[1]);
+    phone.touch(3, TouchPhase::Cancel, keys[2]);
+    assert_eq!(down(&phone), [true, false, false, false]);
+    // Two fingers on a key are one. It is up when both are gone.
+    for finger in [4, 5] {
+        phone.touch(finger, TouchPhase::Down, keys[0]);
+    }
+    phone.app.step_one_tick();
+    phone.touch(4, TouchPhase::Up, keys[0]);
+    assert!(phone.is_down(CtrlAction::Attack));
+    phone.touch(5, TouchPhase::Up, keys[0]);
+    assert!(!phone.is_down(CtrlAction::Attack));
+    // The finger on the stick may be anywhere by now.
+    phone.touch(1, TouchPhase::Move, (stick.x - 300.0, stick.y));
+    assert!(phone.is_down(CtrlAction::Left) && !phone.is_down(CtrlAction::Right));
+    let json = phone.json();
+    assert_eq!(json["stick"]["running"], true);
+    assert!((json["stick"]["dx"].as_f64().unwrap() + f64::from(stick.r)).abs() < 0.1);
+    phone.app.release_fingers();
+    phone.app.step_one_tick();
+    assert!(!phone.is_down(CtrlAction::Left));
+}
+
+#[test]
+fn the_ring_of_the_stick_makes_the_fighter_run() {
+    for (reach, runs) in [(0.95, true), (0.65, false)] {
+        let mut phone = Phone::new(fight());
+        let stick = phone.layout.stick;
+        phone.touch(1, TouchPhase::Down, (stick.x, stick.y));
+        phone.app.step_one_tick();
+        phone.touch(1, TouchPhase::Move, (stick.x + reach * stick.r, stick.y));
+        let mut has_run = false;
+        for _ in 0..20 {
+            phone.app.step_one_tick();
+            has_run |= frame(&phone.app, 0) == RUNNING;
+        }
+        assert_eq!(has_run, runs, "{reach}");
+    }
+}
+
+#[test]
+fn the_keys_go_away_when_something_else_is_used() {
+    let mut phone = Phone::new(fight());
+    assert!(!phone.app.shows_touch_keys());
+    let pause = middle(phone.layout.pause);
+    phone.tap(pause);
+    ticks_until(&mut phone.app, |app| app.world.battle_paused);
+    assert!(
+        phone.app.shows_touch_keys(),
+        "the key of the screen is not one of a keyboard"
+    );
+    assert_eq!(phone.json()["shown"], true);
+    phone.tap(pause);
+    ticks_until(&mut phone.app, |app| !app.world.battle_paused);
+
+    // A stick never rests exactly in the middle, which says nothing.
+    phone.app.pad_stick(0, 0.05, 0.02);
+    phone.app.pad_button(0, WEST, false);
+    assert!(phone.app.shows_touch_keys());
+    phone.app.pad_stick(0, 0.5, 0.0);
+    assert!(!phone.app.shows_touch_keys());
+    phone.tap((400.0, 200.0));
+    assert!(phone.app.shows_touch_keys());
+    phone.app.send_vk_down(b'W');
+    assert!(!phone.app.shows_touch_keys());
 }

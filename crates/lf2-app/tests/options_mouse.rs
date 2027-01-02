@@ -3,7 +3,7 @@
 //! of the scene directly would not notice that nobody calls them in the game.
 
 use lf2_app::scenes::options::{
-    key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
+    device_box, key_box, name_box, OptionsSubstate, BACK_BUTTON, CANCEL_BUTTON, DEFAULTS_BUTTON,
     FULLSCREEN_BUTTON, INTERPOLATION_BOX, KEY_ROWS, SAVE_BUTTON,
 };
 use lf2_app::scenes::title::TitleScene;
@@ -139,6 +139,23 @@ fn a_box_reacts_exactly_where_it_is_drawn() {
                 let expected = inside.then_some((player, action));
                 assert_eq!(rebinding(&app), expected, "{player} {action:?} {dx} {dy}");
             }
+        }
+    }
+    // Nothing is plugged in, so that the box goes from the keyboard to the keyboard. It still gives
+    // up a key that is waited for.
+    for player in 0..4 {
+        let Rect { x, y, w, h } = device_box(player);
+        for (dx, dy, inside) in [
+            (0, 0, true),
+            (w - 1, h - 1, true),
+            (-1, 0, false),
+            (0, -1, false),
+            (w, 0, false),
+            (0, h, false),
+        ] {
+            click(&mut app, key_box(player, 0));
+            click_at(&mut app, x + dx, y + dy);
+            assert_eq!(rebinding(&app).is_none(), inside, "{player} {dx} {dy}");
         }
     }
     // A short tap that starts and ends between two ticks counts as well.

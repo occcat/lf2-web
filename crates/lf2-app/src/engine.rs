@@ -38,6 +38,7 @@ use crate::state_json::{
     OpponentJson, SpawnedSampleJson, StateJsonSnapshot,
 };
 use crate::stream_mount::PackStagingSession;
+use crate::touch::TouchScreen;
 use crate::MenuRouter;
 use lf2_audio::{bgm_track_filepath, AudioMixer, BgmCommand, TrackedSound};
 use lf2_core::{
@@ -138,6 +139,7 @@ pub struct Lf2App {
     pub recording_notify: RecordingNotifyState,
     pub(crate) prewarm: BattlePrewarm,
     pub online: OnlineRoomState,
+    pub(crate) touch: TouchScreen,
     /// What the host of the game has to tell the player during a room match, with its text color
     /// (red, green, blue). Drawn where a rollback match reports its connection.
     pub room_notice: Option<(String, [u8; 3])>,
@@ -232,6 +234,7 @@ impl Lf2App {
             recording_notify: RecordingNotifyState::new(),
             prewarm: BattlePrewarm::new(),
             online: OnlineRoomState::default(),
+            touch: TouchScreen::default(),
             room_notice: None,
             room_ways: [None; 8],
             rollback: None,

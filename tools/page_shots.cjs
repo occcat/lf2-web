@@ -110,7 +110,7 @@ function describeBuild(dist, qa) {
     const place = main === commit ? 'on main' : `not on main${main ? `, which it leaves at ${main.slice(0, 7)}` : ''}`;
     return {name, sha256, commit, main, changed, from: `${commit.slice(0, 7)} (${place}${changed ? ', with uncommitted changes' : ''})`};
   };
-  const files = ['index.html', 'assets.js', 'share.js', 'direct.js', 'online.js', 'lf2_kate.js'].map(name => from(path.join(dist, name), path.join(dist, '../target/builds.json')));
+  const files = ['index.html', 'app.webmanifest', 'assets.js', 'share.js', 'direct.js', 'online.js', 'lf2_kate.js'].map(name => from(path.join(dist, name), path.join(dist, '../target/builds.json')));
   files.push(qa ? from(qa, path.join(path.dirname(qa), '../builds.json')) : from(path.join(dist, 'lf2_kate.wasm'), path.join(dist, '../target/builds.json')));
   const places = [...new Set(files.map(file => file.from))];
   const text = places.length === 1 ? places[0]
@@ -177,8 +177,8 @@ async function main() {
         } catch (error) {
           album.fail('(stopped)', String(error.stack || error));
         }
-        // Music and the sheets of moves are optional, and the browser looks for an icon by itself.
-        const optional = /^HTTP 404 \/(favicon\.ico|movesheet\.png|bgm\/.*)$/;
+        // Music, the sheets of moves and the icon are optional.
+        const optional = /^HTTP 404 \/(icons\/.*|favicon\.ico|movesheet\.png|bgm\/.*)$/;
         const problems = [...new Set(page.problems)].filter(text => !optional.test(text));
         if (problems.length) album.fail('(console)', problems.slice(0, 20).join('\n'));
         (loaded[suite] ||= {})[edition] = page.loaded;

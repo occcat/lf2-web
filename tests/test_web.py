@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EDITIONS = ("vanilla", "ntsd", "ver1", "ver2", "ver3")
 
 
-def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> bytes:
-    """Build a minimal valid Win32 PE32 binary embedding named RT_BITMAP (type 2) DIB resources."""
+def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]], kind: int = 2) -> bytes:
+    """Build a minimal valid Win32 PE32 binary embedding named DIB resources, by default RT_BITMAP (type 2)."""
     rsrc_rva = 0x2000
     rsrc_file_off = 0x200
 
@@ -61,9 +61,9 @@ def _build_synthetic_pe_with_bitmaps(named_dibs: list[tuple[str, bytes]]) -> byt
             dib_blobs += b"\x00"
 
     rsrc = bytearray()
-    # Level 1: 0 named, 1 ID entry (type = 2 -> lvl2)
+    # Level 1: 0 named, 1 ID entry (the type -> lvl2)
     rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1)
-    rsrc += struct.pack("<II", 2, 0x80000000 | lvl2_off)
+    rsrc += struct.pack("<II", kind, 0x80000000 | lvl2_off)
     # Level 2: N named entries, 0 ID entries
     rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, n, 0)
     for i in range(n):
@@ -143,7 +143,7 @@ class WebTests(unittest.TestCase):
         self.dist = self.root / "dist"
         self.resources = self.root / "inputs"
         (self.root / "tools").mkdir()
-        for script in ("console.py", "build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "refresh_guides.py"):
+        for script in ("console.py", "build_assets.py", "server.py", "move_guide.py", "move_names.py", "music.py", "pe_resources.py", "refresh_guides.py"):
             shutil.copy(ROOT / "tools" / script, self.root / "tools")
 
     def test_web_scripts(self):
@@ -208,6 +208,7 @@ class WebTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch.object(build_engine, "ROOT", self.root),
+            patch.object(import_tool("build_icons"), "ROOT", self.root),
             patch.object(build_engine, "run_cmd", fake_run),
             patch.object(build_engine, "use_utf8_output"),
             patch.object(build_engine.shutil, "which", tools.get),
@@ -241,7 +242,7 @@ class WebTests(unittest.TestCase):
         self.run_build_engine("--qa")
         record = self.root / "target/builds.json"
         builds = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "assets.js", "share.js", "direct.js", "online.js", "qa.wasm"})
+        self.assertEqual(set(builds), {"lf2_kate.wasm", "lf2_kate.js", "index.html", "app.webmanifest", "assets.js", "share.js", "direct.js", "online.js", "qa.wasm"})
         self.assertEqual(builds["qa.wasm"]["sha256"], hashlib.sha256((self.root / "qa/qa.wasm").read_bytes()).hexdigest())
         self.assertEqual([builds["qa.wasm"][key] for key in ("commit", "main", "changed")], [None, None, False])
 
@@ -268,6 +269,29 @@ class WebTests(unittest.TestCase):
         (self.root / "crates/new.rs").write_text("", encoding="utf-8")
         self.run_build_engine()
         self.assertTrue(json.loads(record.read_text(encoding="utf-8"))["index.html"]["changed"])
+
+    def test_the_page_is_built_with_and_without_an_icon(self):
+        commands, output = self.run_build_engine()
+        self.assertEqual(len(commands), 2)
+        self.assertIn("[WEB] 没有更新网页图标：没有 ", output)
+        self.assertFalse((self.dist / "icons").exists())
+        self.assertEqual((self.dist / "index.html").read_bytes(), (ROOT / "web/index.html").read_bytes())
+
+        icons = import_tool("build_icons")
+        rows = [bytes((90, 140, 220)) * 32] * 32
+        (self.root / "LF2-decomp/decompiled/resources/icon").mkdir(parents=True)
+        (self.root / "LF2-decomp/decompiled/resources/icon/lf2.ico").write_bytes(icons.ico([rows]))
+        shutil.rmtree(self.root / "web")
+        _, output = self.run_build_engine()
+        self.assertIn("[WEB] icons/：原版图标", output)
+        # Everything that the page and its manifest name is there, and the page itself is the same.
+        page = (self.dist / "index.html").read_text(encoding="utf-8")
+        manifest = json.loads((self.dist / "app.webmanifest").read_text(encoding="utf-8"))
+        named = re.findall(r'href="(icons/[^"]+)"', page) + [icon["src"] for icon in manifest["icons"]]
+        self.assertEqual(sorted(named), sorted(f"icons/{file.name}" for file in (self.dist / "icons").iterdir()))
+        for icon in manifest["icons"]:
+            size = struct.unpack_from(">II", (self.dist / icon["src"]).read_bytes(), 16)
+            self.assertEqual("{}x{}".format(*size), icon["sizes"])
 
     def test_build_engine_reports_missing_wasm_opt(self):
         _, output = self.run_build_engine(wasm_opt=None)

@@ -17,13 +17,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+from build_icons import IconError, load, write_mac
 from console import use_utf8_output
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARY_NAME = "lf2-desktop"
 LAUNCHER_NAME = "lf2-launcher"
+ICON_NAME = "AppIcon"
 BUNDLE_ID_PREFIX = "com.github.occcat.lf2-web."
 # In the order of the dialog. The names are those of the web page.
 EDITION_LABELS = {
@@ -131,6 +134,13 @@ def launcher_script(name: str, editions: list[str], game_args: list[str]) -> str
     return "\n".join(lines) + "\n"
 
 
+def make_icon(editions: list[str], path: Path) -> Path:
+    """The icon of an app with these editions, made from the files of the game."""
+    if not write_mac(load("ntsd" if set(editions) == {"ntsd"} else "lf2"), path):
+        raise IconError("找不到 iconutil")
+    return path
+
+
 def is_ours(app: Path) -> bool:
     """Whether an earlier run of this script made the app, so that it may be replaced."""
     try:
@@ -149,9 +159,11 @@ def install_app(
     editions: list[str],
     game_args: list[str] | None = None,
     version: str = "0",
+    icon: Path | None = None,
 ) -> dict:
     """Builds `<dest>/<name>.app` and returns what went into it. An app that this script made
-    earlier is replaced, anything else under that name is left alone."""
+    earlier is replaced, anything else under that name is left alone. Without an .icns file in `icon`
+    macOS shows its default icon."""
     check_name(name)
     editions = [ed for ed in EDITION_LABELS if ed in editions]
     if not editions:
@@ -221,6 +233,9 @@ def install_app(
             # macOS 15 and later ask before an app may reach other computers in the same network, and show this.
             "NSLocalNetworkUsageDescription": LOCAL_NETWORK_REASON,
         }
+        if icon:
+            shutil.copy2(icon, partial / "Contents" / "Resources" / f"{ICON_NAME}.icns")
+            info["CFBundleIconFile"] = ICON_NAME
         with open(partial / "Contents" / "Info.plist", "wb") as out:
             plistlib.dump(info, out)
 
@@ -275,18 +290,26 @@ def main(argv=None) -> int:
     if sys.platform != "darwin":
         print("这个脚本只在 macOS 上安装应用。其他系统直接运行 target/desktop/ 里的桌面端。", file=sys.stderr)
         return 1
-    try:
-        report = install_app(
-            dist=args.dist, binary=args.binary, dest=args.dest.expanduser(), name=args.name,
-            editions=args.editions, game_args=shlex.split(args.game_args), version=source_version(),
-        )
-    except InstallError as err:
-        print(f"[MAC-APP] {err}", file=sys.stderr)
-        return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        icon, no_icon = None, ""
+        try:
+            icon = make_icon(args.editions, Path(tmp) / f"{ICON_NAME}.icns")
+        except IconError as err:
+            no_icon = str(err)
+        try:
+            report = install_app(
+                dist=args.dist, binary=args.binary, dest=args.dest.expanduser(), name=args.name,
+                editions=args.editions, game_args=shlex.split(args.game_args), version=source_version(), icon=icon,
+            )
+        except InstallError as err:
+            print(f"[MAC-APP] {err}", file=sys.stderr)
+            return 1
 
     labels = "、".join(EDITION_LABELS[ed] for ed in report["editions"])
     print(f"[MAC-APP] 已安装 {report['app']}", flush=True)
     print(f"[MAC-APP] 版本：{labels}；{report['casFiles']} 个资源文件，共 {report['bytes'] / 1e6:.1f} MB", flush=True)
+    if no_icon:
+        print(f"[MAC-APP] 没有做出图标，用系统默认的：{no_icon}", flush=True)
     if report["withoutGuests"]:
         print(f"[MAC-APP] 没有客方名单，这些版本的角色不能到别的版本里出场，联机时也不能单独借给别人："
               f"{' '.join(report['withoutGuests'])}。需要的话先运行 {GUESTS_HINT}，再重新安装", flush=True)

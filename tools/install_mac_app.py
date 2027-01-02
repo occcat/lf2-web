@@ -268,7 +268,8 @@ def main(argv=None) -> int:
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "desktop" / BINARY_NAME,
                         help="The desktop client to install (default: target/desktop/lf2-desktop).")
     parser.add_argument("--game-args", default="", metavar="ARGS",
-                        help='Options the app passes to the client at every start, e.g. "--scale 2 --interpolate".')
+                        help="Options the app passes to the client at every start, e.g. "
+                             '--game-args="--scale 2 --no-interpolate".')
     args = parser.parse_args(argv)
 
     if sys.platform != "darwin":

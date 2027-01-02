@@ -213,6 +213,14 @@ PR 改动 `lf2-gameplay`、`lf2-core`、`lf2-data`、`lf2-lua` 或游戏数据�
    n = Module._lf2_frame_serial(); setTimeout(() => console.log(Module._lf2_frame_serial() - n), 1000);
    ```
 
+   桌面端开窗口时默认补帧，`--no-interpolate` 关掉，单机、回滚和锁步都一样。在 macOS 上，系统能把每张画面的间隔写进日志，不用改程序。先[装成应用](../README.md#4-装成-mac-应用可选)，再开一局：
+
+   ```bash
+   open -n --stderr ~/Desktop/hud.log --env MTL_HUD_ENABLED=1 --env MTL_HUD_LOG_ENABLED=1 ~/Applications/"LF2 Kate.app"
+   ```
+
+   每行 `metal-HUD:` 后面是帧号和两个内存大小，接着成对写着间隔和 GPU 用时，单位毫秒。每秒张数用行首的时间算，不要数行里有几对。量的时候窗口要露在外面，被完全遮住时不画。一定要用 `open` 启动：由远程工具直接启动的程序，约 12 秒后会被系统放慢，不补帧时掉到每秒 8 张。
+
 5. “消除地面色块”默认打开。在 `Lion Forest`、`Stanley Prison`、`The Great Wall` 和 `Queen's Island` 按 F1 暂停后切换开关，前后画面应相同，地面与相邻贴图之间没有界线。开关只影响自制地图。
 6. 刷新页面，三个开关都应保持刷新前的状态。
 

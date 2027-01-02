@@ -31,8 +31,9 @@ pub struct CliConfig {
     pub linear_filter: bool,
     /// Keep the original 16-bit ground fill colour instead of matching it to the ground tiles.
     pub no_ground_blend: bool,
-    /// Interpolate movement between logic ticks at the display's refresh rate.
-    pub interpolate: bool,
+    /// Whether movement between logic ticks is drawn, as often as the display shows a picture, if
+    /// the player said so. See [`Self::interpolates`].
+    pub interpolate: Option<bool>,
     /// Start in borderless fullscreen mode.
     pub fullscreen: bool,
     /// Disable OS audio stream initialization (force silent mixer).
@@ -95,7 +96,7 @@ impl Default for CliConfig {
             cpu_drawing: false,
             linear_filter: false,
             no_ground_blend: false,
-            interpolate: false,
+            interpolate: None,
             fullscreen: false,
             no_audio: false,
             seed: None,
@@ -201,7 +202,8 @@ impl CliConfig {
                 }
                 "--linear" => cfg.linear_filter = true,
                 "--no-ground-blend" => cfg.no_ground_blend = true,
-                "--interpolate" => cfg.interpolate = true,
+                "--interpolate" => cfg.interpolate = Some(true),
+                "--no-interpolate" => cfg.interpolate = Some(false),
                 "--fullscreen" => cfg.fullscreen = true,
                 "--no-audio" => cfg.no_audio = true,
                 "--mount-pack" => {
@@ -324,6 +326,12 @@ impl CliConfig {
         self.guests.clone().or_else(|| plain.then(Vec::new))
     }
 
+    /// Windows show the movement between logic ticks unless the player does not want it. Runs
+    /// without one are tests, and their pictures are those of whole ticks.
+    pub fn interpolates(&self) -> bool {
+        self.interpolate.unwrap_or(!self.headless)
+    }
+
     fn check_guests(&self) -> Result<(), String> {
         let guests = self.guests.as_deref().unwrap_or_default();
         for (n, guest) in guests.iter().enumerate() {
@@ -373,7 +381,9 @@ impl CliConfig {
            --render <auto|cpu>    What draws the picture: the GPU if it can (default), or the CPU\n\
            --linear               Soften the enlarged picture instead of keeping pixels crisp\n\
            --no-ground-blend      Paint ground fills like the original (differs on custom maps only)\n\
-           --interpolate          Smoother motion on high-refresh displays (uses more CPU)\n\
+           --no-interpolate       Draw at most 30 pictures a second instead of as many as the\n\
+         \x20                         display shows, which moves less smoothly but uses less CPU\n\
+           --interpolate          The opposite, which is the default except with --headless\n\
            --fullscreen           Start in borderless fullscreen (Alt+Enter switches)\n\
            --no-audio             Disable OS audio device output\n\
            --seed <SEED>          Get the same random players and maps in every run\n\
@@ -518,11 +528,22 @@ mod tests {
     }
 
     #[test]
-    fn interpolation_is_off_unless_requested() {
-        let parse = |args: &[&str]| CliConfig::parse_args(args.iter().copied()).expect("valid cli");
-        assert!(!parse(&[]).interpolate);
-        assert!(parse(&["--interpolate"]).interpolate);
-        assert!(CliConfig::usage().contains("--interpolate"));
+    fn windows_interpolate_unless_told_otherwise() {
+        let interpolates = |args: &str| {
+            let args = args.split_whitespace();
+            CliConfig::parse_args(args).map(|cfg| cfg.interpolates())
+        };
+        assert_eq!(interpolates(""), Ok(true));
+        assert_eq!(interpolates("--interpolate"), Ok(true));
+        assert_eq!(interpolates("--no-interpolate"), Ok(false));
+        // The last one counts: an app passes its own options before those of the player.
+        assert_eq!(interpolates("--interpolate --no-interpolate"), Ok(false));
+        assert_eq!(interpolates("--no-interpolate --interpolate"), Ok(true));
+        // The pictures of automated runs stay as they are, wherever the option is.
+        assert_eq!(interpolates("--headless"), Ok(false));
+        assert_eq!(interpolates("--test"), Ok(false));
+        assert_eq!(interpolates("--interpolate --headless"), Ok(true));
+        assert!(CliConfig::usage().contains("--no-interpolate"));
     }
 
     #[test]

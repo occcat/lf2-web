@@ -253,7 +253,7 @@ fn menus_answer_input_before_the_next_tick() {
 
 #[test]
 fn render_count_follows_ticks_not_the_display() {
-    for hz in [60u32, 120] {
+    for hz in [60u32, 120, 240, 360] {
         let mut app = battle();
         app.frame_tick(0.0);
         let (serial, tick) = (app.frame_serial(), app.world.tick_count);

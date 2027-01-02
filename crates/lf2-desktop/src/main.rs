@@ -69,7 +69,7 @@ fn main() -> std::process::ExitCode {
     match AppDesktopHost::load_from(library.clone(), cfg.guests_to_load().as_deref()) {
         Ok(mut host) if host.manifest_loaded() || !cfg.mount_packs.is_empty() => {
             host.app_mut().set_ground_blend(!cfg.no_ground_blend);
-            host.app_mut().set_subtick_interpolation(cfg.interpolate);
+            host.app_mut().set_subtick_interpolation(cfg.interpolates());
             // Automated runs do not depend on what the user changed.
             if !cfg.headless {
                 if let Some(dir) = saved_controls::default_dir() {

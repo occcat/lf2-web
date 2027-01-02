@@ -397,8 +397,17 @@ impl Direct {
         self.duel = Some(duel);
     }
 
+    /// Closes the direct ways of the match. What was to be sent until now is on its way then, and
+    /// [`Self::ways`] has all of it. Before that the thread of the lines may be a little behind.
+    pub fn finish(&mut self) {
+        if let Some(lines) = self.duel.as_mut().and_then(|duel| duel.lines.as_mut()) {
+            lines.finish();
+        }
+    }
+
     /// The match is over. Writes into the log how the datagrams went.
     pub fn end(&mut self) {
+        self.finish();
         if let Some(ways) = self.ways() {
             eprintln!("[lf2-desktop] ways {ways}");
         }

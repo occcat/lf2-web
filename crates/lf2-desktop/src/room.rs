@@ -4801,6 +4801,26 @@ mod tests {
     }
 
     #[test]
+    fn every_datagram_is_sent_on_every_way() {
+        for slot in 0..2 {
+            let mut pair = Pair::synced_directly();
+            pair.go();
+            for _ in 0..20 {
+                assert_eq!(pair.frame().concat(), [] as [Value; 0]);
+            }
+            // The last ones may still be waiting for the thread of the lines. The other one has
+            // not hung up, so all of them can go out.
+            let seated = &mut pair.0[slot];
+            seated.client.direct_mut().finish();
+            let ways = seated.client.direct().ways().unwrap();
+            let sent =
+                ["direct", "relay"].map(|way| &ways["seats"][0][way].as_array().unwrap()[2..]);
+            assert!(sent[0][0].as_u64() >= Some(20), "{sent:?}");
+            assert_eq!(sent[0], sent[1], "as many, and as many bytes");
+        }
+    }
+
+    #[test]
     fn datagrams_take_every_way_and_one_is_enough() {
         let mut pair = Pair::synced_directly();
         pair.go();
@@ -4819,9 +4839,8 @@ mod tests {
         }
         assert!(confirmed(&pair) > 15, "the relay is enough");
         for seated in &pair.0 {
-            let [direct, relay] = counts(seated);
-            assert!(direct[1] >= 19 && relay[0] >= 19, "{direct:?} {relay:?}");
-            assert_eq!(direct[1], relay[1]);
+            let [_, relay] = counts(seated);
+            assert!(relay[0] >= 19, "{relay:?}");
         }
 
         // Nobody hears of the relay any more, and nobody has to wait.
@@ -4830,7 +4849,12 @@ mod tests {
             seated.event(LinkEvent::Closed);
         }
         poll_until("the match to go on", || {
-            assert_eq!(pair.frame().concat(), [] as [Value; 0]);
+            // The thread of the lines has no other clock than the real one. Whoever is ahead of it
+            // must not have less time than that, or the room is given up before anything arrives.
+            let ticks = pair.0.iter().map(|seated| seated.app.world.tick_count);
+            let is_ahead = ticks.max().unwrap() > confirmed(&pair) + 2;
+            let told = pair.pass(if is_ahead { 1.0 } else { 33.0 });
+            assert_eq!(told.concat(), [] as [Value; 0]);
             std::thread::sleep(Duration::from_millis(1));
             (confirmed(&pair) > 80).then_some(())
         });

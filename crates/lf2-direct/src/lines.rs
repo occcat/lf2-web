@@ -744,7 +744,7 @@ mod tests {
     fn addresses_behind_names_are_found() {
         let know = |name: &str| {
             assert_eq!(name, NAME);
-            addresses::own(HERE)
+            addresses::own(HERE).into_iter().map(|own| own.ip).collect()
         };
         assert!(do_meet(know, Duration::from_secs(20)));
         // They would not have met without.

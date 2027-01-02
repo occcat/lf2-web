@@ -43,7 +43,11 @@ pub mod room_link;
 pub mod saved_choice;
 pub mod saved_controls;
 pub mod saved_servers;
+pub mod saved_touch;
 pub mod sfx;
+mod touch_host;
+pub mod touch_keys;
+pub mod touch_panel;
 
 pub use app_host::AppDesktopHost;
 pub use library::Library;
@@ -61,6 +65,8 @@ pub mod input;
 pub mod offscreen;
 #[cfg(not(target_arch = "wasm32"))]
 mod on_time;
+pub mod overlay;
+pub mod overlay_text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pacing;
 pub mod places;

@@ -9,7 +9,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
-use lf2_app::{HostCallbackEvent, Lf2App, RecentServers, SceneId};
+use lf2_app::{HostCallbackEvent, Lf2App, RecentServers, SceneId, TouchPhase};
 use lf2_core::constants::Edition;
 use lf2_core::vfs::MemoryVfs;
 use lf2_core::ObjectKey;
@@ -20,16 +20,19 @@ use lf2_stream::ShareSet;
 use lf2_stream::{CasDiskCache, NativePackLoader};
 
 use crate::gamepads::PadEvent;
-use crate::host::{BgmCommand, DesktopEngineHost};
+use crate::host::{BgmCommand, DesktopEngineHost, WindowArea};
 use crate::incoming::Incoming;
 use crate::lend::Lender;
 use crate::library::{Found, Library};
+use crate::overlay::Shape;
 use crate::room::{Fetching, RoomClient};
 use crate::room_host::ROOM_POLL_MS;
 use crate::saved_choice::Choice;
 use crate::saved_controls;
 use crate::saved_servers;
+use crate::scaler::PictureRect;
 use crate::sfx::SfxSender;
+use crate::touch_host::TouchScreenHost;
 
 /// What is in the VFS of the engine.
 #[derive(Debug)]
@@ -110,10 +113,12 @@ pub struct AppDesktopHost {
     kept_direct: bool,
     /// Where it is kept whether movement is drawn between the ticks, and what was last said about it.
     kept_interpolation: Option<(PathBuf, bool)>,
+    /// The keys on a touch screen, and their menu.
+    pub(crate) touch: TouchScreenHost,
 }
 
 /// What cannot be written down lasts for this run.
-fn report_unwritten(file: &Path, written: std::io::Result<()>) {
+pub(crate) fn report_unwritten(file: &Path, written: std::io::Result<()>) {
     if let Err(err) = written {
         eprintln!("[lf2-desktop] cannot write {}: {err}", file.display());
     }
@@ -222,6 +227,7 @@ impl AppDesktopHost {
             kept_servers: RecentServers::default(),
             kept_direct: true,
             kept_interpolation: None,
+            touch: TouchScreenHost::default(),
         };
         host.drain_app_events();
         host
@@ -524,7 +530,7 @@ impl AppDesktopHost {
             );
     }
 
-    fn drain_app_events(&mut self) {
+    pub(crate) fn drain_app_events(&mut self) {
         for ev in self.app.drain_host_events() {
             match ev {
                 HostCallbackEvent::BgmPlay {
@@ -561,6 +567,9 @@ impl AppDesktopHost {
 
 impl DesktopEngineHost for AppDesktopHost {
     fn on_key(&mut self, vk: u8, down: bool) {
+        if self.panel_key(vk, down) {
+            return;
+        }
         self.room_key(vk, down);
         if down {
             self.app.send_vk_down(vk);
@@ -571,6 +580,9 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 
     fn on_pad(&mut self, event: PadEvent) {
+        if self.panel_pad(&event) {
+            return;
+        }
         match event {
             PadEvent::Connected(pad) => self.app.connect_pad(pad),
             PadEvent::Disconnected(pad) => self.app.disconnect_pad(pad),
@@ -603,7 +615,25 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 
     fn on_mouse(&mut self, x: i32, y: i32, buttons: u32) {
-        self.app.set_mouse(x, y, buttons);
+        if !self.panel_mouse(x, y, buttons) {
+            self.app.set_mouse(x, y, buttons);
+        }
+    }
+
+    fn on_window(&mut self, area: WindowArea) {
+        self.touch_window(area);
+    }
+
+    fn on_finger(&mut self, finger: u64, phase: TouchPhase, x: f32, y: f32) {
+        self.touch_finger(finger, phase, x, y);
+    }
+
+    fn picture_rect(&self) -> Option<PictureRect> {
+        self.touch_picture()
+    }
+
+    fn overlay(&mut self) -> &[Shape] {
+        self.touch_shapes()
     }
 
     fn tick(&mut self, dt_ms: f64) -> bool {
@@ -617,6 +647,7 @@ impl DesktopEngineHost for AppDesktopHost {
         self.drain_app_events();
         self.keep_lobby();
         self.keep_interpolation();
+        self.tick_touch(dt_ms);
         self.bring_usual_guests_back();
         keep && !self.room_over
     }
@@ -651,7 +682,7 @@ impl DesktopEngineHost for AppDesktopHost {
     }
 
     fn wants_frame(&self) -> bool {
-        self.app.needs_render()
+        self.app.needs_render() || self.touch_changes()
     }
 
     fn rgba_framebuffer(&mut self) -> &[u8] {

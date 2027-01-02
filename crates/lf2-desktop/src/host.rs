@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
-use lf2_app::Lf2App;
+use lf2_app::{Lf2App, TouchPhase};
 use lf2_core::constants::{Edition, WINDOW_HEIGHT, WINDOW_WIDTH};
 
 use crate::gamepads::PadEvent;
+use crate::overlay::Shape;
+use crate::scaler::PictureRect;
 use crate::sfx::SfxSender;
 
 /// Logical framebuffer width (`794 px`).
@@ -33,6 +35,46 @@ pub enum BgmCommand {
     Edition(Edition),
 }
 
+/// A window, and the part of it that nothing else covers: a phone can have a camera in its screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowArea {
+    /// The pixels of the whole window.
+    pub size: (u32, u32),
+    /// The part that can be used, in pixels.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// How many pixels are as long as one on an old screen.
+    pub scale: f32,
+}
+
+impl WindowArea {
+    /// A window that can be used up to its edges.
+    pub fn whole((width, height): (u32, u32), scale: f64) -> Self {
+        let scale = scale as f32;
+        Self {
+            size: (width, height),
+            x: 0.0,
+            y: 0.0,
+            w: width as f32,
+            h: height as f32,
+            scale: if scale.is_finite() {
+                scale.clamp(0.25, 16.0)
+            } else {
+                1.0
+            },
+        }
+    }
+}
+
+impl Default for WindowArea {
+    /// There is no window yet.
+    fn default() -> Self {
+        Self::whole((0, 0), 1.0)
+    }
+}
+
 /// What the desktop shell runs: the game, or [`crate::notice::NoticeHost`].
 pub trait DesktopEngineHost: 'static {
     /// Receive a Win32-compatible virtual key transition (`0..=255`).
@@ -55,6 +97,22 @@ pub trait DesktopEngineHost: 'static {
     /// Receive logical mouse coordinates in `0..794 x 0..550` and DOM-style button bitmask
     /// (`1 = left`, `2 = right`, `4 = middle`).
     fn on_mouse(&mut self, x: i32, y: i32, buttons: u32);
+
+    /// The window has this size from now on.
+    fn on_window(&mut self, _area: WindowArea) {}
+
+    /// Something happens to a finger on a touch screen, at a pixel of the window.
+    fn on_finger(&mut self, _finger: u64, _phase: TouchPhase, _x: f32, _y: f32) {}
+
+    /// Where the picture goes in the window, if that is not simply the middle.
+    fn picture_rect(&self) -> Option<PictureRect> {
+        None
+    }
+
+    /// What is drawn over the window after the picture. [`Self::wants_frame`] says when it changes.
+    fn overlay(&mut self) -> &[Shape] {
+        &[]
+    }
 
     /// Advance the clock by `dt_ms` milliseconds: run the logic ticks that became due (possibly
     /// none) and redraw if the picture changed. Return `false` to request a clean exit.
@@ -90,7 +148,8 @@ pub trait DesktopEngineHost: 'static {
     fn frame_serial(&self) -> u32;
 
     /// Whether [`Self::tick`] would draw a new picture before the next logic tick, because of
-    /// input or because movement is interpolated between ticks.
+    /// input or because movement is interpolated between ticks. Or [`Self::overlay`] is not what it
+    /// was.
     fn wants_frame(&self) -> bool {
         false
     }

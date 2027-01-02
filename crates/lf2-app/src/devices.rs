@@ -89,6 +89,15 @@ impl Device {
         };
         player.device = player.keys[0];
     }
+
+    /// The name that pages know it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Keyboard => "keyboard",
+            Self::Pad(pad) => ["pad1", "pad2", "pad3", "pad4"][pad.min(MAX_PADS - 1)],
+            Self::Touch => "touch",
+        }
+    }
 }
 
 /// The number in the line of a player that has the buttons of their gamepad, four bits for each
@@ -210,6 +219,8 @@ pub struct Devices {
     /// The gamepads, by the number that the host gave them.
     pads: [Option<i32>; MAX_PADS],
     sticks: [Stick; UNITS],
+    /// The buttons that the host has pressed, as bits. Telling about one again changes nothing.
+    pressed: [u16; UNITS],
     /// The key that Back and Start have pressed for each of them.
     pressing: [[Option<VirtualKey>; 2]; UNITS],
     /// Somebody has touched the screen.
@@ -286,15 +297,24 @@ impl Devices {
         }
     }
 
-    /// The codes of the keys or buttons that a player has, in the order of [`ACTIONS`].
+    /// What a player really plays with: what they have chosen, or the keyboard while that is not
+    /// there.
+    pub fn in_use(&self, ctrl: &ControlConfig, player: usize) -> Device {
+        if self.has_keyboard(ctrl, player) {
+            Device::Keyboard
+        } else {
+            Device::of(&ctrl.players[player])
+        }
+    }
+
+    /// The codes of the keys or buttons that a player has, in the order of [`ACTIONS`]. The touch
+    /// screen has none, so these are the keys of the keyboard then.
     pub fn key_codes(&self, ctrl: &ControlConfig, player: usize) -> [i32; 7] {
         let control = &ctrl.players[player];
-        let has_keyboard = self.has_keyboard(ctrl, player);
-        ACTIONS.map(|action| match Device::of(control) {
-            Device::Pad(_) if !has_keyboard => {
-                PAD_KEY_CODE + i32::from(pad_button(control, action))
-            }
-            _ => control.keys[action as usize],
+        let device = self.in_use(ctrl, player);
+        ACTIONS.map(|action| match device {
+            Device::Pad(_) => PAD_KEY_CODE + i32::from(pad_button(control, action)),
+            Device::Keyboard | Device::Touch => control.keys[action as usize],
         })
     }
 }
@@ -465,8 +485,12 @@ impl InputState {
         }
     }
 
-    /// Forgets what the sticks have pressed, but not where they are.
-    pub(crate) fn reset_sticks(&mut self) {
+    /// Forgets what the buttons and sticks have pressed, but not where the sticks are. Back and
+    /// Start do something at once when they go down, so they have to go up first to do it again.
+    pub(crate) fn reset_devices(&mut self) {
+        for pressed in &mut self.devices.pressed {
+            *pressed &= 1 << PAD_BACK | 1 << PAD_START;
+        }
         for stick in &mut self.devices.sticks {
             let (x, y) = (stick.x, stick.y);
             *stick = Stick {
@@ -509,6 +533,7 @@ impl Lf2App {
         }
         let input = &mut self.router.input;
         input.devices.sticks[unit] = Stick::default();
+        input.devices.pressed[unit] = 0;
         input.devices.pads[unit] = None;
         for part in 0..PARTS {
             input.put(part_key(unit, part), false);
@@ -516,7 +541,8 @@ impl Lf2App {
         self.request_redraw();
     }
 
-    /// A button of a gamepad went down or up, see [`PAD_BUTTONS`].
+    /// A button of a gamepad went down or up, see [`PAD_BUTTONS`]. Hosts may tell about it more than
+    /// once.
     ///
     /// During a match Start pauses it like `F1`. Back is `Escape`, or ends a match that is paused
     /// like `F4`. This returns the key that they pressed, for hosts that do something about it
@@ -543,6 +569,17 @@ impl Lf2App {
         }
     }
 
+    /// Lets go of all that is down on any device, also of a stick that stays where it is. It counts
+    /// again when the host tells about it again. A finger has to touch the screen again.
+    pub(crate) fn release_devices(&mut self) {
+        self.release_fingers();
+        let input = &mut self.router.input;
+        input.reset();
+        input.devices.sticks = Default::default();
+        input.devices.pressed = Default::default();
+        input.devices.pressing = Default::default();
+    }
+
     pub(crate) fn push_stick(&mut self, unit: usize, x: f32, y: f32) {
         let in_match = self.is_match();
         self.router.input.move_stick(unit, x, y, in_match);
@@ -557,6 +594,16 @@ impl Lf2App {
         button: u8,
         is_down: bool,
     ) -> Option<VirtualKey> {
+        let pressed = &mut self.router.input.devices.pressed[unit];
+        let was_down = *pressed & 1 << button != 0;
+        if is_down {
+            *pressed |= 1 << button;
+            if was_down {
+                return None;
+            }
+        } else {
+            *pressed &= !(1 << button);
+        }
         let system = match button {
             PAD_BACK => Some(0),
             PAD_START => Some(1),

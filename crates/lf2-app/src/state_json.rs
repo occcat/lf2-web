@@ -4,6 +4,7 @@
 //! (`rust_engine_refactoring_plan.md` §6.2), while fixing the legacy C++ duplicate `"paused"` key
 //! so every one of the top-level keys appears exactly once.
 
+use crate::devices::Device;
 use crate::scenes::{CharSlotUi, SceneId};
 use lf2_core::RANDOM_ROSTER_ID;
 use lf2_data::RosterEntry;
@@ -107,7 +108,7 @@ pub struct ArmyUnitJson {
 /// Complete snapshot serialized by [`serialize_state_json`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateJsonSnapshot {
-    // Scene, cursor, keys & online (14)
+    // Scene, cursor, keys & online (15)
     pub online: bool,
     pub local_slot: i32,
     pub online_frame: u32,
@@ -124,6 +125,8 @@ pub struct StateJsonSnapshot {
     pub p1_up_vk: i32,
     /// Virtual keys the first four players really use: up, down, left, right, attack, jump, defend.
     pub player_keys: [[i32; 7]; 4],
+    /// What the same players play with. The keys of a gamepad are 1000 more than its buttons.
+    pub player_devices: [Device; 4],
 
     // Battle & function keys (16)
     pub in_battle: bool,
@@ -194,6 +197,7 @@ impl Default for StateJsonSnapshot {
             p1_preset: 0,
             p1_up_vk: b'W' as i32,
             player_keys: [[0; 7]; 4],
+            player_devices: [Device::Keyboard; 4],
             in_battle: false,
             paused: false,
             fast_forward: false,
@@ -331,7 +335,12 @@ pub fn serialize_state_json(s: &StateJsonSnapshot) -> String {
         "\"scene\":{},\"modeCursor\":{},\"charPhase\":{},\"editionIdx\":{},\"borrowed\":{},\"p1Preset\":{},\"p1UpVk\":{},",
         s.scene, s.mode_cursor, s.char_phase, s.edition_idx, bool_str(s.borrowed), s.p1_preset, s.p1_up_vk
     );
-    let _ = write!(out, "\"playerKeys\":{:?},", s.player_keys);
+    let _ = write!(
+        out,
+        "\"playerKeys\":{:?},\"playerDevices\":{:?},",
+        s.player_keys,
+        s.player_devices.map(Device::name)
+    );
     let _ = write!(
         out,
         "\"inBattle\":{},\"paused\":{},\"titleCursor\":{},\"netLobbyState\":{},\"stageId\":{},\"stagePhase\":{},",
@@ -655,8 +664,8 @@ pub(crate) mod tests {
         }
     }
 
-    const EXPECTED_KEYS: [&str; 56] = [
-        // Scene, cursor, keys & online (14)
+    const EXPECTED_KEYS: [&str; 57] = [
+        // Scene, cursor, keys & online (15)
         "scene",
         "titleCursor",
         "modeCursor",
@@ -667,6 +676,7 @@ pub(crate) mod tests {
         "p1Preset",
         "p1UpVk",
         "playerKeys",
+        "playerDevices",
         "online",
         "localSlot",
         "onlineFrame",
@@ -790,7 +800,7 @@ pub(crate) mod tests {
         let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let expected_keys: BTreeSet<&str> = EXPECTED_KEYS.into_iter().collect();
 
-        assert_eq!(actual_keys.len(), 56);
+        assert_eq!(actual_keys.len(), 57);
         assert_eq!(actual_keys, expected_keys);
 
         assert_eq!(

@@ -1964,10 +1964,12 @@ impl Lf2App {
         }
     }
 
+    /// Lets go of everything that the player has pressed on any device. A stick or a button that is
+    /// still down counts again as soon as the host tells about it again.
     pub fn online_clear_input(&mut self) {
         self.online.clear_input();
         if self.online.active {
-            self.router.input.reset();
+            self.release_devices();
         }
     }
 
@@ -2231,10 +2233,11 @@ impl Lf2App {
         Some((to.0, data))
     }
 
+    /// Like [`Self::online_clear_input`].
     pub fn rollback_clear_input(&mut self) {
         if let Some(rb) = self.rollback.as_mut() {
             rb.clear_input();
-            self.router.input.reset();
+            self.release_devices();
         }
     }
 

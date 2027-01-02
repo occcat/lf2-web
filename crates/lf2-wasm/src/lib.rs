@@ -734,6 +734,9 @@ pub extern "C" fn lf2_web_pad_disconnect(id: i32) {
 /// `button` counts like the `buttons` of a gamepad with the standard mapping. Returns the key that
 /// the button is for the game at this moment, such as `F1` for Start during a match, or 0. The game
 /// has pressed it already. This is for pages that do something of their own with that key.
+///
+/// It does no harm to tell the same again, here and for the stick. The game forgets what is down
+/// when it lets go of everything, and then it has to be told again.
 #[no_mangle]
 pub extern "C" fn lf2_web_pad_button(id: i32, button: i32, is_down: i32) -> i32 {
     let Ok(button) = u8::try_from(button) else {
@@ -751,7 +754,8 @@ pub extern "C" fn lf2_web_pad_stick(id: i32, x: f32, y: f32) {
     with_host(|host| host.app.pad_stick(id, x, y));
 }
 
-/// What the player has chosen. The size is from 60 to 160 percent.
+/// What the player has chosen: the size from 60 to 160 percent, which is 100 at first, and the
+/// opacity from 15 to 100, which is 55.
 #[no_mangle]
 pub extern "C" fn lf2_web_touch_settings(size_percent: i32, opacity_percent: i32, is_swapped: i32) {
     with_host(|host| {
@@ -764,7 +768,8 @@ pub extern "C" fn lf2_web_touch_settings(size_percent: i32, opacity_percent: i32
 }
 
 /// A finger comes down (0), moves (1), leaves the screen (2), or is taken away by the system (3).
-/// The place is in the unit of the last [`lf2_web_touch_json`]. Returns 1 if the player asks for the
+/// The place is in the unit of the last [`lf2_web_touch_json`]. When that got another size, all
+/// fingers that were down do nothing more until they touch the screen again. Returns 1 if the player asks for the
 /// menu of the page.
 #[no_mangle]
 pub extern "C" fn lf2_web_touch(id: i32, phase: i32, x: f32, y: f32) -> i32 {
@@ -785,7 +790,8 @@ pub extern "C" fn lf2_web_touch_release() {
 }
 
 /// Where the picture and the keys are on a screen of this size, and how they look right now. The
-/// size is that of the part that nothing covers, in CSS pixels.
+/// size is that of the part that nothing covers, in CSS pixels. `pause` or `back` is `null` while
+/// there is none. On a part that is higher than the picture, the keys are below that.
 #[no_mangle]
 pub extern "C" fn lf2_web_touch_json(width: f32, height: f32) -> *const c_char {
     with_host(|host| {
@@ -971,6 +977,9 @@ pub extern "C" fn lf2_web_online_input() -> i32 {
     with_host(|host| host.app.online_input())
 }
 
+/// Lets go of everything that the player has pressed on the keyboard, on gamepads and on the screen.
+/// What is still down counts again when the page tells about it again. A finger has to touch the
+/// screen again.
 #[no_mangle]
 pub extern "C" fn lf2_web_online_clear_input() {
     with_host(|host| host.app.online_clear_input());
@@ -1250,7 +1259,7 @@ pub unsafe extern "C" fn lf2_web_rollback_take_datagrams(out_ptr: *mut u8, cap: 
     })
 }
 
-/// Lets go of all keys, as `lf2_web_online_clear_input` does.
+/// Lets go of everything, as `lf2_web_online_clear_input` does.
 #[no_mangle]
 pub extern "C" fn lf2_web_rollback_clear_input() {
     with_host(|host| host.app.rollback_clear_input());

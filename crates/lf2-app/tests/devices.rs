@@ -371,19 +371,54 @@ fn a_gamepad_does_not_disturb_the_choice_of_a_key() {
 #[test]
 fn hosts_learn_the_buttons_of_a_player_who_chose_a_gamepad() {
     let mut app = app();
-    let keys = |app: &Lf2App| {
+    let attack = i64::from(app.router.control_cfg.players[0].keys[5]);
+    let check = |app: &Lf2App, key: i64, devices: [&str; 4]| {
         let state: serde_json::Value = serde_json::from_str(&app.build_state_json()).unwrap();
-        state["playerKeys"][0][4].as_i64().unwrap()
+        assert_eq!(state["playerKeys"][0][4], key);
+        assert_eq!(state["playerDevices"], serde_json::json!(devices));
     };
-    let before = keys(&app);
+    check(&app, attack, ["keyboard"; 4]);
     app.connect_pad(0);
-    assert_eq!(keys(&app), before, "the keyboard still works");
+    // The keyboard still works.
+    check(&app, attack, ["keyboard"; 4]);
     let mut cfg = app.router.control_cfg.clone();
     Device::Pad(0).give_to(&mut cfg.players[0]);
+    Device::Touch.give_to(&mut cfg.players[2]);
     assert!(app.restore_controls(&cfg.to_control_txt()));
-    assert_eq!(keys(&app), 1000 + i64::from(WEST));
+    let pad = 1000 + i64::from(WEST);
+    check(&app, pad, ["pad1", "keyboard", "keyboard", "keyboard"]);
+    app.touch(1, TouchPhase::Down, 5.0, 5.0);
+    check(&app, pad, ["pad1", "keyboard", "touch", "keyboard"]);
     app.disconnect_pad(0);
-    assert_eq!(keys(&app), before);
+    check(&app, attack, ["keyboard", "keyboard", "touch", "keyboard"]);
+}
+
+/// A host may ask the system for all buttons again and again, and pass on all of them.
+#[test]
+fn telling_about_a_button_again_does_nothing() {
+    let mut app = fight();
+    let hold = |app: &mut Lf2App, button: u8| {
+        for _ in 0..4 {
+            app.pad_button(0, button, true);
+            app.step_one_tick();
+        }
+        app.pad_button(0, button, false);
+        app.step_one_tick();
+    };
+    hold(&mut app, PAD_START);
+    assert!(app.world.battle_paused);
+    hold(&mut app, PAD_START);
+    assert!(!app.world.battle_paused);
+
+    // The controls screen takes a button that it has waited for. It is not the one to leave with.
+    let mut app = self::app();
+    app.connect_pad(0);
+    open_controls(&mut app);
+    click_box(&mut app, device_box(0));
+    click_box(&mut app, key_box(0, 4));
+    hold(&mut app, EAST);
+    assert!(!app.router.options.is_rebinding());
+    assert_eq!(app.router.scene, SceneId::Options);
 }
 
 /// A phone that is held sideways.
@@ -554,6 +589,53 @@ fn several_fingers_fight() {
     phone.app.release_fingers();
     phone.app.step_one_tick();
     assert!(!phone.is_down(CtrlAction::Left));
+}
+
+#[test]
+fn a_screen_that_turns_has_no_fingers() {
+    let mut phone = Phone::new(fight());
+    let (stick, attack) = (phone.layout.stick, phone.layout.keys[0]);
+    phone.touch(1, TouchPhase::Down, (stick.x + stick.r, stick.y));
+    phone.touch(2, TouchPhase::Down, (attack.x, attack.y));
+    phone.app.step_one_tick();
+    // The same size is no news.
+    assert_eq!(phone.json()["stick"]["running"], true);
+    assert!(phone.is_down(CtrlAction::Attack));
+    phone.app.touch_json(412.0, 915.0);
+    for _ in 0..3 {
+        phone.app.step_one_tick();
+        phone.touch(1, TouchPhase::Move, (100.0, 700.0));
+        assert!(!phone.is_down(CtrlAction::Right) && !phone.is_down(CtrlAction::Attack));
+    }
+    phone.touch(1, TouchPhase::Up, (100.0, 700.0));
+    let stick = phone.app.touch_layout().stick;
+    phone.touch(1, TouchPhase::Down, (stick.x + 0.5 * stick.r, stick.y));
+    assert!(phone.is_down(CtrlAction::Right));
+}
+
+/// What is not there is not drawn, and a finger finds nothing in its place.
+#[test]
+fn there_is_only_a_button_for_what_can_be_done() {
+    let mut phone = Phone::new(app());
+    let there = |phone: &mut Phone| {
+        let json = phone.json();
+        ["menu", "pause", "back"].map(|name| json[name].is_array())
+    };
+    assert_eq!(there(&mut phone), [true, false, false], "the title");
+    phone.tap(middle(phone.layout.back));
+    assert_eq!(phone.app.router.scene, SceneId::Title);
+    tap(&mut phone.app, 0, PAD_START);
+    assert_eq!(phone.app.router.scene, SceneId::ModeSelect);
+    assert_eq!(there(&mut phone), [true, false, true], "a menu");
+    let back = middle(phone.layout.back);
+    phone.touch(1, TouchPhase::Down, back);
+    tap(&mut phone.app, 0, PAD_BACK);
+    assert_eq!(phone.app.router.scene, SceneId::Title);
+    phone.touch(1, TouchPhase::Up, back);
+    phone.app.step_one_tick();
+    assert_eq!(phone.app.router.scene, SceneId::Title);
+    phone.app.quick_vs(FIREN, FREEZE, 0);
+    assert_eq!(there(&mut phone), [true, true, false], "a match");
 }
 
 #[test]

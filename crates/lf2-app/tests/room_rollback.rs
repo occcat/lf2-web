@@ -1160,6 +1160,72 @@ fn letting_go_of_all_keys_covers_what_was_tapped() {
     assert_eq!(inputs, [0, RIGHT, 0]);
 }
 
+/// A page lets go of everything again and again while it covers the match with something else. It
+/// does not say where the sticks and the fingers are in the meantime.
+#[test]
+fn letting_go_covers_every_device_until_the_page_tells_about_it_again() {
+    for rollback in [false, true] {
+        let mut app = alone();
+        if rollback {
+            assert!(app.rollback_start());
+        } else {
+            app.rollback_end();
+            let mut slots = [0; 8];
+            slots[0] = fighter(DAVIS, 1);
+            slots[4] = fighter(FREEZE, 2) | COMPUTER;
+            begin_lockstep(&mut app, &versus(slots, 5000));
+        }
+        let mut frame = 0;
+        let mut tick = |app: &mut Lf2App| {
+            frame += 1;
+            if !rollback {
+                let keys = app.online_input() as u8;
+                assert_eq!(app.online_step(frame, [u32::from(keys), 0, 0, 0]), 1);
+                return keys;
+            }
+            app.step_one_tick();
+            let feed = &mut app.rollback.as_mut().unwrap().session.spectator;
+            let tick = std::iter::from_fn(|| feed.pop_ready(u32::MAX)).last();
+            tick.expect("nobody else is in the match").inputs[0]
+        };
+        app.set_touch_size(915.0, 412.0);
+        let (attack, pause) = (app.touch_layout().keys[0], app.touch_layout().pause);
+        let touch = |app: &mut Lf2App, phase| app.touch(1, phase, attack.x, attack.y);
+
+        app.pad_stick(7, 0.6, 0.0);
+        app.pad_button(7, 0, true);
+        touch(&mut app, TouchPhase::Down);
+        assert_eq!(tick(&mut app), RIGHT | JUMP | ATTACK, "{rollback}");
+        for _ in 0..3 {
+            app.online_clear_input();
+            app.rollback_clear_input();
+            assert_eq!(tick(&mut app), 0, "{rollback}");
+        }
+        touch(&mut app, TouchPhase::Move);
+        assert_eq!(tick(&mut app), 0, "the finger has to go up first");
+        touch(&mut app, TouchPhase::Up);
+
+        for _ in 0..3 {
+            app.pad_stick(7, 0.6, 0.0);
+            assert_eq!(tick(&mut app), RIGHT, "{rollback}");
+        }
+        app.pad_button(7, 0, true);
+        touch(&mut app, TouchPhase::Down);
+        assert_eq!(tick(&mut app), RIGHT | JUMP | ATTACK, "{rollback}");
+
+        // Back is for the page, which learns about it once. Nothing pauses a match of a room.
+        assert_eq!(app.pad_button(7, 8, true), Some(VirtualKey::Escape));
+        assert_eq!(app.pad_button(7, 8, true), None);
+        let state: serde_json::Value = serde_json::from_str(&app.touch_json(915.0, 412.0)).unwrap();
+        assert!(state["pause"].is_null() && state["back"].is_null());
+        assert!(state["menu"].is_array() && state["inMatch"] == true);
+        for phase in [TouchPhase::Down, TouchPhase::Up] {
+            assert!(!app.touch(2, phase, pause.x + 5.0, pause.y + 5.0));
+        }
+        assert_eq!(tick(&mut app), RIGHT | JUMP | ATTACK, "{rollback}");
+    }
+}
+
 #[test]
 fn a_datagram_has_to_come_from_whom_it_names() {
     let slots = [

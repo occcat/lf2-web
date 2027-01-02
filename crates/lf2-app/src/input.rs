@@ -172,7 +172,7 @@ impl InputState {
         self.key_pressed_since_update.fill(false);
         self.key_pending_up.fill(false);
         self.key_released_since_poll.fill(false);
-        self.reset_sticks();
+        self.reset_devices();
         self.mouse_lbutton = false;
         self.mouse_rbutton = false;
         self.prev_mouse_lbutton = false;

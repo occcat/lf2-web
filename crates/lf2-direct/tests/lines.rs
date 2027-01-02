@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-use lf2_direct::{Kind, Line, Lines, News, Relay};
+use lf2_direct::{Kind, Line, Lines, News, Relay, Via};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -115,6 +115,12 @@ fn datagrams_go_both_ways() {
     // Some may get lost, but hardly any on the same computer.
     pair.run_until("datagrams", true, |pair| {
         count(&pair.other, 185) > 20 && count(&pair.caller, 300) > 20
+    });
+    pair.run_until("where the other one is", true, |pair| {
+        [&pair.caller, &pair.other].iter().all(|end| {
+            let way = end.lines.way(end.line).unwrap();
+            way.via == Some(Via::Host) && way.trip.is_some()
+        })
     });
 }
 

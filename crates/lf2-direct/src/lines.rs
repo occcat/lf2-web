@@ -5,13 +5,14 @@ use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mio::{Events, Poll, Token, Waker};
 
 use crate::link::{Happening, Link};
 use crate::words::{encode, Ear, Word};
-use crate::{Kind, Relay, Via};
+use crate::{Kind, Relay, Via, THREAD};
 
 /// Of two players one calls, and calls again if there is no way after so long. Every call is a new
 /// connection, since what was said about the last one may be lost.
@@ -117,6 +118,7 @@ pub struct Lines {
     wishes: Sender<Wish>,
     waker: Waker,
     ways: Ways,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Lines {
@@ -142,8 +144,8 @@ impl Lines {
             unread: Vec::new(),
             last_token: WAKER.0,
         };
-        let thread = std::thread::Builder::new().name("lf2-direct".into());
-        thread.spawn(move || {
+        let thread = std::thread::Builder::new().name(THREAD.into());
+        let thread = thread.spawn(move || {
             // What others send ends up in here. If that finds a mistake, only these ways are lost.
             let lasted = catch_unwind(AssertUnwindSafe(|| board.run()));
             if lasted.is_err() {
@@ -154,6 +156,7 @@ impl Lines {
             wishes,
             waker,
             ways,
+            thread: Some(thread),
         })
     }
 
@@ -213,6 +216,12 @@ impl Lines {
 impl Drop for Lines {
     fn drop(&mut self) {
         self.wish(Wish::End);
+        // The others should hear of it even if the program ends now. The last one to let go may be
+        // the thread itself.
+        let thread = self.thread.take();
+        if let Some(thread) = thread.filter(|t| t.thread().id() != std::thread::current().id()) {
+            let _ = thread.join();
+        }
     }
 }
 

@@ -27,6 +27,7 @@ use lf2_stream::ShareSet;
 use serde_json::{json, Value};
 
 use crate::borrow::Progress;
+use crate::direct::{Direct, RTC};
 use crate::library::usual_guest;
 use crate::room_link::{LinkEvent, RoomLine, TcpLine};
 
@@ -207,6 +208,8 @@ struct Seat {
     id: Option<u64>,
     /// What the others can have from this player.
     share: Vec<ShareSet>,
+    /// How this player can be reached without the relay, 0 for not at all.
+    rtc: u64,
     /// This player's game has not loaded what the room plays.
     stale: bool,
 }
@@ -246,6 +249,7 @@ impl Room {
                 rollback: seat.get("rb").and_then(Value::as_u64).unwrap_or(0),
                 id: seat.get("id").and_then(Value::as_u64),
                 share: read_share(seat),
+                rtc: seat.get("rtc").and_then(Value::as_u64).unwrap_or(0),
                 stale: seat.get("stale") == Some(&Value::Bool(true)),
             })
         });
@@ -674,6 +678,11 @@ enum Goal {
     Resume,
 }
 
+/// Whether whoever gives `share` has `set`. The files for guests are among those of the edition.
+fn gives(share: &[ShareSet], set: &ShareSet) -> bool {
+    share.contains(set) || share.contains(&ShareSet::Edition(set.edition().to_owned()))
+}
+
 /// A seat in an online room, or the attempt to get one.
 pub struct RoomClient {
     server: String,
@@ -712,6 +721,7 @@ pub struct RoomClient {
     pass: Option<String>,
     /// What the relay wants to have given, by the names it has for that.
     gives: Vec<String>,
+    direct: Direct,
     /// No seat yet, or it has to be taken again.
     entering: bool,
     room: Option<Room>,
@@ -812,6 +822,7 @@ impl RoomClient {
             share: Vec::new(),
             pass: None,
             gives: Vec::new(),
+            direct: Direct::default(),
             entering: true,
             room: None,
             ticket: None,
@@ -949,14 +960,10 @@ impl RoomClient {
         let Some(setup) = self.wanted.take() else {
             return;
         };
-        // Of the files for guests, those of the whole edition will do.
-        let has = |share: &[ShareSet], set: &ShareSet| {
-            share.contains(set) || share.contains(&ShareSet::Edition(set.edition().to_owned()))
-        };
         let seats = self.room.as_ref().map(|room| room.seats.as_slice());
         let in_sight = |set: &ShareSet| match seats {
-            None => has(&self.found_share, set),
-            Some(seats) if self.changing => seats.iter().any(|seat| has(&seat.share, set)),
+            None => gives(&self.found_share, set),
+            Some(seats) if self.changing => seats.iter().any(|seat| gives(&seat.share, set)),
             // Whoever has them may still be on the way to saying so.
             Some(_) => true,
         };
@@ -1175,6 +1182,64 @@ impl RoomClient {
         std::mem::take(&mut self.gives)
     }
 
+    /// The ways to the others that do without the relay. Whether there are any has to be settled
+    /// before there is a seat.
+    pub fn direct(&self) -> &Direct {
+        &self.direct
+    }
+
+    pub fn direct_mut(&mut self) -> &mut Direct {
+        &mut self.direct
+    }
+
+    /// Finds the others to whom there can be a direct way for files. As long as somebody plays, the
+    /// line is needed for the match.
+    fn look_around(&mut self) {
+        let room = self.room.as_ref().filter(|_| self.pass.is_some());
+        let room = room.filter(|room| room.phase == Phase::Lobby && self.game.is_none());
+        let mine = room.map(|room| &room.seats[room.slot]);
+        // The relay may be one that does not tell the others about this computer.
+        let mine = mine.filter(|seat| seat.rtc == RTC).and_then(|seat| seat.id);
+        let (Some(room), Some(mine)) = (room, mine) else {
+            return self.direct.part();
+        };
+        let sets = self.order().0;
+        let others = room.seats.iter().filter(|seat| seat.rtc == RTC);
+        let others = others.filter_map(|seat| Some((seat.id.filter(|id| *id != mine)?, seat)));
+        let holders = others.clone().filter_map(|(id, seat)| {
+            let sets = sets.iter().filter(|set| gives(&seat.share, set));
+            let sets: Vec<String> = sets.map(ToString::to_string).collect();
+            (!sets.is_empty()).then_some((id, sets))
+        });
+        let (present, holders) = (
+            others.clone().map(|(id, _)| id).collect(),
+            holders.collect(),
+        );
+        self.direct.meet(present, holders);
+    }
+
+    /// Calls those again who were away, in the room as it was.
+    fn find_returned(&self, old: Option<Room>) {
+        let was_here = |id: u64| {
+            let mut seats = old.iter().flat_map(|old| &old.seats);
+            seats.any(|seat| seat.id == Some(id) && seat.connected)
+        };
+        let here = self.room.iter().flat_map(|room| &room.seats);
+        let here = here
+            .filter(|seat| seat.connected)
+            .filter_map(|seat| seat.id);
+        for id in here.filter(|id| !was_here(*id)) {
+            self.direct.again(id);
+        }
+    }
+
+    /// Passes on what is needed to get through to the others.
+    fn speak(&mut self) {
+        for (to, text) in self.direct.said() {
+            self.send(json!({"type": "signal", "to": to, "data": text}));
+        }
+    }
+
     /// Gives up, with the reason for the player.
     pub fn fail(&mut self, app: &mut Lf2App, reason: impl Into<String>) {
         if self.room.is_some() || self.ticket.is_some() {
@@ -1277,6 +1342,9 @@ impl RoomClient {
         if rollback != 0 {
             hello["rb"] = rollback.into();
         }
+        if self.direct.is_on {
+            hello["rtc"] = RTC.into();
+        }
         hello
     }
 
@@ -1352,6 +1420,7 @@ impl RoomClient {
         app.room_notice = None;
         self.room = None;
         self.ticket = None;
+        self.direct.part();
         self.end.get_or_insert(end);
     }
 
@@ -1914,6 +1983,10 @@ impl RoomClient {
                 self.ticket = Some(text("ticket").to_string());
                 self.rev = m.get("rev").and_then(Value::as_u64).unwrap_or(1);
                 self.pass = m.get("pass").and_then(Value::as_str).map(str::to_owned);
+                let stun = m.get("stun").and_then(Value::as_u64);
+                let stun = stun.and_then(|port| u16::try_from(port).ok());
+                let relay = self.line.as_ref().and_then(|line| line.peer());
+                self.direct.set_relay(relay, stun);
                 if self.pass.is_none() && self.lack.is_some() {
                     self.fail(app, "This room service does not pass files on.");
                     return Ok(());
@@ -1955,7 +2028,8 @@ impl RoomClient {
                     |old: &Room| old.rules == room.rules && old.seats.len() == room.seats.len();
                 self.eager &= self.room.as_ref().is_some_and(is_same);
                 let phase = room.phase;
-                self.room = Some(room);
+                let old = self.room.replace(room);
+                self.find_returned(old);
                 self.follow_room();
                 let entered = std::mem::take(&mut self.entering);
                 if entered && !self.in_match() {
@@ -1977,6 +2051,13 @@ impl RoomClient {
                 }
             }
             "give" => self.gives.push(text("id").to_string()),
+            "signal" if m.get("game").is_none() => {
+                // Whoever says it may have come with the last message.
+                self.look_around();
+                if let Some(from) = m.get("from").and_then(Value::as_u64) {
+                    self.direct.hear(from, text("data"));
+                }
+            }
             "prepare" => self.prepare(app, m)?,
             "ended" => {
                 let result = m.get("result").and_then(Value::as_i64);
@@ -2152,6 +2233,8 @@ impl RoomClient {
             }
         }
         self.run_timers(app);
+        self.look_around();
+        self.speak();
         if self.end.is_none() {
             self.show(app);
         }
@@ -2856,6 +2939,18 @@ mod tests {
         assert_eq!(
             (&create["build"], &create["fighter"]),
             (&json!(build), &json!(1))
+        );
+    }
+
+    #[test]
+    fn the_others_only_hear_how_to_call_this_computer_if_the_player_agrees() {
+        let mut seated = Seated::joined();
+        assert_eq!(seated.lose_line().get("rtc"), None);
+        seated.client.direct_mut().is_on = true;
+        let resume = seated.lose_line();
+        assert_eq!(
+            (&resume["type"], &resume["rtc"]),
+            (&json!("resume"), &json!(RTC))
         );
     }
 

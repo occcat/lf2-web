@@ -84,6 +84,8 @@ pub struct AppDesktopHost {
     pub(crate) room_fetching: Fetching,
     /// Whether the others in a room can have files from here.
     pub(crate) room_share: bool,
+    /// Whether the others in a room may be reached without the relay.
+    pub(crate) room_direct: bool,
     pub(crate) lender: Option<Lender>,
     /// The files that are on their way from the others in a room.
     pub(crate) incoming: Option<Incoming>,
@@ -194,6 +196,7 @@ impl AppDesktopHost {
             room_failure: None,
             room_fetching: Fetching::default(),
             room_share: true,
+            room_direct: true,
             lender: None,
             incoming: None,
             title,

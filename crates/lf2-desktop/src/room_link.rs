@@ -1,7 +1,7 @@
 //! The line to the relay of the online rooms: TCP, one JSON message in each line of UTF-8.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +33,11 @@ pub trait RoomLine {
 
     /// Sends `message` if the line is open.
     fn send(&mut self, message: &Value);
+
+    /// Where the other end is, as far as it is one with an address.
+    fn peer(&self) -> Option<IpAddr> {
+        None
+    }
 
     /// Nothing more will be sent. Waits a moment until the other end has all of it.
     fn finish(&mut self) {}
@@ -149,6 +154,12 @@ impl RoomLine for TcpLine {
             // The reading thread notices and reports the end.
             let _ = stream.shutdown(Shutdown::Both);
         }
+    }
+
+    fn peer(&self) -> Option<IpAddr> {
+        let shared = self.shared.lock().ok()?;
+        let peer = shared.stream.as_ref()?.peer_addr().ok()?;
+        Some(peer.ip().to_canonical())
     }
 
     fn finish(&mut self) {

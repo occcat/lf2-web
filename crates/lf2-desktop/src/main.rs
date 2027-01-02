@@ -15,6 +15,7 @@ fn main() -> std::process::ExitCode {
     use lf2_desktop::saved_controls;
     use lf2_net::UdpRoomRelay;
 
+    lf2_desktop::direct::outlive_mistakes();
     let cfg = match CliConfig::parse_env() {
         Ok(cfg) => cfg,
         Err(msg) => {

@@ -85,3 +85,6 @@ inherits = "release"
 inherits = "release"
 opt-level = 3
 strip = "debuginfo"
+# 直连的线程要处理别人发来的任何内容，出错时只丢掉直连。其余线程出错时由 panic hook 立即结束程序，
+# 与 abort 相同，见 lf2_desktop::direct::outlive_mistakes。
+panic = "unwind"

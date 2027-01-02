@@ -67,6 +67,9 @@ pub struct CliConfig {
     pub room_fetch: bool,
     /// Give files to the others in a room.
     pub room_share: bool,
+    /// Reach the others in a room without the relay where possible. They get to know the address of
+    /// this computer then.
+    pub direct: bool,
     /// The fighter to take in the room (default: the first one of the edition).
     pub room_fighter: Option<ObjectKey>,
     /// The team to join in a versus match, `1` to `4` (default: one of your own).
@@ -109,6 +112,7 @@ impl Default for CliConfig {
             room_ready: false,
             room_fetch: false,
             room_share: true,
+            direct: true,
             room_fighter: None,
             room_team: None,
         }
@@ -280,6 +284,7 @@ impl CliConfig {
                 "--room-ready" => cfg.room_ready = true,
                 "--room-fetch" => cfg.room_fetch = true,
                 "--room-no-share" => cfg.room_share = false,
+                "--no-direct" => cfg.direct = false,
                 "--room-fighter" => {
                     let val = iter
                         .next()
@@ -385,6 +390,7 @@ impl CliConfig {
            --room-ready           Get ready at once; as the host, start when everybody is ready\n\
            --room-fetch           Get files that the room needs from the others without asking\n\
            --room-no-share        Do not give files to the others in a room\n\
+           --no-direct            Only reach the others through the relay, which hides your address\n\
            --room-fighter <ID>    The fighter to take in the room, e.g. 38, or ntsd:38 for a guest\n\
            --room-team <1..4>     The team to join in a versus match (default: one of your own)"
     }
@@ -552,7 +558,9 @@ mod tests {
         );
         assert_eq!(cfg.room_name.as_deref(), Some("\u{73a9}\u{5bb6}"));
         let cfg = parse(&["--room-fetch", "--room-no-share"]).expect("valid cli");
-        assert!(cfg.room_fetch && !cfg.room_share);
+        assert!(cfg.room_fetch && !cfg.room_share && cfg.direct);
+        let cfg = parse(&["--headless", "--no-direct"]).expect("valid cli");
+        assert!(!cfg.direct);
 
         for bad in [
             &["--room-join", "12345"][..],

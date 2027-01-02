@@ -48,6 +48,34 @@ pub enum Want {
     Files(Vec<String>),
 }
 
+impl Want {
+    /// What somebody is asked who has `of`.
+    pub fn request(&self, of: &ShareSet) -> Value {
+        let mut request = match self {
+            Self::Manifest => json!({"want": "manifest"}),
+            Self::Guests => json!({"want": "guests"}),
+            Self::Files(files) => json!({"want": "blobs", "sha": files}),
+        };
+        request["of"] = of.to_string().into();
+        request
+    }
+
+    /// Reads a request, which may come from anybody.
+    pub fn read(request: &Value) -> Option<(Self, ShareSet)> {
+        let want = match request["want"].as_str()? {
+            "manifest" => Self::Manifest,
+            "guests" => Self::Guests,
+            "blobs" => {
+                let names = request["sha"].as_array()?;
+                let names = names.iter().map(|name| name.as_str().map(str::to_owned));
+                Self::Files(names.collect::<Option<_>>()?)
+            }
+            _ => return None,
+        };
+        Some((want, request["of"].as_str()?.parse().ok()?))
+    }
+}
+
 /// An answer that is on its way.
 pub struct Answer {
     /// Who gives it, by the `id` of the player in the room.
@@ -124,12 +152,7 @@ impl FileRelay {
         of: &ShareSet,
         except: &[u64],
     ) -> Result<Answer, Refusal> {
-        let mut request = match want {
-            Want::Manifest => json!({"want": "manifest"}),
-            Want::Guests => json!({"want": "guests"}),
-            Want::Files(files) => json!({"want": "blobs", "sha": files}),
-        };
-        request["of"] = of.to_string().into();
+        let mut request = want.request(of);
         request["except"] = except.into();
         let answer = self.post("want", pass, request.to_string().as_bytes())?;
         let from = header(&answer, "X-From");
@@ -142,20 +165,7 @@ impl FileRelay {
     /// What somebody in the room would like to have. `id` is what the relay called it.
     pub fn wanted(&self, id: &str) -> Result<(Want, ShareSet), Refusal> {
         let asked = read_json(&mut self.post("offer", id, b"")?)?;
-        let files = || {
-            let names = asked["sha"].as_array()?.iter();
-            let names = names.map(|name| name.as_str().map(str::to_owned));
-            names.collect::<Option<Vec<_>>>()
-        };
-        let want = match asked["want"].as_str() {
-            Some("manifest") => Some(Want::Manifest),
-            Some("guests") => Some(Want::Guests),
-            Some("blobs") => files().map(Want::Files),
-            _ => None,
-        };
-        let of = asked["of"].as_str().and_then(|of| of.parse().ok());
-        want.zip(of)
-            .ok_or_else(|| failed(&"no idea what is wanted"))
+        Want::read(&asked).ok_or_else(|| failed(&"no idea what is wanted"))
     }
 
     /// Gives it. Without any `content` the relay asks somebody else. Returns once all of it has

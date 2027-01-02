@@ -218,9 +218,10 @@ async function pageHosts(edition) {
     native = desktop(server, edition, '--room-join', code, '--room-fighter', String(fighters[3]), '--room-team', '4');
     assert.deepEqual(await native.said(), {room: code, seated: true});
     const room = await web.until(r => r.players.length === 2 && r.players[1].ready);
-    const {rb, id, share, ...seat} = room.players[1];
+    const {rb, id, share, rtc, ...seat} = room.players[1];
     assert.deepEqual(seat, {name: 'Desktop', team: 4, fighter: fighters[3], ready: true, connected: true});
     assert.ok(rb > 0, 'it can do rollback, but the page has not asked for it');
+    assert.equal(rtc, 1);
     web.send({type: 'ready', ready: true});
     await web.until(r => r.players.every(p => p.ready));
     web.send({type: 'start'});
@@ -450,7 +451,8 @@ async function lent(edition, mode = 0, frames = Infinity) {
   // Once the match is over, the relay says so again for everybody who leaves.
   const web = page(server, 'ws', msg => over && msg.type === 'ended'), natives = [];
   const join = async (...args) => {
-    const native = desktop(server, mine, '--room-join', web.code, ...args);
+    // Straight from one to the other, everything would be there at once.
+    const native = desktop(server, mine, '--room-join', web.code, '--no-direct', ...args);
     natives.push(native);
     assert.deepEqual(await native.said(), {room: web.code, seated: true});
     return native;
@@ -523,9 +525,61 @@ async function lent(edition, mode = 0, frames = Infinity) {
   }
 }
 
+// Two desktop programs on this computer, one of which has nothing of what the room plays. It gets all of that straight
+// from the other, or by the relay if either of them is not `direct`. A page without an engine keeps the match from
+// starting.
+async function straight(edition, ...direct) {
+  const mine = edition === 'vanilla' ? 'ver1' : 'vanilla', place = onlyHas(assets, mine);
+  const server = await listen({port: 0, tcpPort: 0, udpPort: 0, files: {rate: 3e6, playing: 3e6, total: 1e9}});
+  const may = is => is ? [] : ['--no-direct'];
+  const web = page(server), giver = desktop(server, edition, '--room-create', ...may(direct[0]));
+  let taker;
+  try {
+    const {room: code} = await giver.said();
+    await web.ready;
+    web.send({v: PROTOCOL, type: 'lookup', code});
+    const {build} = await web.get('found');
+    web.send({v: PROTOCOL, type: 'join', code, edition, build, name: '网页', fighter: 1});
+    await web.get('seat');
+    await web.until(r => r.players[0].share?.includes(edition));
+    const begin = performance.now();
+    taker = desktop(server, mine, '--room-join', code, ...place.args, ...may(direct[1]));
+    await web.until(r => r.players[2]?.share?.includes(edition));
+    const seconds = +((performance.now() - begin) / 1000).toFixed(1);
+    assert.deepEqual(web.room.players.map(p => p.rtc), [direct[0] ? 1 : undefined, undefined, direct[1] ? 1 : undefined]);
+
+    // What both of them say about it. The line closes once nothing more is needed.
+    const ways = async native => {
+      const until = performance.now() + 20000;
+      for (;;) {
+        const told = native.log().match(/^\[lf2-desktop\] ways (\{"for":"files".*\})$/m)?.[1];
+        if (told) return JSON.parse(told);
+        assert.ok(performance.now() < until, 'nothing about the files:\n' + native.log());
+        await new Promise(done => setTimeout(done, 50));
+      }
+    };
+    const {took, open, via, trip} = await ways(taker);
+    assert.ok(took[0] + took[1] > 5e6, String(took));
+    if (direct.every(Boolean)) {
+      assert.deepEqual([took[1], open.length, via], [0, 1, 'host']);
+      assert.deepEqual((await ways(giver)).gave, took);
+    } else assert.deepEqual([took[0], open, via, trip], [0, [], null, null]);
+    console.log(JSON.stringify({edition, straight: direct, seconds, took, open, trip}));
+  } catch (err) {
+    for (const native of [giver, taker]) console.error(native?.log());
+    throw err;
+  } finally {
+    for (const native of [giver, taker]) native?.kill();
+    web.close();
+    await server.close();
+    place.remove();
+  }
+}
+
 const editions = process.argv.slice(2);
 if (!editions.length) editions.push('vanilla', 'ver1', 'ver2', 'ver3', 'ntsd');
 for (const edition of editions) {
+  await straight(edition, true, true);
   await lent(edition);
   await lent(edition, 1, 240);
   await pageHosts(edition);
@@ -535,4 +589,6 @@ for (const edition of editions) {
 }
 // The line has nothing to do with the edition.
 await Promise.all([apart(editions[0], 'ws', 'page', 60, ['cut', 3000]), apart(editions[0], 'ws', 'desktop', 60, ['silent', 12000])]);
+await straight(editions[0], true, false);
+await straight(editions[0], false, true);
 await refused(editions[0]);

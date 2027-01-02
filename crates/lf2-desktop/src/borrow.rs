@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use lf2_stream::relay::{MOST_BYTES, MOST_FILES};
+use lf2_stream::relay::{Answer, MOST_BYTES, MOST_FILES};
 use lf2_stream::{
     Borrowed, BorrowedStore, FileRelay, GuestList, Refusal, ShareSet, SharedFile, SharedManifest,
     StreamError, Want,
 };
 
+use crate::direct::Shortcut;
 use crate::library::{is_game_data, Library, Parts};
 
 /// What one request asks for to begin with, and at most. A longer file is asked for alone.
@@ -62,6 +63,8 @@ impl Progress {
 /// What is to be fetched, and from where.
 pub struct Order {
     pub relay: FileRelay,
+    /// Goes before the relay where there is one.
+    pub shortcut: Shortcut,
     /// Stands for the seat in the room.
     pub pass: String,
     pub sets: Vec<ShareSet>,
@@ -100,6 +103,7 @@ impl Borrowing {
             called_off: Arc::clone(&called_off),
             batch: FIRST_BATCH,
             failures: 0,
+            detour: false,
             is_playable: false,
             own: HashMap::new(),
             order,
@@ -195,6 +199,8 @@ struct Worker {
     batch: usize,
     /// How often nothing came since something did.
     failures: u32,
+    /// An answer broke off on the direct way. The next one comes through the relay.
+    detour: bool,
     /// The game data have been handed over.
     is_playable: bool,
     /// The player's own files by their SHA-256, and where they are.
@@ -260,6 +266,7 @@ impl Worker {
             let seconds = begin.elapsed().as_secs_f64();
             let megabytes = (first + then) as f64 / 1e6;
             eprintln!("[lf2-desktop] got {megabytes:.2} MB of files in {seconds:.1} s");
+            self.order.shortcut.has_taken();
             return Ok(());
         }
     }
@@ -298,16 +305,34 @@ impl Worker {
         }
     }
 
+    /// Asks somebody in the room, straight if possible. Also says whether it was.
+    fn want(&mut self, want: &Want, set: &ShareSet) -> (bool, Result<Answer, Refusal>) {
+        let Order {
+            relay,
+            shortcut,
+            pass,
+            except,
+            ..
+        } = &self.order;
+        if !std::mem::take(&mut self.detour) {
+            // Nothing is no reason to leave somebody out. The relay finds whoever has it.
+            if let Some(answer) = shortcut.want(want, set, except) {
+                return (true, Ok(answer));
+            }
+        }
+        (false, relay.want(pass, want, set, except))
+    }
+
     fn text(&mut self, want: &Want, set: &ShareSet) -> Result<(u64, Vec<u8>), String> {
         loop {
-            let (relay, pass) = (&self.order.relay, &self.order.pass);
-            let answer = relay.want(pass, want, set, &self.order.except);
+            let (is_direct, answer) = self.want(want, set);
             let text = answer.and_then(|answer| Ok((answer.from, answer.text()?)));
             match text {
                 Ok(text) => {
                     self.failures = 0;
                     return Ok(text);
                 }
+                Err(_) if is_direct => self.detour = true,
                 Err(refusal) => self.wait(&refusal, set)?,
             }
         }
@@ -392,9 +417,8 @@ impl Worker {
         set: &ShareSet,
     ) -> Result<Option<Vec<SharedFile>>, String> {
         let names = batch.iter().map(|file| file.sha256.clone()).collect();
-        let (relay, pass) = (&self.order.relay, &self.order.pass);
         let begin = Instant::now();
-        let answer = relay.want(pass, &Want::Files(names), set, &self.order.except);
+        let (is_direct, answer) = self.want(&Want::Files(names), set);
         let answer = match answer {
             Ok(answer) => answer,
             Err(refusal) => {
@@ -422,6 +446,7 @@ impl Worker {
                 Ok(()) => {
                     missing.remove(at);
                     bytes += content.len();
+                    self.order.shortcut.traffic().took(is_direct, content.len());
                     let mut desk = lock(&self.desk);
                     desk.progress.have += content.len();
                     if self.is_playable {
@@ -439,9 +464,12 @@ impl Worker {
                 }
             }
         };
+        self.detour = is_direct && broken.is_some();
         if missing.len() < count {
             self.failures = 0;
             self.keep_pace(bytes, begin.elapsed().as_secs_f64());
+        } else if self.detour {
+            // The relay is there at once.
         } else if let Some(err) = broken {
             self.wait(&Refusal::Failed(err.to_string()), set)?;
         } else {
@@ -578,6 +606,7 @@ mod tests {
         });
         let order = Order {
             relay,
+            shortcut: Shortcut::default(),
             pass: "seat".into(),
             sets: sets.iter().map(|set| set.parse().unwrap()).collect(),
             except: vec![9],

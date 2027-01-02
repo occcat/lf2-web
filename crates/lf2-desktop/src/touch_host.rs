@@ -123,10 +123,12 @@ impl AppDesktopHost {
 
     fn touch_canvas(&self) -> Canvas {
         let (look, window) = (self.touch_look(), &self.touch.window);
+        let layout = self.app.touch_layout();
         Canvas {
             look,
-            picture: look.rect(self.app.touch_layout().picture),
+            picture: look.rect(layout.picture),
             window: [window.x, window.y, window.w, window.h],
+            menu_key: look.rect(layout.menu),
         }
     }
 
@@ -646,8 +648,12 @@ mod tests {
         tick(&mut host, 2);
         assert!(host.touch.panel.is_some());
         assert!(!attacks(&host));
-        // A finger on a key beside the menu only closes it.
+        // Neither does a finger on a key beside the menu. The one that has opened it closes it.
         tap(&mut host, on_key);
+        assert!(host.touch.panel.is_some());
+        assert!(!attacks(&host));
+        let menu = pixel(host.app.touch_layout().menu);
+        tap(&mut host, menu);
         assert!(host.touch.panel.is_none());
         assert!(!attacks(&host));
     }

@@ -273,13 +273,14 @@ pub struct Panel {
     finger: Option<(u64, Option<usize>)>,
 }
 
-/// Where the menu is drawn: the look of the keys, the picture of the game and the part of the
-/// window that can be used, in pixels.
+/// Where the menu is drawn: the look of the keys, the picture of the game, the part of the window
+/// that can be used and the key that opens the menu, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Canvas {
     pub look: Look,
     pub picture: [f32; 4],
     pub window: [f32; 4],
+    pub menu_key: [f32; 4],
 }
 
 fn is_inside([x, y, w, h]: [f32; 4], (px, py): (f32, f32)) -> bool {
@@ -301,8 +302,8 @@ impl Panel {
         }
     }
 
-    /// A finger left the screen, which counts if it is still on the same line. Next to the menu it
-    /// closes it.
+    /// A finger left the screen, which counts if it is still on the same line. The key that has opened
+    /// the menu closes it again. Everywhere else beside the menu nothing happens.
     pub fn release(
         &mut self,
         state: &PanelState,
@@ -314,8 +315,8 @@ impl Panel {
         let places = Places::new(state, canvas.look, canvas.picture, canvas.window);
         let row = self.row_at(state, canvas, at);
         let Some(row) = row else {
-            let is_beside = from.is_none() && !is_inside(places.frame, at);
-            return is_beside.then_some(PanelAct::Close);
+            let is_key = is_inside(canvas.menu_key, at) && !is_inside(places.frame, at);
+            return (from.is_none() && is_key).then_some(PanelAct::Close);
         };
         if from != Some(row) {
             return None;
@@ -437,6 +438,7 @@ mod tests {
             look,
             picture: window,
             window,
+            menu_key: [10.0 * scale, 10.0 * scale, 70.0 * scale, 32.0 * scale],
         }
     }
 
@@ -518,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finger_that_leaves_the_line_does_nothing_and_one_beside_the_menu_closes_it() {
+    fn a_finger_that_leaves_the_line_or_is_beside_the_menu_does_nothing() {
         let canvas = phone();
         let (pause, end) = (
             targets(&STATE, canvas, "Pause")[0],
@@ -534,7 +536,10 @@ mod tests {
         assert_eq!(slide(pause, corner), None);
         assert_eq!(slide(corner, pause), None);
         assert_eq!(slide(title, title), None);
-        assert_eq!(slide(corner, corner), Some(PanelAct::Close));
+        assert_eq!(slide(corner, corner), None);
+        let menu_key = (30.0 * PHONE.2, 20.0 * PHONE.2);
+        assert_eq!(slide(menu_key, menu_key), Some(PanelAct::Close));
+        assert_eq!(slide(pause, menu_key), None);
 
         // A second finger does not count, and neither does one that the system took.
         panel.press(&STATE, canvas, 1, pause);

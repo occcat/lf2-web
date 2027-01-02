@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lf2_app::{render_text_panel, TouchPhase};
+use lf2_app::render_text_panel;
 use lf2_core::constants::{Edition, VirtualKey};
 use lf2_render::{Lf2Renderer, Software794x550Renderer};
 use lf2_stream::ShareSet;
@@ -15,7 +15,7 @@ const STEP_MS: f64 = 100.0;
 /// Characters that fit into a line of [`render_text_panel`].
 const LINE_CHARS: usize = 94;
 
-/// Shows a text until the player quits with Escape or a finger, or closes the window.
+/// Shows a text until the player quits with Escape or closes the window.
 pub struct NoticeHost {
     title: String,
     picture: Software794x550Renderer,
@@ -31,7 +31,7 @@ impl NoticeHost {
         let lines: Vec<String> = lines.iter().flat_map(|line| wrap_ascii(line)).collect();
         let mut renderer = Lf2Renderer::new();
         renderer.begin_frame();
-        render_text_panel(&mut renderer, &lines, "Esc or tap to quit");
+        render_text_panel(&mut renderer, &lines, "Esc to quit");
         let mut picture = Software794x550Renderer::new();
         renderer.render_to_software(&mut picture);
         Self {
@@ -112,10 +112,6 @@ impl DesktopEngineHost for NoticeHost {
 
     fn on_mouse(&mut self, _x: i32, _y: i32, _buttons: u32) {}
 
-    fn on_finger(&mut self, _finger: u64, phase: TouchPhase, _x: f32, _y: f32) {
-        self.quit |= phase == TouchPhase::Up;
-    }
-
     fn tick(&mut self, dt_ms: f64) -> bool {
         self.elapsed_ms += dt_ms;
         if self.elapsed_ms >= STEP_MS {
@@ -193,17 +189,6 @@ mod tests {
         assert!(host.tick(STEP_MS));
         assert_eq!(host.frame_serial(), 1);
         host.on_key(VirtualKey::Escape.as_u8(), true);
-        assert!(!host.tick(1.0));
-    }
-
-    #[test]
-    fn a_finger_quits_when_it_leaves_the_text() {
-        let mut host = NoticeHost::new("title".into(), &["HEADING".into()]);
-        for phase in [TouchPhase::Down, TouchPhase::Move, TouchPhase::Cancel] {
-            host.on_finger(1, phase, 5.0, 5.0);
-            assert!(host.tick(1.0), "{phase:?}");
-        }
-        host.on_finger(1, TouchPhase::Up, 5.0, 5.0);
         assert!(!host.tick(1.0));
     }
 }

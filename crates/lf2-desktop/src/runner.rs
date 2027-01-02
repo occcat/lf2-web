@@ -529,6 +529,8 @@ impl<H: DesktopEngineHost> ApplicationHandler for DesktopApp<H> {
                 }
                 let size = win.inner_size();
                 self.on_window_changed(&win, (size.width, size.height));
+                // Nobody knows where the mouse is before it moves, and a phone has none.
+                self.host.on_mouse(-1, -1, 0);
                 self.window = Some(win);
                 self.last_instant = Instant::now();
             }

@@ -3,6 +3,7 @@
 
 use lf2_app::devices::{Device, PAD_BACK, PAD_START};
 use lf2_app::scenes::char_select::{CharSelectScene, SeatStep};
+use lf2_app::scenes::net_lobby::{NetLobbyState, RoomCommand, RoomItem, RoomRow, RoomSeat};
 use lf2_app::scenes::options::{device_box, key_box, SAVE_BUTTON};
 use lf2_app::scenes::title::TitleScene;
 use lf2_app::touch::TouchLayout;
@@ -551,6 +552,115 @@ fn sliding_over_a_menu_is_a_direction() {
 }
 
 /// It would stay where the finger was last, which says nothing.
+/// The lines of a room are lower than a finger is wide.
+#[test]
+fn a_finger_finds_the_right_line_of_a_room() {
+    let mut phone = Phone::new(app());
+    phone.app.router.scene = SceneId::NetLobby;
+    let lobby = &mut phone.app.router.net_lobby;
+    lobby.show_room();
+    let row = |item, adjustable| RoomRow {
+        item,
+        label: "Label".into(),
+        value: "Value".into(),
+        adjustable,
+        locked: false,
+    };
+    let is_mine = true;
+    lobby.room.seats = vec![RoomSeat {
+        is_mine,
+        ..RoomSeat::default()
+    }];
+    lobby.room.rows = vec![
+        row(RoomItem::Fighter, true),
+        row(RoomItem::Ready, false),
+        row(RoomItem::Leave, false),
+        row(RoomItem::Mode, true),
+        row(RoomItem::Map, true),
+    ];
+    let cursor = |phone: &Phone| phone.app.router.net_lobby.room.cursor;
+    let commands = |phone: &mut Phone| -> Vec<RoomCommand> {
+        let events = std::mem::take(&mut phone.app.host_events).into_iter();
+        let commands = events.filter_map(|event| match event {
+            HostCallbackEvent::Room(command) => Some(command),
+            _ => None,
+        });
+        commands.collect()
+    };
+    let adjust = |item, step| RoomCommand::Adjust { item, step };
+
+    // It comes down on the line below, which one can see, and moves up a bit.
+    let (ready, leave) = (phone.on_picture(60, 489), phone.on_picture(60, 502));
+    phone.touch(1, TouchPhase::Down, leave);
+    phone.app.step_one_tick();
+    assert_eq!(cursor(&phone), Some(RoomItem::Leave));
+    phone.touch(1, TouchPhase::Move, ready);
+    phone.app.step_one_tick();
+    assert_eq!(cursor(&phone), Some(RoomItem::Ready));
+    assert_eq!(commands(&mut phone), []);
+    phone.touch(1, TouchPhase::Up, ready);
+    phone.app.step_one_tick();
+    let chosen = RoomCommand::Choose(RoomItem::Ready);
+    assert_eq!(commands(&mut phone), [chosen]);
+
+    // Sliding sideways changes the line that the finger came from. Up and down does nothing there.
+    let (x, y) = phone.on_picture(240, 502);
+    phone.touch(1, TouchPhase::Down, (x, y));
+    phone.app.step_one_tick();
+    for to in [(x + 40.0, y), (x + 40.0, y - 50.0), (x + 80.0, y - 50.0)] {
+        phone.touch(1, TouchPhase::Move, to);
+        phone.app.step_one_tick();
+    }
+    phone.touch(1, TouchPhase::Up, (x + 80.0, y - 50.0));
+    phone.app.step_one_tick();
+    let map = adjust(RoomItem::Map, 1);
+    assert_eq!(commands(&mut phone), [map.clone(), map]);
+
+    // The own picture is the way to the next fighter, and to the one before.
+    let (left, top) = CharSelectScene::card_pos(0);
+    for (x, step) in [(100, 1), (20, -1)] {
+        let face = phone.on_picture(left + x, top + 20);
+        phone.tap(face);
+        assert_eq!(commands(&mut phone), [adjust(RoomItem::Fighter, step)]);
+    }
+    let back = middle(phone.layout.back);
+    phone.tap(back);
+    assert_eq!(commands(&mut phone), [RoomCommand::Leave]);
+    assert!(phone.app.touch_view().has_back);
+    // Where there is nothing beside the picture, the button would be on the line for being ready.
+    phone.app.set_touch_size(1024.0, 768.0);
+    assert!(!phone.app.touch_view().has_back);
+    phone.app.router.net_lobby.state = NetLobbyState::RoomCodeInput;
+    assert!(phone.app.touch_view().has_back);
+}
+
+#[test]
+fn a_finger_types_the_number_of_a_room() {
+    let mut phone = Phone::new(app());
+    phone.app.router.scene = SceneId::NetLobby;
+    phone.app.router.net_lobby.state = NetLobbyState::RoomCodeInput;
+    // The first two rows of keys.
+    for (x, y) in [(247, 379), (307, 379), (487, 443)] {
+        let key = phone.on_picture(x, y);
+        phone.tap(key);
+    }
+    assert_eq!(phone.app.router.net_lobby.room_code, "120");
+    // It comes down on one key and goes to the next. That is not a step to the side.
+    let direct = phone.app.router.net_lobby.direct;
+    phone.touch(1, TouchPhase::Down, phone.on_picture(247, 379));
+    phone.touch(1, TouchPhase::Move, phone.on_picture(367, 379));
+    phone.touch(1, TouchPhase::Up, phone.on_picture(367, 379));
+    phone.app.step_one_tick();
+    let lobby = &phone.app.router.net_lobby;
+    assert_eq!((lobby.room_code.as_str(), lobby.direct), ("1203", direct));
+    let back = middle(phone.layout.back);
+    phone.tap(back);
+    assert_eq!(
+        phone.app.router.net_lobby.state,
+        NetLobbyState::RoomServerInput
+    );
+}
+
 #[test]
 fn a_finger_has_no_cursor() {
     let mut app = app();
@@ -678,6 +788,11 @@ fn there_is_only_a_button_for_what_can_be_done() {
     };
     assert_eq!(there(&mut phone), [true, false, false], "the title");
     phone.tap(middle(phone.layout.back));
+    assert_eq!(phone.app.router.scene, SceneId::Title);
+    phone.app.router.title.about_open = true;
+    assert_eq!(there(&mut phone), [true, false, true], "a text before it");
+    phone.tap(middle(phone.layout.back));
+    assert!(!phone.app.router.title.about_open);
     assert_eq!(phone.app.router.scene, SceneId::Title);
     tap(&mut phone.app, 0, PAD_START);
     assert_eq!(phone.app.router.scene, SceneId::ModeSelect);

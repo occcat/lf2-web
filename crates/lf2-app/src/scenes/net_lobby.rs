@@ -4,6 +4,7 @@
 //! and authentic IP text input widget (`net_lobby_input_t`).
 
 use crate::input::{InputState, MenuTriggers};
+use crate::scenes::net_places::InputSpot;
 use crate::scenes::{CharSlotUi, HostAction, SceneId};
 use lf2_core::{ControlConfig, CtrlAction, UiSoundId, VirtualKey};
 
@@ -386,6 +387,8 @@ pub struct NetLobbyScene {
     pub input_fresh: bool,
     /// The address of the opponent that was tried last, as typed.
     pub dialed: String,
+    /// Where the mouse was the last time. The cursor goes there when it moves, and is free otherwise.
+    pub(crate) pointer: (i32, i32),
 }
 
 impl Default for NetLobbyScene {
@@ -412,6 +415,7 @@ impl NetLobbyScene {
             recent_at: None,
             input_fresh: false,
             dialed: String::new(),
+            pointer: (-1, -1),
         }
     }
 
@@ -427,6 +431,15 @@ impl NetLobbyScene {
     /// The opponent that was tried last has started a match with us.
     pub fn remember_host(&mut self) {
         remember(&mut self.recent.hosts, &self.dialed);
+    }
+
+    /// The addresses to choose from while an address is being typed.
+    pub(crate) fn recent_servers(&self) -> &[String] {
+        match self.state {
+            NetLobbyState::ClientIpInput => &self.recent.hosts,
+            NetLobbyState::RoomServerInput => &self.recent.rooms,
+            _ => &[],
+        }
     }
 
     /// The list and the input box that belong together, while the player types an address.
@@ -470,19 +483,50 @@ impl NetLobbyScene {
     /// Puts the next (`1`) or the previous (`-1`) recent address into the input box.
     fn show_recent(&mut self, step: i32) -> bool {
         let before = self.recent_at;
-        let Some((list, text)) = self.address_input().filter(|(list, _)| !list.is_empty()) else {
+        let count = self.recent_servers().len() as i32;
+        if count == 0 {
             return false;
-        };
-        let count = list.len() as i32;
+        }
         let at = match before {
             Some(at) => (at as i32 + step).rem_euclid(count),
             None if step > 0 => 0,
             None => count - 1,
         } as usize;
-        text.clone_from(&list[at]);
-        self.recent_at = Some(at);
-        self.input_fresh = true;
+        self.take_recent(at);
         true
+    }
+
+    /// Puts a recent address into the input box.
+    fn take_recent(&mut self, at: usize) {
+        let Some((list, text)) = self.address_input() else {
+            return;
+        };
+        if let Some(address) = list.get(at) {
+            text.clone_from(address);
+            self.recent_at = Some(at);
+            self.input_fresh = true;
+        }
+    }
+
+    /// Does what is clicked now on a page where something is typed, or where the player waits. Says
+    /// whether the player goes back or on, which the keys can do as well. A click beside everything
+    /// is neither.
+    fn click_input(&mut self, input: &InputState) -> (bool, bool) {
+        let click = input.is_mouse_lbutton_just_pressed();
+        let Some(spot) = click.then(|| self.input_spot_at(self.pointer)).flatten() else {
+            return (false, false);
+        };
+        match spot {
+            InputSpot::Digit(digit) => type_room_code(&mut self.room_code, b'0' + digit),
+            InputSpot::Delete => {
+                type_room_code(&mut self.room_code, VirtualKey::Backspace.as_u8());
+            }
+            InputSpot::Direct => self.direct = !self.direct,
+            InputSpot::Recent(at) => self.take_recent(at),
+            InputSpot::Back => return (true, false),
+            InputSpot::Enter => return (false, true),
+        }
+        (false, false)
     }
 
     /// Whether an input box is open that [`Self::paste`] can fill.
@@ -588,8 +632,10 @@ impl NetLobbyScene {
         ctrl: &ControlConfig,
         trig: MenuTriggers,
     ) -> Vec<HostAction> {
-        let escape = is_escape(input, ctrl);
-        let enter = is_enter(input, ctrl);
+        let had_direct = self.direct;
+        let (back, on) = self.click_input(input);
+        let escape = is_escape(input, ctrl) || back;
+        let enter = is_enter(input, ctrl) || on;
         let ok = HostAction::PlayUiSound(UiSoundId::Ok);
         let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
         let recent = recent_step(input, ctrl);
@@ -603,7 +649,7 @@ impl NetLobbyScene {
                 self.show_recent(recent);
                 Vec::new()
             }
-            NetLobbyState::RoomServerInput if enter && !self.room_server.trim().is_empty() => {
+            NetLobbyState::RoomServerInput if enter && self.can_enter() => {
                 self.state = NetLobbyState::RoomCodeInput;
                 vec![ok]
             }
@@ -611,11 +657,8 @@ impl NetLobbyScene {
                 self.open_address_input(NetLobbyState::RoomServerInput);
                 vec![cancel]
             }
-            NetLobbyState::RoomCodeInput
-                if enter && matches!(self.room_code.len(), 0 | ROOM_CODE_LEN) =>
-            {
-                self.enter_room()
-            }
+            NetLobbyState::RoomCodeInput if enter && self.can_enter() => self.enter_room(),
+            NetLobbyState::RoomCodeInput if self.direct != had_direct => vec![ok],
             NetLobbyState::RoomCodeInput if input.is_sideways(ctrl) => {
                 self.direct = !self.direct;
                 vec![ok]
@@ -625,13 +668,23 @@ impl NetLobbyScene {
                 self.status_msg.clear();
                 vec![cancel, HostAction::Room(RoomCommand::Leave)]
             }
-            NetLobbyState::Room => self.update_seat(escape, enter, trig),
+            NetLobbyState::Room => {
+                let click = input.is_mouse_lbutton_just_pressed();
+                self.update_seat(escape, enter, click, trig)
+            }
             _ => Vec::new(),
         }
     }
 
     /// Steps the lobby while the player has a seat in a room.
-    fn update_seat(&mut self, escape: bool, enter: bool, trig: MenuTriggers) -> Vec<HostAction> {
+    fn update_seat(
+        &mut self,
+        escape: bool,
+        enter: bool,
+        click: bool,
+        trig: MenuTriggers,
+    ) -> Vec<HostAction> {
+        let (x, y) = self.pointer;
         let room = &mut self.room;
         if escape {
             let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
@@ -642,10 +695,18 @@ impl NetLobbyScene {
         } else if trig.down {
             room.move_cursor(1);
         }
-        let Some(row) = room.cursor_row() else {
+        let clicked = click.then(|| room.row_at(x, y)).flatten();
+        let Some(row) = clicked.map(|(row, _)| row).or_else(|| room.cursor_row()) else {
             return Vec::new();
         };
-        let command = if row.adjustable && (trig.left || trig.right) {
+        let command = if let Some((_, step)) = clicked.filter(|_| row.adjustable) {
+            RoomCommand::Adjust {
+                item: row.item,
+                step,
+            }
+        } else if clicked.is_some() {
+            RoomCommand::Choose(row.item)
+        } else if row.adjustable && (trig.left || trig.right) {
             let step = if trig.left { -1 } else { 1 };
             RoomCommand::Adjust {
                 item: row.item,
@@ -733,6 +794,14 @@ impl NetLobbyScene {
         let k_defend = trig.defend
             || input.is_any_player_key_just_pressed(ctrl, CtrlAction::Defend)
             || input.is_vk_just_pressed(VirtualKey::Escape);
+        let pointer = (i32::from(input.mouse_x), i32::from(input.mouse_y));
+        if std::mem::replace(&mut self.pointer, pointer) != pointer
+            && self.state == NetLobbyState::Room
+        {
+            if let Some((row, _)) = self.room.row_at(pointer.0, pointer.1) {
+                self.room.cursor = Some(row.item);
+            }
+        }
 
         if matches!(
             self.state,
@@ -757,7 +826,8 @@ impl NetLobbyScene {
             NetLobbyState::HostWaiting | NetLobbyState::ClientConnecting
         ) {
             // A click on the empty page is not a way back, see `crate::scenes`.
-            if k_defend {
+            let (back, _) = self.click_input(input);
+            if k_defend || back {
                 return self.cancel_and_exit();
             }
             return Vec::new();
@@ -765,7 +835,8 @@ impl NetLobbyScene {
 
         if self.state == NetLobbyState::ClientIpInput {
             // The keys of the players type here, only Escape, Enter and the arrows are free.
-            if is_escape(input, ctrl) {
+            let (back, on) = self.click_input(input);
+            if is_escape(input, ctrl) || back {
                 self.state = NetLobbyState::Menu;
                 return vec![HostAction::PlayUiSound(UiSoundId::Cancel)];
             }
@@ -774,7 +845,7 @@ impl NetLobbyScene {
                 self.show_recent(recent);
                 return Vec::new();
             }
-            if !self.ip_input.active || is_enter(input, ctrl) {
+            if !self.ip_input.active || is_enter(input, ctrl) || on {
                 let address = self.ip_input.text.trim().to_string();
                 if address.is_empty() {
                     self.ip_input.active = true;
@@ -1114,6 +1185,155 @@ mod tests {
             ]
         );
         assert_eq!(lobby.state, NetLobbyState::Room, "until the service agrees");
+    }
+
+    /// Moves the mouse to `(x, y)`, clicks there if it should, and runs one tick.
+    fn point(
+        lobby: &mut NetLobbyScene,
+        input: &mut InputState,
+        (x, y): (i32, i32),
+        click: bool,
+    ) -> Vec<HostAction> {
+        input.on_mouse_move(x as i16, y as i16);
+        if click {
+            input.on_mouse_left(true);
+            input.on_mouse_left(false);
+        }
+        let ctrl = ControlConfig::authentic_defaults();
+        let slots = [CharSlotUi::default(); 8];
+        let actions = lobby.update(false, input, &ctrl, &slots);
+        input.end_tick();
+        actions
+    }
+
+    fn click_spot(
+        lobby: &mut NetLobbyScene,
+        input: &mut InputState,
+        wanted: InputSpot,
+    ) -> Vec<HostAction> {
+        let spots = lobby.input_spots();
+        let found = spots.iter().find(|(spot, _)| *spot == wanted);
+        let area = found.unwrap_or_else(|| panic!("no {wanted:?}")).1;
+        let middle = (area.x + area.w / 2, area.y + area.h / 2);
+        point(lobby, input, middle, true)
+    }
+
+    #[test]
+    fn a_room_can_be_entered_without_a_keyboard() {
+        let ok = HostAction::PlayUiSound(UiSoundId::Ok);
+        let cancel = HostAction::PlayUiSound(UiSoundId::Cancel);
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.recent.rooms = vec!["first".into(), "second:80".into()];
+        let online = LOBBY_ITEM_Y + 2 * LOBBY_ITEM_STEP + 10;
+        point(&mut lobby, &mut input, (300, online), true);
+        assert_eq!(lobby.state, NetLobbyState::RoomServerInput);
+
+        // Beside everything.
+        assert_eq!(point(&mut lobby, &mut input, (180, 300), true), vec![]);
+        let picked = click_spot(&mut lobby, &mut input, InputSpot::Recent(1));
+        assert_eq!((picked, lobby.room_server.as_str()), (vec![], "second:80"));
+        let next = click_spot(&mut lobby, &mut input, InputSpot::Enter);
+        assert_eq!(next, vec![ok.clone()]);
+        assert_eq!(lobby.state, NetLobbyState::RoomCodeInput);
+
+        for digit in [1, 2, 3, 4, 5, 9] {
+            click_spot(&mut lobby, &mut input, InputSpot::Digit(digit));
+        }
+        click_spot(&mut lobby, &mut input, InputSpot::Delete);
+        assert_eq!(lobby.room_code, "12345");
+        let too_short = click_spot(&mut lobby, &mut input, InputSpot::Enter);
+        assert_eq!(too_short, vec![]);
+        assert_eq!(lobby.state, NetLobbyState::RoomCodeInput);
+        click_spot(&mut lobby, &mut input, InputSpot::Digit(0));
+        let direct = click_spot(&mut lobby, &mut input, InputSpot::Direct);
+        assert_eq!((direct, lobby.direct), (vec![ok.clone()], false));
+
+        let back = click_spot(&mut lobby, &mut input, InputSpot::Back);
+        assert_eq!(back, vec![cancel.clone()]);
+        assert_eq!(lobby.state, NetLobbyState::RoomServerInput);
+        click_spot(&mut lobby, &mut input, InputSpot::Enter);
+        let enter = RoomCommand::Enter {
+            server: "second:80".into(),
+            code: "123450".into(),
+        };
+        let entered = click_spot(&mut lobby, &mut input, InputSpot::Enter);
+        assert_eq!(entered, vec![ok, HostAction::Room(enter)]);
+        assert_eq!(point(&mut lobby, &mut input, (300, 300), true), vec![]);
+        assert_eq!(lobby.state, NetLobbyState::RoomConnecting);
+        let given_up = click_spot(&mut lobby, &mut input, InputSpot::Back);
+        assert_eq!(given_up, vec![cancel, HostAction::Room(RoomCommand::Leave)]);
+    }
+
+    #[test]
+    fn an_opponent_can_be_picked_with_the_mouse() {
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.recent.hosts = vec!["10.0.0.1".into(), "10.0.0.2:90".into()];
+        let connect = (300, LOBBY_ITEM_Y + LOBBY_ITEM_STEP + 10);
+        point(&mut lobby, &mut input, connect, true);
+        assert_eq!(lobby.state, NetLobbyState::ClientIpInput);
+        click_spot(&mut lobby, &mut input, InputSpot::Back);
+        assert_eq!(lobby.state, NetLobbyState::Menu);
+        point(&mut lobby, &mut input, connect, true);
+        click_spot(&mut lobby, &mut input, InputSpot::Recent(1));
+        let actions = click_spot(&mut lobby, &mut input, InputSpot::Enter);
+        let dial = HostAction::NetConnectClient {
+            ip: "10.0.0.2".into(),
+            port: 90,
+        };
+        assert!(actions.contains(&dial), "{actions:?}");
+
+        for waiting in [NetLobbyState::ClientConnecting, NetLobbyState::HostWaiting] {
+            lobby.state = waiting;
+            let given_up = click_spot(&mut lobby, &mut input, InputSpot::Back);
+            assert!(given_up.contains(&HostAction::NetCancelAndExit));
+            assert_eq!(lobby.state, NetLobbyState::Menu);
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_room_can_be_clicked() {
+        let row = |item, value: &str, adjustable| RoomRow {
+            item,
+            label: "Label".into(),
+            value: value.into(),
+            adjustable,
+            locked: false,
+        };
+        let mut lobby = NetLobbyScene::new();
+        let mut input = InputState::new();
+        lobby.show_room();
+        lobby.room.rows = vec![
+            row(RoomItem::Ready, "No", false),
+            row(RoomItem::Mode, "Versus", true),
+        ];
+        let ready = (50, 489);
+        // `Label: < Versus >` begins at 224.
+        let (before, after) = ((284, 489), (360, 489));
+
+        assert_eq!(point(&mut lobby, &mut input, before, false), vec![]);
+        assert_eq!(lobby.room.cursor, Some(RoomItem::Mode));
+        // A mouse that rests there leaves the cursor to the keys.
+        let ctrl = ControlConfig::authentic_defaults();
+        let up = ctrl.action_key(0, CtrlAction::Up) as u8;
+        tap(&mut lobby, &mut input, up);
+        assert_eq!(lobby.room.cursor, Some(RoomItem::Ready));
+        tap(&mut lobby, &mut input, b'P');
+        assert_eq!(lobby.room.cursor, Some(RoomItem::Ready));
+
+        let mut click = |place| match &point(&mut lobby, &mut input, place, true)[..] {
+            [HostAction::PlayUiSound(UiSoundId::Ok), HostAction::Room(command)] => command.clone(),
+            other => panic!("{other:?}"),
+        };
+        let adjust = |step| RoomCommand::Adjust {
+            item: RoomItem::Mode,
+            step,
+        };
+        assert_eq!(click(before), adjust(-1));
+        assert_eq!(click(after), adjust(1));
+        assert_eq!(click(ready), RoomCommand::Choose(RoomItem::Ready));
+        assert_eq!(point(&mut lobby, &mut input, (400, 250), true), vec![]);
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod char_select;
 pub mod demo;
 pub mod mode_select;
 pub mod net_lobby;
+pub(crate) mod net_places;
 pub mod options;
 pub mod replay_browser;
 pub mod title;

@@ -7,6 +7,7 @@
 use crate::devices::{PAD_BACK, PAD_START, PUSHED_FULLY, TOUCH};
 use crate::engine::Lf2App;
 use crate::scenes::char_select::CharSelectPhase;
+use crate::scenes::net_lobby::NetLobbyState;
 use crate::scenes::SceneId;
 use lf2_core::constants::VirtualKey;
 use lf2_core::{WINDOW_HEIGHT, WINDOW_WIDTH};
@@ -360,13 +361,22 @@ impl Lf2App {
     }
 
     /// The button that is there beside the one for the menu. A match of a room does not pause, and
-    /// nothing comes before the title.
+    /// nothing comes before the title. A room has a line for leaving it, next to others which the
+    /// button must not cover.
     fn other_button(&self) -> Option<Button> {
         if self.is_match() {
-            (!self.is_online()).then_some(Button::Pause)
-        } else {
-            (self.router.scene != SceneId::Title).then_some(Button::Back)
+            return (!self.is_online()).then_some(Button::Pause);
         }
+        let TouchLayout { back, picture, .. } = self.touch.layout;
+        let in_room = self.router.net_lobby.state == NetLobbyState::Room;
+        let covers = back.x + back.w > picture.x && back.y < picture.y + picture.h;
+        let is_there = match self.router.scene {
+            // The text about the game covers it.
+            SceneId::Title => self.router.title.about_open,
+            SceneId::NetLobby => !(in_room && covers),
+            _ => true,
+        };
+        is_there.then_some(Button::Back)
     }
 
     /// Something happens to a finger. Returns whether the player asks for the menu of the host.
@@ -395,8 +405,15 @@ impl Lf2App {
                 let role = match self.touch.fingers[at].1 {
                     Role::Stick(..) => Role::Stick(x - layout.stick.x, y - layout.stick.y),
                     Role::Key(_) => Role::Key(layout.key_at(x, y)),
-                    Role::Mouse(from_x, from_y) | Role::Swipe(from_x, from_y) => {
-                        let Some(button) = self.touch.step(x - from_x, y - from_y) else {
+                    role @ (Role::Mouse(from_x, from_y) | Role::Swipe(from_x, from_y)) => {
+                        let only_sideways =
+                            matches!(role, Role::Swipe(..)) && self.has_close_lines();
+                        let dy = if only_sideways { 0.0 } else { y - from_y };
+                        let step = self.touch.step(x - from_x, dy);
+                        let Some(button) = step.filter(|&button| self.means_step(button)) else {
+                            if matches!(role, Role::Mouse(..)) && self.has_close_lines() {
+                                self.point_at(x, y, 0);
+                            }
                             return false;
                         };
                         self.router.input.mouse_leaves();
@@ -409,8 +426,10 @@ impl Lf2App {
                 self.touch.fingers[at].1 = role;
             }
             (TouchPhase::Up | TouchPhase::Cancel, Some(at)) => {
+                let is_exact = self.has_close_lines();
                 match self.touch.fingers.swap_remove(at).1 {
-                    Role::Mouse(x, y) => {
+                    Role::Mouse(from_x, from_y) => {
+                        let (x, y) = if is_exact { (x, y) } else { (from_x, from_y) };
                         if phase == TouchPhase::Up {
                             self.point_at(x, y, 1);
                             self.point_at(x, y, 0);
@@ -492,6 +511,20 @@ impl Lf2App {
             at(y, picture.y, WINDOW_HEIGHT),
             buttons,
         );
+    }
+
+    /// Whether the lines of this menu are so close to each other that a finger may come down on the
+    /// wrong one. It can move to the right one then before it leaves the screen.
+    fn has_close_lines(&self) -> bool {
+        let lobby = &self.router.net_lobby;
+        self.router.scene == SceneId::NetLobby
+            && (lobby.state == NetLobbyState::Room || lobby.takes_text())
+    }
+
+    /// Whether sliding in the direction of this button does something else than finding a line.
+    fn means_step(&self, button: u8) -> bool {
+        let in_room = self.router.net_lobby.state == NetLobbyState::Room;
+        !self.has_close_lines() || (in_room && matches!(button, 14 | 15))
     }
 
     /// Whether this menu has fighters to choose, which can only be pointed to one after the other.

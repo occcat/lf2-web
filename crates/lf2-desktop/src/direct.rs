@@ -51,8 +51,9 @@ pub struct Traffic(Mutex<Totals>);
 struct Totals {
     took: Both,
     gave: Both,
-    /// How many of those given were named in the log already.
-    told: usize,
+    /// How many of those taken and given were named in the log already.
+    told_taken: usize,
+    told_given: usize,
     /// How things were with each line last.
     ways: HashMap<Line, Way>,
 }
@@ -91,10 +92,11 @@ impl Traffic {
         eprintln!("[lf2-desktop] ways {about}");
     }
 
-    /// Everything has come that was to come.
+    /// Everything has come that was to come, or nothing more will.
     fn has_taken(&self, ways: Vec<(Line, Way)>) {
         let mut totals = lock(&self.0);
         totals.ways.extend(ways);
+        totals.told_taken = totals.took.iter().sum();
         let taken = totals.ways.iter().filter(|(line, _)| line.calls);
         self.tell(&totals, way_json(taken.map(|(_, way)| way)));
     }
@@ -103,9 +105,19 @@ impl Traffic {
         let mut totals = lock(&self.0);
         totals.ways.insert(line, way.clone());
         let given: usize = totals.gave.iter().sum();
-        if !line.calls && given > totals.told {
-            totals.told = given;
+        if !line.calls && given > totals.told_given {
+            totals.told_given = given;
             self.tell(&totals, way_json([way].into_iter()));
+        }
+    }
+
+    /// The room was left, maybe before everything had come.
+    fn has_left(&self) {
+        let totals = lock(&self.0);
+        let is_told = totals.took.iter().sum::<usize>() == totals.told_taken;
+        drop(totals);
+        if !is_told {
+            self.has_taken(Vec::new());
         }
     }
 }
@@ -324,6 +336,12 @@ impl Direct {
         if self.near.take().is_some() {
             *lock(&self.shortcut.0.taker) = None;
         }
+    }
+
+    /// There is no room any more. Writes into the log what came of files that are not all here.
+    pub fn leave(&mut self) {
+        self.part();
+        self.shortcut.traffic().has_left();
     }
 
     /// Somebody said this by way of the relay.
@@ -616,9 +634,26 @@ pub(crate) mod tests {
         two.taker.part();
         let gone = || {
             let totals = lock(&two.giver.shortcut().traffic().0);
-            (totals.told == all).then_some(())
+            (totals.told_given == all).then_some(())
         };
         poll_until("a line in the log of the giver", gone);
+    }
+
+    #[test]
+    fn what_came_is_in_the_log_even_if_it_is_not_all() {
+        let mut two = Two::new("unfinished");
+        let told = |two: &Two| {
+            let totals = lock(&two.taker.shortcut().traffic().0);
+            (totals.told_taken, totals.ways.len())
+        };
+        two.taker.shortcut().traffic().took(true, 5);
+        two.taker.shortcut().traffic().took(false, 2);
+        assert_eq!(told(&two), (0, 0));
+        two.taker.leave();
+        assert_eq!(told(&two), (7, 1), "with the way that they came");
+        let all = Two::new("finished");
+        let size = all.get();
+        assert_eq!(told(&all), (size, 1));
     }
 
     #[test]

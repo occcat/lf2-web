@@ -863,6 +863,7 @@
 <script src="share.js?v=20270101"></script>
 <script src="direct.js?v=20270101"></script>
 <script src="online.js?v=20270101a"></script>
+<script src="gamepads.js?v=20270103"></script>
 <script>
 (() => {
   // 1. Intercept WebAudio contexts created by Emscripten SDL2 so we can reliably resume & meter real PCM output
@@ -1810,6 +1811,10 @@ function icon(name) {
 
   // 引擎正在使用的键位：每名玩家依次为上、下、左、右、攻击、跳跃、防御的虚拟键码。启动前先按默认方案显示。
   let playerKeys = [[87, 83, 65, 68, 74, 75, 76]];
+  // 每名玩家正在用的装置：keyboard、pad1 到 pad4、touch。没选过的手柄和键盘同时有效，这时仍是 keyboard。
+  let playerDevices = [];
+  // 手柄的键在引擎里是 1000 加它在标准映射中的序号。名字和游戏内的控制设置一样，用 Xbox 手柄上印的。
+  const PAD_KEY_NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'LS', 'RS', '↑', '↓', '←', '→'];
 
   const KEY_NAMES = {
     8: '退格', 9: 'Tab', 13: '回车', 16: 'Shift', 17: 'Ctrl', 20: 'Caps', 32: '空格', 33: 'PgUp', 34: 'PgDn',
@@ -1821,7 +1826,7 @@ function icon(name) {
   function keyName(vk) {
     if ((vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90)) return String.fromCharCode(vk);
     if (vk >= 96 && vk <= 105) return '小键盘 ' + (vk - 96);
-    if (vk >= 1000 && vk <= 1015) return '手柄 ' + (vk - 999);
+    if (vk >= 1000 && vk <= 1015) return PAD_KEY_NAMES[vk - 1000];
     return KEY_NAMES[vk] || '未设置';
   }
 
@@ -1838,10 +1843,13 @@ function icon(name) {
     return [up, left, down, right];
   }
 
+  const padName = slot => /^pad\d$/.test(playerDevices[slot]) ? '手柄 ' + playerDevices[slot].slice(3) : '';
+
   function renderKeys() {
     const [attack, jump, guard] = playerKeys[0].slice(4);
     const groups = [['移动', movementKeys(0)], ['攻击', [attack]], ['跳跃', [jump]], ['防御', [guard]]];
-    document.getElementById('keyGuide').innerHTML = groups.map(([label, vks]) => {
+    const pad = padName(0);
+    document.getElementById('keyGuide').innerHTML = (pad && `<span class="keys">${pad}</span>`) + groups.map(([label, vks]) => {
       const { prefix, names } = keyGroup(vks);
       return `<span class="keys">${label} ${prefix}${names.map(name => `<kbd>${name}</kbd>`).join('')}</span>`;
     }).join('');
@@ -1905,8 +1913,10 @@ function icon(name) {
     if (!st?.playerKeys) return;
     const select = document.getElementById('keyPresetSelect');
     if (select.value !== String(st.p1Preset)) select.value = st.p1Preset;
-    if (String(st.playerKeys) === String(playerKeys)) return;
+    const devices = st.playerDevices ?? [];
+    if (String([st.playerKeys, devices]) === String([playerKeys, playerDevices])) return;
     playerKeys = st.playerKeys;
+    playerDevices = devices;
     renderKeys();
     renderCombos(EDITION_FAMILY[activeEdition]);
     if (activeManifest) renderCharacterMoves(search.value);
@@ -2438,7 +2448,8 @@ function icon(name) {
     const { prefix, names } = keyGroup(movementKeys(slotIdx));
     const [attack, jump, guard] = playerKeys[slotIdx].slice(4).map(keyName);
     const movement = names.join(names.every(name => name.length === 1) ? '' : ' ');
-    return escapeText(`${prefix}${movement} 移动 ｜ ${attack} 攻 / ${jump} 跳 / ${guard} 防`);
+    const pad = padName(slotIdx);
+    return escapeText(`${pad && pad + '：'}${prefix}${movement} 移动 ｜ ${attack} 攻 / ${jump} 跳 / ${guard} 防`);
   }
 
 function updateDrawerScopeButtons() {
@@ -3059,8 +3070,17 @@ function updateDrawerScopeButtons() {
     game: window.__lf2KateWeb, manifest: () => activeManifest, canvas, escapeText,
     beforeOpen() { showFunctions(false); closePanels(); }, gather: gatherBattle, span: GUEST_ID_SPAN, exchange,
   });
+  const openDialog = () => document.querySelector('dialog[open]');
+  window.installGamepads({
+    engine: Module, dialog: openDialog, used: unlockAudio,
+    // 两个网页并排开着时，手柄只归正在用的那一个。
+    listens: () => window.__lf2KateWeb.isReady() && !openDialog() && !document.hidden && document.hasFocus(),
+    // 联机对局里 Back 就是 Esc，引擎不动作，由网页打开房间面板。单机时引擎自己处理。
+    pressed(vk) { if (vk === 27 && network.localSlot() != null) window.__lf2OpenOnline(); },
+    plugged: here => toast(here ? '手柄已接上' : '手柄已断开'),
+  });
 })();
 </script>
-<script src="lf2_kate.js?v=20270101" onerror="Module.onAbort()"></script>
+<script src="lf2_kate.js?v=20270103" onerror="Module.onAbort()"></script>
 </body>
 </html>

@@ -170,15 +170,15 @@ test('the commit is only named for files that are still as they were built', t =
     notes[path.basename(file)] = {sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'), ...source};
     fs.writeFileSync(path.join(root, 'target/builds.json'), JSON.stringify(notes));
   };
-  for (const name of ['index.html', 'app.webmanifest', 'assets.js', 'share.js', 'direct.js', 'online.js', 'lf2_kate.js', 'lf2_kate.wasm']) build(path.join(dist, name), {commit, main: commit, changed: false});
+  for (const name of ['index.html', 'app.webmanifest', 'assets.js', 'share.js', 'direct.js', 'online.js', 'gamepads.js', 'lf2_kate.js', 'lf2_kate.wasm']) build(path.join(dist, name), {commit, main: commit, changed: false});
   assert.equal(describeBuild(dist).text, 'aaaaaaa (on main)');
 
   build(qa, {commit, main, changed: true});
-  assert.equal(describeBuild(dist, qa).text, 'index.html, app.webmanifest, assets.js, share.js, direct.js, online.js, lf2_kate.js from aaaaaaa (on main); ' +
+  assert.equal(describeBuild(dist, qa).text, 'index.html, app.webmanifest, assets.js, share.js, direct.js, online.js, gamepads.js, lf2_kate.js from aaaaaaa (on main); ' +
     'qa.wasm from aaaaaaa (not on main, which it leaves at bbbbbbb, with uncommitted changes)');
 
   fs.appendFileSync(path.join(dist, 'index.html'), 'edited');
-  assert.equal(describeBuild(dist).text, 'index.html from an unknown commit; app.webmanifest, assets.js, share.js, direct.js, online.js, lf2_kate.js, lf2_kate.wasm from aaaaaaa (on main)');
+  assert.equal(describeBuild(dist).text, 'index.html from an unknown commit; app.webmanifest, assets.js, share.js, direct.js, online.js, gamepads.js, lf2_kate.js, lf2_kate.wasm from aaaaaaa (on main)');
   fs.rmSync(path.join(root, 'target/builds.json'));
   assert.equal(describeBuild(dist).text, 'an unknown commit');
 });

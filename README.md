@@ -35,7 +35,7 @@ LF2 Web 使用 **100% 纯 Rust** 同源引擎构建，同时支持零外部 C/Em
 - **GPU 渲染**。默认由显卡绘制并放大画面，全屏和高分屏上像素边缘清晰，画面内容与 CPU 绘制逐像素相同。显卡不可用或出错时自动改用 CPU，对局不中断。可在侧栏左下角的调试面板中关闭，桌面端用 `--render cpu`。降级规则与排查方法见[渲染路径](docs/rendering.md)。
 - **本地练习与调试**。提供第一关和预设对战入口，可恢复体力与魔力。碰撞框透视、GPU 渲染开关和引擎读数收在侧栏左下角的调试面板里，平时不占地方。
 - **浅色与深色外观**。页面跟随系统的浅色或深色，也可在左侧“外观”固定一种，选择会记住。地址加 `?theme=light` 或 `?theme=dark` 可临时指定。
-- **键盘、手柄与低延迟音频**。P1 有三套键位预设，桌面端还能[用手柄](#用手柄玩)。音效在 `AudioWorklet` 的音频线程内混音，主线程只发送播放命令，页面卡顿时声音不会中断。浏览器不支持时自动退回主线程混音，再退回 `ScriptProcessorNode`。支持主音量调节、试音与音频输出设备切换。
+- **键盘、手柄与低延迟音频**。P1 有三套键位预设，也能[用手柄](#用手柄玩)。音效在 `AudioWorklet` 的音频线程内混音，主线程只发送播放命令，页面卡顿时声音不会中断。浏览器不支持时自动退回主线程混音，再退回 `ScriptProcessorNode`。支持主音量调节、试音与音频输出设备切换。
 - **黄金哈希护栏**。固定的合成对局与画面留有摘要，运行 Rust 测试时逐项比对，用来发现意外的规则或画面变化。全量检查还会核对原生与 Wasm 的结果是否一致。用法见[战斗回归](docs/gameplay-tests.md#黄金哈希)。
 
 ## 安装
@@ -69,7 +69,7 @@ python tools/build_engine.py --release
 python tools/build_engine.py --release --qa --desktop
 ```
 
-编译成功后，`dist/` 中应有 `index.html`、`app.webmanifest`、`assets.js`、`share.js`、`direct.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。本机有原版图标时还会生成 `icons/`，没有也不影响游戏，浏览器显示默认图标，见[应用图标](docs/resources.md#应用图标)。单独验证编译可以到此为止。
+编译成功后，`dist/` 中应有 `index.html`、`app.webmanifest`、`assets.js`、`share.js`、`direct.js`、`online.js`、`gamepads.js`、`lf2_kate.js` 和 `lf2_kate.wasm`。本机有原版图标时还会生成 `icons/`，没有也不影响游戏，浏览器显示默认图标，见[应用图标](docs/resources.md#应用图标)。单独验证编译可以到此为止。
 
 发布前请安装 [Binaryen](https://github.com/WebAssembly/binaryen) 并确保 `wasm-opt` 在 `PATH` 中，构建脚本会自动用它优化产物。缺少时仍能构建，但脚本会警告产物未经优化。每次构建都会打印 Wasm 的原始大小、gzip 大小和优化情况。桌面端可执行文件位于 `target/desktop/`。
 
@@ -176,7 +176,7 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 联机时只有 F10、F11 和 F12 可用。它们只改变自己这一端的画面和音量，不影响队友和战局。
 
-更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`app.webmanifest`、`assets.js`、`share.js`、`direct.js`、`online.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
+更新引擎后，请重新运行 `python tools/build_engine.py --release`，确保 `index.html`、`app.webmanifest`、`assets.js`、`share.js`、`direct.js`、`online.js`、`gamepads.js`、`lf2_kate.js` 和 `lf2_kate.wasm` 版本一致。
 
 ### 直接进入某个版本
 
@@ -216,7 +216,7 @@ F3、F4 和闯关中的 F9 需要在 4 秒内再按一次确认。按 `Esc` 或�
 
 ### 用手柄玩
 
-Windows 和 macOS 的桌面端支持手柄，随时可以插拔。插上就能用，不用先设置：第一个手柄给 1P，第二个给 2P，最多四个，键盘同时可用。网页和 Linux 桌面端还不支持。
+网页、Windows 和 macOS 的桌面端都支持手柄，随时可以插拔。插上就能用，不用先设置：第一个手柄给 1P，第二个给 2P，最多四个，键盘同时可用。网页上先用到的排在前面，第一次按键后页面底部写着「手柄已接上」。Linux 桌面端还不支持。
 
 | 手柄 | 对局里 | 菜单里 |
 | --- | --- | --- |
@@ -226,12 +226,13 @@ Windows 和 macOS 的桌面端支持手柄，随时可以插拔。插上就能�
 | 右边的键（B） | 防御 | 返回 |
 | 右肩键（RB） | 防御 | 返回 |
 | Start | 暂停（F1） | 确定 |
-| Back | 暂停时结束对战（F4）。联机时连按两次退出房间 | 返回 |
+| Back | 暂停时结束对战（F4）。联机时桌面端连按两次退出房间，网页打开房间面板，再按一次关上 | 返回 |
 
 - **按键看位置，不看印的字母。** 任天堂手柄上字母的位置不同，攻击仍是左边那个键。
 - **换装置和改键**：**Control Settings** 里每名玩家上方写着他用什么，点左半边或右半边切换键盘、手柄和触屏。选了手柄的玩家只用那个手柄，下面显示的也是手柄的键，点一格再按手柄上的键就能改。Start 和 Back 不能改。手柄没插上时写着 `NOT PLUGGED IN`，这时暂用键盘。
 - **跑**是程序替玩家连按两下方向，发出去的操作和真的连按一样，联机时没有区别。推住不放只算一次，松开再推才会再跑。
-- **窗口不在最前面时不听手柄**，按着的键会松开。
+- **窗口不在最前面时不听手柄**，按着的键会松开。网页上打开房间面板或说明时也一样，这时 Back 关掉它。
+- 网页照浏览器认出的排列读手柄。少数手柄浏览器认不出，按键会对不上，在 **Control Settings** 里改键就行，十字键可能不能用。
 - 联机时自己的人物用 1P 的装置，也就是第一个手柄。
 
 ### 查找连招

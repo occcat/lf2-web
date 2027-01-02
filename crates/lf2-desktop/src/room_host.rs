@@ -26,6 +26,9 @@ fn default_name() -> String {
 impl AppDesktopHost {
     /// Does what `--room-join` and `--room-create` ask for.
     pub fn start_room(&mut self, cfg: &CliConfig) -> Result<(), String> {
+        if !cfg.direct {
+            self.do_without_direct();
+        }
         let code = match (&cfg.room_join, cfg.room_create) {
             (Some(code), _) => code.clone(),
             (None, true) => String::new(),
@@ -40,7 +43,6 @@ impl AppDesktopHost {
         }
         self.room_run = cfg.headless;
         self.room_share = cfg.room_share;
-        self.room_direct = cfg.direct;
         self.room_fetching = match (cfg.room_fetch, cfg.headless) {
             (true, _) => Fetching::Always,
             (false, true) => Fetching::Never,
@@ -74,7 +76,7 @@ impl AppDesktopHost {
                     Ok(mut room) => {
                         room.set_unattended(self.room_unattended);
                         room.set_fetching(self.room_fetching);
-                        room.direct_mut().is_on = self.room_direct;
+                        room.direct_mut().is_on = self.app.router.net_lobby.direct;
                         if let Some((fighter, team)) = self.room_choice.take() {
                             room.set_choice(fighter, team);
                         }
@@ -304,7 +306,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use lf2_app::{Lf2App, RoomItem, SceneId};
+    use lf2_app::{Lf2App, RoomItem, SceneId, SeatWay};
     use lf2_core::constants::Edition;
     use lf2_core::CtrlAction;
     use lf2_golden::assets::synthetic_vfs;
@@ -1044,6 +1046,16 @@ mod tests {
         state["players"][0]["stale"] = true.into();
         relay.says(state.clone());
 
+        // The seat says how the files come.
+        let way = |host: &AppDesktopHost| {
+            let seats = &host.app.router.net_lobby.room.seats;
+            seats.get(1).and_then(|seat| seat.way)
+        };
+        poll_until("the room", || {
+            host.tick(1.0);
+            (way(&host) == Some(SeatWay::Relay)).then_some(())
+        });
+
         let pass_on = |host: &mut AppDesktopHost, relay: &mut Relay, other: &mut Direct| {
             host.tick(1.0);
             let mut line = String::new();
@@ -1071,12 +1083,12 @@ mod tests {
         // Nothing more is needed from there. Now it is the other way round.
         poll_until("the end of the way", || {
             pass_on(&mut host, &mut relay, &mut other);
-            (!other.is_open(4)).then_some(())
+            (!other.is_open(4) && way(&host).is_none()).then_some(())
         });
         other.meet(vec![4], vec![(4, vec!["ver3".into()])]);
         poll_until("a way back", || {
             pass_on(&mut host, &mut relay, &mut other);
-            other.is_open(4).then_some(())
+            (other.is_open(4) && way(&host) == Some(SeatWay::Direct)).then_some(())
         });
 
         // The match needs the line for itself.

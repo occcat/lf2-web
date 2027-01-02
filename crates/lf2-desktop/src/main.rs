@@ -74,7 +74,7 @@ fn main() -> std::process::ExitCode {
             if !cfg.headless {
                 if let Some(dir) = saved_controls::default_dir() {
                     host.keep_controls_in(dir.clone());
-                    host.keep_servers_in(dir);
+                    host.keep_lobby_in(dir);
                 }
             }
             for pack_src in &cfg.mount_packs {

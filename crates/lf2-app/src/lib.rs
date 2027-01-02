@@ -61,7 +61,7 @@ pub use scenes::char_select::{
 pub use scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 pub use scenes::net_lobby::{
     clean_address, split_port, NetIpInput, NetLobbyScene, NetLobbyState, RecentServers,
-    RoomCommand, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, DEFAULT_NET_PORT,
+    RoomCommand, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SeatWay, DEFAULT_NET_PORT,
     MAX_ADDRESS_LEN, MAX_RECENT_SERVERS, ROOM_CODE_LEN, ROOM_SEATS,
 };
 pub use scenes::options::{OptionsSubstate, OptionsUi};

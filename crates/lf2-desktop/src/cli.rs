@@ -390,7 +390,8 @@ impl CliConfig {
            --room-ready           Get ready at once; as the host, start when everybody is ready\n\
            --room-fetch           Get files that the room needs from the others without asking\n\
            --room-no-share        Do not give files to the others in a room\n\
-           --no-direct            Only reach the others through the relay, which hides your address\n\
+           --no-direct            Only reach the others in a room through the relay this time, which\n\
+         \x20                         hides your address from them\n\
            --room-fighter <ID>    The fighter to take in the room, e.g. 38, or ntsd:38 for a guest\n\
            --room-team <1..4>     The team to join in a versus match (default: one of your own)"
     }

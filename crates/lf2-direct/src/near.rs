@@ -215,6 +215,12 @@ impl Near {
     pub fn way(&self, id: u64) -> Option<Way> {
         self.0.way(taking(id))
     }
+
+    /// Whether files can go straight to or from somebody.
+    pub fn is_open(&self, id: u64) -> bool {
+        let mut ways = [taking(id), giving(id)].into_iter();
+        ways.any(|line| self.0.way(line).is_some_and(|way| way.is_open))
+    }
 }
 
 impl Drop for Near {

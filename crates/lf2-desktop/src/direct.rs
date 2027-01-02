@@ -7,6 +7,7 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use lf2_app::SeatWay;
 use lf2_direct::{Given, Giver, Kind, Line, Lines, Near, News, Relay, Taker, Tally, Via, Way};
 use lf2_stream::relay::{Answer, MOST_FILES};
 use lf2_stream::{ShareSet, Want};
@@ -443,16 +444,28 @@ impl Direct {
         duel.flat_map(|duel| duel.said.try_iter()).collect()
     }
 
+    /// The way from `seat` in the running match. There is none to say for this computer, or if
+    /// nothing but the relay can be used in the match.
+    pub fn way_in_match(&self, seat: u64) -> Option<SeatWay> {
+        let duel = self.duel.as_ref()?;
+        duel.others.iter().find(|(other, _)| *other == seat)?;
+        let is_fresh = duel.way(seat).is_some_and(|way| way.is_fresh());
+        Some(if is_fresh {
+            SeatWay::Direct
+        } else {
+            SeatWay::Relay
+        })
+    }
+
     #[cfg(test)]
     pub fn is_open_in_match(&self, seat: u64) -> bool {
         let way = self.duel.as_ref().and_then(|duel| duel.way(seat));
         way.is_some_and(|way| way.is_open)
     }
 
-    #[cfg(test)]
-    pub fn is_open(&self, to: u64) -> bool {
-        let way = self.near.as_ref().and_then(|near| near.way(to));
-        way.is_some_and(|way| way.is_open)
+    /// Whether files can go straight to or from somebody in the room.
+    pub fn is_open(&self, id: u64) -> bool {
+        self.near.as_ref().is_some_and(|near| near.is_open(id))
     }
 
     /// What is to be said to whom by way of the relay.

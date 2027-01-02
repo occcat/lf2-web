@@ -16,7 +16,7 @@ use crate::scenes::char_select::{
 };
 use crate::scenes::mode_select::{ModeSelectScene, MODE_LABELS, VISIBLE_MODES};
 use crate::scenes::net_lobby::{
-    NetLobbyScene, NetLobbyState, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView,
+    NetLobbyScene, NetLobbyState, RoomItem, RoomRow, RoomSeat, RoomSeatState, RoomView, SeatWay,
     LOBBY_ITEMS, LOBBY_ITEM_STEP, LOBBY_ITEM_Y, ROOM_SEATS,
 };
 use crate::scenes::options::{
@@ -1549,6 +1549,7 @@ pub fn render_net_lobby(
     vfs: &MemoryVfs,
     net_lobby: &NetLobbyScene,
     roster: &[RosterEntry],
+    edition: Edition,
 ) {
     if net_lobby.state == NetLobbyState::Room {
         return render_room(renderer, vfs, &net_lobby.room, roster);
@@ -1606,7 +1607,9 @@ pub fn render_net_lobby(
             let text = format!("{}_", net_lobby.room_code);
             let keys = "Enter: join   Esc: back   Ctrl/Cmd+V: paste";
             let prompt = "Room number (empty: a new room):";
-            input_box(renderer, prompt, &text, [keys, ""]);
+            let arrows = "Left/Right: change what is below";
+            input_box(renderer, prompt, &text, [keys, arrows]);
+            render_direct_choice(renderer, net_lobby.direct, edition);
         }
         NetLobbyState::HostWaiting
         | NetLobbyState::ClientConnecting
@@ -1651,6 +1654,32 @@ pub fn render_net_lobby(
                 renderer.draw_text(&net_lobby.status_msg, 220, 385, 255, 140, 140, 1, true);
             }
         }
+    }
+}
+
+/// Whether the player wants direct ways to the others in a room, and what that means.
+fn render_direct_choice(renderer: &mut Lf2Renderer, direct: bool, edition: Edition) {
+    let choice = match (direct, edition.is_ntsd()) {
+        (true, false) => "Direct (直連): < On (開) >",
+        (false, false) => "Direct (直連): < Off (關) >",
+        // The pictures of this edition have no Chinese words either.
+        (true, true) => "Direct: < On >",
+        (false, true) => "Direct: < Off >",
+    };
+    let notes = if direct {
+        [
+            "Files and matches go straight to other players",
+            "where possible. They can see your IP address.",
+        ]
+    } else {
+        [
+            "Everything goes through the room service, which",
+            "is slower. Nobody else sees your IP address.",
+        ]
+    };
+    draw_room_text(renderer, choice, 220, 348, [255, 255, 180]);
+    for (y, note) in [370, 388].into_iter().zip(notes) {
+        renderer.draw_text(note, 220, y, 180, 200, 235, 1, true);
     }
 }
 
@@ -1892,13 +1921,19 @@ fn render_room_seat(
         renderer.draw_rect(strip.x, strip.y, strip.w, strip.h, 0, 0, 0, 190, true);
         draw_centered(renderer, text, strip, color);
     }
-    if let Some(ms) = seat.round_trip_ms {
-        // Like the tag of the seat, in the other corner.
-        let text = format!("{ms} ms");
+    // Like the tag of the seat, in the other corners. Both just fit next to each other.
+    let mut low_tag = |text: &str, is_right: bool, [r, g, b]: [u8; 3]| {
         let w = 8 * text.len() as i32 + 8;
-        let (left, top) = (x + FACE - w, y + FACE - 2 * TAG_H - 2);
+        let left = if is_right { x + FACE - w } else { x };
+        let top = y + FACE - 2 * TAG_H - 2;
         renderer.draw_rect(left, top, w, TAG_H, 0, 0, 0, 190, true);
-        renderer.draw_text(&text, left + 5, top + 4, 180, 200, 235, 1, false);
+        renderer.draw_text(text, left + 5, top + 4, r, g, b, 1, false);
+    };
+    if let Some(ms) = seat.round_trip_ms {
+        low_tag(&format!("{ms} ms"), true, [180, 200, 235]);
+    }
+    if let Some((text, color)) = seat.way.map(SeatWay::label) {
+        low_tag(text, false, color);
     }
     let [r, g, b] = team;
     for edge in 0..2 {
@@ -2127,7 +2162,8 @@ pub fn render_non_battle_scene(
             }
         }
         SceneId::NetLobby => {
-            render_net_lobby(renderer, ctx.vfs, &router.net_lobby, ctx.roster);
+            let edition = router.edition();
+            render_net_lobby(renderer, ctx.vfs, &router.net_lobby, ctx.roster, edition);
         }
         SceneId::ReplayBrowser => render_replay_browser(renderer, &router.replay_browser),
         SceneId::Battle => unreachable!(),
@@ -2437,6 +2473,11 @@ mod tests {
                 _ => RoomSeatState::Ready,
             },
             round_trip_ms: (place < 6).then_some(9999),
+            way: match place {
+                1 | 3 => Some(SeatWay::Direct),
+                2 => Some(SeatWay::Relay),
+                _ => None,
+            },
             is_host: place == 0,
             is_mine: place == usize::from(!host),
         };
@@ -2493,7 +2534,7 @@ mod tests {
         lobby.show_room();
         lobby.room = room;
         let roster = roster_with_faces();
-        drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster))
+        drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster, Edition::Vanilla))
     }
 
     /// The outlines of a color, for example the one of the cursor.
@@ -2533,6 +2574,7 @@ mod tests {
             assert_eq!(count(text), 1, "{text}");
         }
         assert_eq!(count("9999 ms"), 3, "how good the line of each player is");
+        assert_eq!([count("DIRECT"), count("RELAY")], [1, 1]);
         assert_eq!(count("Open"), 5);
 
         // The frame of a picture has the color of the team.
@@ -2718,6 +2760,37 @@ mod tests {
         assert!(texts(&picture)
             .iter()
             .any(|text| text.0 == "Sync: < Rollback >"));
+    }
+
+    #[test]
+    fn whoever_types_the_number_of_a_room_can_do_without_direct_ways() {
+        let mut lobby = NetLobbyScene::new();
+        lobby.state = NetLobbyState::RoomCodeInput;
+        let roster = roster_with_faces();
+        for (direct, edition, words) in [
+            (
+                true,
+                Edition::Kate1,
+                ["Direct (", "): < On (", ") >"].as_slice(),
+            ),
+            (false, Edition::Vanilla, &["Direct (", "): < Off (", ") >"]),
+            (true, Edition::Ntsd, &["Direct: < On >"]),
+            (false, Edition::Ntsd, &["Direct: < Off >"]),
+        ] {
+            lobby.direct = direct;
+            let picture = drawn(|r, vfs| render_net_lobby(r, vfs, &lobby, &roster, edition));
+            let found = texts(&picture);
+            let is_choice = |y: i32| (340..360).contains(&y);
+            let choice = found.iter().filter(|text| is_choice(text.2));
+            assert_eq!(choice.map(|text| text.0).collect::<Vec<_>>(), words);
+            // Everything is in the panel, and each line has its own place.
+            for (i, (text, x, y, _)) in found.iter().enumerate() {
+                let right = x + 8 * text.len() as i32;
+                assert!(*x >= 220 && right <= 624 && y + 8 < 430, "{text}");
+                let mut others = found[..i].iter();
+                assert!(others.all(|other| other.2 == *y || (other.2 - y).abs() > 10));
+            }
+        }
     }
 
     #[test]

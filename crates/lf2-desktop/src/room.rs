@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use lf2_app::asset_query::BattleQuery;
 use lf2_app::{
     Lf2App, RoomItem, RoomPhase, RoomRow, RoomSeat, RoomSeatState, RoomSetup, RoomView, SceneId,
-    START_HP_CHOICES,
+    SeatWay, START_HP_CHOICES,
 };
 use lf2_core::constants::Edition;
 use lf2_core::{GameMode, ObjectKey};
@@ -1444,6 +1444,7 @@ impl RoomClient {
         self.hang_up();
         self.stop_match(app);
         app.room_notice = None;
+        app.room_ways = Default::default();
         self.room = None;
         self.ticket = None;
         self.direct.part();
@@ -2418,6 +2419,7 @@ impl RoomClient {
             }
         };
         let reported = |seat: usize| self.reported.get(seat).copied().flatten();
+        let wanted = self.order().0;
         let players = room.seats.iter().enumerate().map(|(i, player)| {
             let state = match player {
                 Seat {
@@ -2427,8 +2429,16 @@ impl RoomClient {
                 Seat { ready: true, .. } => RoomSeatState::Ready,
                 _ => RoomSeatState::NotReady,
             };
+            let is_direct = player.id.is_some_and(|id| self.direct.is_open(id));
+            let gives_some = wanted.iter().any(|set| gives(&player.share, set));
+            let way = match i != room.slot && player.connected {
+                true if is_direct => Some(SeatWay::Direct),
+                true if gives_some => Some(SeatWay::Relay),
+                _ => None,
+            };
             RoomSeat {
                 round_trip_ms: reported(i),
+                way,
                 is_host: i == 0,
                 is_mine: i == room.slot,
                 ..seat(&player.name, player.fighter, player.team, state)
@@ -2648,9 +2658,14 @@ impl RoomClient {
     /// Brings the lobby of the room and the notice above the battle up to date.
     fn show(&self, app: &mut Lf2App) {
         let notice = self.match_notice();
+        let ways = std::array::from_fn(|seat| self.direct.way_in_match(seat as u64));
         let view = self.view(&app.router.net_lobby.room);
         if app.room_notice != notice {
             app.room_notice = notice;
+            app.request_redraw();
+        }
+        if app.room_ways != ways {
+            app.room_ways = ways;
             app.request_redraw();
         }
         if let Some(view) = view.filter(|view| *view != app.router.net_lobby.room) {
@@ -2959,6 +2974,7 @@ mod tests {
             team_name: "Red team".into(),
             state: RoomSeatState::Ready,
             round_trip_ms: None,
+            way: None,
             is_host: true,
             is_mine: false,
         };
@@ -2970,6 +2986,7 @@ mod tests {
             team_name: "Blue team".into(),
             state: RoomSeatState::NotReady,
             round_trip_ms: None,
+            way: None,
             is_host: false,
             is_mine: true,
         };
@@ -4818,6 +4835,9 @@ mod tests {
         });
         assert_eq!(pair.0.each_ref().map(|seated| counts(seated)[1]), by_relay);
         pair.compare(80);
+        for (slot, seated) in pair.0.iter().enumerate() {
+            assert_eq!(seated.app.room_ways, other_way(slot, SeatWay::Direct));
+        }
 
         // Nothing in the log tells where somebody is.
         let ways = pair.0[1].client.direct().ways().unwrap();
@@ -4835,6 +4855,8 @@ mod tests {
             assert_eq!(seated.told(), [] as [Value; 0], "the way is still there");
             seated.relay(json!({"type": "ended", "reason": "本局已取消，回到准备区"}));
             assert!(seated.client.direct().ways().is_none());
+            seated.pass(0.0);
+            assert_eq!(seated.app.room_ways, [None; 8]);
         }
     }
 
@@ -4905,7 +4927,15 @@ mod tests {
                 assert_eq!(direct, [0, 0]);
                 assert!(relay[0] >= 9 && relay[1] >= 9, "{relay:?}");
             }
+            for (slot, seated) in pair.0.iter().enumerate() {
+                assert_eq!(seated.app.room_ways, other_way(slot, SeatWay::Relay));
+            }
         }
+    }
+
+    /// What the panels say to the player in `slot` about the only other one.
+    fn other_way(slot: usize, way: SeatWay) -> [Option<SeatWay>; 8] {
+        std::array::from_fn(|seat| (seat == 1 - slot).then_some(way))
     }
 
     fn without_rtc(phase: &str, slot: usize, seat: usize) -> Value {
